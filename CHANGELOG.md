@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.7
+
+### Patch Changes
+
+- The proxy now counts the time the viewer's browser itself takes to read and buffer each piece of the film, as that browser measured it, when it decides that playback can start without a stop.
+
 ## 2.108.6
 
 ### Patch Changes

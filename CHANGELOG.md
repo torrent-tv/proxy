@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.114
+
+### Patch Changes
+
+- Update dependencies: werift 0.29.0 -> 0.29.1; 3 package(s) changed in the lock file.
+
 ## 2.107.113
 
 ### Patch Changes

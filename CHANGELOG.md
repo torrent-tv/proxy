@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.115
+
+### Patch Changes
+
+- Update dependencies: node-datachannel 0.33.6 -> 0.33.7; 15 package(s) changed in the lock file.
+
 ## 2.107.114
 
 ### Patch Changes

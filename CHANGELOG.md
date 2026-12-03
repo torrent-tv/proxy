@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.117
+
+### Patch Changes
+
+- Update dependencies: undici 7.30.2 -> 7.30.3, werift 0.29.2 -> 0.29.3; 4 package(s) changed in the lock file.
+
 ## 2.107.116
 
 ### Patch Changes

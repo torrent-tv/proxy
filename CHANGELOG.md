@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.118
+
+### Patch Changes
+
+- Update dependencies: @biomejs/biome 2.6.9 -> 2.6.10; 18 package(s) changed in the lock file.
+
 ## 2.107.117
 
 ### Patch Changes

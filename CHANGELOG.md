@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.119
+
+### Patch Changes
+
+- Update dependencies: @fastify/helmet 13.2.0 -> 13.2.1, undici 7.30.3 -> 7.30.5; 4 package(s) changed in the lock file.
+
 ## 2.107.118
 
 ### Patch Changes

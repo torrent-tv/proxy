@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.107.118",
+  "version": "2.107.119",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -37,7 +37,7 @@
   },
   "dependencies": {
     "@fastify/cors": "11.4.3",
-    "@fastify/helmet": "13.2.0",
+    "@fastify/helmet": "13.2.1",
     "@ffprobe-installer/ffprobe": "2.1.2",
     "@silentbot1/nat-api": "0.4.9",
     "chalk": "5.6.2",
@@ -49,7 +49,7 @@
     "node-datachannel": "0.33.7",
     "parse-torrent": "11.0.24",
     "uint8-util": "2.2.6",
-    "undici": "7.30.3",
+    "undici": "7.30.5",
     "webtorrent": "2.8.5",
     "werift": "0.29.3",
     "ws": "8.23.1"

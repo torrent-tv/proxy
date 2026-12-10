@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.123
+
+### Patch Changes
+
+- Update dependencies: ws 8.23.1 -> 8.23.2; 4 package(s) changed in the lock file.
+
 ## 2.107.122
 
 ### Patch Changes

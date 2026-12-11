@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.124
+
+### Patch Changes
+
+- Update dependencies: fastify 5.12.8 -> 5.12.9; 4 package(s) changed in the lock file.
+
 ## 2.107.123
 
 ### Patch Changes

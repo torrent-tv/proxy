@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.107.125",
+  "version": "2.107.126",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -67,7 +67,7 @@
     "@ffprobe-installer/linux-arm64@5.2.0": true,
     "@ffprobe-installer/linux-ia32@5.2.0": true,
     "@ffprobe-installer/linux-x64@5.2.0": true,
-    "@torrent-tv/utp-native@2.5.3-ttv.9": true,
+    "@torrent-tv/utp-native@2.5.3-ttv.10": true,
     "bufferutil@4.1.0": true,
     "ffmpeg-static@5.3.0": true,
     "node-datachannel@0.32.3": true,
@@ -75,6 +75,6 @@
     "ip-set": false
   },
   "overrides": {
-    "utp-native": "npm:@torrent-tv/utp-native@2.5.3-ttv.9"
+    "utp-native": "npm:@torrent-tv/utp-native@2.5.3-ttv.10"
   }
 }

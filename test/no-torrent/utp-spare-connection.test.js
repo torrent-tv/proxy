@@ -39,7 +39,7 @@ function closed(socket) {
 
 test(
   "every spare connection token of a closed socket reads null after outgoing connections to a closed port",
-  { todo: "AC-2", timeout: BOUND_MS },
+  { timeout: BOUND_MS },
   async () => {
     const port = await closedLoopbackPort();
     const spare = [];
@@ -73,7 +73,7 @@ test(
 
 test(
   "the spare connection token of a closed listening socket that accepted nothing reads null",
-  { todo: "AC-2", timeout: BOUND_MS },
+  { timeout: BOUND_MS },
   async () => {
     const socket = new UTP();
     await new Promise((resolve, reject) => {

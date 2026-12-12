@@ -10,7 +10,7 @@ Parent: torrent-tv/meta#477. Branch `fix/ttv-477-utp-spare-connection`.
 
 ## 2. Test plan
 
-Written by the test writer. Test file: `test/no-torrent/utp-spare-connection.test.js`, marked `todo: 'AC-2'`.
+Written by the test writer. Test file: `test/no-torrent/utp-spare-connection.test.js`. The test commit marked it `todo: 'AC-2'`; the commit that takes 2.5.3-ttv.10 removes the mark.
 
 ### 2.1 Scope and risk
 

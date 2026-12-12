@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.107.124",
+  "version": "2.107.125",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -51,12 +51,12 @@
     "uint8-util": "2.2.6",
     "undici": "7.30.5",
     "webtorrent": "2.8.5",
-    "werift": "0.29.3",
+    "werift": "0.29.4",
     "ws": "8.23.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "@changesets/cli": "3.1.0",
+    "@biomejs/biome": "2.6.11",
+    "@changesets/cli": "3.2.0",
     "npm-check-updates": "23.1.1",
     "semver": "7.8.6"
   },

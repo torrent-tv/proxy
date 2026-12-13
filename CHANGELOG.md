@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.128
+
+### Patch Changes
+
+- The memory lines now count the small mappings of V8's page size and carry V8's heap figures and the live handles of each thread, so the holder of a growth can be named.
+
 ## 2.107.127
 
 ### Patch Changes

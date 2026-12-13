@@ -597,6 +597,16 @@ export function leaveSwarm(torrent) {
  */
 const HELD_BACK_LOG_INTERVAL_MS = 60_000;
 
+/**
+ * Connections dialled for a peer that was already destroyed when the drain
+ * shifted it off the queue (torrent-tv/meta#488). WebTorrent 2.8.5 `_drain`
+ * dials without checking `destroyed`, so nobody owns such a connection. Weak:
+ * it holds no connection alive.
+ *
+ * @type {WeakSet<object>}
+ */
+export const connectionsDialledForDestroyedPeer = new WeakSet();
+
 /** Torrents whose `_drain` is already wrapped: wrapping twice would count a hold twice. */
 const dialLimited = new WeakSet();
 
@@ -620,7 +630,12 @@ export function limitDialsToConnectionLimit(torrent) {
     const limit = connectionLimitOf(this);
     const connected = this._numConns ?? 0;
     const dialling = countDialsInProgress(this);
-    if (connected + dialling < limit) return drain.apply(this, args);
+    if (connected + dialling < limit) {
+      const next = this._queue?.[0];
+      const result = drain.apply(this, args);
+      if (next?.destroyed && next.conn) connectionsDialledForDestroyedPeer.add(next.conn);
+      return result;
+    }
     if ((this._queue?.length ?? 0) > 0) heldBack += 1;
     const now = performance.now();
     if (heldBack > 0 && now - loggedAt >= HELD_BACK_LOG_INTERVAL_MS) {

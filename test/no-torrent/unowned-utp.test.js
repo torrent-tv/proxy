@@ -33,14 +33,14 @@ function describe({ dialled = [], accepted = [], owned = [], dialledForDestroyed
   });
 }
 
-test("no connections gives unowned 0 with every count 0", { todo: "AC-1", timeout: 10_000 }, () => {
+test("no connections gives unowned 0 with every count 0", { timeout: 10_000 }, () => {
   assert.equal(
     describe(),
     "unowned 0: dialled 0 (connected 0, ended 0, for a destroyed peer 0), accepted 0 (connected 0, ended 0)"
   );
 });
 
-test("connections that a peer owns are not counted", { todo: "AC-1", timeout: 10_000 }, () => {
+test("connections that a peer owns are not counted", { timeout: 10_000 }, () => {
   const a = conn({ connected: true });
   const b = conn({ connected: true });
   assert.equal(
@@ -49,7 +49,7 @@ test("connections that a peer owns are not counted", { todo: "AC-1", timeout: 10
   );
 });
 
-test("destroyed connections are not live and are not counted", { todo: "AC-1", timeout: 10_000 }, () => {
+test("destroyed connections are not live and are not counted", { timeout: 10_000 }, () => {
   const d = conn({ destroyed: true, connected: true, ended: true });
   const a = conn({ destroyed: true, connected: true });
   assert.equal(
@@ -58,7 +58,7 @@ test("destroyed connections are not live and are not counted", { todo: "AC-1", t
   );
 });
 
-test("an unowned dialled connection is split by connected, ended and dialled for a destroyed peer", { todo: "AC-1", timeout: 10_000 }, () => {
+test("an unowned dialled connection is split by connected, ended and dialled for a destroyed peer", { timeout: 10_000 }, () => {
   const notConnected = conn();
   const connected = conn({ connected: true });
   const ended = conn({ connected: true, ended: true });
@@ -73,7 +73,7 @@ test("an unowned dialled connection is split by connected, ended and dialled for
   );
 });
 
-test("an unowned accepted connection is split by connected and ended", { todo: "AC-1", timeout: 10_000 }, () => {
+test("an unowned accepted connection is split by connected and ended", { timeout: 10_000 }, () => {
   assert.equal(
     describe({
       accepted: [conn(), conn({ connected: true }), conn({ connected: true, ended: true })]
@@ -82,7 +82,7 @@ test("an unowned accepted connection is split by connected and ended", { todo: "
   );
 });
 
-test("the total is dialled plus accepted, and owned ones are left out of both", { todo: "AC-1", timeout: 10_000 }, () => {
+test("the total is dialled plus accepted, and owned ones are left out of both", { timeout: 10_000 }, () => {
   const ownedDialled = conn({ connected: true });
   const ownedAccepted = conn({ connected: true });
   const dialled = conn({ connected: true });
@@ -93,7 +93,7 @@ test("the total is dialled plus accepted, and owned ones are left out of both", 
   );
 });
 
-test("a connection in the destroyed-peer set that a peer owns is not counted", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a connection in the destroyed-peer set that a peer owns is not counted", { timeout: 10_000 }, () => {
   const c = conn({ connected: true });
   assert.equal(
     describe({ dialled: [c], owned: [c], dialledForDestroyed: [c] }),
@@ -101,7 +101,7 @@ test("a connection in the destroyed-peer set that a peer owns is not counted", {
   );
 });
 
-test("the clause accepts a WeakSet of destroyed-peer dials, which has no iterator", { todo: "AC-1", timeout: 10_000 }, () => {
+test("the clause accepts a WeakSet of destroyed-peer dials, which has no iterator", { timeout: 10_000 }, () => {
   const c = conn({ connected: true });
   const weak = new WeakSet([c]);
   assert.equal(
@@ -124,7 +124,7 @@ function fakeUtp() {
   };
 }
 
-test("the connect wrapper returns the connection the original made, with its arguments", { todo: "AC-1", timeout: 10_000 }, () => {
+test("the connect wrapper returns the connection the original made, with its arguments", { timeout: 10_000 }, () => {
   const utp = fakeUtp();
   trackDialledUtpConnections(utp);
   const c = utp.connect(4242, "10.0.0.1");
@@ -132,7 +132,7 @@ test("the connect wrapper returns the connection the original made, with its arg
   assert.deepEqual(c.args, [4242, "10.0.0.1"]);
 });
 
-test("the connect wrapper holds each connection it returned until it closes", { todo: "AC-1", timeout: 10_000 }, () => {
+test("the connect wrapper holds each connection it returned until it closes", { timeout: 10_000 }, () => {
   const utp = fakeUtp();
   const dialled = trackDialledUtpConnections(utp);
   const a = utp.connect(1, "10.0.0.1");
@@ -142,7 +142,7 @@ test("the connect wrapper holds each connection it returned until it closes", { 
   assert.deepEqual([...dialled], [b]);
 });
 
-test("the connect wrapper holds nothing after every connection has closed", { todo: "AC-1", timeout: 10_000 }, () => {
+test("the connect wrapper holds nothing after every connection has closed", { timeout: 10_000 }, () => {
   const utp = fakeUtp();
   const dialled = trackDialledUtpConnections(utp);
   const all = [1, 2, 3].map((n) => utp.connect(n, "10.0.0.1"));
@@ -150,7 +150,7 @@ test("the connect wrapper holds nothing after every connection has closed", { to
   assert.equal(dialled.size, 0);
 });
 
-test("wrapping the same module twice keeps one wrapper and one set", { todo: "AC-1", timeout: 10_000 }, () => {
+test("wrapping the same module twice keeps one wrapper and one set", { timeout: 10_000 }, () => {
   const utp = fakeUtp();
   const first = trackDialledUtpConnections(utp);
   const wrapped = utp.connect;

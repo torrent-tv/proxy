@@ -204,9 +204,13 @@ The speed in force changes when X's first piece closes (`EncodeRun.speedX` is
 ### 3.5 What the field log shows
 
 1. `encode-plan on <address>: start #154..#876 road #154, …` — each start and
-   move prints ` road #<n>`, or ` road end` for `+Infinity`. Fixed: the road
-   equals the `to` of the `encode-run #<from>..#<to>` line made from it; one
-   plan line per start, not a `start, start, start, stop, stop, move` cycle.
+   move prints ` road #<n>`, or ` road end` for `+Infinity`. Fixed: one plan
+   line per start, not a `start, start, start, stop, stop, move` cycle. For a
+   copied input whose stretch is prepared, the road equals the `to` of the
+   `encode-run #<from>..#<to>` line made from it. For a packet input the road
+   is `end`. For a start whose input is not prepared yet the road is `#<at>`,
+   the least the admission guarantees (§3.2), and the run's `to` may lie
+   later.
 2. A stop or move of a run whose `head` equals its `from` (it wrote nothing)
    appends to its reason, and so to its `encode-run stopped … (0 segment(s))`
    line (`EncodeRun.js:1076–1079`):

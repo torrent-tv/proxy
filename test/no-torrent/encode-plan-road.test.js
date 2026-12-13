@@ -140,8 +140,7 @@ function holdsStill({ runs, actions }) {
 const ADVANCED_MS = [0, 50, 100, 300, 1000, 5000];
 
 for (const state of STATES) {
-  test(`consecutive plans with unchanged inputs keep the three runs, logged state of ${state.date}`,
-    { todo: "AC-2" }, () => {
+  test(`consecutive plans with unchanged inputs keep the three runs, logged state of ${state.date}`, () => {
       for (const advanced of ADVANCED_MS) {
         const answer = planLogged(state, advanced, { roadFrom: (at) => at });
         assert.ok(holdsStill(answer),
@@ -157,16 +156,14 @@ for (const state of STATES) {
     assert.equal(holdsStill(answer), false, `the plan said: ${describe(answer.actions, answer.runs)}`);
   });
 
-  test(`a road that is not a number prices a start at its own number, logged state of ${state.date}`,
-    { todo: "AC-2" }, () => {
+  test(`a road that is not a number prices a start at its own number, logged state of ${state.date}`, () => {
       for (const unknown of [undefined, Number.NaN, "far"]) {
         const answer = planLogged(state, 300, { roadFrom: () => unknown });
         assert.ok(holdsStill(answer), `for ${String(unknown)} the plan said: ${describe(answer.actions, answer.runs)}`);
       }
     });
 
-  test(`a road before the start is taken as the start itself, logged state of ${state.date}`,
-    { todo: "AC-2" }, () => {
+  test(`a road before the start is taken as the start itself, logged state of ${state.date}`, () => {
       // max(at, roadFrom(at)): an answer below `at` reaches nothing past `at`.
       const answer = planLogged(state, 300, { roadFrom: () => 0 });
       assert.ok(holdsStill(answer), `the plan said: ${describe(answer.actions, answer.runs)}`);
@@ -180,8 +177,7 @@ for (const state of STATES) {
     assert.deepEqual(shape(unbounded), shape(absent));
   });
 
-  test(`a closed loop makes the film instead of cycling, logged state of ${state.date}`,
-    { todo: "AC-2" }, () => {
+  test(`a closed loop makes the film instead of cycling, logged state of ${state.date}`, () => {
       // Every start is made as the executor makes it: a one-segment run that
       // writes its segment and ends `firstByteWaitSec + 4 / speedX` seconds
       // after it starts. Plans come 70 ms apart, the logged spacing.
@@ -219,7 +215,7 @@ for (const state of STATES) {
     });
 }
 
-test("a start is priced to its own stretch: it carries the road it is given, cut at the stretch's end", { todo: "AC-2" }, () => {
+test("a start is priced to its own stretch: it carries the road it is given, cut at the stretch's end", () => {
   // #0..#1 are wanted and unmade, #2 is ready: the stretch from #0 ends at #1,
   // however far the input could reach (200).
   const coverage = new CoverageMap({ segmentCount: 10 });
@@ -241,7 +237,7 @@ test("a start is priced to its own stretch: it carries the road it is given, cut
     [{ from: 0, to: 1, road: 1 }]);
 });
 
-test("a start whose input reaches less than its stretch carries that road", { todo: "AC-2" }, () => {
+test("a start whose input reaches less than its stretch carries that road", () => {
   const coverage = new CoverageMap({ segmentCount: 10 });
   const actions = planEncoders({
     coverage,
@@ -260,7 +256,7 @@ test("a start whose input reaches less than its stretch carries that road", { to
     [{ from: 0, to: 9, road: 2 }]);
 });
 
-test("a start with no road given carries an unbounded one", { todo: "AC-2" }, () => {
+test("a start with no road given carries an unbounded one", () => {
   // `+Infinity` is the road of an input that is not one copied stretch.
   const coverage = new CoverageMap({ segmentCount: 10 });
   const actions = planEncoders({
@@ -303,28 +299,28 @@ function planSmallFilm({ ready = -1, live = [], maxRuns, firstByteWaitSec, roadF
     from: action.from, to: action.to, road: action.road }));
 }
 
-test("a road below the start is the start: a start is still placed there", { todo: "AC-2" }, () => {
+test("a road below the start is the start: a start is still placed there", () => {
   // max(at, roadFrom(at)): an answer of 0 for #3 reaches #3 and no more.
   assert.deepEqual(planSmallFilm({ ready: 2, maxRuns: 1, firstByteWaitSec: 0.12, roadFrom: () => 0 }),
     [{ type: "start", run: undefined, from: 3, to: 99, road: 3 }]);
 });
 
-test("a fresh encoder is priced to its road when the arrangements are enumerated: a run on made film is moved, not stopped and replaced", { todo: "AC-2" }, () => {
+test("a fresh encoder is priced to its road when the arrangements are enumerated: a run on made film is moved, not stopped and replaced", () => {
   assert.deepEqual(planSmallFilm({ ready: 2, live: [[0, 0]], maxRuns: 2, firstByteWaitSec: 0.12, roadFrom: (at) => at }),
     [{ type: "move", run: 0, from: 3, to: 99, road: 3 }]);
 });
 
-test("a start placed earlier in the same pass is priced to its road when the next gap is looked for", { todo: "AC-2" }, () => {
+test("a start placed earlier in the same pass is priced to its road when the next gap is looked for", () => {
   assert.deepEqual(planSmallFilm({ ready: 8, live: [[0, 0], [1, 1]], maxRuns: 2, firstByteWaitSec: 0.12, roadFrom: (at) => at }),
     [{ type: "move", run: 0, from: 9, to: 9, road: 9 }, { type: "move", run: 1, from: 10, to: 99, road: 10 }]);
 });
 
-test("a run moved away from its head is priced to the road of the place it is moved to", { todo: "AC-2" }, () => {
+test("a run moved away from its head is priced to the road of the place it is moved to", () => {
   assert.deepEqual(planSmallFilm({ live: [[3, 3], [4, 4]], maxRuns: 2, firstByteWaitSec: 0.12, roadFrom: (at) => at + 2 }),
     [{ type: "move", run: 1, from: 0, to: 2, road: 2 }, { type: "keep", run: 0, from: 3, to: 3, road: undefined }]);
 });
 
-test("a run standing on made film is offered the gap in front of it with that gap's road", { todo: "AC-2" }, () => {
+test("a run standing on made film is offered the gap in front of it with that gap's road", () => {
   // Left where it stands, #0 is made and the run is free to be kept; the two
   // starts are priced to #5 and #33, two numbers past each start.
   assert.deepEqual(planSmallFilm({ ready: 2, live: [[0, 0]], maxRuns: 3, firstByteWaitSec: 1.09, roadFrom: (at) => at + 2 }),
@@ -332,7 +328,7 @@ test("a run standing on made film is offered the gap in front of it with that ga
       { type: "keep", run: 0, from: 0, to: 0, road: undefined }]);
 });
 
-test("a stretch with no end is cut by the road alone", { todo: "AC-2" }, () => {
+test("a stretch with no end is cut by the road alone", () => {
   // No segment count is known, so the stretch from #0 has no end (`to` -1).
   assert.deepEqual(planSmallFilm({ maxRuns: 1, firstByteWaitSec: 0.12, roadFrom: (at) => at + 2, segmentCount: 0 })
     .map((action) => ({ type: action.type, from: action.from, road: action.road })),
@@ -375,7 +371,7 @@ function planMoveFromKeep(roadFrom) {
     .map((action) => ({ type: action.type, from: action.from, to: action.to, road: action.road }));
 }
 
-test("a move made from a keep carries its road: +Infinity with no roadFrom, spec requirement 1", { todo: "AC-2" }, () => {
+test("a move made from a keep carries its road: +Infinity with no roadFrom, spec requirement 1", () => {
   // The move of the run to #0..#49 is priced like a start at #0: no `roadFrom`
   // is an input that is not one copied stretch, `+Infinity`.
   assert.deepEqual(planMoveFromKeep(undefined), [
@@ -383,7 +379,7 @@ test("a move made from a keep carries its road: +Infinity with no roadFrom, spec
   ]);
 });
 
-test("a move made from a keep carries its road: the road of a start at its `from` with roadFrom (at) => at, spec requirement 1", { todo: "AC-2" }, () => {
+test("a move made from a keep carries its road: the road of a start at its `from` with roadFrom (at) => at, spec requirement 1", () => {
   // Every `move` the plan returns carries `roadFrom(from)` = `from`.
   // (A plan that keeps the run, as it may when its road reaches only #0, has no
   // such move and the loop checks nothing; the case below forces one.)
@@ -392,7 +388,7 @@ test("a move made from a keep carries its road: the road of a start at its `from
   }
 });
 
-test("a move made from a keep carries its road: #2 where roadFrom answers `at + 2`, spec requirement 1", { todo: "AC-2" }, () => {
+test("a move made from a keep carries its road: #2 where roadFrom answers `at + 2`, spec requirement 1", () => {
   // The move to #0..#49 is priced like a start at #0, whose stretch has no end:
   // road = roadFrom(0) = 2.
   assert.deepEqual(planMoveFromKeep((at) => at + 2), [

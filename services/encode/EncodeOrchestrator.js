@@ -90,6 +90,13 @@ export class EncodeOrchestrator {
 
   /** Output address to the runs on it. @type {Map<string, import("../encode/EncodeRun.js").EncodeRun[]>} */
   #runs = new Map();
+  /**
+   * What each run's plan was made from, by the run, so a stop can say whether
+   * the plan's inputs changed since (torrent-tv/meta#478).
+   *
+   * @type {WeakMap<object, object>}
+   */
+  #startedFrom = new WeakMap();
 
   /** Last state after an output has no registered run. @type {Map<string, string>} */
   #lastState = new Map();
@@ -257,6 +264,11 @@ export class EncodeOrchestrator {
    *   (`ProcessorBudget`); absent, both are unknown.
    * @param {() => void} [params.shortfallNoted] - Told each time who has the
    *   processor was decided, so the download can read `processorShortfall`.
+   * @param {(address: string, at: number) => number} [params.roadFrom] - How
+   *   far an encoder started at piece `at` of the output `address` can reach,
+   *   as a piece number. Answered by the input admission (`EncodeInputs.roadFrom`,
+   *   through `EncodeRuns`), which owns that fact; the plan prices every start
+   *   with it. Default `() => +Infinity`: an unbounded road.
    */
   constructor({
     maxRunsFor,
@@ -273,6 +285,7 @@ export class EncodeOrchestrator {
     admission = null,
     processor = null,
     shortfallNoted = null,
+    roadFrom = () => Number.POSITIVE_INFINITY,
     logger,
     now
   }) {
@@ -302,6 +315,11 @@ export class EncodeOrchestrator {
     // compute them from. Every run that then works refines it.
     this.startingSpeedFor = startingSpeedFor;
     this.makeRun = makeRun;
+    // How far a run started at a number on an output would be given input:
+    // `(address, at) => number`, answered by the input admission, which owns that
+    // fact (torrent-tv/meta#478). The plan prices a start with it. The default is
+    // `+Infinity`, which prices a start as reaching the film's end, as before.
+    this.roadFrom = typeof roadFrom === "function" ? roadFrom : () => Number.POSITIVE_INFINITY;
     this.segmentSeconds = segmentSeconds;
     this.logger = logger;
     this.now = typeof now === "function" ? now : Date.now;
@@ -1033,6 +1051,17 @@ export class EncodeOrchestrator {
     const costs = this.#costs.seconds();
     const refetchSecPerFilmSecond = this.refetchSecPerFilmSecond(address);
     const speedX = this.#speedOn(address, live);
+    // WHAT THIS PLAN WAS MADE FROM, kept with each run it starts so that a run
+    // stopped before it wrote anything can say whether the plan's inputs changed
+    // since (torrent-tv/meta#478). The ready count stands for the ready set.
+    const basis = {
+      windows: JSON.stringify(windows),
+      ready: coverage.stats().ready,
+      maxRuns,
+      speedX,
+      firstByteWaitSec: costs.firstByteWaitSec,
+      killCostSec: costs.killCostSec
+    };
     const actions = planEncoders({
       coverage,
       windows,
@@ -1058,6 +1087,10 @@ export class EncodeOrchestrator {
       // nothing observed.
       contentionPenaltyFor: (others) => contentionPenalty(others, this.contentionPenalties).penalty,
       speedX,
+      // The clock this class was given, so a run's age is read on one clock.
+      now: this.now(),
+      // HOW FAR A START REACHES is the input admission's fact, asked here.
+      roadFrom: (at) => this.roadFrom(address, at),
       // A START THE PAUSE RULE WOULD PAUSE AT ONCE IS NOT MADE: the encoder
       // would hold a process and its input for nothing. The plan returns it as
       // `hold`, and it is placed when the rule lets it go (`#placeHeldBack`).
@@ -1093,7 +1126,10 @@ export class EncodeOrchestrator {
     if (actions.some((action) => action.type !== "keep")) {
       this.logger.info(
         `encode-plan on ${address}: ` +
-        `${actions.map((action) => `${action.type} #${action.from ?? "?"}..#${action.to ?? "?"}`).join(", ")}` +
+        `${actions.map((action) => `${action.type} #${action.from ?? "?"}..#${action.to ?? "?"}` +
+          (action.type === "start" || action.type === "move"
+            ? ` road ${Number.isFinite(action.road) ? `#${action.road}` : "end"}`
+            : "")).join(", ")}` +
         ` [speed=${speedX.toFixed(2)}x firstByte=${costs.firstByteWaitSec.toFixed(2)}s ` +
         `kill=${costs.killCostSec.toFixed(2)}s refetch=${refetchSecPerFilmSecond.toFixed(3)}s/s ` +
         `maxRuns=${maxRuns} live=${live.length}]`
@@ -1114,7 +1150,7 @@ export class EncodeOrchestrator {
         continue;
       }
       if (action.type === "stop") {
-        this.#stop(action.run, action.because);
+        this.#stop(action.run, action.because, basis);
         continue;
       }
       if (action.type === "move") {
@@ -1122,12 +1158,12 @@ export class EncodeOrchestrator {
         // process starts — so a move is this one ending and another beginning
         // where the material is missing. Both halves are recorded as what they
         // are, which is why the ending of a moved run is not called normal.
-        this.#stop(action.run, action.because);
-        this.#start(address, action.from, action.to, action.because);
+        this.#stop(action.run, action.because, basis);
+        this.#start(address, action.from, action.to, action.because, basis);
         continue;
       }
       if (action.type === "start") {
-        this.#start(address, action.from, action.to, action.because);
+        this.#start(address, action.from, action.to, action.because, basis);
         continue;
       }
       // A run that stays keeps its claim current: the free stretch ahead of it
@@ -1210,8 +1246,9 @@ export class EncodeOrchestrator {
    * @param {number} from
    * @param {number} to
    * @param {string} because
+   * @param {object} [basis] - What the plan that commanded it was made from.
    */
-  #start(address, from, to, because) {
+  #start(address, from, to, because, basis) {
     // The encoder is built here and now: whoever builds one waits for nothing,
     // so it exists by the time this line returns. That is what makes the
     // stretch held from this instant — this class knows what it is making
@@ -1236,6 +1273,7 @@ export class EncodeOrchestrator {
     const onThisOutput = this.#runs.get(address) ?? [];
     onThisOutput.push(run);
     this.#runs.set(address, onThisOutput);
+    if (basis) this.#startedFrom.set(run, basis);
     // Nothing has to be un-proved when a run takes a stretch that has already
     // been written. A piece is only ever NAMED as served once it is closed, and
     // a run writing that number again writes under a working name until it
@@ -1392,9 +1430,38 @@ export class EncodeOrchestrator {
   /**
    * @param {object} run
    * @param {string} because
+   * @param {object} [basis] - What the plan that stops it is made from.
    */
-  #stop(run, because) {
-    run.stop(because);
+  #stop(run, because, basis) {
+    run.stop(basis && Number(run.head) === Number(run.from) ? `${because}${this.#unwrittenNote(run, basis)}` : because);
+  }
+
+  /**
+   * Said with the stop of a run that wrote nothing: whether anything the plan
+   * is made from changed since the plan started it, so a stop of a young run
+   * with unchanged inputs is one `grep` away (torrent-tv/meta#478).
+   *
+   * @param {object} run
+   * @param {object} now - The basis of the plan that stops it.
+   * @returns {string}
+   */
+  #unwrittenNote(run, now) {
+    const then = this.#startedFrom.get(run);
+    if (!then) {
+      return "; it wrote nothing, and the plan did not start it";
+    }
+    const changed = [];
+    if (then.windows !== now.windows) changed.push("windows");
+    if (then.ready !== now.ready) changed.push(`ready ${then.ready}→${now.ready}`);
+    if (then.maxRuns !== now.maxRuns) changed.push(`maxRuns ${then.maxRuns}→${now.maxRuns}`);
+    if (then.speedX !== now.speedX) changed.push(`speed ${then.speedX.toFixed(2)}x→${now.speedX.toFixed(2)}x`);
+    if (then.firstByteWaitSec !== now.firstByteWaitSec) {
+      changed.push(`firstByte ${then.firstByteWaitSec.toFixed(2)}s→${now.firstByteWaitSec.toFixed(2)}s`);
+    }
+    if (then.killCostSec !== now.killCostSec) changed.push(`kill ${then.killCostSec.toFixed(2)}s→${now.killCostSec.toFixed(2)}s`);
+    const age = Math.round(this.now() - run.startedAt);
+    return `; it wrote nothing in ${age}ms, and the plan's inputs since it started are ` +
+      (changed.length === 0 ? "unchanged" : `changed: ${changed.join(", ")}`);
   }
 
   /**

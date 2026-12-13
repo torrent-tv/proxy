@@ -713,15 +713,54 @@ penalty for a second encoder on the addon host is 1.98 — it takes very nearly
 all of the first's speed — and the objective keeps one; where a second is free it
 places three.
 
+## What a start is priced to reach
+
+The plan prices an encoder by the numbers it reaches in time: an encoder reaches
+a number only between where it stands and the end of its road. A live run's road
+is its own `to` when its end is fixed. A start is a run that does not exist yet,
+and for a copied (original) input the executor makes it only from a prepared
+input, which ends at the stretch that was admitted for it. The plan used to price
+every start, and every move away from a run's head, as reaching the film's end.
+The run that then existed was priced with its true, shorter road, so the next
+plan found moving or stopping it always scored better: with one-segment
+stretches a young run was stopped or moved before it wrote its segment and the
+decision was retaken on every plan (torrent-tv/meta#478, field 2026-12-12 and
+2026-12-13: `stopped=9835 complete=482` in one process).
+
+Now `planEncoders` asks `roadFrom(at)` and prices every start with the answer:
+
+| `roadFrom(at)` answers | road of the start |
+| --- | --- |
+| `+Infinity` (the default, and a packet input) | `+Infinity` |
+| a finite `r` | `min(max(at, r), end of the unmade, unclaimed stretch from at)` |
+| not a number | `at`, the least an original input is admitted with |
+
+The input admission owns the fact: `EncodeInputs.roadFrom(output, at)` answers the
+end of the stretch already prepared for a start at `at` (or at `at - 1`, the
+keyframe before), `at` where nothing is prepared, and `+Infinity` for a packet
+input. `EncodeRuns.roadFromAt(address, at)` finds the session of the address and
+bounds the answer by the recorded input failures, as a run's own start is. Neither
+creates a request or reserves memory. The plan keeps no copy; the orchestrator
+passes `roadFrom(address, at)` through.
+
+When the stretch is not yet prepared the price is its guaranteed lower bound,
+`at`, so what the input later turns out to be can only confirm the decision. The
+start and move actions carry the road they were priced with.
+
 ## What the log says when anything is placed or taken away
 
 ```
-encode-plan on <output>: start #58..#481, stop #?..#?
+encode-plan on <output>: start #58..#481 road #58, stop #?..#?
   [speed=4.45x firstByte=1.26s kill=0.04s refetch=0.000s/s maxRuns=2 live=1]
 ```
 
-Every action with its INTERVAL, which is what a run is, and then every term the
-decision was made from. Printed on any pass that does something — a session
+Every action with its INTERVAL, which is what a run is, and for a start and a
+move the road it was priced to reach (` road #<n>`, or ` road end` when
+unbounded). Per input kind: for a copied input whose stretch is prepared it
+equals the `to` of the `encode-run #<from>..#<to>` line made from it; for a
+packet input it is `end`; for a start whose input is not prepared yet it is
+`#<at>`, the least the admission guarantees, and the run's `to` may lie later.
+Then every term the decision was made from. Printed on any pass that does something — a session
 where nothing changes says nothing.
 
 The terms are there because an interval says WHAT was decided and only these say
@@ -733,6 +772,15 @@ so a recorded decision without the rate can be re-read and not recomputed. That
 is not hypothetical: the one-piece intervals of 2026-09-08 were diagnosed by
 substituting the rate from the speeds the session reported elsewhere — six
 different figures, none of which reproduced the answer the plan had given.
+
+A stop or move of a run that wrote nothing (its head is still its `from`) adds to
+its reason, and so to its `encode-run stopped ... (0 segment(s))` line,
+`; it wrote nothing in <age>ms, and the plan's inputs since it started are
+unchanged`, or `... are changed: <list>` naming each of `windows`,
+`ready <a>→<b>`, `maxRuns <a>→<b>`, `speed <a>x→<b>x`, `firstByte <a>s→<b>s` and
+`kill <a>s→<b>s` that differs. A run the plan did not start adds `; it wrote
+nothing, and the plan did not start it`. The ready count stands for the ready
+set, so a set that lost one number and gained another reads unchanged.
 
 A zero in `firstByte`, `kill` or `refetch` is a measurement nobody has taken, not
 a free operation. It is printed so that reading it as free is a choice.

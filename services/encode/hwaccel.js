@@ -21,6 +21,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -172,7 +173,7 @@ function v4l2m2mDescriptor() {
  * @param {number} [timeoutMs=12000]
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
-export function runFfmpeg(ffmpegBin, args, timeoutMs = 12000) {
+export function runFfmpeg(ffmpegBin, args, timeoutMs = 12000, startupProcesses) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -186,8 +187,9 @@ export function runFfmpeg(ffmpegBin, args, timeoutMs = 12000) {
       resolve({ code, stdout, stderr });
     };
     try {
-      child = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    } catch {
+      child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    } catch (error) {
+      if (startupProcesses?.signal.aborted) throw error;
       finish(-1);
       return;
     }
@@ -312,7 +314,8 @@ function buildEncoderTestArgs(descriptor, segmentDurationSec, outDir) {
  * @param {string} outDir
  * @returns {Promise<boolean>}
  */
-export async function verifySegmentsDecodeCleanly(ffmpegBin, outDir) {
+export async function verifySegmentsDecodeCleanly(ffmpegBin, outDir, startupProcesses) {
+  startupProcesses?.signal.throwIfAborted();
   let files;
   try {
     files = readdirSync(outDir).filter((n) => /^seg-\d+\.m4s$/.test(n));
@@ -330,8 +333,10 @@ export async function verifySegmentsDecodeCleanly(ffmpegBin, outDir) {
   const result = await runFfmpeg(
     ffmpegBin,
     ["-hide_banner", "-loglevel", "error", "-i", path.join(outDir, "index.m3u8"), "-f", "null", "-"],
-    12000
+    12000,
+    startupProcesses
   );
+  startupProcesses?.signal.throwIfAborted();
   return result.code === 0 && result.stderr.trim().length === 0;
 }
 
@@ -343,11 +348,12 @@ export async function verifySegmentsDecodeCleanly(ffmpegBin, outDir) {
  * @param {{ ffmpegBin: string, logger?: { info: (m: string) => void, warn: (m: string) => void }, segmentDurationSec?: number }} options
  * @returns {Promise<VideoEncoderDescriptor>}
  */
-export async function detectVideoEncoder({ ffmpegBin, logger, segmentDurationSec = 4 }) {
+export async function detectVideoEncoder({ ffmpegBin, logger, segmentDurationSec = 4, startupProcesses }) {
   const log = logger ?? { info: () => {}, warn: () => {} };
   const software = softwareDescriptor();
 
-  const { code, stdout } = await runFfmpeg(ffmpegBin, ["-hide_banner", "-encoders"], 10000);
+  const { code, stdout } = await runFfmpeg(ffmpegBin, ["-hide_banner", "-encoders"], 10000, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   if (code !== 0) {
     log.warn("hwaccel: could not list ffmpeg encoders; using software libx264");
     return software;
@@ -375,24 +381,29 @@ export async function detectVideoEncoder({ ffmpegBin, logger, segmentDurationSec
   }
 
   for (const candidate of candidates) {
+    startupProcesses?.signal.throwIfAborted();
     const dir = mkdtempSync(path.join(os.tmpdir(), "tt-hwtest-"));
     let ok = false;
     try {
       const encoded = await runFfmpeg(
         ffmpegBin,
         buildEncoderTestArgs(candidate, segmentDurationSec, dir),
-        25000
+        25000,
+        startupProcesses
       );
+      startupProcesses?.signal.throwIfAborted();
       if (encoded.code === 0) {
-        ok = await verifySegmentsDecodeCleanly(ffmpegBin, dir);
+        ok = await verifySegmentsDecodeCleanly(ffmpegBin, dir, startupProcesses);
       }
     } finally {
+      if (startupProcesses?.signal.aborted) await startupProcesses.waitForChildren();
       try {
         rmSync(dir, { recursive: true, force: true });
       } catch {
         // best effort
       }
     }
+    startupProcesses?.signal.throwIfAborted();
     if (ok) {
       log.info(
         `hwaccel: using hardware encoder ${candidate.name}` +
@@ -416,9 +427,10 @@ export async function detectVideoEncoder({ ffmpegBin, logger, segmentDurationSec
  * @param {{ ffmpegBin: string, logger?: { info: (m: string) => void, warn: (m: string) => void } }} options
  * @returns {Promise<boolean>}
  */
-export async function detectTonemapSupport({ ffmpegBin, logger }) {
+export async function detectTonemapSupport({ ffmpegBin, logger, startupProcesses }) {
   const log = logger ?? { info: () => {}, warn: () => {} };
-  const { code, stdout } = await runFfmpeg(ffmpegBin, ["-hide_banner", "-filters"], 10000);
+  const { code, stdout } = await runFfmpeg(ffmpegBin, ["-hide_banner", "-filters"], 10000, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   if (code !== 0) {
     log.warn("hwaccel: could not list ffmpeg filters; HDR tone mapping disabled");
     return false;
@@ -607,7 +619,8 @@ function parseClipCharacteristics(stderr) {
  * @returns {Promise<Map<number, number> | null>} Penalties by how many other
  *   jobs were running, or null when the readings could not be taken.
  */
-export async function benchmarkContention({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR, upTo = 2 }) {
+export async function benchmarkContention({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR, upTo = 2, startupProcesses }) {
+  const signal = startupProcesses?.signal;
   const log = logger ?? { info: () => {}, warn: () => {} };
   // The cheapest clip in the set: this measures the MACHINE's behaviour under
   // company, not the clip's own cost, so the smallest one says it soonest.
@@ -616,13 +629,15 @@ export async function benchmarkContention({ ffmpegBin, logger, clipsDir = CALIBR
   // Lifted once and decoded three times from the same bytes. Lifting it again
   // for every reading cost three process starts on a path that is awaited
   // before the proxy's tunnel opens, for a remux whose result had not changed.
-  const streams = await extractFamilyStreams(ffmpegBin, [clip], "h264");
+  const streams = await extractFamilyStreams(ffmpegBin, [clip], "h264", startupProcesses);
+  signal?.throwIfAborted();
   const stream = streams?.[0];
   if (!stream) {
     log.warn("hwaccel: contention could not be measured; costs will be added as though jobs were independent");
     return null;
   }
-  const alone = await decodePipedStream(ffmpegBin, stream, log);
+  const alone = await decodePipedStream(ffmpegBin, stream, log, null, startupProcesses);
+  signal?.throwIfAborted();
   if (!alone?.speed) {
     log.warn("hwaccel: contention could not be measured; costs will be added as though jobs were independent");
     return null;
@@ -633,23 +648,31 @@ export async function benchmarkContention({ ffmpegBin, logger, clipsDir = CALIBR
   const load = [];
   try {
     for (let others = 1; others <= Math.max(1, upTo); others += 1) {
-      load.push(
-        spawn(
-          ffmpegBin,
-          [
-            "-hide_banner", "-loglevel", "error", "-nostats",
-            "-stream_loop", "-1", "-i", clip,
-            "-an", "-c:v", "libx264", "-preset", "fast", "-f", "null", "-"
-          ],
-          { stdio: ["ignore", "ignore", "ignore"], windowsHide: true }
-        )
+      signal?.throwIfAborted();
+      const child = (startupProcesses?.spawn ?? spawn)(
+        ffmpegBin,
+        [
+          "-hide_banner", "-loglevel", "error", "-nostats",
+          "-stream_loop", "-1", "-i", clip,
+          "-an", "-c:v", "libx264", "-preset", "fast", "-f", "null", "-"
+        ],
+        { stdio: ["ignore", "ignore", "ignore"], windowsHide: true }
       );
+      if (startupProcesses) {
+        // The scope keeps tracking the background load until close.
+        child.on("error", error => log.warn(`hwaccel: contention load failed: ${error.message}`));
+      }
+      load.push(child);
       // Let the encoder reach its own speed before reading anything: an encode
       // measured in its first moments is measuring the process starting.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 2_000);
-      });
-      const withCompany = await decodePipedStream(ffmpegBin, stream, log);
+      try {
+        await delay(2_000, undefined, { signal });
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw error;
+      }
+      const withCompany = await decodePipedStream(ffmpegBin, stream, log, null, startupProcesses);
+      signal?.throwIfAborted();
       if (withCompany?.speed) {
         beside.push({ others, speed: withCompany.speed });
       }
@@ -679,13 +702,16 @@ export async function benchmarkContention({ ffmpegBin, logger, clipsDir = CALIBR
   return penalties;
 }
 
-export async function benchmarkDecodeCost({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR, processorCores = null }) {
+export async function benchmarkDecodeCost({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR, processorCores = null, startupProcesses }) {
+  const signal = startupProcesses?.signal;
+  signal?.throwIfAborted();
   const log = logger ?? { info: () => {}, warn: () => {} };
   const startedAllAt = Date.now();
   /** @type {Record<string, { pixelTerm: number, bitrateTerm: number, constantTerm: number }>} */
   const families = {};
   for (const [family, clips] of Object.entries(CALIBRATION_SETS)) {
-    const fitted = await fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processorCores });
+    const fitted = await fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processorCores, startupProcesses });
+    signal?.throwIfAborted();
     if (fitted) {
       families[family] = fitted;
     }
@@ -724,7 +750,7 @@ export async function benchmarkDecodeCost({ ffmpegBin, logger, clipsDir = CALIBR
  * @param {{ ffmpegBin: string, log: { info: Function, warn: Function }, clipsDir: string, family: string, clips: string[], processorCores?: number | null }} params
  * @returns {Promise<{ pixelTerm: number, bitrateTerm: number, constantTerm: number } | null>}
  */
-async function fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processorCores = null }) {
+async function fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processorCores = null, startupProcesses }) {
   const startedAllAt = Date.now();
   /** @type {Array<{ megapixelsPerSecond: number, megabitsPerSecond: number, costSecondsPerSecond: number }>} */
   const samples = [];
@@ -734,8 +760,10 @@ async function fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processor
   const streams = await extractFamilyStreams(
     ffmpegBin,
     clips.map((clip) => path.join(clipsDir, clip)),
-    family
+    family,
+    startupProcesses
   );
+  startupProcesses?.signal.throwIfAborted();
   if (!streams) {
     log.warn(
       `hwaccel: ${family} cannot be lifted out of its container — no elementary-stream form is mapped for it, ` +
@@ -745,7 +773,8 @@ async function fitOneFamily({ ffmpegBin, log, clipsDir, family, clips, processor
   }
   for (const [index, clip] of clips.entries()) {
     const stream = streams[index];
-    const measured = stream ? await decodePipedStream(ffmpegBin, stream, log, processorCores) : null;
+    const measured = stream ? await decodePipedStream(ffmpegBin, stream, log, processorCores, startupProcesses) : null;
+    startupProcesses?.signal.throwIfAborted();
     if (!measured?.speed) {
       log.warn(
         `hwaccel: decode benchmark "${clip}" said nothing; ${family} not measured` +
@@ -864,7 +893,8 @@ const EXTRACT_TIMEOUT_MS = 20_000;
  * @returns {Promise<Array<{ bytes: Buffer, demuxer: string, megapixelsPerSecond: number, megabitsPerSecond: number, fps: number } | null> | null>}
  *   One entry per clip, in order; null when the family cannot be lifted at all.
  */
-async function extractFamilyStreams(ffmpegBin, clipPaths, family) {
+async function extractFamilyStreams(ffmpegBin, clipPaths, family, startupProcesses) {
+  startupProcesses?.signal.throwIfAborted();
   const shape = ELEMENTARY_BY_FAMILY[family];
   // A family with no mapping is a hard failure, not a silent fallback to
   // H.264's filter: finding that out as "the clip failed" would send the
@@ -873,17 +903,18 @@ async function extractFamilyStreams(ffmpegBin, clipPaths, family) {
     return null;
   }
   const workDir = await mkdtemp(path.join(os.tmpdir(), "ttv-calibration-"));
-  const outputs = clipPaths.map((_, index) => path.join(workDir, `stream-${index}.${shape.muxer}`));
-  /** @type {string[]} */
-  const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-y"];
-  for (const clipPath of clipPaths) {
-    args.push("-i", clipPath);
-  }
-  for (const [index, output] of outputs.entries()) {
-    args.push("-map", `${index}:v:0`, "-c:v", "copy", ...(shape.filter ? ["-bsf:v", shape.filter] : []), "-f", shape.muxer, output);
-  }
-  const stderr = await runCapturingStderr(ffmpegBin, args, EXTRACT_TIMEOUT_MS);
   try {
+    const outputs = clipPaths.map((_, index) => path.join(workDir, `stream-${index}.${shape.muxer}`));
+    /** @type {string[]} */
+    const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-y"];
+    for (const clipPath of clipPaths) {
+      args.push("-i", clipPath);
+    }
+    for (const [index, output] of outputs.entries()) {
+      args.push("-map", `${index}:v:0`, "-c:v", "copy", ...(shape.filter ? ["-bsf:v", shape.filter] : []), "-f", shape.muxer, output);
+    }
+    const stderr = await runCapturingStderr(ffmpegBin, args, EXTRACT_TIMEOUT_MS, startupProcesses);
+    startupProcesses?.signal.throwIfAborted();
     if (stderr === null) {
       return null;
     }
@@ -919,6 +950,7 @@ async function extractFamilyStreams(ffmpegBin, clipPaths, family) {
       };
     }));
   } finally {
+    if (startupProcesses?.signal.aborted) await startupProcesses.waitForChildren();
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -960,7 +992,7 @@ function splitInputBlocks(stderr, count) {
  * @param {number} timeoutMs
  * @returns {Promise<string | null>}
  */
-function runCapturingStderr(ffmpegBin, args, timeoutMs) {
+function runCapturingStderr(ffmpegBin, args, timeoutMs, startupProcesses) {
   return new Promise((resolve) => {
     let stderr = "";
     let settled = false;
@@ -980,7 +1012,7 @@ function runCapturingStderr(ffmpegBin, args, timeoutMs) {
     };
     const timer = setTimeout(() => settle(null), timeoutMs);
     try {
-      child = spawn(ffmpegBin, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+      child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     } catch {
       settle(null);
       return;
@@ -1002,7 +1034,7 @@ function runCapturingStderr(ffmpegBin, args, timeoutMs) {
  * @param {number | null} [processorCores] - The cores this process may use, for `freeShareDuring`.
  * @returns {Promise<{ speed: number, windowSec: number, megapixelsPerSecond: number, megabitsPerSecond: number } | null>}
  */
-function decodePipedStream(ffmpegBin, stream, log = { info: () => {}, warn: () => {} }, processorCores = null) {
+function decodePipedStream(ffmpegBin, stream, log = { info: () => {}, warn: () => {} }, processorCores = null, startupProcesses) {
   return new Promise((resolve) => {
     const args = [
       "-hide_banner", "-loglevel", "error", "-nostats",
@@ -1060,6 +1092,10 @@ function decodePipedStream(ffmpegBin, stream, log = { info: () => {}, warn: () =
       } catch {
         // already gone
       }
+      if (startupProcesses?.signal.aborted) {
+        resolve(null);
+        return;
+      }
       // The first sample still carries the startup — it reports whatever was
       // processed while the process was coming up. Everything is measured from
       // the second onwards.
@@ -1109,7 +1145,7 @@ function decodePipedStream(ffmpegBin, stream, log = { info: () => {}, warn: () =
     };
     const timer = setTimeout(() => void finish(), DECODE_WINDOW_MAX_MS);
     try {
-      child = spawn(ffmpegBin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       clearTimeout(timer);
       settled = true;
@@ -1426,7 +1462,7 @@ export function slopeOf(samples, minimumWindowSec = ENCODE_BENCHMARK_WINDOW_SEC)
  *
  * @returns {Promise<{ speed: number, measuredSpeed: number, freeShare: number | null } | null>}
  */
-export function measureEncodeSlope(ffmpegBin, encoder, rung, rawFramesPath, frame = { width: BENCHMARK_REF_W, height: BENCHMARK_REF_H }, processorCores = null) {
+export function measureEncodeSlope(ffmpegBin, encoder, rung, rawFramesPath, frame = { width: BENCHMARK_REF_W, height: BENCHMARK_REF_H }, processorCores = null, startupProcesses) {
   const cpuBound = encoder?.kind === "software";
   return new Promise((resolve) => {
     const args = [
@@ -1472,7 +1508,7 @@ export function measureEncodeSlope(ffmpegBin, encoder, rung, rawFramesPath, fram
         } catch {
           // already gone
         }
-        if (value === null) {
+        if (value === null || startupProcesses?.signal.aborted) {
           resolve(null);
           return;
         }
@@ -1482,7 +1518,7 @@ export function measureEncodeSlope(ffmpegBin, encoder, rung, rawFramesPath, fram
     };
     const timer = setTimeout(() => finish(null), ENCODE_BENCHMARK_TIMEOUT_MS);
     try {
-      child = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       finish(null);
       return;
@@ -1538,7 +1574,9 @@ export function measureEncodeSlope(ffmpegBin, encoder, rung, rawFramesPath, fram
  * @param {{ info: (m: string) => void, warn: (m: string) => void }} log
  * @returns {Promise<string | null>} Path to the raw frames, or null.
  */
-export async function decodeToRawFrames(ffmpegBin, log, frame = { width: BENCHMARK_REF_W, height: BENCHMARK_REF_H }) {
+export async function decodeToRawFrames(ffmpegBin, log, frame = { width: BENCHMARK_REF_W, height: BENCHMARK_REF_H }, startupProcesses) {
+  const signal = startupProcesses?.signal;
+  signal?.throwIfAborted();
   // A benchmark may leave a host unmeasured; it may never stop it from
   // starting. Before this the temp directory was made outside any guard, so a
   // read-only or missing TMPDIR rejected the promise that starts the proxy.
@@ -1552,37 +1590,46 @@ export async function decodeToRawFrames(ffmpegBin, log, frame = { width: BENCHMA
     );
     return null;
   }
-  const rawPath = path.join(directory, "frames.yuv");
-  const args = [
-    "-hide_banner", "-loglevel", "error",
-    "-stream_loop", "-1",
-    "-i", path.join(CALIBRATION_DIR, CALIBRATION_REFERENCE_CLIP),
-    "-frames:v", String(rawFrameCountFor(frame)),
-    "-vf", `scale=${frame.width}:${frame.height},fps=${TRANSCODE_FPS}`,
-    "-an", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-y", rawPath
-  ];
-  const { code } = await runFfmpeg(ffmpegBin, args, 30000);
-  const expectedBytes = frame.width * frame.height * 1.5 * rawFrameCountFor(frame);
-  let written = 0;
+  let transferred = false;
   try {
-    written = statSync(rawPath).size;
-  } catch {
-    written = 0;
-  }
-  if (code !== 0 || written < expectedBytes * 0.9) {
-    log.warn(
-      "hwaccel: could not decode the calibration clip for the preset benchmark " +
-      `(${written} of ~${Math.round(expectedBytes)} bytes); presets unmeasured, ` +
-      "so no quality rung will be refused on this host"
-    );
+    const rawPath = path.join(directory, "frames.yuv");
+    const args = [
+      "-hide_banner", "-loglevel", "error",
+      "-stream_loop", "-1",
+      "-i", path.join(CALIBRATION_DIR, CALIBRATION_REFERENCE_CLIP),
+      "-frames:v", String(rawFrameCountFor(frame)),
+      "-vf", `scale=${frame.width}:${frame.height},fps=${TRANSCODE_FPS}`,
+      "-an", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-y", rawPath
+    ];
+    const { code } = await runFfmpeg(ffmpegBin, args, 30000, startupProcesses);
+    signal?.throwIfAborted();
+    const expectedBytes = frame.width * frame.height * 1.5 * rawFrameCountFor(frame);
+    let written = 0;
     try {
-      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      written = statSync(rawPath).size;
     } catch {
-      // A temp directory the operating system will clear; not worth a start-up.
+      written = 0;
     }
-    return null;
+    if (code !== 0 || written < expectedBytes * 0.9) {
+      log.warn(
+        "hwaccel: could not decode the calibration clip for the preset benchmark " +
+        `(${written} of ~${Math.round(expectedBytes)} bytes); presets unmeasured, ` +
+        "so no quality rung will be refused on this host"
+      );
+      return null;
+    }
+    transferred = true;
+    return rawPath;
+  } finally {
+    if (!transferred) {
+      if (signal?.aborted) await startupProcesses.waitForChildren();
+      try {
+        rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      } catch {
+        // A temp directory the operating system will clear; not worth a start-up.
+      }
+    }
   }
-  return rawPath;
 }
 
 /**
@@ -1784,14 +1831,15 @@ export function chooseSoftwareEncodeSettings(benchmark, ceiling, outputFps, cost
  *   the reading could not be taken. Null means unmeasured and is never a
  *   substitute for a number.
  */
-export async function benchmarkCopySpeed({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR }) {
+export async function benchmarkCopySpeed({ ffmpegBin, logger, clipsDir = CALIBRATION_DIR, startupProcesses }) {
   const log = logger ?? { info: () => {}, warn: () => {} };
   const startedAt = Date.now();
   // The largest clip in the set. A copy moves BYTES, so what it can do is a
   // statement about the biggest pictures this host will be asked to pass
   // through, and the small ones are covered by the same figure.
   const clip = path.join(clipsDir, "cal-h264-1080-hi.mp4");
-  const speed = await measureCopySlope(ffmpegBin, clip);
+  const speed = await measureCopySlope(ffmpegBin, clip, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   if (!(speed > 0)) {
     log.warn("hwaccel: copying could not be measured; a copied picture will be planned from its own run instead");
     return null;
@@ -1810,7 +1858,7 @@ export async function benchmarkCopySpeed({ ffmpegBin, logger, clipsDir = CALIBRA
  * @param {string} filePath
  * @returns {Promise<number | null>}
  */
-function measureCopySlope(ffmpegBin, filePath) {
+function measureCopySlope(ffmpegBin, filePath, startupProcesses) {
   return new Promise((resolve) => {
     const args = [
       "-hide_banner", "-loglevel", "error", "-nostats",
@@ -1850,7 +1898,7 @@ function measureCopySlope(ffmpegBin, filePath) {
     };
     const timer = setTimeout(() => finish(null), ENCODE_BENCHMARK_TIMEOUT_MS);
     try {
-      child = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       finish(null);
       return;

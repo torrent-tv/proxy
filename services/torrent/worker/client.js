@@ -24,6 +24,7 @@ import { Command, Event } from "./protocol.js";
 import { openCompletedInputFile } from "./completed-input-file.js";
 
 const WORKER_URL = new URL("./worker.js", import.meta.url);
+const makeWorker = (filename, options) => new Worker(filename, options);
 /**
  * How long a shutdown waits for the thread to end by itself before forcing it.
  *
@@ -82,6 +83,8 @@ export class TorrentWorkerClient {
    * five crashes produced no line in the log.
    */
   #stopping = false;
+  #ended = false;
+  #destroying;
   #caller;
   /** Receive-side handles for in-flight reads, keyed by request id. */
   #reads = new Map();
@@ -140,11 +143,12 @@ export class TorrentWorkerClient {
   #onWaitTrace;
 
   /**
-   * @param {{ memoryBytes?: number, stateDir?: string, onPiecesArrived?: (event: object) => void }} [options]
+   * @param {{ memoryBytes?: number, stateDir?: string, onPiecesArrived?: (event: object) => void,
+   *   createWorker?: typeof makeWorker, onEnded?: (code: number) => void }} [options]
    */
   constructor({ memoryBytes, stateDir, heapSnapshots = false, onPiecesArrived, onSourceForgotten, onHoldingsChanged,
-    onWaitTrace } = {}) {
-    this.#worker = new Worker(fileURLToPath(WORKER_URL), {
+    onWaitTrace, createWorker = makeWorker, onEnded } = {}) {
+    this.#worker = createWorker(fileURLToPath(WORKER_URL), {
       // `stateDir` travels because the worker writes heap snapshots of its own
       // isolate there. It cannot choose a directory any other way: a worker may
       // not change the process's working directory, and the isolate that has
@@ -158,6 +162,9 @@ export class TorrentWorkerClient {
     this.#onWaitTrace = onWaitTrace ?? (() => undefined);
 
     this.#worker.on("message", (message) => {
+      if (this.#caller.closedReason) {
+        return;
+      }
       // A failed read must fail its stream. This is checked BEFORE the caller
       // sees the message: until 2.9.76 nothing here handled a read error at
       // all, so the worker's report was dropped as unknown, and because the
@@ -226,7 +233,9 @@ export class TorrentWorkerClient {
             // bytes, which for a response body means the socket write has
             // completed.
             reader.push(view, () => {
-              this.#worker.postMessage({ type: Event.FRAGMENT_DONE, id: message.id });
+              if (!this.#caller.closedReason) {
+                this.#worker.postMessage({ type: Event.FRAGMENT_DONE, id: message.id });
+              }
             });
             break;
           }
@@ -301,23 +310,20 @@ export class TorrentWorkerClient {
       this.#failEverythingOutstanding(new Error("Torrent worker stopped unexpectedly."));
     });
 
-    // A worker that ENDS was, until now, not noticed at all: only `message` and
-    // `error` were listened for. So when the thread went away the proxy simply
-    // stopped, the log ended mid-sentence, and nothing said whether we had
-    // asked for it — which is precisely the reading that was missing on
-    // 2026-08-21, when a core dump showed the thread faulting inside
-    // `Environment::CleanupHandles` and there was no way to tell our own
-    // shutdown from the thread ending on its own.
-    this.#worker.on("exit", (code) => {
+    this.#worker.once("exit", (code) => {
+      this.#ended = true;
+      this.#failEverythingOutstanding(new Error(
+        this.#stopping ? "Torrent worker ended." : "Torrent worker ended unexpectedly."
+      ));
       if (this.#stopping) {
         logger.info(`torrent-worker: thread ended as asked (code ${code})`);
         return;
       }
-      logger.error(
-        `torrent-worker: thread ended on its own with code ${code} — nobody asked it to. ` +
-        "Everything waiting on it is failed; the proxy has no torrent client until it is rebuilt."
-      );
-      this.#failEverythingOutstanding(new Error("Torrent worker ended unexpectedly."));
+      if (onEnded) {
+        onEnded(code);
+      } else {
+        logger.error(`torrent-worker: thread ended on its own with code ${code}`);
+      }
     });
   }
 
@@ -335,7 +341,7 @@ export class TorrentWorkerClient {
    * @param {Error} reason
    */
   #failEverythingOutstanding(reason) {
-    this.#caller.rejectAll(reason);
+    this.#caller.close(reason);
     for (const [, read] of this.#reads) {
       read.fail(reason);
     }
@@ -344,6 +350,7 @@ export class TorrentWorkerClient {
       reader.fail(reason);
     }
     this.#fragmentReaders.clear();
+    this.#lastPieceByRead.clear();
   }
 
   /**
@@ -560,6 +567,10 @@ export class TorrentWorkerClient {
         this.#lastPieceByRead.delete(readId);
       }
     });
+    if (this.#caller.closedReason) {
+      receive.fail(this.#caller.closedReason);
+      return receive.stream;
+    }
     this.#reads.set(readId, receive);
 
     // The worker replies to READ_RANGE only once the body is fully sent; a
@@ -591,6 +602,9 @@ export class TorrentWorkerClient {
    * @returns {{ [Symbol.asyncIterator]: () => AsyncGenerator<{ bytes: Uint8Array, release: () => void }>, cancel: () => void } | null}
    */
   createFragmentReader({ sourceKey, fileIndex, start = null, end = null }) {
+    if (this.#caller.closedReason) {
+      return null;
+    }
     const readId = this.#caller.nextId();
     /** @type {{ bytes: Uint8Array, release: () => void }[]} */
     const queue = [];
@@ -820,13 +834,15 @@ export class TorrentWorkerClient {
     return this.spilledBytes;
   }
 
-  async destroyAll() {
-    this.#stopping = true;
-    try {
-      await this.#caller.call(Command.DESTROY_ALL, {});
-    } catch {
-      // Already gone — the wait below settles either way.
+  destroyAll() {
+    if (this.#ended) {
+      return Promise.resolve();
     }
+    return this.#destroying ??= this.#destroyWorker();
+  }
+
+  #destroyWorker() {
+    this.#stopping = true;
     // Let the thread END rather than tearing it down under itself.
     //
     // `terminate()` frees the environment immediately, with the handle
@@ -839,16 +855,23 @@ export class TorrentWorkerClient {
     //
     // `terminate()` stays as the bounded fallback, because a shutdown that
     // hangs is worse than one that is forced.
-    await new Promise((resolve) => {
+    const exited = new Promise((resolve) => {
       const timer = setTimeout(() => {
         logger.warn("torrent-worker: thread did not end in 5s; terminating it");
-        void this.#worker.terminate().finally(resolve);
+        void this.#worker.terminate().catch((error) => {
+          logger.error(`torrent-worker: thread termination failed: ${error.message}`);
+        }).finally(resolve);
       }, WORKER_EXIT_GRACE_MS);
       this.#worker.once("exit", () => {
         clearTimeout(timer);
         resolve();
       });
     });
+    // The thread can exit before it acknowledges destroy or without replying.
+    // In either case the exit listener settles shutdown, with the timer above
+    // also covering a worker that neither replies nor exits.
+    void this.#caller.call(Command.DESTROY_ALL).catch(() => undefined);
+    return exited;
   }
 }
 

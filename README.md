@@ -297,6 +297,7 @@ npm start -- --server-url http://localhost:3000
 | `--server-url` | — | **(Required)** Base URL of the registry server |
 | `--host` | `127.0.0.1` | Bind host |
 | `--port` | `9090` | Preferred local port (auto-increments if taken) |
+| `--strict-port` | off | Fail startup if the requested local port is unavailable |
 | `--public-base-url` | — | Externally reachable base URL advertised to registry |
 | `--id` | auto | Stable proxy client ID |
 | `--name` | hostname | Display name in registry |

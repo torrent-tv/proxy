@@ -82,6 +82,7 @@ import { measureHost } from "./services/encode/measure-host.js";
 import { logger } from "./utils/logger.js";
 import { completedFilesRoot } from "./services/storage/files/CompletedFiles.js";
 import { startPlayback } from "./services/server/start-playback.js";
+import { installFatalHttpClose } from "./services/server/proxy-shutdown.js";
 import { startupCpuProfile } from "./services/storage/cpu-profile.js";
 import { startProcessorReport } from "./services/storage/processor-report.js";
 import { processorBound } from "./services/storage/machine-processor.js";
@@ -108,22 +109,31 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @typedef {Object} ProxyServerOptions
  * @property {string}  host           - Bind host (e.g. "127.0.0.1" or "0.0.0.0").
  * @property {number}  port           - Preferred listen port.
+ * @property {boolean} [strictPort]   - Bind only the requested port.
  * @property {boolean} transcodeAudio - Whether HLS audio transcoding is enabled.
  * @property {string}  ffmpegBin      - Path to the ffmpeg executable.
  * @property {string}  ffprobeBin     - Path to the ffprobe executable chosen at startup (`services/media/ffprobe-selection.js`).
  * @property {number}  [memoryBytes]  - Per-torrent budget for pieces held in memory (undefined = store default).
  * @property {string}  [segmentFormat] - HLS output container: "fmp4" (default) or "mpegts".
  * @property {string}  [stateDir] - Where to keep what this host has measured about itself.
+ * @property {() => string | null} [getHealthReason] - The latched process liveness failure.
+ * @property {() => boolean} [isShuttingDown] - Whether process shutdown has started.
+ * @property {() => void} [onManagedStartup] - Called before allocating resources that shutdown must close.
+ * @property {(code: number) => void} [onWorkerEnded] - Notified of an unplanned worker exit.
+ * @property {(filename: string, options: import("node:worker_threads").WorkerOptions) => import("node:worker_threads").Worker} [createWorker]
  */
 
 /**
  * Create, configure, and start the proxy HTTP server.
  *
  * @param {ProxyServerOptions} options
- * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number }>}
+ * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
  */
 export async function startProxyServer({
   host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, diagnostics, budgetPolicy,
+  getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
+  isShuttingDown = () => false,
+  strictPort = false,
   deliverySink = false,
   // Whether a memory high-water earns a heap snapshot (`--heap-snapshots`).
   heapSnapshots = false,
@@ -146,6 +156,7 @@ export async function startProxyServer({
     // receives torrent source payloads that may be arbitrarily large.
     bodyLimit: 256 * 1024 * 1024 // 256 MB
   });
+  installFatalHttpClose(app, getHealthReason);
   const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });
   waitTrace.install(app);
 
@@ -155,12 +166,14 @@ export async function startProxyServer({
       policy: "cross-origin"
     }
   });
+  if (isShuttingDown()) return app.close().then(() => null);
   await app.register(fastifyCors, {
     origin: true,
     methods: ["GET", "POST", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Range", "X-Ttv-Wait-Trace", "X-Ttv-Wait-Attempt", "X-Ttv-Wait-Operation",
       "X-Ttv-Wait-Process"]
   });
+  if (isShuttingDown()) return app.close().then(() => null);
 
   // Allow browser requests from an HTTPS page to this private-network proxy
   // without triggering Chromium's Private Network Access permission prompt.
@@ -169,6 +182,19 @@ export async function startProxyServer({
   });
   installForwardedResponseLog(app, { log: line => logger.info(line), warn: line => logger.warn(line) });
 
+  const selectedPort = strictPort ? port : await getPort({
+    port: buildPortCandidates(port)
+  });
+  if (isShuttingDown()) return app.close().then(() => null);
+  // The cores this process may use (a container's quota or CPU set): the
+  // readings divide out a share of those, the unit every later share of the
+  // machine is in (torrent-tv/meta#180, phase 3).
+  const processorCores = processorBound().cores;
+  const { videoEncoder, decodeCostModel, contentionPenalties, calibration, copySpeedX, audioCalibration, startStopCost,
+    tonemapSupported } = await measureHost({ ffmpegBin, logger, transcode: transcodeAudio, processorCores, startupProcesses });
+  if (isShuttingDown()) return app.close().then(() => null);
+
+  onManagedStartup?.();
   const sourceRegistry = createSourceRegistry(200);
   // The torrent runs on its own thread. Profiling a live seek (2026-08-02)
   // found the main thread ~85% occupied by WebTorrent — buffer concatenation
@@ -177,6 +203,8 @@ export async function startProxyServer({
   // 10 MB file took 12-23 s against 125 ms to hand it to the channel. The
   // adapter keeps TorrentPool's interface, so nothing downstream changed.
   const torrentPool = new WorkerTorrentPool({
+    createWorker,
+    onEnded: onWorkerEnded,
     isWaitTraced: sourceKey => waitTrace.has(sourceKey),
     onWaitTrace: event => waitTrace.process(event.sourceKey, event.process, event.phase, event),
     onObserved: fields => {
@@ -231,15 +259,6 @@ export async function startProxyServer({
       encodeInputs?.bytesChanged(Array.isArray(arrived) ? { sourceKey, ranges: arrived } : null);
     }
   });
-  const selectedPort = await getPort({
-    port: buildPortCandidates(port)
-  });
-  // The cores this process may use (a container's quota or CPU set): the
-  // readings divide out a share of those, the unit every later share of the
-  // machine is in (torrent-tv/meta#180, phase 3).
-  const processorCores = processorBound().cores;
-  const { videoEncoder, decodeCostModel, contentionPenalties, calibration, copySpeedX, audioCalibration, startStopCost,
-    tonemapSupported } = await measureHost({ ffmpegBin, logger, transcode: transcodeAudio, processorCores });
   // Where every file's keyframe table lives, and the only thing that reads one.
   // Built here rather than inside the session manager because it is not a fact
   // about a session: the playback planner warms it while a file is being opened
@@ -651,7 +670,7 @@ export async function startProxyServer({
     predictOfferedHeights: (mediaInfo) => quality.predictOfferedHeights(mediaInfo)
   });
 
-  app.get("/health", async (req, reply) => handleHealthGet(req, reply, { version }));
+  app.get("/health", async (req, reply) => handleHealthGet(req, reply, { version, getHealthReason }));
   app.get("/media", async (req, reply) => handleMediaGet(req, reply, {
     torrentPool,
     onMissing: ({ sourceKey, fileIndex, start, end, requestId }) => {
@@ -662,7 +681,7 @@ export async function startProxyServer({
   app.get("/api/sources/:sourceKey/chapters", async (req, reply) =>
     handleApiSourceChaptersGet(req, reply, { chapterController })
   );
-  app.get("/healthz", async (req, reply) => handleHealthzGet(req, reply, { version }));
+  app.get("/healthz", async (req, reply) => handleHealthzGet(req, reply, { version, getHealthReason }));
   // Off unless --delivery-sink was given; see the route for why it exists.
   app.get("/api/delivery-sink", async (req, reply) =>
     handleApiDeliverySinkGet(req, reply, { enabled: deliverySink === true })
@@ -833,11 +852,21 @@ export async function startProxyServer({
   app.addHook("onClose", async () => {
     // Order matters: stop the ffmpeg readers (HLS sessions) before destroying
     // the torrents whose files they read from, then remove the torrent data.
-    await lifecycle.disposeAll();
-    await torrentPool.destroyAll();
+    try {
+      await lifecycle.disposeAll();
+    } finally {
+      await torrentPool.destroyAll();
+    }
   });
 
-  await app.listen({ host, port: selectedPort });
+  await app.listen({ host, port: selectedPort }).catch(async error => {
+    try {
+      await app.close();
+    } catch (closeError) {
+      logger.error(`Shutdown after HTTP listen failure also failed: ${closeError.message}`);
+    }
+    throw error;
+  });
   return {
     app,
     port: selectedPort,

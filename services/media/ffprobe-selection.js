@@ -52,19 +52,24 @@ function namesSection(output) {
  * @param {(binary: string, args: string[]) => Promise<{ status: number | null, stdout: string, stderr: string }>} options.run
  *   Rejects when the process cannot be started.
  * @param {{ error: (line: string) => void }} options.logger
+ * @param {AbortSignal} [options.signal] Stops probing the remaining candidates.
  * @returns {Promise<{ source: string, binary: string, version: string }>}
  * @throws {FfprobeUnavailableError} After one `error` line, when no candidate qualifies.
  */
-export async function selectFfprobe({ candidates, run, logger }) {
+export async function selectFfprobe({ candidates, run, logger, signal }) {
+  signal?.throwIfAborted();
   const entries = [];
   for (const { source, binary } of candidates) {
     let version;
     let sections;
     try {
       const versionRun = await run(binary, ["-version"]);
+      signal?.throwIfAborted();
       version = versionRun.status === 0 ? versionOf(versionRun.stdout) : "unknown";
       sections = await run(binary, ["-hide_banner", "-sections"]);
+      signal?.throwIfAborted();
     } catch (error) {
+      signal?.throwIfAborted();
       const reason = error instanceof Error ? error.message : String(error);
       entries.push(`${source} ${binary} cannot be run (${reason}), so ${REQUIRED_SECTION} was not checked`);
       continue;

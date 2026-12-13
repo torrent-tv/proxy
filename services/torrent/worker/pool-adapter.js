@@ -35,7 +35,9 @@ export class WorkerTorrentPool {
   #isWaitTraced;
 
   /**
-   * @param {{ memoryBytes?: number, stateDir?: string }} [options]
+   * @param {ConstructorParameters<typeof TorrentWorkerClient>[0] & {
+   *   onObserved?: (fields: object) => void, isWaitTraced?: (sourceKey: string) => boolean
+   * }} [options]
    * @param {object | null} [client] - The worker interface; tests supply a fake.
    */
   constructor(options = {}, client = null) {

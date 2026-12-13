@@ -60,7 +60,7 @@ const clause = (n, [uo, ui, to, ti, ot], [w, inW, c, old, none, dead], numConns,
   `with wire ${w} (${inW} in wires), connection without wire ${c} (${old} older than 25s), ` +
   `no connection ${none}, destroyed still listed ${dead}; numConns ${numConns}; queue ${q} (${qd} destroyed)`;
 
-test("the census counts peers by transport and by state", { todo: "AC-peer-census" }, () => {
+test("the census counts peers by transport and by state", () => {
   const t0 = 1_000_000;
   const firstSeen = new WeakMap();
   const wireInWires = {};
@@ -85,7 +85,7 @@ test("the census counts peers by transport and by state", { todo: "AC-peer-censu
   );
 });
 
-test("the census sums over every live torrent", { todo: "AC-peer-census" }, () => {
+test("the census sums over every live torrent", () => {
   const a = fakeTorrent([peer("tcpOutgoing")], { numConns: 1, queue: [peer("tcpOutgoing")] });
   const b = fakeTorrent([peer("tcpOutgoing"), peer("utpIncoming")], {
     numConns: 2,
@@ -97,7 +97,7 @@ test("the census sums over every live torrent", { todo: "AC-peer-census" }, () =
   );
 });
 
-test("a peer is older than the handshake timeout only past 25 s without a wire", { todo: "AC-peer-census" }, () => {
+test("a peer is older than the handshake timeout only past 25 s without a wire", () => {
   const t0 = 5_000;
   const firstSeen = new WeakMap();
   const torrent = fakeTorrent([peer("tcpOutgoing", { conn: {} })]);
@@ -106,11 +106,11 @@ test("a peer is older than the handshake timeout only past 25 s without a wire",
   assert.match(describePeerCensus([torrent], t0 + HANDSHAKE_TIMEOUT_MS + 1, firstSeen), /connection without wire 1 \(1 older than 25s\)/);
 });
 
-test("with no live torrent every count is zero", { todo: "AC-peer-census" }, () => {
+test("with no live torrent every count is zero", () => {
   assert.equal(describePeerCensus([], 0, new WeakMap()), clause(0, [0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], 0, [0, 0]));
 });
 
-test("the memory line carries the census after the uTP clause and is unchanged without it", { todo: "AC-peer-census" }, () => {
+test("the memory line carries the census after the uTP clause and is unchanged without it", () => {
   const held = { liveTorrents: 0, destroyed: { total: 0, notCollected: 0 }, utp: { sockets: 1, connections: 2, closing: 0 } };
   const base = describeHeldObjects(held);
   const census = describePeerCensus([], 0, new WeakMap());
@@ -118,7 +118,7 @@ test("the memory line carries the census after the uTP clause and is unchanged w
   assert.equal(describeHeldObjects({ ...held, utp: null, peers: census }), `${describeHeldObjects({ ...held, utp: null })}; ${census}`);
 });
 
-test("the census holds no peer alive once the torrent lets it go", { todo: "AC-peer-census" }, async (t) => {
+test("the census holds no peer alive once the torrent lets it go", async (t) => {
   if (typeof globalThis.gc !== "function") {
     t.skip("needs node --expose-gc");
     return;

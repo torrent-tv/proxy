@@ -12,7 +12,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as pool from "../../services/torrent/torrent-pool.js";
+import { describeDials } from "../../services/torrent/worker/held-objects.js";
 
 const DEFAULT_LIMIT = 55;
 
@@ -166,4 +168,63 @@ test("countDialsInProgress follows the dials the wrapped drain starts", { timeou
   assert.equal(pool.countDialsInProgress(torrent), 7);
   for (let i = 0; i < 200; i += 1) torrent._drain();
   assert.equal(pool.countDialsInProgress(torrent), DEFAULT_LIMIT - 25);
+});
+
+test("connectionLimitOf is the client's positive maxConns, else WebTorrent's default of 55", { timeout: 10_000 }, () => {
+  assert.equal(pool.connectionLimitOf({ client: { maxConns: 10 } }), 10);
+  assert.equal(pool.connectionLimitOf({ client: { maxConns: 200 } }), 200);
+  assert.equal(pool.connectionLimitOf({ client: {} }), DEFAULT_LIMIT);
+  assert.equal(pool.connectionLimitOf({ client: { maxConns: 0 } }), DEFAULT_LIMIT);
+  assert.equal(pool.connectionLimitOf({ client: { maxConns: -5 } }), DEFAULT_LIMIT);
+  assert.equal(pool.connectionLimitOf({}), DEFAULT_LIMIT);
+  assert.equal(pool.connectionLimitOf(null), DEFAULT_LIMIT);
+});
+
+test("limiting a torrent twice wraps its _drain once", { timeout: 10_000 }, () => {
+  const torrent = fakeTorrent({ connected: 25, queued: 200 });
+  pool.limitDialsToConnectionLimit(torrent);
+  const wrapped = torrent._drain;
+  pool.limitDialsToConnectionLimit(torrent);
+  assert.equal(torrent._drain, wrapped, "the second call must not wrap again");
+  for (let i = 0; i < 200; i += 1) torrent._drain();
+  assert.equal(dialsOf(torrent), DEFAULT_LIMIT - 25);
+  assert.equal(torrent.originalDrainCalls, DEFAULT_LIMIT - 25, "the original _drain runs once per call that is let through");
+});
+
+/** A torrent with `connected` connected peers (by `_numConns`) and `dialling` dials in progress. */
+function torrentWith(connected, dialling) {
+  const torrent = fakeTorrent({ connected });
+  for (let i = 0; i < dialling; i += 1) torrent._peers.set(`d${i}`, peer(`d${i}`, "utpOutgoing", { dialling: true }));
+  return torrent;
+}
+
+// The worker line says the total and, separately, the one torrent closest to the limit
+// (torrent-tv/meta#477 review round 2). Fails on the code before it: that prints
+// `dialling N of limit L per torrent` from an object, not from the torrents.
+test("the dials clause of one torrent names it as the busiest", { timeout: 10_000, todo: "AC-2" }, () => {
+  assert.equal(describeDials([torrentWith(12, 7)]), "dialling 7 in all; busiest torrent connected 12 + dialling 7 of limit 55");
+});
+
+test("the dials clause of three torrents sums the dials and names the torrent with most connected + dialling", { timeout: 10_000, todo: "AC-2" }, () => {
+  const torrents = [torrentWith(10, 8), torrentWith(40, 2), torrentWith(0, 5)];
+  assert.equal(describeDials(torrents), "dialling 15 in all; busiest torrent connected 40 + dialling 2 of limit 55");
+});
+
+test("the dials clause of no torrent is dialling 0", { timeout: 10_000, todo: "AC-2" }, () => {
+  assert.equal(describeDials([]), "dialling 0");
+});
+
+// WHY SOURCE-LEVEL: TorrentPool's private fields and its constructor (`new WebTorrent`, which the
+// refuse-torrent guard makes throw) leave no way to run `getTorrent` here without a production
+// change, so the two `client.add` sites are checked in the source: every `client.add(` result is
+// bound to a name and that name is passed to limitDialsToConnectionLimit.
+test("every client.add in torrent-pool.js passes its torrent to limitDialsToConnectionLimit", { timeout: 10_000 }, () => {
+  const source = readFileSync(new URL("../../services/torrent/torrent-pool.js", import.meta.url), "utf8");
+  const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
+  const calls = (source.match(/\bthis\.client\.add\(/g) ?? []).length;
+  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(calls, adds.length, "a client.add whose result is not bound cannot be limited");
+  for (const name of adds) {
+    assert.match(source, new RegExp(`\\blimitDialsToConnectionLimit\\(${name}\\)`), `${name} is not limited`);
+  }
 });

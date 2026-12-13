@@ -88,6 +88,14 @@ a fake host. Every new test file runs with
       reason suffix. A `.changeset/*.md` of type `patch` for
       `@torrent-tv/proxy` naming the fix. Commit
       `docs(encode-plan): the road of a start and its log #ttv-478`.
+   Amended 2026-12-13 after review round 1 of torrent-tv/proxy#89 (meta
+   AGENTS.md, "Process" rule 3: a commit carries its docs): steps 1–4 land as
+   one commit, `fix(encode-plan): price a start with the road its run is given
+   #ttv-478`, holding the code of all four steps, `docs/encode-architecture.md`
+   and the changeset. The same commit gives the `move` that the final pass of
+   `planEncoders` makes out of a `keep` its `road` (spec requirement 1, "Every
+   `start` and `move` action SHALL carry that road") and the `@param roadFrom`
+   of the `EncodeOrchestrator` constructor JSDoc.
 3. [ ] Reviewer approves on the current head; CI green; merge by rebase.
 4. [ ] Release; HA add-on update; AC-4 and AC-5 on the HA host; logs attached
    to the issue.

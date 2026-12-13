@@ -101,7 +101,7 @@ function readProcessMemory() {
  * @param {string} text - The contents of `/proc/self/smaps`.
  * @returns {{ heapBytes: number, largeBytes: number, largeCount: number,
  *   largestBytes: number, smallBytes: number, smallCount: number,
- *   fileBytes: number }}
+ *   fileBytes: number, pageSizedCount: number, pageSizedBytes: number }}
  */
 export function summariseMappings(text) {
   const summary = {
@@ -111,15 +111,19 @@ export function summariseMappings(text) {
     largestBytes: 0,
     smallBytes: 0,
     smallCount: 0,
-    fileBytes: 0
+    fileBytes: 0,
+    pageSizedCount: 0,
+    pageSizedBytes: 0
   };
   // A mapping is a header line followed by its fields; only `Rss` is wanted,
   // because a mapping that is reserved and untouched costs no memory.
   let pathName = null;
+  let rangeBytes = 0;
   for (const line of String(text ?? "").split("\n")) {
-    const header = /^[0-9a-f]+-[0-9a-f]+ \S{4} [0-9a-f]+ \S+ \d+\s*(.*)$/.exec(line);
+    const header = /^([0-9a-f]+)-([0-9a-f]+) \S{4} [0-9a-f]+ \S+ \d+\s*(.*)$/.exec(line);
     if (header) {
-      pathName = header[1].trim();
+      pathName = header[3].trim();
+      rangeBytes = parseInt(header[2], 16) - parseInt(header[1], 16);
       continue;
     }
     const rss = /^Rss:\s+(\d+)\s+kB$/.exec(line);
@@ -143,6 +147,13 @@ export function summariseMappings(text) {
     } else {
       summary.smallBytes += bytes;
       summary.smallCount += 1;
+      // meta#477: the growth after a paused session is freed at the main
+      // isolate's collection; which holder is unknown. V8 takes its heap pages
+      // as 256 KiB mappings, so their count and resident bytes are told apart.
+      if (rangeBytes === V8_PAGE_BYTES) {
+        summary.pageSizedCount += 1;
+        summary.pageSizedBytes += bytes;
+      }
     }
   }
   return summary;
@@ -153,6 +164,53 @@ export function summariseMappings(text) {
  * and an allocator's ordinary arena is not.
  */
 const LARGE_MAPPING_BYTES = 2 * 1024 * 1024;
+
+/** The size of a V8 heap page, as the span between a mapping's addresses. */
+const V8_PAGE_BYTES = 262144;
+
+/**
+ * V8's own figures for this isolate, as one clause of a memory line.
+ *
+ * meta#477: the growth after a paused session is freed at the main isolate's
+ * collection; which holder is unknown, so the line names V8's spaces.
+ *
+ * @param {{ heap: Record<string, number>, spaces: { space_name: string, physical_space_size: number }[] }} v8Figures
+ * @returns {string}
+ */
+export function describeV8({ heap, spaces }) {
+  const physical = new Map();
+  for (const space of spaces ?? []) {
+    physical.set(space.space_name, Number(space.physical_space_size) || 0);
+  }
+  const named = ["old_space", "new_space", "code_space", "large_object_space"];
+  const of = (name) => physical.get(name) ?? 0;
+  let other = 0;
+  for (const [name, bytes] of physical) {
+    if (!named.includes(name)) other += bytes;
+  }
+  const count = (value) => Math.round(Number(value) || 0);
+  return `v8=[physical ${mebibytes(heap.total_physical_size ?? 0)}, committed ${mebibytes(heap.total_heap_size ?? 0)}, ` +
+    `malloced ${mebibytes(heap.malloced_memory ?? 0)} (peak ${mebibytes(heap.peak_malloced_memory ?? 0)}), ` +
+    `contexts ${count(heap.number_of_native_contexts)} (${count(heap.number_of_detached_contexts)} detached), ` +
+    `old ${mebibytes(of("old_space"))}, new ${mebibytes(of("new_space"))}, ` +
+    `code ${mebibytes(of("code_space"))}, large ${mebibytes(of("large_object_space"))}, ` +
+    `other ${mebibytes(other)}]`;
+}
+
+/**
+ * The live handles of this isolate counted by type, as one clause of a line.
+ *
+ * @param {string[]} types - `process.getActiveResourcesInfo()`.
+ * @returns {string}
+ */
+export function describeHandles(types) {
+  const counts = new Map();
+  for (const type of types ?? []) {
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  const ordered = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return `handles=[${ordered.map(([type, n]) => `${type} ${n}`).join(", ")}]`;
+}
 
 /**
  * The mapping summary for this process, or null where /proc is not there.
@@ -244,6 +302,8 @@ async function readDiskFree(directory) {
  * @param {ReturnType<typeof summariseMappings> | null} [reading.mappings]
  * @param {number | null} [reading.diskFreeBytes]
  * @param {{ name: string, residentBytes: number, committedBytes: number, spilledBytes: number, budgetBytes: number }[]} [reading.stores]
+ * @param {{ heap: Record<string, number>, spaces: { space_name: string, physical_space_size: number }[] }} [reading.v8]
+ * @param {string[]} [reading.handles] - Types of the live handles of this isolate.
  * @param {string} [reading.extra] - Figures the caller wants on the same line
  *   rather than on one of its own. The piece-buffer counters are read here so
  *   that the number of buffers alive and the off-heap mass they should account
@@ -261,7 +321,9 @@ export function describeMemory({
   mappings = null,
   diskFreeBytes = null,
   stores = [],
-  extra = ""
+  extra = "",
+  v8: v8Figures = null,
+  handles = null
 }) {
   const total = (field) => stores.reduce((sum, store) => sum + (store[field] || 0), 0);
   const storeResident = total("residentBytes");
@@ -279,7 +341,8 @@ export function describeMemory({
   const isolate =
     `heap=${mebibytes(usage.heapUsed)}/${mebibytes(usage.heapTotal)}` +
     `${usage.heapLimit ? ` of ${mebibytes(usage.heapLimit)} allowed` : ""} ` +
-    `external=${mebibytes(usage.external)} arrayBuffers=${mebibytes(usage.arrayBuffers)}`;
+    `external=${mebibytes(usage.external)} arrayBuffers=${mebibytes(usage.arrayBuffers)}` +
+    `${v8Figures ? ` ${describeV8(v8Figures)}` : ""}${handles ? ` ${describeHandles(handles)}` : ""}`;
   const tail = extra ? `; ${extra}` : "";
   if (scope === "thread") {
     return `memory (${label || "thread"}): ${isolate}; ${storesPart}${tail}`;
@@ -290,7 +353,8 @@ export function describeMemory({
       `${mappings.largeCount} anon ≥2MiB = ${mebibytes(mappings.largeBytes)} ` +
       `(largest ${mebibytes(mappings.largestBytes)}), ` +
       `${mappings.smallCount} anon <2MiB = ${mebibytes(mappings.smallBytes)}, ` +
-      `files ${mebibytes(mappings.fileBytes)}]`;
+      `files ${mebibytes(mappings.fileBytes)}] ` +
+      `small256KiB=${mappings.pageSizedCount}/${mebibytes(mappings.pageSizedBytes)}`;
   return (
     `memory: rss=${mebibytes(usage.rss)} ${isolate}` +
     `${anonymousBytes === null ? "" : ` anon=${mebibytes(anonymousBytes)}`}${shape}; ` +
@@ -544,8 +608,22 @@ export function startMemoryReport({
           // silent-ok: a caller's own figures are worth less than the line they
           // would have taken down with them.
         }
+        // Read only when a line is written (meta#477): the heap's spaces and the
+        // live handles, to tell which holder the growth sits in.
+        let v8Figures = null;
+        try {
+          v8Figures = { heap: v8.getHeapStatistics(), spaces: v8.getHeapSpaceStatistics() };
+        } catch {
+          // silent-ok: missing V8 figures leave the clause out, not the line.
+        }
+        let handles = null;
+        try {
+          handles = process.getActiveResourcesInfo();
+        } catch {
+          // silent-ok: missing handles leave the clause out, not the line.
+        }
         if (scope === "thread") {
-          log(describeMemory({ scope, label, process: processMemory, stores, extra }));
+          log(describeMemory({ scope, label, process: processMemory, stores, extra, v8: v8Figures, handles }));
         } else {
           // Read only when the line is written. `smaps` is one entry per
           // mapping and a busy process has thousands; the rollup and
@@ -574,7 +652,9 @@ export function startMemoryReport({
             mappings,
             diskFreeBytes: diskPath ? await readDiskFree(diskPath) : null,
             stores,
-            extra
+            extra,
+            v8: v8Figures,
+            handles
           }));
         }
         lastWritten = figures;

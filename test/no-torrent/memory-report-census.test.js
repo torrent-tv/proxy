@@ -9,7 +9,6 @@ import * as memoryReport from "../../services/storage/memory-report.js";
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
-const TODO = { todo: "AC-heap-page-census" };
 const PAGE = 262144;
 
 function header(start, size, permissions, name = "") {
@@ -86,7 +85,7 @@ function processLine(extra = {}) {
   return memoryReport.describeMemory({ process: usage, stores: [], mappings, anonymousBytes: 200 * MIB, ...extra });
 }
 
-test("summariseMappings counts the 256 KiB mappings among the small anonymous ones", TODO, () => {
+test("summariseMappings counts the 256 KiB mappings among the small anonymous ones", () => {
   const text =
     mapping(0x7f0000000000, PAGE, 256) +
     mapping(0x7f0000100000, PAGE, 128) +
@@ -97,7 +96,7 @@ test("summariseMappings counts the 256 KiB mappings among the small anonymous on
   assert.equal(summary.pageSizedBytes, 384 * KIB);
 });
 
-test("summariseMappings leaves out 256 KiB file mappings, [heap], idle and large mappings", TODO, () => {
+test("summariseMappings leaves out 256 KiB file mappings, [heap], idle and large mappings", () => {
   const text =
     mapping(0x7f0000000000, PAGE, 256, "/usr/lib/libfoo.so") +
     mapping(0x7f0000100000, PAGE, 256, "[heap]") +
@@ -112,7 +111,7 @@ test("summariseMappings leaves out 256 KiB file mappings, [heap], idle and large
   assert.equal(summary.smallCount, 2, "the 4 MiB-sized mapping with 512 kB resident is small, not page-sized");
 });
 
-test("summariseMappings measures the size from the header, not from the resident memory", TODO, () => {
+test("summariseMappings measures the size from the header, not from the resident memory", () => {
   // Rss of exactly 256 kB in a 1 MiB mapping is not a page; a 262144-byte mapping with 4 kB is.
   const text = mapping(0x7f0000000000, 1 * MIB, 256) + mapping(0x7f0000200000, PAGE, 4);
   const summary = memoryReport.summariseMappings(text);
@@ -121,7 +120,7 @@ test("summariseMappings measures the size from the header, not from the resident
   assert.equal(summary.pageSizedBytes, 4 * KIB);
 });
 
-test("summariseMappings of nothing has no page-sized mappings", TODO, () => {
+test("summariseMappings of nothing has no page-sized mappings", () => {
   for (const text of ["", null, undefined]) {
     const summary = memoryReport.summariseMappings(text);
     assert.equal(summary.pageSizedCount, 0);
@@ -129,7 +128,7 @@ test("summariseMappings of nothing has no page-sized mappings", TODO, () => {
   }
 });
 
-test("the process line follows the mappings clause with small256KiB=count/MiB", TODO, () => {
+test("the process line follows the mappings clause with small256KiB=count/MiB", () => {
   const line = processLine();
   assert.ok(
     line.includes("files 30MiB] small256KiB=300/70MiB; "),
@@ -137,7 +136,7 @@ test("the process line follows the mappings clause with small256KiB=count/MiB", 
   );
 });
 
-test("the spec scenario reads small256KiB=2/0MiB", TODO, () => {
+test("the spec scenario reads small256KiB=2/0MiB", () => {
   const summary = memoryReport.summariseMappings(
     mapping(0x7f0000000000, PAGE, 256) + mapping(0x7f0000100000, PAGE, 128) + mapping(0x7f0000200000, 65536, 64)
   );
@@ -145,17 +144,17 @@ test("the spec scenario reads small256KiB=2/0MiB", TODO, () => {
   assert.ok(line.includes("] small256KiB=2/0MiB;"), line);
 });
 
-test("without mappings the process line has no small256KiB term", TODO, () => {
+test("without mappings the process line has no small256KiB term", () => {
   const line = memoryReport.describeMemory({ process: usage, stores: [], mappings: null, v8: { heap: heapStatistics, spaces: heapSpaces } });
   assert.doesNotMatch(line, /small256KiB/);
   assert.match(line, /v8=\[/, "the v8 clause does not depend on the mappings");
 });
 
-test("describeV8 puts each figure in its place and sums the unnamed spaces into other", TODO, () => {
+test("describeV8 puts each figure in its place and sums the unnamed spaces into other", () => {
   assert.equal(memoryReport.describeV8({ heap: heapStatistics, spaces: heapSpaces }), V8_CLAUSE);
 });
 
-test("describeV8 counts a space missing from the list as 0", TODO, () => {
+test("describeV8 counts a space missing from the list as 0", () => {
   const text = memoryReport.describeV8({ heap: heapStatistics, spaces: [space("old_space", 60 * MIB)] });
   assert.equal(
     text,
@@ -169,7 +168,7 @@ test("describeV8 counts a space missing from the list as 0", TODO, () => {
   );
 });
 
-test("describeV8 prints counts as integers and sizes through mebibytes", TODO, () => {
+test("describeV8 prints counts as integers and sizes through mebibytes", () => {
   const text = memoryReport.describeV8({
     heap: { ...heapStatistics, number_of_native_contexts: 12, number_of_detached_contexts: 0, total_physical_size: 1.6 * MIB },
     spaces: heapSpaces
@@ -178,7 +177,7 @@ test("describeV8 prints counts as integers and sizes through mebibytes", TODO, (
   assert.ok(text.includes("contexts 12 (0 detached),"), text);
 });
 
-test("describeV8 takes the shapes v8 returns in this process", TODO, async () => {
+test("describeV8 takes the shapes v8 returns in this process", async () => {
   const { default: v8 } = await import("node:v8");
   const text = memoryReport.describeV8({ heap: v8.getHeapStatistics(), spaces: v8.getHeapSpaceStatistics() });
   assert.match(
@@ -187,25 +186,25 @@ test("describeV8 takes the shapes v8 returns in this process", TODO, async () =>
   );
 });
 
-test("describeHandles counts by type, by count descending and then by name", TODO, () => {
+test("describeHandles counts by type, by count descending and then by name", () => {
   assert.equal(
     memoryReport.describeHandles(["Timeout", "TCPSocketWrap", "Timeout", "FSReqCallback"]),
     "handles=[Timeout 2, FSReqCallback 1, TCPSocketWrap 1]"
   );
 });
 
-test("describeHandles breaks a tie by name whatever the input order", TODO, () => {
+test("describeHandles breaks a tie by name whatever the input order", () => {
   const expected = "handles=[B 2, A 1, C 1, D 1]";
   assert.equal(memoryReport.describeHandles(["D", "C", "B", "A", "B"]), expected);
   assert.equal(memoryReport.describeHandles(["B", "A", "B", "C", "D"]), expected);
   assert.equal(memoryReport.describeHandles(["A", "B", "C", "D", "B"]), expected);
 });
 
-test("describeHandles of none is handles=[]", TODO, () => {
+test("describeHandles of none is handles=[]", () => {
   assert.equal(memoryReport.describeHandles([]), "handles=[]");
 });
 
-test("a thread's line carries v8 and handles right after arrayBuffers", TODO, () => {
+test("a thread's line carries v8 and handles right after arrayBuffers", () => {
   const line = threadLine({
     v8: { heap: heapStatistics, spaces: heapSpaces },
     handles: ["Timeout", "Timeout", "TCPSocketWrap"]
@@ -217,7 +216,7 @@ test("a thread's line carries v8 and handles right after arrayBuffers", TODO, ()
   );
 });
 
-test("a thread's line with extra keeps both clauses before the stores and the extra", TODO, () => {
+test("a thread's line with extra keeps both clauses before the stores and the extra", () => {
   const line = threadLine({ v8: { heap: heapStatistics, spaces: heapSpaces }, handles: [], extra: "peers 0" });
   assert.equal(
     line,
@@ -226,12 +225,12 @@ test("a thread's line with extra keeps both clauses before the stores and the ex
   );
 });
 
-test("a thread's line has no small256KiB term even when mappings are passed", TODO, () => {
+test("a thread's line has no small256KiB term even when mappings are passed", () => {
   const line = threadLine({ mappings, v8: { heap: heapStatistics, spaces: heapSpaces } });
   assert.doesNotMatch(line, /small256KiB|mappings=/);
 });
 
-test("the process line carries v8 and handles between arrayBuffers and anon", TODO, () => {
+test("the process line carries v8 and handles between arrayBuffers and anon", () => {
   const line = processLine({
     v8: { heap: heapStatistics, spaces: heapSpaces },
     handles: ["Timeout"]
@@ -245,18 +244,18 @@ test("the process line carries v8 and handles between arrayBuffers and anon", TO
   assert.ok(line.includes("files 30MiB] small256KiB=300/70MiB; no torrent stores; "), line);
 });
 
-test("handles alone follow arrayBuffers when v8 is absent", TODO, () => {
+test("handles alone follow arrayBuffers when v8 is absent", () => {
   assert.ok(threadLine({ handles: ["Timeout"] }).includes("arrayBuffers=6MiB handles=[Timeout 1]; no torrent stores"));
   assert.doesNotMatch(threadLine({ handles: ["Timeout"] }), /v8=/);
 });
 
-test("v8 alone follows arrayBuffers when handles are absent", TODO, () => {
+test("v8 alone follows arrayBuffers when handles are absent", () => {
   const line = threadLine({ v8: { heap: heapStatistics, spaces: heapSpaces } });
   assert.ok(line.includes(`arrayBuffers=6MiB ${V8_CLAUSE}; no torrent stores`), line);
   assert.doesNotMatch(line, /handles=/);
 });
 
-test("absent inputs leave both lines exactly as before", TODO, () => {
+test("absent inputs leave both lines exactly as before", () => {
   assert.equal(
     threadLine(),
     "memory (torrent worker): heap=50MiB/80MiB external=10MiB arrayBuffers=6MiB; no torrent stores"

@@ -42,7 +42,7 @@ const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) aw
 
 // ----------------------------------------------------- a reading's statement
 
-test("the first reading of a run spans its start and the second does not", { todo: "AC-1" }, () => {
+test("the first reading of a run spans its start and the second does not", () => {
   const clock = { at: 1_000_000 };
   const run = startRunOn({ outputKey: "reading-flag" }, { producing: false, clock });
   const readings = [];
@@ -55,7 +55,7 @@ test("the first reading of a run spans its start and the second does not", { tod
   assert.equal(run.speedReading.fromClosedPiece, true, "the run's newest reading says so too");
 });
 
-test("the output's window keeps what a reading says of its baseline", { todo: "AC-1" }, () => {
+test("the output's window keeps what a reading says of its baseline", () => {
   const output = {};
   const window = new SpeedReadings(120);
   window.note(output, { speed: 12, at: 1000, fromClosedPiece: true });
@@ -71,33 +71,33 @@ const choose = (parts) => runOpen.openSpeedOf({ runReading: null, outputReadings
 const closed = (speed) => ({ speed, at: 1, fromClosedPiece: true });
 const fromStart = (speed) => ({ speed, at: 2, fromClosedPiece: false });
 
-test("a reading the run took between two closed pieces is its speed, before the output's and the host's", { todo: "AC-1" }, () => {
+test("a reading the run took between two closed pieces is its speed, before the output's and the host's", () => {
   assert.equal(typeof runOpen.openSpeedOf, "function", "run-open.js exports no openSpeedOf");
   assert.deepEqual(choose({ runReading: closed(10), outputReadings: [closed(12)], startupSpeed: 20 }),
     { speed: 10, source: "run" });
 });
 
-test("the output's newest reading from a closed piece is used, not a newer one from a run's start", { todo: "AC-1" }, () => {
+test("the output's newest reading from a closed piece is used, not a newer one from a run's start", () => {
   assert.equal(typeof runOpen.openSpeedOf, "function", "run-open.js exports no openSpeedOf");
   const window = [closed(8), closed(12), fromStart(3)];
   assert.deepEqual(choose({ runReading: fromStart(3), outputReadings: window, startupSpeed: 20 }),
     { speed: 12, source: "output" });
 });
 
-test("the host's startup speed is used when no reading came from a closed piece", { todo: "AC-1" }, () => {
+test("the host's startup speed is used when no reading came from a closed piece", () => {
   assert.equal(typeof runOpen.openSpeedOf, "function", "run-open.js exports no openSpeedOf");
   assert.deepEqual(choose({ runReading: fromStart(3), outputReadings: [fromStart(3)], startupSpeed: 20 }),
     { speed: 20, source: "startup" });
 });
 
-test("with no speed at all there is no choice", { todo: "AC-1" }, () => {
+test("with no speed at all there is no choice", () => {
   assert.equal(typeof runOpen.openSpeedOf, "function", "run-open.js exports no openSpeedOf");
   assert.equal(choose({ runReading: fromStart(3), outputReadings: [fromStart(3)], startupSpeed: 0 }), null);
   assert.equal(choose({ startupSpeed: Number.NaN }), null);
   assert.equal(choose({ runReading: null, outputReadings: [], startupSpeed: undefined }), null);
 });
 
-test("a reading with no speed, or that does not say it came from a closed piece, is not used", { todo: "AC-1" }, () => {
+test("a reading with no speed, or that does not say it came from a closed piece, is not used", () => {
   assert.equal(typeof runOpen.openSpeedOf, "function", "run-open.js exports no openSpeedOf");
   assert.deepEqual(choose({ runReading: { speed: 0, at: 3, fromClosedPiece: true }, outputReadings: [closed(12)] }),
     { speed: 12, source: "output" });
@@ -216,7 +216,7 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
   };
 }
 
-test("a one-piece run after a measured open yields that open, not 0", { todo: "AC-1" }, async (t) => {
+test("a one-piece run after a measured open yields that open, not 0", async (t) => {
   // Opens in 1.0 s, then 0.4 s of work for 8 s of film; the host's startup speed is 20x.
   const { run, opens } = await rig(t, { pieceSeconds: 8, startupSpeed: 20 });
   await run(5, 5, [1400]);
@@ -232,7 +232,7 @@ test("a two-piece run uses its own reading between the pieces", async (t) => {
   assert.ok(Math.abs(opens()[0] - 1.0) < 0.001, `noted an open of ${opens()[0]}s`);
 });
 
-test("another run of the output supplies the reading a one-piece run lacks", { todo: "AC-1" }, async (t) => {
+test("another run of the output supplies the reading a one-piece run lacks", async (t) => {
   // An earlier run of the output read 12x between its pieces; this run's own
   // reading is its first, 6 s of film over its 2.0 s to the first piece: 3x.
   const { run, opens } = await rig(t, { pieceSeconds: 6, startupSpeed: 20 });
@@ -243,13 +243,13 @@ test("another run of the output supplies the reading a one-piece run lacks", { t
   assert.ok(Math.abs(opens()[1] - 1.5) < 0.001, `noted an open of ${opens()[1]}s: 2.0 s less 6 s at 12x`);
 });
 
-test("with no speed at all no open is noted", { todo: "AC-1" }, async (t) => {
+test("with no speed at all no open is noted", async (t) => {
   const { run, opens } = await rig(t, { pieceSeconds: 8, startupSpeed: 0 });
   await run(5, 5, [1400]);
   assert.deepEqual(opens(), [], "an open was noted from the run's own first reading");
 });
 
-test("an output the host measured no startup speed for is no different", { todo: "AC-1" }, async (t) => {
+test("an output the host measured no startup speed for is no different", async (t) => {
   const { run, opens } = await rig(t, { pieceSeconds: 8 });
   await run(5, 5, [1400]);
   assert.deepEqual(opens(), []);
@@ -257,26 +257,26 @@ test("an output the host measured no startup speed for is no different", { todo:
 
 // --------------------------------------------------------- the line says which speed
 
-test("the open line names the host's startup speed", { todo: "AC-L" }, async (t) => {
+test("the open line names the host's startup speed", async (t) => {
   const { run, openLine } = await rig(t, { pieceSeconds: 8, startupSpeed: 20 });
   await run(5, 5, [1400]);
   assert.match(openLine() ?? "no line", /: opened in 1\.00s \(first piece named at 1400ms, 8\.000s of film at 20\.00x, speed of this host at startup\)$/);
 });
 
-test("the open line names the run's own speed", { todo: "AC-L" }, async (t) => {
+test("the open line names the run's own speed", async (t) => {
   const { run, openLine } = await rig(t, { pieceSeconds: 4, startupSpeed: 20 });
   await run(5, 6, [1400, 400]);
   assert.match(openLine() ?? "no line", /: opened in 1\.00s \(first piece named at 1400ms, 4\.000s of film at 10\.00x, speed measured by this run between two closed pieces\)$/);
 });
 
-test("the open line names the output's speed", { todo: "AC-L" }, async (t) => {
+test("the open line names the output's speed", async (t) => {
   const { run, openLines } = await rig(t, { pieceSeconds: 6, startupSpeed: 20 });
   await run(5, 6, [500, 500]);
   await run(9, 9, [2000]);
   assert.match(openLines().at(-1) ?? "no line", /: opened in 1\.50s \(first piece named at 2000ms, 6\.000s of film at 12\.00x, speed of this output between two closed pieces\)$/);
 });
 
-test("without a speed the line says none was measured at startup either", { todo: "AC-L" }, async (t) => {
+test("without a speed the line says none was measured at startup either", async (t) => {
   const { run, openLine } = await rig(t, { pieceSeconds: 8, startupSpeed: 0 });
   await run(5, 5, [1400]);
   assert.match(openLine() ?? "no line", /: open not measured \(first piece named at 1400ms, 8\.000s of film, no speed measured between two closed pieces and none at startup\)$/);

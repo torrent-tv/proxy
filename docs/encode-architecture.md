@@ -786,7 +786,7 @@ A zero in `firstByte`, `kill` or `refetch` is a measurement nobody has taken, no
 a free operation. It is printed so that reading it as free is a choice.
 
 **`speed` has one owner: the run.** `EncodeRun.speedX` is the film a run made
-between two closed pieces over its own working time (`encode/RunClock.js`), so
+from the previous closed piece (the run's start for its first reading) over its own working time (`encode/RunClock.js`), so
 the time its input waited for the swarm and the time it was stopped are not in
 it. The run announces each reading once (`onSpeedMeasured`); `EncodeCost` learns
 the price of the output from it, the quality budget and the playback forecast

@@ -9,7 +9,12 @@
  * was named — the run's start plus its time to that name, not that time alone,
  * which as a moment lay before every wait and counted none of them.
  *
- * THE SPEED IS A MEASURED ONE, between two closed pieces, and a negative rest
+ * THE SPEED IS ONE THAT DOES NOT CONTAIN THE OPEN: a reading whose baseline is
+ * the close of an earlier piece of a run (`fromClosedPiece: true`), else the
+ * host's startup speed. A run's first reading does not qualify: its baseline is
+ * the run's start, so its working time is the time to the first piece and
+ * `pieceSeconds / speed` equals the time subtracted from, and the open comes
+ * out about 0 by algebra, of either sign (torrent-tv/meta#481). A negative rest
  * is no open at all: on Home Assistant runs of one piece took 6.0-7.5 s to it
  * for 4 s of film, were priced at a speed of 0.08x that no run had measured,
  * and recorded opens of 0.00 s; the next inputs were sized from them to one
@@ -36,4 +41,25 @@ export function runOpenOf({ firstNamedMs, firstNamedWallMs, startedAt, waitedBef
     : 0;
   const openSeconds = (firstNamedMs - waitedMs) / 1000 - pieceSeconds / speed;
   return openSeconds >= 0 ? { waitedMs, openSeconds } : null;
+}
+
+/**
+ * Which speed measures the encoding of the first piece without the open:
+ * the run's own reading from a closed piece, else the newest such reading of
+ * the output, else the host's startup speed.
+ *
+ * @param {object} params
+ * @param {{ speed: number, fromClosedPiece?: boolean } | null | undefined} params.runReading - The run's newest reading.
+ * @param {Array<{ speed: number, fromClosedPiece?: boolean }> | null | undefined} params.outputReadings - The output's window, in measurement order.
+ * @param {number} [params.startupSpeed] - The host's startup speed for the output.
+ * @returns {{ speed: number, source: "run" | "output" | "startup" } | null}
+ */
+export function openSpeedOf({ runReading, outputReadings, startupSpeed }) {
+  if (runReading?.fromClosedPiece === true && runReading.speed > 0) {
+    return { speed: runReading.speed, source: "run" };
+  }
+  const own = (outputReadings ?? []).findLast((reading) => reading?.fromClosedPiece === true && reading.speed > 0);
+  if (own) return { speed: own.speed, source: "output" };
+  if (startupSpeed > 0) return { speed: startupSpeed, source: "startup" };
+  return null;
 }

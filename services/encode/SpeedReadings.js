@@ -16,7 +16,7 @@
 export class SpeedReadings {
   /** @type {WeakMap<object, Array<{ speed: number, at: number, workSeconds?: number, workingSeconds?: number,
    * captureOwner?: string, captureClock?: string, captureClockEpoch?: number,
-   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number }>>} */
+   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean }>>} */
   #byOutput = new WeakMap();
   #keepMs;
 
@@ -29,7 +29,7 @@ export class SpeedReadings {
    * @param {object} output
    * @param {{ speed: number, at: number, workSeconds?: number, workingSeconds?: number,
    * captureOwner?: string, captureClock?: string, captureClockEpoch?: number,
-   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number } | null} reading
+   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean } | null} reading
    */
   note(output, reading) {
     if (!output || !(reading?.speed > 0) || !Number.isFinite(reading.at)) return;
@@ -42,6 +42,7 @@ export class SpeedReadings {
       "captureCompletedAtMonotonic"]) {
       if (reading[key] !== undefined) sample[key] = reading[key];
     }
+    if (typeof reading.fromClosedPiece === "boolean") sample.fromClosedPiece = reading.fromClosedPiece;
     if (Number.isFinite(reading.workSeconds) && reading.workSeconds > 0 &&
         Number.isFinite(reading.workingSeconds) && reading.workingSeconds > 0) {
       Object.assign(sample, { workSeconds: reading.workSeconds, workingSeconds: reading.workingSeconds });

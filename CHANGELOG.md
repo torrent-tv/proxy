@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.133
+
+### Patch Changes
+
+- A copied track is again prepared in stretches longer than one segment where the measured open allows it, instead of starting the encoder once per segment.
+
 ## 2.107.132
 
 ### Patch Changes

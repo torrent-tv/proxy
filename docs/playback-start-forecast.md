@@ -127,7 +127,14 @@ the encoder named them closed; input waits and stops are not working time, and
 `-progress` reports do not enter it (torrent-tv/meta#414). The run is told where
 a piece ends on the output's timeline (`pieceEndSeconds`, given by `EncodeRuns`);
 a piece whose end is unknown gives no reading. Each run logs its first reading
-once (`encode-run #A..#B on <address>: first speed reading …`).
+once (`encode-run #A..#B on <address>: first speed reading …`). A reading states
+`fromClosedPiece`: true when its baseline is the close of an earlier piece of the
+run, false for the run's first reading, whose baseline is the run's start and
+whose working time contains the open. The open of a run (`run-open.js`) is
+measured only from readings with `fromClosedPiece: true` (the run's, else the
+output's newest), else from the host's startup speed
+(`EncodeCost.startupSpeedForOutput`); a first reading would give an open of
+about 0 (torrent-tv/meta#481).
 
 The encoder rate trend uses measured speed readings first. While none exists,
 `predictedEncodeSpeedOf` supplies the output's stored encode prediction. At the

@@ -205,7 +205,12 @@ export class EncodeRun {
   /** When the run was built, which the idle time of the first reading is counted from. */
   #builtAt = 0;
 
-  /** @type {{ speed: number, at: number } | null} */
+  /**
+   * `fromClosedPiece` is true when the reading's baseline is the close of an
+   * earlier piece of this run, false for the run's first reading, whose
+   * baseline is the run's start and whose working time contains the open.
+   * @type {{ speed: number, at: number, fromClosedPiece: boolean } | null}
+   */
   #speedReading = null;
 
   /** @type {boolean} */
@@ -242,9 +247,11 @@ export class EncodeRun {
    * @param {() => number} [params.now]
    * @param {() => number} [params.monotonicNow]
    * @param {(ended: RunEnded) => void} [params.onEnded]
-   * @param {(reading: { speed: number, at: number, workSeconds: number, workingSeconds: number }) => void} [params.onSpeedMeasured] -
+   * @param {(reading: { speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean }) => void} [params.onSpeedMeasured] -
    *   Told each time this run has measured its processing speed, once per
-   *   reading.
+   *   reading. `fromClosedPiece` is true when the reading's baseline is the
+   *   close of an earlier piece of this run, false for the first reading,
+   *   whose baseline is the run's start and whose working time contains the open.
    * @param {(name: string, following: string | null) => string | null} [params.onClosed] - Called with the
    *   WORKING name of every piece the encoder has finished writing, as the
    *   encoder itself names it on its own channel, and answers with the name that
@@ -377,8 +384,11 @@ export class EncodeRun {
   /**
    * The processing speed, its produced media and active working time, with
    * the measurement time; null before a piece supplies a measured interval.
+   * `fromClosedPiece` is true when the reading's baseline is the close of an
+   * earlier piece of this run, false for the run's first reading, whose
+   * baseline is the run's start and whose working time contains the open.
    *
-   * @returns {{ speed: number, at: number, workSeconds: number, workingSeconds: number } | null}
+   * @returns {{ speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean } | null}
    */
   get speedReading() {
     return this.#speedReading === null ? null : { ...this.#speedReading };
@@ -790,6 +800,7 @@ export class EncodeRun {
     }
     const first = this.#speedReading === null;
     this.#speedReading = { speed: work.workSeconds / work.workingSeconds, at: closedAt.at, ...work,
+      fromClosedPiece: !first,
       captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
       captureStartedAtMonotonic: last.monotonicAt,
       captureCompletedAtMonotonic: closedAt.monotonicAt };

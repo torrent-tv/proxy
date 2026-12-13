@@ -44,7 +44,7 @@ fake host, and `RunCosts.openOf`.
 ## Tasks
 
 1. [x] Planner: this change (proposal, design, spec, tasks).
-2. [ ] Test writer (skill `writing-tests`): test plan below; tests of AC-1,
+2. [x] Test writer (skill `writing-tests`): test plan below; tests of AC-1,
    AC-2 and AC-L marked `{ todo: '<AC id>' }`; each shown to fail for its AC's
    reason at the planner's commit (AC-2 may already pass: the sizing rule is
    unchanged; then it is a guard and is not marked `todo`, and the plan says
@@ -68,4 +68,48 @@ fake host, and `RunCosts.openOf`.
 
 ## Test plan
 
-Written by the test writer.
+Written by the test writer. Fakes: the run's process is `fakeProcess`, which
+`EncodeRuns` receives where it spawns (`node:child_process` `spawn` replaced
+with `syncBuiltinESMExports`); `Date` stands and is moved by `t.mock.timers`
+(the fake clock; its step is 1 ms, tolerance 0.001 s); the input admission is
+the real `EncodeInputs` over a fake `resolve`, held ranges and reads; the
+output's pieces are one-byte files under a format that judges nothing
+(`readMediaRanges` absent), so a named piece is published as it is named; the
+host's startup speed is `encodeCost.startupSpeedForOutput`, assigned on the
+real `EncodeCost` of the test manager; the orchestrator's `noteOpen` is
+recorded with `t.mock.method` and still called through. A one-piece run is
+`#5..#5`; the pieces of two-piece runs are named 1400 ms and 400 ms (own speed
+10x) or 500 ms and 500 ms (12x) after the spawn.
+
+`test/no-torrent/open-measurement.test.js` (todo = marked `{ todo: '<AC id>' }`,
+fails at the planner's commit as stated; guard = passes now):
+
+| test | AC | state | fails now because |
+|---|---|---|---|
+| first reading `fromClosedPiece: false`, second `true` at 10x, on the run's `speedReading` too | AC-1 | todo | the field is absent (`undefined`) |
+| the window keeps `true` and `false` | AC-1 | todo | `SpeedReadings.note` drops the field |
+| `openSpeedOf`: run's own closed reading first; output's newest closed reading over a newer first reading; startup; none; zero speed and an unstated reading are not used | AC-1 | todo (5 tests) | `run-open.js` exports no `openSpeedOf` |
+| one-piece run, open 1.0 s, 8 s piece, startup 20x: open 1.0 s | AC-1 | todo | noted open is 0 (speed 5.71x is the run's first reading) |
+| two-piece run, 10x between the pieces: open 1.0 s | AC-1 | guard | passes: `speedX` of a two-piece run is already a closed-piece reading |
+| earlier run of the output at 12x then a one-piece run at 3x: its open 1.5 s, the earlier run's 0 | AC-1 | todo | noted open is 0 (own first reading, 3x) |
+| no speed at all (startup 0, and no function): no open noted | AC-1 | todo (2 tests) | an open of 0 is noted from the run's first reading |
+| the `opened in` line ends with the speed's source: startup, run, output | AC-L | todo (3 tests) | the line names no source |
+| the no-speed line reads `no speed measured between two closed pieces and none at startup` | AC-L | todo | the line has the old text and a speed exists |
+
+`test/no-torrent/open-measurement-stretch.test.js` (AC-2, both guards, no
+`todo`: the sizing rule is unchanged and passes now): an output with a copy
+rate of 21480.52333583584 bytes/ms, segments of 12989284, 8913596 and 20000000
+bytes and a noted open of 1.5 s has `targetBytes` 32220785 and is given
+`#0..#1`; with a noted open of 0 it has `targetBytes` 0 and is given `#0..#0`.
+
+AC-3 is the field check of the HA host (not a test). AC-D is review. Existing
+tests that compare a whole reading: none found (`grep` for `deepEqual` on
+`speedReading` and on `windowOf` samples: the matches map fields), so the
+implementer's step 1 changes no existing test.
+
+Mutation (test writer, new tests only, against a throwaway implementation of
+design section 3.5 steps 1, 2, 4 and 5, not committed): 35 mutants of
+`EncodeRun`, `SpeedReadings`, `run-open.js`, `EncodeRuns.#noteOpen` and the
+sizing line of `EncodeInputs`; 34 killed. The survivor changes the plan's
+bound check in `EncodeInputs` to an equivalent one for this fixture; that line
+is covered by `original-input-stretch.test.js`.

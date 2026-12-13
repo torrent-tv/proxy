@@ -755,6 +755,41 @@ export class EncodeRuns {
   }
 
   /**
+   * The session that serves an output address, or null.
+   *
+   * @param {string} address
+   * @returns {object | null}
+   */
+  #sessionAt(address) {
+    for (const session of this.#host.outputs.values()) {
+      if (session.outputKey === address) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * How far a run started at `at` on this output would be given input: the
+   * input admission's answer for the session of `address`, bounded by the
+   * recorded input failures as the run's own start is. `+Infinity` when no
+   * session serves the address or no admission is wired. Asks, changes nothing
+   * (torrent-tv/meta#478).
+   *
+   * @param {string} address
+   * @param {number} at
+   * @returns {number}
+   */
+  roadFromAt(address, at) {
+    const session = this.#sessionAt(address);
+    if (!session || !this.#host.encodeInputs) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const road = this.#host.encodeInputs.roadFrom(session, at);
+    return Number.isFinite(road) ? this.#inputFailures.boundFor(address, at, road) : road;
+  }
+
+  /**
    * Make an encoder for this output, beginning at this segment.
    *
    * Another run of the SAME session, not another session. A run at another
@@ -770,13 +805,7 @@ export class EncodeRuns {
    * @returns {object | null}
    */
   makeRunAt(address, from, to, because) {
-    let base = null;
-    for (const session of this.#host.outputs.values()) {
-      if (session.outputKey === address) {
-        base = session;
-        break;
-      }
-    }
+    const base = this.#sessionAt(address);
     if (!base) {
       return null;
     }

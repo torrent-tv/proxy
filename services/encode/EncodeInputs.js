@@ -177,6 +177,30 @@ export class EncodeInputs {
     return this.#original.get(output);
   }
 
+  /**
+   * How far a run started at `at` would be given input, asked by the plan to
+   * price the start (torrent-tv/meta#478). Reads what is already prepared and
+   * nothing else: it creates no request, prepares nothing, reserves no memory
+   * and logs nothing.
+   *
+   * - A packet input's run grows past its first piece: `+Infinity`.
+   * - A prepared stretch keyed at `at`, or at `at - 1` (the keyframe before the
+   *   piece), that holds `at` is the stretch the run will be made over: its end.
+   * - Otherwise `at`, the least an original input is admitted with.
+   *
+   * @param {object} output
+   * @param {number} at
+   * @returns {number}
+   */
+  roadFrom(output, at) {
+    if (this.readsOriginal(output) === false) return Number.POSITIVE_INFINITY;
+    for (const key of [keyOf(output, at), keyOf(output, at - 1)]) {
+      const result = this.#requests.get(key)?.result;
+      if (result?.kind === "result" && result.from <= at && at <= result.to) return result.to;
+    }
+    return at;
+  }
+
   failureOf(output) {
     for (const request of this.#requests.values()) {
       if (request.output === output && request.result?.kind === "terminal") return request.result;

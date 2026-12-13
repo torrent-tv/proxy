@@ -103,11 +103,11 @@ function roadEndOf(run) {
  */
 
 /**
- * @typedef {{ type: "start", from: number, to: number, because: string }
- *   | { type: "move", run: object, from: number, to: number, because: string }
+ * @typedef {{ type: "start", from: number, to: number, road: number, because: string }
+ *   | { type: "move", run: object, from: number, to: number, road: number, because: string }
  *   | { type: "stop", run: object, because: string }
  *   | { type: "keep", run: object, from: number, to: number }
- *   | { type: "hold", from: number, to: number, because: string }} PlanAction
+ *   | { type: "hold", from: number, to: number, road?: number, because: string }} PlanAction
  */
 
 /**
@@ -144,6 +144,14 @@ function roadEndOf(run) {
  *   start comes back as `hold` with that reason: the encoder would hold a
  *   process and its input for nothing, and one place decides a start
  *   (torrent-tv/meta#180).
+ * @param {(at: number) => number} [params.roadFrom] - How far a run started at
+ *   `at` will reach: the end of the stretch its input is admitted for. The input
+ *   admission (`EncodeInputs`, through `EncodeRuns`) is the one owner of that
+ *   fact; the plan asks and keeps no copy. A finite answer is cut at the end of
+ *   the unmade, unclaimed stretch from `at` and never falls below `at`; an
+ *   answer that is not a number is `at`, the least any input is admitted with.
+ *   Absent it answers `+Infinity`, which prices a start as reaching the film's
+ *   end, as every start was priced before this parameter existed.
  * @returns {PlanAction[]} Stops first, then moves, then starts, so that a plan
  *   carried out in order never holds two encoders where it means to hold one.
  */
@@ -159,7 +167,8 @@ export function planEncoders({
   refetchSecPerFilmSecond = 0,
   contentionPenaltyFor = () => 1,
   speedX = 0,
-  holdStart = () => null
+  holdStart = () => null,
+  roadFrom = () => Number.POSITIVE_INFINITY
 }) {
   /** @type {PlanAction[]} */
   const stops = [];
@@ -352,6 +361,37 @@ export function planEncoders({
     return withTwo < withOne ? x : null;
   };
 
+  const stretchAt = (from) => endOfStretch(from, Math.min(
+    coverage.unmadeRunFrom(from),
+    coverage.freeRunFrom(from, new Set(live))
+  ));
+
+  /** @type {Map<number, number>} */
+  const roads = new Map();
+  /**
+   * How far a start at `at` reaches, as the executor will make it.
+   *
+   * @param {number} at
+   * @returns {number}
+   */
+  const roadOfStart = (at) => {
+    if (roads.has(at)) {
+      return roads.get(at);
+    }
+    const asked = roadFrom(at);
+    let road;
+    if (asked === Number.POSITIVE_INFINITY) {
+      road = Number.POSITIVE_INFINITY;
+    } else if (typeof asked === "number" && Number.isFinite(asked)) {
+      const stretchEnd = stretchAt(at);
+      road = Math.min(Math.max(at, asked), stretchEnd === -1 ? Number.POSITIVE_INFINITY : stretchEnd);
+    } else {
+      road = at;
+    }
+    roads.set(at, road);
+    return road;
+  };
+
   // ------------------------------------------------------------------ WHERE
   //
   // A question about the FILM, and about nothing else: which numbers are
@@ -368,7 +408,7 @@ export function planEncoders({
     // needs a encoder brought to it. There is no third case, and in particular no
     // separate question of whether an encoder should drive on or be moved:
     // driving is simply its arrival, and its arrival is priced in one place.
-    firstGap: gapFinderFor(coverage, new Set(live), rate, segmentSeconds * refetchSecPerFilmSecond),
+    firstGap: gapFinderFor(coverage, new Set(live), rate, segmentSeconds * refetchSecPerFilmSecond, roadOfStart),
     deadlineAt: untilNeeded,
     splitAt
   });
@@ -455,7 +495,11 @@ export function planEncoders({
       }
       if (filler === "new") {
         // A encoder that does not exist yet owes its own start and then the piece.
-        encoders.push({ at: positions[index], owes: (piece) => spawnOverheadSec + piece });
+        encoders.push({
+          at: positions[index],
+          owes: (piece) => spawnOverheadSec + piece,
+          through: roadOfStart(positions[index])
+        });
         continue;
       }
       const head = Number(filler.head);
@@ -466,7 +510,7 @@ export function planEncoders({
         owes: head === positions[index]
           ? (piece) => finishesItsPieceIn(filler, piece)
           : (piece) => moveSec + piece,
-        through: head === positions[index] ? roadEndOf(filler) : Number.POSITIVE_INFINITY
+        through: head === positions[index] ? roadEndOf(filler) : roadOfStart(positions[index])
       });
     }
     // Bodies nobody was given a position for go on working where they stand,
@@ -532,12 +576,16 @@ export function planEncoders({
         owes: at === head
           ? (piece) => finishesItsPieceIn(run, piece)
           : (piece) => moveSec + piece,
-        through: at === head ? roadEndOf(run) : Number.POSITIVE_INFINITY
+        through: at === head ? roadEndOf(run) : roadOfStart(at)
       });
     }
     for (let index = 0; index < positions.length; index += 1) {
       if ((best ? best.fill[index] : null) === "new") {
-        encoders.push({ at: positions[index], owes: (piece) => spawnOverheadSec + piece });
+        encoders.push({
+          at: positions[index],
+          owes: (piece) => spawnOverheadSec + piece,
+          through: roadOfStart(positions[index])
+        });
       }
     }
     return priced(encoders);
@@ -576,11 +624,6 @@ export function planEncoders({
     return cheaperThan(scoreOf_(kept), scoreOf_(without));
   };
 
-  const stretchAt = (from) => endOfStretch(from, Math.min(
-    coverage.unmadeRunFrom(from),
-    coverage.freeRunFrom(from, new Set(live))
-  ));
-
   for (let index = 0; index < positions.length; index += 1) {
     if ((best ? best.fill[index] : null) !== "new") {
       continue;
@@ -590,6 +633,7 @@ export function planEncoders({
       type: "start",
       from: at,
       to: stretchAt(at),
+      road: roadOfStart(at),
       because: `#${at} is wanted and nobody reaches it in time`
     });
   }
@@ -603,6 +647,7 @@ export function planEncoders({
         run,
         from: at,
         to: stretchAt(at),
+        road: roadOfStart(at),
         because: `standing at #${head} scores worse than standing at #${at}, counting ` +
           "both how late the film would be and the work that would be done twice"
       });
@@ -713,6 +758,7 @@ export function planEncoders({
       run: here.run,
       from: here.from,
       to: here.to,
+      road: roadOfStart(here.from),
       because:
         `an encoder is needed at #${next.from}, which this run would reach only by ` +
         "encoding through; it takes the road up to there and ends by itself"
@@ -721,7 +767,7 @@ export function planEncoders({
 
   const startsOrHeld = starts.map((start) => {
     const because = holdStart(start.from);
-    return because ? { type: "hold", from: start.from, to: start.to, because } : start;
+    return because ? { type: "hold", from: start.from, to: start.to, road: start.road, because } : start;
   });
   return [...stops, ...moves, ...startsOrHeld, ...keeps];
 }
@@ -1178,9 +1224,12 @@ function withinOf(span) {
  * @param {number} rate - Segments produced per second by one encoder, measured.
  *   Zero when nothing has measured it, and then no arrival time can be computed
  *   and every claimed number is left alone.
+ * @param {number} [refetchSecPerSegment]
+ * @param {(at: number) => number} [roadOfStart] - How far a start placed at
+ *   `at` earlier in the pass reaches (the plan's `roadOfStart`).
  * @returns {(at: number, bound: number, deadlineAt: (index: number) => number, alsoPlaced?: number[]) => number | null}
  */
-function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0) {
+function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0, roadOfStart = () => Number.POSITIVE_INFINITY) {
   /** Encoders already placed: where each stands, and how far its road runs. */
   const placed = [];
   for (const run of surviving) {
@@ -1212,7 +1261,7 @@ function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0) {
     // millions of steps, and the plan held the proxy's thread for most of every
     // second (Home Assistant 2026-10-08, torrent-tv/meta#151).
     const standing = [...placed.map((live) => live.at), ...(alsoPlaced ?? [])];
-    const roadEnds = [...placed.map((live) => live.to), ...(alsoPlaced ?? []).map(() => Number.POSITIVE_INFINITY)];
+    const roadEnds = [...placed.map((live) => live.to), ...(alsoPlaced ?? []).map(roadOfStart)];
     const passed = standing.map((a) => coverage.madeBetween(a, start - 1));
     for (let index = start; index <= last; index += 1) {
       const readyHere = coverage.isReady(index);

@@ -65,28 +65,28 @@ async function prepared(inputs, from, to, serves) {
   await turns();
 }
 
-test("a prepared stretch answers its end", { todo: "AC-R" }, async () => {
+test("a prepared stretch answers its end", async () => {
   const { inputs } = inputsOver();
   await prepared(inputs, 154, 160, 160);
   assert.equal(inputs.roadFrom?.(picture, 154), 160);
   inputs.forget(picture);
 });
 
-test("a stretch prepared from the keyframe before answers its end", { todo: "AC-R" }, async () => {
+test("a stretch prepared from the keyframe before answers its end", async () => {
   const { inputs } = inputsOver();
   await prepared(inputs, 153, 160, 160);
   assert.equal(inputs.roadFrom?.(picture, 154), 160);
   inputs.forget(picture);
 });
 
-test("a stretch answers for its first and its last number and not past it", { todo: "AC-R" }, async () => {
+test("a stretch answers for its first and its last number and not past it", async () => {
   const { inputs } = inputsOver();
   await prepared(inputs, 154, 160, 160);
   assert.deepEqual([154, 160, 161].map((at) => inputs.roadFrom?.(picture, at)), [160, 160, 161]);
   inputs.forget(picture);
 });
 
-test("a stretch prepared from the keyframe before that ends before the start answers the start", { todo: "AC-R" }, async () => {
+test("a stretch prepared from the keyframe before that ends before the start answers the start", async () => {
   // Field 2026-11-09: the input keyed at #187 held #187..#187; for #188 it
   // reaches nothing.
   const { inputs } = inputsOver();
@@ -95,14 +95,14 @@ test("a stretch prepared from the keyframe before that ends before the start ans
   inputs.forget(picture);
 });
 
-test("nothing prepared at the start answers the start itself", { todo: "AC-R" }, async () => {
+test("nothing prepared at the start answers the start itself", async () => {
   const { inputs } = inputsOver();
   await prepared(inputs, 200, 205, 205);
   assert.equal(inputs.roadFrom?.(picture, 154), 154);
   inputs.forget(picture);
 });
 
-test("an input still waiting for bytes answers the start itself", { todo: "AC-R" }, async () => {
+test("an input still waiting for bytes answers the start itself", async () => {
   const { inputs } = inputsOver({ resolveFrom: (from, to) => from === 154
     ? { kind: "needs-bytes", sourceKey: "film", fileIndex: 0, ranges: [[1540, 1549]] } : stretchOf(from, to) });
   await prepared(inputs, 200, 205, 205);
@@ -111,12 +111,12 @@ test("an input still waiting for bytes answers the start itself", { todo: "AC-R"
   inputs.forget(picture);
 });
 
-test("an output nothing was resolved for answers the start itself", { todo: "AC-R" }, () => {
+test("an output nothing was resolved for answers the start itself", () => {
   const { inputs } = inputsOver();
   assert.equal(inputs.roadFrom?.(picture, 154), 154);
 });
 
-test("a packet input is unbounded", { todo: "AC-R" }, async () => {
+test("a packet input is unbounded", async () => {
   const { inputs } = inputsOver({ resolveFrom: () => packetInput });
   await prepared(inputs, 154, 154, 154);
   assert.equal(inputs.readsOriginal(picture), false, "the fixture must read a packet input");
@@ -124,7 +124,7 @@ test("a packet input is unbounded", { todo: "AC-R" }, async () => {
   inputs.forget(picture);
 });
 
-test("asking the road creates no request, starts no preparation, reserves nothing and logs nothing", { todo: "AC-R" }, async () => {
+test("asking the road creates no request, starts no preparation, reserves nothing and logs nothing", async () => {
   const { inputs, lines, resolved } = inputsOver();
   await prepared(inputs, 200, 205, 205);
   const before = { held: inputs.held(), wanted: inputs.wanted(), required: inputs.required(),
@@ -142,20 +142,20 @@ test("asking the road creates no request, starts no preparation, reserves nothin
 const OUTPUT_KEY = "road-of-a-start:fmt=fmp4:grid=uniform:video-only:v=0/copy";
 const SESSION_ID = "4780000000000154";
 
-test("a road asked of an address no session serves is unbounded", { todo: "AC-R" }, () => {
+test("a road asked of an address no session serves is unbounded", () => {
   const asked = [];
   const runs = new EncodeRuns({ outputs: new Map(), encodeInputs: { roadFrom: (...args) => { asked.push(args); return 160; } } });
   assert.equal(runs.roadFromAt?.("nobody", 154), Number.POSITIVE_INFINITY);
   assert.deepEqual(asked, []);
 });
 
-test("a road asked where no input admission is wired is unbounded", { todo: "AC-R" }, () => {
+test("a road asked where no input admission is wired is unbounded", () => {
   const session = { outputKey: OUTPUT_KEY };
   const runs = new EncodeRuns({ outputs: new Map([[SESSION_ID, session]]) });
   assert.equal(runs.roadFromAt?.(OUTPUT_KEY, 154), Number.POSITIVE_INFINITY);
 });
 
-test("a road is the admission's answer for the session that serves the address", { todo: "AC-R" }, () => {
+test("a road is the admission's answer for the session that serves the address", () => {
   const session = { outputKey: OUTPUT_KEY };
   const asked = [];
   const runs = new EncodeRuns({ outputs: new Map([["other", { outputKey: "other-output" }], [SESSION_ID, session]]),
@@ -164,7 +164,7 @@ test("a road is the admission's answer for the session that serves the address",
   assert.deepEqual(asked, [[session, 154]]);
 });
 
-test("an unbounded answer of the admission stays unbounded", { todo: "AC-R" }, () => {
+test("an unbounded answer of the admission stays unbounded", () => {
   const session = { outputKey: OUTPUT_KEY };
   const runs = new EncodeRuns({ outputs: new Map([[SESSION_ID, session]]),
     encodeInputs: { roadFrom: () => Number.POSITIVE_INFINITY } });
@@ -207,17 +207,17 @@ async function withAFailedLongerInput(t) {
   return manager;
 }
 
-test("a failed longer input bounds the road to the number before it", { todo: "AC-R", timeout: 10_000 }, async (t) => {
+test("a failed longer input bounds the road to the number before it", { timeout: 10_000 }, async (t) => {
   const manager = await withAFailedLongerInput(t);
   assert.equal(manager.encodeRuns.roadFromAt?.(OUTPUT_KEY, 154), 156);
 });
 
-test("a road from the failed piece itself is that piece", { todo: "AC-R", timeout: 10_000 }, async (t) => {
+test("a road from the failed piece itself is that piece", { timeout: 10_000 }, async (t) => {
   const manager = await withAFailedLongerInput(t);
   assert.equal(manager.encodeRuns.roadFromAt?.(OUTPUT_KEY, 157), 157);
 });
 
-test("a road from after the failed piece is not bounded by it", { todo: "AC-R", timeout: 10_000 }, async (t) => {
+test("a road from after the failed piece is not bounded by it", { timeout: 10_000 }, async (t) => {
   const manager = await withAFailedLongerInput(t);
   assert.equal(manager.encodeRuns.roadFromAt?.(OUTPUT_KEY, 158), 160);
 });

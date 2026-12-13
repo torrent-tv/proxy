@@ -175,7 +175,7 @@ for (const [date, windows, ready] of [
   ["2026-12-13", WINDOWS_2026_12_13, numbersOf(2, 152)]
 ]) {
   test(`no run is stopped or moved before it writes its segment while the inputs stand, windows of ${date}`,
-    { todo: "AC-3", timeout: 20_000 }, () => {
+    { timeout: 20_000 }, () => {
       const { runs, plan } = orchestratorOver({ windows, ready });
       const started = new Set();
       // Until every run that was started has written its segment, or one of
@@ -194,7 +194,7 @@ for (const [date, windows, ready] of [
     });
 }
 
-test("a run stopped because its number is no longer wanted says the windows changed", { todo: "AC-3", timeout: 20_000 }, () => {
+test("a run stopped because its number is no longer wanted says the windows changed", { timeout: 20_000 }, () => {
   const { made, runs, plan } = orchestratorOver({ maxRuns: 1 });
   plan();
   assert.equal(runs.length, 1, "the fixture must start one run");
@@ -211,14 +211,14 @@ test("a run stopped because its number is no longer wanted says the windows chan
     runs[0].stops[0]);
 });
 
-test("the plan line prints each start with the road it was priced to", { todo: "AC-L" }, () => {
+test("the plan line prints each start with the road it was priced to", () => {
   const { lines, plan } = orchestratorOver({ windows: WINDOWS_2026_12_13, ready: numbersOf(2, 153), maxRuns: 1 });
   plan();
   const said = lines.filter((line) => line.startsWith(`encode-plan on ${PICTURE}: `));
   assert.ok(said.some((line) => line.includes("start #154..#876 road #154")), said.join("\n"));
 });
 
-test("the plan line prints road end for a start whose road is unbounded", { todo: "AC-L" }, () => {
+test("the plan line prints road end for a start whose road is unbounded", () => {
   const { lines, plan } = orchestratorOver({ windows: WINDOWS_2026_12_13, ready: numbersOf(2, 153), maxRuns: 1,
     withRoad: false });
   plan();
@@ -226,7 +226,7 @@ test("the plan line prints road end for a start whose road is unbounded", { todo
   assert.ok(said.some((line) => line.includes("start #154..#876 road end")), said.join("\n"));
 });
 
-test("only a start and a move carry a road in the plan line", { todo: "AC-L", timeout: 20_000 }, () => {
+test("only a start and a move carry a road in the plan line", { timeout: 20_000 }, () => {
   // The road is not wired, so the plan stops and moves young runs: a line
   // holding a stop, a keep and a move.
   const { lines, runs, plan } = orchestratorOver({ withRoad: false });
@@ -239,7 +239,7 @@ test("only a start and a move carry a road in the plan line", { todo: "AC-L", ti
   }
 });
 
-test("a run the plan stopped with every input unchanged says so", { todo: "AC-L", timeout: 20_000 }, () => {
+test("a run the plan stopped with every input unchanged says so", { timeout: 20_000 }, () => {
   // The road is not wired here, so the plan still prices a start as reaching
   // the film's end and stops young runs: the stop is the fault, and what is
   // checked is that its reason names the unchanged inputs.
@@ -252,7 +252,7 @@ test("a run the plan stopped with every input unchanged says so", { todo: "AC-L"
   }
 });
 
-test("a run the plan did not start says so when it is stopped", { todo: "AC-L" }, () => {
+test("a run the plan did not start says so when it is stopped", () => {
   const { made, runs, plan } = orchestratorOver();
   plan();
   made.notePriorityMap(PICTURE, []);
@@ -278,7 +278,7 @@ test("a run that has written something is stopped with no mention of writing not
   assert.ok(!adopted.stops[0].includes("it wrote nothing"), adopted.stops[0]);
 });
 
-test("a run stopped after the ready set changed names it", { todo: "AC-L", timeout: 20_000 }, () => {
+test("a run stopped after the ready set changed names it", { timeout: 20_000 }, () => {
   const { runs, state, plan } = orchestratorOver({ maxRuns: 1 });
   plan();
   assert.equal(runs.length, 1, "the fixture must start one run");
@@ -289,7 +289,7 @@ test("a run stopped after the ready set changed names it", { todo: "AC-L", timeo
   assert.match(runs[0].stops[0], /the plan's inputs since it started are changed: ready 431→877$/);
 });
 
-test("a run stopped after the machine afforded fewer encoders names it", { todo: "AC-L", timeout: 20_000 }, () => {
+test("a run stopped after the machine afforded fewer encoders names it", { timeout: 20_000 }, () => {
   const { runs, state, plan } = orchestratorOver();
   while (runs.length < 3) plan();
   state.maxRuns = 1;
@@ -299,7 +299,7 @@ test("a run stopped after the machine afforded fewer encoders names it", { todo:
   for (const run of stopped) assert.match(run.stops[0], /are changed: maxRuns 3→1$/);
 });
 
-test("a run stopped after the speed and the start cost changed names each", { todo: "AC-L", timeout: 20_000 }, () => {
+test("a run stopped after the speed and the start cost changed names each", { timeout: 20_000 }, () => {
   const { made, runs, state, plan } = orchestratorOver({ maxRuns: 1 });
   plan();
   assert.equal(runs.length, 1, "the fixture must start one run");

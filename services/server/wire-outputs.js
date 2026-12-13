@@ -1077,6 +1077,7 @@ export function wireOutputs({
     describeWaits: (address) => waits.describe(address),
     maxRunsFor: (address) => parts.encodeRuns.maxRunsForOutput(address),
     makeRun: ({ address, from, to, because }) => parts.encodeRuns.makeRunAt(address, from, to, because),
+    roadFrom: (address, at) => parts.encodeRuns.roadFromAt(address, at),
     segmentSeconds: parts.segmentDurationSec,
     contentionPenalties: parts.processor.penalties,
     // The processor left free and what other work takes, for the pause rule

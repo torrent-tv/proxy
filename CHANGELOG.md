@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.129
+
+### Patch Changes
+
+- Price an encoder start with the road its run will be given, so the plan keeps a young run until it writes its segment.
+
 ## 2.107.128
 
 ### Patch Changes

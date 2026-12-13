@@ -95,6 +95,17 @@ fails at the planner's commit as stated; guard = passes now):
 | no speed at all (startup 0, and no function): no open noted | AC-1 | todo (2 tests) | an open of 0 is noted from the run's first reading |
 | the `opened in` line ends with the speed's source: startup, run, output | AC-L | todo (3 tests) | the line names no source |
 | the no-speed line reads `no speed measured between two closed pieces and none at startup` | AC-L | todo | the line has the old text and a speed exists |
+| `output-speed.test.js`: copied output returns `copySpeedX` even beside a run reading | AC-1 | todo | `EncodeCost.startupSpeedForOutput` does not exist |
+| `output-speed.test.js`: re-encoded output returns the benchmark speed for its picture | AC-1 | todo | the function does not exist |
+| `output-speed.test.js`: unknown address returns 0 | AC-1 | todo | the function does not exist |
+| `output-speed.test.js`: audio-only output returns 0 | AC-1 | todo | the function does not exist |
+
+The four `startupSpeedForOutput` tests are appended to
+`test/no-torrent/output-speed.test.js` (existing file, already in the command).
+Wrong implementations they catch: copy returns `speedForOutput` or a run reading
+(first); re-encode returns `copySpeedX`, `lastAloneSpeed` or 0 (second); unknown
+address falls back to `copySpeedX` without looking up the output (third);
+audio-only returns `copySpeedX` as a copy output (fourth).
 
 `test/no-torrent/open-measurement-stretch.test.js` (AC-2, both guards, no
 `todo`: the sizing rule is unchanged and passes now): an output with a copy

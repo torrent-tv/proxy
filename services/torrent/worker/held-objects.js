@@ -124,16 +124,17 @@ export function describePeerCensus(torrents, nowMs, firstSeen) {
  * @param {{ total: number, notCollected: number }} held.destroyed
  * @param {{ sockets: number, connections: number, closing: number } | null} held.utp
  * @param {string} [held.peers] - The peer census clause, appended last when present.
+ * @param {string} [held.unownedUtp] - The unowned uTP clause, put straight after the `uTP ...` clause when present.
  * @returns {string}
  */
-export function describeHeldObjects({ liveTorrents, destroyed, utp, peers }) {
+export function describeHeldObjects({ liveTorrents, destroyed, utp, peers, unownedUtp }) {
   const torrents =
     `torrents ${liveTorrents} live, ${destroyed.notCollected} destroyed and not collected ` +
     `(${destroyed.total} destroyed in all)`;
-  const line = utp
-    ? `${torrents}; uTP ${utp.sockets} socket(s), ${utp.connections} connection(s), ` +
-      `${utp.closing} destroyed and still closing`
-    : torrents;
+  const utpClause = utp
+    ? `uTP ${utp.sockets} socket(s), ${utp.connections} connection(s), ${utp.closing} destroyed and still closing`
+    : null;
+  const line = [torrents, utpClause, unownedUtp].filter(Boolean).join("; ");
   return peers ? `${line}; ${peers}` : line;
 }
 
@@ -159,4 +160,100 @@ export function describeDials(torrents) {
   }
   if (!busiest) return "dialling 0";
   return `dialling ${total} in all; busiest torrent connected ${busiest.connected} + dialling ${busiest.dialling} of limit ${busiest.limit}`;
+}
+
+/** Connections each wrapped uTP module has dialled and not yet closed, so a second wrap returns the first set. */
+const dialledByModule = new WeakMap();
+
+/**
+ * Replace `utp.connect` with a wrapper that keeps every connection it returns
+ * until that connection closes (torrent-tv/meta#488). WebTorrent 2.8.5 looks
+ * `utp.connect` up at call time (`lib/torrent.js:2110`), so the wrapper must be
+ * installed before the client dials. Wrapping the same module again changes
+ * nothing and returns the same set.
+ *
+ * @param {{ connect: Function }} utp - The `utp-native` module.
+ * @returns {Set<object>} Dialled connections not yet closed.
+ */
+export function trackDialledUtpConnections(utp) {
+  const known = dialledByModule.get(utp);
+  if (known) return known;
+  const dialled = new Set();
+  const connect = utp.connect;
+  utp.connect = function trackedConnect(...args) {
+    const conn = connect.apply(this, args);
+    if (conn && typeof conn.once === "function") {
+      dialled.add(conn);
+      conn.once("close", () => dialled.delete(conn));
+    }
+    return conn;
+  };
+  dialledByModule.set(utp, dialled);
+  return dialled;
+}
+
+/**
+ * {@link trackDialledUtpConnections} on the module WebTorrent loads, or an
+ * empty set where the module is not built.
+ *
+ * @returns {Set<object>}
+ */
+export function trackDialledUtp() {
+  try {
+    return trackDialledUtpConnections(require("utp-native"));
+  } catch {
+    // silent-ok: no uTP on this host means nothing is dialled over it.
+    return new Set();
+  }
+}
+
+/**
+ * The uTP connections no peer owns, split by how they came and what state they
+ * are in (torrent-tv/meta#488). A connection is live when not `destroyed`, and
+ * unowned when live and not in `owned`. Reads `destroyed`, `_connected` and
+ * `_readableState.ended` only; calls no method of a connection.
+ *
+ * @param {object} held
+ * @param {Iterable<object>} held.dialled - Connections this process dialled.
+ * @param {Iterable<object>} held.accepted - Connections the uTP server accepted.
+ * @param {{ has(conn: object): boolean }} held.owned - Connections a peer or the connection pool holds.
+ * @param {{ has(conn: object): boolean }} held.dialledForDestroyed - Connections dialled for a peer destroyed while queued.
+ * @returns {string}
+ */
+export function describeUnownedUtp({ dialled, accepted, owned, dialledForDestroyed }) {
+  const tally = (conns, forDestroyedSet) => {
+    const t = { total: 0, connected: 0, ended: 0, forDestroyed: 0 };
+    for (const conn of conns) {
+      if (conn.destroyed || owned.has(conn)) continue;
+      t.total += 1;
+      if (conn._connected) t.connected += 1;
+      if (conn._readableState?.ended) t.ended += 1;
+      if (forDestroyedSet?.has(conn)) t.forDestroyed += 1;
+    }
+    return t;
+  };
+  const d = tally(dialled, dialledForDestroyed);
+  const a = tally(accepted, null);
+  return (
+    `unowned ${d.total + a.total}: dialled ${d.total} (connected ${d.connected}, ended ${d.ended}, ` +
+    `for a destroyed peer ${d.forDestroyed}), accepted ${a.total} (connected ${a.connected}, ended ${a.ended})`
+  );
+}
+
+/**
+ * Every connection a peer of a live torrent holds, and every accepted one the
+ * connection pool still holds before handing it to a torrent. Field reads only.
+ *
+ * @param {object | null | undefined} client - The WebTorrent client.
+ * @returns {Set<object>}
+ */
+export function collectOwnedConnections(client) {
+  const owned = new Set();
+  for (const torrent of client?.torrents ?? []) {
+    for (const peer of torrent._peers?.values() ?? []) {
+      if (peer.conn) owned.add(peer.conn);
+    }
+  }
+  for (const conn of client?._connPool?._pendingConns ?? []) owned.add(conn);
+  return owned;
 }

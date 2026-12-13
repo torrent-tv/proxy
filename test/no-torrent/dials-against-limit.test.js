@@ -247,28 +247,28 @@ function drainTorrent({ peerDestroyed, dials = true, limitFull = false }) {
 // Read at call time, so a missing export fails each test, not the whole file.
 const dialledForDestroyed = () => pool.connectionsDialledForDestroyedPeer;
 
-test("a connection dialled for a destroyed queued peer is noted", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a connection dialled for a destroyed queued peer is noted", { timeout: 10_000 }, () => {
   const { torrent, queued } = drainTorrent({ peerDestroyed: true });
   torrent._drain();
   assert.ok(queued.conn, "the fake dialled");
   assert.equal(dialledForDestroyed().has(queued.conn), true);
 });
 
-test("a connection dialled for a live queued peer is not noted", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a connection dialled for a live queued peer is not noted", { timeout: 10_000 }, () => {
   const { torrent, queued } = drainTorrent({ peerDestroyed: false });
   torrent._drain();
   assert.ok(queued.conn, "the fake dialled");
   assert.equal(dialledForDestroyed().has(queued.conn), false);
 });
 
-test("a destroyed queued peer that gets no connection notes nothing and the drain does not throw", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a destroyed queued peer that gets no connection notes nothing and the drain does not throw", { timeout: 10_000 }, () => {
   const { torrent, queued } = drainTorrent({ peerDestroyed: true, dials: false });
   torrent._drain();
   assert.equal(queued.conn, null);
   assert.equal(dialledForDestroyed() instanceof WeakSet, true);
 });
 
-test("a drain held back at the limit notes nothing", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a drain held back at the limit notes nothing", { timeout: 10_000 }, () => {
   const { torrent, queued } = drainTorrent({ peerDestroyed: true, limitFull: true });
   torrent._drain();
   assert.equal(torrent._queue.length, 1);
@@ -276,7 +276,7 @@ test("a drain held back at the limit notes nothing", { todo: "AC-1", timeout: 10
   assert.equal(dialledForDestroyed() instanceof WeakSet, true);
 });
 
-test("a drain with an empty queue does not throw", { todo: "AC-1", timeout: 10_000 }, () => {
+test("a drain with an empty queue does not throw", { timeout: 10_000 }, () => {
   const torrent = fakeTorrent({ connected: 0, queued: 0 });
   pool.limitDialsToConnectionLimit(torrent);
   torrent._drain();

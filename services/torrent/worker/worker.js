@@ -37,7 +37,7 @@ import { Command, Event } from "./protocol.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
-import { describeDials, describeHeldObjects, describePeerCensus, readUtpOpenCount } from "./held-objects.js";
+import { collectOwnedConnections, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
@@ -74,7 +74,7 @@ forwardLogsTo((level, message) => {
 // would drag in WebTorrent — and with it the real `webrtc-polyfill` — before
 // the hook above had a chance to register. Verified the hard way: with a static
 // import the process still aborted, and the stack named the genuine polyfill.
-const { TorrentPool, resolveDhtBootstrap } = await import("../torrent-pool.js");
+const { TorrentPool, connectionsDialledForDestroyedPeer, resolveDhtBootstrap } = await import("../torrent-pool.js");
 const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveBytes, memoryClaim, pieceBufferCollection, reviseSpillBudgets, reviseStoreBudgets } =
   await import("../../storage/piece-store/shared-piece-store.js");
 
@@ -85,6 +85,11 @@ const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveByte
 const dhtBootstrap = await resolveDhtBootstrap();
 
 onForecastFailure(error => logger.warn(`download: the arrival forecast failed, the last one stands: ${error?.stack ?? error}`));
+
+// Installed before the pool builds its client: WebTorrent looks `utp.connect` up
+// at call time, so only a wrapper in place before the first dial sees every
+// connection (torrent-tv/meta#488).
+const dialledUtpConnections = trackDialledUtp();
 
 const pool = new TorrentPool({
   memoryBytes: workerData?.memoryBytes,
@@ -792,7 +797,13 @@ startMemoryReport({
       liveTorrents: pool.client?.torrents?.length ?? 0,
       destroyed: destroyedTorrents(),
       utp: readUtpOpenCount(),
-      peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen)
+      peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen),
+      unownedUtp: describeUnownedUtp({
+        dialled: dialledUtpConnections,
+        accepted: pool.client?._connPool?.utpServer?.connections ?? [],
+        owned: collectOwnedConnections(pool.client),
+        dialledForDestroyed: connectionsDialledForDestroyedPeer
+      })
     }),
     describeDials(pool.client?.torrents ?? [])
   ].filter(Boolean).join("; "),

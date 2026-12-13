@@ -96,4 +96,177 @@ a fake host. Every new test file runs with
 
 ## Test plan
 
-Written by the test writer.
+Written by the test writer (skill `writing-tests`). Level: unit for the plan,
+the input admission and the road lookup; integration for the orchestrator with
+the real plan, a fake run and a fake clock. No end-to-end test here: AC-4 and
+AC-5 are checked on the Home Assistant host (tasks 4).
+
+### 1. Scope and risk
+
+Files in scope and the tests covering each:
+
+| File | Change | Tests |
+| --- | --- | --- |
+| `services/encode/EncodePlan.js` | `roadFrom`, `roadOfStart`, `road` on `start` and `move` | `test/no-torrent/encode-plan-road.test.js` |
+| `services/encode/EncodeInputs.js` | `roadFrom(output, at)` | `test/no-torrent/encode-inputs-road.test.js` |
+| `services/encode/EncodeRuns.js` | `roadFromAt(address, at)`, `#sessionAt` | `test/no-torrent/encode-inputs-road.test.js` |
+| `services/encode/EncodeOrchestrator.js` | `roadFrom`, `now`, ` road #n` in the plan line, the stop-reason suffix | `test/no-torrent/encode-orchestrator-young-run.test.js` |
+| `services/server/wire-outputs.js` | wires `roadFrom` | not tested alone: a one-line wiring; the orchestrator test builds `EncodeOrchestrator` itself, and the field check AC-5 reads the real wiring on the host |
+| `docs/encode-architecture.md`, `.changeset/*.md` | docs | AC-D, review |
+
+Files out of scope: `CoverageMap.js`, `InputFailures.js`, `EncodeRun.js`
+(unchanged; their behaviour is the plan's, the road lookup's and the
+orchestrator's inputs here); `latenessOf`, `cheaperThan`, `worseWithout`,
+`neverSec` (the spec leaves them as they are); the open measurement of design
+§6 (separate issue); the existing plan tests (`encode-plan.test.js`,
+`encode-orchestrator.test.js`, ...) which AC-D keeps passing unchanged.
+
+Depth per risk area:
+
+1. The plan's price of a start (the state machine of what runs where): high.
+   Every place the spec names has its own test: the enumeration of
+   arrangements, the score with and without each run, the gap finder's starts
+   placed earlier in the pass, the gap offered to a run standing on made film,
+   and the road's three answers (`+Infinity`, finite, not a number).
+2. The orchestrator's stop and move of a young run: high. Both logged dates
+   replayed whole, in the plan alone and in the orchestrator.
+3. The input admission and the failure bound: high for the answer, because the
+   plan trusts it without keeping a copy; its absence of side effects is
+   tested.
+4. The field log lines: medium. Each of the two additions has its positive
+   case and the negative case that its suffix is not added where it must not
+   be.
+5. Torrent startup: none of the code reaches it; every test runs under
+   `refuse-torrent.cjs` and builds only fakes.
+
+### 2. Types, levels and commands
+
+Every file runs alone with
+`node --require ./test/no-torrent/support/refuse-torrent.cjs --test <file>`:
+
+1. Unit, AC-2: `test/no-torrent/encode-plan-road.test.js` (`planEncoders` over
+   a `CoverageMap`, plain-object runs, the windows of both logged lines copied
+   in as data).
+2. Unit, AC-R: `test/no-torrent/encode-inputs-road.test.js` (`EncodeInputs`
+   with fake `resolve`, `heldRanges`, `readRanges`; `EncodeRuns` with a minimal
+   host, and with `managerWithOwnStore` where a recorded input failure is
+   needed).
+3. Integration, AC-3 and AC-L: `test/no-torrent/encode-orchestrator-young-run.test.js`
+   (the real `EncodeOrchestrator` and `planEncoders`; a fake run that writes
+   its segment `firstByteWaitSec` plus one piece after it starts; an injected
+   clock; a fixed disk coverage).
+
+The exit command is `npm test` in the proxy (lint plus every `no-torrent` test).
+
+### 3. Case coverage
+
+AC-2, `encode-plan-road.test.js`:
+
+1. Positive: both logged states keep the three runs for `now` advanced by 0,
+   50, 100, 300, 1000 and 5000 ms (spec scenarios "(AC-2, 2026-12-12)" and
+   "(AC-2, 2026-12-13)"); a closed loop of 16 plans 70 ms apart on each date
+   stops and moves nothing and writes at least one segment.
+2. Each place the road is priced, from a small film (`SMALL_FILM`) so one
+   state shows one place: a fresh encoder in the enumeration (a run on made
+   film is moved, not stopped and replaced); starts placed earlier in the pass
+   in the gap finder; a run moved away from its head in the score with and
+   without each run; a run standing on made film offered the gap in front of
+   it.
+3. The road carried by actions: a start cut at its own stretch (`road` 1 where
+   the input reaches 200); a road shorter than the stretch (`road` 2, `to` 9);
+   a road of an unbounded stretch (`to` -1, `road` 2); no `roadFrom` (`road`
+   `+Infinity`).
+4. Boundary and negative: a road that is not a number (`undefined`, `NaN`, a
+   string) is the start; a road below the start (0) is the start.
+5. Controls that hold before and after the change, so a mutant of the default
+   shows: `roadFrom` absent on the logged state still stops or moves a run;
+   `roadFrom` answering `+Infinity` gives the same actions as absent.
+
+AC-3 and AC-L, `encode-orchestrator-young-run.test.js`:
+
+1. Positive: with the road wired and every input unchanged, no run of either
+   logged date's windows is stopped before it writes its segment, until the
+   first three have written (AC-3).
+2. A changed input says so: windows that no longer want the run's number stop
+   it 200 ms after it started with a reason ending `it wrote nothing in 200ms,
+   and the plan's inputs since it started are changed: windows` (AC-3); the
+   ready count (`ready 431→877`), `maxRuns` (`maxRuns 3→1`), and the speed, the
+   start cost and the stop cost together (`speed`, `firstByte`, `kill`, and
+   `windows`) are named (AC-L).
+3. An unchanged basis is said as unchanged: with the road not wired the plan
+   still stops young runs and the reason ends `the plan's inputs since it
+   started are unchanged` (AC-L).
+4. A run the plan did not start, stopped, says `it wrote nothing, and the plan
+   did not start it`; a run that has written something gets no suffix (the
+   negative case).
+5. The plan line: `start #154..#876 road #154` with the road wired; `road end`
+   with it not wired; only a `start` and a `move` carry a road, never a `stop`
+   or a `keep`.
+6. The road is asked for the output's own address (the road answers
+   `+Infinity` for any other).
+
+AC-R, `encode-inputs-road.test.js`:
+
+1. `EncodeInputs.roadFrom`: a prepared stretch answers its end; a stretch keyed
+   one number before answers its end; the first and last number of a stretch
+   answer its end, the number after it answers itself; a stretch keyed one
+   before that ends before the start answers the start (the field case of
+   torrent-tv/meta#341); nothing prepared, an input waiting for bytes and an
+   output nothing was resolved for answer the start; a packet input answers
+   `+Infinity`; the question changes no request, `held()`, `wanted()`,
+   `required()`, resolution count or log line.
+2. `EncodeRuns.roadFromAt`: no session of the address, and no input admission,
+   answer `+Infinity`; with both, the admission's answer for the session of
+   that address; `+Infinity` stays unbounded; a failed longer input
+   (#157..#160, retried alone) bounds the answer to #156 for #154, to #157 for
+   #157, and leaves #158 unbounded (160).
+
+Cases not covered, with the reason:
+
+1. `wire-outputs.js` wiring: see section 1.
+2. `ready` basis when a set loses one number and gains another reads
+   unchanged: a stated limit of the log line (design §3.5), not behaviour.
+3. `+Infinity` roads reach `latenessOf` unchanged: the existing plan tests
+   (AC-D) cover it; here the `+Infinity` control compares against the absent
+   `roadFrom`.
+4. `now` passed by the orchestrator: in 480 states searched by the test writer
+   (speed 1 to 20, start cost 0.45 to 10 s, one to three runs, `maxRuns` 1 to
+   3, no road given; with the road at the start in a smaller set) no action of
+   the plan differed between a run aged 0 ms and one aged 10^9 ms, so no plan
+   answer shows whether the orchestrator passes its clock; the tests give the
+   orchestrator a clock and do not assert the pass-through.
+
+### 4. Rules and exit
+
+1. Every new test marked `todo` fails on the commit before the code, for the
+   reason of its AC. Expected failures, from this commit's base `ecada668`
+   (command: the file's own, above):
+   1. AC-2, logged states: the assertion message names the plan's answer,
+      `stop[#714], stop[#715], move[#716] #0..#282` (2026-12-12) and
+      `stop[#155], move[#153] #0..#1, move[#154] #156..#876` (2026-12-13); the
+      closed loop lists a stop and a move from plan 3 on.
+   2. AC-2, one place per state: the actions' `road` is `undefined` where the
+      test expects the number; the gap and the move cases also differ in their
+      actions.
+   3. AC-3: the stops before a write are listed with their reasons, `the film
+      is no worse off without it` and `standing at #153 scores worse than
+      standing at #0 ...`.
+   4. AC-L: the reason or the plan line lacks the suffix or ` road ...`.
+   5. AC-R: `roadFrom` and `roadFromAt` are asked with an optional call, so the
+      assertion reads `undefined !== 160` (or `Infinity`); the methods do not
+      exist yet.
+2. Tests that pass before the change and after it, and are not marked `todo`:
+   the two controls of case group 5 of AC-2, the no-suffix case of AC-L.
+3. Deterministic: no timers and no real clock. The orchestrator is given a
+   clock the test moves; the fake run writes when the clock passes its time;
+   no wait is a grace period. The plan tests are pure functions of their data.
+4. Blocking operations: the loops are bounded (16 plans, 200 plans, 12 plans);
+   the orchestrator tests carry a 20 000 ms `timeout`, the `EncodeRuns` tests
+   with a manager 10 000 ms, as a backstop only.
+5. One behaviour per test, named by a sentence; the four AC-2 logged-state
+   tests loop over the state's six ages, each age being one assertion of the
+   same behaviour (the plan holds still).
+6. Mutation: each new test is proved by mutating the code it checks
+   (done by the test writer on a throw-away copy of the code; the copy is not
+   committed).
+7. Exit: `npm test` in the proxy.

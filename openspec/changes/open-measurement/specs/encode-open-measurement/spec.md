@@ -62,6 +62,25 @@ SHALL be noted.
 - **THEN** no open is noted and the line `open not measured (… no speed
   measured between two closed pieces and none at startup)` is logged
 
+#### Scenario: A copied output's startup speed (AC-1)
+- **GIVEN** an output that copies its picture and a host whose `copySpeedX` is 602
+- **WHEN** `EncodeCost.startupSpeedForOutput` is asked for it, even with a run reading of 9.5x on it
+- **THEN** the answer is 602
+
+#### Scenario: A re-encoded output's startup speed (AC-1)
+- **GIVEN** an output re-encoded to 640x360 and a host with a startup benchmark
+- **WHEN** `EncodeCost.startupSpeedForOutput` is asked for it, even with a run reading on it
+- **THEN** the answer is the benchmark's speed for that picture, not the run reading
+
+#### Scenario: An unknown output has no startup speed (AC-1)
+- **WHEN** `EncodeCost.startupSpeedForOutput` is asked for an address no session has
+- **THEN** the answer is 0
+
+#### Scenario: An audio-only output has no startup speed (AC-1)
+- **GIVEN** an audio-only output and a host whose `copySpeedX` is 602
+- **WHEN** `EncodeCost.startupSpeedForOutput` is asked for it
+- **THEN** the answer is 0, so no open is noted and the earlier estimate stands
+
 ### Requirement: A non-zero open sizes a stretch past one segment
 
 With an open above 0 and a measured copy rate, the admission SHALL size a

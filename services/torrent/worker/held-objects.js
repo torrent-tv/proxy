@@ -135,3 +135,17 @@ export function describeHeldObjects({ liveTorrents, destroyed, utp, peers }) {
     : torrents;
   return peers ? `${line}; ${peers}` : line;
 }
+
+/**
+ * A clause beside the census's `numConns`: the dials in progress against the
+ * connection limit, summed over the live torrents (torrent-tv/meta#477). The
+ * limit is each torrent's own, so the clause names the largest.
+ *
+ * @param {object} dials
+ * @param {number} dials.dialling - Outgoing connections started and not connected, all torrents.
+ * @param {number} dials.limit - The connection limit of one torrent.
+ * @returns {string}
+ */
+export function describeDials({ dialling, limit }) {
+  return `dialling ${dialling} of limit ${limit} per torrent`;
+}

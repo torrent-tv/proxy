@@ -596,6 +596,90 @@ export function leaveSwarm(torrent) {
 const WEBTORRENT_DEFAULT_MAX_CONNS = 55;
 
 /**
+ * How often, at most, a torrent says it held dials back at the connection limit.
+ * CHOSEN, not measured: a drain runs on every peer event, so a line per hold
+ * would repeat many times a second; no measured period exists yet.
+ */
+const HELD_BACK_LOG_INTERVAL_MS = 60_000;
+
+/**
+ * The most connections a torrent may have connected or dialling together: the
+ * client's `maxConns` when it states a positive one, else WebTorrent's default.
+ *
+ * @param {import("webtorrent").Torrent} torrent
+ * @returns {number}
+ */
+export function connectionLimitOf(torrent) {
+  const stated = Number(torrent?.client?.maxConns);
+  return stated > 0 ? stated : WEBTORRENT_DEFAULT_MAX_CONNS;
+}
+
+/**
+ * Outgoing connections a torrent has started and that have not connected yet:
+ * outgoing peers with a socket (`conn`) and `connected === false`. Reads fields
+ * only. 0 for a missing torrent or a torrent without a peer map.
+ *
+ * WHY THIS IS COUNTED (torrent-tv/meta#477). WebTorrent 2.8.5 `_drain`
+ * (lib/torrent.js:2091) dials the next queued address while `_numConns` is
+ * below `maxConns`, and `_numConns` grows only when a peer connects
+ * (lib/torrent.js:1204-1210). A dial in progress is therefore invisible to the
+ * limit, so a long queue is dialled all at once. Every uTP dial allocates two
+ * 128 KiB buffers (utp-native index.js:24, lib/connection.js:31), so the
+ * dials alone hold memory far beyond the limit. Field measurement: meta#477
+ * comments 7671602133 and 7676649724.
+ *
+ * @param {import("webtorrent").Torrent | null | undefined} torrent
+ * @returns {number}
+ */
+export function countDialsInProgress(torrent) {
+  let dials = 0;
+  for (const peer of torrent?._peers?.values?.() ?? []) {
+    if ((peer?.type === "tcpOutgoing" || peer?.type === "utpOutgoing") && peer.conn && peer.connected === false) {
+      dials += 1;
+    }
+  }
+  return dials;
+}
+
+/** Torrents whose `_drain` is already wrapped: wrapping twice would count a hold twice. */
+const dialLimited = new WeakSet();
+
+/**
+ * Make a torrent's `_drain` return without dialling when the connected peers
+ * plus the dials in progress already fill the connection limit (see
+ * {@link countDialsInProgress} for the cause). Wraps the one torrent's own
+ * `_drain` once; call it before any peer is added. Logs, at most once per
+ * {@link HELD_BACK_LOG_INTERVAL_MS} per torrent, how many dials it held back.
+ *
+ * @param {import("webtorrent").Torrent} torrent
+ * @returns {void}
+ */
+export function limitDialsToConnectionLimit(torrent) {
+  if (!torrent || typeof torrent._drain !== "function" || dialLimited.has(torrent)) return;
+  dialLimited.add(torrent);
+  const drain = torrent._drain;
+  let heldBack = 0;
+  let loggedAt = -Infinity;
+  torrent._drain = function limitedDrain(...args) {
+    const limit = connectionLimitOf(this);
+    const connected = this._numConns ?? 0;
+    const dialling = countDialsInProgress(this);
+    if (connected + dialling < limit) return drain.apply(this, args);
+    if ((this._queue?.length ?? 0) > 0) heldBack += 1;
+    const now = performance.now();
+    if (heldBack > 0 && now - loggedAt >= HELD_BACK_LOG_INTERVAL_MS) {
+      logger.info(
+        `torrent-pool: [${String(this.infoHash ?? "?").slice(0, 8)}] held back ${heldBack} dial(s) at the ` +
+        `connection limit ${limit} (connected ${connected}, dialling ${dialling})`
+      );
+      heldBack = 0;
+      loggedAt = now;
+    }
+    return undefined;
+  };
+}
+
+/**
  * The addresses a torrent dialled in its swarm, kept for every later rejoin.
  *
  * `leaveSwarm` destroys every peer, and a destroyed peer leaves the torrent's
@@ -2175,6 +2259,7 @@ export class TorrentPool {
                   this.#attachSwarmDiagnostics(replacement, waitTrace);
                   resolve(replacement);
                 });
+                limitDialsToConnectionLimit(addedReplacement);
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
               });
               return;
@@ -2234,6 +2319,8 @@ export class TorrentPool {
         this.followTheDemand(readyTorrent);
         resolve(readyTorrent);
       });
+      // Before any peer is added: the peers come with discovery, after this line.
+      limitDialsToConnectionLimit(added);
       // Attached to what `add` returns, NOT inside its callback. That callback
       // is `torrent.once("ready")`, and for a magnet everything this watches
       // has already happened by then: peer discovery starts before the metadata

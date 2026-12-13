@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.130
+
+### Patch Changes
+
+- A torrent no longer starts more outgoing connections than its connection limit leaves room for, counting the ones still connecting, which stops the memory growth of a long peer queue dialled at once.
+
 ## 2.107.129
 
 ### Patch Changes

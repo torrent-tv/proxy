@@ -23,8 +23,8 @@ Both the process line and a thread's line SHALL carry, after `arrayBuffers=…`,
 read from `v8.getHeapStatistics()` and `v8.getHeapSpaceStatistics()` of the isolate that writes the
 line: `A` total_physical_size, `B` total_heap_size, `C` malloced_memory, `D` peak_malloced_memory,
 `E` number_of_native_contexts, `F` number_of_detached_contexts; `G`, `H`, `I`, `J` the
-space_physical_size of `old_space`, `new_space`, `code_space` and `large_object_space`, and `K` the
-sum of the space_physical_size of every other space. Sizes are MiB as elsewhere on the line.
+physical_space_size of `old_space`, `new_space`, `code_space` and `large_object_space`, and `K` the
+sum of the physical_space_size of every other space. Sizes are MiB as elsewhere on the line.
 
 #### Scenario: Figures given
 - **WHEN** the statistics are given

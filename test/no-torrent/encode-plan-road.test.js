@@ -338,3 +338,64 @@ test("a stretch with no end is cut by the road alone", { todo: "AC-2" }, () => {
     .map((action) => ({ type: action.type, from: action.from, road: action.road })),
   [{ type: "start", from: 0, road: 2 }]);
 });
+
+// ------------------------------------------- a move made from a keep carries its road
+//
+// Spec requirement 1: "Every `start` and `move` action SHALL carry that road as
+// `road`" (that road: the last number a start at `from` can reach, `roadFrom`
+// cut at the stretch's end). The final pass of `planEncoders` turns a `keep`
+// whose road reaches the next placed start into a `move` of the run to `from`
+// #0..#(next start - 1); that move is a `move` action and so carries the road
+// of a start at its `from`. One live run `{ from: 0, to: -1, head: 0 }` with no
+// `fixedEnd`, `maxRuns` 2, windows #0..#9 and #50..#59, no segment count.
+
+/** Plan the reproduction of a move made from a keep; the `move` actions as plain data. */
+function planMoveFromKeep(roadFrom) {
+  const run = { id: "r0", from: 0, to: -1, head: 0, speedX: 0, startedAt: 0 };
+  const coverage = new CoverageMap({ segmentCount: 0 });
+  coverage.claim(run, 0, -1);
+  const actions = planEncoders({
+    coverage,
+    windows: [
+      { from: 0, to: 9, priority: 100, withinSeconds: 0 },
+      { from: 50, to: 59, priority: 100, withinSeconds: 0 }
+    ],
+    runs: [run],
+    maxRuns: 2,
+    segmentSeconds: 4,
+    killCostSec: 0.07,
+    firstByteWaitSec: 0.12,
+    speedX: 40,
+    now: NOW,
+    contentionPenaltyFor: penaltyFor,
+    roadFrom
+  });
+  return actions
+    .filter((action) => action.type === "move")
+    .map((action) => ({ type: action.type, from: action.from, to: action.to, road: action.road }));
+}
+
+test("a move made from a keep carries its road: +Infinity with no roadFrom, spec requirement 1", { todo: "AC-2" }, () => {
+  // The move of the run to #0..#49 is priced like a start at #0: no `roadFrom`
+  // is an input that is not one copied stretch, `+Infinity`.
+  assert.deepEqual(planMoveFromKeep(undefined), [
+    { type: "move", from: 0, to: 49, road: Number.POSITIVE_INFINITY }
+  ]);
+});
+
+test("a move made from a keep carries its road: the road of a start at its `from` with roadFrom (at) => at, spec requirement 1", { todo: "AC-2" }, () => {
+  // Every `move` the plan returns carries `roadFrom(from)` = `from`.
+  // (A plan that keeps the run, as it may when its road reaches only #0, has no
+  // such move and the loop checks nothing; the case below forces one.)
+  for (const action of planMoveFromKeep((at) => at)) {
+    assert.equal(action.road, action.from, `${action.type} #${action.from}..#${action.to} carries road ${action.road}`);
+  }
+});
+
+test("a move made from a keep carries its road: #2 where roadFrom answers `at + 2`, spec requirement 1", { todo: "AC-2" }, () => {
+  // The move to #0..#49 is priced like a start at #0, whose stretch has no end:
+  // road = roadFrom(0) = 2.
+  assert.deepEqual(planMoveFromKeep((at) => at + 2), [
+    { type: "move", from: 0, to: 49, road: 2 }
+  ]);
+});

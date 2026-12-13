@@ -184,9 +184,17 @@ AC-2, `encode-plan-road.test.js`:
    the input reaches 200); a road shorter than the stretch (`road` 2, `to` 9);
    a road of an unbounded stretch (`to` -1, `road` 2); no `roadFrom` (`road`
    `+Infinity`).
-4. Boundary and negative: a road that is not a number (`undefined`, `NaN`, a
+4. The road of a `move` made by the final pass out of a `keep` whose road
+   reaches the next placed start (review round 1): one live run
+   `{ from: 0, to: -1, head: 0 }`, no `fixedEnd`, `maxRuns` 2, windows #0..#9
+   and #50..#59, no segment count; the plan moves it to #0..#49 and the move
+   carries the road of a start at #0 (spec requirement 1): `+Infinity` with no
+   `roadFrom`, `2` where `roadFrom(at)` is `at + 2`; with `roadFrom(at) = at`
+   the plan keeps the run, and every move it returns still carries its own
+   `from`.
+5. Boundary and negative: a road that is not a number (`undefined`, `NaN`, a
    string) is the start; a road below the start (0) is the start.
-5. Controls that hold before and after the change, so a mutant of the default
+6. Controls that hold before and after the change, so a mutant of the default
    shows: `roadFrom` absent on the logged state still stops or moves a run;
    `roadFrom` answering `+Infinity` gives the same actions as absent.
 

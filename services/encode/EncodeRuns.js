@@ -13,7 +13,7 @@ import { contentionPenalty } from "./contention.js";
 import { LOOKAHEAD_PAUSE_SECONDS } from "./CushionReport.js";
 import { SpeedReadings } from "./SpeedReadings.js";
 import { nextInputAtFirstPiece } from "./next-input.js";
-import { runOpenOf } from "./run-open.js";
+import { openSpeedOf, runOpenOf } from "./run-open.js";
 import { ENCODE_RUN_STATE, liveRunsOf, runStateOf, wireState } from "./encode-run-state.js";
 import { ENCODE_EXIT } from "./encode-exit.js";
 import { EncodeRun, endOfRun } from "./EncodeRun.js";
@@ -43,6 +43,13 @@ import { readProcessCpuSeconds } from "./host-load.js";
 // segments; the figure is for a comparison, not an inventory.
 const BACKWARD_RESTART_SCAN_SEGMENTS = 300;
 const PROGRESS_LOG_INTERVAL_MS = 5_000;
+
+/** The `opened in` line's words for where the speed came from (`openSpeedOf`). */
+const OPEN_SPEED_SOURCES = {
+  run: "measured by this run between two closed pieces",
+  output: "of this output between two closed pieces",
+  startup: "of this host at startup"
+};
 /**
  * Format a seconds value as `HH:MM:SS`, or `"n/a"` if not finite.
  *
@@ -1451,13 +1458,14 @@ export class EncodeRuns {
   /**
    * How long this run took to open its original input, for sizing the next
    * stretch: from its spawn to the name of its first closed piece, less what
-   * encoding that piece costs at a measured speed — the run's own where it
-   * closed two pieces, else the output's newest reading, which is taken
-   * between two closed pieces of a run too. Never a predicted speed: the
-   * output's starting figure, scaled by a machine share that missed short
-   * runs, read 0.08x on Home Assistant and recorded opens of 0.00 s (r41,
-   * torrent-tv/meta#178). Nothing is noted where no speed was measured or the
-   * rest is negative, and the open estimated before stands.
+   * encoding that piece costs at a speed that does not contain the open
+   * (`openSpeedOf`): the run's own newest reading where it came from a closed
+   * piece, else the output's newest such reading, else the host's startup
+   * speed for the output. A run's first reading spans its start and is never
+   * used: it would give an open of about 0 (torrent-tv/meta#481). The output's
+   * learned speed is not used either: it is learned from first readings.
+   * Nothing is noted where no speed exists or the rest is negative, and the
+   * open estimated before stands.
    *
    * @param {object} session
    * @param {import("./EncodeRun.js").EncodeRun} run
@@ -1467,7 +1475,11 @@ export class EncodeRuns {
   #noteOpen(session, run, ended) {
     const grid = session.timeline?.published ?? session.timeline?.boundaries;
     const pieceSeconds = Number(grid?.[run.from + 1]) - Number(grid?.[run.from]);
-    const speed = run.speedX > 0 ? run.speedX : this.#speedReadings.windowOf(session).at(-1)?.speed ?? 0;
+    const chosen = openSpeedOf({
+      runReading: run.speedReading, outputReadings: this.#speedReadings.windowOf(session),
+      startupSpeed: Number(this.#host.encodeCost?.startupSpeedForOutput?.(session.outputKey ?? ""))
+    });
+    const speed = chosen?.speed ?? 0;
     // FFmpeg's reads may have waited for the stretch being copied; that wait
     // is the copy's, and the stretch is sized from the open (`run-open.js`).
     const open = runOpenOf({
@@ -1478,14 +1490,15 @@ export class EncodeRuns {
       if (Number.isFinite(ended.firstNamedMs) && pieceSeconds > 0) {
         this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: open not measured ` +
           `(first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film, ` +
-          `${speed > 0 ? `at a measured ${speed.toFixed(2)}x the piece takes longer than that` : "no speed measured between two closed pieces"})`);
+          `${speed > 0 ? `at a measured ${speed.toFixed(2)}x the piece takes longer than that` : "no speed measured between two closed pieces and none at startup"})`);
       }
       return;
     }
     const { openSeconds, waitedMs } = open;
     this.#host.encodeOrchestrator.noteOpen?.(session.outputKey ?? "", openSeconds);
     this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: opened in ` +
-      `${openSeconds.toFixed(2)}s (first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film at ${speed.toFixed(2)}x` +
+      `${openSeconds.toFixed(2)}s (first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film at ${speed.toFixed(2)}x, ` +
+      `speed ${OPEN_SPEED_SOURCES[chosen.source]}` +
       `${waitedMs > 0 ? `, ${waitedMs}ms of it waiting for the stretch to be copied, not counted` : ""})`);
   }
 

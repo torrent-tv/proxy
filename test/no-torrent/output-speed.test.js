@@ -105,7 +105,7 @@ const SOURCE = { megapixelsPerSecond: (1920 * 1080 * 24) / 1e6, megabitsPerSecon
 const REENCODED = "torrent:abc:fmt=fmp4:grid=kf@0:video-only:v=0/360p";
 const AUDIO = "torrent:abc:fmt=fmp4:grid=kf@0:audio-only:a=0";
 
-test("a copied output's startup speed is the host's measured copy speed", { todo: "AC-1" }, () => {
+test("a copied output's startup speed is the host's measured copy speed", () => {
   // A run's reading is not consulted: 9.5 here contains the open, 602 does not.
   const cost = costOf(
     [{ outputKey: PICTURE, spec: outputSpec(), lastAloneSpeed: 9.5 }],
@@ -114,7 +114,7 @@ test("a copied output's startup speed is the host's measured copy speed", { todo
   assert.equal(cost.startupSpeedForOutput(PICTURE), 602);
 });
 
-test("a re-encoded output's startup speed is the benchmark's speed for its picture", { todo: "AC-1" }, () => {
+test("a re-encoded output's startup speed is the benchmark's speed for its picture", () => {
   const session = {
     outputKey: REENCODED,
     spec: outputSpec({ transcodeVideo: true, width: 640, height: 360, preset: "fast" }),
@@ -136,12 +136,12 @@ test("a re-encoded output's startup speed is the benchmark's speed for its pictu
   assert.equal(cost.startupSpeedForOutput(REENCODED), expected);
 });
 
-test("an unknown output has no startup speed", { todo: "AC-1" }, () => {
+test("an unknown output has no startup speed", () => {
   const cost = costOf([], { copySpeedX: 602 });
   assert.equal(cost.startupSpeedForOutput(PICTURE), 0);
 });
 
-test("an audio-only output has no startup speed, so its open is not noted", { todo: "AC-1" }, () => {
+test("an audio-only output has no startup speed, so its open is not noted", () => {
   // No startup measurement describes an audio-only output; the copy speed is the
   // picture's and must not stand in for it.
   const cost = costOf(

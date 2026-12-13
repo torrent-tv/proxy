@@ -53,14 +53,11 @@ fake host, and `RunCosts.openOf`.
    with the implementer's step 1, by the implementer, when the added field is
    the only difference. Commit
    `test(encode): AC-1 AC-2 AC-L open measured without the run's start #ttv-481`.
-3. [ ] Implementer, worktree from the test commit
+3. [x] Implementer, worktree from the test commit
    (`git worktree add ../proxy-ttv-481-impl <test-sha>`), design §3.5 steps
-   1–8 in order; the pass/fail command exits 0 after each commit; removes each
-   `todo` its step makes pass. Commits:
-   1. `fix(encode-run): a speed reading states whether it starts at a closed piece #ttv-481`
-      (design §3.5 steps 1–2);
-   2. `fix(encode): measure a run's open from a speed that does not contain it #ttv-481`
-      (steps 3–8).
+   1–8 in order; the pass/fail command exits 0; removes each `todo` its step
+   makes pass. One commit:
+   `fix(encode): measure a copy output's open from a reading without it #ttv-481`.
 4. [ ] Reviewer: one reviewer, every lens; checks design §3.5 against the
    diff and the A03 license line (no new dependency expected).
 5. [ ] Release and install on the HA host (rule 10 of meta `AGENTS.md`).

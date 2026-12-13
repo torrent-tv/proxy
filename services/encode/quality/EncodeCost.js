@@ -396,6 +396,19 @@ export class EncodeCost {
     if (Number.isFinite(seen) && seen > 0) {
       return 1 / seen;
     }
+    const speed = this.#benchmarkSpeedOf(session);
+    return speed > 0 ? 1 / speed : 0;
+  }
+
+  /**
+   * The startup benchmark's prediction of this output's speed, in seconds of
+   * film per second: the preset readings and the decode model applied to the
+   * output's own pixel rate.
+   *
+   * @param {HlsSession} session
+   * @returns {number} Zero where it cannot be derived.
+   */
+  #benchmarkSpeedOf(session) {
     const benchmark = this.#host().benchmark;
     const width = Number(session.output.encodeWidth) || 0;
     const height = Number(session.output.encodeHeight) || 0;
@@ -412,7 +425,7 @@ export class EncodeCost {
       concurrentCostSec: 0,
       frame: { width, height }
     });
-    return Number.isFinite(speed) && speed > 0 ? 1 / speed : 0;
+    return Number.isFinite(speed) && speed > 0 ? speed : 0;
   }
 
   /**
@@ -460,6 +473,41 @@ export class EncodeCost {
         if (cost > 0) {
           return 1 / cost;
         }
+        continue;
+      }
+      const copying = Number(this.#host().copySpeedX);
+      if (Number.isFinite(copying) && copying > 0) {
+        return copying;
+      }
+    }
+    return 0;
+  }
+
+  /**
+   * This host's speed for one output as measured at startup, before any run:
+   * the benchmark's prediction for an output whose picture is re-encoded,
+   * `copySpeedX` for one whose picture is copied. No run reading enters it, so
+   * it never contains an open (open-measurement design, section 3.2); unlike
+   * `speedForOutput`, whose first answer is learned from runs' first readings.
+   *
+   * An audio-only output has none: `copySpeedX` is measured on a picture and no
+   * startup measurement describes audio, so zero is answered, the open of its
+   * runs is not noted and the earlier estimate stands.
+   *
+   * @param {string} address - The output, as the encoding layer names it.
+   * @returns {number} Seconds of film per second; zero where nothing was measured.
+   */
+  startupSpeedForOutput(address) {
+    const outputs = this.#outputs.outputsOn(address);
+    for (const session of outputs) {
+      if (session.spec.transcodesVideo) {
+        const speed = this.#benchmarkSpeedOf(session);
+        if (speed > 0) {
+          return speed;
+        }
+        continue;
+      }
+      if (session.spec.carries === "audio-only") {
         continue;
       }
       const copying = Number(this.#host().copySpeedX);
@@ -931,7 +979,7 @@ export class EncodeCost {
    * Measuring has no such preconditions.
    *
    * The reading is the run's own (`EncodeRun.speedReading`), told once, when
-   * the run has measured it: film made between two closed pieces over the
+   * the run has measured it: film made from the previous closed piece (the run's start for its first reading) over the
    * run's own working time (`RunClock`), so neither the time it was stopped
    * nor the time its input waited for the swarm enters it.
    *

@@ -37,7 +37,7 @@ import { Command, Event } from "./protocol.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
-import { describeHeldObjects, readUtpOpenCount } from "./held-objects.js";
+import { describeHeldObjects, describePeerCensus, readUtpOpenCount } from "./held-objects.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
@@ -775,6 +775,9 @@ parentPort.on("message", async (message) => {
 // sixty-second gap, and the only snapshots ever written were of the main
 // isolate, whose heap is 26 MB. So the isolate that dies has never once been
 // looked at (roadmap item 2, `research/worker-heap-oom-2026-08-31.md`).
+/** Peer to the clock reading of the first census that saw it with a connection and no wire. */
+const peersFirstSeen = new WeakMap();
+
 startMemoryReport({
   log,
   readStores: collectStoreStats,
@@ -788,7 +791,8 @@ startMemoryReport({
     describeHeldObjects({
       liveTorrents: pool.client?.torrents?.length ?? 0,
       destroyed: destroyedTorrents(),
-      utp: readUtpOpenCount()
+      utp: readUtpOpenCount(),
+      peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen)
     })
   ].filter(Boolean).join("; "),
   scope: "thread",

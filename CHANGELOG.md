@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.127
+
+### Patch Changes
+
+- The torrent worker memory line now counts the peers of every live torrent by transport and by state, so a peer the thread keeps without a wire can be seen.
+
 ## 2.107.126
 
 ### Patch Changes

@@ -4,10 +4,10 @@ Parent: torrent-tv/meta#477. Branch `fix/ttv-477-count-dials`.
 
 ## 1. Code
 
-- [ ] 1.1 `services/torrent/torrent-pool.js`: export `countDialsInProgress(torrent)` and
+- [x] 1.1 `services/torrent/torrent-pool.js`: export `countDialsInProgress(torrent)` and
   `limitDialsToConnectionLimit(torrent)`; the pool calls the second when it adds a torrent.
-- [ ] 1.2 The worker memory line (`services/torrent/worker/held-objects.js`) reports the dials in progress.
-- [ ] 1.3 A changeset for the proxy (`.changeset/`, lower-case file name).
+- [x] 1.2 The worker memory line (`services/torrent/worker/held-objects.js`) reports the dials in progress.
+- [x] 1.3 A changeset for the proxy (`.changeset/`, lower-case file name).
 
 ## 2. Test plan
 

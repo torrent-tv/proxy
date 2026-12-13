@@ -14,7 +14,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as pool from "../../services/torrent/torrent-pool.js";
 
-const AC = "AC-2";
 const DEFAULT_LIMIT = 55;
 
 function peer(addr, type, { connected = false, dialling = false } = {}) {
@@ -62,26 +61,26 @@ function limited(options) {
   return torrent;
 }
 
-test("with 25 connected and 200 queued, 200 drains leave 30 dials in progress", { todo: AC, timeout: 10_000 }, () => {
+test("with 25 connected and 200 queued, 200 drains leave 30 dials in progress", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 25, queued: 200 });
   for (let i = 0; i < 200; i += 1) torrent._drain();
   assert.equal(dialsOf(torrent), DEFAULT_LIMIT - 25);
   assert.equal(torrent._queue.length, 200 - (DEFAULT_LIMIT - 25));
 });
 
-test("a client that states no limit gets the default of 55", { todo: AC, timeout: 10_000 }, () => {
+test("a client that states no limit gets the default of 55", { timeout: 10_000 }, () => {
   const torrent = limited({ maxConns: undefined, connected: 5, queued: 200 });
   for (let i = 0; i < 200; i += 1) torrent._drain();
   assert.equal(dialsOf(torrent), DEFAULT_LIMIT - 5);
 });
 
-test("the client's own limit is used when it states one", { todo: AC, timeout: 10_000 }, () => {
+test("the client's own limit is used when it states one", { timeout: 10_000 }, () => {
   const torrent = limited({ maxConns: 10, connected: 4, queued: 50 });
   for (let i = 0; i < 50; i += 1) torrent._drain();
   assert.equal(dialsOf(torrent), 6);
 });
 
-test("a dial that ends lets exactly one more start", { todo: AC, timeout: 10_000 }, () => {
+test("a dial that ends lets exactly one more start", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 25, queued: 200 });
   for (let i = 0; i < 200; i += 1) torrent._drain();
   const ended = [...torrent._peers.values()].find((p) => p.conn && !p.connected);
@@ -91,7 +90,7 @@ test("a dial that ends lets exactly one more start", { todo: AC, timeout: 10_000
   assert.equal(torrent._queue.length, 200 - (DEFAULT_LIMIT - 25) - 1);
 });
 
-test("connected peers plus dials never exceed the limit while dials connect and end", { todo: AC, timeout: 10_000 }, () => {
+test("connected peers plus dials never exceed the limit while dials connect and end", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 25, queued: 400 });
   let worst = 0;
   for (let round = 0; round < 100; round += 1) {
@@ -118,20 +117,20 @@ test("connected peers plus dials never exceed the limit while dials connect and 
   assert.ok(worst > 0);
 });
 
-test("when the connected peers already fill the limit, no dial starts", { todo: AC, timeout: 10_000 }, () => {
+test("when the connected peers already fill the limit, no dial starts", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: DEFAULT_LIMIT, queued: 20 });
   for (let i = 0; i < 20; i += 1) torrent._drain();
   assert.equal(dialsOf(torrent), 0);
   assert.equal(torrent._queue.length, 20);
 });
 
-test("an empty queue starts nothing", { todo: AC, timeout: 10_000 }, () => {
+test("an empty queue starts nothing", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 25, queued: 0 });
   torrent._drain();
   assert.equal(dialsOf(torrent), 0);
 });
 
-test("incoming peers are not counted as dials", { todo: AC, timeout: 10_000 }, () => {
+test("incoming peers are not counted as dials", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 10, queued: 100 });
   // Incoming connections that have a socket and are not yet connected.
   for (let i = 0; i < 20; i += 1) {
@@ -142,7 +141,7 @@ test("incoming peers are not counted as dials", { todo: AC, timeout: 10_000 }, (
   assert.equal(outgoingDials, DEFAULT_LIMIT - 10);
 });
 
-test("countDialsInProgress counts outgoing peers with a socket that are not connected", { todo: AC, timeout: 10_000 }, () => {
+test("countDialsInProgress counts outgoing peers with a socket that are not connected", { timeout: 10_000 }, () => {
   const torrent = fakeTorrent();
   torrent._peers.set("a", peer("a", "utpOutgoing", { dialling: true }));
   torrent._peers.set("b", peer("b", "tcpOutgoing", { dialling: true }));
@@ -154,14 +153,14 @@ test("countDialsInProgress counts outgoing peers with a socket that are not conn
   assert.equal(pool.countDialsInProgress(torrent), 2);
 });
 
-test("countDialsInProgress is 0 for a torrent with no peers, no peer map or no torrent", { todo: AC, timeout: 10_000 }, () => {
+test("countDialsInProgress is 0 for a torrent with no peers, no peer map or no torrent", { timeout: 10_000 }, () => {
   assert.equal(pool.countDialsInProgress(fakeTorrent()), 0);
   assert.equal(pool.countDialsInProgress({}), 0);
   assert.equal(pool.countDialsInProgress(null), 0);
   assert.equal(pool.countDialsInProgress(undefined), 0);
 });
 
-test("countDialsInProgress follows the dials the wrapped drain starts", { todo: AC, timeout: 10_000 }, () => {
+test("countDialsInProgress follows the dials the wrapped drain starts", { timeout: 10_000 }, () => {
   const torrent = limited({ connected: 25, queued: 200 });
   for (let i = 0; i < 7; i += 1) torrent._drain();
   assert.equal(pool.countDialsInProgress(torrent), 7);

@@ -16,12 +16,13 @@ import "./thread-pool.js";
 import { Command } from "commander";
 import { mkdirSync } from "node:fs";
 import os from "node:os";
-import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import ffmpegStatic from "ffmpeg-static";
 import nodeDataChannel from "node-datachannel";
 import { startProxyServer } from "../server.js";
 import { ffprobeCandidates, selectFfprobe } from "../services/media/ffprobe-selection.js";
+import { createProxyShutdown, createServerStartupCleanup } from "../services/server/proxy-shutdown.js";
+import { createStartupProcessScope } from "../services/server/startup-process-scope.js";
 import { registerClient } from "../services/transport/registry-api.js";
 import { createTunnelClient } from "../services/transport/tunnel-client.js";
 import { createWebRtcManager } from "../services/transport/webrtc-manager.js";
@@ -87,6 +88,7 @@ program
   .option("--public-base-url <url>", "Direct URL advertised to browser clients")
   .option("--host <host>", "Local bind host", "127.0.0.1")
   .option("--port <port>", "Local HTTP port", "9090")
+  .option("--strict-port", "Fail startup if the requested local HTTP port is unavailable")
   .option("--id <id>", "Stable client id")
   .option("--name <name>", "Display name")
   .option("--no-transcode-audio", "Disable optional HLS AAC audio transcoding")
@@ -215,17 +217,17 @@ const FFPROBE_RUN_LIMIT_MS = 10_000;
  *
  * @param {string} binary
  * @param {string[]} args
- * @returns {Promise<{ status: number | null, stdout: string, stderr: string }>}
+ * @returns {Promise<{ status: number | null, signal: string | null, stdout: string, stderr: string }>}
  */
-function runProcess(binary, args) {
+function runProcess(binary, args, timeout = FFPROBE_RUN_LIMIT_MS) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: FFPROBE_RUN_LIMIT_MS });
+    const child = startupProcesses.spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     child.once("error", reject);
-    child.once("close", (status) => resolve({ status, stdout, stderr }));
+    child.once("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
 }
 
@@ -233,21 +235,22 @@ function runProcess(binary, args) {
  * Verify that the ffmpeg binary is reachable and exits cleanly.
  * Throws with a descriptive message when the check fails.
  *
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function assertFfmpegAvailability() {
-  const probe = spawnSync(ffmpegBin, ["-version"], {
-    stdio: "ignore",
-    windowsHide: true,
-    timeout: 5000
-  });
-  if (probe.error) {
-    const message = probe.error instanceof Error ? probe.error.message : String(probe.error);
+async function assertFfmpegAvailability() {
+  let probe;
+  try {
+    probe = await runProcess(ffmpegBin, ["-version"], 5000);
+  } catch (error) {
+    startupProcesses.signal.throwIfAborted();
+    const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Audio transcode is enabled, but ffmpeg is unavailable (${ffmpegBin}): ${message}`);
   }
-  if (typeof probe.status === "number" && probe.status !== 0) {
+  startupProcesses.signal.throwIfAborted();
+  if (probe.status !== 0) {
+    const outcome = probe.signal ? `signal ${probe.signal}` : `exit code ${probe.status}`;
     throw new Error(
-      `Audio transcode is enabled, but ffmpeg check failed (${ffmpegBin}, exit code ${probe.status}).`
+      `Audio transcode is enabled, but ffmpeg check failed (${ffmpegBin}, ${outcome}).`
     );
   }
 }
@@ -255,14 +258,8 @@ function assertFfmpegAvailability() {
 /** @type {boolean} */
 let registrationInProgress = false;
 
-/** @type {import("fastify").FastifyInstance | null} */
-let app = null;
-
 /** @type {number} */
 let actualPort = localPort;
-
-/** @type {boolean} */
-let shutdownInProgress = false;
 
 /** @type {ReturnType<typeof createTunnelClient> | null} */
 let tunnelClient = null;
@@ -294,12 +291,12 @@ let natInfo = null;
 
 /**
  * Register this proxy with the registry server.
- * Silently skips if a registration is already in flight.
+ * Silently skips if a registration is already in flight or shutdown has begun.
  *
  * @returns {Promise<void>}
  */
 async function registerClientSafe() {
-  if (registrationInProgress) {
+  if (registrationInProgress || proxyShutdown.isShuttingDown()) {
     return;
   }
   registrationInProgress = true;
@@ -311,7 +308,9 @@ async function registerClientSafe() {
       baseUrl: explicitBaseUrl || `http://${bindHost}:${actualPort}`,
       token
     });
-    logger.success(`Registered as "${result.client?.name}" (${result.client?.id?.slice(0, 8)})`);
+    if (!proxyShutdown.isShuttingDown()) {
+      logger.success(`Registered as "${result.client?.name}" (${result.client?.id?.slice(0, 8)})`);
+    }
   } finally {
     registrationInProgress = false;
   }
@@ -328,12 +327,15 @@ async function registerWithRetry() {
   const MAX_DELAY_MS = 60_000;
   let delayMs = 2_000;
   let attempt = 0;
-  while (true) {
+  while (!proxyShutdown.isShuttingDown()) {
     attempt++;
     try {
       await registerClientSafe();
       return;
     } catch (error) {
+      if (proxyShutdown.isShuttingDown()) {
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`Registration attempt ${attempt} failed: ${message}. Retrying in ${delayMs / 1000}s…`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -342,23 +344,15 @@ async function registerWithRetry() {
   }
 }
 
-/**
- * Gracefully shut down the tunnel, heartbeat timer, and HTTP server.
- *
- * @param {string} signal - Signal name (e.g. "SIGINT").
- * @returns {Promise<void>}
- */
-async function shutdown(signal) {
-  if (shutdownInProgress) {
-    return;
-  }
-  shutdownInProgress = true;
-  if (tunnelClient) {
-    tunnelClient.disconnect();
+const startupProcesses = createStartupProcessScope();
+const serverStartupCleanup = createServerStartupCleanup({ startupProcesses });
+const proxyShutdown = createProxyShutdown({
+  disconnectTunnel(code, reason) {
+    const client = tunnelClient;
     tunnelClient = null;
-  }
-  logger.warn(`Received ${signal}, shutting down...`);
-  try {
+    return client?.disconnect(code, reason);
+  },
+  async closeResources() {
     // Remove the router port mappings before exiting (lease expiry is the
     // backstop if this is skipped on a hard kill).
     if (portMapper) {
@@ -381,16 +375,10 @@ async function shutdown(signal) {
       try { await packetWitness.dispose(); } catch { /* ignore */ }
       packetWitness = null;
     }
-    if (app) {
-      await app.close();
-    }
-    process.exit(0);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    logger.error(`Shutdown failed: ${message}`);
-    process.exit(1);
-  }
-}
+    await serverStartupCleanup.close();
+  },
+  exit: code => process.exit(code)
+});
 
 // WHAT THE EVIDENCE WEIGHS, and what it may weigh. Core dumps, heap snapshots
 // and packet captures were each bounded by a COUNT and none by a size — two
@@ -432,27 +420,47 @@ const stateReporter = new ProxyStateReporter({
   send: (state) => tunnelClient?.sendState(state)
 });
 
-try {
-  logToFile(options.logFile);
+async function probeStartupBinaries() {
   if (transcodeAudio) {
-    assertFfmpegAvailability();
+    await assertFfmpegAvailability();
   }
   // Chosen once, here, by what each candidate can do; a host with none that qualifies
   // stops with FfprobeUnavailableError (one logged line) instead of refusing every probe.
-  const ffprobe = await selectFfprobe({ candidates: ffprobeCandidates({ bundledBinary: bundledFfprobeBin() }), run: runProcess, logger });
+  return selectFfprobe({
+    candidates: ffprobeCandidates({ bundledBinary: bundledFfprobeBin() }),
+    run: runProcess,
+    logger,
+    signal: startupProcesses.signal
+  });
+}
+
+async function startProxy() {
+  logToFile(options.logFile);
+  const probes = probeStartupBinaries();
+  serverStartupCleanup.track(probes);
+  const ffprobe = await probes;
+  if (proxyShutdown.isShuttingDown()) {
+    return;
+  }
   logger.info(`ffprobe: using ${ffprobe.source} ${ffprobe.binary} (version ${ffprobe.version}), which names section stream_side_data`);
-  const started = await startProxyServer({
+  const serverStartup = startProxyServer({
     host: bindHost,
     port: localPort,
+    strictPort: options.strictPort === true,
     transcodeAudio,
     ffmpegBin,
     ffprobeBin: ffprobe.binary,
+    startupProcesses,
     memoryBytes,
     segmentFormat: options.segmentFormat,
     stateDir,
     diagnostics,
     budgetPolicy,
     logFile: options.logFile ?? "",
+    getHealthReason: proxyShutdown.getHealthReason,
+    isShuttingDown: proxyShutdown.isShuttingDown,
+    onManagedStartup: serverStartupCleanup.onManagedStartup,
+    onWorkerEnded: proxyShutdown.onWorkerEnded,
     deliverySink: options.deliverySink === true,
     profileStartSeconds: Number(options.profileStart) || 0,
     heapSnapshots: options.heapSnapshots === true,
@@ -466,7 +474,11 @@ try {
     onStateChanged: () => void stateReporter.changed(),
     onChaptersChanged: (event) => dataChannelHandler?.publishChaptersChanged(event)
   });
-  app = started.app;
+  serverStartupCleanup.track(serverStartup);
+  const started = await serverStartup;
+  if (!started || proxyShutdown.isShuttingDown()) {
+    return;
+  }
   actualPort = started.port;
   describeSelf = async () => {
     // Which films this proxy holds: a viewer sent to a proxy that is
@@ -761,16 +773,22 @@ try {
   tunnelClient.connect();
 
   await registerWithRetry();
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  logger.error(message);
-  process.exit(1);
 }
 
 process.on("SIGINT", () => {
-  void shutdown("SIGINT");
+  void proxyShutdown.shutdown("SIGINT");
 });
 
 process.on("SIGTERM", () => {
-  void shutdown("SIGTERM");
+  void proxyShutdown.shutdown("SIGTERM");
 });
+
+try {
+  await startProxy();
+} catch (error) {
+  if (!proxyShutdown.isShuttingDown()) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error(message);
+    process.exit(1);
+  }
+}

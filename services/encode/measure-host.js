@@ -42,17 +42,20 @@ const DEFAULT_MEASURES = {
  * @param {number} params.processorCores - The cores this process may use (a container's quota or CPU set).
  * @param {typeof DEFAULT_MEASURES} [params.measures]
  */
-export async function measureHost({ ffmpegBin, logger, transcode, processorCores, measures = DEFAULT_MEASURES }) {
+export async function measureHost({ ffmpegBin, logger, transcode, processorCores, startupProcesses, measures = DEFAULT_MEASURES }) {
   const {
     detectVideoEncoder, benchmarkDecodeCost, benchmarkContention, readHostFingerprint, calibrateEncoder,
     softwareDescriptor, benchmarkCopySpeed, benchmarkAudio, measureStartAndStop, detectTonemapSupport
   } = measures;
+  const signal = startupProcesses?.signal;
+  signal?.throwIfAborted();
     // Auto-detect the best available H.264 encoder (hardware-accelerated or
     // software) once at startup, with a real test-encode and graceful fallback.
     // Only needed when transcoding can occur.
     let videoEncoder = transcode
-      ? await detectVideoEncoder({ ffmpegBin, logger })
+      ? await detectVideoEncoder({ ffmpegBin, logger, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     // WHAT THIS HOST DOES, measured before any viewer exists. Every one of these
     // was gated on the chosen encoder being SOFTWARE, and two of the three are
     // not about the encoder at all: a host with a GPU decodes in software just
@@ -65,14 +68,16 @@ export async function measureHost({ ffmpegBin, logger, transcode, processorCores
     // (the rungs are timed on raw frames), but the order keeps the two figures
     // side by side in the log.
     const decodeCostModel = transcode
-      ? await benchmarkDecodeCost({ ffmpegBin, logger, processorCores })
+      ? await benchmarkDecodeCost({ ffmpegBin, logger, processorCores, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     // What a second job costs on this host. Measured because the budget adds
     // independent prices and this host says two jobs that each fit alone do not
     // fit together — 2.6× on the addon box (2026-08-18).
     const contentionPenalties = transcode
-      ? await benchmarkContention({ ffmpegBin, logger })
+      ? await benchmarkContention({ ffmpegBin, logger, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     // WHICH MODES THIS HOST MAY ENCODE WITH, AND WHAT EACH COSTS AT EVERY SIZE
     // (roadmap item 97, step 14). Every setting an output can actually be
     // encoded at is put through the product's own arguments and its segments
@@ -86,17 +91,20 @@ export async function measureHost({ ffmpegBin, logger, transcode, processorCores
     // the processor and the threads, the device and its driver — which is what
     // decides whether anything kept from an earlier run still applies.
     const fingerprint = videoEncoder
-      ? await readHostFingerprint({ ffmpegBin, encoder: videoEncoder, processorCores })
+      ? await readHostFingerprint({ ffmpegBin, encoder: videoEncoder, processorCores, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     /** @type {Record<string, object[]>} */
     const calibratedModes = {};
     if (videoEncoder) {
-      const selectedCalibration = await calibrateEncoder({ ffmpegBin, encoder: videoEncoder, logger, processorCores });
+      const selectedCalibration = await calibrateEncoder({ ffmpegBin, encoder: videoEncoder, logger, processorCores, startupProcesses });
+      signal?.throwIfAborted();
       if (selectedCalibration.assessmentComplete) {
         calibratedModes[videoEncoder.kind] = selectedCalibration.modes;
       }
       if (videoEncoder.kind !== "software") {
-        const softwareCalibration = await calibrateEncoder({ ffmpegBin, encoder: softwareDescriptor(), logger, processorCores });
+        const softwareCalibration = await calibrateEncoder({ ffmpegBin, encoder: softwareDescriptor(), logger, processorCores, startupProcesses });
+        signal?.throwIfAborted();
         if (softwareCalibration.assessmentComplete) {
           calibratedModes.software = softwareCalibration.modes;
         }
@@ -123,11 +131,13 @@ export async function measureHost({ ffmpegBin, logger, transcode, processorCores
     // moment nothing was known. Measured whatever the encoder is: copying does not
     // touch it.
     const copySpeedX = transcode
-      ? await benchmarkCopySpeed({ ffmpegBin, logger })
+      ? await benchmarkCopySpeed({ ffmpegBin, logger, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     const audioCalibration = transcode
-      ? await benchmarkAudio({ ffmpegBin, logger })
+      ? await benchmarkAudio({ ffmpegBin, logger, startupProcesses })
       : [];
+    signal?.throwIfAborted();
     // WHAT A START AND A STOP COST HERE, before any viewer exists. Both decide one
     // thing — leave an encoder where it stands, or kill it and start another —
     // and both used to be learned only from runs that had ENDED, so at a cold
@@ -135,13 +145,15 @@ export async function measureHost({ ffmpegBin, logger, transcode, processorCores
     // "free", and a free move is always taken. Field 2026-09-08: an encoder moved
     // between two adjacent numbers every half second and produced nothing.
     const startStopCost = transcode
-      ? await measureStartAndStop({ ffmpegBin, encoder: videoEncoder, logger })
+      ? await measureStartAndStop({ ffmpegBin, encoder: videoEncoder, logger, startupProcesses })
       : null;
+    signal?.throwIfAborted();
     // Whether this ffmpeg build can tone-map HDR→SDR (zscale + tonemap filters).
     // Detected once; the session manager applies the tonemap chain only for HDR
     // sources on the software path when available.
     const tonemapSupported = transcode
-      ? await detectTonemapSupport({ ffmpegBin, logger })
+      ? await detectTonemapSupport({ ffmpegBin, logger, startupProcesses })
       : false;
+    signal?.throwIfAborted();
   return { videoEncoder, decodeCostModel, contentionPenalties, calibration, copySpeedX, audioCalibration, startStopCost, tonemapSupported };
 }

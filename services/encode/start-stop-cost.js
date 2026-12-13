@@ -60,9 +60,12 @@ export async function measureStartAndStop({
   encoder,
   segmentDurationSec = 4,
   logger = null,
-  now = Date.now
+  now = Date.now,
+  startupProcesses
 }) {
   const log = logger ?? { info: () => {}, warn: () => {} };
+  const signal = startupProcesses?.signal;
+  signal?.throwIfAborted();
   const dir = mkdtempSync(path.join(os.tmpdir(), "tt-startstop-"));
   try {
     const args = [
@@ -106,7 +109,7 @@ export async function measureStartAndStop({
     ];
 
     const spawnedAt = now();
-    const child = spawn(ffmpegBin, args, {
+    const child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, args, {
       stdio: ["ignore", "ignore", "pipe", "pipe"],
       windowsHide: true
     });
@@ -128,6 +131,7 @@ export async function measureStartAndStop({
       });
     });
 
+    signal?.throwIfAborted();
     if (firstPiece === null) {
       try {
         child.kill("SIGKILL");
@@ -146,6 +150,12 @@ export async function measureStartAndStop({
         clearTimeout(timer);
         resolve(now() - killedAt);
       });
+      if (startupProcesses) {
+        child.once("close", () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+      }
       try {
         child.kill("SIGTERM");
       } catch {
@@ -154,6 +164,7 @@ export async function measureStartAndStop({
       }
     });
 
+    signal?.throwIfAborted();
     const firstByteWaitSec = firstPiece / 1000;
     const killCostSec = died === null ? 0 : died / 1000;
     log.info(
@@ -163,12 +174,14 @@ export async function measureStartAndStop({
     );
     return { firstByteWaitSec, killCostSec };
   } catch (error) {
+    signal?.throwIfAborted();
     log.warn(
       `hwaccel: a start and a stop could not be measured: ` +
       `${error instanceof Error ? error.message : String(error)}`
     );
     return null;
   } finally {
+    if (signal?.aborted) await startupProcesses.waitForChildren();
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {

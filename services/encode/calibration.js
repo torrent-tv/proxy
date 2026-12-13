@@ -101,51 +101,53 @@ const CALIBRATION_SOURCE = Object.freeze({ width: 1920, height: 1080, pictureKbp
  * @param {{ ffmpegBin: string, encoder: object, rung: string | null, segmentDurationSec: number }} params
  * @returns {Promise<{ ok: boolean, reason: string, segmentKbps: { averageKbps: number, peakKbps: number } | null }>}
  */
-async function checkModeProducesCorrectSegments({ ffmpegBin, encoder, rung, segmentDurationSec }) {
+async function checkModeProducesCorrectSegments({ ffmpegBin, encoder, rung, segmentDurationSec, startupProcesses }) {
+  startupProcesses?.signal.throwIfAborted();
   let directory;
   try {
     directory = mkdtempSync(path.join(os.tmpdir(), "tt-modecheck-"));
   } catch (error) {
     return { ok: false, reason: `no writable temp directory (${error instanceof Error ? error.message : String(error)})`, segmentKbps: null };
   }
-  // Three segments' worth, so at least two are cut and each is checked alone.
-  const seconds = segmentDurationSec * 3;
-  const rateControl = encoder.kind === "software"
-    ? softwareRateControlFor({ ...CHECK_FRAME, fps: TRANSCODE_FPS, source: CALIBRATION_SOURCE })
-    : null;
-  const args = [
-    "-hide_banner", "-loglevel", "error",
-    ...encoder.inputArgs,
-    "-stream_loop", "-1",
-    "-i", path.join(CALIBRATION_DIR, CALIBRATION_REFERENCE_CLIP),
-    "-t", String(seconds),
-    "-map", "0:v:0", "-an",
-    ...encoder.buildVideoArgs({
-      targetWidth: CHECK_FRAME.width,
-      targetHeight: CHECK_FRAME.height,
-      segmentDurationSec,
-      preset: rung ?? undefined,
-      fps: TRANSCODE_FPS,
-      tonemap: false,
-      forcedKeyframeTimes: null,
-      rateControl
-    }),
-    "-f", "hls",
-    "-hls_time", String(segmentDurationSec),
-    "-hls_list_size", "0",
-    "-hls_flags", "independent_segments",
-    "-hls_segment_type", "fmp4",
-    "-hls_fmp4_init_filename", "init.mp4",
-    "-hls_segment_filename", path.join(directory, "seg-%03d.m4s"),
-    path.join(directory, "index.m3u8")
-  ];
   try {
-    const encoded = await runFfmpeg(ffmpegBin, args, 60_000);
+    // Three segments' worth, so at least two are cut and each is checked alone.
+    const seconds = segmentDurationSec * 3;
+    const rateControl = encoder.kind === "software"
+      ? softwareRateControlFor({ ...CHECK_FRAME, fps: TRANSCODE_FPS, source: CALIBRATION_SOURCE })
+      : null;
+    const args = [
+      "-hide_banner", "-loglevel", "error",
+      ...encoder.inputArgs,
+      "-stream_loop", "-1",
+      "-i", path.join(CALIBRATION_DIR, CALIBRATION_REFERENCE_CLIP),
+      "-t", String(seconds),
+      "-map", "0:v:0", "-an",
+      ...encoder.buildVideoArgs({
+        targetWidth: CHECK_FRAME.width,
+        targetHeight: CHECK_FRAME.height,
+        segmentDurationSec,
+        preset: rung ?? undefined,
+        fps: TRANSCODE_FPS,
+        tonemap: false,
+        forcedKeyframeTimes: null,
+        rateControl
+      }),
+      "-f", "hls",
+      "-hls_time", String(segmentDurationSec),
+      "-hls_list_size", "0",
+      "-hls_flags", "independent_segments",
+      "-hls_segment_type", "fmp4",
+      "-hls_fmp4_init_filename", "init.mp4",
+      "-hls_segment_filename", path.join(directory, "seg-%03d.m4s"),
+      path.join(directory, "index.m3u8")
+    ];
+    const encoded = await runFfmpeg(ffmpegBin, args, 60_000, startupProcesses);
+    startupProcesses?.signal.throwIfAborted();
     if (encoded.code !== 0) {
       const line = encoded.stderr.trim().split(/\r?\n/).pop() ?? "";
       return { ok: false, reason: `the encode failed (exit ${encoded.code}${line ? `: ${line}` : ""})`, segmentKbps: null };
     }
-    if (!(await verifySegmentsDecodeCleanly(ffmpegBin, directory))) {
+    if (!(await verifySegmentsDecodeCleanly(ffmpegBin, directory, startupProcesses))) {
       return { ok: false, reason: "a segment it produced does not decode on its own", segmentKbps: null };
     }
     const sizes = readdirSync(directory)
@@ -164,6 +166,7 @@ async function checkModeProducesCorrectSegments({ ffmpegBin, encoder, rung, segm
       }
     };
   } finally {
+    if (startupProcesses?.signal.aborted) await startupProcesses.waitForChildren();
     try {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch {
@@ -199,12 +202,15 @@ export async function calibrateEncoder({
   segmentDurationSec = 4,
   frames = CALIBRATION_FRAMES,
   processorCores = null,
+  startupProcesses,
   measure = null
 }) {
   const log = logger ?? { info: () => {}, warn: () => {} };
+  const signal = startupProcesses?.signal;
+  signal?.throwIfAborted();
   const check = measure?.check ?? checkModeProducesCorrectSegments;
-  const rawFrames = measure?.rawFrames ?? ((frame) => decodeToRawFrames(ffmpegBin, log, frame));
-  const speed = measure?.speed ?? ((rung, rawPath, frame) => measureEncodeSlope(ffmpegBin, encoder, rung, rawPath, frame, processorCores));
+  const rawFrames = measure?.rawFrames ?? ((frame) => decodeToRawFrames(ffmpegBin, log, frame, startupProcesses));
+  const speed = measure?.speed ?? ((rung, rawPath, frame) => measureEncodeSlope(ffmpegBin, encoder, rung, rawPath, frame, processorCores, startupProcesses));
   const release = measure?.release ?? ((rawPath) => {
     try {
       rmSync(path.dirname(rawPath), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -220,7 +226,8 @@ export async function calibrateEncoder({
   /** @type {Map<string | null, { ok: boolean, reason: string, segmentKbps: object | null }>} */
   const checked = new Map();
   for (const rung of rungs) {
-    const answer = await check({ ffmpegBin, encoder, rung, segmentDurationSec });
+    const answer = await check({ ffmpegBin, encoder, rung, segmentDurationSec, startupProcesses });
+    signal?.throwIfAborted();
     checked.set(rung, answer);
     if (!answer.ok) {
       log.warn(`calibration: ${encoder.name} "${rung ?? "as it comes"}" is not used on this host — ${answer.reason}`);
@@ -248,16 +255,19 @@ export async function calibrateEncoder({
     }
     const rawPath = await rawFrames(frame);
     if (rawPath === null) {
+      signal?.throwIfAborted();
       log.warn(`calibration: no frames at ${frame.width}x${frame.height}; ${encoder.name} is not read there or above`);
       break;
     }
     let fastestKeptUp = false;
     try {
+      signal?.throwIfAborted();
       // Fastest first: the ladder is slowest first, so walk it backwards.
       for (let index = qualified.length - 1; index >= 0; index -= 1) {
         const rung = qualified[index];
         if (!activeRungs.has(rung)) continue;
         const reading = await speed(rung, rawPath, frame);
+        signal?.throwIfAborted();
         // A number from a check that replaces the reading; the reading itself
         // carries the share of the machine other work left it.
         const realtimes = typeof reading === "number" ? reading : (reading?.speed ?? null);
@@ -283,6 +293,7 @@ export async function calibrateEncoder({
         }
       }
     } finally {
+      if (signal?.aborted) await startupProcesses.waitForChildren?.();
       release(rawPath);
     }
     if (!fastestKeptUp) {

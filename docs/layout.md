@@ -16,9 +16,9 @@ import is enforced by the `overrides` in `biome.json`.
   sets the size of libuv's thread pool before anything blocks on it.
 - `server.js` — the composition root. Creates Fastify and its hooks (through
   `services/server/forwarded-response-log.js`), initialises process-wide
-  resources and the torrent pool, calls `measureHost`
-  (`services/encode/measure-host.js`) and `services/server/wire-outputs.js` for
-  the output and encode graph, constructs every owner with its ports, runs the
+  resources, calls `measureHost` (`services/encode/measure-host.js`), then
+  constructs the torrent pool and calls `services/server/wire-outputs.js` for
+  the output and encode graph. It constructs every owner with its ports, runs the
   start order in `services/server/start-playback.js`, registers each route and
   calls `listen`.
 - `services/server/wire-outputs.js` — the subordinate assembler of the output
@@ -189,8 +189,11 @@ position, report progress), `SegmentServing` (answer a playlist, init or segment
 from the store, or hold it until the piece is whole, waiting for the store's
 publication event), `OutputLifecycle` (dispose an output nobody is on, all at
 shutdown, adopt what an earlier process left), `MediaReadParams.js`,
-`start-playback.js` (viewer changes are subscribed before segments left behind
-are adopted), `PreparationReads.js`, `forwarded-response-log.js` (the
+`proxy-shutdown.js` (latch a worker failure, close the tunnel and resources,
+then exit), `startup-process-scope.js` (cancel startup probes and measurements
+through their child process handles and release their pipes), `start-playback.js`
+(viewer changes are subscribed before segments left behind are adopted),
+`PreparationReads.js`, `forwarded-response-log.js` (the
 `[forecast-http]` and `[http-response]` hooks), `torrent-pool-ports.js`, and
 `controllers/` (`PlaybackController`, `SubtitleController`,
 `ChapterController`). Long-lived facts belong to their owners: the init served

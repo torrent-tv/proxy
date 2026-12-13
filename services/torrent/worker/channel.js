@@ -38,15 +38,11 @@ function createRequestIds() {
  * are rebuilt into `Error`s on arrival — a caller sees an ordinary rejection.
  *
  * @param {import("node:worker_threads").MessagePort | import("node:worker_threads").Worker} port
- * @returns {{
- *   call: (command: string, params?: object) => Promise<unknown>,
- *   handleReply: (message: object) => boolean,
- *   rejectAll: (reason: Error) => void
- * }}
  */
 export function createCaller(port) {
   const nextId = createRequestIds();
   const pending = new Map();
+  let closedReason = null;
 
   return {
     /**
@@ -61,11 +57,23 @@ export function createCaller(port) {
      */
     nextId,
 
+    get closedReason() {
+      return closedReason;
+    },
+
     call(command, params = {}) {
+      if (closedReason) {
+        return Promise.reject(closedReason);
+      }
       return new Promise((resolve, reject) => {
         const id = nextId();
         pending.set(id, { resolve, reject });
-        port.postMessage({ command, id, params });
+        try {
+          port.postMessage({ command, id, params });
+        } catch (error) {
+          pending.delete(id);
+          reject(error);
+        }
       });
     },
 
@@ -91,11 +99,12 @@ export function createCaller(port) {
     },
 
     /**
-     * Fail everything outstanding — the worker died, or is being shut down.
+     * Fail outstanding and future requests because the worker cannot reply.
      */
-    rejectAll(reason) {
+    close(reason) {
+      closedReason ??= reason;
       for (const [, entry] of pending) {
-        entry.reject(reason);
+        entry.reject(closedReason);
       }
       pending.clear();
     }

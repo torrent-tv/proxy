@@ -45,6 +45,11 @@ Image `b34a1737/aarch64-addon-torrent_tv_proxy:<version>` = `@torrent-tv/proxy` 
   torrent pool, against 52 and 36 of them in `docker logs`, which every release
   destroys. The worker now sends its lines to the main thread, which is the only
   writer; a line from there reads `torrent-worker: …`.
+- `torrent-worker: thread ended on its own with code …; shutting down (torrent-worker-ended).`
+  marks an unplanned worker exit. While the proxy is shutting down, `/health`
+  and `/healthz` answer 503 with that reason. The proxy closes the registry
+  tunnel with WebSocket code 1011, closes active HTTP connections and local
+  resources, and exits nonzero.
 - Via container:
   ```bash
   ssh ha "sudo docker logs app_b34a1737_torrent_tv_proxy --tail 200"

@@ -155,7 +155,7 @@ export function configurationKeyOf(fingerprint, encoder) {
  * @param {number} timeoutMs
  * @returns {Promise<Buffer | null>} Null when it could not be run or failed.
  */
-function capture(command, args, timeoutMs) {
+function capture(command, args, timeoutMs, startupProcesses) {
   return new Promise((resolve) => {
     /** @type {Buffer[]} */
     const chunks = [];
@@ -178,7 +178,7 @@ function capture(command, args, timeoutMs) {
       finish(null);
     }, timeoutMs);
     try {
-      child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      child = (startupProcesses?.spawn ?? spawn)(command, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       finish(null);
       return;
@@ -281,8 +281,9 @@ function videoDevices() {
  *
  * @returns {Promise<DeviceFingerprint>}
  */
-async function nvidiaDevice() {
-  const smi = await capture("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"], 5000);
+async function nvidiaDevice(startupProcesses) {
+  const smi = await capture("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"], 5000, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   if (smi) {
     return parseNvidiaSmi(smi.toString("utf8"));
   }
@@ -298,8 +299,9 @@ async function nvidiaDevice() {
  * @param {{ ffmpegBin: string, encoder?: { kind: string, device: string | null } | null, processorCores?: number | null }} params
  * @returns {Promise<HostFingerprint>}
  */
-export async function readHostFingerprint({ ffmpegBin, encoder = null, processorCores = null }) {
-  const versionText = await capture(ffmpegBin, ["-hide_banner", "-version"], 5000);
+export async function readHostFingerprint({ ffmpegBin, encoder = null, processorCores = null, startupProcesses }) {
+  const versionText = await capture(ffmpegBin, ["-hide_banner", "-version"], 5000, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   // `-hide_banner` does not hide the version line itself: it is the answer.
   const ffmpeg = parseFfmpegVersion(versionText ? versionText.toString("utf8") : "");
   // One frame through libx264, written to standard output: the stream carries
@@ -308,12 +310,14 @@ export async function readHostFingerprint({ ffmpegBin, encoder = null, processor
     "-hide_banner", "-loglevel", "error",
     "-f", "lavfi", "-i", "testsrc2=s=64x64:r=1:d=1",
     "-frames:v", "1", "-c:v", "libx264", "-f", "h264", "-"
-  ], 10000);
+  ], 10000, startupProcesses);
+  startupProcesses?.signal.throwIfAborted();
   const x264 = oneFrame ? parseX264Version(oneFrame) : UNKNOWN;
   /** @type {Record<string, DeviceFingerprint>} */
   const devices = {};
   if (encoder?.kind === "nvenc") {
-    devices.nvenc = await nvidiaDevice();
+    devices.nvenc = await nvidiaDevice(startupProcesses);
+    startupProcesses?.signal.throwIfAborted();
   } else if (encoder?.kind === "vaapi" || encoder?.kind === "qsv") {
     devices[encoder.kind] = renderNodeDevice(encoder.device);
   } else if (encoder?.kind === "v4l2m2m") {

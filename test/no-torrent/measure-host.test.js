@@ -5,6 +5,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { calibrateEncoder } from "../../services/encode/calibration.js";
 import { measureHost } from "../../services/encode/measure-host.js";
 
 const software = { kind: "software", name: "libx264" };
@@ -64,4 +68,67 @@ test("without transcode nothing is measured", async () => {
   assert.deepEqual(calls, []);
   assert.deepEqual({ ...host }, { videoEncoder: null, decodeCostModel: null, contentionPenalties: null, calibration: null,
     copySpeedX: null, audioCalibration: [], startStopCost: null, tonemapSupported: false });
+});
+
+test("host measurement aborts before starting the next stage", async () => {
+  const cancellation = new AbortController();
+  const { calls, measures } = fakes({
+    detected: () => {
+      cancellation.abort();
+      return software;
+    }
+  });
+  const startupProcesses = {
+    signal: cancellation.signal,
+    spawn: () => assert.fail("fake measurements do not spawn a program")
+  };
+
+  const result = await measureHost({
+    ...base,
+    logger: { warn() {}, info() {} },
+    transcode: true,
+    measures,
+    startupProcesses
+  }).catch((error) => {
+    assert.equal(error, cancellation.signal.reason);
+    return null;
+  });
+  assert.equal(result ?? null, null);
+  assert.deepEqual(calls.map(([name]) => name), ["detectVideoEncoder"]);
+});
+
+test("canceled calibration releases its transferred raw frames without reporting a reading", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ttv-canceled-calibration-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const rawPath = join(directory, "frames.yuv");
+  writeFileSync(rawPath, "fake raw frames");
+  const cancellation = new AbortController();
+  const messages = [];
+  const startupProcesses = {
+    signal: cancellation.signal,
+    spawn: () => assert.fail("fake calibration does not spawn a program")
+  };
+
+  const result = await calibrateEncoder({
+    ffmpegBin: base.ffmpegBin,
+    encoder: software,
+    logger: { warn() {}, info: (message) => messages.push(message) },
+    frames: [{ width: 256, height: 144 }],
+    startupProcesses,
+    measure: {
+      check: async () => ({ ok: true, segmentKbps: null }),
+      rawFrames: async () => rawPath,
+      speed: async () => {
+        cancellation.abort();
+        return 2;
+      }
+    }
+  }).catch((error) => {
+    assert.equal(error, cancellation.signal.reason);
+    return null;
+  });
+
+  assert.equal(result?.assessmentComplete ?? false, false);
+  assert.equal(existsSync(directory), false);
+  assert.equal(messages.some((message) => /Mpx\/s|mode\(s\) usable/.test(message)), false);
 });

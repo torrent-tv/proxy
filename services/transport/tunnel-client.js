@@ -67,7 +67,7 @@ import { WebSocket } from "ws";
  *
  * @typedef {Object} TunnelClient
  * @property {() => void}   connect      - Open the tunnel; reconnects on drop.
- * @property {() => void}   disconnect   - Close the tunnel; suppresses reconnects.
+ * @property {(code?: number, reason?: string) => Promise<void>} disconnect
  * @property {(sessionId: string, signal: WebRtcSignal) => void} sendSignal
  *   Send a WebRTC signal (answer / candidate) back to the browser.
  * @property {(endpoint: { externalIp: string | null, externalPort: number, protocol: string }) => void} sendEndpoint
@@ -133,13 +133,13 @@ export function createTunnelClient({
    */
   let renewalTimer = null;
   let stopped = false;
+  let disconnection;
   /**
-   * Every connection that is open now. Usually one; two while a renewal or a
-   * move to a new server is under way.
+   * All connections until their close event, including pending handshakes.
    *
    * @type {Set<WebSocket>}
    */
-  const openConnections = new Set();
+  const connections = new Set();
   /**
    * The connection each browser session signalled through. The proxy's answer
    * and its ICE candidates go back the same way, because only the server
@@ -195,9 +195,9 @@ export function createTunnelClient({
     /** @type {ReturnType<typeof setInterval> | null} */
     let keepaliveTimer = null;
     socket = connection;
+    connections.add(connection);
 
     connection.addEventListener("open", () => {
-      openConnections.add(connection);
       log("Tunnel connected.");
       // Start keepalive pings to prevent Cloudflare's idle WebSocket timeout.
       keepaliveTimer = setInterval(() => {
@@ -222,6 +222,9 @@ export function createTunnelClient({
     });
 
     connection.addEventListener("message", (event) => {
+      if (stopped) {
+        return;
+      }
       let message;
       try {
         message = JSON.parse(event.data);
@@ -283,7 +286,7 @@ export function createTunnelClient({
         clearInterval(keepaliveTimer);
         keepaliveTimer = null;
       }
-      openConnections.delete(connection);
+      connections.delete(connection);
       for (const [sessionId, route] of signalRoutes) {
         if (route === connection) {
           signalRoutes.delete(sessionId);
@@ -309,7 +312,7 @@ export function createTunnelClient({
       // whose new connection did not get through. The older one goes on
       // carrying the tunnel until its server closes it, and the move is tried
       // again meanwhile.
-      const survivor = [...openConnections].at(-1);
+      const survivor = [...connections].findLast(candidate => candidate.readyState === WebSocket.OPEN);
       if (survivor) {
         socket = survivor;
         log(`Tunnel connection ended (code=${event.code}) while the previous one is still open; it carries the tunnel, and a new connection is tried in ${RECONNECT_DELAY_MS}ms.`);
@@ -372,16 +375,20 @@ export function createTunnelClient({
      */
     connect() {
       stopped = false;
+      disconnection = undefined;
       connect();
     },
 
     /**
-     * Tear down the tunnel.  Closes the current connection and prevents
-     * any future reconnect attempts.
+     * Close every connection and suppress automatic reconnects. A connection
+     * that is still handshaking is canceled by WebSocket.close().
      *
-     * @returns {void}
+     * @returns {Promise<void>} Settles when all sockets have closed.
      */
-    disconnect() {
+    disconnect(code = 1000, reason = "shutdown") {
+      if (disconnection) {
+        return disconnection;
+      }
       stopped = true;
       if (renewalTimer !== null) {
         clearTimeout(renewalTimer);
@@ -391,13 +398,17 @@ export function createTunnelClient({
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
-      for (const connection of openConnections) {
-        connection.close(1000, "shutdown");
-      }
-      if (socket) {
-        socket.close(1000, "shutdown");
-        socket = null;
-      }
+      socket = null;
+      // ws bounds its close handshake and destroys the socket if the peer
+      // does not complete it. Wait for close so process exit cannot cut off
+      // delivery of a failure close frame.
+      disconnection = Promise.all([...connections].map(connection => {
+        return new Promise(resolve => {
+          connection.once("close", resolve);
+          connection.close(code, reason);
+        });
+      })).then(() => undefined);
+      return disconnection;
     },
 
     /**
@@ -410,7 +421,7 @@ export function createTunnelClient({
      * @returns {void}
      */
     sendState(state) {
-      for (const connection of openConnections) {
+      for (const connection of connections) {
         send({ type: "proxy-state", metrics: state?.metrics ?? {}, holds: Array.isArray(state?.holds) ? state.holds : [] }, connection);
       }
     },

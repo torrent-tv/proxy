@@ -8,13 +8,13 @@ import { ENCODE_BENCHMARK_TIMEOUT_MS } from "./hwaccel.js";
 
 const SAMPLE_DIRECTORY = fileURLToPath(new URL("../../assets/calibration/audio/", import.meta.url));
 
-function measure(ffmpegBin, file, operation, signal) {
+function measure(ffmpegBin, file, operation, signal, startupProcesses) {
   return new Promise((resolve) => {
     const startedAt = performance.now();
     let mediaSeconds = 0;
     let text = "";
     let diagnostics = "";
-    const child = spawn(ffmpegBin, ["-hide_banner", "-loglevel", "info", "-nostats", "-benchmark",
+    const child = (startupProcesses?.spawn ?? spawn)(ffmpegBin, ["-hide_banner", "-loglevel", "info", "-nostats", "-benchmark",
       "-i", file, "-map", "0:a:0", "-vn", "-c:a", operation,
       ...(operation === "aac" ? ["-b:a", `${AUDIO_TRANSCODE_KBPS}k`, "-ac", "2"] : []),
       "-f", "null", "-", "-progress", "pipe:1"],
@@ -47,14 +47,17 @@ function measure(ffmpegBin, file, operation, signal) {
   });
 }
 
-export async function benchmarkAudio({ ffmpegBin, logger, signal, sampleDirectory = SAMPLE_DIRECTORY }) {
+export async function benchmarkAudio({ ffmpegBin, logger, signal, sampleDirectory = SAMPLE_DIRECTORY, startupProcesses }) {
+  startupProcesses?.signal.throwIfAborted();
   const samples = JSON.parse(await readFile(path.join(sampleDirectory, "manifest.json"), "utf8"));
+  startupProcesses?.signal.throwIfAborted();
   const readings = [];
   const startedAt = performance.now();
   for (const sample of samples) {
     for (const operation of ["copy", "aac"]) {
       if (signal?.aborted) return readings;
-      const reading = await measure(ffmpegBin, path.join(sampleDirectory, sample.file), operation, signal);
+      const reading = await measure(ffmpegBin, path.join(sampleDirectory, sample.file), operation, signal, startupProcesses);
+      startupProcesses?.signal.throwIfAborted();
       if (reading) readings.push({ ...sample, operation, ...reading });
       else logger?.warn(`audio calibration ${sample.codec}->${operation} could not be measured`);
     }

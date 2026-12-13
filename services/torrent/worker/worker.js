@@ -756,6 +756,9 @@ parentPort.on("message", async (message) => {
   }
 });
 
+/** Peer to the clock reading of the first census that saw it with a connection and no wire. */
+const peersFirstSeen = new WeakMap();
+
 /**
  * How often the piece store reports what it has been doing.
  *
@@ -775,9 +778,6 @@ parentPort.on("message", async (message) => {
 // sixty-second gap, and the only snapshots ever written were of the main
 // isolate, whose heap is 26 MB. So the isolate that dies has never once been
 // looked at (roadmap item 2, `research/worker-heap-oom-2026-08-31.md`).
-/** Peer to the clock reading of the first census that saw it with a connection and no wire. */
-const peersFirstSeen = new WeakMap();
-
 startMemoryReport({
   log,
   readStores: collectStoreStats,

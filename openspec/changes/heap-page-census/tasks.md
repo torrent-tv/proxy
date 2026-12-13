@@ -59,8 +59,7 @@ Contract, exactly:
   `code_large_object_space` are among them). No `NaN` or `undefined` can appear.
 - The property that holds a space's physical size is `physical_space_size` (measured in Node v24.23.0:
   `v8.getHeapSpaceStatistics()[0]` has `space_name, space_size, space_used_size, space_available_size,
-  physical_space_size`). The spec and brief say `space_physical_size`, which does not exist; the tests use the real
-  name, and the spec text should be corrected.
+  physical_space_size`), the name the spec uses.
 - `describeHandles(types)` returns `handles=[T1 n1, T2 n2, …]`, types counted, ordered by count descending and then
   by name ascending; `handles=[]` for an empty array.
 

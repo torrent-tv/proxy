@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
+import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
 import { logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { demandProgress } from "./demand-progress.js";
@@ -590,56 +591,11 @@ export function leaveSwarm(torrent) {
 }
 
 /**
- * WebTorrent's own `maxConns` when the client states none (webtorrent 2.8.5,
- * index.js). More remembered addresses than this could not be dialled at once.
- */
-const WEBTORRENT_DEFAULT_MAX_CONNS = 55;
-
-/**
  * How often, at most, a torrent says it held dials back at the connection limit.
  * CHOSEN, not measured: a drain runs on every peer event, so a line per hold
  * would repeat many times a second; no measured period exists yet.
  */
 const HELD_BACK_LOG_INTERVAL_MS = 60_000;
-
-/**
- * The most connections a torrent may have connected or dialling together: the
- * client's `maxConns` when it states a positive one, else WebTorrent's default.
- *
- * @param {import("webtorrent").Torrent} torrent
- * @returns {number}
- */
-export function connectionLimitOf(torrent) {
-  const stated = Number(torrent?.client?.maxConns);
-  return stated > 0 ? stated : WEBTORRENT_DEFAULT_MAX_CONNS;
-}
-
-/**
- * Outgoing connections a torrent has started and that have not connected yet:
- * outgoing peers with a socket (`conn`) and `connected === false`. Reads fields
- * only. 0 for a missing torrent or a torrent without a peer map.
- *
- * WHY THIS IS COUNTED (torrent-tv/meta#477). WebTorrent 2.8.5 `_drain`
- * (lib/torrent.js:2091) dials the next queued address while `_numConns` is
- * below `maxConns`, and `_numConns` grows only when a peer connects
- * (lib/torrent.js:1204-1210). A dial in progress is therefore invisible to the
- * limit, so a long queue is dialled all at once. Every uTP dial allocates two
- * 128 KiB buffers (utp-native index.js:24, lib/connection.js:31), so the
- * dials alone hold memory far beyond the limit. Field measurement: meta#477
- * comments 7671602133 and 7676649724.
- *
- * @param {import("webtorrent").Torrent | null | undefined} torrent
- * @returns {number}
- */
-export function countDialsInProgress(torrent) {
-  let dials = 0;
-  for (const peer of torrent?._peers?.values?.() ?? []) {
-    if ((peer?.type === "tcpOutgoing" || peer?.type === "utpOutgoing") && peer.conn && peer.connected === false) {
-      dials += 1;
-    }
-  }
-  return dials;
-}
 
 /** Torrents whose `_drain` is already wrapped: wrapping twice would count a hold twice. */
 const dialLimited = new WeakSet();
@@ -2730,3 +2686,5 @@ export class TorrentPool {
     this.#pending.clear();
   }
 }
+
+export { connectionLimitOf, countDialsInProgress };

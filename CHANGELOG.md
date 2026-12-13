@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.131
+
+### Patch Changes
+
+- Update dependencies: @silentbot1/nat-api 0.4.9 -> 0.4.10; 2 package(s) changed in the lock file.
+
 ## 2.107.130
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.107.130",
+  "version": "2.107.131",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -39,7 +39,7 @@
     "@fastify/cors": "11.4.3",
     "@fastify/helmet": "13.2.1",
     "@ffprobe-installer/ffprobe": "2.1.2",
-    "@silentbot1/nat-api": "0.4.9",
+    "@silentbot1/nat-api": "0.4.10",
     "chalk": "5.6.2",
     "commander": "12.1.0",
     "fastify": "5.12.9",

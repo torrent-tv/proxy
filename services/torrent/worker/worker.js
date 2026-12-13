@@ -74,7 +74,7 @@ forwardLogsTo((level, message) => {
 // would drag in WebTorrent — and with it the real `webrtc-polyfill` — before
 // the hook above had a chance to register. Verified the hard way: with a static
 // import the process still aborted, and the stack named the genuine polyfill.
-const { TorrentPool, resolveDhtBootstrap, countDialsInProgress, connectionLimitOf } = await import("../torrent-pool.js");
+const { TorrentPool, resolveDhtBootstrap } = await import("../torrent-pool.js");
 const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveBytes, memoryClaim, pieceBufferCollection, reviseSpillBudgets, reviseStoreBudgets } =
   await import("../../storage/piece-store/shared-piece-store.js");
 
@@ -794,10 +794,7 @@ startMemoryReport({
       utp: readUtpOpenCount(),
       peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen)
     }),
-    describeDials({
-      dialling: (pool.client?.torrents ?? []).reduce((sum, torrent) => sum + countDialsInProgress(torrent), 0),
-      limit: connectionLimitOf({ client: pool.client })
-    })
+    describeDials(pool.client?.torrents ?? [])
   ].filter(Boolean).join("; "),
   scope: "thread",
   label: "torrent worker",

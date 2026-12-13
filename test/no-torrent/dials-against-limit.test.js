@@ -201,16 +201,16 @@ function torrentWith(connected, dialling) {
 // The worker line says the total and, separately, the one torrent closest to the limit
 // (torrent-tv/meta#477 review round 2). Fails on the code before it: that prints
 // `dialling N of limit L per torrent` from an object, not from the torrents.
-test("the dials clause of one torrent names it as the busiest", { timeout: 10_000, todo: "AC-2" }, () => {
+test("the dials clause of one torrent names it as the busiest", { timeout: 10_000 }, () => {
   assert.equal(describeDials([torrentWith(12, 7)]), "dialling 7 in all; busiest torrent connected 12 + dialling 7 of limit 55");
 });
 
-test("the dials clause of three torrents sums the dials and names the torrent with most connected + dialling", { timeout: 10_000, todo: "AC-2" }, () => {
+test("the dials clause of three torrents sums the dials and names the torrent with most connected + dialling", { timeout: 10_000 }, () => {
   const torrents = [torrentWith(10, 8), torrentWith(40, 2), torrentWith(0, 5)];
   assert.equal(describeDials(torrents), "dialling 15 in all; busiest torrent connected 40 + dialling 2 of limit 55");
 });
 
-test("the dials clause of no torrent is dialling 0", { timeout: 10_000, todo: "AC-2" }, () => {
+test("the dials clause of no torrent is dialling 0", { timeout: 10_000 }, () => {
   assert.equal(describeDials([]), "dialling 0");
 });
 

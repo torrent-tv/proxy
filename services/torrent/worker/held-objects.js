@@ -14,6 +14,7 @@
  */
 
 import { createRequire } from "node:module";
+import { connectionLimitOf, countDialsInProgress } from "../dials.js";
 
 const require = createRequire(import.meta.url);
 
@@ -137,15 +138,25 @@ export function describeHeldObjects({ liveTorrents, destroyed, utp, peers }) {
 }
 
 /**
- * A clause beside the census's `numConns`: the dials in progress against the
- * connection limit, summed over the live torrents (torrent-tv/meta#477). The
- * limit is each torrent's own, so the clause names the largest.
+ * A clause beside the census's `numConns`: the dials in progress, summed over
+ * the live torrents, and the one torrent closest to its connection limit
+ * (torrent-tv/meta#477). The limit is each torrent's own, so the clause names
+ * the busiest torrent's connected peers, dials and limit.
  *
- * @param {object} dials
- * @param {number} dials.dialling - Outgoing connections started and not connected, all torrents.
- * @param {number} dials.limit - The connection limit of one torrent.
- * @returns {string}
+ * @param {object[]} torrents - The client's live torrents.
+ * @returns {string} `dialling N in all; busiest torrent connected C + dialling D of limit L`, or `dialling 0` with no torrent.
  */
-export function describeDials({ dialling, limit }) {
-  return `dialling ${dialling} of limit ${limit} per torrent`;
+export function describeDials(torrents) {
+  let total = 0;
+  let busiest = null;
+  for (const torrent of torrents ?? []) {
+    const dialling = countDialsInProgress(torrent);
+    const connected = Number(torrent?._numConns) || 0;
+    total += dialling;
+    if (!busiest || connected + dialling > busiest.connected + busiest.dialling) {
+      busiest = { connected, dialling, limit: connectionLimitOf(torrent) };
+    }
+  }
+  if (!busiest) return "dialling 0";
+  return `dialling ${total} in all; busiest torrent connected ${busiest.connected} + dialling ${busiest.dialling} of limit ${busiest.limit}`;
 }

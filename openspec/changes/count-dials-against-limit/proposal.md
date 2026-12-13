@@ -22,6 +22,7 @@ at once; each uTP dial holds 0.25 MiB and a UDP socket until it connects or its 
 
 ## Out of scope
 
-The memory line clause itself (`worker.js` reads `countDialsInProgress`, `describeDials` in
-`held-objects.js` words it as `dialling N of limit L per torrent`, after the census clause; its text is not
+The memory line clause itself (`worker.js` passes the live torrents to `describeDials` in
+`held-objects.js`, which words it as `dialling N in all; busiest torrent connected C + dialling D of limit L`
+(`dialling 0` with no torrent), after the census clause; its text is not
 specified here); WebTorrent's own code.

@@ -228,3 +228,57 @@ test("every client.add in torrent-pool.js passes its torrent to limitDialsToConn
     assert.match(source, new RegExp(`\\blimitDialsToConnectionLimit\\(${name}\\)`), `${name} is not limited`);
   }
 });
+
+// torrent-tv/meta#488: WebTorrent's `_drain` shifts the queue and dials without checking
+// `destroyed`, so a connection can be made for a peer that was removed while queued and
+// nobody owns it. The wrapper notes which connections were dialled for such a peer.
+function drainTorrent({ peerDestroyed, dials = true, limitFull = false }) {
+  const queued = { addr: "10.9.9.9:1", type: "utpOutgoing", destroyed: peerDestroyed, conn: null };
+  const torrent = fakeTorrent({ connected: limitFull ? DEFAULT_LIMIT : 0 });
+  torrent._queue.push(queued);
+  torrent._drain = function originalDrain() {
+    const next = this._queue.shift();
+    if (next && dials) next.conn = { dialled: true };
+  };
+  pool.limitDialsToConnectionLimit(torrent);
+  return { torrent, queued };
+}
+
+// Read at call time, so a missing export fails each test, not the whole file.
+const dialledForDestroyed = () => pool.connectionsDialledForDestroyedPeer;
+
+test("a connection dialled for a destroyed queued peer is noted", { todo: "AC-1", timeout: 10_000 }, () => {
+  const { torrent, queued } = drainTorrent({ peerDestroyed: true });
+  torrent._drain();
+  assert.ok(queued.conn, "the fake dialled");
+  assert.equal(dialledForDestroyed().has(queued.conn), true);
+});
+
+test("a connection dialled for a live queued peer is not noted", { todo: "AC-1", timeout: 10_000 }, () => {
+  const { torrent, queued } = drainTorrent({ peerDestroyed: false });
+  torrent._drain();
+  assert.ok(queued.conn, "the fake dialled");
+  assert.equal(dialledForDestroyed().has(queued.conn), false);
+});
+
+test("a destroyed queued peer that gets no connection notes nothing and the drain does not throw", { todo: "AC-1", timeout: 10_000 }, () => {
+  const { torrent, queued } = drainTorrent({ peerDestroyed: true, dials: false });
+  torrent._drain();
+  assert.equal(queued.conn, null);
+  assert.equal(dialledForDestroyed() instanceof WeakSet, true);
+});
+
+test("a drain held back at the limit notes nothing", { todo: "AC-1", timeout: 10_000 }, () => {
+  const { torrent, queued } = drainTorrent({ peerDestroyed: true, limitFull: true });
+  torrent._drain();
+  assert.equal(torrent._queue.length, 1);
+  assert.equal(queued.conn, null);
+  assert.equal(dialledForDestroyed() instanceof WeakSet, true);
+});
+
+test("a drain with an empty queue does not throw", { todo: "AC-1", timeout: 10_000 }, () => {
+  const torrent = fakeTorrent({ connected: 0, queued: 0 });
+  pool.limitDialsToConnectionLimit(torrent);
+  torrent._drain();
+  assert.equal(dialledForDestroyed() instanceof WeakSet, true);
+});

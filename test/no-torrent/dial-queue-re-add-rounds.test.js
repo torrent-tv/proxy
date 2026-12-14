@@ -285,7 +285,7 @@ function holdAddress(torrent) {
   return hand;
 }
 
-test("the re-add of a round that ended is not refused while a second peer of the address is dialling, and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+test("the re-add of a round that ended is not refused while a second peer of the address is dialling, and the record stays", CHECK, () => {
   const ctx = spied();
   const { torrent, calls } = ctx;
   failWholeRound(ctx, ADDR);
@@ -300,7 +300,7 @@ test("the re-add of a round that ended is not refused while a second peer of the
   assert.equal(live(torrent, ADDR), hand, "the second peer is untouched");
 });
 
-test("the same holds while the second peer waits in the queue", { ...CHECK, todo: "AC-2" }, () => {
+test("the same holds while the second peer waits in the queue", CHECK, () => {
   const ctx = spied();
   const { torrent, calls } = ctx;
   failWholeRound(ctx, ADDR);
@@ -331,7 +331,7 @@ test("a report accepted during a reconnect wait starts a second chain: after the
   assert.equal(records(torrent), 1, "the push made a new record");
 });
 
-test("a re-add after a round end with no later report is not refused while the torrent is paused: the original answers and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+test("a re-add after a round end with no later report is not refused while the torrent is paused: the original answers and the record stays", CHECK, () => {
   const ctx = spied();
   const { torrent, calls } = ctx;
   failWholeRound(ctx, ADDR);
@@ -344,7 +344,7 @@ test("a re-add after a round end with no later report is not refused while the t
   assert.equal(torrent.made.length, 5, "no peer was made");
 });
 
-test("a re-add after a round end with no later report is not refused once the torrent is destroyed: the original answers and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+test("a re-add after a round end with no later report is not refused once the torrent is destroyed: the original answers and the record stays", CHECK, () => {
   const ctx = spied();
   const { torrent, calls } = ctx;
   failWholeRound(ctx, ADDR);

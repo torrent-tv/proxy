@@ -274,9 +274,10 @@ function recordDial(state, torrent, peer) {
  * Wraps the torrent's own `_addPeer` once. A call with a string address made
  * outside every `addPeer` call is a re-add. It is refused (returns `null`,
  * the original is not called, the address's record is deleted, one refusal is
- * counted) when the address has a round end (a TCP fallback that timed out or
- * errored, see `recordDial`) and no source reported it at or after that time.
- * Every other call goes to the original with its arguments and result; a
+ * counted) when the torrent is neither destroyed nor paused, `_peers` has no
+ * entry for the address (so the original would accept it), the address has a
+ * round end (a TCP fallback that timed out or errored, see `recordDial`) and no
+ * source reported it at or after that time. Every other call goes to the original with its arguments and result; a
  * re-add that returns a peer counts as admitted. A torrent `measureDialQueue`
  * has not measured, or one already limited, is left as it is.
  *
@@ -292,7 +293,10 @@ export function limitReAddRounds(torrent) {
   torrent._addPeer = function addPeerWithinRound(addr, ...rest) {
     if (typeof addr !== "string" || state.reporting) return addPeerInternal.call(this, addr, ...rest);
     const record = state.addresses.get(addr);
-    if (record && record.roundEndedAt !== null && (record.reportedAt === null || record.reportedAt < record.roundEndedAt)) {
+    // Refuse only a call the original would accept: another peer of the address, a pause or a destroy
+    // makes the original refuse it itself, so it passes through and the record stays.
+    const wouldAccept = !this.destroyed && !this.paused && !this._peers?.has(addr);
+    if (wouldAccept && record && record.roundEndedAt !== null && (record.reportedAt === null || record.reportedAt < record.roundEndedAt)) {
       state.addresses.delete(addr);
       state.reAdds.refused += 1;
       return null;

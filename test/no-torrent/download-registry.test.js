@@ -186,7 +186,7 @@ test("a failed forecast is said, leaves no rejection, and the next report begins
 });
 
 for (const waitingFirst of [true, false]) {
-  test(`anyUnmetDemand is true while one live torrent has an urgent missing piece and false otherwise (waiting torrent made ${waitingFirst ? "first" : "last"})`, { todo: 'AC-1' }, t => {
+  test(`anyUnmetDemand is true while one live torrent has an urgent missing piece and false otherwise (waiting torrent made ${waitingFirst ? "first" : "last"})`, t => {
     assert.equal(registry.anyUnmetDemand(), false, "no live torrent");
     const made = [source(t), source(t)];
     const [paused, waiting] = waitingFirst ? made.reverse() : made;

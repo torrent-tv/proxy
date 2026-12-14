@@ -109,7 +109,7 @@ function callAt(source, from) {
   return source.slice(from);
 }
 
-test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", { ...CHECK, todo: 'AC-1' }, () => {
+test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", { ...CHECK }, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\banyUnmetDemand\b[^}]*\} from "\.\/download\/registry\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);

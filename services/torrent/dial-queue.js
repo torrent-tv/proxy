@@ -46,7 +46,7 @@ const states = new WeakMap();
  * @property {() => number} now - Clock in milliseconds.
  * @property {(() => void) | null | undefined} collect - undefined: the default collector; null: none can be obtained.
  * @property {(() => number) | undefined} heapUsed - undefined: `v8.getHeapStatistics().used_heap_size`.
- * @property {(() => boolean) | undefined} viewerWaits - True while a viewer waits for bytes of this torrent; undefined: treated as waiting.
+ * @property {(() => boolean) | undefined} viewerWaits - True while a viewer of any torrent of this worker waits for bytes; undefined: treated as waiting.
  * @property {WeakMap<object, { at: number, origin: "s" | "r" }>} stamps - Per queued peer: its push time and origin.
  * @property {WeakSet<object>} dialled - Peers whose dial was recorded.
  * @property {Map<string, { reportedAt: number | null, dials: number }>} addresses
@@ -113,7 +113,7 @@ function addressRecord(state, addr) {
  * @param {() => number} [options.now] - Clock in ms; default `performance.now`.
  * @param {(() => void) | null} [options.collect] - A full collection for the heap reading; undefined: the default collector; null: none.
  * @param {() => number} [options.heapUsed] - Used heap bytes; undefined: `v8.getHeapStatistics().used_heap_size`.
- * @param {() => boolean} [options.viewerWaits] - True while a viewer waits for bytes of this torrent (the pool passes `hasUnmetDemand`); absent: a viewer is taken as waiting and the heap is never read; a throw writes the `heap per queued entry: failed` line.
+ * @param {() => boolean} [options.viewerWaits] - True while a viewer of any torrent of this worker waits for bytes (the pool passes `anyUnmetDemand()`); absent: a viewer is taken as waiting and the heap is never read; a throw writes the `heap per queued entry: failed` line.
  * @returns {void}
  */
 export function measureDialQueue(torrent, { log = nothing, now = () => performance.now(), collect, heapUsed, viewerWaits } = {}) {

@@ -1,0 +1,247 @@
+/**
+ * @file Fakes for the dial-queue measurement checks (torrent-tv/meta#498, AC-1).
+ *
+ * Nothing here makes a client, a socket or a torrent: the fake torrent copies
+ * the parts of WebTorrent 2.8.5 `lib/torrent.js` that the measurement wraps
+ * (`addPeer` 1036-1073, `_addPeer` 1076-1120, `_registerPeer` 1183-1214,
+ * `removePeer` 1220-1236, `_drain` 2090-2113), and the fake peer copies
+ * `lib/peer.js` (`onConnect` 72-75, `destroy` 277-305, the outgoing factories
+ * 378-393). The module under test is loaded without a static import so a
+ * missing file fails the checks one by one instead of failing the whole file.
+ */
+
+import { EventEmitter } from "node:events";
+
+const loaded = await import("../../../services/torrent/dial-queue.js").catch((error) => {
+  if (error?.code === "ERR_MODULE_NOT_FOUND") return {};
+  throw error;
+});
+
+/** The exports of `services/torrent/dial-queue.js`, each a no-op returning undefined until the module exists. */
+export const measureDialQueue = (...args) => loaded.measureDialQueue?.(...args);
+export const noteVerifiedForDialQueue = (...args) => loaded.noteVerifiedForDialQueue?.(...args);
+export const reportDialQueue = (...args) => loaded.reportDialQueue?.(...args);
+export const describeQueueDials = (...args) => loaded.describeQueueDials?.(...args);
+export const measureQueuedEntryHeap = (...args) => loaded.measureQueuedEntryHeap?.(...args);
+
+/** A clock the check moves by hand. */
+export function fakeClock(start = 0) {
+  let time = start;
+  return {
+    now: () => time,
+    set(value) {
+      time = value;
+    },
+    advance(ms) {
+      time += ms;
+    }
+  };
+}
+
+/** The 8 first characters of `INFO_HASH` are what the lines print. */
+export const INFO_HASH = "0123456789abcdef0123456789abcdef01234567";
+export const HASH8 = "01234567";
+
+/** A connection: a socket stand-in that only records `destroy`. */
+class FakeConn extends EventEmitter {
+  destroy() {
+    this.closed = true;
+  }
+}
+
+/**
+ * A peer class with `lib/peer.js` behaviour for outgoing peers. Every
+ * factory call is recorded in `made`, so a check can see who made a peer, for
+ * which swarm, with what.
+ */
+function makePeerClass(made) {
+  class Peer extends EventEmitter {
+    constructor(id, type) {
+      super();
+      this.id = id;
+      this.type = type;
+      this.addr = null;
+      this.conn = null;
+      this.swarm = null;
+      this.source = null;
+      this.connected = false;
+      this.destroyed = false;
+      this.destroyCalls = [];
+    }
+
+    onConnect() {
+      if (this.destroyed) return;
+      this.connected = true;
+      this.emit("connect");
+    }
+
+    destroy(err) {
+      this.destroyCalls.push([...arguments]);
+      // A hook of the check: what the peer's swarm sees at the moment the original `destroy` starts.
+      this.swarm?.whenPeerDestroyStarts?.(this, err);
+      if (this.destroyed) return;
+      this.destroyed = true;
+      if (this.connected) this.emit("disconnect", err);
+      this.connected = false;
+      const swarm = this.swarm;
+      const conn = this.conn;
+      this.swarm = null;
+      this.conn = null;
+      if (conn) conn.destroy();
+      if (swarm) swarm.removePeer(this.id);
+    }
+  }
+  const outgoing = (type) => (addr, swarm, throttleGroups, source = null) => {
+    const peer = new Peer(addr, type);
+    peer.addr = addr;
+    peer.swarm = swarm;
+    peer.throttleGroups = throttleGroups;
+    peer.source = source;
+    made.push({ type, addr, swarm, throttleGroups, source, peer: new WeakRef(peer) });
+    return peer;
+  };
+  Peer.createUTPOutgoingPeer = outgoing("utpOutgoing");
+  Peer.createTCPOutgoingPeer = outgoing("tcpOutgoing");
+  return Peer;
+}
+
+/**
+ * A torrent with the members the measurement reads and wraps. `_drain` returns
+ * the peer it dialled (WebTorrent returns nothing) so a check can tell that a
+ * wrapper returns the original's result unchanged.
+ *
+ * `holdDrain` stands for every reason `_drain` returns early (paused, over the
+ * connection limit); `_numConns` is the connected count, moved by the peers'
+ * `connect` and `disconnect` events as `_registerPeer` does, or by hand.
+ */
+export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true } = {}) {
+  const made = [];
+  const Peer = makePeerClass(made);
+  const torrent = {
+    infoHash,
+    destroyed: false,
+    paused: false,
+    holdDrain: false,
+    client: { maxConns, utp, throttleGroups: { name: "throttle groups of the client" } },
+    _numConns: 0,
+    _peersLength: 0,
+    _peers: new Map(),
+    _queue: [],
+    Peer,
+    made,
+    drainCalls: 0,
+    drainArgs: [],
+    registerCalls: [],
+
+    addPeer(peer, source) {
+      if (this.destroyed) throw new Error("torrent is destroyed");
+      const type = this.client.utp ? "utp" : "tcp";
+      return !!this._addPeer(peer, type, source);
+    },
+
+    _addPeer(peer, type, source) {
+      if (this.destroyed) return null;
+      if (this._peers.has(peer)) return null;
+      if (this.paused) return null;
+      const newPeer = type === "utp"
+        ? Peer.createUTPOutgoingPeer(peer, this, this.client.throttleGroups, source)
+        : Peer.createTCPOutgoingPeer(peer, this, this.client.throttleGroups, source);
+      this._registerPeer(newPeer);
+      this._queue.push(newPeer);
+      this._drain();
+      return newPeer;
+    },
+
+    _registerPeer(newPeer) {
+      torrent.registerCalls.push({ self: this, peer: newPeer });
+      if (newPeer.connected) {
+        this._numConns += 1;
+      } else {
+        newPeer.once("connect", () => {
+          if (this.destroyed) return;
+          this._numConns += 1;
+        });
+      }
+      newPeer.once("disconnect", () => {
+        this._numConns -= 1;
+      });
+      this._peers.set(newPeer.id, newPeer);
+      this._peersLength += 1;
+    },
+
+    removePeer(peer) {
+      const id = peer?.id || peer;
+      if (peer && !peer.id) peer = this._peers?.get(id);
+      if (!peer) return undefined;
+      peer.destroy();
+      if (this.destroyed) return undefined;
+      this._peers.delete(id);
+      this._peersLength -= 1;
+      this._drain();
+      return id;
+    },
+
+    _drain(...args) {
+      this.drainCalls += 1;
+      this.drainArgs.push(args);
+      if (this.destroyed || this.paused || this.holdDrain || this._numConns >= this.client.maxConns) return undefined;
+      const peer = this._queue.shift();
+      if (!peer) return undefined;
+      peer.conn = new FakeConn();
+      return peer;
+    }
+  };
+  return torrent;
+}
+
+/** A peer pushed to the queue by hand, outside `addPeer` and `_addPeer`, as a peer of the class of `torrent`. */
+export function pushedPeer(torrent, addr, type = "utpOutgoing") {
+  const make = type === "utpOutgoing" ? torrent.Peer.createUTPOutgoingPeer : torrent.Peer.createTCPOutgoingPeer;
+  return make(addr, torrent, torrent.client.throttleGroups, "manual");
+}
+
+/** The `window` lines among `lines`. */
+export function windowLines(lines) {
+  return lines.filter((line) => line.includes(" window "));
+}
+
+/** The packed dial tokens of a window line, in the order they settled. */
+export function tokensOf(line) {
+  const at = line.indexOf("; dials ");
+  return at === -1 ? [] : line.slice(at + "; dials ".length).split(" ");
+}
+
+/**
+ * One token as numbers. `code` is lower-cased: the spec prose names the transport letters
+ * `u` and `t`, its examples print `U` and `T`; only the exact-line check pins the printed case.
+ */
+export function parseToken(token) {
+  const [age, since, before, code, dur] = token.split(".");
+  const number = (text) => (text === "-" ? null : Number(text));
+  return { age: number(age), since: number(since), before: Number(before), code: code.toLowerCase(), dur: Number(dur) };
+}
+
+/** Every token of every window line, parsed. */
+export function allTokens(lines) {
+  return windowLines(lines).flatMap(tokensOf).map(parseToken);
+}
+
+/** Lines that name `text`. */
+export function linesWith(lines, text) {
+  return lines.filter((line) => line.includes(text));
+}
+
+/** A fresh measured torrent with a hand-moved clock and a line list. */
+export function measured({ install = true, torrentOptions, measureOptions } = {}) {
+  const clock = fakeClock();
+  const lines = [];
+  const torrent = fakeTorrent(torrentOptions);
+  const options = { log: (line) => lines.push(line), now: clock.now, ...measureOptions };
+  if (install) measureDialQueue(torrent, options);
+  return { torrent, clock, lines, options };
+}
+
+/** Take the head of the queue now. The taken peer is `torrent._peers.get(addr)`. */
+export function dial(torrent) {
+  return torrent._drain();
+}

@@ -27,7 +27,7 @@ When a dial of a measured torrent settles as connect timeout or error, and the d
 - **THEN** `_addPeer` returns `null`, nothing is pushed, `_peers` has no entry for it, the address has no record and the refusals count 1
 
 #### Scenario: Another chain of the same address is live
-- **WHEN** a source report was accepted during a reconnect wait, so a second peer of the address is queued or dialling, and the first chain's re-add comes after its round end with no later report
+- **WHEN** `_peers` holds a peer of the address (queued or dialling) and a re-add of the address comes after its round end with no later report
 - **THEN** the re-add calls the original, the address's record is kept and the refusals count is unchanged
 
 #### Scenario: A paused or destroyed torrent

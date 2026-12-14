@@ -650,6 +650,40 @@ export function limitDialsToConnectionLimit(torrent) {
   };
 }
 
+/** Torrents whose `removePeer` is already wrapped: wrapping twice would run the removal twice. */
+const removalsDropQueue = new WeakSet();
+
+/**
+ * Make a torrent's `removePeer` take the removed peer out of the dial queue.
+ *
+ * WebTorrent 2.8.5 `removePeer` (`lib/torrent.js:1220-1236`) destroys the peer,
+ * deletes it from `_peers` and calls `_drain()`, but never touches `_queue`.
+ * `_drain` (`2090-2115`) shifts `_queue[0]` and dials it without checking
+ * `destroyed`, and nothing closes that connection (`lib/peer.js:73,263-265,278`),
+ * so a connection is held open that no peer owns (torrent-tv/meta#488). The
+ * wrapper resolves the peer as the original does (the object, or the id looked
+ * up in `_peers`) and removes it from `_queue` by identity BEFORE the original
+ * runs, because the original's own `_drain` would dial a removed head. Wraps
+ * the one torrent's own `removePeer` once.
+ *
+ * @param {import("webtorrent").Torrent} torrent
+ * @returns {void}
+ */
+export function dropRemovedPeersFromQueue(torrent) {
+  if (!torrent || typeof torrent.removePeer !== "function" || removalsDropQueue.has(torrent)) return;
+  removalsDropQueue.add(torrent);
+  const removePeer = torrent.removePeer;
+  torrent.removePeer = function removePeerAndDequeue(peer, ...args) {
+    const removed = peer && typeof peer === "object" ? peer : this._peers?.get(peer);
+    const queue = this._queue;
+    if (removed && Array.isArray(queue)) {
+      const index = queue.indexOf(removed);
+      if (index !== -1) queue.splice(index, 1);
+    }
+    return removePeer.call(this, peer, ...args);
+  };
+}
+
 /**
  * The addresses a torrent dialled in its swarm, kept for every later rejoin.
  *
@@ -2231,6 +2265,7 @@ export class TorrentPool {
                   resolve(replacement);
                 });
                 limitDialsToConnectionLimit(addedReplacement);
+                dropRemovedPeersFromQueue(addedReplacement);
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
               });
               return;
@@ -2292,6 +2327,7 @@ export class TorrentPool {
       });
       // Before any peer is added: the peers come with discovery, after this line.
       limitDialsToConnectionLimit(added);
+      dropRemovedPeersFromQueue(added);
       // Attached to what `add` returns, NOT inside its callback. That callback
       // is `torrent.once("ready")`, and for a magnet everything this watches
       // has already happened by then: peer discovery starts before the metadata

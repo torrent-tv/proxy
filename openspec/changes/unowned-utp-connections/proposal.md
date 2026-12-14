@@ -24,3 +24,14 @@ for a peer destroyed while queued is not visible on the line, so the cause canno
 ## Out of scope
 
 Any change of behaviour: nothing is closed or destroyed. The fix follows the reading this clause gives.
+
+## Fix stage (AC-2)
+
+Cause (host reading, AC-1): WebTorrent 2.8.5 `removePeer` (`lib/torrent.js:1220-1236`) destroys the peer and
+deletes it from `_peers`, but leaves it in `_queue`. `_drain` (`2090-2115`) later shifts that destroyed peer and
+dials it; nothing closes the connection (`lib/peer.js:73,263-265,278`), so it stays open owned by nobody.
+
+Fix: `services/torrent/torrent-pool.js` exports `dropRemovedPeersFromQueue(torrent)`, called beside
+`limitDialsToConnectionLimit` at both `client.add` sites. It wraps the torrent's `removePeer` once; the wrapper
+removes the peer (object, or id looked up in `_peers`) from `_queue` by identity before the original runs. The
+field-log line is the existing `unowned N: ... for a destroyed peer X` clause; X stays 0.

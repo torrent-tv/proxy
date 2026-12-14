@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.135
+
+### Patch Changes
+
+- A peer that the torrent removes is no longer dialled later, so its uTP connection no longer stays open with no peer holding it.
+
 ## 2.107.134
 
 ### Patch Changes

@@ -104,17 +104,17 @@ Before the code exists each test fails with the import of `services/torrent/dial
 
 ## 2. Implementation (implementer)
 
-1. `services/torrent/dial-queue.js` as D1-D6: state per torrent in a `WeakMap`; `measureDialQueue` installs the three wrappers of D2, observes outcomes as D3;
+- [x] 1. `services/torrent/dial-queue.js` as D1-D6: state per torrent in a `WeakMap`; `measureDialQueue` installs the three wrappers of D2, observes outcomes as D3;
    `reportDialQueue` writes the window line, the heap line and the `not measured` line; `noteVerifiedForDialQueue` is D5; `describeQueueDials` is the clause.
    Strings exactly as in the specs. JSDoc on every export, with the WebTorrent file and line it depends on.
-2. `services/torrent/torrent-pool.js`: `import` the module; at both sites after `dropRemovedPeersFromQueue(...)` add `measureDialQueue(<torrent>, { log: (line) => logger.info(line) })`;
+- [x] 2. `services/torrent/torrent-pool.js`: `import` the module; at both sites after `dropRemovedPeersFromQueue(...)` add `measureDialQueue(<torrent>, { log: (line) => logger.info(line) })`;
    in the `verified` handler (`torrent.on("verified", ...)`, near line 2026) call `noteVerifiedForDialQueue(torrent, { askedAgoMs: pieceTiming?.askedAgoMs ?? 0 })`.
-3. `services/torrent/worker/worker.js`: in `readExtra`, before the returned string, `for (const torrent of pool.client?.torrents ?? []) reportDialQueue(torrent);`; append `describeQueueDials(pool.client?.torrents ?? [])` after `describeDials(...)`.
-4. `docs/logs.md`: a short entry for the four line kinds (where to look, what each number is).
-5. A changeset `.changeset/<name>.md` in the same commit: front matter `"@torrent-tv/proxy": patch`, one plain sentence, for example
+- [x] 3. `services/torrent/worker/worker.js`: in `readExtra`, before the returned string, `for (const torrent of pool.client?.torrents ?? []) reportDialQueue(torrent);`; append `describeQueueDials(pool.client?.torrents ?? [])` after `describeDials(...)`.
+- [x] 4. `docs/logs.md`: a short entry for the four line kinds (where to look, what each number is).
+- [x] 5. A changeset `.changeset/<name>.md` in the same commit: front matter `"@torrent-tv/proxy": patch`, one plain sentence, for example
    `The torrent worker logs how long each dialled address waited in the dial queue, how its dial ended, a line per resume after a pause, and the heap bytes a queued entry costs.`
    (`scripts/check.sh changeset-format` refuses a list, heading, bold label or a second paragraph.) The commit header ends with `#ttv-498` (`commitlint.config.mjs`).
-6. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
+- [ ] 6. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
 
 ## 3. Field run (coordinator; only after the release path has put this version on the Home Assistant host)
 

@@ -38,6 +38,7 @@ import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
 import { collectOwnedConnections, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
+import { describeQueueDials, reportDialQueue } from "../dial-queue.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
@@ -791,22 +792,27 @@ startMemoryReport({
   // thread still refers to or buffers the collector has not reached yet. On
   // separate timers the two were up to a minute apart and could not be
   // compared at all (roadmap item 2).
-  readExtra: () => [
-    describePieceBuffers(),
-    describeHeldObjects({
-      liveTorrents: pool.client?.torrents?.length ?? 0,
-      destroyed: destroyedTorrents(),
-      utp: readUtpOpenCount(),
-      peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen),
-      unownedUtp: describeUnownedUtp({
-        dialled: dialledUtpConnections,
-        accepted: pool.client?._connPool?.utpServer?.connections ?? [],
-        owned: collectOwnedConnections(pool.client),
-        dialledForDestroyed: connectionsDialledForDestroyedPeer
-      })
-    }),
-    describeDials(pool.client?.torrents ?? [])
-  ].filter(Boolean).join("; "),
+  readExtra: () => {
+    // The dial queue lines of torrent-tv/meta#498 go out exactly when the memory line is written.
+    for (const torrent of pool.client?.torrents ?? []) reportDialQueue(torrent);
+    return [
+      describePieceBuffers(),
+      describeHeldObjects({
+        liveTorrents: pool.client?.torrents?.length ?? 0,
+        destroyed: destroyedTorrents(),
+        utp: readUtpOpenCount(),
+        peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen),
+        unownedUtp: describeUnownedUtp({
+          dialled: dialledUtpConnections,
+          accepted: pool.client?._connPool?.utpServer?.connections ?? [],
+          owned: collectOwnedConnections(pool.client),
+          dialledForDestroyed: connectionsDialledForDestroyedPeer
+        })
+      }),
+      describeDials(pool.client?.torrents ?? []),
+      describeQueueDials(pool.client?.torrents ?? [])
+    ].filter(Boolean).join("; ");
+  },
   scope: "thread",
   label: "torrent worker",
   intervalMs: WORKER_MEMORY_SAMPLE_MS,

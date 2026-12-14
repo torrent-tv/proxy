@@ -161,18 +161,22 @@ waits for bytes (`hasUnmetDemand` false)".
    `reportDialQueue` writes the window line, the heap line and the `not measured` line; `noteVerifiedForDialQueue` is D5; `describeQueueDials` is the clause.
    Strings exactly as in the specs. JSDoc on every export, with the WebTorrent file and line it depends on.
 - [x] 2. `services/torrent/torrent-pool.js`: `import` the module; at both sites after `dropRemovedPeersFromQueue(...)` add `measureDialQueue(<torrent>, { log: (line) => logger.info(line) })`;
-   in the `verified` handler (`torrent.on("verified", ...)`, near line 2026) call `noteVerifiedForDialQueue(torrent, { askedAgoMs: pieceTiming?.askedAgoMs ?? 0 })`.
+   in the `verified` handler (`torrent.on("verified", ...)`, near line 2027) call `noteVerifiedForDialQueue(torrent, { askedAgoMs: pieceTiming?.askedAgoMs ?? 0 })`.
 - [x] 3. `services/torrent/worker/worker.js`: in `readExtra`, before the returned string, `for (const torrent of pool.client?.torrents ?? []) reportDialQueue(torrent);`; append `describeQueueDials(pool.client?.torrents ?? [])` after `describeDials(...)`.
 - [x] 4. `docs/logs.md`: a short entry for the four line kinds (where to look, what each number is).
 - [x] 5. A changeset `.changeset/<name>.md` in the same commit: front matter `"@torrent-tv/proxy": patch`, one plain sentence, for example
    `The torrent worker logs how long each dialled address waited in the dial queue, how its dial ended, a line per resume after a pause, and the heap bytes a queued entry costs.`
    (`scripts/check.sh changeset-format` refuses a list, heading, bold label or a second paragraph.) The commit header ends with `#ttv-498` (`commitlint.config.mjs`).
-- [ ] 6. Amendment of 1.5 (implementer, after the test writer's commit of 1.5): in `dial-queue.js` 1. the `_queue.push` wrapper creates the address record
+- [x] 6. Amendment of 1.5 (implementer, after the test writer's commit of 1.5): in `dial-queue.js` 1. the `_queue.push` wrapper creates the address record
    (D2 item 1; `addPeer` no longer creates one), 2. the `addPeer` wrapper reads the clock before the call and, when the original returns `false` and
    the record exists, sets `reportedAt` (D2 item 2), 3. `measureDialQueue` takes `viewerWaits` and `writeHeap` tests the four conditions in D6's order
    with `viewerWaits` last (absent: waiting; throws: the `failed` line), 4. the JSDoc of `measureDialQueue`, `wrapAddPeer` and `reportDialQueue` says so;
    in `torrent-pool.js` both `measureDialQueue(` calls get `viewerWaits: () => hasUnmetDemand(<torrent>)` after `log`; `docs/logs.md` as in 1.5.
-- [ ] 7. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
+- [x] 7. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
+   Result (round 3, 2026-12-14): `bash scripts/check.sh guard` exit 0; `timeout 120 node --require ./test/no-torrent/support/refuse-torrent.cjs --test` on the four
+   `dial-queue-*.test.js` files and `download-registry.test.js`: 82 tests, 82 pass, exit 0; on the 17 other `test/no-torrent` files importing `torrent-pool.js`, `worker.js` or
+   `download/registry.js`: 144 tests, 144 pass, exit 0; `biome lint .` exit 0; `node scripts/check-tests-start-no-torrent.mjs` exit 0; `bash scripts/check.sh changeset-format` exit 0.
+   `check.sh test` is the whole suite and is not run locally (owner's rule); CI runs it.
 
 ## 3. Field run (coordinator; only after the release path has put this version on the Home Assistant host)
 

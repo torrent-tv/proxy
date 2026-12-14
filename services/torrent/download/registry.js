@@ -195,6 +195,22 @@ export function hasUnmetDemand(torrent) {
 }
 
 /**
+ * Whether any live torrent is still short of something a viewer waits for.
+ *
+ * True exactly when the selection of at least one torrent in the live set has
+ * an urgent missing piece (`hasUnmetDemand` for that torrent). Read live, not
+ * from the pool's timer copy, by the dial queue's heap reading
+ * (torrent-tv/meta#498): that reading stops the one worker thread that serves
+ * every torrent, so it waits for all of them.
+ *
+ * @returns {boolean}
+ */
+export function anyUnmetDemand() {
+  for (const held of live) if (held.selection.hasUrgentMissing()) return true;
+  return false;
+}
+
+/**
  * Give up everything stated for a torrent that is going.
  *
  * @param {object} torrent

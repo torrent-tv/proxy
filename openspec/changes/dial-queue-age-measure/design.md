@@ -46,7 +46,7 @@ Each fact names where it was read. Line numbers are WebTorrent 2.8.5 `node_modul
 7. Memory line cadence: `startMemoryReport` writes a line when the heap moved by `changeBytes` or `quietMs`
    (60 s) passed (`services/storage/memory-report.js:435-449,517-518`). The worker's reading is taken every
    `WORKER_MEMORY_SAMPLE_MS` = 1 s (`memory-report.js:42`). In the paused hours there are 60 lines per hour.
-8. The pool already calls `torrent.on('verified')` (`torrent-pool.js:2026`) and keeps, per verified piece, the time its
+8. The pool already calls `torrent.on('verified')` (`torrent-pool.js:2027`) and keeps, per verified piece, the time its
    first block was asked (`PieceTimings`, `piece-timing.js`; the log prints `first block asked 3.8s before`).
    AC-3 run 2 has its last `download ... verified piece=` line at 11:40:55 and `downloaded 0.00 MB/s` for the
    remaining 2 h 59 min: the paused page is a gap with no verified piece. It never left the swarm (no `left the swarm`

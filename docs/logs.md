@@ -162,8 +162,8 @@ when that line is; the `resume:` lines are not (see below).
   not yet ended.
 - `dial-queue: [<infohash8>] window <S>s: <N> dial(s) settled (...), <R> repeat; queue <Q>; ... dials <tokens>`:
   the dials that ended in the last `S` seconds. A token is `age.since.before.code.dur`:
-  `age` ms in the queue, `since` ms since a source (tracker, DHT, PEX) last reported
-  the address (`-` when none did), `before` earlier dials of the address, `code` =
+  `age` ms in the queue, `since` ms since a source last reported the address (any `addPeer` call;
+  `-` when none did), `before` earlier dials of the address, `code` =
   origin (`s` a source reported it, `r` WebTorrent re-added it after a close), transport
   (`U` uTP, `T` TCP), outcome (`c` connected, `o` connect timeout, `e` error, `d` dropped
   before any verdict), `dur` ms from the dial to its outcome. `resume +T s` marks a window
@@ -172,14 +172,15 @@ when that line is; the `resume:` lines are not (see below).
   (or `the previous burst never reached ...`): a verified piece after the longest gap
   between verified pieces so far, the connected count the torrent had before the gap, and
   the time until it is back. They are written from three places, not with the memory line:
-  the pool's `verified` handler (the `first piece after` line and a `never reached` line),
-  the torrent's `_drain` wrapper and a dialled peer's `connect` event (the `reached` line).
+  the pool's `verified` handler (the `first piece after` line and a `never reached` line);
+  the `reached` line is written from the torrent's `_drain` wrapper, a dialled peer's
+  `connect` event, the start of `noteVerifiedForDialQueue` and `openBurst`.
 - `dial-queue: [<infohash8>] heap per queued entry: <M> queued entries cloned, heap +<B> B ... = <per> B per entry ...`:
   heap bytes of one queue entry from a controlled allocation, written at a memory-line
   write when all four hold: a piece was verified, the time since the last verified piece
-  is longer than any earlier gap, the queue is not empty, and no viewer waits for bytes
-  (`hasUnmetDemand` of the torrent is false; it is true during the first-frame wait and a
-  stall). Where the signal is absent the heap is not read; where it throws the line
+  is longer than any earlier gap, the queue is not empty, and no viewer of any torrent of this worker waits for bytes
+  (`anyUnmetDemand()` of `download/registry.js` is false; it is true while any live torrent
+  has an urgent missing piece, as in the first-frame wait and a stall). Where the signal is absent the heap is not read; where it throws the line
   `heap per queued entry: failed, <message>` is written. `not measured` is written under
   the same four conditions, once per torrent, where no collection can be run.
 

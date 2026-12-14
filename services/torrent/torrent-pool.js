@@ -21,7 +21,7 @@ import { logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { demandProgress } from "./demand-progress.js";
 import { Urgency, urgencyName } from "./demand/index.js";
-import { demandFor, firstClassStatement, forgetTorrent, holdSpeculative, reconcileAll, hasUnmetDemand, selectionLimitOf } from "./download/registry.js";
+import { demandFor, firstClassStatement, forgetTorrent, holdSpeculative, reconcileAll, hasUnmetDemand, anyUnmetDemand, selectionLimitOf } from "./download/registry.js";
 import { applyDownloadRate } from "./download/throttle.js";
 import { withdrawClaim } from "./download/withdraw-claim.js";
 import { deadlineOfMapZone, levelOfMapZone, priorityOfMapZone } from "./map-zones.js";
@@ -2268,7 +2268,7 @@ export class TorrentPool {
                 });
                 limitDialsToConnectionLimit(addedReplacement);
                 dropRemovedPeersFromQueue(addedReplacement);
-                measureDialQueue(addedReplacement, { log: (line) => logger.info(line), viewerWaits: () => hasUnmetDemand(addedReplacement) });
+                measureDialQueue(addedReplacement, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
               });
               return;
@@ -2332,7 +2332,7 @@ export class TorrentPool {
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);
       // After the two wrappers above, so its `_drain` wrapper is the outermost (torrent-tv/meta#498).
-      measureDialQueue(added, { log: (line) => logger.info(line), viewerWaits: () => hasUnmetDemand(added) });
+      measureDialQueue(added, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
       // Attached to what `add` returns, NOT inside its callback. That callback
       // is `torrent.once("ready")`, and for a magnet everything this watches
       // has already happened by then: peer discovery starts before the metadata

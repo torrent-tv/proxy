@@ -793,7 +793,8 @@ startMemoryReport({
   // separate timers the two were up to a minute apart and could not be
   // compared at all (roadmap item 2).
   readExtra: () => {
-    // The dial queue lines of torrent-tv/meta#498 go out exactly when the memory line is written.
+    // Of the dial queue lines of torrent-tv/meta#498 only the window and heap lines go out here, when the memory line is
+    // written; the `resume:` lines are written from the pool's `verified` handler and the dial hooks.
     for (const torrent of pool.client?.torrents ?? []) reportDialQueue(torrent);
     return [
       describePieceBuffers(),

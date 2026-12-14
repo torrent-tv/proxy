@@ -20,7 +20,7 @@ When a dial of a measured torrent settles as connect timeout or error, and the d
 - **THEN** it has no round end
 
 ### Requirement: A re-add after a round end is refused until a source reports the address
-`limitReAddRounds(torrent)` SHALL wrap the torrent's `_addPeer` once. A call with a string address made while no `addPeer` call is on the stack SHALL be refused when the address has a round end and no report time later than it: it SHALL return `null`, not call the original, delete the address's record and count one refusal.
+`limitReAddRounds(torrent)` SHALL wrap the torrent's `_addPeer` once. A call with a string address made while no `addPeer` call is on the stack SHALL be refused when the address has a round end and no report time at or after it (`reportedAt === null || reportedAt < roundEndedAt`, design D1): it SHALL return `null`, not call the original, delete the address's record and count one refusal.
 
 #### Scenario: Second round refused
 - **WHEN** the close handler re-adds an address whose TCP fallback timed out and no source reported it since that dial was taken
@@ -35,7 +35,7 @@ When a dial of a measured torrent settles as connect timeout or error, and the d
 - **THEN** WebTorrent queues it, it is stamped with origin `s` and its new record has no dials and no round end
 
 ### Requirement: Every other `_addPeer` call is passed through
-The `_addPeer` wrapper SHALL call the original with the same arguments and return its result for a call inside `addPeer`, a call whose first argument is not a string, and a re-add of an address with no round end or with a report later than it. It SHALL count one admitted re-add when such a re-add returns a peer. Installing it twice SHALL change nothing; on a torrent `measureDialQueue` has not measured it SHALL install nothing.
+The `_addPeer` wrapper SHALL call the original with the same arguments and return its result for a call inside `addPeer`, a call whose first argument is not a string, and a re-add of an address with no round end or with a report at or after it. It SHALL count one admitted re-add when such a re-add returns a peer. Installing it twice SHALL change nothing; on a torrent `measureDialQueue` has not measured it SHALL install nothing.
 
 #### Scenario: Round inside one report
 - **WHEN** a reported address times out over uTP four times (its reported dial and three re-adds) and its TCP fallback is re-added

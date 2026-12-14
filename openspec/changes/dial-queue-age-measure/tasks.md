@@ -81,6 +81,27 @@ Not covered (host reading checks them): the real WebTorrent classes, the real by
 `T` = the longest passing local run of these files plus its start, taken from the test writer's own first run. Exit: `npm test`; the full suite only with the owner's permission given in chat for that run (torrent-tv AGENTS.md rule).
 Before the code exists each test fails with the import of `services/torrent/dial-queue.js` or `... is not a function`.
 
+### 1.4 What the written tests fix beyond 1.2 (test writer)
+
+1. Files: the four test files of the plan and `test/no-torrent/helpers/dial-queue-fakes.js` (the fake torrent copied from the cited WebTorrent lines,
+   a fake peer class with the outgoing factories as statics, a hand-moved clock; the module is loaded by a dynamic import, so while it is missing each
+   test fails on its own assertion and the file still loads). 59 tests: the 32 cases of 1.2, some split where a case holds two behaviours, and these
+   added: the origin flag is cleared when `addPeer` throws; an address `addPeer` refuses is still a report; a peer pushed by hand is stamped `r`;
+   the readings and the clones come in the order of D6; the heap reading starts no timer; the clones are released; the window counts and error
+   codes belong to their own window; an error that only mentions a timeout is `e`; `describeQueueDials` writes nothing and measures no heap.
+2. Where the specification is silent the tests fix this reading, for the specification's author to confirm or change:
+   1. `measureDialQueue(torrent, { log, now, collect, heapUsed })` also takes `collect` and `heapUsed`, which `reportDialQueue` hands to
+      `measureQueuedEntryHeap`; `collect: null` means no collection function can be obtained (the `not measured` line); `undefined` means the default
+      collector of D6. Without this the heap line and its triggers cannot be checked with fakes.
+   2. The transport letter of a token is printed `U` or `T`, as in the scenario "Two dials settled" and in D4 (the prose of the requirement says `u` and `t`);
+      only the exact-line case pins the letter's case, the others compare it lower-cased.
+   3. In the scenario "Two dials settled" the first dial has origin `s`, so its queue age and its time since the report are equal (the push and the
+      report happen at one clock reading); the test uses `93412.93412.0.sUc.412`. A time since the report longer than the queue age is checked with origin `r`.
+   4. Not pinned, because the specification gives no rule: the `<S>` of `window <S>s`, the origin letter of a dial taken from an entry without a stamp,
+      the names of the fields `measureQueuedEntryHeap` returns (the test reads the four values), and `<T>` of the `never reached` line.
+3. Not covered: that the address string of a clone is a fresh copy (a string value cannot be told from its copy), and the real `gc`, the real
+   `_registerPeer` and the real classes (host reading).
+
 ## 2. Implementation (implementer)
 
 1. `services/torrent/dial-queue.js` as D1-D6: state per torrent in a `WeakMap`; `measureDialQueue` installs the three wrappers of D2, observes outcomes as D3;

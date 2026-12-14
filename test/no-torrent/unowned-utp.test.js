@@ -160,3 +160,93 @@ test("wrapping the same module twice keeps one wrapper and one set", { timeout: 
   utp.connect(1, "10.0.0.1");
   assert.equal(first.size, 1);
 });
+
+// collectOwnedConnections reads fields of a client and calls no method of it, so a plain object
+// shaped like WebTorrent 2.8.5's client is enough: `torrents[]._peers` is a Map of peers with `conn`
+// (`lib/torrent.js` `_peers`), `_connPool._pendingConns` holds accepted connections not yet given
+// to a torrent. Nothing here makes a client.
+const collectOwnedConnections = (...args) => heldObjects.collectOwnedConnections(...args);
+
+test("owned connections are the peers' connections of every torrent and the pool's pending ones", { timeout: 10_000 }, () => {
+  const a = conn();
+  const b = conn();
+  const c = conn();
+  const pending = conn();
+  const client = {
+    torrents: [
+      { _peers: new Map([["p1", { conn: a }], ["p2", { conn: b }]]) },
+      { _peers: new Map([["p3", { conn: c }]]) }
+    ],
+    _connPool: { _pendingConns: new Set([pending]) }
+  };
+  assert.deepEqual([...collectOwnedConnections(client)].sort(), [a, b, c, pending].sort());
+  assert.equal(collectOwnedConnections(client).size, 4);
+});
+
+test("a peer without a connection owns nothing", { timeout: 10_000 }, () => {
+  const a = conn();
+  const client = {
+    torrents: [{ _peers: new Map([["queued", { conn: null }], ["none", {}], ["dialled", { conn: a }]]) }],
+    _connPool: { _pendingConns: [] }
+  };
+  assert.deepEqual([...collectOwnedConnections(client)], [a]);
+});
+
+test("a client, torrent or pool that lacks the fields owns nothing and does not throw", { timeout: 10_000 }, () => {
+  assert.equal(collectOwnedConnections(null).size, 0);
+  assert.equal(collectOwnedConnections(undefined).size, 0);
+  assert.equal(collectOwnedConnections({}).size, 0);
+  assert.equal(collectOwnedConnections({ torrents: [{}], _connPool: {} }).size, 0);
+});
+
+test("a connection a peer holds and the pool also holds is counted once", { timeout: 10_000 }, () => {
+  const a = conn();
+  const client = { torrents: [{ _peers: new Map([["p", { conn: a }]]) }], _connPool: { _pendingConns: new Set([a]) } };
+  assert.equal(collectOwnedConnections(client).size, 1);
+});
+
+test("the owned set makes the clause leave out a connection a peer holds", { timeout: 10_000 }, () => {
+  const owned = conn({ connected: true });
+  const stray = conn({ connected: true });
+  const client = { torrents: [{ _peers: new Map([["p", { conn: owned }]]) }], _connPool: { _pendingConns: [] } };
+  assert.equal(
+    describeUnownedUtp({
+      dialled: new Set([owned, stray]),
+      accepted: new Set(),
+      owned: collectOwnedConnections(client),
+      dialledForDestroyed: new Set()
+    }),
+    "unowned 1: dialled 1 (connected 1, ended 0, for a destroyed peer 0), accepted 0 (connected 0, ended 0)"
+  );
+});
+
+// describeHeldObjects puts the unowned clause straight after the `uTP ...` clause and before the peer census.
+const HELD = { liveTorrents: 2, destroyed: { total: 5, notCollected: 1 } };
+const TORRENTS_CLAUSE = "torrents 2 live, 1 destroyed and not collected (5 destroyed in all)";
+const UTP_CLAUSE = "uTP 3 socket(s), 4 connection(s), 1 destroyed and still closing";
+
+test("the unowned clause follows the uTP clause and comes before the peer census", { timeout: 10_000 }, () => {
+  assert.equal(
+    heldObjects.describeHeldObjects({
+      ...HELD,
+      utp: { sockets: 3, connections: 4, closing: 1 },
+      unownedUtp: "unowned 0: X",
+      peers: "peers 0: Y"
+    }),
+    `${TORRENTS_CLAUSE}; ${UTP_CLAUSE}; unowned 0: X; peers 0: Y`
+  );
+});
+
+test("without the unowned clause the line is as before", { timeout: 10_000 }, () => {
+  assert.equal(
+    heldObjects.describeHeldObjects({ ...HELD, utp: { sockets: 3, connections: 4, closing: 1 }, peers: "peers 0: Y" }),
+    `${TORRENTS_CLAUSE}; ${UTP_CLAUSE}; peers 0: Y`
+  );
+});
+
+test("the unowned clause follows the torrents clause when there is no uTP clause", { timeout: 10_000 }, () => {
+  assert.equal(
+    heldObjects.describeHeldObjects({ ...HELD, utp: null, unownedUtp: "unowned 0: X" }),
+    `${TORRENTS_CLAUSE}; unowned 0: X`
+  );
+});

@@ -4,10 +4,11 @@
  * Nothing here makes a client, a socket or a torrent: the fake torrent copies
  * the parts of WebTorrent 2.8.5 `lib/torrent.js` that the measurement wraps
  * (`addPeer` 1036-1073, `_addPeer` 1076-1120, `_registerPeer` 1183-1214,
- * `removePeer` 1220-1236, `_drain` 2090-2113, `_validAddr` 2160-2171) and
+ * `removePeer` 1220-1236, `_drain` 2090-2113 with the close handler of its dial
+ * 2122-2150, `_validAddr` 2160-2171, `_isIPv4` 2178-2181) and
  * `addr-to-ip-port` 2.0.0 `index.js` (the address pattern), and the fake peer copies
- * `lib/peer.js` (`onConnect` 72-75, `destroy` 277-305, the outgoing factories
- * 378-393). The module under test is loaded without a static import so a
+ * `lib/peer.js` (`retries` 59, `onConnect` 72-75, the handshake reset 231, `destroy` 277-305,
+ * the outgoing factories 378-393). The module under test is loaded without a static import so a
  * missing file fails the checks one by one instead of failing the whole file.
  */
 
@@ -24,6 +25,14 @@ export const noteVerifiedForDialQueue = (...args) => loaded.noteVerifiedForDialQ
 export const reportDialQueue = (...args) => loaded.reportDialQueue?.(...args);
 export const describeQueueDials = (...args) => loaded.describeQueueDials?.(...args);
 export const measureQueuedEntryHeap = (...args) => loaded.measureQueuedEntryHeap?.(...args);
+export const limitReAddRounds = (...args) => loaded.limitReAddRounds?.(...args);
+export const describeQueueReAdds = (...args) => loaded.describeQueueReAdds?.(...args);
+
+/** `lib/torrent.js:93`. */
+const RECONNECT_WAIT = [1_000, 5_000, 15_000];
+
+/** `lib/torrent.js:2178-2181`. */
+const IPV4 = /^((?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])[.]){3}(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$/;
 
 /** `addr-to-ip-port` `index.js`: host and port of an `ip:port` string; throws on any other string. */
 const ADDR_RE = /^\[?([^\]]+)]?:(\d+)$/;
@@ -76,6 +85,13 @@ function makePeerClass(made) {
       this.connected = false;
       this.destroyed = false;
       this.destroyCalls = [];
+      this.retries = 0; // `lib/peer.js:59`
+    }
+
+    /** `lib/peer.js:231`: the only reset of `retries` after the constructor, on a received handshake. */
+    onHandshake() {
+      if (this.destroyed) return;
+      this.retries = 0;
     }
 
     onConnect() {
@@ -98,6 +114,9 @@ function makePeerClass(made) {
       this.conn = null;
       if (conn) conn.destroy();
       if (swarm) swarm.removePeer(this.id);
+      // A socket emits `close` after `destroy()` has returned, so the peer has left `_peers` when the close handler of
+      // `_drain` runs (`lib/torrent.js:1230-1231`, `lib/peer.js:304`).
+      if (conn) conn.emit("close");
     }
   }
   const outgoing = (type) => (addr, swarm, throttleGroups, source = null) => {
@@ -148,6 +167,10 @@ export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true, b
     drainCalls: 0,
     drainArgs: [],
     registerCalls: [],
+    /** The re-add timers of the close handler, run by hand with `fireReAdds` (no real timer). */
+    reAddTimers: [],
+    /** Every `_addPeer` call the close handler made, in order: its address, type and result. */
+    reAdds: [],
 
     // `lib/torrent.js:1036-1073`: the invalid-address and blocklist branches return false before `_addPeer`
     // (the `invalidPeer`, `blockedPeer` and `peer` events are not copied: the fake is no emitter).
@@ -162,8 +185,13 @@ export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true, b
         }
       }
       if (this.client.blocked && host && this.client.blocked.contains(host)) return false;
-      const type = this.client.utp ? "utp" : "tcp";
+      const type = this.client.utp && this._isIPv4(host) ? "utp" : "tcp";
       return !!this._addPeer(peer, type, source);
+    },
+
+    // `lib/torrent.js:2178-2181`
+    _isIPv4(addr) {
+      return IPV4.test(addr);
     },
 
     // `lib/torrent.js:2160-2171`
@@ -227,7 +255,34 @@ export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true, b
       if (this.destroyed || this.paused || this.holdDrain || this._numConns >= this.client.maxConns) return undefined;
       const peer = this._queue.shift();
       if (!peer) return undefined;
-      peer.conn = new FakeConn();
+      const conn = (peer.conn = new FakeConn());
+      // `lib/torrent.js:2122-2150`, copied: when the connection closes, attempt reconnect after a wait. The
+      // `connect` and `error` listeners and the connect timeout of `_drain` are not copied: a check moves
+      // them by hand (`peer.onConnect()`, `peer.destroy(err)`).
+      conn.on("close", () => {
+        if (this.destroyed) return;
+        if (peer.retries >= RECONNECT_WAIT.length) {
+          if (this.client.utp) {
+            const newPeer = this._addPeer(peer.addr, "tcp", peer.source);
+            this.reAdds.push({ addr: peer.addr, type: "tcp", result: newPeer });
+            if (newPeer) newPeer.retries = 0;
+          }
+          return;
+        }
+        const ms = RECONNECT_WAIT[peer.retries];
+        this.reAddTimers.push({
+          ms,
+          addr: peer.addr,
+          run: () => {
+            if (this.destroyed) return;
+            const host = addrToIPPort(peer.addr)[0];
+            const type = this.client.utp && this._isIPv4(host) ? "utp" : "tcp";
+            const newPeer = this._addPeer(peer.addr, type, peer.source);
+            this.reAdds.push({ addr: peer.addr, type, result: newPeer });
+            if (newPeer) newPeer.retries = peer.retries + 1;
+          }
+        });
+      });
       return peer;
     }
   };
@@ -271,11 +326,22 @@ export function linesWith(lines, text) {
   return lines.filter((line) => line.includes(text));
 }
 
+/**
+ * Run the re-add timers the close handler has set so far, in the order they were set; a timer set while they run
+ * waits for the next call. Returns how many ran.
+ */
+export function fireReAdds(torrent) {
+  const due = torrent.reAddTimers.splice(0);
+  for (const timer of due) timer.run();
+  return due.length;
+}
+
 /** A fresh measured torrent with a hand-moved clock and a line list. */
 export function measured({ install = true, torrentOptions, measureOptions } = {}) {
   const clock = fakeClock();
   const lines = [];
   const torrent = fakeTorrent(torrentOptions);
+  torrent.clock = clock;
   const options = { log: (line) => lines.push(line), now: clock.now, ...measureOptions };
   if (install) measureDialQueue(torrent, options);
   return { torrent, clock, lines, options };
@@ -284,4 +350,11 @@ export function measured({ install = true, torrentOptions, measureOptions } = {}
 /** Take the head of the queue now. The taken peer is `torrent._peers.get(addr)`. */
 export function dial(torrent) {
   return torrent._drain();
+}
+
+/** A fresh measured torrent that also limits its re-add rounds, as the pool installs it. */
+export function limited(options) {
+  const made = measured(options);
+  limitReAddRounds(made.torrent);
+  return made;
 }

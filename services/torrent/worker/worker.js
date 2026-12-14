@@ -38,7 +38,7 @@ import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
 import { collectOwnedConnections, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
-import { describeQueueDials, reportDialQueue } from "../dial-queue.js";
+import { describeQueueDials, describeQueueReAdds, reportDialQueue } from "../dial-queue.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
@@ -811,7 +811,8 @@ startMemoryReport({
         })
       }),
       describeDials(pool.client?.torrents ?? []),
-      describeQueueDials(pool.client?.torrents ?? [])
+      describeQueueDials(pool.client?.torrents ?? []),
+      describeQueueReAdds(pool.client?.torrents ?? [])
     ].filter(Boolean).join("; ");
   },
   scope: "thread",

@@ -16,7 +16,7 @@ import path from "node:path";
 import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
 import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
-import { measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
+import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
 import { logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { demandProgress } from "./demand-progress.js";
@@ -2269,6 +2269,8 @@ export class TorrentPool {
                 limitDialsToConnectionLimit(addedReplacement);
                 dropRemovedPeersFromQueue(addedReplacement);
                 measureDialQueue(addedReplacement, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
+                // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
+                limitReAddRounds(addedReplacement);
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
               });
               return;
@@ -2333,6 +2335,8 @@ export class TorrentPool {
       dropRemovedPeersFromQueue(added);
       // After the two wrappers above, so its `_drain` wrapper is the outermost (torrent-tv/meta#498).
       measureDialQueue(added, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
+      // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
+      limitReAddRounds(added);
       // Attached to what `add` returns, NOT inside its callback. That callback
       // is `torrent.once("ready")`, and for a magnet everything this watches
       // has already happened by then: peer discovery starts before the metadata

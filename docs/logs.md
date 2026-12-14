@@ -159,7 +159,14 @@ when that line is; the `resume:` lines are not (see below).
   counters summed over the torrents live in the client at that moment, each since it was
   added. A torrent removed from the client leaves the sum, so a counter can fall.
   `repeat` counts dials of an address dialled before; `unsettled` is a dial taken and
-  not yet ended.
+  not yet ended. `address records` counts the addresses in a retry round or connected: a re-add
+  refused after a failed TCP fallback deletes the address's record (see the next entry), so
+  `before` below counts the dials since the address's latest record was made.
+- `memory: ... queue re-adds: admitted A, refused F`: re-adds that WebTorrent's close handler
+  asked for (`lib/torrent.js:2122-2150`) and `limitReAddRounds` let through (`A`) or refused (`F`),
+  summed over the live torrents. A re-add is refused when the address's TCP fallback timed out or
+  failed and no source (tracker, DHT, PEX) reported the address since; the next report starts a new
+  round. `F` rising while `queue` and `address records` stay flat shows the rule at work.
 - `dial-queue: [<infohash8>] window <S>s: <N> dial(s) settled (...), <R> repeat; queue <Q>; ... dials <tokens>`:
   the dials that ended in the last `S` seconds. A token is `age.since.before.code.dur`:
   `age` ms in the queue, `since` ms since a source last reported the address (any `addPeer` call;

@@ -76,7 +76,7 @@ const lastReAdd = (torrent) => torrent.reAdds.at(-1);
 
 // ---------------------------------------------------------------- the round end and the refusal
 
-test("the re-add after a TCP fallback that timed out is refused: nothing is queued, the address and its record are gone", { ...CHECK, todo: "AC-3" }, () => {
+test("the re-add after a TCP fallback that timed out is refused: nothing is queued, the address and its record are gone", CHECK, () => {
   const ctx = limited();
   const { torrent } = ctx;
   failWholeRound(ctx, ADDR);
@@ -90,7 +90,7 @@ test("the re-add after a TCP fallback that timed out is refused: nothing is queu
   assert.deepEqual(counts(torrent), [4, 1]);
 });
 
-test("a fallback that ends in an error ends the round as a timeout does", { ...CHECK, todo: "AC-3" }, () => {
+test("a fallback that ends in an error ends the round as a timeout does", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   torrent.addPeer(ADDR, "tracker");
@@ -105,7 +105,7 @@ test("a fallback that ends in an error ends the round as a timeout does", { ...C
   assert.deepEqual(counts(torrent), [4, 1]);
 });
 
-test("a report between the fallback's dial and its timeout lets the re-add through to the original", { ...CHECK, todo: "AC-3" }, () => {
+test("a report between the fallback's dial and its timeout lets the re-add through to the original", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   torrent.addPeer(ADDR, "tracker");
@@ -126,7 +126,7 @@ test("a report between the fallback's dial and its timeout lets the re-add throu
   assert.deepEqual(counts(torrent), [5, 0]);
 });
 
-test("a report made before the fallback was dialled does not save the re-add after it", { ...CHECK, todo: "AC-3" }, () => {
+test("a report made before the fallback was dialled does not save the re-add after it", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   torrent.addPeer(ADDR, "tracker");
@@ -147,7 +147,7 @@ test("a report made before the fallback was dialled does not save the re-add aft
   assert.deepEqual(counts(torrent), [4, 1]);
 });
 
-test("a report after the fallback timed out, before its re-add, starts a new round and the waiting re-add passes", { ...CHECK, todo: "AC-3" }, () => {
+test("a report after the fallback timed out, before its re-add, starts a new round and the waiting re-add passes", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   failWholeRound(ctx, ADDR);
@@ -161,7 +161,7 @@ test("a report after the fallback timed out, before its re-add, starts a new rou
   assert.equal(records(torrent), 1, "the record of the address is kept");
 });
 
-test("after a refusal the next report queues the address as new: origin s, no earlier dials, and a round of its own", { ...CHECK, todo: "AC-3" }, () => {
+test("after a refusal the next report queues the address as new: origin s, no earlier dials, and a round of its own", CHECK, () => {
   const ctx = limited();
   const { torrent, clock, lines } = ctx;
   failWholeRound(ctx, ADDR);
@@ -177,7 +177,7 @@ test("after a refusal the next report queues the address as new: origin s, no ea
   assert.equal(last.code, "suc", "queued by a report (s), over uTP (u), connected (c)");
 });
 
-test("a second whole round after the report runs as the first: four re-adds admitted, then one refusal", { ...CHECK, todo: "AC-3" }, () => {
+test("a second whole round after the report runs as the first: four re-adds admitted, then one refusal", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   failWholeRound(ctx, ADDR);
@@ -191,7 +191,7 @@ test("a second whole round after the report runs as the first: four re-adds admi
   assert.equal(records(torrent), 0);
 });
 
-test("the refusal of one address leaves another address in its round", { ...CHECK, todo: "AC-2" }, () => {
+test("the refusal of one address leaves another address in its round", CHECK, () => {
   const ctx = limited();
   const { torrent, clock } = ctx;
   torrent.addPeer(OTHER, "dht");
@@ -207,7 +207,7 @@ test("the refusal of one address leaves another address in its round", { ...CHEC
 
 // ---------------------------------------------------------------- what is not a round end
 
-test("a reported peer that times out is no round end: its retry is admitted", { ...CHECK, todo: "AC-2" }, () => {
+test("a reported peer that times out is no round end: its retry is admitted", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   timeOut(torrent, ADDR);
@@ -216,7 +216,7 @@ test("a reported peer that times out is no round end: its retry is admitted", { 
   assert.deepEqual(counts(torrent), [1, 0]);
 });
 
-test("a reported peer that waited in the queue and is dialled later is no round end either", { ...CHECK, todo: "AC-2" }, () => {
+test("a reported peer that waited in the queue and is dialled later is no round end either", CHECK, () => {
   const { torrent, clock } = limited();
   torrent.holdDrain = true; // the connection limit: the reported address waits in the queue
   torrent.addPeer(ADDR, "tracker");
@@ -229,7 +229,7 @@ test("a reported peer that waited in the queue and is dialled later is no round 
   assert.deepEqual(counts(torrent), [1, 0]);
 });
 
-test("a retry of a round (retries 2) that fails is no round end: the next re-add is admitted", { ...CHECK, todo: "AC-2" }, () => {
+test("a retry of a round (retries 2) that fails is no round end: the next re-add is admitted", CHECK, () => {
   const { torrent } = limited();
   torrent._addPeer(ADDR, "utp", "tracker");
   live(torrent, ADDR).retries = 2; // WebTorrent sets it right after `_addPeer` returns
@@ -239,7 +239,7 @@ test("a retry of a round (retries 2) that fails is no round end: the next re-add
   assert.deepEqual(counts(torrent), [2, 0], "the dial itself and the re-add after it");
 });
 
-test("retries is read when the dial settles: a retry dialled inside _addPeer, before retries is set, is no round end", { ...CHECK, todo: "AC-2" }, () => {
+test("retries is read when the dial settles: a retry dialled inside _addPeer, before retries is set, is no round end", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   timeOut(torrent, ADDR);
@@ -251,7 +251,7 @@ test("retries is read when the dial settles: a retry dialled inside _addPeer, be
   assert.deepEqual(counts(torrent), [2, 0]);
 });
 
-test("a retry that waits in the queue and is dialled later is no round end either", { ...CHECK, todo: "AC-2" }, () => {
+test("a retry that waits in the queue and is dialled later is no round end either", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   timeOut(torrent, ADDR);
@@ -267,7 +267,7 @@ test("a retry that waits in the queue and is dialled later is no round end eithe
   assert.deepEqual(counts(torrent), [2, 0]);
 });
 
-test("a fallback that waits in the queue and is dialled later ends the round when it times out", { ...CHECK, todo: "AC-3" }, () => {
+test("a fallback that waits in the queue and is dialled later ends the round when it times out", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   for (let retry = 0; retry < 3; retry += 1) {
@@ -285,7 +285,7 @@ test("a fallback that waits in the queue and is dialled later ends the round whe
   assert.deepEqual(counts(torrent), [4, 1]);
 });
 
-test("a fallback dropped without an error is no round end: the next re-add is admitted", { ...CHECK, todo: "AC-3" }, () => {
+test("a fallback dropped without an error is no round end: the next re-add is admitted", CHECK, () => {
   const { torrent } = limited();
   // two re-adds outside addPeer, both with retries 0 as a fallback has
   torrent._addPeer(ADDR, "tcp", "tracker");
@@ -301,7 +301,7 @@ test("a fallback dropped without an error is no round end: the next re-add is ad
   assert.deepEqual(counts(torrent), [3, 1]);
 });
 
-test("a dial that connects clears the round end of its address", { ...CHECK, todo: "AC-3" }, () => {
+test("a dial that connects clears the round end of its address", CHECK, () => {
   const { torrent } = limited();
   torrent._addPeer(ADDR, "tcp", "tracker"); // retries 0, outside addPeer: a fallback
   timeOut(torrent, ADDR); // the round end; its re-add waits
@@ -319,7 +319,7 @@ test("a dial that connects clears the round end of its address", { ...CHECK, tod
 
 // ---------------------------------------------------------------- a peer that connects
 
-test("a peer that connects keeps being re-added across rounds, retries passing 3 and the fallback", { ...CHECK, todo: "AC-2" }, () => {
+test("a peer that connects keeps being re-added across rounds, retries passing 3 and the fallback", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   const retriesSeen = [];
@@ -335,7 +335,7 @@ test("a peer that connects keeps being re-added across rounds, retries passing 3
   assert.deepEqual(counts(torrent), [8, 0]);
 });
 
-test("a peer that connects and completes the handshake is re-added after each close", { ...CHECK, todo: "AC-2" }, () => {
+test("a peer that connects and completes the handshake is re-added after each close", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   for (let connection = 0; connection < 6; connection += 1) {
@@ -349,7 +349,7 @@ test("a peer that connects and completes the handshake is re-added after each cl
   assert.deepEqual(counts(torrent), [6, 0]);
 });
 
-test("a fallback that times out ends the round even after earlier dials of the address connected", { ...CHECK, todo: "AC-3" }, () => {
+test("a fallback that times out ends the round even after earlier dials of the address connected", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer(ADDR, "tracker");
   for (let connection = 0; connection < 4; connection += 1) {
@@ -368,7 +368,7 @@ test("a fallback that times out ends the round even after earlier dials of the a
 
 // ---------------------------------------------------------------- the transport of the round
 
-test("an IPv6 address runs the same round over TCP and the fallback ends it", { ...CHECK, todo: "AC-3" }, () => {
+test("an IPv6 address runs the same round over TCP and the fallback ends it", CHECK, () => {
   const ctx = limited();
   const { torrent } = ctx;
   const addr = "[::1]:6881";
@@ -395,7 +395,7 @@ function stubbed(answer) {
   return { torrent, calls };
 }
 
-test("a re-add with no round end reaches the original with the same arguments and its result comes back", { ...CHECK, todo: "AC-2" }, () => {
+test("a re-add with no round end reaches the original with the same arguments and its result comes back", CHECK, () => {
   const peer = { id: "made by the original" };
   const { torrent, calls } = stubbed(peer);
   assert.equal(torrent._addPeer(ADDR, "utp", "dht"), peer);
@@ -405,14 +405,14 @@ test("a re-add with no round end reaches the original with the same arguments an
   assert.deepEqual(counts(torrent), [1, 0]);
 });
 
-test("a re-add the original answers with null is passed back and is not counted admitted", { ...CHECK, todo: "AC-2" }, () => {
+test("a re-add the original answers with null is passed back and is not counted admitted", CHECK, () => {
   const { torrent, calls } = stubbed(null);
   assert.equal(torrent._addPeer(ADDR, "utp", "dht"), null);
   assert.equal(calls.length, 1);
   assert.deepEqual(counts(torrent), [0, 0]);
 });
 
-test("a call made inside addPeer reaches the original untouched and is no re-add", { ...CHECK, todo: "AC-2" }, () => {
+test("a call made inside addPeer reaches the original untouched and is no re-add", CHECK, () => {
   const { torrent, calls } = stubbed({ id: "peer" });
   assert.equal(torrent.addPeer(ADDR, "tracker"), true);
   assert.deepEqual(calls.map((call) => call.args), [[ADDR, "utp", "tracker"]]);
@@ -421,7 +421,7 @@ test("a call made inside addPeer reaches the original untouched and is no re-add
   assert.equal(calls.length, 2);
 });
 
-test("a call whose first argument is not a string reaches the original with the same arguments", { ...CHECK, todo: "AC-2" }, () => {
+test("a call whose first argument is not a string reaches the original with the same arguments", CHECK, () => {
   const connection = { remoteAddress: "10.0.0.9" };
   const peer = { id: "webrtc peer" };
   const { torrent, calls } = stubbed(peer);
@@ -468,7 +468,7 @@ function script(torrent) {
   return trace;
 }
 
-test("with no fallback failing, a torrent with the wrapper gives the same queue, dials and answers as one without", { ...CHECK, todo: "AC-2" }, () => {
+test("with no fallback failing, a torrent with the wrapper gives the same queue, dials and answers as one without", CHECK, () => {
   const plain = measured().torrent;
   const wrapped = limited().torrent;
   assert.deepEqual(script(wrapped), script(plain));
@@ -476,7 +476,7 @@ test("with no fallback failing, a torrent with the wrapper gives the same queue,
   assert.ok(counts(wrapped)?.[0] >= 4, "the wrapper counted them admitted");
 });
 
-test("limitReAddRounds installs once: a second call changes nothing and a refusal is counted once", { ...CHECK, todo: "AC-3" }, () => {
+test("limitReAddRounds installs once: a second call changes nothing and a refusal is counted once", CHECK, () => {
   const ctx = limited();
   const { torrent } = ctx;
   const installed = torrent._addPeer;
@@ -487,7 +487,7 @@ test("limitReAddRounds installs once: a second call changes nothing and a refusa
   assert.deepEqual(counts(torrent), [4, 1]);
 });
 
-test("on a torrent measureDialQueue has not measured, limitReAddRounds installs nothing", { ...CHECK, todo: "AC-3" }, () => {
+test("on a torrent measureDialQueue has not measured, limitReAddRounds installs nothing", CHECK, () => {
   const bare = fakeTorrent();
   const original = bare._addPeer;
   limitReAddRounds(bare);
@@ -513,7 +513,7 @@ function failEverything(torrent, count, passes) {
   return addrs;
 }
 
-test("200 addresses reported once whose dials all time out leave nothing in the torrent, the queue or the records", { ...CHECK, todo: "AC-3" }, () => {
+test("200 addresses reported once whose dials all time out leave nothing in the torrent, the queue or the records", CHECK, () => {
   const { torrent } = limited();
   failEverything(torrent, 200, 12);
   assert.equal(torrent._queue.length, 0);

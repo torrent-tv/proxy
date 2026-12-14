@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.107.138
+
+### Patch Changes
+
+- The torrent worker stops re-dialling an address that failed a whole retry round until a tracker, DHT or PEX reports it again, so the dial queue no longer grows during a pause.
+
 ## 2.107.137
 
 ### Patch Changes

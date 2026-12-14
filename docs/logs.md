@@ -165,8 +165,10 @@ when that line is; the `resume:` lines are not (see below).
 - `memory: ... queue re-adds: admitted A, refused F`: re-adds that WebTorrent's close handler
   asked for (`lib/torrent.js:2122-2150`) and `limitReAddRounds` let through (`A`) or refused (`F`),
   summed over the live torrents. A re-add is refused when the address's TCP fallback timed out or
-  failed and no source (tracker, DHT, PEX) reported the address since; the next report starts a new
-  round. `F` rising while `queue` and `address records` stay flat shows the rule at work.
+  failed and no source reported the address since (a report is any `addPeer` call: tracker, DHT,
+  PEX, an address added by hand, the pool's rejoin); the next report starts a new round. A call
+  WebTorrent would refuse itself (the address is already in its peers, the torrent is paused or
+  destroyed) passes through and is not counted as refused. `F` rising while `queue` and `address records` stay flat shows the rule at work.
 - `dial-queue: [<infohash8>] window <S>s: <N> dial(s) settled (...), <R> repeat; queue <Q>; ... dials <tokens>`:
   the dials that ended in the last `S` seconds. A token is `age.since.before.code.dur`:
   `age` ms in the queue, `since` ms since a source last reported the address (any `addPeer` call;

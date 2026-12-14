@@ -87,7 +87,11 @@ torrent and an address `_peers` holds (`lib/torrent.js` 1076-1120). The wrapper 
 refusal count and the address's record follow only re-adds that would start a round (review of torrent-tv/proxy#97,
 finding 1). With the close handler and reports alone, a second peer of `A` in `_peers` after `A`'s round end is not reached
 (test writer, round 2): two interleaved chains end with one refused and the other passed through with no record; the
-`_peers` condition is kept because it costs one lookup and matches `_addPeer`'s own guard. A re-add of an address with no record passes through. A refusal returns `null` without calling the original, deletes `A`'s
+`_peers` condition is still needed: an incoming connection puts its `remoteAddress:remotePort` into `_peers`
+(`lib/conn-pool.js` 138-150, `_addIncomingPeer` at `lib/torrent.js` 1171-1178, `lib/peer.js` 390-392), and the uTP server
+listens on the TCP port (`lib/conn-pool.js` 61-68), so a remote client that sends uTP from its listening port gives an
+incoming peer whose id equals `A` (assumption, not measured; review round 2 of torrent-tv/proxy#97). A re-add while that
+peer is connected passes through and keeps `A`'s record. A re-add of an address with no record passes through. A refusal returns `null` without calling the original, deletes `A`'s
 record, and counts one `refused`. Otherwise it calls the original and returns its result; a non-null result counts one
 `admitted`. Reports and anything that is not a string go to the original untouched.
 

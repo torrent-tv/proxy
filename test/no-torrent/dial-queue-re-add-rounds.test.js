@@ -205,6 +205,157 @@ test("the refusal of one address leaves another address in its round", CHECK, ()
   assert.equal(records(torrent), 1, "only OTHER keeps a record");
 });
 
+// ---------------------------------------------------------------- a re-add WebTorrent would not accept is not refused
+
+/** A measured, limited torrent whose own `_addPeer` records each call and its answer (the original the wrapper calls). */
+function spied() {
+  const ctx = measured();
+  const { torrent } = ctx;
+  const calls = [];
+  const original = torrent._addPeer;
+  torrent._addPeer = function spy(...args) {
+    const result = original.apply(this, args);
+    calls.push({ args, result });
+    return result;
+  };
+  limitReAddRounds(torrent);
+  return { ...ctx, calls };
+}
+
+/** Run one waiting re-add timer of the close handler, taken out of the list. */
+function runTimer(torrent, timer) {
+  const at = torrent.reAddTimers.indexOf(timer);
+  assert.notEqual(at, -1, "the timer is waiting");
+  torrent.reAddTimers.splice(at, 1);
+  timer.run();
+}
+
+/**
+ * Two chains of `ADDR` in one torrent. Chain 1 starts from a report. During its first reconnect wait a second source
+ * reports the address: it has left `_peers`, so WebTorrent accepts it and chain 2 starts. The two chains then take
+ * turns, each timer running while the address is absent from `_peers` (so each re-add is accepted), until chain 1's
+ * retry 3 fails and its TCP fallback is dialled and times out: the round end. Both reports are older than that dial.
+ * Returns the two timers that wait then: `refire`, chain 1's re-add after the round end (1 s), and `rival`,
+ * chain 2's re-add of its retry 3 (15 s).
+ */
+function twoChainsAtRoundEnd(ctx) {
+  const { torrent, clock } = ctx;
+  assert.equal(torrent.addPeer(ADDR, "tracker"), true, "chain 1 starts from a report");
+  timeOut(torrent, ADDR);
+  clock.advance(500);
+  assert.equal(torrent.addPeer(ADDR, "dht"), true, "a report during the reconnect wait is accepted: chain 2");
+  timeOut(torrent, ADDR);
+  assert.equal(torrent.reAddTimers.length, 2, "both chains wait to re-add the address");
+  for (let step = 0; step < 4; step += 1) {
+    const [next] = torrent.reAddTimers;
+    runTimer(torrent, next);
+    assert.ok(live(torrent, ADDR), "the re-add of the chain whose turn it is is accepted");
+    timeOut(torrent, ADDR);
+  }
+  runTimer(torrent, torrent.reAddTimers[0]); // chain 1, retry 3
+  assert.equal(live(torrent, ADDR).retries, 3);
+  timeOut(torrent, ADDR); // the close handler re-adds the TCP fallback at once
+  assert.equal(live(torrent, ADDR).retries, 0, "chain 1's fallback is dialled");
+  timeOut(torrent, ADDR);
+  assert.equal(live(torrent, ADDR), undefined, "the address is absent from _peers");
+  const refire = torrent.reAddTimers.find((timer) => timer.ms === 1000);
+  const rival = torrent.reAddTimers.find((timer) => timer.ms === 15_000);
+  assert.equal(torrent.reAddTimers.length, 2);
+  assert.ok(refire && rival, "chain 1 waits 1 s after the fallback, chain 2 waits 15 s after its retry 2");
+  assert.deepEqual(counts(torrent), [6, 0]);
+  assert.equal(records(torrent), 1);
+  return { refire, rival };
+}
+
+/** The calls the original got after `since` and what it answered. */
+const callsSince = (calls, since) => calls.slice(since).map((call) => ({ addr: call.args[0], answered: call.result }));
+
+/**
+ * A second peer of `ADDR` in `_peers` at the round end of the first chain, with no source report since: a peer queued
+ * outside `addPeer` and `_addPeer`, origin `r`, as the check "a dial that connects clears the round end" makes it.
+ * The state the specification names (another chain's peer queued or dialling, the round end newer than every report)
+ * is not one that the close handler and the reports alone reach in this fake: a peer that holds the address while the
+ * fallback is dialled would have refused the fallback, and a peer admitted after the round end needs a later report.
+ */
+function holdAddress(torrent) {
+  const hand = pushedPeer(torrent, ADDR, "tcpOutgoing");
+  torrent._registerPeer(hand);
+  torrent._queue.push(hand);
+  torrent._drain();
+  return hand;
+}
+
+test("the re-add of a round that ended is not refused while a second peer of the address is dialling, and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+  const ctx = spied();
+  const { torrent, calls } = ctx;
+  failWholeRound(ctx, ADDR);
+  const hand = holdAddress(torrent);
+  assert.ok(hand.conn, "the second peer is dialling");
+  assert.equal(live(torrent, ADDR), hand);
+  const before = calls.length;
+  assert.equal(fireReAdds(torrent), 1);
+  assert.deepEqual(callsSince(calls, before), [{ addr: ADDR, answered: null }], "the original was called and refused the duplicate itself");
+  assert.deepEqual(counts(torrent), [4, 0], "the wrapper refused nothing");
+  assert.equal(records(torrent), 1, "the record of the address is kept");
+  assert.equal(live(torrent, ADDR), hand, "the second peer is untouched");
+});
+
+test("the same holds while the second peer waits in the queue", { ...CHECK, todo: "AC-2" }, () => {
+  const ctx = spied();
+  const { torrent, calls } = ctx;
+  failWholeRound(ctx, ADDR);
+  torrent.holdDrain = true; // the connection limit
+  const hand = holdAddress(torrent);
+  assert.deepEqual([...torrent._queue], [hand], "the second peer waits in the queue");
+  const before = calls.length;
+  assert.equal(fireReAdds(torrent), 1);
+  assert.deepEqual(callsSince(calls, before), [{ addr: ADDR, answered: null }], "the original was called");
+  assert.deepEqual(counts(torrent), [4, 0]);
+  assert.equal(records(torrent), 1);
+  assert.deepEqual([...torrent._queue], [hand], "the queue is untouched");
+});
+
+test("a report accepted during a reconnect wait starts a second chain: after the round end of one chain its re-add is refused, and the other chain's re-add finds no record and is admitted", CHECK, () => {
+  const ctx = spied();
+  const { torrent, calls } = ctx;
+  const { refire, rival } = twoChainsAtRoundEnd(ctx);
+  runTimer(torrent, refire); // nothing holds the address: chain 1's re-add is refused and its record deleted
+  assert.deepEqual(counts(torrent), [6, 1]);
+  assert.equal(records(torrent), 0);
+  const before = calls.length;
+  runTimer(torrent, rival); // chain 2's timer finds no record
+  const peer = live(torrent, ADDR);
+  assert.ok(peer, "the original made a peer");
+  assert.deepEqual(callsSince(calls, before), [{ addr: ADDR, answered: peer }]);
+  assert.deepEqual(counts(torrent), [7, 1], "admitted, not refused");
+  assert.equal(records(torrent), 1, "the push made a new record");
+});
+
+test("a re-add after a round end with no later report is not refused while the torrent is paused: the original answers and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+  const ctx = spied();
+  const { torrent, calls } = ctx;
+  failWholeRound(ctx, ADDR);
+  torrent.paused = true;
+  const before = calls.length;
+  assert.equal(fireReAdds(torrent), 1);
+  assert.deepEqual(callsSince(calls, before), [{ addr: ADDR, answered: null }], "the original was called and refused the paused torrent itself");
+  assert.deepEqual(counts(torrent), [4, 0], "the wrapper refused nothing");
+  assert.equal(records(torrent), 1, "the record of the address is kept");
+  assert.equal(torrent.made.length, 5, "no peer was made");
+});
+
+test("a re-add after a round end with no later report is not refused once the torrent is destroyed: the original answers and the record stays", { ...CHECK, todo: "AC-2" }, () => {
+  const ctx = spied();
+  const { torrent, calls } = ctx;
+  failWholeRound(ctx, ADDR);
+  torrent.destroyed = true; // the close handler returns at once on a destroyed torrent, so the re-add is made by hand
+  const before = calls.length;
+  assert.equal(torrent._addPeer(ADDR, "tcp", "tracker"), null);
+  assert.deepEqual(callsSince(calls, before), [{ addr: ADDR, answered: null }], "the original was called and refused the destroyed torrent itself");
+  assert.deepEqual(counts(torrent), [4, 0]);
+  assert.equal(records(torrent), 1, "the record of the address is kept");
+});
+
 // ---------------------------------------------------------------- what is not a round end
 
 test("a reported peer that times out is no round end: its retry is admitted", CHECK, () => {

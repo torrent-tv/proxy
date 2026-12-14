@@ -25,9 +25,10 @@ code removes the marks.
      `limitedDrain` of `limitDialsToConnectionLimit` reads `this._queue[0]` before it calls the original `_drain`;
      if that peer is `destroyed` and has a `conn` afterwards, the `conn` is added to the `WeakSet`. A drain held
      back at the limit adds nothing.
-- Out of scope: wiring in `worker.js` `readExtra` and the choice of the owned set (`_peers` plus
-  `_connPool._pendingConns`, `utpServer.connections`): they need a client, which `refuse-torrent.cjs` forbids; the
-  host reading (AC-1) checks them. A real utp-native socket: never made here; the fake module has only `connect`.
+- Out of scope: the wiring in `worker.js` `readExtra` and the real client; they need a client, which
+  `refuse-torrent.cjs` forbids; the host reading (AC-1) checks them. `collectOwnedConnections(client)` and
+  `describeHeldObjects` need no client: they read fields of a plain object, so they are tested here with a fake
+  client (section 2.3). A real utp-native socket: never made here; the fake module has only `connect`.
 - Depth: pure functions and small wrappers, low risk. Each case is an exact string or an exact set content.
   Torrent safety: no test builds a client, socket or DHT node.
 
@@ -66,3 +67,52 @@ Drain wrapper (`dials-against-limit.test.js`):
 
 Not covered: a destroyed peer that already had a `conn` before the drain (WebTorrent 2.8.5 `_drain` always makes a
 new `Peer` for a queued address); the field reads on objects other than fake connections.
+
+## 2. Test plan (fix stage, AC-2)
+
+Written by the test writer. Test file: `test/no-torrent/removed-peers-leave-queue.test.js` (new); additions to
+`test/no-torrent/unowned-utp.test.js`. The AC-2 tests are marked `todo: 'AC-2'`; the commit that writes the code
+removes the marks.
+
+### 2.1 Cause and contract
+
+- WebTorrent 2.8.5 `removePeer` (`lib/torrent.js:1220-1236`) destroys the peer, deletes it from `_peers`, calls
+  `_drain()` and leaves the peer in `_queue`. `_drain` (`2090-2115`) shifts `_queue[0]` and dials it without
+  checking `destroyed`; nothing closes that connection (`lib/peer.js:73,263-265,278`). The connection is owned by
+  nobody.
+- `services/torrent/torrent-pool.js` exports `dropRemovedPeersFromQueue(torrent)`, installed beside
+  `limitDialsToConnectionLimit` at the same two sites (the ordinary add and the replacement add). It wraps the
+  torrent's own `removePeer` once. The wrapper resolves the peer as the original does (a peer, or an id looked up
+  in `_peers`), removes that peer from `_queue` by identity, and only then calls the original, whose own `_drain`
+  would otherwise dial a removed head of the queue. A second call on the same torrent changes nothing.
+
+### 2.2 Cases (AC-2, `removed-peers-leave-queue.test.js`)
+
+The fake torrent copies the cited lines: peers in `_peers` and `_queue`, `removePeer` for a peer or an id,
+`_drain` dialling through a fake `utp.connect`. The count is the production `describeUnownedUtp` over
+`trackDialledUtpConnections` and `collectOwnedConnections`.
+
+1. Removed head of the queue: no connection is unowned, the removed peer has no connection, the next live peer is
+   dialled. Before the fix: `unowned 1: dialled 1 (... for a destroyed peer 1)`.
+2. Removed peer behind others, then the queue is drained: `unowned 0`, the removed peer is never dialled.
+3. Removed by its id: same result.
+4. The queue after removal holds the others in their order.
+5. Three removed peers (peer and id), then a drain: the three have no connection, the three live ones are dialled.
+6. Installing twice wraps `removePeer` once; the original runs once per call.
+7. Source check: every `this.client.add(` result is passed to `dropRemovedPeersFromQueue` (as the dial limit is).
+
+Guards, not marked: a removed peer that is not queued leaves the queue as it was and still leaves `_peers`; an
+unknown id or `undefined` changes nothing and does not throw; a live queued peer is still dialled.
+
+### 2.3 Tests of code already on main (not marked, pass now)
+
+In `unowned-utp.test.js`, with a fake client (`_connPool._pendingConns`, `torrents[]._peers` Map with `conn`):
+`collectOwnedConnections` collects the peers' connections of every torrent and the pool's pending ones; a peer
+without `conn` owns nothing; a client, torrent or pool without the fields gives an empty set; a connection held
+by both is counted once; the set makes the clause leave out an owned connection. `describeHeldObjects` puts the
+unowned clause right after the `uTP ...` clause and before the peer census, and after the torrents clause when
+there is no `uTP` clause; without the clause the line is unchanged.
+
+### 2.4 Run
+
+`timeout 180 node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/removed-peers-leave-queue.test.js test/no-torrent/unowned-utp.test.js`

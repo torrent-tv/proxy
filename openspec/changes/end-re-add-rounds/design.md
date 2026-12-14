@@ -80,8 +80,12 @@ an endless loop for every address it ever accepted, independent of whether any s
 
 `limitReAddRounds(torrent)` in `services/torrent/dial-queue.js` wraps the torrent's own `_addPeer` once. A call is a re-add when
 its first argument is a string and no wrapped `addPeer` call is on the stack (the measurement's `reporting` flag, fact 3).
-For a re-add of address `A` it reads `A`'s record and refuses when `roundEndedAt` is set and no source reported `A` after it
-(`reportedAt === null || reportedAt < roundEndedAt`). A refusal returns `null` without calling the original, deletes `A`'s
+For a re-add of address `A` it reads `A`'s record and refuses when the torrent is neither destroyed nor paused, `_peers` has no
+entry for `A`, `roundEndedAt` is set and no source reported `A` after it (`reportedAt === null || reportedAt < roundEndedAt`).
+The first three conditions keep the refusal to calls WebTorrent would accept: `_addPeer` itself refuses a destroyed or paused
+torrent and an address `_peers` holds (`lib/torrent.js` 1076-1120). A second chain of `A` exists when a source report is
+accepted during a reconnect wait; its peer is in `_peers` while queued or dialling, so the first chain's re-add passes through
+and `A`'s record stays (review of torrent-tv/proxy#97, finding 1). A re-add of an address with no record passes through. A refusal returns `null` without calling the original, deletes `A`'s
 record, and counts one `refused`. Otherwise it calls the original and returns its result; a non-null result counts one
 `admitted`. Reports and anything that is not a string go to the original untouched.
 
@@ -101,8 +105,8 @@ is an event, the report.
 
 ### D2. A refused address leaves the torrent with its record
 
-After a refusal nothing in the torrent holds `A`: the peer left `_peers` before the close handler ran (fact 4), the queue holds
-no entry for it, and its record is deleted. Its next report finds no record and no `_peers` entry, so WebTorrent accepts it,
+After a refusal nothing in the torrent holds `A`: the peer left `_peers` before the close handler ran (fact 4), D1 refuses only
+while `_peers` has no other entry for `A`, so the queue holds no entry for it, and its record is deleted. Its next report finds no record and no `_peers` entry, so WebTorrent accepts it,
 the push creates a new record (origin `s`) and the round starts again. So `address records` on the memory line counts the
 addresses in a round or connected, not every address ever accepted. Consequence for the measurement: the token field `before`
 counts the dials since the address's record was made, not since the torrent was added.

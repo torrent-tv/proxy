@@ -85,7 +85,7 @@ Before the code exists each test fails with the import of `services/torrent/dial
 
 1. Files: the four test files of the plan and `test/no-torrent/helpers/dial-queue-fakes.js` (the fake torrent copied from the cited WebTorrent lines,
    a fake peer class with the outgoing factories as statics, a hand-moved clock; the module is loaded by a dynamic import, so while it is missing each
-   test fails on its own assertion and the file still loads). 59 tests: the 32 cases of 1.2, some split where a case holds two behaviours, and these
+   test fails on its own assertion and the file still loads). 59 tests at that commit (70 after 1.5): the 32 cases of 1.2, some split where a case holds two behaviours, and these
    added: the origin flag is cleared when `addPeer` throws; an address `addPeer` refuses is still a report (replaced by 1.5: a refused address makes no record); a peer pushed by hand is stamped `r`;
    the readings and the clones come in the order of D6; the heap reading starts no timer; the clones are released; the window counts and error
    codes belong to their own window; an error that only mentions a timeout is `e`; `describeQueueDials` writes nothing and measures no heap.
@@ -144,8 +144,16 @@ New cases (names are the test writer's; each fixes one scenario of the specifica
     `viewerWaits: () => hasUnmetDemand(<name>)`, and `hasUnmetDemand` is imported from `./download/registry.js` (already, `torrent-pool.js:24`). The
     existing `{ log:` check at 80 characters keeps `log` first.
 
-`docs/logs.md:172-175` also changes with the implementation: the heap line is written "during a pause, while the queue is not empty and no viewer
+`docs/logs.md` (dial-queue section) also changes with the implementation: the heap line is written "during a pause, while the queue is not empty and no viewer
 waits for bytes (`hasUnmetDemand` false)".
+
+### 1.6 Round 3 after review of #96, round 2 (coordinator, 2026-12-14)
+
+1. Change `test/no-torrent/dial-queue-memory-clause.test.js:114,120` (case 40): both `client.add` sites pass `viewerWaits: () => anyUnmetDemand()`,
+   and `anyUnmetDemand` is imported from `./download/registry.js`.
+2. New: `anyUnmetDemand()` of `download/registry.js` returns `false` with no live torrent; `false` with two live torrents whose selections have
+   no urgent missing piece; `true` when exactly one of two live torrents has one (torrent A paused, torrent B in a first-frame wait or stall);
+   `false` again once that torrent is forgotten. Fakes for the selections; no torrent is started.
 
 ## 2. Implementation (implementer)
 

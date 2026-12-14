@@ -176,8 +176,9 @@ State per torrent: `lastVerifiedAt` (null until the first verified piece), `conn
    Set `longestGapMs = gap`.
 2. Always: `lastVerifiedAt = now`, `connsAtLastVerified = torrent._numConns`.
 
-The target is checked, and `peak` raised, in the outer `_drain` wrapper (D2, runs on every peer added or removed) and in the `connect`
-listener of each dialled peer (D3). The first time `torrent._numConns >= target` the `resume: connected count reached` line is written
+The target is checked, and `peak` raised, in the outer `_drain` wrapper (D2, runs on every peer added or removed), in the `connect`
+listener of each dialled peer (D3), at the start of `noteVerifiedForDialQueue` (the verified handler, before a burst is replaced) and when
+`openBurst` opens a burst ("Check the target at once" above). The first time `torrent._numConns >= target` the `resume: connected count reached` line is written
 with `T = now - startedAt` and the burst closes. Connections that arrive incoming and raise `_numConns` are seen at the next of those
 two points (the resolution of the reading).
 
@@ -217,7 +218,7 @@ When: at each `reportDialQueue` call (a memory-line write) in which all four hol
 2. the open gap is longer than any earlier one (`now - lastVerifiedAt > longestGapMs`), so the torrent has gone without data for longer than it
    ever has, not merely between two pieces;
 3. the queue is not empty;
-4. `viewerWaits()` is false: no viewer waits for bytes of this torrent.
+4. `viewerWaits()` is false: no viewer of any torrent of this worker waits for bytes.
 
 The `not measured` line (no collector) is written under the same four conditions, so it also never appears while a viewer waits.
 
@@ -229,24 +230,27 @@ Conditions 1 and 2 stay, because condition 4 alone is true whenever the cushion 
 for a torrent that has gone idle on its own data.
 
 The signal, `viewerWaits`, is an option of `measureDialQueue`, a function with no argument that returns a boolean. The pool passes, at both
-`client.add` sites, `viewerWaits: () => hasUnmetDemand(<torrent>)` (the function of `download/registry.js:192`, a live read; not the copied
-property `torrent.hasUnmetDemand`, fact 11). The module imports nothing from the download layer, as for the clock and the collector, so checks
+`client.add` sites, `viewerWaits: () => anyUnmetDemand()`, a new function of `download/registry.js` that is true when any live torrent's
+`selection.hasUrgentMissing()` is true (the same question `reconcileAll` asks across `live`, `registry.js:264`; a live read, not the copied
+property `torrent.hasUnmetDemand`, fact 11). It asks every torrent, not this one, because the reading stops the one worker thread that serves
+every torrent: three forced major collections of the whole isolate heap (`worker.js:797` runs `reportDialQueue` for every torrent), and the
+registry's header says this question is not per torrent (`registry.js:9-13`). Review of #96, round 2, correctness. The module imports nothing from the download layer, as for the clock and the collector, so checks
 inject a fake. Why this signal, by the facts:
 
-| State of the page | What the register holds | `hasUnmetDemand` | Reading |
+| State of the page (one torrent; with several, the reading runs only when every row is false) | What the register holds | `hasUrgentMissing` of its selection | Reading |
 | --- | --- | --- | --- |
 | Torrent added, nothing stated yet | empty | false (`registry.js:186-188`) | not reached: no piece is verified before a statement (fact 10), condition 1 |
 | First-frame wait, a piece or more verified | `NEAR` zones of the cushion, not all held | true | no |
 | Playing, cushion held | windows stated, `NEAR` and `AHEAD` held | false | only if conditions 1-3 hold, i.e. data has stopped for longer than ever |
 | Stalled mid-playback (or after a seek) | `NEAR` or `AHEAD` pieces missing | true | no |
 | Paused, one viewer | windows stay stated and become held (fact 12) | false | yes |
-| Paused beside a second viewer | the paused viewer's windows become `TAIL` (fact 10) | not counted | yes, nobody waits for those |
+| Paused beside a second viewer of the same torrent | the paused viewer's windows become `TAIL` (fact 10) | not counted; the other viewer's own windows count | only while the other viewer does not wait |
 
 Limits, said as limits. 1. The signal can be false for a viewer who asks right after the reading started. The reading is synchronous and nothing
 changes during it, so that viewer waits at most the reading's own `took ... ms`, which every heap line logs. 2. The signal can be true when
 no viewer reads the missing bytes yet (a `NEAR` piece nobody has read); that only skips a reading, and in the pause of AC-1 all windows are
 held (fact 12). 3. A stall that has another cause than missing bytes (the encoder) leaves the signal false and the reading runs; the viewer does
-not wait for bytes of this torrent then. Fails closed: when the option is absent the module treats a viewer as waiting and never runs the
+not wait for bytes then. Fails closed: when the option is absent the module treats a viewer as waiting and never runs the
 reading; when `viewerWaits` throws the reading is skipped and the line `heap per queued entry: failed, <message>` is written, as for a
 failure of the reading.
 

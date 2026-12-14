@@ -159,3 +159,9 @@ Four parts, skill `writing-tests`. Case numbers are those of 1.2; "AC-2" and "AC
    (AC-1: 146 to 587).
 5. Risk 1 of the design: the median `numConns` of the pause against AC-1's 18, and, when a resume burst occurs, its
    `resume: connected count reached ... after <T>s` line.
+
+## 4. Review round 1 of torrent-tv/proxy#97
+
+- [ ] 4.1 Test writer: tests for the scenarios "Another chain of the same address is live", "A paused or destroyed torrent" and "A re-add of an address with no record" (spec torrent-dial-queue), marked `todo: 'AC-2'`.
+- [ ] 4.2 Implementer: refuse only when the torrent is neither destroyed nor paused and `_peers` has no entry for the address (design D1); pass every other re-add through.
+- [ ] 4.3 Implementer: `docs/logs.md`, the `queue re-adds` item: a report is any `addPeer` call (tracker, DHT, PEX, an address added by hand, the pool's rejoin), and refusals exclude calls WebTorrent would refuse itself.

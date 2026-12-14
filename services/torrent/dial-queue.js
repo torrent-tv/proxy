@@ -4,7 +4,9 @@
  *
  * WebTorrent 2.8.5 keeps the addresses it has not dialled yet in
  * `torrent._queue`, takes the OLDEST with `_drain` (`lib/torrent.js:2090-2113`)
- * and removes an entry only by dialling it or by `removePeer`. This module
+ * and removes an entry only by dialling it: stock `removePeer` never touches
+ * `_queue` (`lib/torrent.js:1220-1236`); only this repository's
+ * `dropRemovedPeersFromQueue` does. This module
  * records, for every dial taken from that queue, how long the entry waited,
  * how the dial ended, and whether the address had been dialled before; it
  * marks the resume of a paused torrent; and it measures what a queued entry
@@ -44,6 +46,7 @@ const states = new WeakMap();
  * @property {() => number} now - Clock in milliseconds.
  * @property {(() => void) | null | undefined} collect - undefined: the default collector; null: none can be obtained.
  * @property {(() => number) | undefined} heapUsed - undefined: `v8.getHeapStatistics().used_heap_size`.
+ * @property {(() => boolean) | undefined} viewerWaits - True while a viewer waits for bytes of this torrent; undefined: treated as waiting.
  * @property {WeakMap<object, { at: number, origin: "s" | "r" }>} stamps - Per queued peer: its push time and origin.
  * @property {WeakSet<object>} dialled - Peers whose dial was recorded.
  * @property {Map<string, { reportedAt: number | null, dials: number }>} addresses
@@ -91,9 +94,14 @@ function addressRecord(state, addr) {
  *   `s` inside a `torrent.addPeer` call (a source reported the address,
  *   `lib/torrent.js:1036-1073`), else `r` (WebTorrent re-adds an address after
  *   a close, `_addPeer` at `lib/torrent.js:2122-2150`). Exact because
- *   `_addPeer` pushes synchronously (`lib/torrent.js:1116`).
- * - `torrent.addPeer` keeps the time of every report per address, accepted or
- *   not.
+ *   `_addPeer` pushes synchronously (`lib/torrent.js:1116`). It is also the only
+ *   place that creates the address record of a push, so an address WebTorrent
+ *   refused (`lib/torrent.js:1045-1060`, `1081-1085`) gets none; for origin `s`
+ *   it sets the record's report time.
+ * - `torrent.addPeer` reads the clock before the call and, when the original
+ *   returns `false` and the address already has a record, sets that record's
+ *   report time: a source repeating a known address is a report. A refused
+ *   address with no record gets none.
  * - `torrent._drain` records a dial exactly when the head of the queue, not
  *   destroyed before the call, has a `conn` after it (`_drain` sets `conn`
  *   and nothing else does, `lib/torrent.js:2109-2113`), observes how that
@@ -105,15 +113,17 @@ function addressRecord(state, addr) {
  * @param {() => number} [options.now] - Clock in ms; default `performance.now`.
  * @param {(() => void) | null} [options.collect] - A full collection for the heap reading; undefined: the default collector; null: none.
  * @param {() => number} [options.heapUsed] - Used heap bytes; undefined: `v8.getHeapStatistics().used_heap_size`.
+ * @param {() => boolean} [options.viewerWaits] - True while a viewer waits for bytes of this torrent (the pool passes `hasUnmetDemand`); absent: a viewer is taken as waiting and the heap is never read; a throw writes the `heap per queued entry: failed` line.
  * @returns {void}
  */
-export function measureDialQueue(torrent, { log = nothing, now = () => performance.now(), collect, heapUsed } = {}) {
+export function measureDialQueue(torrent, { log = nothing, now = () => performance.now(), collect, heapUsed, viewerWaits } = {}) {
   if (!torrent || states.has(torrent)) return;
   const state = {
     log,
     now,
     collect,
     heapUsed,
+    viewerWaits,
     stamps: new WeakMap(),
     dialled: new WeakSet(),
     addresses: new Map(),
@@ -134,7 +144,7 @@ export function measureDialQueue(torrent, { log = nothing, now = () => performan
   wrapDrain(torrent, state);
 }
 
-/** `torrent._queue.push`: stamp each pushed peer (design D2 item 1). */
+/** `torrent._queue.push`: stamp each pushed peer and make its address record (design D2 item 1). */
 function wrapPush(torrent, state) {
   const queue = torrent._queue;
   if (!Array.isArray(queue)) return;
@@ -143,22 +153,32 @@ function wrapPush(torrent, state) {
     const at = state.now();
     const origin = state.reporting ? "s" : "r";
     for (const item of items) {
-      if (item && typeof item === "object") state.stamps.set(item, { at, origin });
+      if (!item || typeof item !== "object") continue;
+      state.stamps.set(item, { at, origin });
+      if (typeof item.addr === "string") {
+        const record = addressRecord(state, item.addr);
+        if (origin === "s") record.reportedAt = at;
+      }
     }
     return push.apply(this, items);
   };
 }
 
-/** `torrent.addPeer`: keep the time of each report per address, and the origin of the pushes it makes (D2 item 2). */
+/** `torrent.addPeer`: the origin of the pushes it makes, and the report time of a refused address that has a record (D2 item 2). */
 function wrapAddPeer(torrent, state) {
   const addPeer = torrent.addPeer;
   if (typeof addPeer !== "function") return;
   torrent.addPeer = function addPeerAndNoteReport(peer, ...rest) {
-    if (typeof peer === "string") addressRecord(state, peer).reportedAt = state.now();
+    const at = state.now();
     const outer = state.reporting;
     state.reporting = true;
     try {
-      return addPeer.call(this, peer, ...rest);
+      const result = addPeer.call(this, peer, ...rest);
+      if (result === false && typeof peer === "string") {
+        const record = state.addresses.get(peer);
+        if (record) record.reportedAt = at;
+      }
+      return result;
     } finally {
       state.reporting = outer;
     }
@@ -227,7 +247,9 @@ function recordDial(state, torrent, peer) {
 
 /**
  * Write the `window` line of the dials settled since the last line, and, in a
- * pause, the heap line (design D4, D6). Call it exactly when the worker's
+ * pause, the heap line (design D4, D6). The heap is read only when a piece was
+ * verified, the open gap is longer than any earlier one, the queue is not
+ * empty and `viewerWaits()` is false. Call it exactly when the worker's
  * memory line is written. A torrent not measured is ignored.
  *
  * @param {object} torrent
@@ -429,6 +451,12 @@ function writeHeap(state, torrent) {
   if (!(state.now() - state.lastVerifiedAt > state.longestGapMs)) return;
   if (queueLength(torrent) === 0) return;
   const tag = `dial-queue: [${hash8(torrent)}] heap per queued entry:`;
+  try {
+    if (typeof state.viewerWaits !== "function" || state.viewerWaits()) return;
+  } catch (error) {
+    state.log(`${tag} failed, ${error?.message ?? error}`);
+    return;
+  }
   const collect = state.collect === undefined ? defaultCollect() : state.collect;
   if (typeof collect !== "function") {
     if (!state.notMeasuredWritten) {

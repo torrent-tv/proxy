@@ -55,6 +55,31 @@ Each fact names where it was read. Line numbers are WebTorrent 2.8.5 `node_modul
    `Torrent.prototype._registerPeer`, no client, no socket): 1 139 to 1 196 bytes per entry for 100 to 800 entries,
    first reading 2 807 bytes (one-off warm-up), 5-6 ms for the whole reading, noise between two collections
    -32 264 to 216 bytes. This shows the method is stable; it is not the host figure.
+10. What states demand, and what a verified piece therefore implies. The only call of `register.state(` in `services/` is the priority-map
+    application (`torrent-pool.js:1716`). Every torrent is added with `deselect: true` (`torrent-pool.js:2261`, `2307`; comment at `2301-2306`:
+    "Nothing is fetched until somebody says they want it"), so no piece is requested, and none verified, before a map has stated a window. A
+    map zone is stated at `NEAR` (the viewer's cushion: `urgent`, `distance < allowance`, `PriorityMap.js:248`), `AHEAD`, `TAIL` (`deferred`:
+    `attenuate = playing === false && urgentReady && viewerCount > 1`, `PriorityMap.js:224`) or `BEHIND`; never `BLOCKED` (`map-zones.js:18-20`,
+    `37-50`).
+11. `hasUnmetDemand(torrent)` (`download/registry.js:192-195`) is `selection.hasUrgentMissing()` (`SwarmSelection.js:228-237`): true when a window
+    stated at `BLOCKED`, `NEAR` or `AHEAD` has a piece that the piece store does not hold (`#isSatisfied`, `SwarmSelection.js:337-350`); `TAIL`
+    and `BEHIND` are not counted; false for a torrent nothing is stated about (`registry.js:186-188`). The pool also copies it to the torrent
+    property `torrent.hasUnmetDemand` from its own timer (`torrent-pool.js:391`), so that property is as old as the last tick; the live read is
+    the function.
+12. What a paused page left, measured in AC-3 run 2 (`logs/session-logs-2026-12-14-ttv488-ac3/proxy-ac3-run2.log`, clock as printed in
+    the log): the last `verified piece=` is line 14055 (11:40:55.701); line 14138 (11:40:57.472) is `upload limit -> 8 KB/s (nothing anybody asked
+    for is missing ...)`, the reason returned only when every active torrent has `hasUnmetDemand === false` (`torrent-pool.js:455-457`), and the
+    line is written only when the limit changes (`torrent-pool.js:1838-1843`); no later `upload limit ->` line exists. The last
+    `the swarm is told, for "Firefly.S01E01...": ahead 4 zone(s) 2622MB` is line 19043 (11:44:21.285), written on change
+    (`torrent-pool.js:1764-1766`), and no `nobody wants file` line follows it (the last of them is line 13990, 11:40:54.126, before the last verified piece): the
+    page's windows stayed stated. All 2064 `downloaded N MB/s` lines after line 19043 say `0.00`. So a paused single-viewer page leaves windows
+    stated and all of them held: `hasUnmetDemand` false. Not measured: a page paused while its `NEAR` windows are still partly missing (the
+    signal is true until they are held, by the code in fact 11), and a paused page beside a second viewer (its windows become `TAIL`, not counted).
+13. How WebTorrent decides an address is accepted (`lib/torrent.js`, 2.8.5): `addPeer` (`1036-1074`) returns `false` for an address that
+    `addrToIPPort` rejects (`1045-1049`) or that the blocklist holds (`1056-1060`), else returns `!!_addPeer(...)`; `_addPeer` (`1076-1120`)
+    returns `null` for a destroyed torrent (`1077-1080`), an address `_validAddr` rejects (`1081-1085`), an id already in `_peers` (`1087-1092`)
+    and a paused torrent (`1093-1098`), and only after these builds the `Peer`, registers it and pushes it (`1116`). A push to `_queue` is
+    therefore the one point at which an address is known to be accepted; the string passed to `addPeer` is not.
 
 ## Decisions
 
@@ -68,16 +93,19 @@ The clock is an argument `now` (default `() => performance.now()`).
 
 ### D2. What is stamped, and how
 
-Per torrent, `measureDialQueue(torrent, { log, now, collect, heapUsed })` (once per torrent, a `WeakSet` guard like
+Per torrent, `measureDialQueue(torrent, { log, now, collect, heapUsed, viewerWaits })` (once per torrent, a `WeakSet` guard like
 `limitDialsToConnectionLimit`) installs:
 
-1. `torrent._queue.push`: an own-property wrapper on the array that records, in a `WeakMap<Peer, { at, origin }>`, the
-   clock reading `at` and `origin` for every pushed `Peer`. `origin` is `s` while a wrapped `addPeer` call is on the
-   stack (a source report), else `r` (a WebTorrent re-add, fact 4). Exact, because `_addPeer` pushes synchronously
-   (fact 1).
-2. `torrent.addPeer`: an own-property wrapper that, for a string address, sets `addresses.get(addr).reportedAt = now()`
-   (creating the record) before calling the original with `origin = 's'` set for the call. Duplicates are recorded too:
-   a source repeating an address is a report, and the fix candidates "dropped when no source repeated it" need that time.
+1. `torrent._queue.push`: an own-property wrapper on the array that, for every pushed `Peer`, records in a `WeakMap<Peer, { at, origin }>`
+   the clock reading `at` and `origin`, and, when the peer's `addr` is a string, creates the address record in `addresses` if it has none. `origin`
+   is `s` while a wrapped `addPeer` call is on the stack (a source report), else `r` (a WebTorrent re-add, fact 4); for `s` the record's
+   `reportedAt` is set to `at`. Exact, because `_addPeer` pushes synchronously and only for an accepted address (facts 1 and 13). This is the
+   only place that creates a record on a push, so an address WebTorrent refused never gets one.
+2. `torrent.addPeer`: an own-property wrapper that, for a string address, reads the clock `at` before the call, calls the original with
+   `origin = 's'` set for the call, and, when the original returned `false` (WebTorrent refused it: invalid, blocked, duplicate, paused,
+   fact 13) and the address already has a record, sets that record's `reportedAt = at`. A source repeating a known address is a report, and the
+   fix candidate "dropped when no source repeated it" needs that time; the reason for the refusal is not told apart. A refused address with no
+   record makes none, and no time is kept for it.
 3. `torrent._drain`, installed after `limitDialsToConnectionLimit` and `dropRemovedPeersFromQueue`, so it is the
    outermost wrapper: it reads `next = this._queue?.[0]` and `destroyedBefore = next?.destroyed`, calls the inner
    `_drain`, and treats the call as a dial taken exactly when `next`, not `destroyedBefore`, now has `conn`
@@ -87,7 +115,8 @@ Per torrent, `measureDialQueue(torrent, { log, now, collect, heapUsed })` (once 
 A dial taken is recorded as: `ageMs = takenAt - stamp.at` (null when the entry has no stamp), `before` = the number of
 earlier dials of this address in `addresses` (then incremented), `sinceReportMs = takenAt - reportedAt` (null when no
 source ever reported it), the `origin`, the transport (`peer.type`: `utpOutgoing` is `U`, `tcpOutgoing` is `T`), and
-`takenAt`.
+`takenAt`. The record of the address is looked up at the take, and created there only for an entry that was queued before the install (it was
+accepted by WebTorrent too, fact 13).
 
 ### D3. How a dial's outcome is observed
 
@@ -118,10 +147,13 @@ age", which needs each dial's age. So:
 - Token: `age.since.before.code.dur` where `age` and `since` are integer milliseconds (`-` when null), `before` is the
   count, `code` is three letters, origin (`s` or `r`) then transport (`U` or `T`) then outcome (`c`, `o`, `e`, `d`), and
   `dur` is `dialMs`. Example: `97412.10800123.2.rUo.5003`.
-- Size: at most 26 characters per token (two 8-digit numbers, one 2-digit, 3 letters, a 4-digit duration and separators).
-  At the lower bound of fact 5 (23 800 per hour) that is 0.62 MB per hour, 9% of the 7.0 MB per hour of AC-3 run 2; for 3 h 5 min
-  about 1.9 MB. The window list holds the dials of one memory-line interval (60 s in the paused hours, fact 7), at the
-  lower bound 400 entries.
+- Size: a token is `7 + a + s + b + d` characters, where `a`, `s`, `b`, `d` are the digit counts of `age`, `since`, `before` and `dur` (`-` counts 1),
+  the 7 being four dots and three letters. It has no fixed upper bound: `age` and `since` are milliseconds on the torrent's own clock. For
+  `age` and `since` below 10^8 ms (27.8 h), `before` below 100 and `dur` below 10^4 ms (a dial in progress lasts at most 5 s, fact 3) it is at most
+  `7 + 8 + 8 + 2 + 4 = 29` characters, 30 with the separating space; one more digit in any field adds one character. The AC-1 pause is
+  3 h 5 min = 1.11 x 10^7 ms, 8 digits. At the lower bound of fact 5 (23 800 per hour) that is 0.71 MB per hour (23 800 x 30 bytes), 10% of the
+  7.0 MB per hour of AC-3 run 2; for 3 h 5 min about 2.2 MB. The window list holds the dials of one memory-line interval (60 s in the paused
+  hours, fact 7), at the lower bound 400 entries (23 800 / 3 600 x 60 = 397).
 - Cumulative counters (taken, per outcome, repeats, address records) go on the memory line (spec `worker-memory-line`); two
   consecutive memory lines give the dial rate without parsing tokens.
 
@@ -179,13 +211,49 @@ readings, so the delta is the clones):
 `collect` is `vm.runInNewContext('gc')` after `v8.setFlagsFromString('--expose-gc')` (calibration, fact 9, ran in a worker thread on
 Node 24.23.0), with `{ type: 'major', execution: 'sync' }`. Where that gives no function the module writes the `not measured` line once per torrent.
 
-When: at each `reportDialQueue` call (a memory-line write) in which the open gap is already longer than any earlier one
-(`lastVerifiedAt !== null && now - lastVerifiedAt > longestGapMs`: the torrent is in a pause by D5's own rule) and the queue is not
-empty. No viewer is waiting for data then, which keeps to "measure ahead, never on the viewer's wait"; it never runs before the
-first verified piece, so never during the first-frame wait. The cost per reading is logged (`took ... ms`): in calibration 5-6 ms for
-three collections of a 14 MB heap with 800 clones; the host figure comes from the first lines. The readings repeat each minute of the
-pause with a growing `M` (153 to 775 in AC-1), so the series also shows whether `c - b` is linear in `M` (a fixed term would show as
-a non-zero intercept). The first reading of a worker includes one-off warm-up (fact 9); the analysis takes the median of all readings.
+When: at each `reportDialQueue` call (a memory-line write) in which all four hold, tested in this order, the cheap ones first:
+
+1. a piece was verified (`lastVerifiedAt !== null`);
+2. the open gap is longer than any earlier one (`now - lastVerifiedAt > longestGapMs`), so the torrent has gone without data for longer than it
+   ever has, not merely between two pieces;
+3. the queue is not empty;
+4. `viewerWaits()` is false: no viewer waits for bytes of this torrent.
+
+The `not measured` line (no collector) is written under the same four conditions, so it also never appears while a viewer waits.
+
+Conditions 1-3 alone are wrong, and that is why condition 4 exists (review of #95, round 1). `longestGapMs` starts at 0, so right after the first
+verified piece condition 2 is true until the second piece arrives, which is the first-frame wait; and a stall during playback is a gap that
+sets a new longest one, so conditions 1-3 are true during it too. In both a viewer waits for bytes and the reading (three forced major
+collections and the clones, on the thread that serves bytes, 5-6 ms for 800 entries in calibration, fact 9) would be on the viewer's wait.
+Conditions 1 and 2 stay, because condition 4 alone is true whenever the cushion is held, also in the middle of playback; the reading is meant
+for a torrent that has gone idle on its own data.
+
+The signal, `viewerWaits`, is an option of `measureDialQueue`, a function with no argument that returns a boolean. The pool passes, at both
+`client.add` sites, `viewerWaits: () => hasUnmetDemand(<torrent>)` (the function of `download/registry.js:192`, a live read; not the copied
+property `torrent.hasUnmetDemand`, fact 11). The module imports nothing from the download layer, as for the clock and the collector, so checks
+inject a fake. Why this signal, by the facts:
+
+| State of the page | What the register holds | `hasUnmetDemand` | Reading |
+| --- | --- | --- | --- |
+| Torrent added, nothing stated yet | empty | false (`registry.js:186-188`) | not reached: no piece is verified before a statement (fact 10), condition 1 |
+| First-frame wait, a piece or more verified | `NEAR` zones of the cushion, not all held | true | no |
+| Playing, cushion held | windows stated, `NEAR` and `AHEAD` held | false | only if conditions 1-3 hold, i.e. data has stopped for longer than ever |
+| Stalled mid-playback (or after a seek) | `NEAR` or `AHEAD` pieces missing | true | no |
+| Paused, one viewer | windows stay stated and become held (fact 12) | false | yes |
+| Paused beside a second viewer | the paused viewer's windows become `TAIL` (fact 10) | not counted | yes, nobody waits for those |
+
+Limits, said as limits. 1. The signal can be false for a viewer who asks right after the reading started. The reading is synchronous and nothing
+changes during it, so that viewer waits at most the reading's own `took ... ms`, which every heap line logs. 2. The signal can be true when
+no viewer reads the missing bytes yet (a `NEAR` piece nobody has read); that only skips a reading, and in the pause of AC-1 all windows are
+held (fact 12). 3. A stall that has another cause than missing bytes (the encoder) leaves the signal false and the reading runs; the viewer does
+not wait for bytes of this torrent then. Fails closed: when the option is absent the module treats a viewer as waiting and never runs the
+reading; when `viewerWaits` throws the reading is skipped and the line `heap per queued entry: failed, <message>` is written, as for a
+failure of the reading.
+
+The cost per reading is logged (`took ... ms`): in calibration 5-6 ms for three collections of a 14 MB heap with 800 clones; the host figure comes
+from the first lines. The readings repeat each minute of the pause with a growing `M` (153 to 775 in AC-1), so the series also shows whether
+`c - b` is linear in `M` (a fixed term would show as a non-zero intercept). The first reading of a worker includes one-off warm-up (fact 9); the
+analysis takes the median of all readings.
 
 ### D7. What the later fix needs, and what AC-1 therefore logs
 
@@ -228,6 +296,12 @@ before the pause start and whose time is not after the burst line. Cut tokens ou
 - A resume taken from the viewer's play event: the worker sees no such event in these runs; the data gap is the event it does see
   (fact 8). A periodic poll of `downloaded` would need a chosen period.
 - Putting the code in `torrent-pool.js`: size (D1).
+- The data gap alone as the gate for the heap reading (the first form of D6): wrong during the first-frame wait and a stall (D6).
+- Reading `torrent.hasUnmetDemand`, the property the pool copies on its timer (`torrent-pool.js:391`): as old as the last tick, so it can say
+  "no demand" for a viewer that asked after it. The function is a live read.
+- Passing the whole `DemandRegister` or `isWanted` to the module: `isWanted` is false for a page that is closed and true for every torrent
+  without metadata (`torrent-pool.js:1218-1226`), which is not the question; the module needs one boolean.
+- A cap on `addresses`: a chosen number (torrent-tv AGENTS.md, "No chosen weights, thresholds").
 
 ## Not measured
 
@@ -240,5 +314,15 @@ before the pause start and whose time is not after the burst line. Cut tokens ou
 
 1. The wrappers add own properties to `Peer` and `_queue`. Mitigation: they call the original and return its result; tests pin that queue order, drains and `removePeer` are unchanged.
 2. `heapUsed` after a forced collection depends on nothing else allocating on the thread; the readings are synchronous, and the noise term `b - a` is logged beside each reading.
-3. The window list and the address map grow with the dials and the distinct addresses; the first is emptied at every memory-line write, the second is the
-   population being studied (`address records` on the memory line). Whether the module stays after AC-1 is decided with the fix.
+3. The window list is emptied at every memory-line write. The address map holds one record per distinct address WebTorrent accepted into this torrent's
+   queue (the push of fact 13), plus an address dialled from an entry queued before the install; an address WebTorrent refused never gets a record. Its
+   size is therefore the number of distinct accepted addresses over the torrent's life, the population H2 studies, and is written as `address
+   records` on the memory line. It has no cap (a cap is a chosen number); the growth is that of the accepted addresses, each of which already cost
+   WebTorrent a `Peer` in `_peers` when accepted. The per-record cost is not measured here. Whether the module stays after AC-1 is decided with the fix.
+4. Records are released with the torrent. All state, the address records included, is reachable only through `states`, a `WeakMap` keyed by the
+   torrent (`dial-queue.js`, module level), and through the wrappers that are own properties of the torrent and its `_queue`; the module holds no
+   address at module level. WebTorrent sets `_queue` and `_peers` to `null` at destroy (`torrent.js:1030-1033`); the records are collectable once the
+   pool and WebTorrent drop the torrent object, and `describeQueueDials` counts only `pool.client.torrents`, so a removed torrent's records leave the
+   memory line when it is removed.
+5. The signal of the gate can be wrong in the two ways of the limits of D6. Mitigation: the reading's `took` is logged on every line; the heap
+   line is written only in a pause, so a viewer would meet it only by asking within `took` of its start.

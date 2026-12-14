@@ -4,7 +4,8 @@
  * Nothing here makes a client, a socket or a torrent: the fake torrent copies
  * the parts of WebTorrent 2.8.5 `lib/torrent.js` that the measurement wraps
  * (`addPeer` 1036-1073, `_addPeer` 1076-1120, `_registerPeer` 1183-1214,
- * `removePeer` 1220-1236, `_drain` 2090-2113), and the fake peer copies
+ * `removePeer` 1220-1236, `_drain` 2090-2113, `_validAddr` 2160-2171) and
+ * `addr-to-ip-port` 2.0.0 `index.js` (the address pattern), and the fake peer copies
  * `lib/peer.js` (`onConnect` 72-75, `destroy` 277-305, the outgoing factories
  * 378-393). The module under test is loaded without a static import so a
  * missing file fails the checks one by one instead of failing the whole file.
@@ -23,6 +24,14 @@ export const noteVerifiedForDialQueue = (...args) => loaded.noteVerifiedForDialQ
 export const reportDialQueue = (...args) => loaded.reportDialQueue?.(...args);
 export const describeQueueDials = (...args) => loaded.describeQueueDials?.(...args);
 export const measureQueuedEntryHeap = (...args) => loaded.measureQueuedEntryHeap?.(...args);
+
+/** `addr-to-ip-port` `index.js`: host and port of an `ip:port` string; throws on any other string. */
+const ADDR_RE = /^\[?([^\]]+)]?:(\d+)$/;
+function addrToIPPort(addr) {
+  const m = ADDR_RE.exec(addr);
+  if (!m) throw new Error(`invalid addr: ${addr}`);
+  return [m[1], Number(m[2])];
+}
 
 /** A clock the check moves by hand. */
 export function fakeClock(start = 0) {
@@ -111,10 +120,11 @@ function makePeerClass(made) {
  * wrapper returns the original's result unchanged.
  *
  * `holdDrain` stands for every reason `_drain` returns early (paused, over the
- * connection limit); `_numConns` is the connected count, moved by the peers'
+ * connection limit); `blocked` lists the hosts `client.blocked.contains` says yes to
+ * (`lib/torrent.js:1058`); `_numConns` is the connected count, moved by the peers'
  * `connect` and `disconnect` events as `_registerPeer` does, or by hand.
  */
-export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true } = {}) {
+export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true, blocked = [], torrentPort = 0 } = {}) {
   const made = [];
   const Peer = makePeerClass(made);
   const torrent = {
@@ -122,7 +132,13 @@ export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true } 
     destroyed: false,
     paused: false,
     holdDrain: false,
-    client: { maxConns, utp, throttleGroups: { name: "throttle groups of the client" } },
+    client: {
+      maxConns,
+      utp,
+      torrentPort,
+      blocked: blocked.length > 0 ? { contains: (host) => blocked.includes(host) } : null,
+      throttleGroups: { name: "throttle groups of the client" }
+    },
     _numConns: 0,
     _peersLength: 0,
     _peers: new Map(),
@@ -133,14 +149,38 @@ export function fakeTorrent({ infoHash = INFO_HASH, maxConns = 55, utp = true } 
     drainArgs: [],
     registerCalls: [],
 
+    // `lib/torrent.js:1036-1073`: the invalid-address and blocklist branches return false before `_addPeer`
+    // (the `invalidPeer`, `blockedPeer` and `peer` events are not copied: the fake is no emitter).
     addPeer(peer, source) {
       if (this.destroyed) throw new Error("torrent is destroyed");
+      let host;
+      if (typeof peer === "string") {
+        try {
+          host = addrToIPPort(peer)[0];
+        } catch {
+          return false;
+        }
+      }
+      if (this.client.blocked && host && this.client.blocked.contains(host)) return false;
       const type = this.client.utp ? "utp" : "tcp";
       return !!this._addPeer(peer, type, source);
     },
 
+    // `lib/torrent.js:2160-2171`
+    _validAddr(addr) {
+      let parts;
+      try {
+        parts = addrToIPPort(addr);
+      } catch {
+        return false;
+      }
+      const [host, port] = parts;
+      return port > 0 && port < 65535 && !(host === "127.0.0.1" && port === this.client.torrentPort);
+    },
+
     _addPeer(peer, type, source) {
       if (this.destroyed) return null;
+      if (typeof peer === "string" && !this._validAddr(peer)) return null;
       if (this._peers.has(peer)) return null;
       if (this.paused) return null;
       const newPeer = type === "utp"

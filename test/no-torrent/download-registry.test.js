@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import * as registry from "../../services/torrent/download/registry.js";
 import { demandFor, reconcileAll, forgetTorrent, downloadForecastOf, forecastSettled, onForecastFailure, holdSpeculative } from "../../services/torrent/download/registry.js";
 
 function source(t) {
@@ -183,3 +184,18 @@ test("a failed forecast is said, leaves no rejection, and the next report begins
   failing = false;
   assert.ok(await settled(entry.torrent), "a later report is answered with a forecast");
 });
+
+for (const waitingFirst of [true, false]) {
+  test(`anyUnmetDemand is true while one live torrent has an urgent missing piece and false otherwise (waiting torrent made ${waitingFirst ? "first" : "last"})`, { todo: 'AC-1' }, t => {
+    assert.equal(registry.anyUnmetDemand(), false, "no live torrent");
+    const made = [source(t), source(t)];
+    const [paused, waiting] = waitingFirst ? made.reverse() : made;
+    state(paused.register, 0, 3); // TAIL: wanted, but not urgent
+    state(waiting.register, 0, 3);
+    assert.equal(registry.anyUnmetDemand(), false, "two live torrents, no urgent missing piece");
+    state(waiting.register, 1, 0); // BLOCKED: a viewer of this torrent is stopped on it
+    assert.equal(registry.anyUnmetDemand(), true, "one of two live torrents has an urgent missing piece");
+    forgetTorrent(waiting.torrent);
+    assert.equal(registry.anyUnmetDemand(), false, "false again once that torrent is forgotten");
+  });
+}

@@ -7,7 +7,7 @@ peer gets the clock reading `now()` at the push and an origin: `s` when the push
 wrap `torrent.addPeer`. An address SHALL get a record (its dial count and the time a source last reported it) only when WebTorrent accepted it:
 the record is created when a peer with a string address is pushed to the queue, with the push time as the report time for origin `s` and no report time
 for origin `r`; the same address dialled from an entry queued before the install gets its record at the dial. A call of `addPeer` with a string
-address that WebTorrent refuses (an invalid address, a blocked one, a destroyed or paused torrent, an address already in `_peers`) SHALL create no record and
+address that WebTorrent refuses (an invalid address, a blocked one, a paused torrent, an address already in `_peers`; on a destroyed torrent `addPeer` throws, `torrent.js:1037`, and the throw passes through unchanged) SHALL create no record and
 keep no time for an address that has none; when the refused address already has a record, the call SHALL set its report time to the clock
 reading at the call (a source repeated a known address). The records of a torrent SHALL be reachable only through that torrent's measurement
 state, so they are released with the torrent. Calling `measureDialQueue` again on the same torrent SHALL change nothing. The wrappers SHALL
@@ -15,7 +15,9 @@ call the original and return its result unchanged; the order of the queue SHALL 
 for `reportDialQueue`, which hands `collect` and `heapUsed` to `measureQueuedEntryHeap`: `collect` left `undefined` means the default collector of
 design D6 and `heapUsed` left `undefined` means `v8.getHeapStatistics().used_heap_size`; `collect: null` means no collection
 function can be obtained, and the `not measured` line is written. `viewerWaits` is a function with no argument that returns `true` while a
-viewer waits for bytes of this torrent; left `undefined` it means a viewer always waits.
+viewer of any torrent of this worker waits for bytes; left `undefined` it means a viewer always waits. The pool SHALL pass
+`viewerWaits: () => anyUnmetDemand()`, where `anyUnmetDemand()` of `download/registry.js` SHALL return `true` exactly when the selection of
+at least one live torrent has urgent missing pieces (`hasUrgentMissing()`), and `false` when no torrent is live.
 
 #### Scenario: A source reports an address
 - **WHEN** `addPeer("1.2.3.4:5000", "tracker")` is called and the address is queued
@@ -144,7 +146,7 @@ and SHALL not change the torrent. With an empty queue it SHALL return null.
 `dial-queue: [<infohash8>] heap per queued entry: <M> queued entries cloned, heap +<c-b> B after a full collection = <per> B per entry; two collections with nothing between differ by <b-a> B; took <ms> ms; queue <Q>, address records <A>`
 (integers), only when all of these hold, tested in this order: a verified piece has been seen; the time since the last one is longer than
 the longest gap so far (by the burst rule, data has stopped for longer than ever); the queue is not empty; and `viewerWaits()` returns `false`
-(no viewer waits for bytes of this torrent). `viewerWaits` is read last, at the time of the call, and nothing else runs between that reading and the
+(no viewer of any torrent of this worker waits for bytes). `viewerWaits` is read last, at the time of the call, and nothing else runs between that reading and the
 measurement. When `viewerWaits` was not given, the measurement SHALL not run. When `viewerWaits` throws, no collection SHALL run; when the measurement
 throws it is abandoned; in both cases the line `dial-queue: [<infohash8>] heap per queued entry: failed, <message>` SHALL be written.
 Where no collection function can be obtained it SHALL write, under the same four conditions and once per torrent,
@@ -187,6 +189,11 @@ Where no collection function can be obtained it SHALL write, under the same four
 #### Scenario: Nothing is dialled
 - **WHEN** a measurement runs on a torrent whose queue holds peers
 - **THEN** the queue, `_peers` and `_numConns` of the torrent are unchanged and no `_drain` call was made
+
+
+#### Scenario: A viewer of another torrent waits
+- **WHEN** torrent A is paused with all four conditions true for A, and torrent B of the same worker has urgent missing pieces (first-frame wait or stall)
+- **THEN** `anyUnmetDemand()` returns `true` and no measurement runs for A
 
 ### Requirement: The measurement changes no behaviour
 With `measureDialQueue` installed, `_drain`, `addPeer`, `_queue.push`, `removePeer` and a peer's `destroy` SHALL do what they did without it:

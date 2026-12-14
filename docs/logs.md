@@ -147,6 +147,33 @@ ssh ha "sudo docker exec app_b34a1737_torrent_tv_proxy sh -c 'cat /data/client-2
 
 Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.js`.
 
+## Dial queue lines (torrent worker)
+
+Measurement of the address queue WebTorrent dials from (`torrent._queue`), by
+`services/torrent/dial-queue.js` (torrent-tv/meta#498, AC-1; how to read them:
+`openspec/changes/dial-queue-age-measure/design.md`, D8). They are in the proxy
+log beside the worker `memory:` line, and are written when that line is.
+
+- `memory: ... queue dials: taken T (connected C, connect timeout O, error E, dropped D, unsettled U), repeat R, address records A`:
+  counters of all measured torrents since each was added. `repeat` counts dials
+  of an address dialled before; `unsettled` is a dial still in progress.
+- `dial-queue: [<infohash8>] window <S>s: <N> dial(s) settled (...), <R> repeat; queue <Q>; ... dials <tokens>`:
+  the dials that ended in the last `S` seconds. A token is `age.since.before.code.dur`:
+  `age` ms in the queue, `since` ms since a source (tracker, DHT, PEX) last reported
+  the address (`-` when none did), `before` earlier dials of the address, `code` =
+  origin (`s` a source reported it, `r` WebTorrent re-added it after a close), transport
+  (`U` uTP, `T` TCP), outcome (`c` connected, `o` connect timeout, `e` error, `d` dropped
+  before any verdict), `dur` ms from the dial to its outcome. `resume +T s` marks a window
+  while a resume burst is open.
+- `dial-queue: [<infohash8>] resume: first piece after <G>s ...`, then `resume: connected count reached ...`
+  (or `the previous burst never reached ...`): a verified piece after the longest gap
+  between verified pieces so far, the connected count the torrent had before the gap, and
+  the time until it is back.
+- `dial-queue: [<infohash8>] heap per queued entry: <M> queued entries cloned, heap +<B> B ... = <per> B per entry ...`:
+  heap bytes of one queue entry from a controlled allocation, written each memory-line
+  write during a pause while the queue is not empty; `not measured` once per torrent where
+  no collection can be run.
+
 ## Quick triage
 
 - Rewind/seek bug (hold 0ms → 500): HA `hold ... failed after 0ms → 500` + `encode-run` lines for the same `<sessionId>`, and DO `client.log` `[client ...] fragLoadError / levelLoadError 500` for same `sn`.

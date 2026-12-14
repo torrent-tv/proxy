@@ -16,6 +16,7 @@ import path from "node:path";
 import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
 import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
+import { measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
 import { logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { demandProgress } from "./demand-progress.js";
@@ -2034,6 +2035,7 @@ export class TorrentPool {
           askedAgain: pieceTiming?.askedAgain ?? null, slowestBlockMs: pieceTiming?.slowestMs ?? null });
       }
       logger.info(`download ${label()} verified piece=${piece}${describePieceTiming(pieceTiming)}`);
+      noteVerifiedForDialQueue(torrent, { askedAgoMs: pieceTiming?.askedAgoMs ?? 0 });
     });
 
     // The first connected peer, said once, because the wait for it can BE the
@@ -2266,6 +2268,7 @@ export class TorrentPool {
                 });
                 limitDialsToConnectionLimit(addedReplacement);
                 dropRemovedPeersFromQueue(addedReplacement);
+                measureDialQueue(addedReplacement, { log: (line) => logger.info(line) });
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
               });
               return;
@@ -2328,6 +2331,8 @@ export class TorrentPool {
       // Before any peer is added: the peers come with discovery, after this line.
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);
+      // After the two wrappers above, so its `_drain` wrapper is the outermost (torrent-tv/meta#498).
+      measureDialQueue(added, { log: (line) => logger.info(line) });
       // Attached to what `add` returns, NOT inside its callback. That callback
       // is `torrent.once("ready")`, and for a magnet everything this watches
       // has already happened by then: peer discovery starts before the metadata

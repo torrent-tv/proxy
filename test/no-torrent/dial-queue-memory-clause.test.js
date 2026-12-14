@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describeQueueDials, fakeTorrent, measured, reportDialQueue, windowLines } from "./helpers/dial-queue-fakes.js";
 
-const CHECK = { todo: "AC-1", timeout: 10_000 };
+const CHECK = { timeout: 10_000 };
 
 const zero = "queue dials: taken 0 (connected 0, connect timeout 0, error 0, dropped 0, unsettled 0), repeat 0, address records 0";
 

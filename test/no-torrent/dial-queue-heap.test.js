@@ -16,7 +16,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { HASH8, fakeTorrent, linesWith, measureQueuedEntryHeap, measured, noteVerifiedForDialQueue, pushedPeer, reportDialQueue } from "./helpers/dial-queue-fakes.js";
 
-const CHECK = { todo: "AC-1", timeout: 10_000 };
+const CHECK = { timeout: 10_000 };
 
 /** A collector and a heap reader that record every call in `events` and read the heap from `values`, cycling. */
 function readings(values) {

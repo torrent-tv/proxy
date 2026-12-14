@@ -30,7 +30,7 @@ import {
   windowLines
 } from "./helpers/dial-queue-fakes.js";
 
-const CHECK = { todo: "AC-1", timeout: 10_000 };
+const CHECK = { timeout: 10_000 };
 
 /** The first-seen heap measurement is not what these checks are about: a fake collector keeps it off the real one. */
 const NO_HEAP = { collect: () => {}, heapUsed: () => 0 };

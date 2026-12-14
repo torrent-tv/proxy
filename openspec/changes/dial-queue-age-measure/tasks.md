@@ -141,11 +141,11 @@ New cases (names are the test writer's; each fixes one scenario of the specifica
 39. Records leave with the torrent (`dial-queue-memory-clause.test.js`, source text): `services/torrent/dial-queue.js` declares `const states = new WeakMap()`
     and no other module-level `new Map(` or `new Set(`.
 40. Wiring (`dial-queue-memory-clause.test.js`, source text): at both `client.add` sites the pool's `measureDialQueue(<name>, {` call contains
-    `viewerWaits: () => hasUnmetDemand(<name>)`, and `hasUnmetDemand` is imported from `./download/registry.js` (already, `torrent-pool.js:24`). The
+    `viewerWaits: () => hasUnmetDemand(<name>)`, and `hasUnmetDemand` is imported from `./download/registry.js` (already, `torrent-pool.js:24`). The (superseded by 1.6: `anyUnmetDemand()`)
     existing `{ log:` check at 80 characters keeps `log` first.
 
 `docs/logs.md` (dial-queue section) also changes with the implementation: the heap line is written "during a pause, while the queue is not empty and no viewer
-waits for bytes (`hasUnmetDemand` false)".
+waits for bytes (`hasUnmetDemand` false)". (superseded by 1.6: `anyUnmetDemand()`)
 
 ### 1.6 Round 3 after review of #96, round 2 (coordinator, 2026-12-14)
 
@@ -171,7 +171,7 @@ waits for bytes (`hasUnmetDemand` false)".
    (D2 item 1; `addPeer` no longer creates one), 2. the `addPeer` wrapper reads the clock before the call and, when the original returns `false` and
    the record exists, sets `reportedAt` (D2 item 2), 3. `measureDialQueue` takes `viewerWaits` and `writeHeap` tests the four conditions in D6's order
    with `viewerWaits` last (absent: waiting; throws: the `failed` line), 4. the JSDoc of `measureDialQueue`, `wrapAddPeer` and `reportDialQueue` says so;
-   in `torrent-pool.js` both `measureDialQueue(` calls get `viewerWaits: () => hasUnmetDemand(<torrent>)` after `log`; `docs/logs.md` as in 1.5.
+   in `torrent-pool.js` both `measureDialQueue(` calls get `viewerWaits: () => hasUnmetDemand(<torrent>)` after `log`; `docs/logs.md` as in 1.5. (superseded by 1.6: `anyUnmetDemand()`)
 - [x] 7. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
    Result (round 3, 2026-12-14): `bash scripts/check.sh guard` exit 0; `timeout 120 node --require ./test/no-torrent/support/refuse-torrent.cjs --test` on the four
    `dial-queue-*.test.js` files and `download-registry.test.js`: 82 tests, 82 pass, exit 0; on the 17 other `test/no-torrent` files importing `torrent-pool.js`, `worker.js` or

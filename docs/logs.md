@@ -171,7 +171,7 @@ when that line is; the `resume:` lines are not (see below).
 - `dial-queue: [<infohash8>] resume: first piece after <G>s ...`, then `resume: connected count reached ...`
   (or `the previous burst never reached ...`): a verified piece after the longest gap
   between verified pieces so far, the connected count the torrent had before the gap, and
-  the time until it is back. They are written from three places, not with the memory line:
+  the time until it is back. They are not written with the memory line:
   the pool's `verified` handler (the `first piece after` line and a `never reached` line);
   the `reached` line is written from the torrent's `_drain` wrapper, a dialled peer's
   `connect` event, the start of `noteVerifiedForDialQueue` and `openBurst`.

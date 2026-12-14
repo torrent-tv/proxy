@@ -68,7 +68,7 @@ The clock is an argument `now` (default `() => performance.now()`).
 
 ### D2. What is stamped, and how
 
-Per torrent, `measureDialQueue(torrent, { log, now })` (once per torrent, a `WeakSet` guard like
+Per torrent, `measureDialQueue(torrent, { log, now, collect, heapUsed })` (once per torrent, a `WeakSet` guard like
 `limitDialsToConnectionLimit`) installs:
 
 1. `torrent._queue.push`: an own-property wrapper on the array that records, in a `WeakMap<Peer, { at, origin }>`, the
@@ -86,7 +86,7 @@ Per torrent, `measureDialQueue(torrent, { log, now })` (once per torrent, a `Wea
 
 A dial taken is recorded as: `ageMs = takenAt - stamp.at` (null when the entry has no stamp), `before` = the number of
 earlier dials of this address in `addresses` (then incremented), `sinceReportMs = takenAt - reportedAt` (null when no
-source ever reported it), the `origin`, the transport (`peer.type`: `utpOutgoing` is `u`, `tcpOutgoing` is `t`), and
+source ever reported it), the `origin`, the transport (`peer.type`: `utpOutgoing` is `U`, `tcpOutgoing` is `T`), and
 `takenAt`.
 
 ### D3. How a dial's outcome is observed
@@ -116,7 +116,7 @@ age", which needs each dial's age. So:
   worker's `readExtra` (so it runs exactly when the memory line is written, fact 7, with no new timer) and writes one
   `dial-queue: ... window` line carrying the counts and all tokens, then empties the list. An empty window writes nothing.
 - Token: `age.since.before.code.dur` where `age` and `since` are integer milliseconds (`-` when null), `before` is the
-  count, `code` is three letters, origin (`s` or `r`) then transport (`u` or `t`) then outcome (`c`, `o`, `e`, `d`), and
+  count, `code` is three letters, origin (`s` or `r`) then transport (`U` or `T`) then outcome (`c`, `o`, `e`, `d`), and
   `dur` is `dialMs`. Example: `97412.10800123.2.rUo.5003`.
 - Size: at most 26 characters per token (two 8-digit numbers, one 2-digit, 3 letters, a 4-digit duration and separators).
   At the lower bound of fact 5 (23 800 per hour) that is 0.62 MB per hour, 9% of the 7.0 MB per hour of AC-3 run 2; for 3 h 5 min

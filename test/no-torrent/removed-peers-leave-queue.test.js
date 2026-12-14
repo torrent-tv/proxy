@@ -115,7 +115,7 @@ function setup(count, options) {
   return { torrent, clause, drainAll, originalRemovePeer };
 }
 
-test("removing the peer at the head of the queue leaves no connection unowned, and the next live peer is dialled", { timeout: 10_000, todo: "AC-2" }, () => {
+test("removing the peer at the head of the queue leaves no connection unowned, and the next live peer is dialled", { timeout: 10_000 }, () => {
   const { torrent, clause } = setup(3);
   const [head, next] = torrent._queue;
   torrent.removePeer(head);
@@ -124,7 +124,7 @@ test("removing the peer at the head of the queue leaves no connection unowned, a
   assert.equal(clause(), NONE);
 });
 
-test("removing a queued peer behind others, then draining the queue, leaves no connection unowned", { timeout: 10_000, todo: "AC-2" }, () => {
+test("removing a queued peer behind others, then draining the queue, leaves no connection unowned", { timeout: 10_000 }, () => {
   const { torrent, clause, drainAll } = setup(4);
   const removed = torrent._queue[2];
   torrent.removePeer(removed);
@@ -134,7 +134,7 @@ test("removing a queued peer behind others, then draining the queue, leaves no c
   assert.equal(torrent._queue.length, 0);
 });
 
-test("a peer removed by its id leaves the queue too", { timeout: 10_000, todo: "AC-2" }, () => {
+test("a peer removed by its id leaves the queue too", { timeout: 10_000 }, () => {
   const { torrent, clause, drainAll } = setup(3);
   const removed = torrent._queue[1];
   torrent.removePeer(removed.id);
@@ -143,7 +143,7 @@ test("a peer removed by its id leaves the queue too", { timeout: 10_000, todo: "
   assert.equal(removed.conn, null);
 });
 
-test("the removed peer is gone from the queue and the others keep their order", { timeout: 10_000, todo: "AC-2" }, () => {
+test("the removed peer is gone from the queue and the others keep their order", { timeout: 10_000 }, () => {
   const { torrent } = setup(4);
   const [a, b, c, d] = torrent._queue;
   torrent.paused = true; // removePeer's drain dials nothing, so the queue is what removal left
@@ -151,7 +151,7 @@ test("the removed peer is gone from the queue and the others keep their order", 
   assert.deepEqual(torrent._queue, [a, b, d]);
 });
 
-test("every removed peer leaves the queue, the live ones are dialled", { timeout: 10_000, todo: "AC-2" }, () => {
+test("every removed peer leaves the queue, the live ones are dialled", { timeout: 10_000 }, () => {
   const { torrent, clause, drainAll } = setup(6);
   const [p0, p1, p2, p3, p4, p5] = torrent._queue;
   torrent.paused = true; // each removePeer's own drain dials nothing, so all three are removed while queued
@@ -165,7 +165,7 @@ test("every removed peer leaves the queue, the live ones are dialled", { timeout
   assert.equal(clause(), NONE);
 });
 
-test("installing twice wraps removePeer once and the original runs once per call", { timeout: 10_000, todo: "AC-2" }, () => {
+test("installing twice wraps removePeer once and the original runs once per call", { timeout: 10_000 }, () => {
   const { torrent, clause, drainAll, originalRemovePeer } = setup(3, { dropTwice: true });
   assert.notEqual(torrent.removePeer, originalRemovePeer, "removePeer is wrapped");
   const wrapped = torrent.removePeer;
@@ -213,7 +213,7 @@ test("a live queued peer is still dialled by the drain", { timeout: 10_000 }, ()
 // WHY SOURCE-LEVEL: as in dials-against-limit.test.js, TorrentPool cannot be built here without
 // `new WebTorrent`, which the refuse-torrent guard makes throw. Every `client.add(` result is bound
 // to a name and that name is passed to dropRemovedPeersFromQueue, at the same sites as the dial limit.
-test("every client.add in torrent-pool.js passes its torrent to dropRemovedPeersFromQueue", { timeout: 10_000, todo: "AC-2" }, () => {
+test("every client.add in torrent-pool.js passes its torrent to dropRemovedPeersFromQueue", { timeout: 10_000 }, () => {
   const source = readFileSync(new URL("../../services/torrent/torrent-pool.js", import.meta.url), "utf8");
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
   assert.equal(adds.length, 2, "the ordinary add and the replacement add");

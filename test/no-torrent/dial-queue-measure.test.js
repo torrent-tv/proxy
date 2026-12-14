@@ -101,7 +101,7 @@ test("the origin of a push is not left at s after addPeer threw", CHECK, () => {
 /** The count the memory line prints for the address records of `torrent`. */
 const recordsOf = (torrent) => Number(/address records (\d+)$/.exec(describeQueueDials([torrent]))?.[1]);
 
-test("an address addPeer refuses while the torrent is paused makes no record, and its later dial has no time since a report", { ...CHECK, todo: "AC-1" }, () => {
+test("an address addPeer refuses while the torrent is paused makes no record, and its later dial has no time since a report", CHECK, () => {
   const { torrent, clock, lines } = measured();
   torrent.paused = true;
   assert.equal(torrent.addPeer("10.0.0.1:1", "tracker"), false);
@@ -118,7 +118,7 @@ test("an address addPeer refuses while the torrent is paused makes no record, an
   assert.deepEqual(allTokens(lines), [{ age: 0, since: null, before: 0, code: "ruc", dur: 0 }]);
 });
 
-test("an address of an invalid form makes no record", { ...CHECK, todo: "AC-1" }, () => {
+test("an address of an invalid form makes no record", CHECK, () => {
   const { torrent } = measured();
   assert.equal(torrent.addPeer("not an address", "tracker"), false);
   assert.equal(torrent._queue.length, 0);
@@ -127,7 +127,7 @@ test("an address of an invalid form makes no record", { ...CHECK, todo: "AC-1" }
   assert.equal(recordsOf(torrent), 1, "an accepted address has one");
 });
 
-test("a blocked address makes no record, and its later dial has no time since a report", { ...CHECK, todo: "AC-1" }, () => {
+test("a blocked address makes no record, and its later dial has no time since a report", CHECK, () => {
   const { torrent, clock, lines } = measured({ torrentOptions: { blocked: ["10.0.0.1"] } });
   assert.equal(torrent.addPeer("10.0.0.1:1", "tracker"), false);
   assert.equal(torrent._queue.length, 0);

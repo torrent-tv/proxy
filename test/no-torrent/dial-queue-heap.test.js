@@ -196,7 +196,7 @@ test("with no viewer waiting, the report measures only after a verified piece, a
   assert.equal(linesWith(context.lines, HEAP_LINE).length, 2);
 });
 
-test("while a viewer waits for the first frame the report takes no reading, and takes one when the viewer no longer waits", { ...CHECK, todo: "AC-1" }, () => {
+test("while a viewer waits for the first frame the report takes no reading, and takes one when the viewer no longer waits", CHECK, () => {
   let waits = true;
   const seen = [];
   const context = pausedTorrent({
@@ -221,7 +221,7 @@ test("while a viewer waits for the first frame the report takes no reading, and 
   assert.deepEqual(seen, [0, 0, 0], "no collection ran before the signal was read");
 });
 
-test("during a stall in playback the report takes no reading, and takes one when the viewer no longer waits", { ...CHECK, todo: "AC-1" }, () => {
+test("during a stall in playback the report takes no reading, and takes one when the viewer no longer waits", CHECK, () => {
   let waits = true;
   const context = pausedTorrent({ viewerWaits: () => waits });
   for (const at of [0, 200, 700]) {
@@ -242,7 +242,7 @@ test("during a stall in playback the report takes no reading, and takes one when
   assert.equal(linesWith(context.lines, HEAP_LINE).length, 1);
 });
 
-test("the signal is not read before any piece is verified, and is read once a piece is verified and the other conditions hold", { ...CHECK, todo: "AC-1" }, () => {
+test("the signal is not read before any piece is verified, and is read once a piece is verified and the other conditions hold", CHECK, () => {
   const context = pausedTorrent();
   context.clock.set(5000);
   reportDialQueue(context.torrent);
@@ -253,7 +253,7 @@ test("the signal is not read before any piece is verified, and is read once a pi
   assert.equal(context.signal.calls, 1, "the counting fake works: with every other condition true the signal is read once");
 });
 
-test("when measureDialQueue is given no viewerWaits, no reading is taken and no not-measured line is written", { ...CHECK, todo: "AC-1" }, () => {
+test("when measureDialQueue is given no viewerWaits, no reading is taken and no not-measured line is written", CHECK, () => {
   const context = pausedTorrent({ withoutSignal: true });
   noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
   context.clock.set(5000);
@@ -269,7 +269,7 @@ test("when measureDialQueue is given no viewerWaits, no reading is taken and no 
   assert.deepEqual(linesWith(noCollector.lines, HEAP_LINE), [], "no not-measured line either");
 });
 
-test("when the signal throws, no collection runs and the line says the reading failed with its message", { ...CHECK, todo: "AC-1" }, () => {
+test("when the signal throws, no collection runs and the line says the reading failed with its message", CHECK, () => {
   const context = pausedTorrent({
     viewerWaits: () => {
       throw new Error("x");
@@ -283,7 +283,7 @@ test("when the signal throws, no collection runs and the line says the reading f
   assert.deepEqual(linesWith(context.lines, HEAP_LINE), [`dial-queue: [${HASH8}] heap per queued entry: failed, x`]);
 });
 
-test("with no collector, the not-measured line waits for the viewer too, and is written once when no viewer waits", { ...CHECK, todo: "AC-1" }, () => {
+test("with no collector, the not-measured line waits for the viewer too, and is written once when no viewer waits", CHECK, () => {
   let waits = true;
   const context = pausedTorrent({ collect: null, viewerWaits: () => waits });
   noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });

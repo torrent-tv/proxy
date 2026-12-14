@@ -152,11 +152,14 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 Measurement of the address queue WebTorrent dials from (`torrent._queue`), by
 `services/torrent/dial-queue.js` (torrent-tv/meta#498, AC-1; how to read them:
 `openspec/changes/dial-queue-age-measure/design.md`, D8). They are in the proxy
-log beside the worker `memory:` line, and are written when that line is.
+log beside the worker `memory:` line. The `window` and `heap` lines are written
+when that line is; the `resume:` lines are not (see below).
 
 - `memory: ... queue dials: taken T (connected C, connect timeout O, error E, dropped D, unsettled U), repeat R, address records A`:
-  counters of all measured torrents since each was added. `repeat` counts dials
-  of an address dialled before; `unsettled` is a dial still in progress.
+  counters summed over the torrents live in the client at that moment, each since it was
+  added. A torrent removed from the client leaves the sum, so a counter can fall.
+  `repeat` counts dials of an address dialled before; `unsettled` is a dial taken and
+  not yet ended.
 - `dial-queue: [<infohash8>] window <S>s: <N> dial(s) settled (...), <R> repeat; queue <Q>; ... dials <tokens>`:
   the dials that ended in the last `S` seconds. A token is `age.since.before.code.dur`:
   `age` ms in the queue, `since` ms since a source (tracker, DHT, PEX) last reported
@@ -168,11 +171,17 @@ log beside the worker `memory:` line, and are written when that line is.
 - `dial-queue: [<infohash8>] resume: first piece after <G>s ...`, then `resume: connected count reached ...`
   (or `the previous burst never reached ...`): a verified piece after the longest gap
   between verified pieces so far, the connected count the torrent had before the gap, and
-  the time until it is back.
+  the time until it is back. They are written from three places, not with the memory line:
+  the pool's `verified` handler (the `first piece after` line and a `never reached` line),
+  the torrent's `_drain` wrapper and a dialled peer's `connect` event (the `reached` line).
 - `dial-queue: [<infohash8>] heap per queued entry: <M> queued entries cloned, heap +<B> B ... = <per> B per entry ...`:
-  heap bytes of one queue entry from a controlled allocation, written each memory-line
-  write during a pause while the queue is not empty; `not measured` once per torrent where
-  no collection can be run.
+  heap bytes of one queue entry from a controlled allocation, written at a memory-line
+  write when all four hold: a piece was verified, the time since the last verified piece
+  is longer than any earlier gap, the queue is not empty, and no viewer waits for bytes
+  (`hasUnmetDemand` of the torrent is false; it is true during the first-frame wait and a
+  stall). Where the signal is absent the heap is not read; where it throws the line
+  `heap per queued entry: failed, <message>` is written. `not measured` is written under
+  the same four conditions, once per torrent, where no collection can be run.
 
 ## Quick triage
 

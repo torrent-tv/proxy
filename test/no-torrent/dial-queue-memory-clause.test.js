@@ -99,6 +99,37 @@ test("torrent-pool.js installs the measurement after dropRemovedPeersFromQueue a
   }
 });
 
+/** The text of the call that opens at `from` (the index of `name(`), up to its matching closing parenthesis. */
+function callAt(source, from) {
+  let depth = 0;
+  for (let at = source.indexOf("(", from); at < source.length; at += 1) {
+    if (source[at] === "(") depth += 1;
+    if (source[at] === ")" && (depth -= 1) === 0) return source.slice(from, at + 1);
+  }
+  return source.slice(from);
+}
+
+test("torrent-pool.js hands each measurement the signal of whether a viewer waits for bytes of its torrent", { ...CHECK, todo: "AC-1" }, () => {
+  const source = read("services", "torrent", "torrent-pool.js");
+  assert.match(source, /import \{[^}]*\bhasUnmetDemand\b[^}]*\} from "\.\/download\/registry\.js"/);
+  const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
+  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  for (const name of adds) {
+    const start = source.indexOf(`measureDialQueue(${name},`);
+    assert.notEqual(start, -1, `${name} is measured`);
+    assert.match(callAt(source, start), new RegExp(`\\bviewerWaits:\\s*\\(\\)\\s*=>\\s*hasUnmetDemand\\(${name}\\)`), `${name} is measured with the demand signal`);
+  }
+});
+
+test("dial-queue.js keeps its records in a WeakMap of states and holds no other module-level Map or Set", CHECK, () => {
+  const code = readFileSync(new URL("../../services/torrent/dial-queue.js", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
+    .join("\n");
+  assert.match(code, /^const states = new WeakMap\(\)/m);
+  assert.doesNotMatch(code, /^(?:export\s+)?(?:const|let|var)\s[^;]*\bnew\s+(?:Map|Set)\s*\(/m, "a module-level Map or Set would keep addresses after their torrent is gone");
+});
+
 test("torrent-pool.js tells the measurement about every verified piece, with when the first block was asked", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   const start = source.indexOf('torrent.on("verified"');

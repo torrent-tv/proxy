@@ -98,16 +98,46 @@ test("the origin of a push is not left at s after addPeer threw", CHECK, () => {
   assert.deepEqual(allTokens(lines).map((token) => token.code), ["ruc"]);
 });
 
-test("an address refused by addPeer is still a report: the time of it counts for the next dial", CHECK, () => {
+/** The count the memory line prints for the address records of `torrent`. */
+const recordsOf = (torrent) => Number(/address records (\d+)$/.exec(describeQueueDials([torrent]))?.[1]);
+
+test("an address addPeer refuses while the torrent is paused makes no record, and its later dial has no time since a report", { ...CHECK, todo: "AC-1" }, () => {
   const { torrent, clock, lines } = measured();
   torrent.paused = true;
   assert.equal(torrent.addPeer("10.0.0.1:1", "tracker"), false);
+  assert.equal(recordsOf(torrent), 0, "a refused address has no record");
   clock.set(10_000);
   torrent.paused = false;
-  torrent._addPeer("10.0.0.1:1", "utp", "tracker");
+  torrent.holdDrain = true;
+  torrent._addPeer("10.0.0.1:1", "utp", "tracker"); // WebTorrent queues the same address outside addPeer
+  assert.equal(recordsOf(torrent), 1, "the queued address has its record from the push, before any dial");
+  torrent.holdDrain = false;
+  dial(torrent);
   peerOf(torrent, "10.0.0.1:1").onConnect();
   reportDialQueue(torrent);
-  assert.deepEqual(allTokens(lines), [{ age: 0, since: 10_000, before: 0, code: "ruc", dur: 0 }]);
+  assert.deepEqual(allTokens(lines), [{ age: 0, since: null, before: 0, code: "ruc", dur: 0 }]);
+});
+
+test("an address of an invalid form makes no record", { ...CHECK, todo: "AC-1" }, () => {
+  const { torrent } = measured();
+  assert.equal(torrent.addPeer("not an address", "tracker"), false);
+  assert.equal(torrent._queue.length, 0);
+  assert.equal(recordsOf(torrent), 0);
+  assert.equal(torrent.addPeer("10.0.0.2:2", "tracker"), true);
+  assert.equal(recordsOf(torrent), 1, "an accepted address has one");
+});
+
+test("a blocked address makes no record, and its later dial has no time since a report", { ...CHECK, todo: "AC-1" }, () => {
+  const { torrent, clock, lines } = measured({ torrentOptions: { blocked: ["10.0.0.1"] } });
+  assert.equal(torrent.addPeer("10.0.0.1:1", "tracker"), false);
+  assert.equal(torrent._queue.length, 0);
+  assert.equal(recordsOf(torrent), 0);
+  clock.set(10_000);
+  torrent._addPeer("10.0.0.1:1", "utp", "tracker"); // the blocklist is checked in addPeer only (lib/torrent.js:1058)
+  peerOf(torrent, "10.0.0.1:1").onConnect();
+  reportDialQueue(torrent);
+  assert.equal(recordsOf(torrent), 1);
+  assert.deepEqual(allTokens(lines), [{ age: 0, since: null, before: 0, code: "ruc", dur: 0 }]);
 });
 
 test("a duplicate addPeer of an address already in _peers updates the report time and queues nothing", CHECK, () => {
@@ -123,6 +153,31 @@ test("a duplicate addPeer of an address already in _peers updates the report tim
   peerOf(torrent, "10.0.0.1:1").onConnect();
   reportDialQueue(torrent);
   assert.deepEqual(allTokens(lines), [{ age: 900, since: 400, before: 0, code: "suc", dur: 0 }]);
+});
+
+test("addPeer refused while the torrent is paused moves the report time of an address that has a record", CHECK, () => {
+  const { torrent, clock, lines } = measured();
+  torrent.addPeer("10.0.0.1:1", "tracker"); // reported at 0 and dialled at once
+  peerOf(torrent, "10.0.0.1:1").destroy(); // dropped, so the address is no longer in _peers
+  clock.set(500);
+  torrent.paused = true;
+  const inner = torrent._addPeer;
+  torrent._addPeer = function slowAddPeer(...args) {
+    clock.advance(50); // the report time is the clock at the call of addPeer, not at its return
+    return inner.apply(this, args);
+  };
+  assert.equal(torrent.addPeer("10.0.0.1:1", "dht"), false);
+  torrent._addPeer = inner;
+  assert.equal(recordsOf(torrent), 1, "no record is added");
+  clock.set(900);
+  torrent.paused = false;
+  torrent._addPeer("10.0.0.1:1", "utp", "tracker");
+  peerOf(torrent, "10.0.0.1:1").onConnect();
+  reportDialQueue(torrent);
+  assert.deepEqual(allTokens(lines), [
+    { age: 0, since: 0, before: 0, code: "sud", dur: 0 },
+    { age: 0, since: 400, before: 1, code: "ruc", dur: 0 }
+  ]);
 });
 
 /** The same calls on a torrent, as they come from WebTorrent; what each returns is kept. */

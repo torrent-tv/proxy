@@ -160,20 +160,31 @@ test("an empty queue returns null and runs no collection", CHECK, () => {
 
 const HEAP_LINE = "heap per queued entry:";
 
-/** A measured torrent with `queued` entries held in the queue, a fake collector, and a hand-moved clock. */
-function pausedTorrent({ queued = 4, values = [1_000_000, 1_000_040, 1_004_760], collect } = {}) {
+/**
+ * A measured torrent with `queued` entries held in the queue, a fake collector, a hand-moved clock and a fake `viewerWaits`
+ * (default: no viewer waits). `viewerWaits` is called through a counter; `withoutSignal` builds the measurement with no `viewerWaits`.
+ */
+function pausedTorrent({ queued = 4, values = [1_000_000, 1_000_040, 1_004_760], collect, viewerWaits = () => false, withoutSignal = false } = {}) {
   const fakes = readings(values);
-  const context = measured({ measureOptions: { collect: collect === undefined ? fakes.collect : collect, heapUsed: fakes.heapUsed } });
+  const signal = { calls: 0 };
+  const measureOptions = { collect: collect === undefined ? fakes.collect : collect, heapUsed: fakes.heapUsed };
+  if (!withoutSignal) {
+    measureOptions.viewerWaits = () => {
+      signal.calls += 1;
+      return viewerWaits();
+    };
+  }
+  const context = measured({ measureOptions });
   context.torrent.holdDrain = true;
   for (let i = 0; i < queued; i += 1) context.torrent.addPeer(`10.0.0.${i + 1}:${i + 1}`, "tracker");
-  return { ...context, ...fakes, collections: () => fakes.events.filter((event) => event === "collect").length };
+  return { ...context, ...fakes, signal, collections: () => fakes.events.filter((event) => event === "collect").length };
 }
 
-test("the report measures only after a verified piece, and then in every call of the pause", CHECK, () => {
-  const context = pausedTorrent();
+test("with no viewer waiting, the report measures only after a verified piece, and then in every call of the pause", CHECK, () => {
+  const context = pausedTorrent({ viewerWaits: () => false });
   context.clock.set(5000);
   reportDialQueue(context.torrent);
-  assert.equal(context.collections(), 0, "no piece was ever verified: the wait for the first frame");
+  assert.equal(context.collections(), 0, "no piece was ever verified");
   assert.deepEqual(linesWith(context.lines, HEAP_LINE), []);
   noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
   context.clock.set(5001);
@@ -183,6 +194,108 @@ test("the report measures only after a verified piece, and then in every call of
   reportDialQueue(context.torrent);
   assert.equal(context.collections(), 6, "each call in the pause takes a reading");
   assert.equal(linesWith(context.lines, HEAP_LINE).length, 2);
+});
+
+test("while a viewer waits for the first frame the report takes no reading, and takes one when the viewer no longer waits", { ...CHECK, todo: "AC-1" }, () => {
+  let waits = true;
+  const seen = [];
+  const context = pausedTorrent({
+    viewerWaits: () => {
+      seen.push(context.events.length); // what ran before the signal was read in this call
+      return waits;
+    }
+  });
+  noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
+  context.clock.set(5000);
+  reportDialQueue(context.torrent);
+  context.clock.set(5001);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 0);
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), []);
+  assert.equal(context.signal.calls, 2, "the signal was read in each call: every cheaper condition holds");
+  waits = false;
+  context.clock.set(5002);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 3);
+  assert.equal(linesWith(context.lines, HEAP_LINE).length, 1);
+  assert.deepEqual(seen, [0, 0, 0], "no collection ran before the signal was read");
+});
+
+test("during a stall in playback the report takes no reading, and takes one when the viewer no longer waits", { ...CHECK, todo: "AC-1" }, () => {
+  let waits = true;
+  const context = pausedTorrent({ viewerWaits: () => waits });
+  for (const at of [0, 200, 700]) {
+    context.clock.set(at);
+    noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 }); // gaps of 0.2 s and 0.5 s
+  }
+  context.clock.set(5700); // 5 s without a piece: longer than the longest gap, 0.5 s
+  reportDialQueue(context.torrent);
+  context.clock.set(5701);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 0);
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), []);
+  assert.equal(context.signal.calls, 2, "the signal was read in each call of the stall");
+  waits = false;
+  context.clock.set(5702);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 3);
+  assert.equal(linesWith(context.lines, HEAP_LINE).length, 1);
+});
+
+test("the signal is not read before any piece is verified, and is read once a piece is verified and the other conditions hold", { ...CHECK, todo: "AC-1" }, () => {
+  const context = pausedTorrent();
+  context.clock.set(5000);
+  reportDialQueue(context.torrent);
+  assert.equal(context.signal.calls, 0, "no piece was ever verified");
+  noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
+  context.clock.set(10_000);
+  reportDialQueue(context.torrent);
+  assert.equal(context.signal.calls, 1, "the counting fake works: with every other condition true the signal is read once");
+});
+
+test("when measureDialQueue is given no viewerWaits, no reading is taken and no not-measured line is written", { ...CHECK, todo: "AC-1" }, () => {
+  const context = pausedTorrent({ withoutSignal: true });
+  noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
+  context.clock.set(5000);
+  reportDialQueue(context.torrent);
+  context.clock.set(6000);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 0, "no viewerWaits means a viewer waits");
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), []);
+  const noCollector = pausedTorrent({ withoutSignal: true, collect: null });
+  noteVerifiedForDialQueue(noCollector.torrent, { askedAgoMs: 0 });
+  noCollector.clock.set(5000);
+  reportDialQueue(noCollector.torrent);
+  assert.deepEqual(linesWith(noCollector.lines, HEAP_LINE), [], "no not-measured line either");
+});
+
+test("when the signal throws, no collection runs and the line says the reading failed with its message", { ...CHECK, todo: "AC-1" }, () => {
+  const context = pausedTorrent({
+    viewerWaits: () => {
+      throw new Error("x");
+    }
+  });
+  noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
+  context.clock.set(5000);
+  reportDialQueue(context.torrent);
+  assert.equal(context.collections(), 0);
+  assert.deepEqual(context.events, [], "the heap was not read");
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), [`dial-queue: [${HASH8}] heap per queued entry: failed, x`]);
+});
+
+test("with no collector, the not-measured line waits for the viewer too, and is written once when no viewer waits", { ...CHECK, todo: "AC-1" }, () => {
+  let waits = true;
+  const context = pausedTorrent({ collect: null, viewerWaits: () => waits });
+  noteVerifiedForDialQueue(context.torrent, { askedAgoMs: 0 });
+  context.clock.set(5000);
+  reportDialQueue(context.torrent);
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), [], "a viewer waits: no line");
+  waits = false;
+  context.clock.set(6000);
+  reportDialQueue(context.torrent);
+  context.clock.set(7000);
+  reportDialQueue(context.torrent);
+  assert.deepEqual(linesWith(context.lines, HEAP_LINE), [`dial-queue: [${HASH8}] heap per queued entry: not measured, no way to run a collection here`]);
 });
 
 test("the report does not measure while the open gap is not longer than the longest gap so far", CHECK, () => {
@@ -195,6 +308,7 @@ test("the report does not measure while the open gap is not longer than the long
   context.clock.set(200); // the open gap equals the longest
   reportDialQueue(context.torrent);
   assert.equal(context.collections(), 0, "data is flowing");
+  assert.equal(context.signal.calls, 0, "the signal is not read while the open gap is not longer than the longest");
   context.clock.set(201);
   reportDialQueue(context.torrent);
   assert.equal(context.collections(), 3, "the open gap is longer than any before");
@@ -206,6 +320,7 @@ test("the report does not measure with an empty queue", CHECK, () => {
   context.clock.set(5000);
   reportDialQueue(context.torrent);
   assert.equal(context.collections(), 0);
+  assert.equal(context.signal.calls, 0, "the signal is not read for an empty queue");
   context.torrent.addPeer("10.0.0.9:9", "tracker");
   reportDialQueue(context.torrent);
   assert.equal(context.collections(), 3, "with one queued entry the same call measures");

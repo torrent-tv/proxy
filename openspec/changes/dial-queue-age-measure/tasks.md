@@ -89,7 +89,7 @@ Before the code exists each test fails with the import of `services/torrent/dial
    added: the origin flag is cleared when `addPeer` throws; an address `addPeer` refuses is still a report; a peer pushed by hand is stamped `r`;
    the readings and the clones come in the order of D6; the heap reading starts no timer; the clones are released; the window counts and error
    codes belong to their own window; an error that only mentions a timeout is `e`; `describeQueueDials` writes nothing and measures no heap.
-2. Where the specification is silent the tests fix this reading, for the specification's author to confirm or change:
+2. Where the specification was silent the tests fix this reading; the coordinator confirmed 1-3 into the specs and design (2026-12-14):
    1. `measureDialQueue(torrent, { log, now, collect, heapUsed })` also takes `collect` and `heapUsed`, which `reportDialQueue` hands to
       `measureQueuedEntryHeap`; `collect: null` means no collection function can be obtained (the `not measured` line); `undefined` means the default
       collector of D6. Without this the heap line and its triggers cannot be checked with fakes.

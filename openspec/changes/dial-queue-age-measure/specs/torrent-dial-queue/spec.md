@@ -1,12 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Every address pushed to the dial queue is stamped
-`measureDialQueue(torrent, { log, now })` SHALL, once per torrent, wrap `torrent._queue.push` so that each pushed
+`measureDialQueue(torrent, { log, now, collect, heapUsed })` SHALL, once per torrent, wrap `torrent._queue.push` so that each pushed
 peer gets the clock reading `now()` at the push and an origin: `s` when the push happens inside a call of
 `torrent.addPeer` (a source reported the address), otherwise `r` (WebTorrent re-added it after a close). It SHALL also
 wrap `torrent.addPeer` so that, for a string address, the time of the report is kept per address, whether or not the
 address is accepted. Calling `measureDialQueue` again on the same torrent SHALL change nothing. The wrappers SHALL
-call the original and return its result unchanged; the order of the queue SHALL be unchanged.
+call the original and return its result unchanged; the order of the queue SHALL be unchanged. `collect` and `heapUsed` are kept
+for `reportDialQueue`, which hands them to `measureQueuedEntryHeap`: `collect` left `undefined` means the default collector of
+design D6 and `heapUsed` left `undefined` means `v8.getHeapStatistics().used_heap_size`; `collect: null` means no collection
+function can be obtained, and the `not measured` line is written.
 
 #### Scenario: A source reports an address
 - **WHEN** `addPeer("1.2.3.4:5000", "tracker")` is called and the address is queued
@@ -26,7 +29,7 @@ was at the head of the queue before the call, and was not `destroyed` before it,
 at the connection limit, a drain that returns early, an empty queue and a head that was destroyed SHALL record nothing.
 A dial taken SHALL record: the queue age (the clock at the take minus the push stamp, absent without a stamp), the number
 of earlier dials of the same address, the time since a source last reported the address (absent when none did), the origin,
-the transport (`u` for `utpOutgoing`, `t` for `tcpOutgoing`) and the time of the take.
+the transport (`U` for `utpOutgoing`, `T` for `tcpOutgoing`) and the time of the take.
 
 #### Scenario: A held-back drain
 - **WHEN** the connection limit holds the drain back
@@ -70,12 +73,12 @@ then, when <E> is above 0, `; error codes <CODE> <n>, ...` (codes in order of fi
 `; resume +<T>s`, then `; dials ` and one token per settled dial in the order they settled, separated by one space. `S` and `T` are
 seconds with one decimal; `<R>` counts settled dials with at least one earlier dial of the address; `<Q>` is the queue length when
 the line is written. A token is `age.since.before.code.dur`: `age` and `since` in integer milliseconds or `-` when absent, `before`
-the count, `code` three letters (origin `s` or `r`, transport `u` or `t`, outcome `c`, `o`, `e` or `d`), `dur` integer milliseconds.
+the count, `code` three letters (origin `s` or `r`, transport `U` or `T`, outcome `c`, `o`, `e` or `d`), `dur` integer milliseconds.
 When no dial settled, nothing is written.
 
 #### Scenario: Two dials settled
-- **WHEN** one dial connected (queue age 93412 ms, reported 10800123 ms before, no earlier dial, origin `s`, uTP, 412 ms) and one timed out (queue age 1500 ms, never reported, one earlier dial, origin `r`, TCP, 5003 ms) before a line
-- **THEN** the line holds `2 dial(s) settled (connected 1, connect timeout 1, error 0, dropped 0), 1 repeat`, and ends `dials 93412.10800123.0.sUc.412 1500.-.1.rTo.5003`
+- **WHEN** one dial connected (queue age 93412 ms, reported 93412 ms before (origin `s`: the report and the push are one clock reading), no earlier dial, origin `s`, uTP, 412 ms) and one timed out (queue age 1500 ms, never reported, one earlier dial, origin `r`, TCP, 5003 ms) before a line
+- **THEN** the line holds `2 dial(s) settled (connected 1, connect timeout 1, error 0, dropped 0), 1 repeat`, and ends `dials 93412.93412.0.sUc.412 1500.-.1.rTo.5003`
 
 #### Scenario: Nothing settled
 - **WHEN** no dial settled since the previous call

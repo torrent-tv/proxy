@@ -14,7 +14,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { describeQueueDials, fakeTorrent, measured, reportDialQueue, windowLines } from "./helpers/dial-queue-fakes.js";
+import { describeQueueDials, describeQueueReAdds, fakeTorrent, fireReAdds, limited, measured, reportDialQueue, windowLines } from "./helpers/dial-queue-fakes.js";
 
 const CHECK = { timeout: 10_000 };
 
@@ -79,6 +79,66 @@ test("the clause reads counters only: it writes nothing, measures no heap and le
   assert.equal(describeQueueDials([torrent]), clause, "a window line does not reset the totals");
 });
 
+// ---------------------------------------------------------------- the `queue re-adds:` clause (meta#498, AC-3)
+
+/**
+ * A limited torrent after `admitted` re-adds that WebTorrent's original made and `refused` that were refused.
+ * A re-add of an address no source reported (`_addPeer` outside `addPeer`, `retries` 0) that times out is a failed
+ * TCP fallback: the re-add the close handler makes after it is refused. Each such address adds one admitted
+ * re-add (its own call) and one refusal.
+ */
+function torrentWithReAdds({ admitted, refused }) {
+  const { torrent } = limited();
+  for (let index = 0; index < refused; index += 1) {
+    const addr = `10.9.0.${index + 1}:6881`;
+    torrent._addPeer(addr, "tcp", "pex");
+    torrent._peers.get(addr).destroy(new Error("connect timeout"));
+    fireReAdds(torrent);
+  }
+  for (let index = 0; index < admitted - refused; index += 1) torrent._addPeer(`10.8.0.${index + 1}:6881`, "tcp", "pex");
+  return torrent;
+}
+
+test("the re-add clause sums admitted and refused over two torrents", { ...CHECK, todo: "AC-3" }, () => {
+  const first = torrentWithReAdds({ admitted: 5, refused: 2 });
+  const second = torrentWithReAdds({ admitted: 1, refused: 0 });
+  assert.equal(describeQueueReAdds([first]), "queue re-adds: admitted 5, refused 2");
+  assert.equal(describeQueueReAdds([second]), "queue re-adds: admitted 1, refused 0");
+  assert.equal(describeQueueReAdds([first, second]), "queue re-adds: admitted 6, refused 2");
+});
+
+test("the re-add clause is 0 and 0 with no torrent, with a torrent never measured and with a measured torrent that re-added nothing", { ...CHECK, todo: "AC-3" }, () => {
+  const zeroReAdds = "queue re-adds: admitted 0, refused 0";
+  assert.equal(describeQueueReAdds([]), zeroReAdds);
+  assert.equal(describeQueueReAdds([fakeTorrent()]), zeroReAdds);
+  assert.equal(describeQueueReAdds([measured().torrent]), zeroReAdds);
+  assert.equal(describeQueueReAdds([limited().torrent]), zeroReAdds);
+  const { torrent } = limited();
+  torrent._addPeer("10.7.0.1:6881", "utp", "dht");
+  assert.notEqual(describeQueueReAdds([torrent]), zeroReAdds, "a limited torrent with a re-add is counted");
+});
+
+test("the re-add clause counts a refusal in refused only and a report in neither", { ...CHECK, todo: "AC-3" }, () => {
+  const { torrent } = limited();
+  torrent.addPeer("10.7.0.2:6881", "tracker");
+  assert.equal(describeQueueReAdds([torrent]), "queue re-adds: admitted 0, refused 0");
+  torrent._addPeer("10.7.0.3:6881", "tcp", "pex");
+  torrent._peers.get("10.7.0.3:6881").destroy(new Error("connect timeout"));
+  fireReAdds(torrent);
+  assert.equal(describeQueueReAdds([torrent]), "queue re-adds: admitted 1, refused 1");
+});
+
+test("the re-add clause reads counters only: it writes nothing and does not change the dials clause", { ...CHECK, todo: "AC-3" }, () => {
+  const { torrent, lines } = limited();
+  torrent._addPeer("10.7.0.4:6881", "utp", "dht");
+  const dials = describeQueueDials([torrent]);
+  const clause = describeQueueReAdds([torrent]);
+  assert.equal(clause, "queue re-adds: admitted 1, refused 0");
+  assert.equal(describeQueueReAdds([torrent]), clause);
+  assert.equal(describeQueueDials([torrent]), dials);
+  assert.deepEqual(lines, []);
+});
+
 // ---------------------------------------------------------------- wiring, read from the source text
 
 const read = (...path) => readFileSync(new URL(`../../${path.join("/")}`, import.meta.url), "utf8");
@@ -108,6 +168,20 @@ function callAt(source, from) {
   }
   return source.slice(from);
 }
+
+test("torrent-pool.js limits the re-add rounds of the torrent right after it measures it, at both client.add sites", { ...CHECK, todo: "AC-3" }, () => {
+  const source = read("services", "torrent", "torrent-pool.js");
+  assert.match(source, /import \{[^}]*\blimitReAddRounds\b[^}]*\} from "\.\/dial-queue\.js"/);
+  const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
+  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  for (const name of adds) {
+    const start = source.indexOf(`measureDialQueue(${name},`);
+    assert.notEqual(start, -1, `${name} is measured`);
+    const afterMeasure = source.slice(start + callAt(source, start).length);
+    assert.match(afterMeasure, new RegExp(`^;\\s*(?:\\/\\/[^\\n]*\\n\\s*)*limitReAddRounds\\(${name}\\)`), `${name} is limited straight after it is measured`);
+  }
+  assert.equal(source.split("limitReAddRounds(").length - 1, 2, "no other call");
+});
 
 test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", { ...CHECK }, () => {
   const source = read("services", "torrent", "torrent-pool.js");
@@ -150,6 +224,18 @@ test("the worker's memory line reports the dial queue of every torrent and appen
   const queue = body.indexOf("describeQueueDials(pool.client?.torrents ?? [])");
   assert.ok(dials !== -1, "the dials clause is still there");
   assert.ok(queue > dials, "the queue dials clause follows the dials clause");
+});
+
+test("the worker's memory line appends the re-adds clause straight after the queue dials clause", { ...CHECK, todo: "AC-3" }, () => {
+  const source = read(...WORKER);
+  assert.match(source, /import \{[^}]*\bdescribeQueueReAdds\b[^}]*\} from "\.\.\/dial-queue\.js"/);
+  const start = source.indexOf("readExtra:");
+  assert.notEqual(start, -1);
+  const body = source.slice(start, source.indexOf("scope:", start));
+  assert.match(
+    body,
+    /describeQueueDials\(pool\.client\?\.torrents \?\? \[\]\),\s*describeQueueReAdds\(pool\.client\?\.torrents \?\? \[\]\)\s*\]\.filter\(Boolean\)/
+  );
 });
 
 test("the dial queue module imports nothing from WebTorrent", CHECK, () => {

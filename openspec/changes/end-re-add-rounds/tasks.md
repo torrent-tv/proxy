@@ -56,6 +56,70 @@ In `dial-queue-memory-clause.test.js`: the clause scenarios of `specs/worker-mem
 `T` = the longest passing local run of these files plus its start, from the test writer's first run. The full suite only with the
 owner's permission given in chat for that run. Mutation testing on the new and changed tests only (test writer).
 
+### 1.4 Test plan
+
+Four parts, skill `writing-tests`. Case numbers are those of 1.2; "AC-2" and "AC-3" are the `todo` marks.
+
+**1. Scope and risk**
+
+1. Files in scope and their tests:
+   1. `services/torrent/dial-queue.js` (`limitReAddRounds`, `describeQueueReAdds`, the round end in `settle`):
+      `test/no-torrent/dial-queue-re-add-rounds.test.js` (new, 31 tests, 28 marked) and the clause cases of
+      `test/no-torrent/dial-queue-memory-clause.test.js` (4 marked).
+   2. `services/torrent/torrent-pool.js` (two calls) and `services/torrent/worker/worker.js` (the clause): source-text cases of
+      `dial-queue-memory-clause.test.js` (2 marked), as the existing wiring cases there.
+   3. Fakes: `test/no-torrent/helpers/dial-queue-fakes.js` gains the copy of the close handler `lib/torrent.js:2122-2150`, `retries`
+      (`lib/peer.js:59`), `onHandshake` (`lib/peer.js:231`), `close` after `removePeer` (`lib/peer.js:304`, `lib/torrent.js:1230-1231`),
+      `_isIPv4` in `addPeer` (`lib/torrent.js:1065`), `fireReAdds`, `limited`.
+2. Files out of scope: `docs/logs.md` and the `dial-queue-age-measure` change (text, checked by review); `dial-queue-measure`,
+   `-heap`, `-resume` tests (unchanged behaviour of the measurement, run beside as 1.3 says); a real WebTorrent, socket, timer, DHT or
+   tracker (never started here, `AGENTS.md` "CRITICAL SAFETY REQUIREMENT"); the field result of AC-2 and AC-3 (section 3, on the host).
+3. Depth per risk area:
+   1. The refusal rule and the round end (high: a wrong rule starves the connection count of a viewer): every case of part 3.
+   2. The pass-through of every other `_addPeer` call (high: it runs on every peer WebTorrent adds): every case of part 3.
+   3. The counters and the memory line clause (low): the scenarios of `specs/worker-memory-line` and one negative each.
+   4. The pool and worker wiring (low): the source-text cases; touches torrent startup only as text, nothing is started.
+
+**2. Types and levels**
+
+1. Unit, with fakes of the torrent, its peers and the clock; all AC-2 and AC-3 checks at this level, because the rule is a function of
+   the call sequence of one torrent and the unit level shows it exactly. Integration and end-to-end only on the host (section 3).
+2. Command (the one of 1.3):
+   `timeout 120 node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/dial-queue-re-add-rounds.test.js test/no-torrent/dial-queue-measure.test.js test/no-torrent/dial-queue-memory-clause.test.js`.
+   120 s is the owner-set limit of the brief; the run of the three files took 0.2 s on the test writer's first run.
+
+**3. Case coverage**
+
+1. Positive: a whole round of a reported address is admitted (3 retries and the fallback); a peer that connects is re-added across
+   rounds, with or without a handshake; a report after the round end starts a new round with a fresh record (origin `s`, `before` 0).
+2. Negative: the re-add after a fallback that timed out or errored is refused (`null`, nothing queued, `_peers` and record gone,
+   `refused` 1); a fallback dialled later from the queue ends the round the same way; an IPv6 address likewise; a fallback that
+   timed out after earlier connects likewise; 200 addresses whose dials all time out leave no peer, queue entry, timer or record.
+3. Not a round end: a reported peer's timeout, a retry (`retries` 2) failing, a retry dialled inside `_addPeer` before `retries`
+   is set, a retry dialled later from the queue, a reported peer dialled later from the queue, a fallback dropped with no error, a dial that connected (clears the round end).
+4. Boundaries: a report after the fallback was taken but before it timed out lets the re-add through; a report taken before the
+   fallback does not; a report between the timeout and the re-add passes the waiting re-add with the record kept; the refusal of one
+   address leaves another in its round; installing twice counts one refusal; a torrent not measured gets no wrapper.
+5. Pass-through (stub original): arguments and `this` forwarded, result returned, `null` not counted, a call inside `addPeer` and a
+   non-string call untouched; the same script on a torrent with and without the wrapper gives the same queue, dials and answers.
+6. The installed WebTorrent: its two sources are read as text and the three properties asserted; the check is run on six mutated
+   copies of the text and must fail on each.
+7. Not covered, with the reason: a report and a round end in the same millisecond (the requirement says "no report time later than
+   it", design D1 says `reportedAt < roundEndedAt`; the cases keep the two at different times, see the report to the coordinator);
+   a handshake-stage failure after a connect (out of scope in the proposal); the number of `_addPeer` calls other than string ones
+   in `admitted` (the spec counts re-adds only).
+
+**4. Rules and exit**
+
+1. Every new test marked `todo` fails before the code exists, for the reason of its AC: 34 marked tests fail on the command of part 2.
+   32 end on the missing refusal or the missing `queue re-adds:` clause (`describeQueueReAdds` returns undefined: the counters are
+   the only place an admitted re-add is visible), 2 on the missing calls in `torrent-pool.js` and `worker.js`.
+   The 3 unmarked new tests pass now: the check of the installed WebTorrent, its own mutation check, and the control that the same
+   script without the wrapper keeps 200 addresses cycling (it proves the 200-address case is not vacuous).
+2. Deterministic: a hand-moved clock, re-add timers run by hand (`fireReAdds`), no real timer, socket or file outside the
+   repository sources and `node_modules/webtorrent/lib`; each test has the runner `timeout` of 10 s as a backstop.
+3. Exit: `npm test` (lint plus every `no-torrent` test) in the repository; the implementer's code commit makes it pass.
+
 ## 2. Implementation (implementer)
 
 - [ ] 1. `services/torrent/dial-queue.js`:

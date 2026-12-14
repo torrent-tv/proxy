@@ -83,9 +83,11 @@ its first argument is a string and no wrapped `addPeer` call is on the stack (th
 For a re-add of address `A` it reads `A`'s record and refuses when the torrent is neither destroyed nor paused, `_peers` has no
 entry for `A`, `roundEndedAt` is set and no source reported `A` after it (`reportedAt === null || reportedAt < roundEndedAt`).
 The first three conditions keep the refusal to calls WebTorrent would accept: `_addPeer` itself refuses a destroyed or paused
-torrent and an address `_peers` holds (`lib/torrent.js` 1076-1120). A second chain of `A` exists when a source report is
-accepted during a reconnect wait; its peer is in `_peers` while queued or dialling, so the first chain's re-add passes through
-and `A`'s record stays (review of torrent-tv/proxy#97, finding 1). A re-add of an address with no record passes through. A refusal returns `null` without calling the original, deletes `A`'s
+torrent and an address `_peers` holds (`lib/torrent.js` 1076-1120). The wrapper leaves those calls to WebTorrent, so the
+refusal count and the address's record follow only re-adds that would start a round (review of torrent-tv/proxy#97,
+finding 1). With the close handler and reports alone, a second peer of `A` in `_peers` after `A`'s round end is not reached
+(test writer, round 2): two interleaved chains end with one refused and the other passed through with no record; the
+`_peers` condition is kept because it costs one lookup and matches `_addPeer`'s own guard. A re-add of an address with no record passes through. A refusal returns `null` without calling the original, deletes `A`'s
 record, and counts one `refused`. Otherwise it calls the original and returns its result; a non-null result counts one
 `admitted`. Reports and anything that is not a string go to the original untouched.
 

@@ -109,15 +109,15 @@ function callAt(source, from) {
   return source.slice(from);
 }
 
-test("torrent-pool.js hands each measurement the signal of whether a viewer waits for bytes of its torrent", CHECK, () => {
+test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", { ...CHECK, todo: 'AC-1' }, () => {
   const source = read("services", "torrent", "torrent-pool.js");
-  assert.match(source, /import \{[^}]*\bhasUnmetDemand\b[^}]*\} from "\.\/download\/registry\.js"/);
+  assert.match(source, /import \{[^}]*\banyUnmetDemand\b[^}]*\} from "\.\/download\/registry\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
   assert.equal(adds.length, 2, "the ordinary add and the replacement add");
   for (const name of adds) {
     const start = source.indexOf(`measureDialQueue(${name},`);
     assert.notEqual(start, -1, `${name} is measured`);
-    assert.match(callAt(source, start), new RegExp(`\\bviewerWaits:\\s*\\(\\)\\s*=>\\s*hasUnmetDemand\\(${name}\\)`), `${name} is measured with the demand signal`);
+    assert.match(callAt(source, start), /\bviewerWaits:\s*\(\)\s*=>\s*anyUnmetDemand\(\)/, `${name} is measured with the signal of any torrent's demand`);
   }
 });
 

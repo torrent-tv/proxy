@@ -1,15 +1,21 @@
 ## ADDED Requirements
 
 ### Requirement: Every address pushed to the dial queue is stamped
-`measureDialQueue(torrent, { log, now, collect, heapUsed })` SHALL, once per torrent, wrap `torrent._queue.push` so that each pushed
+`measureDialQueue(torrent, { log, now, collect, heapUsed, viewerWaits })` SHALL, once per torrent, wrap `torrent._queue.push` so that each pushed
 peer gets the clock reading `now()` at the push and an origin: `s` when the push happens inside a call of
 `torrent.addPeer` (a source reported the address), otherwise `r` (WebTorrent re-added it after a close). It SHALL also
-wrap `torrent.addPeer` so that, for a string address, the time of the report is kept per address, whether or not the
-address is accepted. Calling `measureDialQueue` again on the same torrent SHALL change nothing. The wrappers SHALL
-call the original and return its result unchanged; the order of the queue SHALL be unchanged. `collect` and `heapUsed` are kept
-for `reportDialQueue`, which hands them to `measureQueuedEntryHeap`: `collect` left `undefined` means the default collector of
+wrap `torrent.addPeer`. An address SHALL get a record (its dial count and the time a source last reported it) only when WebTorrent accepted it:
+the record is created when a peer with a string address is pushed to the queue, with the push time as the report time for origin `s` and no report time
+for origin `r`; the same address dialled from an entry queued before the install gets its record at the dial. A call of `addPeer` with a string
+address that WebTorrent refuses (an invalid address, a blocked one, a destroyed or paused torrent, an address already in `_peers`) SHALL create no record and
+keep no time for an address that has none; when the refused address already has a record, the call SHALL set its report time to the clock
+reading at the call (a source repeated a known address). The records of a torrent SHALL be reachable only through that torrent's measurement
+state, so they are released with the torrent. Calling `measureDialQueue` again on the same torrent SHALL change nothing. The wrappers SHALL
+call the original and return its result unchanged; the order of the queue SHALL be unchanged. `collect`, `heapUsed` and `viewerWaits` are kept
+for `reportDialQueue`, which hands `collect` and `heapUsed` to `measureQueuedEntryHeap`: `collect` left `undefined` means the default collector of
 design D6 and `heapUsed` left `undefined` means `v8.getHeapStatistics().used_heap_size`; `collect: null` means no collection
-function can be obtained, and the `not measured` line is written.
+function can be obtained, and the `not measured` line is written. `viewerWaits` is a function with no argument that returns `true` while a
+viewer waits for bytes of this torrent; left `undefined` it means a viewer always waits.
 
 #### Scenario: A source reports an address
 - **WHEN** `addPeer("1.2.3.4:5000", "tracker")` is called and the address is queued
@@ -18,6 +24,19 @@ function can be obtained, and the `not measured` line is written.
 #### Scenario: WebTorrent re-adds an address
 - **WHEN** the queue gets a peer pushed outside any `addPeer` call
 - **THEN** it is stamped with origin `r` and the address's report time is not changed
+
+#### Scenario: An address WebTorrent refuses makes no record
+- **WHEN** `addPeer` is called for an address of an invalid form, for a blocked address, or while the torrent is paused, and it returns `false`
+- **THEN** no address record exists for it (`address records` stays at its earlier value), and when WebTorrent later queues the same address outside
+  `addPeer` its dial has no time since a report (`-`)
+
+#### Scenario: A source repeats a known address
+- **WHEN** `addPeer` is called for an address that already has a record and WebTorrent refuses it as a duplicate
+- **THEN** no record is added, no peer is queued, and the report time of the record is the clock reading at that call
+
+#### Scenario: Records leave with the torrent
+- **WHEN** the source of `services/torrent/dial-queue.js` is read
+- **THEN** its module-level collections are the `WeakMap` of states and nothing else holds an address
 
 #### Scenario: Installed twice
 - **WHEN** `measureDialQueue` is called twice on one torrent
@@ -123,21 +142,47 @@ and SHALL not change the torrent. With an empty queue it SHALL return null.
 
 `reportDialQueue(torrent)` SHALL run it, and write
 `dial-queue: [<infohash8>] heap per queued entry: <M> queued entries cloned, heap +<c-b> B after a full collection = <per> B per entry; two collections with nothing between differ by <b-a> B; took <ms> ms; queue <Q>, address records <A>`
-(integers), only when a verified piece has been seen and the time since the last one is longer than the longest gap so far (the torrent is
-in a pause by the burst rule) and the queue is not empty. Where no collection function can be obtained it SHALL write once per torrent
+(integers), only when all of these hold, tested in this order: a verified piece has been seen; the time since the last one is longer than
+the longest gap so far (by the burst rule, data has stopped for longer than ever); the queue is not empty; and `viewerWaits()` returns `false`
+(no viewer waits for bytes of this torrent). `viewerWaits` is read last, at the time of the call, and nothing else runs between that reading and the
+measurement. When `viewerWaits` was not given, the measurement SHALL not run. When `viewerWaits` throws, no collection SHALL run; when the measurement
+throws it is abandoned; in both cases the line `dial-queue: [<infohash8>] heap per queued entry: failed, <message>` SHALL be written.
+Where no collection function can be obtained it SHALL write, under the same four conditions and once per torrent,
 `dial-queue: [<infohash8>] heap per queued entry: not measured, no way to run a collection here`.
 
 #### Scenario: Arithmetic
 - **WHEN** `heapUsed` returns 1000000, 1000040 and 2180040 and the queue holds 1000 entries
 - **THEN** the result is M 1000, `c - b` 1180000, 1180 per entry, noise 40
 
-#### Scenario: Not during the first-frame wait
+#### Scenario: Not before any piece is verified
 - **WHEN** no piece was ever verified
-- **THEN** no measurement runs
+- **THEN** no measurement runs, and `viewerWaits` is not called
+
+#### Scenario: Not during the first-frame wait
+- **WHEN** one piece has been verified, no second one has, the time since it is longer than the longest gap so far (0, there is no gap yet), the queue
+  holds entries and `viewerWaits()` returns `true`
+- **THEN** no measurement runs, in this call and in each later call while `viewerWaits()` returns `true`
+
+#### Scenario: Not during a stall in playback
+- **WHEN** pieces were verified 0.2 s and 0.5 s apart, the next piece has not come for 5 s (a gap longer than any before), the queue holds entries and
+  `viewerWaits()` returns `true`
+- **THEN** no measurement runs in any call of the stall, and the call after `viewerWaits()` returns `false` measures
+
+#### Scenario: A reading during a pause
+- **WHEN** a piece was verified, the time since it is longer than the longest gap so far, the queue holds entries and `viewerWaits()` returns `false`
+- **THEN** each call measures once (three collections) and writes one heap line
 
 #### Scenario: Not while data flows
 - **WHEN** the time since the last verified piece is not longer than the longest gap so far
-- **THEN** no measurement runs
+- **THEN** no measurement runs, and `viewerWaits` is not called
+
+#### Scenario: No signal means a viewer waits
+- **WHEN** `measureDialQueue` was called without `viewerWaits`, and every other condition holds
+- **THEN** no measurement runs and no `not measured` line is written
+
+#### Scenario: The signal fails
+- **WHEN** `viewerWaits()` throws `Error("x")` and every other condition holds
+- **THEN** no collection runs and the line ends `heap per queued entry: failed, x`
 
 #### Scenario: Nothing is dialled
 - **WHEN** a measurement runs on a torrent whose queue holds peers

@@ -30,7 +30,7 @@ before a connect) and a static factory on its class.
 Stamps and origin (`dial-queue-measure.test.js`):
 1. A push through `addPeer` is stamped with origin `s` and the clock; the address has a report time.
 2. A push outside `addPeer` is stamped `r`; the report time is unchanged.
-3. A duplicate `addPeer` of an address already in `_peers` updates the report time and queues nothing.
+3. A duplicate `addPeer` of an address already in `_peers` updates the report time of its record and queues nothing; an address `addPeer` refuses that has no record gets none (case 37 of 1.5).
 4. Queue order and the return values of `push`, `addPeer`, `_drain` and `removePeer` equal those of an uninstrumented twin torrent over the same script.
 5. `measureDialQueue` twice: one stamp per push, one report per `addPeer`.
 
@@ -66,7 +66,7 @@ Heap (`dial-queue-heap.test.js`), fake `collect`, scripted `heapUsed`:
 26. Arithmetic of the spec scenario (M, `c - b`, per entry, noise).
 27. Clones: one per queue entry, by the entry's own transport (`utpOutgoing`, `tcpOutgoing`), a fresh address string, `torrent._registerPeer` called with the scratch as `this`; `_drain` never called; the queue, `_peers`, `_numConns` unchanged; clones released.
 28. Empty queue: null, `collect` not called.
-29. `reportDialQueue` runs it only after a verified piece and only when the open gap is longer than the longest so far; not with an empty queue; the exact heap line.
+29. `reportDialQueue` runs it only after a verified piece, only when the open gap is longer than the longest so far, only when the queue is not empty and only when `viewerWaits()` is `false` (case 33-36 of 1.5); the exact heap line.
 30. No collector: the `not measured` line once per torrent.
 
 Memory clause and wiring (`dial-queue-memory-clause.test.js`):
@@ -86,7 +86,7 @@ Before the code exists each test fails with the import of `services/torrent/dial
 1. Files: the four test files of the plan and `test/no-torrent/helpers/dial-queue-fakes.js` (the fake torrent copied from the cited WebTorrent lines,
    a fake peer class with the outgoing factories as statics, a hand-moved clock; the module is loaded by a dynamic import, so while it is missing each
    test fails on its own assertion and the file still loads). 59 tests: the 32 cases of 1.2, some split where a case holds two behaviours, and these
-   added: the origin flag is cleared when `addPeer` throws; an address `addPeer` refuses is still a report; a peer pushed by hand is stamped `r`;
+   added: the origin flag is cleared when `addPeer` throws; an address `addPeer` refuses is still a report (replaced by 1.5: a refused address makes no record); a peer pushed by hand is stamped `r`;
    the readings and the clones come in the order of D6; the heap reading starts no timer; the clones are released; the window counts and error
    codes belong to their own window; an error that only mentions a timeout is `e`; `describeQueueDials` writes nothing and measures no heap.
 2. Where the specification was silent the tests fix this reading; the coordinator confirmed 1-3 into the specs and design (2026-12-14):
@@ -102,6 +102,51 @@ Before the code exists each test fails with the import of `services/torrent/dial
 3. Not covered: that the address string of a clone is a fresh copy (a string value cannot be told from its copy), and the real `gc`, the real
    `_registerPeer` and the real classes (host reading).
 
+### 1.5 Amendment after review round 1 of #95 (planner, 2026-12-14): gate of the heap reading, accepted addresses, token size
+
+Decisions in `design.md` D2 (items 1-2), D4 (Size), D6 ("When", the signal), facts 10-13, Risks 3-5; requirements "Every address pushed to the dial
+queue is stamped" and "The heap cost of a queued entry ..." of `specs/torrent-dial-queue/spec.md`. The test writer changes and adds the following; no
+other existing test contradicts the amended specification (every other test of the four files was read against it).
+
+Existing tests that contradict the amended specification, to change:
+
+1. `test/no-torrent/dial-queue-heap.test.js:172-186` ("the report measures only after a verified piece, and then in every call of the pause"): it takes
+   readings after the first verified piece with no signal, which is the first-frame wait. Rewrite: the readings of its lines 178-185 happen only with
+   `viewerWaits: () => false`; the same sequence with `viewerWaits: () => true` takes none (case 33).
+2. `test/no-torrent/dial-queue-measure.test.js:101-111` ("an address refused by addPeer is still a report ..."): it pins a report time for a refused
+   address. Replace by case 37: the dial after the later re-add has `since` null.
+
+Existing tests that need the new option only (their expectation stays; they stop passing by themselves because the gate fails closed without
+`viewerWaits`): the five tests that build their torrent with `pausedTorrent` (`dial-queue-heap.test.js:164-170`), at lines 188-201, 203-212,
+214-227, 229-235 and 237-251. Change the helper to take `viewerWaits` (default `() => false`, a fake) and pass it to `measureDialQueue`. The tests
+of 188-201 and 203-212 also gain the assertion that `viewerWaits` is not called while a cheaper condition fails (case 35).
+
+New cases (names are the test writer's; each fixes one scenario of the specification):
+
+33. First-frame wait: one verified piece, the clock past it, queue holding entries, `viewerWaits` returns `true`: no `collect`, no heap line, in two
+    consecutive calls; then `viewerWaits` returns `false` and the call measures (3 collections, 1 line).
+34. Stall in playback: pieces at 0, 200, 700 ms, the clock at 5 700 ms (gap 5 s longer than the longest, 0.5 s), `viewerWaits` `true`: nothing; after
+    it turns `false`: a reading.
+35. No piece verified, and a gap not longer than the longest: `viewerWaits` is never called (a counting fake).
+36. Fail closed: `measureDialQueue` without `viewerWaits`, all else true: no `collect`, no heap line, no `not measured` line. `viewerWaits` throws
+    `Error("x")`: no `collect`, one line ending `heap per queued entry: failed, x`. Under `collect: null` and `viewerWaits` `true`: no `not measured` line;
+    with `false`: the line, once.
+37. Refused address makes no record (`dial-queue-measure.test.js`): paused torrent, `addPeer("10.0.0.1:1")` returns `false`, `describeQueueDials` says
+    `address records 0`; an invalid string (`"not an address"`, rejected by the fake as `addrToIPPort` does) and a blocked address likewise make none; a later
+    `_addPeer` re-add of the first address gives a token with `since` `-`. The fake torrent in `test/no-torrent/helpers/dial-queue-fakes.js` copies
+    `addPeer` without the invalid-address and blocklist branches (`lib/torrent.js:1045-1060`) and `_addPeer` without `_validAddr` (`1081-1085`); add them, from
+    those lines.
+38. Duplicate of a known address (case 3, kept): the record count stays, the report time moves to the clock of the second call; a refusal of an
+    address whose record exists, while paused, also moves it.
+39. Records leave with the torrent (`dial-queue-memory-clause.test.js`, source text): `services/torrent/dial-queue.js` declares `const states = new WeakMap()`
+    and no other module-level `new Map(` or `new Set(`.
+40. Wiring (`dial-queue-memory-clause.test.js`, source text): at both `client.add` sites the pool's `measureDialQueue(<name>, {` call contains
+    `viewerWaits: () => hasUnmetDemand(<name>)`, and `hasUnmetDemand` is imported from `./download/registry.js` (already, `torrent-pool.js:24`). The
+    existing `{ log:` check at 80 characters keeps `log` first.
+
+`docs/logs.md:172-175` also changes with the implementation: the heap line is written "during a pause, while the queue is not empty and no viewer
+waits for bytes (`hasUnmetDemand` false)".
+
 ## 2. Implementation (implementer)
 
 - [x] 1. `services/torrent/dial-queue.js` as D1-D6: state per torrent in a `WeakMap`; `measureDialQueue` installs the three wrappers of D2, observes outcomes as D3;
@@ -114,7 +159,12 @@ Before the code exists each test fails with the import of `services/torrent/dial
 - [x] 5. A changeset `.changeset/<name>.md` in the same commit: front matter `"@torrent-tv/proxy": patch`, one plain sentence, for example
    `The torrent worker logs how long each dialled address waited in the dial queue, how its dial ended, a line per resume after a pause, and the heap bytes a queued entry costs.`
    (`scripts/check.sh changeset-format` refuses a list, heading, bold label or a second paragraph.) The commit header ends with `#ttv-498` (`commitlint.config.mjs`).
-- [ ] 6. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
+- [ ] 6. Amendment of 1.5 (implementer, after the test writer's commit of 1.5): in `dial-queue.js` 1. the `_queue.push` wrapper creates the address record
+   (D2 item 1; `addPeer` no longer creates one), 2. the `addPeer` wrapper reads the clock before the call and, when the original returns `false` and
+   the record exists, sets `reportedAt` (D2 item 2), 3. `measureDialQueue` takes `viewerWaits` and `writeHeap` tests the four conditions in D6's order
+   with `viewerWaits` last (absent: waiting; throws: the `failed` line), 4. the JSDoc of `measureDialQueue`, `wrapAddPeer` and `reportDialQueue` says so;
+   in `torrent-pool.js` both `measureDialQueue(` calls get `viewerWaits: () => hasUnmetDemand(<torrent>)` after `log`; `docs/logs.md` as in 1.5.
+- [ ] 7. Checks: `bash scripts/check.sh guard` and `bash scripts/check.sh test` (lint plus the `no-torrent` tests; the guard refuses a test that names WebTorrent or the torrent worker).
 
 ## 3. Field run (coordinator; only after the release path has put this version on the Home Assistant host)
 

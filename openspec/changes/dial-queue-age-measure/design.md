@@ -113,7 +113,7 @@ Per torrent, `measureDialQueue(torrent, { log, now, collect, heapUsed, viewerWai
    records nothing. After the call it also runs the burst check of D5.
 
 A dial taken is recorded as: `ageMs = takenAt - stamp.at` (null when the entry has no stamp), `before` = the number of
-earlier dials of this address in `addresses` (then incremented), `sinceReportMs = takenAt - reportedAt` (null when no
+earlier dials of this address in `addresses` (then incremented; since meta#498 `end-re-add-rounds` D2 a refused re-add deletes the record, so it counts the dials since the latest record was made), `sinceReportMs = takenAt - reportedAt` (null when no
 source ever reported it), the `origin`, the transport (`peer.type`: `utpOutgoing` is `U`, `tcpOutgoing` is `T`), and
 `takenAt`. The record of the address is looked up at the take, and created there only for an entry that was queued before the install (it was
 accepted by WebTorrent too, fact 13).
@@ -320,7 +320,7 @@ before the pause start and whose time is not after the burst line. Cut tokens ou
 2. `heapUsed` after a forced collection depends on nothing else allocating on the thread; the readings are synchronous, and the noise term `b - a` is logged beside each reading.
 3. The window list is emptied at every memory-line write. The address map holds one record per distinct address WebTorrent accepted into this torrent's
    queue (the push of fact 13), plus an address dialled from an entry queued before the install; an address WebTorrent refused never gets a record. Its
-   size is therefore the number of distinct accepted addresses over the torrent's life, the population H2 studies, and is written as `address
+   size was therefore the number of distinct accepted addresses over the torrent's life (since `end-re-add-rounds` D2 it counts the addresses in a retry round or connected: a refused re-add deletes the record), the population H2 studies, and is written as `address
    records` on the memory line. It has no cap (a cap is a chosen number); the growth is that of the accepted addresses, each of which already cost
    WebTorrent a `Peer` in `_peers` when accepted. The per-record cost is not measured here. Whether the module stays after AC-1 is decided with the fix.
 4. Records are released with the torrent. All state, the address records included, is reachable only through `states`, a `WeakMap` keyed by the

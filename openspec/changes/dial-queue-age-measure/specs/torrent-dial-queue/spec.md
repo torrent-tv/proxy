@@ -4,7 +4,7 @@
 `measureDialQueue(torrent, { log, now, collect, heapUsed, viewerWaits })` SHALL, once per torrent, wrap `torrent._queue.push` so that each pushed
 peer gets the clock reading `now()` at the push and an origin: `s` when the push happens inside a call of
 `torrent.addPeer` (a source reported the address), otherwise `r` (WebTorrent re-added it after a close). It SHALL also
-wrap `torrent.addPeer`. An address SHALL get a record (its dial count and the time a source last reported it) only when WebTorrent accepted it:
+wrap `torrent.addPeer`. An address SHALL get a record (its dial count and the time a source last reported it) only when WebTorrent accepted it (a re-add refused by `limitReAddRounds` deletes the record, change `end-re-add-rounds` D2, so `before` counts the dials since the latest record was made):
 the record is created when a peer with a string address is pushed to the queue, with the push time as the report time for origin `s` and no report time
 for origin `r`; the same address dialled from an entry queued before the install gets its record at the dial. A call of `addPeer` with a string
 address that WebTorrent refuses (an invalid address, a blocked one, a paused torrent, an address already in `_peers`; on a destroyed torrent `addPeer` throws, `torrent.js:1037`, and the throw passes through unchanged) SHALL create no record and

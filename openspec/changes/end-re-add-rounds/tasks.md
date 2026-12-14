@@ -122,7 +122,7 @@ Four parts, skill `writing-tests`. Case numbers are those of 1.2; "AC-2" and "AC
 
 ## 2. Implementation (implementer)
 
-- [ ] 1. `services/torrent/dial-queue.js`:
+- [x] 1. `services/torrent/dial-queue.js`:
    1. Address record gains `roundEndedAt` (null). State gains `reAdds: { admitted: 0, refused: 0 }` and `limitingReAdds` (false).
    2. In `recordDial`, keep the push origin; in `settle`, for outcome `o` or `e`, when `origin === "r"` and `peer.retries === 0`
       at that moment, set `record.roundEndedAt = takenAt`; for `c`, set it to `null`. Look the record up again at the settle
@@ -133,17 +133,17 @@ Four parts, skill `writing-tests`. Case numbers are those of 1.2; "AC-2" and "AC
    4. `export function describeQueueReAdds(torrents)`: the clause of `specs/worker-memory-line/spec.md`.
    5. The file header and the JSDoc of `measureDialQueue` stop saying the module only reads: say that `limitReAddRounds` changes
       behaviour and cite `lib/torrent.js:2122-2150` and `lib/peer.js:59,231`.
-- [ ] 2. `services/torrent/torrent-pool.js`: import `limitReAddRounds`; at both sites call `limitReAddRounds(<torrent>)` on the line after
+- [x] 2. `services/torrent/torrent-pool.js`: import `limitReAddRounds`; at both sites call `limitReAddRounds(<torrent>)` on the line after
    `measureDialQueue(<torrent>, ...)`, with a one-line comment pointing to meta#498 and this change.
-- [ ] 3. `services/torrent/worker/worker.js`: append `describeQueueReAdds(pool.client?.torrents ?? [])` after `describeQueueDials(...)`.
-- [ ] 4. `docs/logs.md`: the new clause, and that `address records` and the token `before` now count from the address's latest record
+- [x] 3. `services/torrent/worker/worker.js`: append `describeQueueReAdds(pool.client?.torrents ?? [])` after `describeQueueDials(...)`.
+- [x] 4. `docs/logs.md`: the new clause, and that `address records` and the token `before` now count from the address's latest record
    (design D2).
-- [ ] 5. `openspec/changes/dial-queue-age-measure/`: where its spec and design say a record lives for the life of the torrent or `before`
+- [x] 5. `openspec/changes/dial-queue-age-measure/`: where its spec and design say a record lives for the life of the torrent or `before`
    counts every earlier dial, add that a refused re-add deletes the record (this change, D2). Search every repository for
    `address records` and `before` of the token and change each use.
-- [ ] 6. A changeset `.changeset/<name>.md`, `"@torrent-tv/proxy": patch`, one plain sentence, for example
+- [x] 6. A changeset `.changeset/<name>.md`, `"@torrent-tv/proxy": patch`, one plain sentence, for example
    `The torrent worker stops re-dialling an address that failed a whole retry round until a tracker, DHT or PEX reports it again, so the dial queue no longer grows during a pause.`
-- [ ] 7. Checks: `bash scripts/check.sh guard`, `biome lint .`, `node scripts/check-tests-start-no-torrent.mjs`,
+- [x] 7. Checks: `bash scripts/check.sh guard`, `biome lint .`, `node scripts/check-tests-start-no-torrent.mjs`,
    `bash scripts/check.sh changeset-format`, the run of 1.3 and the other `test/no-torrent` files importing `dial-queue.js`,
    `torrent-pool.js` or `worker.js`, each under `timeout`.
 

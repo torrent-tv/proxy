@@ -99,7 +99,7 @@ function torrentWithReAdds({ admitted, refused }) {
   return torrent;
 }
 
-test("the re-add clause sums admitted and refused over two torrents", { ...CHECK, todo: "AC-3" }, () => {
+test("the re-add clause sums admitted and refused over two torrents", CHECK, () => {
   const first = torrentWithReAdds({ admitted: 5, refused: 2 });
   const second = torrentWithReAdds({ admitted: 1, refused: 0 });
   assert.equal(describeQueueReAdds([first]), "queue re-adds: admitted 5, refused 2");
@@ -107,7 +107,7 @@ test("the re-add clause sums admitted and refused over two torrents", { ...CHECK
   assert.equal(describeQueueReAdds([first, second]), "queue re-adds: admitted 6, refused 2");
 });
 
-test("the re-add clause is 0 and 0 with no torrent, with a torrent never measured and with a measured torrent that re-added nothing", { ...CHECK, todo: "AC-3" }, () => {
+test("the re-add clause is 0 and 0 with no torrent, with a torrent never measured and with a measured torrent that re-added nothing", CHECK, () => {
   const zeroReAdds = "queue re-adds: admitted 0, refused 0";
   assert.equal(describeQueueReAdds([]), zeroReAdds);
   assert.equal(describeQueueReAdds([fakeTorrent()]), zeroReAdds);
@@ -118,7 +118,7 @@ test("the re-add clause is 0 and 0 with no torrent, with a torrent never measure
   assert.notEqual(describeQueueReAdds([torrent]), zeroReAdds, "a limited torrent with a re-add is counted");
 });
 
-test("the re-add clause counts a refusal in refused only and a report in neither", { ...CHECK, todo: "AC-3" }, () => {
+test("the re-add clause counts a refusal in refused only and a report in neither", CHECK, () => {
   const { torrent } = limited();
   torrent.addPeer("10.7.0.2:6881", "tracker");
   assert.equal(describeQueueReAdds([torrent]), "queue re-adds: admitted 0, refused 0");
@@ -128,7 +128,7 @@ test("the re-add clause counts a refusal in refused only and a report in neither
   assert.equal(describeQueueReAdds([torrent]), "queue re-adds: admitted 1, refused 1");
 });
 
-test("the re-add clause reads counters only: it writes nothing and does not change the dials clause", { ...CHECK, todo: "AC-3" }, () => {
+test("the re-add clause reads counters only: it writes nothing and does not change the dials clause", CHECK, () => {
   const { torrent, lines } = limited();
   torrent._addPeer("10.7.0.4:6881", "utp", "dht");
   const dials = describeQueueDials([torrent]);
@@ -169,7 +169,7 @@ function callAt(source, from) {
   return source.slice(from);
 }
 
-test("torrent-pool.js limits the re-add rounds of the torrent right after it measures it, at both client.add sites", { ...CHECK, todo: "AC-3" }, () => {
+test("torrent-pool.js limits the re-add rounds of the torrent right after it measures it, at both client.add sites", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\blimitReAddRounds\b[^}]*\} from "\.\/dial-queue\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
@@ -226,7 +226,7 @@ test("the worker's memory line reports the dial queue of every torrent and appen
   assert.ok(queue > dials, "the queue dials clause follows the dials clause");
 });
 
-test("the worker's memory line appends the re-adds clause straight after the queue dials clause", { ...CHECK, todo: "AC-3" }, () => {
+test("the worker's memory line appends the re-adds clause straight after the queue dials clause", CHECK, () => {
   const source = read(...WORKER);
   assert.match(source, /import \{[^}]*\bdescribeQueueReAdds\b[^}]*\} from "\.\.\/dial-queue\.js"/);
   const start = source.indexOf("readExtra:");

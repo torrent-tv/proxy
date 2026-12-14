@@ -11,7 +11,10 @@
  * how the dial ended, and whether the address had been dialled before; it
  * marks the resume of a paused torrent; and it measures what a queued entry
  * costs on the heap by a controlled allocation. It only reads and wraps: the
- * wrappers call the original and return its result unchanged.
+ * measurement wrappers call the original and return its result unchanged.
+ * `limitReAddRounds` is the one change of behaviour (torrent-tv/meta#498,
+ * OpenSpec change `end-re-add-rounds`): it refuses the re-add that would start
+ * a second round of an address, see its JSDoc.
  *
  * A module of its own with NO WebTorrent import (as `dials.js`), so the
  * worker's memory line can read it before the pool loads. The torrent, the
@@ -49,7 +52,9 @@ const states = new WeakMap();
  * @property {(() => boolean) | undefined} viewerWaits - True while a viewer of any torrent of this worker waits for bytes; undefined: treated as waiting.
  * @property {WeakMap<object, { at: number, origin: "s" | "r" }>} stamps - Per queued peer: its push time and origin.
  * @property {WeakSet<object>} dialled - Peers whose dial was recorded.
- * @property {Map<string, { reportedAt: number | null, dials: number }>} addresses
+ * @property {Map<string, { reportedAt: number | null, dials: number, roundEndedAt: number | null }>} addresses
+ * @property {{ admitted: number, refused: number }} reAdds - Re-adds `limitReAddRounds` let through and refused.
+ * @property {boolean} limitingReAdds - True once `limitReAddRounds` wrapped `_addPeer`.
  * @property {boolean} reporting - True while a wrapped `addPeer` call is on the stack.
  * @property {number} taken
  * @property {{ c: number, o: number, e: number, d: number }} outcomes
@@ -76,7 +81,7 @@ const nothing = () => {};
 function addressRecord(state, addr) {
   let record = state.addresses.get(addr);
   if (!record) {
-    record = { reportedAt: null, dials: 0 };
+    record = { reportedAt: null, dials: 0, roundEndedAt: null };
     state.addresses.set(addr, record);
   }
   return record;
@@ -128,6 +133,8 @@ export function measureDialQueue(torrent, { log = nothing, now = () => performan
     dialled: new WeakSet(),
     addresses: new Map(),
     reporting: false,
+    reAdds: { admitted: 0, refused: 0 },
+    limitingReAdds: false,
     taken: 0,
     outcomes: { c: 0, o: 0, e: 0, d: 0 },
     repeats: 0,
@@ -204,7 +211,8 @@ function recordDial(state, torrent, peer) {
   state.dialled.add(peer);
   const takenAt = state.now();
   const stamp = state.stamps.get(peer);
-  const record = addressRecord(state, String(peer.addr ?? peer.id));
+  const addr = String(peer.addr ?? peer.id);
+  const record = addressRecord(state, addr);
   const before = record.dials;
   record.dials += 1;
   state.taken += 1;
@@ -224,6 +232,16 @@ function recordDial(state, torrent, peer) {
     window[outcome] += 1;
     if (before > 0) window.repeats += 1;
     if (outcome === ERRORED) window.codes.set(detail, (window.codes.get(detail) ?? 0) + 1);
+    if (outcome === CONNECTED || outcome === TIMED_OUT || outcome === ERRORED) {
+      // The record is looked up again: a refused re-add may have deleted it meanwhile.
+      const current = state.addresses.get(addr);
+      if (current) {
+        if (outcome === CONNECTED) current.roundEndedAt = null;
+        // WebTorrent's TCP fallback is the one re-add that leaves `retries` at 0 (`lib/torrent.js:2128`);
+        // `retries` is read here, not at the take: `_addPeer` may dial before the close handler sets it.
+        else if (origin === "r" && peer.retries === 0) current.roundEndedAt = takenAt;
+      }
+    }
     window.tokens.push(`${age ?? "-"}.${since ?? "-"}.${before}.${origin}${transport}${outcome}.${Math.round(settledAt - takenAt)}`);
   };
 
@@ -240,6 +258,48 @@ function recordDial(state, torrent, peer) {
       else settle(ERRORED, String(err.code ?? err.message ?? err));
     }
     return destroy.apply(this, args);
+  };
+}
+
+// ---------------------------------------------------------------- the re-add rounds
+
+/**
+ * End WebTorrent's endless re-add of a failed address (torrent-tv/meta#498,
+ * OpenSpec change `end-re-add-rounds`, D1-D2). With uTP on, the close handler
+ * of `lib/torrent.js:2122-2150` re-adds an address three times (`retries` 1-3),
+ * then once over TCP with `retries = 0` (`2125-2128`); that fallback's close
+ * starts the next round, for ever. `peer.js:59` starts `retries` at 0 and
+ * `peer.js:231` resets it only on a received handshake.
+ *
+ * Wraps the torrent's own `_addPeer` once. A call with a string address made
+ * outside every `addPeer` call is a re-add. It is refused (returns `null`,
+ * the original is not called, the address's record is deleted, one refusal is
+ * counted) when the address has a round end (a TCP fallback that timed out or
+ * errored, see `recordDial`) and no source reported it at or after that time.
+ * Every other call goes to the original with its arguments and result; a
+ * re-add that returns a peer counts as admitted. A torrent `measureDialQueue`
+ * has not measured, or one already limited, is left as it is.
+ *
+ * @param {object} torrent
+ * @returns {void}
+ */
+export function limitReAddRounds(torrent) {
+  const state = states.get(torrent);
+  if (!state || state.limitingReAdds) return;
+  const addPeerInternal = torrent._addPeer;
+  if (typeof addPeerInternal !== "function") return;
+  state.limitingReAdds = true;
+  torrent._addPeer = function addPeerWithinRound(addr, ...rest) {
+    if (typeof addr !== "string" || state.reporting) return addPeerInternal.call(this, addr, ...rest);
+    const record = state.addresses.get(addr);
+    if (record && record.roundEndedAt !== null && (record.reportedAt === null || record.reportedAt < record.roundEndedAt)) {
+      state.addresses.delete(addr);
+      state.reAdds.refused += 1;
+      return null;
+    }
+    const result = addPeerInternal.call(this, addr, ...rest);
+    if (result) state.reAdds.admitted += 1;
+    return result;
   };
 }
 
@@ -370,6 +430,26 @@ export function describeQueueDials(torrents) {
     `queue dials: taken ${taken} (connected ${outcomes.c}, connect timeout ${outcomes.o}, error ${outcomes.e}, ` +
     `dropped ${outcomes.d}, unsettled ${unsettled}), repeat ${repeats}, address records ${records}`
   );
+}
+
+/**
+ * The `queue re-adds:` clause of the worker's memory line: the re-adds
+ * `limitReAddRounds` let through and refused, summed over `torrents`. A torrent
+ * that was never measured adds nothing.
+ *
+ * @param {Iterable<object>} torrents
+ * @returns {string}
+ */
+export function describeQueueReAdds(torrents) {
+  let admitted = 0;
+  let refused = 0;
+  for (const torrent of torrents ?? []) {
+    const state = states.get(torrent);
+    if (!state) continue;
+    admitted += state.reAdds.admitted;
+    refused += state.reAdds.refused;
+  }
+  return `queue re-adds: admitted ${admitted}, refused ${refused}`;
 }
 
 // ---------------------------------------------------------------- heap bytes per queued entry

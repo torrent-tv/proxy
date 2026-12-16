@@ -466,7 +466,7 @@ test("a failed shared derivation is not reused by the next request", { timeout: 
   assert.equal(tracksOf(await bodyOf(second)), 2);
 });
 
-test("a segment served while the declared tracks are unknown is prepared against the header derived for the request", { timeout: 20_000, todo: "AC-8" }, async (t) => {
+test("a segment served while the declared tracks are unknown is prepared against the header derived for the request", { timeout: 20_000 }, async (t) => {
   const { manager, dirPath, SESSION_ID, KEY } = await pictureOutput(t, {
     count: 3,
     tracksOfPiece: (index) => (index === 1 ? WHOLE : [AUDIO])

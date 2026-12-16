@@ -18,7 +18,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 - [x] 2.2 `services/server/ViewerRequests.js` `createOrGetSession`: after `chooseAudioTrack` (line 408),
   when a viewer is placed, call `renditions.openSoundtrack(output, consumerId, startPositionSeconds)`
   without awaiting it in the answer; catch and log the `not opened` line.
-- [x] 2.3 `services/encode/EncodeRuns.js` `makeRunAt`: the null returns carry their reason
+- [x] 2.3 `services/encode/EncodeRuns.js` `makeRunAt` (the name before round 1; now `makeRunOrRefusal`): the null returns carry their reason
   (`{ run: null, because }` or an equivalent the orchestrator reads); `EncodeOrchestrator.#start`
   (line 1266-1271) appends it; fix the comment at line 1268.
 - [x] 2.4 `services/server/transcode-session-files.js` `waitForSessionFile`: the `waits:` line at the
@@ -52,7 +52,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
   (`shared-test-helpers-guard.test.js`). The existing test "a segment requested before its init is
   served with its real timeline position" (`segment-serve-wiring.test.js`) already fails on 4a19aa00 for
   this finding (CI run 49886085968) and stays unchanged.
-- [ ] 2S.2 Code (implementer): `SegmentServing` passes the derived header to both `judgeTracks` and
+- [x] 2S.2 Code (implementer): `SegmentServing` passes the derived header to both `judgeTracks` and
   `prepareSegmentBytes`; `Renditions` escapes the consumer id in `opened with the session`;
   `docs/first-frame-wait-model.md:1271`; `makeRunOrRefusal` named in this change and in the open change
   `encode-plan-road`; the stale comments of `SegmentServing.js`, `EncodeRuns.js`, `EncodeOrchestrator.js`
@@ -73,7 +73,7 @@ Files in scope and the tests that cover them (all in `test/no-torrent/`):
 | Code | AC | Test file |
 | --- | --- | --- |
 | `Renditions.openSoundtrack`, `ViewerRequests.createOrGetSession` (soundtrack opened with the session, placed, logged, failure) | AC-1, AC-2, AC-3, AC-4 | `soundtrack-opens-with-session.test.js` |
-| `EncodeRuns.makeRunAt`, `EncodeOrchestrator.#start` (reason on a refused run) | AC-5 | `run-refusal-names-reason.test.js` |
+| `EncodeRuns.makeRunOrRefusal`, `EncodeOrchestrator.#start` (reason on a refused run) | AC-5 | `run-refusal-names-reason.test.js` |
 | `SegmentServing.getFileStream`, `waitForSessionFile` (`waits:` line) | AC-5 | `held-request-says-why.test.js` |
 | `wire-outputs.js` publish listener, `SegmentServing.#initFromFirstSegment` (header kept at publish, reads bounded) | AC-6 | `output-header-kept-at-publish.test.js` |
 

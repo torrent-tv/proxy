@@ -1266,7 +1266,8 @@ export class EncodeOrchestrator {
     const made = this.makeRun({ address, from, to, because });
     if (!made || made.refused !== undefined) {
       // Not made now, and the reason says whether it is a wait or a fault: its
-      // input is still being prepared (the next pass asks again), or no session
+      // input is still being prepared (the next pass asks again), its input
+      // failed for good (`its input failed: <reason>`), or no session
       // serves this output, or this position has failed to start too many times
       // running. A builder that gives no reason leaves the line without one.
       this.logger.warn(

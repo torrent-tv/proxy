@@ -2009,7 +2009,7 @@ export class Renditions {
     this.#host.placeViewerOn(rendition, consumerId, positionSeconds);
     this.#host.logger.info(
       `transcode ${base.id} soundtrack ${trackIndex} (${transcode ? "aac" : "copy"}) ` +
-      `opened with the session for ${consumerId} at ${positionSeconds}s: ${rendition.outputKey}`
+      `opened with the session for ${JSON.stringify(String(consumerId)).slice(1, -1)} at ${positionSeconds}s: ${rendition.outputKey}`
     );
     return rendition;
   }

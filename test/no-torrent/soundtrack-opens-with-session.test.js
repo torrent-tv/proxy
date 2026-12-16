@@ -326,7 +326,7 @@ test("a consumer id with a line break is written escaped in the not-opened line"
   assert.ok(said[0].includes(`for ${JSON.stringify(consumerId).slice(1, -1)}: `), said[0]);
 });
 
-test("a consumer id with a line break is written escaped in the opened-with-the-session line", { timeout: BOUND_MS, todo: "AC-8" }, async (t) => {
+test("a consumer id with a line break is written escaped in the opened-with-the-session line", { timeout: BOUND_MS }, async (t) => {
   const { lines, soundtracks, open } = filmWithTwoSoundtracks(t);
   const consumerId = "viewer-a\nforged line\u0007";
 

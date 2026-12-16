@@ -70,7 +70,7 @@ this output keyed at `at` or `at - 1` whose result is prepared
 start no preparation, reserve no memory and log nothing.
 `EncodeRuns.roadFromAt(address, at)` SHALL answer `+Infinity` when no session
 of that address exists or no input admission is wired, and otherwise the
-admission's answer for the session `makeRunAt` would build on, a finite answer
+admission's answer for the session `makeRunOrRefusal` would build on, a finite answer
 bounded by `InputFailures.boundFor(address, at, answer)`.
 
 #### Scenario: A prepared stretch answers its end

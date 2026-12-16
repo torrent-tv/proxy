@@ -23,9 +23,14 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 - [ ] 2.4 `services/server/transcode-session-files.js` `waitForSessionFile`: the `waits:` line at the
   first `warming-up` answer and when its reason changes; `SegmentServing.getFileStream` returns the
   reason with `warming-up`.
-- [ ] 2.5 `docs/logs.md`: the three lines; `docs/encode-architecture.md`: the soundtrack opens with
-  the session.
-- [ ] 2.6 A changeset for the proxy (`.changeset/`, lower-case file name).
+- [ ] 2.5 `services/server/wire-outputs.js`: an `onPublished` listener keeps the header of an output
+  with none kept, from the published piece alone (the per-piece part of `#initFromFirstSegment` moved
+  to a `SegmentServing` function), and logs the `header ... kept` line.
+- [ ] 2.6 `services/server/SegmentServing.js` `#initFromFirstSegment`: pieces read one at a time in
+  order, stop at the first carrying the declared tracks, no `pieces` map, one promise per output.
+- [ ] 2.7 `docs/logs.md`: the four lines; `docs/encode-architecture.md`: the soundtrack opens with
+  the session; the header is kept at the first published piece.
+- [ ] 2.8 A changeset for the proxy (`.changeset/`, lower-case file name).
 
 ## 3. Host check
 

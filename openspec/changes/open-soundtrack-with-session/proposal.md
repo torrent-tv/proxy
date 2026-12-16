@@ -45,8 +45,15 @@ on the viewer's wait; the part the proxy controls must be ready when the player 
   second page's requests for `v/1080/init.mp4` and `segment-00000.mp4` (16:58:49) got no answer and
   no log line for six minutes.
 
+- The output's header is kept when its first piece is published (a `SegmentStore.onPublished`
+  listener in `services/server/wire-outputs.js`), and `SegmentServing.#initFromFirstSegment`
+  (`services/server/SegmentServing.js:784`) reads pieces one at a time up to the first that carries
+  the declared tracks, one derivation per output. Today it reads every proven piece whole into one
+  map before choosing: on 2026-12-14 page 2's `init.mp4` and `segment-00000.mp4` (16:58:49) started
+  two such scans over 470 pieces (about 2.4 GB) of a picture copied ahead with no request; main-thread
+  `arrayBuffers` rose to 3930 MiB, the process ended at 17:03:22, and neither request was answered.
+
 ## Out of scope
 
 - The browser's own deferral of media loading in a hidden tab (server repository).
 - The dial queue of torrent-tv/meta#498.
-- The growth of main-thread `arrayBuffers` to 3930 MiB (proposed as its own issue).

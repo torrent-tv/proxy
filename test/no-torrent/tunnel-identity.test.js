@@ -94,7 +94,7 @@ function startClient(t, server, options = {}) {
   return { client, lines };
 }
 
-test("the client answers an identity challenge with a proof the server accepts for that nonce and host", { todo: "AC-6" }, async (t) => {
+test("the client answers an identity challenge with a proof the server accepts for that nonce and host", async (t) => {
   const identity = makeIdentity();
   const nonce = Buffer.from("a nonce of thirty-two bytes....!").toString("base64url");
   const server = await startServer((connection) => {
@@ -112,7 +112,7 @@ test("the client answers an identity challenge with a proof the server accepts f
   assert.equal(server.connections[0].headers["x-proxy-id"], identity.id);
 });
 
-test("the proof is bound to the nonce and the server's host: neither another nonce nor another host verifies", { todo: "AC-6" }, async (t) => {
+test("the proof is bound to the nonce and the server's host: neither another nonce nor another host verifies", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce: "nonce-one" }));
@@ -128,7 +128,7 @@ test("the proof is bound to the nonce and the server's host: neither another non
   assert.equal(proofVerifies(proof, "nonce-one", "other.example:443"), false);
 });
 
-test("the client runs its connect actions again after the proof, so what the server dropped before it is repeated", { todo: "AC-6" }, async (t) => {
+test("the client runs its connect actions again after the proof, so what the server dropped before it is repeated", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce: "n" }));
@@ -170,7 +170,7 @@ test("against a server that sends no challenge the client connects once, sends n
   assert.equal(server.connections[0].headers["x-proxy-id"], identity.id);
 });
 
-test("a challenge without a string nonce is ignored and logged: no proof, no second connect action", { todo: "AC-6" }, async (t) => {
+test("a challenge without a string nonce is ignored and logged: no proof, no second connect action", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce: 42 }));
@@ -187,7 +187,7 @@ test("a challenge without a string nonce is ignored and logged: no proof, no sec
   assert.ok(lines.some((line) => /identity/i.test(line) && /nonce|ignored/i.test(line)), lines.join("\n"));
 });
 
-test("a proof goes back on the connection its challenge arrived on, even when a newer connection exists", { todo: "AC-6" }, async (t) => {
+test("a proof goes back on the connection its challenge arrived on, even when a newer connection exists", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     if (connection.index === 0) {
@@ -212,7 +212,7 @@ test("a proof goes back on the connection its challenge arrived on, even when a 
   assert.equal(proofVerifies(ofType(server.connections[1], "identity-proof")[0], "successor-nonce", server.connections[1].host), true);
 });
 
-test("the private key appears in no tunnel message, header or log line of a connect with a challenge", { todo: "AC-8" }, async (t) => {
+test("the private key appears in no tunnel message, header or log line of a connect with a challenge", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce: "n" }));

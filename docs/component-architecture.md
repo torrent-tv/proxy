@@ -57,8 +57,8 @@ Details per component:
 
 Nothing else lives under `services/`. Code that belongs to none of the seven and
 is not the composition root is not covered by this design. Known exception:
-`services/identity/installation-id.js` (the registry id of this installation,
-used only by `bin/cli.js`) sits outside the seven directories and has no import
+`services/identity/proxy-key.js` (the Ed25519 key and the `k1-` id of this
+installation, used by `bin/cli.js` and the tunnel client) sits outside the seven directories and has no import
 rule in `biome.json`.
 
 ## How components talk

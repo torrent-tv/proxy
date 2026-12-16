@@ -19,7 +19,7 @@ function filesContaining(directory, needle) {
     .map((file) => file.slice(file.lastIndexOf(`${path.sep}${directory}${path.sep}`) + 1));
 }
 
-test("under services/transport only the loopback forwarder calls fetch: the proxy no longer registers over HTTP", { todo: "AC-7" }, () => {
+test("under services/transport only the loopback forwarder calls fetch: the proxy no longer registers over HTTP", () => {
   const callers = jsFilesUnder("services/transport")
     .filter((file) => sourceOf(file).includes("fetch("))
     .map((file) => path.basename(file))

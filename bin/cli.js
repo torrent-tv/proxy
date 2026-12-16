@@ -16,6 +16,7 @@ import "./thread-pool.js";
 import { Command } from "commander";
 import { mkdirSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
 import ffmpegStatic from "ffmpeg-static";
 import nodeDataChannel from "node-datachannel";
@@ -23,7 +24,6 @@ import { startProxyServer } from "../server.js";
 import { ffprobeCandidates, selectFfprobe } from "../services/media/ffprobe-selection.js";
 import { createProxyShutdown, createServerStartupCleanup } from "../services/server/proxy-shutdown.js";
 import { createStartupProcessScope } from "../services/server/startup-process-scope.js";
-import { registerClient } from "../services/transport/registry-api.js";
 import { createTunnelClient } from "../services/transport/tunnel-client.js";
 import { createWebRtcManager } from "../services/transport/webrtc-manager.js";
 import { createDataChannelHandler } from "../services/transport/data-channel-handler.js";
@@ -37,7 +37,7 @@ import { fragmentBufferCollection } from "../services/torrent/worker/client.js";
 import { collectHealthMetrics } from "../services/transport/health-collector.js";
 import { LOAD_REFRESH_MS, ProxyStateReporter } from "../services/transport/proxy-state.js";
 import { createPortMapper } from "../services/transport/port-mapper.js";
-import { installationId } from "../services/identity/installation-id.js";
+import { loadProxyKey } from "../services/identity/proxy-key.js";
 import { PROXY_ROOT } from "../services/encode/LocalObservations.js";
 import { classifyNat } from "../services/transport/nat-classifier.js";
 import { DEFAULT_SEGMENT_FORMAT_ID, SEGMENT_FORMAT_IDS } from "../services/encode/segment-formats/index.js";
@@ -89,7 +89,7 @@ program
   .option("--host <host>", "Local bind host", "127.0.0.1")
   .option("--port <port>", "Local HTTP port", "9090")
   .option("--strict-port", "Fail startup if the requested local HTTP port is unavailable")
-  .option("--id <id>", "Stable client id")
+  .option("--id <id>", "Refused: the id comes from the key file")
   .option("--name <name>", "Display name")
   .option("--no-transcode-audio", "Disable optional HLS AAC audio transcoding")
   .option("--no-port-mapping", "Disable automatic UPnP/NAT-PMP port mapping")
@@ -154,8 +154,14 @@ if (stateDir) {
     logger.warn(`Could not create the state directory ${stateDir}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-const clientId = installationId({ stateDir, explicitId: options.id });
-const clientName = options.name ? String(options.name) : `proxy-${clientId.slice(0, 8)}`;
+if (options.id !== undefined) {
+  const keyFile = stateDir ? path.join(stateDir, "identity-key.pem") : "the state directory `identity-key.pem`";
+  logger.error(`--id is refused: the proxy id comes from its key file, ${keyFile}.`);
+  process.exit(1);
+}
+const proxyKey = loadProxyKey({ stateDir });
+const clientId = proxyKey.id;
+const clientName = options.name ? String(options.name) : `proxy-${clientId.slice(3, 11)}`;
 const token = String(options.token ?? "");
 const transcodeAudio = options.transcodeAudio !== false;
 const portMappingEnabled = options.portMapping !== false;
@@ -255,9 +261,6 @@ async function assertFfmpegAvailability() {
   }
 }
 
-/** @type {boolean} */
-let registrationInProgress = false;
-
 /** @type {number} */
 let actualPort = localPort;
 
@@ -288,61 +291,6 @@ let dataChannelHandler = null;
 /** @type {import("../services/transport/nat-classifier.js").NatClassification | null} Latest NAT classification (for WebRTC port prediction). */
 let natInfo = null;
 
-
-/**
- * Register this proxy with the registry server.
- * Silently skips if a registration is already in flight or shutdown has begun.
- *
- * @returns {Promise<void>}
- */
-async function registerClientSafe() {
-  if (registrationInProgress || proxyShutdown.isShuttingDown()) {
-    return;
-  }
-  registrationInProgress = true;
-  try {
-    const result = await registerClient({
-      serverUrl,
-      id: clientId,
-      name: clientName,
-      baseUrl: explicitBaseUrl || `http://${bindHost}:${actualPort}`,
-      token
-    });
-    if (!proxyShutdown.isShuttingDown()) {
-      logger.success(`Registered as "${result.client?.name}" (${result.client?.id?.slice(0, 8)})`);
-    }
-  } finally {
-    registrationInProgress = false;
-  }
-}
-
-/**
- * Register this proxy with the registry server, retrying indefinitely
- * with exponential backoff until it succeeds. This allows the proxy to
- * survive temporary server outages (restarts, deployments) without crashing.
- *
- * @returns {Promise<void>}
- */
-async function registerWithRetry() {
-  const MAX_DELAY_MS = 60_000;
-  let delayMs = 2_000;
-  let attempt = 0;
-  while (!proxyShutdown.isShuttingDown()) {
-    attempt++;
-    try {
-      await registerClientSafe();
-      return;
-    } catch (error) {
-      if (proxyShutdown.isShuttingDown()) {
-        return;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn(`Registration attempt ${attempt} failed: ${message}. Retrying in ${delayMs / 1000}s…`);
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-      delayMs = Math.min(delayMs * 2, MAX_DELAY_MS);
-    }
-  }
-}
 
 const startupProcesses = createStartupProcessScope();
 const serverStartupCleanup = createServerStartupCleanup({ startupProcesses });
@@ -683,6 +631,7 @@ async function startProxy() {
   tunnelClient = createTunnelClient({
     serverUrl,
     proxyId: clientId,
+    identity: proxyKey,
     token,
     name: clientName,
     baseUrl: directBaseUrl,
@@ -701,12 +650,6 @@ async function startProxy() {
       // A new connection — a reconnect, or a move to another server instance —
       // has not heard this proxy's state: send it whether or not it changed.
       void stateReporter.resend();
-      // Re-register on every tunnel connect/reconnect so the server's
-      // in-memory store stays consistent after server restarts.
-      void registerClientSafe().catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.error(`Re-registration after tunnel connect failed: ${message}`);
-      });
       // Re-report the mapped endpoint on every (re)connect — the server's
       // in-memory reachability state resets on restart, and the mapping may
       // have completed before this connection existed.
@@ -771,8 +714,6 @@ async function startProxy() {
   });
 
   tunnelClient.connect();
-
-  await registerWithRetry();
 }
 
 process.on("SIGINT", () => {

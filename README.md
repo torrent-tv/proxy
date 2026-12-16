@@ -299,7 +299,7 @@ npm start -- --server-url http://localhost:3000
 | `--port` | `9090` | Preferred local port (auto-increments if taken) |
 | `--strict-port` | off | Fail startup if the requested local port is unavailable |
 | `--public-base-url` | — | Externally reachable base URL advertised to registry |
-| `--id` | auto | Stable proxy client ID |
+| `--id` | refused | Not accepted: the proxy id is `k1-` and the SHA-256 of its own Ed25519 public key, kept in `identity-key.pem` in the state directory (mode 0600) |
 | `--name` | hostname | Display name in registry |
 | `--token` | — | Auth token for register/heartbeat |
 | `--ffmpeg-bin` | bundled | Path to custom ffmpeg binary |
@@ -341,8 +341,9 @@ sequenceDiagram
   participant P as Proxy
 
   Note over P,S: Startup
-  P->>S: POST /api/proxy-clients/register
-  P->>S: WebSocket /ws/proxy-tunnel (persistent)
+  P->>S: WebSocket /ws/proxy-tunnel (persistent; name and base URL in the headers)
+  S-->>P: identity-challenge (nonce)
+  P->>S: identity-proof (public key, signature)
 
   Note over B,P: Playback start
   B->>S: GET /api/proxy-clients/health

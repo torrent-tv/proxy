@@ -15,7 +15,7 @@ import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
-test("no file under bin or services names proxy-clients/register", { todo: "AC-7" }, () => {
+test("no file under bin or services names proxy-clients/register", () => {
   const naming = [...jsFilesUnder("bin"), ...jsFilesUnder("services")]
     .filter((file) => sourceOf(file).includes("proxy-clients/register"))
     .map((file) => path.relative(ROOT, file));
@@ -23,7 +23,7 @@ test("no file under bin or services names proxy-clients/register", { todo: "AC-7
   assert.deepEqual(naming, []);
 });
 
-test("the registry API client and its callers in the command line are gone", { todo: "AC-7" }, () => {
+test("the registry API client and its callers in the command line are gone", () => {
   assert.equal(existsSync(path.join(ROOT, "services/transport/registry-api.js")), false);
   // Read as text only: the command line is never imported or started here.
   const cli = sourceOf(path.join("bin", "cli.js"));

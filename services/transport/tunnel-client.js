@@ -18,6 +18,7 @@
  */
 
 import { WebSocket } from "ws";
+import { proofText } from "../identity/proxy-key.js";
 
 
 /**
@@ -48,6 +49,11 @@ import { WebSocket } from "ws";
  *   Answered from this host's startup benchmarks alone: no torrent is added, no
  *   bytes are fetched and ffmpeg is not run, so it costs milliseconds and can
  *   be asked of every proxy in the pool at once.
+ * @property {{ id?: string, publicKey: string, sign: (text: string) => string }} [identity]
+ *   The proxy's key. When the server sends an `identity-challenge`, the proxy
+ *   answers with a proof signed with it, on the connection that was challenged,
+ *   and runs `onConnect` again (a new server drops what arrived before the proof).
+ *   Nothing is sent without a challenge: an older server sends none.
  * @property {(message: string) => void} [onLog]
  *   Optional structured log sink.
  */
@@ -116,10 +122,15 @@ export function createTunnelClient({
   onSignal,
   onConnect,
   onCanServeRequest,
+  identity,
   onLog,
   connectionLifetimeMs = CONNECTION_LIFETIME_MS
 }) {
   const wsUrl = serverUrl.replace(/^http/, "ws").replace(/\/+$/, "") + "/ws/proxy-tunnel";
+
+  // The `Host` header the ws client sends: host and port, lower case, the port
+  // omitted when it is the scheme's default. The proof is signed over it.
+  const host = new URL(wsUrl).host;
 
   /** @type {WebSocket | null} */
   let socket = null;
@@ -239,6 +250,23 @@ export function createTunnelClient({
         if (connection === socket && !stopped) {
           log("Tunnel: the server is being replaced; connecting to its successor before this connection closes.");
           connect();
+        }
+        return;
+      }
+
+      // The server asks for proof of the key behind this proxy's id. It is
+      // answered on the connection that was challenged (during a move two
+      // exist), and the connect actions run again: a server that checks the
+      // proof drops what arrived before it.
+      if (message.type === "identity-challenge") {
+        if (typeof message.nonce !== "string" || !identity) {
+          log("Tunnel: identity challenge ignored: it has no string nonce or this proxy has no key.");
+          return;
+        }
+        send({ type: "identity-proof", publicKey: identity.publicKey, signature: identity.sign(proofText(message.nonce, host)) }, connection);
+        log(`Tunnel: identity proof sent for ${String(identity.id ?? "").slice(0, 11)}`);
+        if (typeof onConnect === "function") {
+          onConnect();
         }
         return;
       }

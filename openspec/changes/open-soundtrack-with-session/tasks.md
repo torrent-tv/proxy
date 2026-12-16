@@ -35,7 +35,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 
 ## 2R. Review round 1 (torrent-tv/proxy#100)
 
-- [ ] 2R.1 Tests (test writer): the scenarios "Input terminal", "A consumer id with a line break",
+- [x] 2R.1 Tests (test writer): the scenarios "Input terminal", "A consumer id with a line break",
   "The declared tracks are unknown", "A derivation fails"; and the existing tests that call
   `EncodeRuns.makeRunAt` or pin its source text (`one-authority.test.js`,
   `run-starts-inside-its-input.test.js`) call `makeRunOrRefusal` instead, so one entry point stays.
@@ -50,7 +50,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 
 ## Test plan
 
-Parent: torrent-tv/meta#500, AC-1 to AC-6 (AC-7 is the host check, task 3.1).
+Parent: torrent-tv/meta#500, AC-1 to AC-6 and AC-8 (AC-7 is the host check, task 3.1).
 
 ### 1. Scope and risk
 
@@ -62,6 +62,16 @@ Files in scope and the tests that cover them (all in `test/no-torrent/`):
 | `EncodeRuns.makeRunAt`, `EncodeOrchestrator.#start` (reason on a refused run) | AC-5 | `run-refusal-names-reason.test.js` |
 | `SegmentServing.getFileStream`, `waitForSessionFile` (`waits:` line) | AC-5 | `held-request-says-why.test.js` |
 | `wire-outputs.js` publish listener, `SegmentServing.#initFromFirstSegment` (header kept at publish, reads bounded) | AC-6 | `output-header-kept-at-publish.test.js` |
+
+Review round 1 (AC-8), same files:
+
+| Code | AC | Test file |
+| --- | --- | --- |
+| `EncodeRuns.makeRunOrRefusal` (a terminal input named by its failure) | AC-8 | `run-refusal-names-reason.test.js` |
+| `waitForSessionFile` `waits:` line (consumer id escaped) | AC-8 | `held-request-says-why.test.js` |
+| `ViewerRequests` `not opened` line (consumer id escaped) | AC-8 | `soundtrack-opens-with-session.test.js` |
+| `wire-outputs.js` publish listener and `SegmentServing` derivation with no declared tracks; a failed derivation | AC-8 | `output-header-kept-at-publish.test.js` |
+| the single entry point `makeRunOrRefusal` (`makeRunAt` removed) | AC-8 | `one-authority.test.js`, `run-starts-inside-its-input.test.js` |
 
 Files out of scope: `docs/` (task 2.7, no behaviour); the `mpegts` segment format, which has no
 `extractInit` and so no header to keep; the browser and the Home Assistant host (AC-7, task 3.1),
@@ -139,6 +149,18 @@ Deliberately not covered:
 - the `its input failed here <n> time(s)` line from the per-input failure path, only the
   start-failure-count path: the spec leaves `<n>`'s source open;
 - `mpegts` outputs (no `extractInit`), a source with no soundtrack.
+
+AC-8 (5 `todo`, 1 guard, 2 moved): scenario "Input terminal": a start whose input is terminal ends
+`: its input failed: <reason>` and never `being prepared`. Scenario "A consumer id with a line break":
+a consumer id holding a line break and a control character is written JSON-escaped in the `waits:` line
+and in the `not opened` line, one line each. Scenario "The declared tracks are unknown" (no cached
+probe): no header is kept at publish and nothing is said; a request reads every proven piece one at a
+time, serves the header with the most tracks, keeps none, and a later request with a known declared set
+derives again and keeps it. Scenario "A derivation fails": the guard (passes on this head, a settled
+rejection is already dropped) asserts the next request starts a new derivation after one rejected. The
+two tests that called `makeRunAt` (`run-starts-inside-its-input.test.js`) and the one that pinned its
+source text (`one-authority.test.js`) use `makeRunOrRefusal`; they pass before and after `makeRunAt` is
+removed and carry no `todo`.
 
 ### 4. Rules and exit
 

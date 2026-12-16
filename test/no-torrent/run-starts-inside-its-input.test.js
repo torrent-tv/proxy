@@ -89,7 +89,8 @@ async function theFieldCase(t) {
 
 test("a run for a piece whose held input ends before it is not built", { timeout: 10_000 }, async (t) => {
   const { manager, started } = await theFieldCase(t);
-  const run = manager.encodeRuns.makeRunAt(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const made = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const run = made.refused === undefined ? made : null;
   assert.equal(run && `#${run.from}..#${run.to}`, null, "a run was built");
   assert.deepEqual(started, [], "and no encoder was started");
 });
@@ -98,9 +99,10 @@ test("once an input reaching the piece is ready, the run is built from the piece
   const { manager } = await theFieldCase(t);
   // The plan asks for #188 while the held input ends at #187, and asks again
   // once that input could have been prepared again.
-  manager.encodeRuns.makeRunAt(OUTPUT_KEY, 188, 263, "a check asked for it");
+  manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, 188, 263, "a check asked for it");
   await turns();
-  const run = manager.encodeRuns.makeRunAt(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const made = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const run = made.refused === undefined ? made : null;
   assert.ok(run && run.from === 188 && run.to >= 188,
     `the run built is ${run ? `#${run.from}..#${run.to}` : "none"}, not one from #188 reaching #188`);
 });

@@ -309,3 +309,19 @@ test("readiness right after the open finds the soundtrack output and does not wa
   assert.notEqual(progress.playbackReadiness.reason, "separate-audio-not-observed");
   assert.equal(manager.renditions.playbackAudioOutputFor(base, FIRST), soundtracks[0], "readiness finds the soundtrack output of this viewer");
 });
+
+test("a consumer id with a line break is written escaped in the not-opened line", { timeout: BOUND_MS, todo: "AC-8" }, async (t) => {
+  const { lines, open } = filmWithTwoSoundtracks(t, {
+    makeSoundtrack: () => Promise.reject(new Error("no room for another encoder"))
+  });
+  const consumerId = "viewer-a\nforged line\u0007";
+
+  await open(consumerId, 0);
+  await drain();
+
+  const said = lines.filter((line) => line.includes("not opened"));
+  assert.equal(said.length, 1, "the log keeps one line for the event");
+  assert.equal(said[0].includes("\n"), false, "no raw line break");
+  assert.equal(said[0].includes("\u0007"), false, "no raw control character");
+  assert.ok(said[0].includes(`for ${JSON.stringify(consumerId).slice(1, -1)}: `), said[0]);
+});

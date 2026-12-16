@@ -36,12 +36,12 @@ its facts and readings are cited by number.
 ### 1.2 What the executor makes of a start
 
 8. The orchestrator carries out a move as a stop and a start, and a start as
-   `makeRun({ address, from, to })` (`EncodeOrchestrator.js:1116–1131`,
-   `:1229`); `wire-outputs.js` sends it to `EncodeRuns.makeRunOrRefusal`.
+   `makeRun({ address, from, to })` (`EncodeOrchestrator.js`);
+   `wire-outputs.js` sends it to `EncodeRuns.makeRunOrRefusal`.
 9. `#startEncodeRun` bounds the run by the plan's `to` and the input failures
-   (`mayReach = this.#inputFailures.boundFor(...)`, `EncodeRuns.js:988–990`),
+   (`mayReach = this.#inputFailures.boundFor(...)`, `EncodeRuns.js`),
    takes the input with `encodeInputs.take(session, inputStart, mayReach,
-   startIndex)` and makes no run when it answers null (`:991–992`).
+   startIndex)` and makes no run when it answers null.
 10. `take` answers a prepared result only; otherwise it begins or continues the
     preparation and answers null (`EncodeInputs.js:258–300`). A prepared
     stretch longer than the new `to` is narrowed to it (`:270`, `:483`).

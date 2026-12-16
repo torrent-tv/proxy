@@ -1213,9 +1213,10 @@ flowchart TB
   QSEP -- yes --> B6ap
   B6ap -- fMP4 --> B6ai
   B6ap -- MPEG-TS: no init --> B7a
-  B6ai -. first request opens .-> P6a
-  B7a -. MPEG-TS: first request opens .-> P6a
+  B6ai -. first request, where not opened with the session .-> P6a
+  B7a -. MPEG-TS: first request, where not opened with the session .-> P6a
   BW -. opens early .-> P6a
+  SO["session open"] -. opens with the session .-> P6a
   P6a --> P7a
   P6a -.-> P4
   P7a --> QRa
@@ -1269,8 +1270,10 @@ flowchart TB
 The three edges into P13.v (and into P13.a) carry mutually exclusive
 conditions: exactly one is present for an fMP4 output, and P13 does not exist
 for an MPEG-TS output. P6.a is opened with the session (`ViewerRequests.#openSoundtrackWith`,
-`Renditions.openSoundtrack`); one of its three requests opens it only where
-that failed, and the others then find it open.
+`Renditions.openSoundtrack`); a request opens it only where the session did not,
+because that open failed or the viewer chose another soundtrack through the
+`.../a/:track/warm` route (`Renditions.prepareAudioTrack`), and the other
+requests then find it open.
 
 ### 10.2 Measured atomic actions and parallel dependencies
 
@@ -1372,8 +1375,9 @@ flowchart LR
     B6ap --> B6ai["B6.a.i soundtrack init request"] --> B7a["B7.a soundtrack fragment request"] --> B8a["B8.a FRAG_LOADED → FRAG_PARSED"]
     B5 --> B7a
     B5l --> B7a
-    B6ai -. first request opens .-> P6a
-    B7a -. first request opens .-> P6a
+    B6ai -. first request, where not opened with the session .-> P6a
+    B7a -. first request, where not opened with the session .-> P6a
+    SO["session open"] -. opens with the session .-> P6a
     B8v -. codec declaration .-> B9["B9 first BUFFER_CODECS → BUFFER_CREATED"]
     B8a -. codec declaration .-> B9
     B9 --> B10v["B10.v picture init append"]

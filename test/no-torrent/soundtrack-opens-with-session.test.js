@@ -17,6 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { logger } from "../../utils/logger.js";
+import { handleApiPlaybackPlanPost } from "../../routes/api/playback-plan/post.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
@@ -107,7 +108,20 @@ function filmWithTwoSoundtracks(t, { audioSeparate = true, audio = RE_ENCODED_TR
 
   const open = (consumerId, startPositionSeconds = 0) =>
     manager.viewerRequests.createOrGetSession({ sourceKey: "source-1", fileIndex: 0, consumerId, startPositionSeconds });
-  return { manager, base, lines, soundtrackRequests, soundtracks, audioFileAsks, placements, open };
+
+  // What the page does before it opens a session: it posts the plan with its
+  // consumer id and position, through the route the proxy serves, which states
+  // the viewer's position on the manager's own viewers. The planner is the
+  // port that reads the file, so it is the one fake here.
+  const planPost = async (consumerId, positionSeconds = 0) => {
+    const reply = { send: (value) => value };
+    await handleApiPlaybackPlanPost(
+      { body: { sourceKey: "source-1", fileIndex: 0, consumerId, positionSeconds, wantsToPlay: true } },
+      reply,
+      { viewers: manager.viewers, playbackPlanner: { getPlan: async () => ({ mode: "hls" }) } }
+    );
+  };
+  return { manager, base, lines, soundtrackRequests, soundtracks, audioFileAsks, placements, open, planPost };
 }
 
 /** A soundtrack output the way the port makes one: audio only, one track, in this film's family. */
@@ -212,8 +226,8 @@ test("the log line names a copied soundtrack as copy", { timeout: BOUND_MS }, as
   ]);
 });
 
-// Holds before the change too: a guard against the open making a soundtrack
-// output for a picture that already carries the audio.
+// Holds before and after the change: a guard against the open making a
+// soundtrack output for a picture that already carries the audio.
 test("a session whose picture carries its own audio opens no soundtrack output", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, lines, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
 
@@ -222,11 +236,7 @@ test("a session whose picture carries its own audio opens no soundtrack output",
 
   assert.equal(soundtrackRequests.length, 0);
   assert.deepEqual(manager.outputs.renditionsOf(base), []);
-  assert.equal(
-    lines.some((line) => /opened with the session|not opened/.test(line)),
-    false,
-    "nothing is said about a soundtrack that is not opened"
-  );
+  assert.equal(lines.some((line) => /\) opened with the session for /.test(line)), false, "it does not say a soundtrack opened");
 });
 
 test("opening a soundtrack on a picture that carries its own audio answers nothing and makes nothing", { timeout: BOUND_MS }, async (t) => {
@@ -339,4 +349,107 @@ test("a consumer id with a line break is written escaped in the opened-with-the-
   assert.equal(said[0].includes("\n"), false, "no raw line break");
   assert.equal(said[0].includes("\u0007"), false, "no raw control character");
   assert.ok(said[0].includes(`opened with the session for ${JSON.stringify(consumerId).slice(1, -1)} at `), said[0]);
+});
+
+test("a viewer whose page stated its position before the open gets the soundtrack output opened with the session and is placed on it", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { manager, base, soundtrackRequests, soundtracks, audioFileAsks, placements, lines, planPost, open } = filmWithTwoSoundtracks(t);
+
+  await planPost(FIRST, 0);
+  assert.notEqual(manager.viewers.get(FIRST).position, null, "the page's plan request stated the viewer's position");
+  await open(FIRST, 0);
+  await drain();
+
+  assert.equal(soundtrackRequests.length, 1, "one soundtrack output is made");
+  assert.deepEqual(manager.outputs.renditionsOf(base), soundtracks);
+  assert.equal(manager.viewers.forOutput(soundtracks[0]).has(FIRST), true, "the viewer is on the soundtrack output");
+  assert.deepEqual(placedOn(placements, soundtracks[0], FIRST).map((one) => one.seconds), [0]);
+  assert.equal(audioFileAsks.length, 0, "no audio file was asked for");
+  assert.deepEqual(
+    lines.filter((line) => /soundtrack .*opened with the session/.test(line)),
+    [`transcode ${BASE_ID} soundtrack 0 (aac) opened with the session for ${FIRST} at 0s: ${soundtracks[0].outputKey}`],
+    "one soundtrack line for the open, and it says opened"
+  );
+});
+
+test("a viewer whose page stated its position at 600 s is placed on the soundtrack output at 600 s", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { soundtracks, placements, planPost, open } = filmWithTwoSoundtracks(t);
+
+  await planPost(FIRST, 600);
+  await open(FIRST, 600);
+  await drain();
+
+  assert.equal(soundtracks.length, 1);
+  assert.deepEqual(placedOn(placements, soundtracks[0], FIRST).map((one) => one.seconds), [600]);
+});
+
+test("a second viewer whose page stated its position joins the first viewer's soundtrack output", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { manager, soundtrackRequests, soundtracks, placements, planPost, open } = filmWithTwoSoundtracks(t);
+
+  await planPost(FIRST, 0);
+  await open(FIRST, 0);
+  await drain();
+  await planPost(SECOND, 300);
+  await open(SECOND, 300);
+  await drain();
+
+  assert.equal(soundtrackRequests.length, 1, "no second soundtrack output is made");
+  assert.equal(soundtracks.length, 1);
+  assert.equal(manager.viewers.forOutput(soundtracks[0]).has(FIRST), true);
+  assert.equal(manager.viewers.forOutput(soundtracks[0]).has(SECOND), true, "the second viewer is on the first one's output");
+  assert.deepEqual(placedOn(placements, soundtracks[0], SECOND).map((one) => one.seconds), [300]);
+});
+
+test("a viewer whose page stated its position gets the soundtrack the player asks for afterwards from the output opened with the session", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { manager, base, soundtrackRequests, soundtracks, planPost, open } = filmWithTwoSoundtracks(t);
+
+  await planPost(FIRST, 0);
+  await open(FIRST, 0);
+  await drain();
+  assert.equal(soundtracks.length, 1, "the output exists before the player has asked for anything");
+  const init = await manager.renditions.resolveAudioRenditionFile(base.id, 0, "init.mp4", FIRST);
+
+  assert.equal(init.sessionId, soundtracks[0].id);
+  assert.equal(soundtrackRequests.length, 1, "the request joins what exists and makes nothing");
+});
+
+test("a viewer whose page stated its position and whose picture carries its own audio gets one not-opened line saying so", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { manager, base, soundtrackRequests, lines, planPost, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
+
+  await planPost(FIRST, 0);
+  await open(FIRST, 0);
+  await drain();
+
+  assert.equal(soundtrackRequests.length, 0, "no soundtrack output is opened");
+  assert.deepEqual(manager.outputs.renditionsOf(base), []);
+  assert.deepEqual(
+    lines.filter((line) => /soundtrack .*opened with the session/.test(line)),
+    [`transcode ${BASE_ID} soundtrack not opened with the session for ${FIRST}: the picture carries its own audio`]
+  );
+});
+
+test("a viewer with no stated position whose picture carries its own audio gets one not-opened line saying so", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { soundtrackRequests, lines, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
+
+  await open(FIRST, 0);
+  await drain();
+
+  assert.equal(soundtrackRequests.length, 0);
+  assert.deepEqual(
+    lines.filter((line) => /soundtrack .*opened with the session/.test(line)),
+    [`transcode ${BASE_ID} soundtrack not opened with the session for ${FIRST}: the picture carries its own audio`]
+  );
+});
+
+test("the not-opened line for a picture that carries its own audio writes a consumer id with a line break escaped", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+  const { lines, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
+  const consumerId = "viewer-a\nforged line\u0007";
+
+  await open(consumerId, 0);
+  await drain();
+
+  const said = lines.filter((line) => line.includes("not opened"));
+  assert.equal(said.length, 1, "the log keeps one line for the event");
+  assert.equal(said[0].includes("\n"), false, "no raw line break");
+  assert.equal(said[0].includes("\u0007"), false, "no raw control character");
+  assert.equal(said[0], `transcode ${BASE_ID} soundtrack not opened with the session for ${JSON.stringify(consumerId).slice(1, -1)}: the picture carries its own audio`);
 });

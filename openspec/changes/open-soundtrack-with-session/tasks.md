@@ -62,7 +62,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 
 Branch `fix/ttv-500-soundtrack-open-wiring`. Cause: proposal, "Field failure of AC-7 check 1".
 
-- [ ] 2T.1 Tests (test writer), in `test/no-torrent/soundtrack-opens-with-session.test.js`, marked
+- [x] 2T.1 Tests (test writer), in `test/no-torrent/soundtrack-opens-with-session.test.js`, marked
   `todo: 'AC-9'`: scenario "The page selected the file before opening the session". Before the open
   the test calls the real `handleApiPlaybackPlanPost` (`routes/api/playback-plan/post.js`) with
   `{ sourceKey, fileIndex: 0, consumerId, positionSeconds: 0, wantsToPlay: true }`, the manager's own

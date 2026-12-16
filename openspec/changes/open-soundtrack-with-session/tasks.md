@@ -33,6 +33,17 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
   the session; the header is kept at the first published piece.
 - [x] 2.8 A changeset for the proxy (`.changeset/`, lower-case file name).
 
+## 2R. Review round 1 (torrent-tv/proxy#100)
+
+- [ ] 2R.1 Tests (test writer): the scenarios "Input terminal", "A consumer id with a line break",
+  "The declared tracks are unknown", "A derivation fails"; and the existing tests that call
+  `EncodeRuns.makeRunAt` or pin its source text (`one-authority.test.js`,
+  `run-starts-inside-its-input.test.js`) call `makeRunOrRefusal` instead, so one entry point stays.
+- [ ] 2R.2 Code (implementer): `EncodeRuns` names a terminal input's failure (`EncodeInputs.failureOf`);
+  `makeRunAt` removed; the two new log lines escape the consumer id; `SegmentServing` keeps no header
+  when the declared set is empty and derives the most-tracks header one piece at a time;
+  `docs/first-frame-wait-model.md` row B7 agrees with row P6.a; `docs/logs.md` lists the new reason.
+
 ## 3. Host check
 
 - [ ] 3.1 The Home Assistant host AC of meta#500 after the release, logs attached to the issue.

@@ -49,10 +49,17 @@ it could not be opened. A failure leaves the audio-file path to open it as befor
 ### Requirement: A run that could not be made says why
 `encode: no encoder could be made for #<a>..#<b> of <key>` SHALL end with `: <reason>`, one of
 `its input is being prepared`, `its input failed here <n> time(s)`, `no session serves it`.
+An input that `EncodeInputs` holds as terminal (it will never be ready, `EncodeInputs.failureOf`)
+SHALL NOT be named `its input is being prepared`: the reason names its failure
+(`its input failed: <failure reason>`).
 
 #### Scenario: Input not ready
 - **WHEN** a start is planned and the input of its first number is still being prepared
 - **THEN** the line ends with `: its input is being prepared`
+
+#### Scenario: Input terminal
+- **WHEN** a start is planned and the input of its first number is terminal with a failure reason
+- **THEN** the line ends with `: its input failed: <that reason>` and never with `its input is being prepared`
 
 ### Requirement: A held file request says what it waits for
 A request for a session file that is not answered at once SHALL log
@@ -63,6 +70,12 @@ yet, the output's encoder is not running, a variant is being opened).
 #### Scenario: Segment not made yet
 - **WHEN** a request asks for a segment that has no file and no run covers it
 - **THEN** one `waits:` line names that state, and no further line is logged until the state changes
+
+#### Scenario: A consumer id with a line break
+- **WHEN** the consumer id of a held request or of a soundtrack open contains a line break or another
+  control character
+- **THEN** the `[hold] ... waits:` and `not opened` lines write it escaped for a log line (control
+  characters as JSON escapes), so the log keeps one line per event
 
 ### Requirement: The output's header is kept when its first piece is published
 When a piece of an output whose pieces carry their own header (`extractInit`) is published and no
@@ -84,3 +97,13 @@ and concurrent requests of one output SHALL share one derivation.
 #### Scenario: Two requests at once
 - **WHEN** `init.mp4` and `segment-00000.mp4` of that output are asked for at the same moment
 - **THEN** the pieces needed for the header are read once in all
+
+#### Scenario: The declared tracks are unknown
+- **WHEN** an output's declared track set is empty (no cached probe of its file)
+- **THEN** no header is kept for it at publish; a request derives the header by reading the proven
+  pieces one at a time, keeping only the header with the most tracks so far (no map of pieces), and
+  that header is not kept, so a later request with a known declared set derives it again
+
+#### Scenario: A derivation fails
+- **WHEN** the shared derivation of an output's header rejects
+- **THEN** the next request starts a new derivation instead of receiving the old rejection

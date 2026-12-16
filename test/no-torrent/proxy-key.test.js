@@ -38,7 +38,7 @@ const verifies = (publicKey, text, signature) => verify(
   Buffer.from(signature, "base64url")
 );
 
-test("a proxy with a state directory keeps the same key and k1- id across restarts", { todo: "AC-1" }, async (t) => {
+test("a proxy with a state directory keeps the same key and k1- id across restarts", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
 
@@ -51,7 +51,7 @@ test("a proxy with a state directory keeps the same key and k1- id across restar
   assert.deepEqual(readdirSync(stateDir), ["identity-key.pem"]);
 });
 
-test("the key file is a PKCS#8 PEM of an Ed25519 key with mode 0600", { todo: "AC-1" }, async (t) => {
+test("the key file is a PKCS#8 PEM of an Ed25519 key with mode 0600", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
   const file = path.join(stateDir, "identity-key.pem");
@@ -64,7 +64,7 @@ test("the key file is a PKCS#8 PEM of an Ed25519 key with mode 0600", { todo: "A
   assert.equal(createPrivateKey(text).asymmetricKeyType, "ed25519");
 });
 
-test("the id is k1- and the hex SHA-256 of the 32-byte raw public key, shown in base64url", { todo: "AC-1" }, async (t) => {
+test("the id is k1- and the hex SHA-256 of the 32-byte raw public key, shown in base64url", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
 
@@ -78,7 +78,7 @@ test("the id is k1- and the hex SHA-256 of the 32-byte raw public key, shown in 
   assert.equal(fromFile.export({ format: "jwk" }).x, key.publicKey);
 });
 
-test("an existing key file gives its own key and id, and is left as it was", { todo: "AC-1" }, async (t) => {
+test("an existing key file gives its own key and id, and is left as it was", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -93,7 +93,7 @@ test("an existing key file gives its own key and id, and is left as it was", { t
   assert.equal(readFileSync(file, "utf8"), pem);
 });
 
-test("without a state directory the key lives for the process and no file is written", { todo: "AC-1" }, async (t) => {
+test("without a state directory the key lives for the process and no file is written", async (t) => {
   const { loadProxyKey } = await loadModule();
   // A working directory of its own: whatever is written to the current directory lands here and nowhere else.
   const working = tempDir(t);
@@ -113,7 +113,7 @@ test("without a state directory the key lives for the process and no file is wri
   assert.equal(warn.mock.callCount(), 0, "nothing was to be saved, so nothing failed to save");
 });
 
-test("sign returns a base64url Ed25519 signature over the UTF-8 text that the public key verifies", { todo: "AC-1" }, async (t) => {
+test("sign returns a base64url Ed25519 signature over the UTF-8 text that the public key verifies", async (t) => {
   const { loadProxyKey } = await loadModule();
   const key = loadProxyKey({ stateDir: tempDir(t) });
   const text = "torrent-tv proxy tunnel v1\nnonce\nexample.test\nпроверка";
@@ -125,13 +125,13 @@ test("sign returns a base64url Ed25519 signature over the UTF-8 text that the pu
   assert.equal(verifies(key.publicKey, `${text}x`, signature), false);
 });
 
-test("proofText is the wire text: the version line, the nonce and the host, one per line", { todo: "AC-6" }, async () => {
+test("proofText is the wire text: the version line, the nonce and the host, one per line", async () => {
   const { proofText } = await loadModule();
 
   assert.equal(proofText("abc_-", "example.test:8443"), "torrent-tv proxy tunnel v1\nabc_-\nexample.test:8443");
 });
 
-test("a key file that is not a private key is reported naming the file and is not replaced", { todo: "AC-1" }, async (t) => {
+test("a key file that is not a private key is reported naming the file and is not replaced", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
   const file = path.join(stateDir, "identity-key.pem");
@@ -141,7 +141,7 @@ test("a key file that is not a private key is reported naming the file and is no
   assert.equal(readFileSync(file, "utf8"), "not a key\n");
 });
 
-test("a key file holding a key of another type is reported naming the file and is not replaced", { todo: "AC-1" }, async (t) => {
+test("a key file holding a key of another type is reported naming the file and is not replaced", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
   const file = path.join(stateDir, "identity-key.pem");
@@ -152,7 +152,7 @@ test("a key file holding a key of another type is reported naming the file and i
   assert.equal(readFileSync(file, "utf8"), pem);
 });
 
-test("a state directory that cannot be written warns naming the key file and the proxy still gets a working key", { todo: "AC-1" }, async (t) => {
+test("a state directory that cannot be written warns naming the key file and the proxy still gets a working key", async (t) => {
   const { loadProxyKey } = await loadModule();
   const root = tempDir(t);
   // A path below a regular file cannot be created, even by root (ENOTDIR).
@@ -172,7 +172,7 @@ test("a state directory that cannot be written warns naming the key file and the
   assert.equal(key.id, idOf(key.publicKey));
 });
 
-test("what loadProxyKey returns exposes no private key: not as an object, a property or text", { todo: "AC-8" }, async (t) => {
+test("what loadProxyKey returns exposes no private key: not as an object, a property or text", async (t) => {
   const { loadProxyKey } = await loadModule();
   const stateDir = tempDir(t);
   const key = loadProxyKey({ stateDir });

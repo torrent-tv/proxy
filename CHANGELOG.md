@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.0
+
+### Minor Changes
+
+- The proxy now takes its id from its own Ed25519 key, proves it to the server on the tunnel, and no longer registers over HTTP or accepts `--id`.
+
 ## 2.107.140
 
 ### Patch Changes

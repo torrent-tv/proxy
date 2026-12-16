@@ -205,7 +205,7 @@ test("the SegmentStore key file appears by a rename, never written in place, and
   assert.equal(whyNotAtomic(records, keyFile), null);
 });
 
-test("the proxy key file appears by a rename, never written in place, and is not rewritten when it exists", { todo: "AC-1" }, async (t) => {
+test("the proxy key file appears by a rename, never written in place, and is not rewritten when it exists", async (t) => {
   const loadProxyKey = await loadKeyLoader();
   const stateDir = tempDir(t);
   const file = path.join(stateDir, "identity-key.pem");

@@ -213,7 +213,7 @@ server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of
 
 ## Other folders
 
-- `services/identity/` — the installation id, outside the seven components
+- `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).
 - `store/source-registry.js` — registered sources; `utils/` — logger, units,
   shared helpers.

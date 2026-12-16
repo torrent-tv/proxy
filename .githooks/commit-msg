@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rejects a commit message that the Checks step (wagoid/commitlint-github-action with
+# Rejects a commit message that the Checks step (the commitlint CLI from npm with
 # commitlint.config.mjs) would reject for its header or line lengths. No commit is
 # exempt: merges, reverts, fixups and workflow commits included.
 #   <type>(<scope>)!: <subject> #ttv-<issue>   at most 100 characters; the subject

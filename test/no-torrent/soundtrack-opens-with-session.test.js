@@ -325,3 +325,18 @@ test("a consumer id with a line break is written escaped in the not-opened line"
   assert.equal(said[0].includes("\u0007"), false, "no raw control character");
   assert.ok(said[0].includes(`for ${JSON.stringify(consumerId).slice(1, -1)}: `), said[0]);
 });
+
+test("a consumer id with a line break is written escaped in the opened-with-the-session line", { timeout: BOUND_MS, todo: "AC-8" }, async (t) => {
+  const { lines, soundtracks, open } = filmWithTwoSoundtracks(t);
+  const consumerId = "viewer-a\nforged line\u0007";
+
+  await open(consumerId, 0);
+  await drain();
+
+  assert.equal(soundtracks.length, 1);
+  const said = lines.filter((line) => line.includes("opened with the session"));
+  assert.equal(said.length, 1, "the log keeps one line for the event");
+  assert.equal(said[0].includes("\n"), false, "no raw line break");
+  assert.equal(said[0].includes("\u0007"), false, "no raw control character");
+  assert.ok(said[0].includes(`opened with the session for ${JSON.stringify(consumerId).slice(1, -1)} at `), said[0]);
+});

@@ -30,6 +30,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SegmentStore } from "../../services/storage/segment-store/SegmentStore.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { box } from "./helpers/mp4-file.js";
+import { settle } from "./helpers/wait.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
@@ -50,7 +51,7 @@ const BACKSTOP_MS = 3_000;
  * @param {Array<{ id: number, timescale: number }>} tracks
  * @returns {Buffer}
  */
-function piece(tracks) {
+function piece(tracks, decodeTime = 0) {
   const mvhdBody = Buffer.alloc(100);
   mvhdBody.writeUInt32BE(1000, 12);
   const traks = tracks.map(({ id, timescale }) => {
@@ -69,6 +70,7 @@ function piece(tracks) {
     tfhdBody.writeUInt32BE(id, 4);
     const tfdtBody = Buffer.alloc(12);
     tfdtBody.writeUInt8(1, 0);
+    tfdtBody.writeBigUInt64BE(BigInt(decodeTime), 4);
     return box("traf", box("tfhd", tfhdBody), box("tfdt", tfdtBody));
   });
   return Buffer.concat([
@@ -398,7 +400,7 @@ test("an output with no declared tracks keeps no header at publish", { timeout: 
   manager.segmentStore.publish(KEY, "making-ab-00000.mp4", fmp4Format, { bytes: piece([AUDIO]) });
   manager.segmentStore.publish(KEY, "making-ab-00001.mp4", fmp4Format, { bytes: piece(WHOLE) });
   // Everything a listener starts on a published piece has been started and settled.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle(5);
 
   assert.equal(manager.segmentStore.initOf(KEY), null, "nothing is kept without a declared set");
   assert.equal(lines.some((line) => line.includes(`header of ${KEY}`)), false, "and nothing is said");
@@ -462,4 +464,34 @@ test("a failed shared derivation is not reused by the next request", { timeout: 
   const second = await manager.serving.getFileStream(SESSION_ID, "init.mp4", { consumerId: "viewer-a" });
   assert.equal(second.kind, "file", "the next request starts a new derivation");
   assert.equal(tracksOf(await bodyOf(second)), 2);
+});
+
+test("a segment served while the declared tracks are unknown is prepared against the header derived for the request", { timeout: 20_000, todo: "AC-8" }, async (t) => {
+  const { manager, dirPath, SESSION_ID, KEY } = await pictureOutput(t, {
+    count: 3,
+    tracksOfPiece: (index) => (index === 1 ? WHOLE : [AUDIO])
+  });
+  manager.getCachedMediaInfo = () => null;
+  // The piece begins late in its own timeline: rebasing moves that, stamping would replace it.
+  const raw = piece(WHOLE, 900_000);
+  writeFileSync(path.join(dirPath, fmp4Format.segmentFileName(1)), raw);
+  const judged = [];
+  const prepared = [];
+  const judgeTracks = fmp4Format.judgeTracks.bind(fmp4Format);
+  const prepareSegmentBytes = fmp4Format.prepareSegmentBytes.bind(fmp4Format);
+  t.mock.method(fmp4Format, "judgeTracks", (raw, bytes, header) => { judged.push(header); return judgeTracks(raw, bytes, header); });
+  t.mock.method(fmp4Format, "prepareSegmentBytes", (bytes, options) => { prepared.push(options.initBytes); return prepareSegmentBytes(bytes, options); });
+
+  const answer = await manager.serving.getFileStream(SESSION_ID, fmp4Format.segmentFileName(1), { consumerId: "viewer-a" });
+
+  assert.equal(answer.kind, "file");
+  const derived = fmp4Format.prepareSharedInit(fmp4Format.extractInit(piece(WHOLE)), { audioEncoderDelay: 0 });
+  assert.equal(manager.segmentStore.initOf(KEY), null, "the header is not kept");
+  assert.equal(judged.length, 1);
+  assert.equal(prepared.length, 1);
+  assert.ok(prepared[0] && prepared[0].length > 0, "the segment is prepared against a header, not without one");
+  assert.deepEqual(prepared[0], derived, "the header the segment is prepared against is the derived one");
+  assert.deepEqual(judged[0], prepared[0], "the track check reads the same header");
+  const expected = prepareSegmentBytes(fmp4Format.stripInit(raw), { startSeconds: 0, rawBytes: raw, initBytes: derived });
+  assert.deepEqual(await bodyOf(answer), expected, "served rebased and stamped as with a kept header");
 });

@@ -198,8 +198,8 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
     async run(from, to, afterMs) {
       assert.equal(inputs.take(session, from, to, from), null, "preparation is never synchronous");
       await turns();
-      const made = manager.encodeRuns.makeRunAt(OUTPUT_KEY, from, to, "a check asked for it");
-      assert.ok(made, `no run #${from}..#${to} was built`);
+      const made = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, from, to, "a check asked for it");
+      assert.ok(made.refused === undefined, `no run #${from}..#${to} was built`);
       token += 1;
       const child = children.at(-1);
       afterMs.forEach((wait, step) => {

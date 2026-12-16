@@ -73,7 +73,7 @@ function outputWithNothingMade(t) {
     watchers.add(check);
     if (answered >= count) check();
   });
-  return { manager, session, reasons, untilWaiting };
+  return { manager, session, lines, reasons, untilWaiting };
 }
 
 /** Holds a request for segment #3 until `leave` is called. */
@@ -132,4 +132,22 @@ test("a held request logs a new line when the reason it waits changes, and not a
   leave();
   await held;
   encoder.exit(0);
+});
+
+test("a consumer id with a line break is written escaped in the waits line", { timeout: 10_000, todo: "AC-8" }, async (t) => {
+  const { manager, lines, untilWaiting } = outputWithNothingMade(t);
+  const consumerId = "viewer-a\nforged line\u0007";
+  let leave;
+  const until = new Promise((resolve) => { leave = resolve; });
+  const held = waitForSessionFile(manager.serving, SESSION_ID, "segment-00003.mp4", { until, consumerId });
+
+  await untilWaiting(1);
+
+  const said = lines.filter((line) => line.includes("waits:"));
+  assert.equal(said.length, 1, "the log keeps one line for the event");
+  assert.equal(said[0].includes("\n"), false, "no raw line break");
+  assert.equal(said[0].includes("\u0007"), false, "no raw control character");
+  assert.ok(said[0].includes(`for ${JSON.stringify(consumerId).slice(1, -1)} waits: `), said[0]);
+  leave();
+  await held;
 });

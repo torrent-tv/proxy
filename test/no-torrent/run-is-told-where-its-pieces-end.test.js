@@ -76,9 +76,10 @@ async function aRunBuiltByEncodeRuns(t) {
   manager.encodeOrchestrator.adopt(OUTPUT_KEY, making);
   assert.equal(inputs.take(session, 187, 263, 187), null, "preparation is never synchronous");
   await turns();
-  manager.encodeRuns.makeRunAt(OUTPUT_KEY, 188, 263, "a check asked for it");
+  manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, 188, 263, "a check asked for it");
   await turns();
-  const run = manager.encodeRuns.makeRunAt(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const made = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, 188, 263, "a check asked for it");
+  const run = made.refused === undefined ? made : null;
   assert.ok(run && run.from === 188, `the run built is ${run ? `#${run.from}..#${run.to}` : "none"}`);
   return run;
 }

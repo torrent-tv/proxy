@@ -119,3 +119,19 @@ test("a start for an output no session serves says no session serves it", { time
     assert.ok(line.endsWith(` of ${ADDRESS_WITHOUT_OUTPUT}: no session serves it`), line);
   }
 });
+
+test("a start whose input is terminal names the failure and not a preparation", { timeout: 10_000, todo: "AC-8" }, (t) => {
+  const reason = "source-input-exceeds-memory-capacity";
+  const { manager, refusals } = waitingViewer(t, {
+    encodeInputs: { ...preparing, failureOf: () => ({ kind: "terminal", reason, bytes: 9, capacity: 1 }) }
+  });
+
+  manager.encodeRuns.planEncodersNow();
+
+  const said = refusals();
+  assert.ok(said.length > 0, "the refused start is said");
+  for (const line of said) {
+    assert.ok(line.endsWith(` of ${KEY}: its input failed: ${reason}`), line);
+    assert.equal(line.includes("being prepared"), false, line);
+  }
+});

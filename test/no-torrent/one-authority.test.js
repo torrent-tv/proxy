@@ -191,7 +191,7 @@ test("only the plan places an encoder", () => {
   assert.equal(starts, 1, "one caller, and it is the one the plan asks through");
   assert.match(
     manager,
-    /makeRunAt\(address, from, to, because\)[\s\S]{0,3000}this\.#startEncodeRun\(base, from, because, \{ to \}\)/,
+    /makeRunOrRefusal\(address, from, to, because\)[\s\S]{0,3000}this\.#startEncodeRun\(base, from, because, \{ to \}\)/,
     "and that caller is what the plan is given to build runs with"
   );
 });

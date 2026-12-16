@@ -390,3 +390,76 @@ test("when no piece declares every track the richest header is served and the sh
     "the shortfall line stays"
   );
 });
+
+test("an output with no declared tracks keeps no header at publish", { timeout: 10_000, todo: "AC-8" }, async (t) => {
+  const { manager, lines, KEY } = await pictureOutput(t);
+  manager.getCachedMediaInfo = () => null;
+
+  manager.segmentStore.publish(KEY, "making-ab-00000.mp4", fmp4Format, { bytes: piece([AUDIO]) });
+  manager.segmentStore.publish(KEY, "making-ab-00001.mp4", fmp4Format, { bytes: piece(WHOLE) });
+  // Everything a listener starts on a published piece has been started and settled.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(manager.segmentStore.initOf(KEY), null, "nothing is kept without a declared set");
+  assert.equal(lines.some((line) => line.includes(`header of ${KEY}`)), false, "and nothing is said");
+});
+
+test("with no declared tracks a request reads the pieces one at a time, serves the header with the most tracks and keeps none", { timeout: 20_000, todo: "AC-8" }, async (t) => {
+  const { manager, dirPath, SESSION_ID, KEY } = await pictureOutput(t, {
+    count: 6,
+    tracksOfPiece: (index) => (index === 3 ? WHOLE : [AUDIO])
+  });
+  manager.getCachedMediaInfo = () => null;
+  const reads = countReadsIn(dirPath);
+  let answer;
+  try {
+    answer = await manager.serving.getFileStream(SESSION_ID, "init.mp4", { consumerId: "viewer-a" });
+  } finally {
+    reads.stop();
+  }
+
+  assert.equal(answer.kind, "file");
+  assert.equal(tracksOf(await bodyOf(answer)), 2, "the richest header is served");
+  assert.deepEqual(
+    [...new Set(reads.names)].sort(),
+    [0, 1, 2, 3, 4, 5].map((index) => fmp4Format.segmentFileName(index)),
+    "every proven piece is read, as none proves the set complete"
+  );
+  assert.ok(reads.mostAtOnce() <= 1, "pieces are read one at a time");
+  assert.equal(manager.segmentStore.initOf(KEY), null, "the header is not kept");
+
+  // The set becomes known: the next request derives again and keeps the header.
+  manager.getCachedMediaInfo = () => ({ videoCodec: "h264", audioCodec: "aac", durationSeconds: 400 });
+  const again = countReadsIn(dirPath);
+  try {
+    const second = await manager.serving.getFileStream(SESSION_ID, "init.mp4", { consumerId: "viewer-a" });
+    assert.equal(tracksOf(await bodyOf(second)), 2);
+  } finally {
+    again.stop();
+  }
+  assert.ok(again.names.length > 0, "a request with a known declared set derives it again");
+  assert.ok(manager.segmentStore.initOf(KEY), "and keeps it");
+});
+
+// Holds on this head already (a settled derivation is dropped from the shared
+// map); it stays so the one-piece-at-a-time rewrite does not reuse a rejection.
+test("a failed shared derivation is not reused by the next request", { timeout: 20_000 }, async (t) => {
+  const { manager, SESSION_ID } = await pictureOutput(t, { count: 3, tracksOfPiece: () => WHOLE });
+  const probe = manager.getCachedMediaInfo;
+  let failing = true;
+  manager.getCachedMediaInfo = (...args) => {
+    if (failing) throw new Error("the probe cache is gone");
+    return probe(...args);
+  };
+
+  const first = await manager.serving.getFileStream(SESSION_ID, "init.mp4", { consumerId: "viewer-a" }).then(
+    (answer) => ({ answer }),
+    (error) => ({ error })
+  );
+  assert.ok(first.error || first.answer?.kind !== "file", "the first derivation fails");
+
+  failing = false;
+  const second = await manager.serving.getFileStream(SESSION_ID, "init.mp4", { consumerId: "viewer-a" });
+  assert.equal(second.kind, "file", "the next request starts a new derivation");
+  assert.equal(tracksOf(await bodyOf(second)), 2);
+});

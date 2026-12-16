@@ -74,7 +74,7 @@ yet, the output's encoder is not running, a variant is being opened).
 #### Scenario: A consumer id with a line break
 - **WHEN** the consumer id of a held request or of a soundtrack open contains a line break or another
   control character
-- **THEN** the `[hold] ... waits:` and `not opened` lines write it escaped for a log line (control
+- **THEN** the `[hold] ... waits:`, `opened with the session` and `not opened` lines write it escaped for a log line (control
   characters as JSON escapes), so the log keeps one line per event
 
 ### Requirement: The output's header is kept when its first piece is published
@@ -103,6 +103,11 @@ and concurrent requests of one output SHALL share one derivation.
 - **THEN** no header is kept for it at publish; a request derives the header by reading the proven
   pieces one at a time, keeping only the header with the most tracks so far (no map of pieces), and
   that header is not kept, so a later request with a known declared set derives it again
+
+#### Scenario: A segment served while the declared tracks are unknown
+- **WHEN** a segment of an output with an empty declared track set and no kept header is requested
+- **THEN** it is prepared against the header derived for that request (rebased and stamped with its
+  start time exactly as with a kept header), and the track check reads the same header
 
 #### Scenario: A derivation fails
 - **WHEN** the shared derivation of an output's header rejects

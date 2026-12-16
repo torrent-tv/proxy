@@ -44,6 +44,20 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
   when the declared set is empty and derives the most-tracks header one piece at a time;
   `docs/first-frame-wait-model.md` row B7 agrees with row P6.a; `docs/logs.md` lists the new reason.
 
+## 2S. Review round 2 (torrent-tv/proxy#100)
+
+- [ ] 2S.1 Tests (test writer): scenario "A segment served while the declared tracks are unknown";
+  the `opened with the session` line in "A consumer id with a line break"; the wait at
+  `output-header-kept-at-publish.test.js:401` uses `until`/`settle` from `helpers/wait.js`
+  (`shared-test-helpers-guard.test.js`). The existing test "a segment requested before its init is
+  served with its real timeline position" (`segment-serve-wiring.test.js`) already fails on 4a19aa00 for
+  this finding (CI run 49886085968) and stays unchanged.
+- [ ] 2S.2 Code (implementer): `SegmentServing` passes the derived header to both `judgeTracks` and
+  `prepareSegmentBytes`; `Renditions` escapes the consumer id in `opened with the session`;
+  `docs/first-frame-wait-model.md:1271`; `makeRunOrRefusal` named in this change and in the open change
+  `encode-plan-road`; the stale comments of `SegmentServing.js`, `EncodeRuns.js`, `EncodeOrchestrator.js`
+  the round 2 review names.
+
 ## 3. Host check
 
 - [ ] 3.1 The Home Assistant host AC of meta#500 after the release, logs attached to the issue.

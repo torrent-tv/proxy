@@ -36,7 +36,6 @@ graph TB
   end
 
   TC -->|"persistent WebSocket /ws/proxy-tunnel"| TS
-  TC -->|re-register on reconnect| API
   HC -->|metrics: cpu, mem, load| TC
 
   TS <-->|signal forward| SH
@@ -301,7 +300,7 @@ npm start -- --server-url http://localhost:3000
 | `--public-base-url` | — | Externally reachable base URL advertised to registry |
 | `--id` | refused | Not accepted: the proxy id is `k1-` and the SHA-256 of its own Ed25519 public key, kept in `identity-key.pem` in the state directory (mode 0600) |
 | `--name` | hostname | Display name in registry |
-| `--token` | — | Auth token for register/heartbeat |
+| `--token` | — | Auth token sent in the headers of the tunnel connection |
 | `--ffmpeg-bin` | bundled | Path to custom ffmpeg binary |
 | `--log-file` | — | Also write the log to this file, and the browser's lines to `client-*.log` beside it; without it everything goes to the console only. See `docs/logs.md` |
 | `--no-transcode-audio` | — | Disable HLS audio transcoding |

@@ -33,16 +33,17 @@ import { proofText } from "../identity/proxy-key.js";
  *   Auth token sent as the `x-proxy-id` / `x-proxy-token` headers during the WS handshake.
  * @property {string}  [name]
  *   Display name, sent with every connection so that whichever server instance
- *   the connection reaches knows it without a separate registration request.
+ *   the connection reaches knows it from the connection alone.
  * @property {string}  [baseUrl]
  *   Advertised direct URL, sent with every connection for the same reason.
  * @property {(sessionId: string, signal: WebRtcSignal) => void} [onSignal]
  *   Called when the server forwards a WebRTC signal (SDP offer or ICE candidate)
  *   from a browser to this proxy.  `sessionId` scopes the signal to a P2P session.
  * @property {() => void} [onConnect]
- *   Called each time the WebSocket connection becomes open (including reconnects).
- *   Use to re-register the proxy so the server's in-memory store stays consistent
- *   after server restarts.
+ *   Called each time the WebSocket connection becomes open (including reconnects),
+ *   and again after each identity proof (see `identity`). Use it to send what a
+ *   new connection has not heard (the proxy's state and endpoint); it must be
+ *   safe to run twice per connection.
  * @property {(mediaInfo: object) => { copy: number[], transcode: number[] } | null} [onCanServeRequest]
  *   Called when the server asks whether this host could sustain a file it has
  *   been DESCRIBED — height, rate, bitrate, codec — rather than one it holds.
@@ -192,8 +193,8 @@ export function createTunnelClient({
       headers: {
         "x-proxy-id": proxyId,
         "x-proxy-token": token,
-        // Who this proxy is, on the connection itself: a separate registration
-        // request may reach a different server instance during a release.
+        // Who this proxy is, on the connection itself: a server instance
+        // reached during a release learns it from the connection alone.
         "x-proxy-name": encodeURIComponent(name),
         "x-proxy-base-url": baseUrl,
         // This proxy answers on the connection a request arrived on and opens a

@@ -3,9 +3,10 @@
  * @file CLI entry point for the torrent-tv proxy.
  *
  * Parses command-line arguments, starts the local HTTP server, opens a
- * persistent WebSocket tunnel to the registry server, and registers this
- * proxy. Liveness is tracked via the tunnel connection — the proxy re-registers
- * automatically on reconnect so the server's in-memory store stays consistent.
+ * persistent WebSocket tunnel to the registry server. The proxy's name and base
+ * URL travel in the tunnel's headers, and on a server's identity challenge the
+ * proxy proves its key over the same connection. Liveness is tracked via the
+ * tunnel connection: each reconnect sends the proxy's state and endpoint again.
  */
 
 // FIRST, and it must stay first: it sets how many blocking calls this process
@@ -125,7 +126,7 @@ program
     `HLS output container: ${SEGMENT_FORMAT_IDS.join(" | ")}`,
     DEFAULT_SEGMENT_FORMAT_ID
   )
-  .option("--token <token>", "Registration token", "")
+  .option("--token <token>", "Token sent in the headers of the tunnel connection", "")
   .addHelpText("after", HELP_EXAMPLES);
 
 program.parse(process.argv);
@@ -561,7 +562,7 @@ async function startProxy() {
   // Try to open the local port on the home router (UPnP/NAT-PMP) so the proxy
   // is reachable from the internet without manual port forwarding. Best-effort
   // and fire-and-forget: failure is normal (router without UPnP) and must not
-  // delay tunnel connect / registration, so we do not await it.
+  // delay the tunnel connect, so we do not await it.
   if (portMappingEnabled) {
     portMapper = createPortMapper({ port: actualPort, protocol: "TCP" });
     void portMapper

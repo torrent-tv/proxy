@@ -13,6 +13,10 @@ pids/
 *.pid
 *.pid.lock
 
+# The proxy's private Ed25519 key: written to the checkout root when --state-dir
+# is not given, so a `git add -A` would commit it.
+identity-key.pem
+
 # Environment files
 .env
 .env.*

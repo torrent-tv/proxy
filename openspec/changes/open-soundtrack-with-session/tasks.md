@@ -39,7 +39,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
   "The declared tracks are unknown", "A derivation fails"; and the existing tests that call
   `EncodeRuns.makeRunAt` or pin its source text (`one-authority.test.js`,
   `run-starts-inside-its-input.test.js`) call `makeRunOrRefusal` instead, so one entry point stays.
-- [ ] 2R.2 Code (implementer): `EncodeRuns` names a terminal input's failure (`EncodeInputs.failureOf`);
+- [x] 2R.2 Code (implementer): `EncodeRuns` names a terminal input's failure (`EncodeInputs.failureOf`);
   `makeRunAt` removed; the two new log lines escape the consumer id; `SegmentServing` keeps no header
   when the declared set is empty and derives the most-tracks header one piece at a time;
   `docs/first-frame-wait-model.md` row B7 agrees with row P6.a; `docs/logs.md` lists the new reason.

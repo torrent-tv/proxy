@@ -310,7 +310,7 @@ test("readiness right after the open finds the soundtrack output and does not wa
   assert.equal(manager.renditions.playbackAudioOutputFor(base, FIRST), soundtracks[0], "readiness finds the soundtrack output of this viewer");
 });
 
-test("a consumer id with a line break is written escaped in the not-opened line", { timeout: BOUND_MS, todo: "AC-8" }, async (t) => {
+test("a consumer id with a line break is written escaped in the not-opened line", { timeout: BOUND_MS }, async (t) => {
   const { lines, open } = filmWithTwoSoundtracks(t, {
     makeSoundtrack: () => Promise.reject(new Error("no room for another encoder"))
   });

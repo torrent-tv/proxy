@@ -246,7 +246,7 @@ export class SegmentServing {
         const bytes = cutsAtGivenTimes(session)
           ? await this.#initFromFirstSegment(session)
           : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), initFileName));
-        const standing = this.#host.segmentStore.keepInit(session.outputKey ?? "", bytes);
+        const standing = this.#standingInit(session, bytes);
         if (!standing) {
           // Nothing usable yet. On the branch that lifts the header out of the
           // first piece there is no file to be missing, so "not produced yet"
@@ -356,11 +356,13 @@ export class SegmentServing {
         const raw = await readFile(filePath);
         // Players may fetch the init and first media segment concurrently.
         // Both responses must use the same retained init before rewriting.
+        let derivedInit = null;
         if (!this.#host.segmentStore.initOf(session.outputKey ?? "")) {
           const init = cutsAtGivenTimes(session)
             ? await this.#initFromFirstSegment(session)
             : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), session.segmentFormat.initFileName));
-          if (!this.#host.segmentStore.keepInit(session.outputKey ?? "", init)) {
+          derivedInit = this.#standingInit(session, init);
+          if (!derivedInit) {
             return this.#failedOrWarming(session, "no published piece carries the header yet");
           }
         }
@@ -372,7 +374,7 @@ export class SegmentServing {
         // knows how to read them makes it (`judgeTracks`). What is done about
         // the answer is this path's business and stays here: a whole piece is
         // served, a short one is removed so it can be made again.
-        const verdict = session.segmentFormat.judgeTracks?.(raw, bytes, this.#host.segmentStore.initOf(session.outputKey ?? "")) ?? null;
+        const verdict = session.segmentFormat.judgeTracks?.(raw, bytes, this.#host.segmentStore.initOf(session.outputKey ?? "") ?? derivedInit) ?? null;
         if (verdict && !verdict.whole) {
           logger.warn(
             `transcode ${session.id} segment #${index} is short of a track — ` +
@@ -854,9 +856,23 @@ export class SegmentServing {
    */
   #declaredTrackCount(session) {
     const declared = this.#host.declaredTracks(session);
-    const count = (declared.video ? 1 : 0) + (declared.audio ? 1 : 0);
-    // Nothing to consult. Fall back to the evidence, with its known lag.
-    return count === 0 ? 1 : count;
+    // Zero is "unknown": no cached probe of the file. No piece then proves the
+    // set complete, so no header is kept for the output on a guess.
+    return (declared.video ? 1 : 0) + (declared.audio ? 1 : 0);
+  }
+
+  /**
+   * The header a request serves: kept for the output when its declared tracks
+   * are known, served as it is (and derived again by the next request) when
+   * they are not.
+   *
+   * @param {HlsSession} session
+   * @param {Buffer | null} init
+   * @returns {Buffer | null}
+   */
+  #standingInit(session, init) {
+    if (this.#declaredTrackCount(session) === 0) return init ?? null;
+    return this.#host.segmentStore.keepInit(session.outputKey ?? "", init);
   }
 
   /**
@@ -891,7 +907,8 @@ export class SegmentServing {
       return null;
     }
     const key = session.outputKey ?? "";
-    let expectedTracks = this.#declaredTrackCount(session);
+    const declaredCount = this.#declaredTrackCount(session);
+    let expectedTracks = declaredCount;
     let best = null;
     let bestTracks = 0;
     let numbers;
@@ -925,7 +942,7 @@ export class SegmentServing {
         // 2026-08-11: `videoWidth=0`, `totalVideoFrames=0`, `readyState=4` —
         // sound playing and no picture, for as long as the session lasted.
         const tracks = derived.tracks ?? expectedTracks;
-        if (tracks >= expectedTracks) {
+        if (declaredCount > 0 && tracks >= expectedTracks) {
           return this.#host.segmentStore.keepInit(key, derived.init);
         }
         if (tracks > bestTracks) {
@@ -936,7 +953,7 @@ export class SegmentServing {
         // Being written right now — try the next one.
       }
     }
-    if (best !== null) {
+    if (best !== null && declaredCount > 0) {
       // Nothing carried the full set. The source is probably missing a stream;
       // serving the richest header found is right, and saying so makes the
       // other possibility — every piece so far written before the video was
@@ -994,6 +1011,9 @@ export class SegmentServing {
       return;
     }
     let expectedTracks = this.#declaredTrackCount(session);
+    if (expectedTracks === 0) {
+      return;
+    }
     if (typeof session.segmentFormat.countSegmentTracks === "function") {
       expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
     }

@@ -120,7 +120,7 @@ test("a start for an output no session serves says no session serves it", { time
   }
 });
 
-test("a start whose input is terminal names the failure and not a preparation", { timeout: 10_000, todo: "AC-8" }, (t) => {
+test("a start whose input is terminal names the failure and not a preparation", { timeout: 10_000 }, (t) => {
   const reason = "source-input-exceeds-memory-capacity";
   const { manager, refusals } = waitingViewer(t, {
     encodeInputs: { ...preparing, failureOf: () => ({ kind: "terminal", reason, bytes: 9, capacity: 1 }) }

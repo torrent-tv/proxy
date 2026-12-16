@@ -819,20 +819,7 @@ export class EncodeRuns {
    * no byte of what is produced. Both write into the output's one directory and
    * either viewer is served whatever either has made.
    *
-   * @param {string} address
-   * @param {number} from
-   * @param {number} to
-   * @param {string} because - The plan's own words for why it placed this one.
-   * @returns {object | null} The run, or null when none was made.
-   */
-  makeRunAt(address, from, to, because) {
-    const made = this.makeRunOrRefusal(address, from, to, because);
-    return made?.refused === undefined ? made : null;
-  }
-
-  /**
-   * `makeRunAt`, with the reason when no run was made: the run, or
-   * `{ refused }` in words for the log. A start whose input is still being
+   * The run, or `{ refused }` in words for the log when no run was made. A start whose input is still being
    * prepared is a wait and the next pass asks again; the other reasons are
    * faults. What the planner logs is this answer, so a line says which.
    *
@@ -1060,7 +1047,8 @@ export class EncodeRuns {
     const admittedInput = this.#host.encodeInputs?.take(session, inputStart, mayReach, startIndex) ?? null;
     // An input is never ready on the first ask (`EncodeInputs.take`): the answer
     // is a wait for the next pass, not a fault.
-    this.#whyNoRun = "its input is being prepared";
+    const terminal = this.#host.encodeInputs?.failureOf(session);
+    this.#whyNoRun = terminal ? `its input failed: ${terminal.reason}` : "its input is being prepared";
     if (!admittedInput) return null;
     const inputEnd = admittedInput.original ? admittedInput.to : startIndex;
     // The stretch is part of an original input's identity: two stretches from

@@ -269,7 +269,10 @@ declares (`SegmentServing.keepHeaderOfPublished`, listening to
 serving only reads it. An output with no header kept (one published before
 the listener, or whose pieces carried too few tracks) is served by a derivation
 that reads the proven pieces one at a time, in order, and stops at the first
-whose header carries the declared tracks; concurrent requests share it. A
+whose header carries the declared tracks; concurrent requests share it. Where
+the declared set is empty (no cached probe) no header is kept, at publish or by a
+request: the request reads every proven piece one at a time and serves the header
+with the most tracks, and the next request derives it again. A
 derivation that read every proven piece into memory at once held 2.4 GB for one
 output on the host (2026-12-14) and the process ended.
 

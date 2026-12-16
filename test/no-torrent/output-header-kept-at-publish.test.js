@@ -391,7 +391,7 @@ test("when no piece declares every track the richest header is served and the sh
   );
 });
 
-test("an output with no declared tracks keeps no header at publish", { timeout: 10_000, todo: "AC-8" }, async (t) => {
+test("an output with no declared tracks keeps no header at publish", { timeout: 10_000 }, async (t) => {
   const { manager, lines, KEY } = await pictureOutput(t);
   manager.getCachedMediaInfo = () => null;
 
@@ -404,7 +404,7 @@ test("an output with no declared tracks keeps no header at publish", { timeout: 
   assert.equal(lines.some((line) => line.includes(`header of ${KEY}`)), false, "and nothing is said");
 });
 
-test("with no declared tracks a request reads the pieces one at a time, serves the header with the most tracks and keeps none", { timeout: 20_000, todo: "AC-8" }, async (t) => {
+test("with no declared tracks a request reads the pieces one at a time, serves the header with the most tracks and keeps none", { timeout: 20_000 }, async (t) => {
   const { manager, dirPath, SESSION_ID, KEY } = await pictureOutput(t, {
     count: 6,
     tracksOfPiece: (index) => (index === 3 ? WHOLE : [AUDIO])

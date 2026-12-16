@@ -296,7 +296,7 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
     lastRanked = result.ranked ?? lastRanked;
     if (result.reason && result.reason !== lastReason) {
       lastReason = result.reason;
-      logger.info(`[hold] ${fileName} of ${sessionId} for ${consumerId || "an unnamed viewer"} waits: ${result.reason}`);
+      logger.info(`[hold] ${fileName} of ${sessionId} for ${consumerId ? JSON.stringify(consumerId).slice(1, -1) : "an unnamed viewer"} waits: ${result.reason}`);
     }
     await Promise.race([change.changed, requesterGone]);
     } finally {

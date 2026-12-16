@@ -134,7 +134,7 @@ test("a held request logs a new line when the reason it waits changes, and not a
   encoder.exit(0);
 });
 
-test("a consumer id with a line break is written escaped in the waits line", { timeout: 10_000, todo: "AC-8" }, async (t) => {
+test("a consumer id with a line break is written escaped in the waits line", { timeout: 10_000 }, async (t) => {
   const { manager, lines, untilWaiting } = outputWithNothingMade(t);
   const consumerId = "viewer-a\nforged line\u0007";
   let leave;

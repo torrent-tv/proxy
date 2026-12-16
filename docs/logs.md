@@ -205,11 +205,11 @@ Written by the proxy while a viewer's session opens and its files are served
   soundtrack's files then opens it as before. Neither line is written for a picture that carries its own audio.
 - `encode: no encoder could be made for #<a>..#<b> of <key>: <reason>`: the plan placed a start and none was
   made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
-  a position or input that failed to start `n` times and is refused; `no session serves it` is an output
+  a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output
   that has no session. A line without a reason comes from a builder that gave none.
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
-  state. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
   `the segment is not made yet; an encoder is making it (run from #<n>)`,
   `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
   `its input is being fetched again`, `no published piece carries the header yet`,

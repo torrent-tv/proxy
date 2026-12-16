@@ -474,7 +474,7 @@ export class ViewerRequests {
     if (!renditions?.servesAudioSeparately?.(output)) return;
     const { trackIndex } = renditions.soundtrackOf(output, consumerId);
     const notOpened = reason => logger.warn(
-      `transcode ${output.id} soundtrack ${trackIndex} not opened with the session for ${consumerId}: ${reason}`
+      `transcode ${output.id} soundtrack ${trackIndex} not opened with the session for ${JSON.stringify(String(consumerId)).slice(1, -1)}: ${reason}`
     );
     renditions.openSoundtrack(output, consumerId, positionSeconds).then(
       opened => { if (!opened) notOpened("the track cannot be served to this viewer"); },

@@ -14,7 +14,7 @@
  *   (encode may not import utils, so the shared function is passed in) and
  *   saves through it, never with its own `writeFileSync`.
  * - `CompletedFiles` (manifest.json), the `SegmentStore` key file (key.txt)
- *   and `installationId` (proxy-identity.json) create their final file by a
+ *   and `loadProxyKey` (identity-key.pem) create their final file by a
  *   rename only, whichever call they use; this is observed through `fs`
  *   (`helpers/recorded-writes.js`), not through an injected seam.
  *
@@ -30,7 +30,6 @@ import { Readable } from "node:stream";
 import { LocalObservations } from "../../services/encode/LocalObservations.js";
 import { CompletedFiles } from "../../services/storage/files/CompletedFiles.js";
 import { SegmentStore } from "../../services/storage/segment-store/SegmentStore.js";
-import { installationId } from "../../services/identity/installation-id.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { recordWrites, whyNotAtomic } from "./helpers/recorded-writes.js";
 import { until } from "./helpers/wait.js";
@@ -45,6 +44,7 @@ const tempDir = (t) => {
   return dir;
 };
 
+const loadKeyLoader = async () => (await import("../../services/identity/proxy-key.js")).loadProxyKey;
 const loadWriter = async () => (await import("../../utils/atomic-json.js")).writeJsonAtomic;
 
 /** An fs whose rename dies, as a process killed between the two steps does. */
@@ -205,18 +205,22 @@ test("the SegmentStore key file appears by a rename, never written in place, and
   assert.equal(whyNotAtomic(records, keyFile), null);
 });
 
-test("PINNING: the installation id is saved by a rename, survives a restart, and is not rewritten when unchanged", (t) => {
+test("the proxy key file appears by a rename, never written in place, and is not rewritten when it exists", { todo: "AC-1" }, async (t) => {
+  const loadProxyKey = await loadKeyLoader();
   const stateDir = tempDir(t);
-  const file = path.join(stateDir, "proxy-identity.json");
+  const file = path.join(stateDir, "identity-key.pem");
   const { records, restore } = recordWrites(stateDir);
+  let first;
+  let second;
   try {
-    assert.equal(installationId({ stateDir, makeId: () => "first-id" }), "first-id");
-    assert.equal(installationId({ stateDir, makeId: () => "unexpected-id" }), "first-id");
+    first = loadProxyKey({ stateDir });
+    second = loadProxyKey({ stateDir });
   } finally {
     restore();
   }
+  assert.equal(first.id, second.id);
   assert.equal(whyNotAtomic(records, file), null);
   assert.equal(records.filter((record) => record.op === "rename" && record.target === file).length, 1);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { id: "first-id" });
-  assert.deepEqual(readdirSync(stateDir), ["proxy-identity.json"]);
+  assert.match(readFileSync(file, "utf8"), /^-----BEGIN PRIVATE KEY-----\n/);
+  assert.deepEqual(readdirSync(stateDir), ["identity-key.pem"]);
 });

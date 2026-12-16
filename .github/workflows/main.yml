@@ -263,7 +263,24 @@ jobs:
           key: ${{ runner.arch }}-${{ steps.packet-timing-packages.outputs.key }}
       - name: Commit messages follow Conventional Commits
         if: matrix.head
-        uses: wagoid/commitlint-github-action@v6.2.1
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        # The commitlint CLI from npm, not a Docker image (Docker Hub refuses pulls with 429).
+        # A pull request is checked from its base to its head commit, not the merge commit; a
+        # push from the commit before it, or its last commit when that one is no longer in the
+        # history (main was rewritten, or the run was started by hand).
+        run: |
+          set -euo pipefail
+          if [ -n "$HEAD_SHA" ]; then
+            range=(--from "$BASE_SHA" --to "$HEAD_SHA")
+          elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            range=(--from "$PUSH_BEFORE" --to "$GITHUB_SHA")
+          else
+            range=(--last)
+          fi
+          npx --yes --package @commitlint/cli@21.3.0 --package @commitlint/config-conventional@21.3.0 \
+            commitlint "${range[@]}" --verbose
       - name: Branch name names a task
         if: github.event_name == 'pull_request' && matrix.head
         run: '[[ "$GITHUB_HEAD_REF" =~ ^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/ttv-[1-9][0-9]*-[a-z0-9][a-z0-9.-]*$ ]]'

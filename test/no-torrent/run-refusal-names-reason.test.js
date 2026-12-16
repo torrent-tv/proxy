@@ -61,7 +61,7 @@ function waitingViewer(t, options) {
   return { manager, session, refusals: () => lines.filter((line) => line.includes("no encoder could be made")) };
 }
 
-test("a start whose input is still being prepared says so", { todo: "AC-5", timeout: 10_000 }, (t) => {
+test("a start whose input is still being prepared says so", { timeout: 10_000 }, (t) => {
   const { manager, refusals } = waitingViewer(t, {
     encodeInputs: preparing
   });
@@ -76,7 +76,7 @@ test("a start whose input is still being prepared says so", { todo: "AC-5", time
   }
 });
 
-test("a start at a position that has failed to start repeatedly says how many times", { todo: "AC-5", timeout: 10_000 }, (t) => {
+test("a start at a position that has failed to start repeatedly says how many times", { timeout: 10_000 }, (t) => {
   const { manager, session, refusals } = waitingViewer(t, { encodeInputs: null });
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const run = { from: 0, to: -1, argsDescribed: "ffmpeg ..." };
@@ -104,7 +104,7 @@ test("a start at a position that has failed to start repeatedly says how many ti
   }
 });
 
-test("a start for an output no session serves says no session serves it", { todo: "AC-5", timeout: 10_000 }, (t) => {
+test("a start for an output no session serves says no session serves it", { timeout: 10_000 }, (t) => {
   const { manager, refusals } = waitingViewer(t, { encodeInputs: preparing });
   manager.encodeOrchestrator.setSegmentCount(ADDRESS_WITHOUT_OUTPUT, 5);
   manager.encodeOrchestrator.notePriorityMap(ADDRESS_WITHOUT_OUTPUT, [

@@ -188,6 +188,9 @@ export class EncodeRuns {
 
   #lastInputToken = 0;
   #inputFailures = new InputFailures();
+
+  /** Why the last `#startEncodeRun` built nothing; read in the same synchronous turn. */
+  #whyNoRun = "";
   /**
    * The leading pictures of a keyframe as a run that had the group before it
    * in hand made them, by output and the number of the piece that keyframe
@@ -350,6 +353,17 @@ export class EncodeRuns {
 
   isLive(output) {
     return Boolean(output && this.#host.outputs.get(output.id) === output);
+  }
+
+  /**
+   * The live run whose stretch holds this number, or null.
+   *
+   * @param {object} output
+   * @param {number} index
+   * @returns {object | null}
+   */
+  liveRunCovering(output, index) {
+    return this.liveRunsOf(output).find((run) => run.from <= index && endOfRun(run) >= index) ?? null;
   }
 
   liveRunsOf(output) {
@@ -809,12 +823,29 @@ export class EncodeRuns {
    * @param {number} from
    * @param {number} to
    * @param {string} because - The plan's own words for why it placed this one.
-   * @returns {object | null}
+   * @returns {object | null} The run, or null when none was made.
    */
   makeRunAt(address, from, to, because) {
+    const made = this.makeRunOrRefusal(address, from, to, because);
+    return made?.refused === undefined ? made : null;
+  }
+
+  /**
+   * `makeRunAt`, with the reason when no run was made: the run, or
+   * `{ refused }` in words for the log. A start whose input is still being
+   * prepared is a wait and the next pass asks again; the other reasons are
+   * faults. What the planner logs is this answer, so a line says which.
+   *
+   * @param {string} address
+   * @param {number} from
+   * @param {number} to
+   * @param {string} because - The plan's own words for why it placed this one.
+   * @returns {object | { refused: string }}
+   */
+  makeRunOrRefusal(address, from, to, because) {
     const base = this.#sessionAt(address);
     if (!base) {
-      return null;
+      return { refused: "no session serves it" };
     }
     // A position that has already failed to start, this many times running,
     // will fail again: nothing about it has changed between the attempts, which
@@ -834,7 +865,7 @@ export class EncodeRuns {
     // A DIFFERENT position is unaffected and gets its own budget, and the count
     // resets the moment a run at this one does real work.
     if (!this.#host.encodeInputs && !this.#host.encodeOrchestrator.mayStartAt(address, from)) {
-      return null;
+      return { refused: `its input failed here ${this.#host.encodeOrchestrator.startFailureOf(address).count} time(s)` };
     }
     // The encoder is built and handed back in this same call. Nothing here
     // waits: the one thing this path used to wait for was the death of the run
@@ -842,11 +873,11 @@ export class EncodeRuns {
     // the encoder was built behind the answer is what let the same stretch be
     // started over and over — 684 starts in 482 seconds of field 2026-09-05.
     try {
-      return this.#startEncodeRun(base, from, because, { to });
+      return this.#startEncodeRun(base, from, because, { to }) ?? { refused: this.#whyNoRun };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.#host.logger.warn(`transcode could not start a run at #${from} of ${address}: ${message}`);
-      return null;
+      return { refused: `it could not be started: ${message}` };
     }
   }
 
@@ -997,10 +1028,12 @@ export class EncodeRuns {
     );
   }
 
-  // Returns the encoder it built, or nothing when there was nothing to build.
-  // It waits for nothing: the one thing it used to wait for was the death of
-  // the run it was replacing, and that killing is gone.
+  // Returns the encoder it built, or nothing when there was nothing to build,
+  // and then says why in `#whyNoRun`, which its one caller reads in the same
+  // synchronous turn. It waits for nothing: the one thing it used to wait for
+  // was the death of the run it was replacing, and that killing is gone.
   #startEncodeRun(session, startIndex, because, ordered = null) {
+    this.#whyNoRun = "no session serves it";
     if (!this.isLive(session)) {
       return null;
     }
@@ -1025,6 +1058,9 @@ export class EncodeRuns {
       Number.isInteger(ordered?.to) && ordered.to >= startIndex ? ordered.to
         : segmentCount > startIndex ? segmentCount - 1 : startIndex);
     const admittedInput = this.#host.encodeInputs?.take(session, inputStart, mayReach, startIndex) ?? null;
+    // An input is never ready on the first ask (`EncodeInputs.take`): the answer
+    // is a wait for the next pass, not a fault.
+    this.#whyNoRun = "its input is being prepared";
     if (!admittedInput) return null;
     const inputEnd = admittedInput.original ? admittedInput.to : startIndex;
     // The stretch is part of an original input's identity: two stretches from
@@ -1037,6 +1073,7 @@ export class EncodeRuns {
       ...(admittedInput.original ? { interval: [startIndex, inputEnd] } : {}) };
     const inputKey = this.#inputFailures.key(admittedInput, inputParameters);
     if (this.#inputFailures.failure(session.outputKey, startIndex, inputKey)) {
+      this.#whyNoRun = `its input failed here ${this.#inputFailures.timesFailed(session.outputKey, startIndex)} time(s)`;
       admittedInput.release();
       return null;
     }

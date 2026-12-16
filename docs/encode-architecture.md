@@ -244,6 +244,35 @@ viewer has a name; a request that names nobody makes no viewer. Through a warm-u
 the step on screen and the step being made ready are genuinely produced, which
 is the price of the switch not being visible.
 
+## The soundtrack opens with the session
+
+The session's open decides which soundtrack a viewer is given and whether it
+reaches them re-encoded (`Renditions.soundtrackOf`), so the same open makes that
+output and places the viewer on it at the start position
+(`Renditions.openSoundtrack`, started by `ViewerRequests.createOrGetSession`
+beside `chooseAudioTrack`). The answer to the open does not wait for it: a
+failure is logged (`not opened with the session`) and leaves the audio-file path
+to open the output as before. A picture that carries its own audio opens none.
+The player's later request for the soundtrack's files joins the output that
+exists, and readiness finds it from the first answer
+(`playbackAudioOutputFor`), where it used to wait for a soundtrack that nobody
+had asked for. Which output a viewer needs is one decision made in one place;
+before this, the output and the viewer's place on it were made by whichever
+file request came first, so a page that had not yet asked left the proxy with
+nothing to prepare ahead of the viewer.
+
+The init of an output whose pieces carry their own header (`cutsAtGivenTimes`) is
+kept in the same spirit: the header is a fact of production, so it is recorded
+when production publishes the first piece that carries the tracks the output
+declares (`SegmentServing.keepHeaderOfPublished`, listening to
+`SegmentStore.onPublished`; one line `header of <key> kept from #<n>`), and
+serving only reads it. An output with no header kept (one published before
+the listener, or whose pieces carried too few tracks) is served by a derivation
+that reads the proven pieces one at a time, in order, and stops at the first
+whose header carries the declared tracks; concurrent requests share it. A
+derivation that read every proven piece into memory at once held 2.4 GB for one
+output on the host (2026-12-14) and the process ended.
+
 ## A move between two limits of one height
 
 A bitrate limit is part of an output, so a viewer whose link cannot carry the

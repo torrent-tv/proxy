@@ -233,7 +233,7 @@ function assertNoPieceBeyondTheFirst(names) {
   assert.equal(others.length, 0, `${others.length} pieces beyond #0 were read, first of them ${others.slice(0, 3).join(", ")}`);
 }
 
-test("the first piece published is the one the header is kept from, before any file is asked for", { todo: "AC-6", timeout: 10_000 }, async (t) => {
+test("the first piece published is the one the header is kept from, before any file is asked for", { timeout: 10_000 }, async (t) => {
   const { manager, lines, untilSaid, KEY } = await pictureOutput(t);
   const first = piece(WHOLE);
   let asked = 0;
@@ -253,7 +253,7 @@ test("the first piece published is the one the header is kept from, before any f
   ]);
 });
 
-test("a header already kept is not derived again from later pieces or said again", { todo: "AC-6", timeout: 10_000 }, async (t) => {
+test("a header already kept is not derived again from later pieces or said again", { timeout: 10_000 }, async (t) => {
   const { manager, dirPath, lines, untilSaid, KEY } = await pictureOutput(t);
   manager.segmentStore.publish(KEY, "making-ab-00000.mp4", fmp4Format, { bytes: piece(WHOLE) });
   await untilSaid(`header of ${KEY} kept from #0`, "no line said the header was kept");
@@ -275,7 +275,7 @@ test("a header already kept is not derived again from later pieces or said again
   assert.equal(lines.filter((line) => line.includes(`header of ${KEY}`)).length, 1, "said once per output");
 });
 
-test("a published piece that lacks a declared track keeps nothing, and the first that carries them is the one kept", { todo: "AC-6", timeout: 10_000 }, async (t) => {
+test("a published piece that lacks a declared track keeps nothing, and the first that carries them is the one kept", { timeout: 10_000 }, async (t) => {
   const { manager, lines, untilSaid, KEY } = await pictureOutput(t);
 
   manager.segmentStore.publish(KEY, "making-ab-00000.mp4", fmp4Format, { bytes: piece([AUDIO]) });
@@ -288,7 +288,7 @@ test("a published piece that lacks a declared track keeps nothing, and the first
   ]);
 });
 
-test("init.mp4 of an output with 470 proven pieces and no kept header reads one piece", { todo: "AC-6", timeout: 20_000 }, async (t) => {
+test("init.mp4 of an output with 470 proven pieces and no kept header reads one piece", { timeout: 20_000 }, async (t) => {
   const { manager, dirPath, SESSION_ID } = await pictureOutput(t, { count: PROVEN_PIECES, tracksOfPiece: () => WHOLE });
   const reads = countReadsIn(dirPath);
   let answer;
@@ -304,7 +304,7 @@ test("init.mp4 of an output with 470 proven pieces and no kept header reads one 
   assert.ok(reads.names.length <= 1, `piece #0 was read ${reads.names.length} times`);
 });
 
-test("segment-00000.mp4 of such an output reads no piece but the one it asks for and the one that gives the header", { todo: "AC-6", timeout: 20_000 }, async (t) => {
+test("segment-00000.mp4 of such an output reads no piece but the one it asks for and the one that gives the header", { timeout: 20_000 }, async (t) => {
   const { manager, dirPath, SESSION_ID } = await pictureOutput(t, { count: PROVEN_PIECES, tracksOfPiece: () => WHOLE });
   const reads = countReadsIn(dirPath);
   let answer;
@@ -319,7 +319,7 @@ test("segment-00000.mp4 of such an output reads no piece but the one it asks for
   assert.ok(reads.names.length <= 2, `piece #0 was read ${reads.names.length} times: once for the segment, at most once for the header`);
 });
 
-test("the pieces up to the first that carries the declared tracks are read, one at a time, and no more", { todo: "AC-6", timeout: 20_000 }, async (t) => {
+test("the pieces up to the first that carries the declared tracks are read, one at a time, and no more", { timeout: 20_000 }, async (t) => {
   // #0..#2 were written before the video was muxed: they carry the sound only.
   const { manager, dirPath, SESSION_ID } = await pictureOutput(t, {
     count: PROVEN_PIECES,
@@ -341,7 +341,7 @@ test("the pieces up to the first that carries the declared tracks are read, one 
   assert.ok(reads.mostAtOnce() <= 1, "pieces are read one at a time");
 });
 
-test("init.mp4 asked for twice and segment-00000.mp4 at the same moment read the pieces for the header once in all", { todo: "AC-6", timeout: 20_000 }, async (t) => {
+test("init.mp4 asked for twice and segment-00000.mp4 at the same moment read the pieces for the header once in all", { timeout: 20_000 }, async (t) => {
   const { manager, dirPath, SESSION_ID } = await pictureOutput(t, { count: PROVEN_PIECES, tracksOfPiece: () => WHOLE });
   const reads = countReadsIn(dirPath);
   let answers;

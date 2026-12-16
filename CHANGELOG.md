@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.1
+
+### Patch Changes
+
+- Open the viewer's soundtrack output when the session opens, keep an output's header when its first piece is published, and say why an encoder was not made or a file request is held.
+
 ## 2.108.0
 
 ### Minor Changes

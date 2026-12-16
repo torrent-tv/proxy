@@ -1981,6 +1981,40 @@ export class Renditions {
   }
 
   /**
+   * Open the soundtrack output this viewer is given, and put them on it.
+   *
+   * The session's open already decided which soundtrack the viewer receives
+   * (`soundtrackOf`), so the same open makes that output instead of leaving it
+   * to the player's first request for one of its files: what the proxy can
+   * prepare is prepared before the viewer asks. An output of that track and
+   * mode that already exists is joined, not made again.
+   *
+   * It is the track being played, not a warm-up, so it is not noted as one.
+   *
+   * @param {HlsSession} base - The picture's output.
+   * @param {string} consumerId - The viewer the soundtrack is opened for.
+   * @param {number} positionSeconds - Where the viewer is placed on it.
+   * @returns {Promise<HlsSession | null>} Null when the picture carries its own
+   *   audio, names no viewer, or the track cannot be served to this viewer.
+   */
+  async openSoundtrack(base, consumerId, positionSeconds) {
+    if (!base || !consumerId || !this.servesAudioSeparately(base)) {
+      return null;
+    }
+    const { trackIndex, transcode } = this.soundtrackOf(base, consumerId);
+    const rendition = await this.#resolveAudioRenditionSession(base, trackIndex, consumerId);
+    if (!rendition) {
+      return null;
+    }
+    this.#host.placeViewerOn(rendition, consumerId, positionSeconds);
+    this.#host.logger.info(
+      `transcode ${base.id} soundtrack ${trackIndex} (${transcode ? "aac" : "copy"}) ` +
+      `opened with the session for ${consumerId} at ${positionSeconds}s: ${rendition.outputKey}`
+    );
+    return rendition;
+  }
+
+  /**
    * One file of an audio rendition: its playlist, its init segment or one of
    * its segments.
    *

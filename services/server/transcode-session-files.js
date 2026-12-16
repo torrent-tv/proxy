@@ -259,6 +259,9 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
   let seekEpoch = serving.seekEpoch(sessionId);
   /** @type {{ address: string, rank: number, topRank: number } | null} */
   let lastRanked = null;
+  // What this request last said it waits for: said when the wait begins and
+  // each time it changes, so a held request is never silent.
+  let lastReason = null;
   while (!gone) {
     const change = serving.subscribeFileChange(sessionId);
     try {
@@ -291,6 +294,10 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
     // patience is still counted against what it was promised. Kept across the
     // polls because the timeout path has no result of its own.
     lastRanked = result.ranked ?? lastRanked;
+    if (result.reason && result.reason !== lastReason) {
+      lastReason = result.reason;
+      logger.info(`[hold] ${fileName} of ${sessionId} for ${consumerId || "an unnamed viewer"} waits: ${result.reason}`);
+    }
     await Promise.race([change.changed, requesterGone]);
     } finally {
       change.release();

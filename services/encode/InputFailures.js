@@ -39,6 +39,11 @@ export class InputFailures {
     return null;
   }
 
+  /** How many times in a row the input of this piece failed, with the identity it has now. */
+  timesFailed(address, index) {
+    return this.#failures.get(address)?.get(index)?.times ?? 0;
+  }
+
   /** Why production of this output has ended, or null while every failed piece can still be made alone. */
   reason(address) {
     for (const entry of this.#failures.get(address)?.values() ?? []) if (!entry.retryAlone) return entry.reason;
@@ -79,7 +84,8 @@ export class InputFailures {
    */
   note(address, index, key, reason, { pieces = 1 } = {}) {
     const entries = this.#failures.get(address) ?? new Map();
-    entries.set(index, { key, reason, retryAlone: pieces > 1 });
+    const times = entries.get(index)?.key === key ? entries.get(index).times + 1 : 1;
+    entries.set(index, { key, reason, retryAlone: pieces > 1, times });
     this.#failures.set(address, entries);
   }
 

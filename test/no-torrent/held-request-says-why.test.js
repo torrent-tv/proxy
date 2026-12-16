@@ -84,7 +84,7 @@ function holdSegment(manager) {
   return { held, leave };
 }
 
-test("a request for a segment nobody is making logs one line naming that state when its wait begins", { todo: "AC-5", timeout: 10_000 }, async (t) => {
+test("a request for a segment nobody is making logs one line naming that state when its wait begins", { timeout: 10_000 }, async (t) => {
   const { manager, reasons, untilWaiting } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
 
@@ -95,7 +95,7 @@ test("a request for a segment nobody is making logs one line naming that state w
   assert.equal((await held).kind, "cancelled");
 });
 
-test("a held request woken again with the same state logs nothing more", { todo: "AC-5", timeout: 10_000 }, async (t) => {
+test("a held request woken again with the same state logs nothing more", { timeout: 10_000 }, async (t) => {
   const { manager, session, reasons, untilWaiting } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
   await untilWaiting(1);
@@ -112,7 +112,7 @@ test("a held request woken again with the same state logs nothing more", { todo:
   await held;
 });
 
-test("a held request logs a new line when the reason it waits changes, and not again while that reason stands", { todo: "AC-5", timeout: 10_000 }, async (t) => {
+test("a held request logs a new line when the reason it waits changes, and not again while that reason stands", { timeout: 10_000 }, async (t) => {
   const { manager, session, reasons, untilWaiting } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
   await untilWaiting(1);

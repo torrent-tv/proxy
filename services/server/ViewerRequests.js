@@ -406,6 +406,9 @@ export class ViewerRequests {
       // decode as it stands.
       const viewer = this.#host.viewers.of(output, consumerId);
       this.#host.chooseAudioTrack(output, consumerId, audio);
+      if (placedHere || alreadyOn) {
+        this.#openSoundtrackWith(output, consumerId, startPositionSeconds);
+      }
       // The picture as their page sees it, which bounds the height made for
       // them from here on (roadmap item 98).
       viewer.noteVisiblePicture(request.visiblePicture);
@@ -455,6 +458,28 @@ export class ViewerRequests {
     // wait loop handle output that is still being prepared, and the progress
     // route reports a terminal encoder failure.
     return output;
+  }
+
+  /**
+   * Open the soundtrack output this viewer is given, in step with the session's
+   * open and without the answer waiting for it. A failure is logged and leaves
+   * the audio-file path to open the output when the player asks, as before.
+   *
+   * @param {object} output - The picture's output.
+   * @param {string} consumerId
+   * @param {number} positionSeconds - Where the viewer is placed on the soundtrack.
+   */
+  #openSoundtrackWith(output, consumerId, positionSeconds) {
+    const renditions = this.#host.renditions;
+    if (!renditions?.servesAudioSeparately?.(output)) return;
+    const { trackIndex } = renditions.soundtrackOf(output, consumerId);
+    const notOpened = reason => logger.warn(
+      `transcode ${output.id} soundtrack ${trackIndex} not opened with the session for ${consumerId}: ${reason}`
+    );
+    renditions.openSoundtrack(output, consumerId, positionSeconds).then(
+      opened => { if (!opened) notOpened("the track cannot be served to this viewer"); },
+      error => notOpened(error instanceof Error ? error.message : String(error))
+    );
   }
 
   /**

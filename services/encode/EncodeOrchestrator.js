@@ -241,9 +241,9 @@ export class EncodeOrchestrator {
    *   this machine can afford on one output. The same arithmetic that decides
    *   the quality offer; measured per host, never chosen here.
    * @param {(params: { address: string, from: number, to: number, because: string }) =>
-   *   import("../encode/EncodeRun.js").EncodeRun} params.makeRun - Build a run
-   *   for a stretch. What to read, what to map and how to cut belong to whoever
-   *   knows the source.
+   *   import("../encode/EncodeRun.js").EncodeRun | { refused: string } | null} params.makeRun - Build a run
+   *   for a stretch, or answer `{ refused }` with why none could be made. What
+   *   to read, what to map and how to cut belong to whoever knows the source.
    * @param {number} params.segmentSeconds
    * @param {import("../encode/contention.js").ContentionPenalties | null}
    *   [params.contentionPenalties] - How much slower one encoder runs beside
@@ -1263,13 +1263,19 @@ export class EncodeOrchestrator {
     //
     // The run names itself: identity is a property of the thing, and two
     // places minting names is how one stops being unique.
-    const run = this.makeRun({ address, from, to, because });
-    if (!run) {
-      // A refusal, not a wait: no session serves this output, or this position
-      // has failed to start too many times running.
-      this.logger.warn(`encode: no encoder could be made for #${from}..#${to} of ${address}`);
+    const made = this.makeRun({ address, from, to, because });
+    if (!made || made.refused !== undefined) {
+      // Not made now, and the reason says whether it is a wait or a fault: its
+      // input is still being prepared (the next pass asks again), or no session
+      // serves this output, or this position has failed to start too many times
+      // running. A builder that gives no reason leaves the line without one.
+      this.logger.warn(
+        `encode: no encoder could be made for #${from}..#${to} of ${address}` +
+        (made?.refused ? `: ${made.refused}` : "")
+      );
       return;
     }
+    const run = made;
     const onThisOutput = this.#runs.get(address) ?? [];
     onThisOutput.push(run);
     this.#runs.set(address, onThisOutput);

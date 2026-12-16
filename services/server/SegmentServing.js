@@ -48,6 +48,10 @@ function isSafeFileName(fileName, segmentFormat) {
 export class SegmentServing {
   /** Serving state keyed by the output object it belongs to. */
   #states = new WeakMap();
+  /** The header derivation of each output in progress, so concurrent requests share it. @type {Map<string, Promise<Buffer | null>>} */
+  #derivations = new Map();
+  /** The pieces of each output waiting for their turn to keep its header. @type {Map<string, Promise<void>>} */
+  #headerTurns = new Map();
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
 
@@ -116,7 +120,7 @@ export class SegmentServing {
    *   back to the one shared position.
    * @returns {Promise<
    *   | { kind: "not-found" }
-   *   | { kind: "warming-up" }
+   *   | { kind: "warming-up"; reason?: string }
    *   | { kind: "failed"; message: string }
    *   | { kind: "file"; stream: import("node:fs").ReadStream; contentType: string; isPlaylist: boolean }
    * >}
@@ -250,7 +254,7 @@ export class SegmentServing {
           // answers null rather than throwing `ENOENT`. A production that has
           // ended in an error is not going to produce one either, and saying
           // "still warming up" to that holds the request for its whole deadline.
-          return this.#failedOrWarming(session);
+          return this.#failedOrWarming(session, "no published piece carries the header yet");
         }
         return {
           kind: "file",
@@ -264,7 +268,7 @@ export class SegmentServing {
           // writes it early; the caller long-polls until it appears. Unless
           // production has ended in an error, in which case nothing is going to
           // write it and holding the request only spends the viewer's patience.
-          return this.#failedOrWarming(session);
+          return this.#failedOrWarming(session, "the header is not written yet");
         }
         logger.error(
           `transcode ${session.id} could not serve ${initFileName}: ${error?.message ?? error}` +
@@ -331,7 +335,7 @@ export class SegmentServing {
         const index = session.segmentFormat.segmentIndexFromName(fileName);
         if (!this.#host.segmentStore.isClosed(session.outputKey ?? "", index)) {
           this.#explainHold(session, fileName, "the encoder has not closed it yet");
-          return { kind: "warming-up" };
+          return { kind: "warming-up", reason: "the encoder has not closed it yet" };
         }
       }
 
@@ -356,7 +360,9 @@ export class SegmentServing {
           const init = cutsAtGivenTimes(session)
             ? await this.#initFromFirstSegment(session)
             : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), session.segmentFormat.initFileName));
-          if (!this.#host.segmentStore.keepInit(session.outputKey ?? "", init)) return this.#failedOrWarming(session);
+          if (!this.#host.segmentStore.keepInit(session.outputKey ?? "", init)) {
+            return this.#failedOrWarming(session, "no published piece carries the header yet");
+          }
         }
         // Self-contained pieces carry the init header; a media segment must not.
         const bytes = cutsAtGivenTimes(session) && session.segmentFormat.stripInit
@@ -384,7 +390,7 @@ export class SegmentServing {
             // What the store remembers of this directory is stale the moment a
             // file is taken out of it.
             this.#host.segmentStore.forget(session.outputKey ?? "");
-            return { kind: "warming-up" };
+            return { kind: "warming-up", reason: "the piece on disk was short of a track and was removed to be made again" };
           }
         }
         // Where this segment REALLY begins, taken from the piece itself, and
@@ -669,11 +675,12 @@ export class SegmentServing {
    * What an absent file answers when production has failed.
    *
    * @param {object} session
-   * @returns {{ kind: "failed", message: string } | { kind: "warming-up" }}
+   * @param {string} [reason] - What a request that is held waits for.
+   * @returns {{ kind: "failed", message: string } | { kind: "warming-up", reason?: string }}
    */
-  #failedOrWarming(session) {
+  #failedOrWarming(session, reason) {
     if (!this.#host.encodeRuns.hasFailed(session)) {
-      return { kind: "warming-up" };
+      return reason ? { kind: "warming-up", reason } : { kind: "warming-up" };
     }
     return {
       kind: "failed",
@@ -702,7 +709,7 @@ export class SegmentServing {
       // the truthful answer: nothing is broken and there is nothing for the
       // viewer to retry. Only what is NOT on disk is held for it — a piece that
       // exists is whole, and it is served whatever the encoder is doing.
-      return { kind: "warming-up", ranked };
+      return { kind: "warming-up", ranked, reason: "its input is being fetched again" };
     }
     if (!isPlaylist) {
       this.#explainHold(session, fileName, "the file is not on disk");
@@ -731,7 +738,34 @@ export class SegmentServing {
       // by whoever holds the request.
       this.#noteWanted(session, requestedIndex);
     }
-    return { kind: "warming-up", ranked };
+    return { kind: "warming-up", ranked, reason: this.#reasonNotOnDisk(session, fileName, isPlaylist) };
+  }
+
+  /**
+   * What a file that is not on disk waits for, in words for the log: the
+   * segment is not made yet, and whether an encoder is making it, is running
+   * elsewhere, or does not run at all. Only what changes with the state is
+   * named, so a request woken again with the same state says nothing new.
+   *
+   * @param {HlsSession} session
+   * @param {string} fileName
+   * @param {boolean} isPlaylist
+   * @returns {string}
+   */
+  #reasonNotOnDisk(session, fileName, isPlaylist) {
+    if (isPlaylist) {
+      return "the playlist is not written yet";
+    }
+    const index = session.segmentFormat.segmentIndexFromName(fileName);
+    const live = this.#host.encodeRuns.liveRunsOf(session);
+    if (live.length === 0) {
+      return "the segment is not made yet and no encoder is running for this output";
+    }
+    const covering = this.#host.encodeRuns.liveRunCovering(session, index);
+    if (covering) {
+      return `the segment is not made yet; an encoder is making it (run from #${covering.from})`;
+    }
+    return "the segment is not made yet and no running encoder covers it";
   }
 
   /**
@@ -771,102 +805,131 @@ export class SegmentServing {
   }
 
   /**
-   * The init header, lifted out of the first segment that exists.
+   * The init header of an output whose pieces carry their own, derived from
+   * the pieces already published.
    *
-   * Needed only on the explicit-cut path, where the muxer produces no init file
-   * of its own. Scans rather than assuming segment 0: a run started by a seek
+   * The header is a fact of production and is kept when the first piece that
+   * carries it is published (`keepHeaderOfPublished`); this derivation stays
+   * for an output published before that listener existed and for a piece that
+   * was not seen by it. It reads the proven pieces ONE AT A TIME, in order, and
+   * stops at the first whose header carries the tracks the output declares: no
+   * earlier piece is kept while the next is read, and the cost does not grow
+   * with how far production has run ahead of the first request. Concurrent
+   * callers for one output share one derivation.
+   *
+   * Scans in order rather than assuming segment 0: a run started by a seek
    * begins at whatever index the viewer asked for.
    *
    * @param {HlsSession} session
    * @returns {Promise<Buffer | null>}
    */
+  #initFromFirstSegment(session) {
+    const key = session.outputKey ?? "";
+    let pending = this.#derivations.get(key);
+    if (!pending) {
+      pending = this.#deriveInitFromPieces(session).finally(() => this.#derivations.delete(key));
+      this.#derivations.set(key, pending);
+    }
+    return pending;
+  }
 
-  async #initFromFirstSegment(session) {
+  /**
+   * How many tracks a complete header must declare, ANSWERED and not assumed.
+   *
+   * The probe already knows the source's stream list, and the output maps at
+   * most one of each (`-map 0:v:0? -map 0:a:0?`), so the count follows from
+   * what the source actually has. A film with no soundtrack expects one; an
+   * ordinary file expects two; neither is a convention.
+   *
+   * Deriving it from the produced pieces instead reads correctly only once a
+   * piece carrying every track exists, and the whole point is the moment BEFORE
+   * that: early pieces written before the video was muxed would set the
+   * requirement to one and wave through exactly the header this exists to
+   * reject. The pieces are still consulted, but only as a floor: a piece
+   * carrying more than the probe led us to expect is evidence, and evidence
+   * outranks the probe.
+   *
+   * @param {HlsSession} session
+   * @returns {number}
+   */
+  #declaredTrackCount(session) {
+    const declared = this.#host.declaredTracks(session);
+    const count = (declared.video ? 1 : 0) + (declared.audio ? 1 : 0);
+    // Nothing to consult. Fall back to the evidence, with its known lag.
+    return count === 0 ? 1 : count;
+  }
+
+  /**
+   * The header one piece carries, as the output shares it.
+   *
+   * @param {HlsSession} session
+   * @param {Buffer} bytes - The whole piece.
+   * @returns {{ init: Buffer, tracks: number | null } | null} Null when the piece
+   *   carries no header; `tracks` is null for a format that cannot count them.
+   */
+  initFromPiece(session, bytes) {
+    const format = session.segmentFormat;
+    if (typeof format.extractInit !== "function") {
+      return null;
+    }
+    const ownInit = format.extractInit(bytes);
+    const init = ownInit && format.prepareSharedInit ?
+      format.prepareSharedInit(ownInit, {
+        audioEncoderDelay: session.spec.transcodesAudio ? 1024 : 0
+      }) : ownInit;
+    if (!init || init.length === 0) {
+      return null;
+    }
+    return {
+      init,
+      tracks: typeof format.countInitTracks === "function" ? format.countInitTracks(init) : null
+    };
+  }
+
+  async #deriveInitFromPieces(session) {
     if (typeof session.segmentFormat.extractInit !== "function") {
       return null;
     }
-    // How many tracks a complete header must declare is ANSWERED, not assumed.
-    //
-    // The probe already knows the source's stream list, and the output maps at
-    // most one of each (`-map 0:v:0? -map 0:a:0?`), so the count follows from
-    // what the source actually has. A film with no soundtrack expects one; an
-    // ordinary file expects two; neither is a convention.
-    //
-    // Deriving it from the produced pieces instead — the first version of this
-    // — reads correctly only once a piece carrying every track exists, and the
-    // whole point is the moment BEFORE that: early pieces written before the
-    // video was muxed would set the requirement to one and wave through exactly
-    // the header this exists to reject. The pieces are still consulted, but
-    // only as a floor: a piece carrying more than the probe led us to expect is
-    // evidence, and evidence outranks the probe.
-    const declared = this.#host.declaredTracks(session);
-    let expectedTracks = (declared.video ? 1 : 0) + (declared.audio ? 1 : 0);
-    if (expectedTracks === 0) {
-      // Nothing to consult. Fall back to the evidence, with its known lag.
-      expectedTracks = 1;
-    }
+    const key = session.outputKey ?? "";
+    let expectedTracks = this.#declaredTrackCount(session);
     let best = null;
     let bestTracks = 0;
-    /** @type {Map<string, Buffer>} Pieces read once and used for both passes. */
-    const pieces = new Map();
-    let names;
+    let numbers;
     try {
-      names = this.producedNumbers(session).map((index) => session.segmentFormat.segmentFileName(index));
+      numbers = this.producedNumbers(session);
     } catch {
       return null;
     }
-    // First pass: what do the produced pieces actually carry? The answer is the
-    // requirement — no assumption about the source is involved.
-    if (typeof session.segmentFormat.countSegmentTracks === "function") {
-      for (const name of names) {
-        try {
-          // The first copy WITH BYTES IN IT, not the first name: a run stopped
-          // with a piece open leaves an empty file under the same name, and
-          // taking that one skips a number whose header is sitting in the run
-          // before it.
-          const found = await this.#firstCopyWithBytes(session, name);
-          if (!found) {
-            continue;
-          }
-          const bytes = await readFile(found);
-          pieces.set(name, bytes);
-          expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
-        } catch {
-          // Being written right now — it says nothing about the others.
-        }
-      }
-    }
-
-    for (const name of names) {
+    for (const index of numbers) {
       try {
-        const cached = pieces.get(name);
-        const found = cached ? name : await this.#firstCopyWithBytes(session, name);
+        // The first copy WITH BYTES IN IT, not the first name: a run stopped
+        // with a piece open leaves an empty file under the same name, and
+        // taking that one skips a number whose header is sitting in the run
+        // before it.
+        const found = await this.#firstCopyWithBytes(session, session.segmentFormat.segmentFileName(index));
         if (!found) {
           continue;
         }
-        const ownInit = session.segmentFormat.extractInit(cached ?? await readFile(found));
-        const init = ownInit && session.segmentFormat.prepareSharedInit ?
-          session.segmentFormat.prepareSharedInit(ownInit, {
-            audioEncoderDelay: session.spec.transcodesAudio ? 1024 : 0
-          }) : ownInit;
-        if (!init || init.length === 0) {
+        const bytes = await readFile(found);
+        if (typeof session.segmentFormat.countSegmentTracks === "function") {
+          expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
+        }
+        const derived = this.initFromPiece(session, bytes);
+        if (!derived) {
           continue;
         }
-        // The requirement computed above is APPLIED here. It was computed and
-        // then ignored: this loop returned the first header it found, so a
-        // piece written before the video was muxed supplied an audio-only
-        // header — and that header is cached for the session's whole life,
-        // because the player fetches `#EXT-X-MAP` once. Measured 2026-08-11:
-        // `videoWidth=0`, `totalVideoFrames=0`, `readyState=4` — sound playing
-        // and no picture, for as long as the session lasted.
-        const tracks = typeof session.segmentFormat.countInitTracks === "function"
-          ? session.segmentFormat.countInitTracks(init)
-          : expectedTracks;
+        // The requirement is APPLIED here: the first header found is not taken,
+        // because a piece written before the video was muxed supplies an
+        // audio-only header, and that header is kept for the output's whole
+        // life, because the player fetches `#EXT-X-MAP` once. Measured
+        // 2026-08-11: `videoWidth=0`, `totalVideoFrames=0`, `readyState=4` —
+        // sound playing and no picture, for as long as the session lasted.
+        const tracks = derived.tracks ?? expectedTracks;
         if (tracks >= expectedTracks) {
-          return init;
+          return this.#host.segmentStore.keepInit(key, derived.init);
         }
         if (tracks > bestTracks) {
-          best = init;
+          best = derived.init;
           bestTracks = tracks;
         }
       } catch {
@@ -882,9 +945,68 @@ export class SegmentServing {
         `transcode ${session.id} no piece declared ${expectedTracks} tracks; ` +
         `serving an init with ${bestTracks}`
       );
-      return best;
     }
     return best;
+  }
+
+  /**
+   * A piece of an output has been published: when the output has no header kept
+   * and this piece carries the tracks it declares, keep the header from it.
+   *
+   * Production owns the header, so it is recorded when production publishes the
+   * piece that proves it, before anybody asks for a file. Pieces are taken one
+   * at a time, in the order they were published, and one already kept ends it.
+   *
+   * @param {string} key - The output's address.
+   * @param {number} index - The piece published.
+   * @returns {void}
+   */
+  keepHeaderOfPublished(key, index) {
+    if (this.#host.segmentStore.initOf(key)) {
+      return;
+    }
+    const turn = (this.#headerTurns.get(key) ?? Promise.resolve())
+      .then(() => this.#keepHeaderFrom(key, index))
+      .catch((error) => {
+        logger.warn(`segment store: header of ${key} not kept from #${index}: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .finally(() => {
+        if (this.#headerTurns.get(key) === turn) this.#headerTurns.delete(key);
+      });
+    this.#headerTurns.set(key, turn);
+  }
+
+  async #keepHeaderFrom(key, index) {
+    if (this.#host.segmentStore.initOf(key)) {
+      return;
+    }
+    const session = this.#host.outputs.outputsOn(key).find((one) => cutsAtGivenTimes(one));
+    if (!session || typeof session.segmentFormat.extractInit !== "function") {
+      return;
+    }
+    const found = await this.#firstCopyWithBytes(session, session.segmentFormat.segmentFileName(index));
+    if (!found) {
+      return;
+    }
+    const bytes = await readFile(found);
+    const derived = this.initFromPiece(session, bytes);
+    if (!derived) {
+      return;
+    }
+    let expectedTracks = this.#declaredTrackCount(session);
+    if (typeof session.segmentFormat.countSegmentTracks === "function") {
+      expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
+    }
+    if ((derived.tracks ?? expectedTracks) < expectedTracks) {
+      return;
+    }
+    const standing = this.#host.segmentStore.keepInit(key, derived.init);
+    if (standing === derived.init) {
+      logger.info(
+        `segment store: header of ${key} kept from #${index} ` +
+        `(${derived.tracks ?? expectedTracks} track(s))`
+      );
+    }
   }
 
   /**

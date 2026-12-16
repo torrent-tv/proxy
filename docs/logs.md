@@ -193,6 +193,30 @@ when that line is; the `resume:` lines are not (see below).
   `heap per queued entry: failed, <message>` is written. `not measured` is written under
   the same four conditions, once per torrent, where no collection can be run.
 
+## Soundtrack, refusal, hold and header lines
+
+Written by the proxy while a viewer's session opens and its files are served
+(torrent-tv/meta#500).
+
+- `transcode <session> soundtrack <track> (<copy|aac>) opened with the session for <consumer> at <s>s: <output key>`:
+  the open made (or joined) the output of the soundtrack that viewer is given and placed them on it,
+  with no audio request. `not opened with the session for <consumer>: <reason>` instead means it could not
+  (the error, or that the track cannot be served to this viewer); the player's first request for the
+  soundtrack's files then opens it as before. Neither line is written for a picture that carries its own audio.
+- `encode: no encoder could be made for #<a>..#<b> of <key>: <reason>`: the plan placed a start and none was
+  made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
+  a position or input that failed to start `n` times and is refused; `no session serves it` is an output
+  that has no session. A line without a reason comes from a builder that gave none.
+- `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
+  once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
+  state. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  `the segment is not made yet; an encoder is making it (run from #<n>)`,
+  `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
+  `its input is being fetched again`, `no published piece carries the header yet`,
+  `the header is not written yet`, `the playlist is not written yet`, and `the piece on disk was short of a track and was removed to be made again`.
+- `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
+  that one published piece and kept, once per output, before any file was asked for.
+
 ## Quick triage
 
 - Rewind/seek bug (hold 0ms → 500): HA `hold ... failed after 0ms → 500` + `encode-run` lines for the same `<sessionId>`, and DO `client.log` `[client ...] fragLoadError / levelLoadError 500` for same `sn`.

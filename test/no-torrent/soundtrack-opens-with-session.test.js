@@ -123,7 +123,7 @@ function outputOf(manager, params) {
 const placedOn = (placements, output, consumerId) =>
   placements.filter((one) => one.output === output && one.consumerId === consumerId);
 
-test("opening a session at 0 s makes the re-encoded soundtrack output of the viewer's track and places the viewer on it", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("opening a session at 0 s makes the re-encoded soundtrack output of the viewer's track and places the viewer on it", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, soundtracks, audioFileAsks, placements, open } = filmWithTwoSoundtracks(t);
 
   await open(FIRST, 0);
@@ -138,7 +138,7 @@ test("opening a session at 0 s makes the re-encoded soundtrack output of the vie
   assert.equal(audioFileAsks.length, 0, "no audio file was asked for");
 });
 
-test("opening a session gives the viewer the soundtrack output of the track they are given, copied when it is copied", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("opening a session gives the viewer the soundtrack output of the track they are given, copied when it is copied", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, soundtracks, open } = filmWithTwoSoundtracks(t, {
     audio: { trackIndex: 1, transcode: false }
   });
@@ -153,7 +153,7 @@ test("opening a session gives the viewer the soundtrack output of the track they
   assert.equal(manager.renditions.playbackAudioOutputFor(base, FIRST), soundtracks[0]);
 });
 
-test("opening a session at 600 s places the viewer on the soundtrack output at 600 s", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("opening a session at 600 s places the viewer on the soundtrack output at 600 s", { timeout: BOUND_MS }, async (t) => {
   const { soundtracks, placements, open } = filmWithTwoSoundtracks(t);
 
   await open(FIRST, 600);
@@ -163,7 +163,7 @@ test("opening a session at 600 s places the viewer on the soundtrack output at 6
   assert.deepEqual(placedOn(placements, soundtracks[0], FIRST).map((one) => one.seconds), [600]);
 });
 
-test("the session's answer does not wait for the soundtrack output to be made", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("the session's answer does not wait for the soundtrack output to be made", { timeout: BOUND_MS }, async (t) => {
   let finish;
   const made = new Promise((resolve) => { finish = resolve; });
   const { manager, base, soundtrackRequests, open } = filmWithTwoSoundtracks(t, {
@@ -184,7 +184,7 @@ test("the session's answer does not wait for the soundtrack output to be made", 
   assert.equal(manager.viewers.forOutput(soundtrack).has(FIRST), true, "the viewer is placed on it once it exists");
 });
 
-test("the opening of the soundtrack is logged once with its track, mode, viewer, position and output", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("the opening of the soundtrack is logged once with its track, mode, viewer, position and output", { timeout: BOUND_MS }, async (t) => {
   const { soundtracks, lines, open } = filmWithTwoSoundtracks(t);
 
   await open(FIRST, 600);
@@ -199,7 +199,7 @@ test("the opening of the soundtrack is logged once with its track, mode, viewer,
   );
 });
 
-test("the log line names a copied soundtrack as copy", { todo: "AC-1", timeout: BOUND_MS }, async (t) => {
+test("the log line names a copied soundtrack as copy", { timeout: BOUND_MS }, async (t) => {
   const { soundtracks, lines, open } = filmWithTwoSoundtracks(t, { audio: { trackIndex: 1, transcode: false } });
 
   await open(FIRST, 0);
@@ -229,7 +229,7 @@ test("a session whose picture carries its own audio opens no soundtrack output",
   );
 });
 
-test("opening a soundtrack on a picture that carries its own audio answers nothing and makes nothing", { todo: "AC-2", timeout: BOUND_MS }, async (t) => {
+test("opening a soundtrack on a picture that carries its own audio answers nothing and makes nothing", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests } = filmWithTwoSoundtracks(t, { audioSeparate: false });
   manager.viewers.of(base, FIRST);
 
@@ -239,7 +239,7 @@ test("opening a soundtrack on a picture that carries its own audio answers nothi
   assert.equal(soundtrackRequests.length, 0);
 });
 
-test("a second viewer given the same soundtrack joins the first viewer's output", { todo: "AC-2", timeout: BOUND_MS }, async (t) => {
+test("a second viewer given the same soundtrack joins the first viewer's output", { timeout: BOUND_MS }, async (t) => {
   const { manager, soundtrackRequests, soundtracks, placements, open } = filmWithTwoSoundtracks(t);
 
   await open(FIRST, 0);
@@ -254,7 +254,7 @@ test("a second viewer given the same soundtrack joins the first viewer's output"
   assert.deepEqual(placedOn(placements, soundtracks[0], SECOND).map((one) => one.seconds), [300]);
 });
 
-test("the player's later request for the soundtrack's init and first segment is answered by the output opened with the session", { todo: "AC-3", timeout: BOUND_MS }, async (t) => {
+test("the player's later request for the soundtrack's init and first segment is answered by the output opened with the session", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, soundtracks, open } = filmWithTwoSoundtracks(t);
   await open(FIRST, 0);
   await drain();
@@ -268,7 +268,7 @@ test("the player's later request for the soundtrack's init and first segment is 
   assert.equal(soundtrackRequests.length, 1, "the request joins what exists and makes nothing");
 });
 
-test("a soundtrack output that cannot be made leaves the session's answer unchanged and says which error", { todo: "AC-3", timeout: BOUND_MS }, async (t) => {
+test("a soundtrack output that cannot be made leaves the session's answer unchanged and says which error", { timeout: BOUND_MS }, async (t) => {
   let failing = true;
   const { manager, base, lines, soundtrackRequests, open } = filmWithTwoSoundtracks(t, {
     makeSoundtrack: () => (failing ? Promise.reject(new Error("no room for another encoder")) : undefined)
@@ -296,7 +296,7 @@ test("a soundtrack output that cannot be made leaves the session's answer unchan
   assert.equal(later.sessionId, manager.outputs.renditionsOf(base)[0].id);
 });
 
-test("readiness right after the open finds the soundtrack output and does not wait for a separate audio it never saw", { todo: "AC-4", timeout: BOUND_MS }, async (t) => {
+test("readiness right after the open finds the soundtrack output and does not wait for a separate audio it never saw", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtracks, open } = filmWithTwoSoundtracks(t);
   manager.getSourceStats = async () => null;
   manager.quality.observedStreamMbps = () => 5;

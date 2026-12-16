@@ -935,6 +935,9 @@ export function wireOutputs({
   // A segment closed may be the one a viewer's move between two limits of a
   // height is waiting for.
   parts.segmentStore.onPublished((key, index) => parts.renditions.noteSegmentPublished(key, index));
+  // The header of an output is a fact of production: it is kept when the piece
+  // that carries it is published, so no request has to derive it afterwards.
+  parts.segmentStore.onPublished((key, index) => parts.serving.keepHeaderOfPublished(key, index));
   // What encoders there should be on each output, and where. Given the two
   // things only this class can answer: how many this machine can afford, and
   // how to make one.
@@ -1076,7 +1079,7 @@ export function wireOutputs({
     // priority layer's; the encoding is handed a way to ask it.
     describeWaits: (address) => waits.describe(address),
     maxRunsFor: (address) => parts.encodeRuns.maxRunsForOutput(address),
-    makeRun: ({ address, from, to, because }) => parts.encodeRuns.makeRunAt(address, from, to, because),
+    makeRun: ({ address, from, to, because }) => parts.encodeRuns.makeRunOrRefusal(address, from, to, because),
     roadFrom: (address, at) => parts.encodeRuns.roadFromAt(address, at),
     segmentSeconds: parts.segmentDurationSec,
     contentionPenalties: parts.processor.penalties,

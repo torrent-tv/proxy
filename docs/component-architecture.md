@@ -65,7 +65,10 @@ rule in `biome.json`.
 
 1. Every fact has one owner.
 2. A component does not import another component's concrete implementation and
-   does not keep a reference to one.
+   does not keep a reference to one. One exception: `services/identity/proxy-key.js`
+   is the shared owner of the identity proof text and lies outside the seven
+   components; the transport imports only `proofText` from it (the tunnel client
+   takes the key itself as `{ publicKey, sign }`, handed in by `bin/cli.js`).
 3. A request for data or a command goes through a narrow interface handed in at
    construction. Example: media reads a byte range through the storage
    interface and does not know about disk, memory or the store's class; storage

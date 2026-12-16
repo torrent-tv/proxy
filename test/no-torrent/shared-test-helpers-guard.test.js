@@ -63,6 +63,7 @@ const ABOUT_A_RUNTIME_DIRECTORY = new Set([
   "check-yq-install.test.js", // the directory yq-install installs into: no yq or yq.part left behind
   "client-log-file.test.js", // the client log directory: its files by name
   "even-grid-cut-by-list.test.js", // the encode directory: what a cut removes
+  "proxy-key.test.js", // the state directory and a working directory: the key file alone, and nothing written without one
   "segment-store.test.js" // the segment store's directory: what is written and swept
 ]);
 

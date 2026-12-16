@@ -4,8 +4,9 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 
 ## 1. Tests (test writer)
 
-- [ ] 1.1 Unit tests with fakes (no torrent, `test/no-torrent/`), marked `todo` with the AC ids of
-  meta#500, for every scenario of `specs/session-soundtrack/spec.md`. The test plan goes here.
+- [x] 1.1 Tests with fakes (no torrent, `test/no-torrent/`), marked `todo` with the AC ids of
+  meta#500, for the scenarios of `specs/session-soundtrack/spec.md`. The test plan is the section
+  "Test plan" below.
 
 ## 2. Code (implementer)
 
@@ -35,3 +36,114 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 ## 3. Host check
 
 - [ ] 3.1 The Home Assistant host AC of meta#500 after the release, logs attached to the issue.
+
+## Test plan
+
+Parent: torrent-tv/meta#500, AC-1 to AC-6 (AC-7 is the host check, task 3.1).
+
+### 1. Scope and risk
+
+Files in scope and the tests that cover them (all in `test/no-torrent/`):
+
+| Code | AC | Test file |
+| --- | --- | --- |
+| `Renditions.openSoundtrack`, `ViewerRequests.createOrGetSession` (soundtrack opened with the session, placed, logged, failure) | AC-1, AC-2, AC-3, AC-4 | `soundtrack-opens-with-session.test.js` |
+| `EncodeRuns.makeRunAt`, `EncodeOrchestrator.#start` (reason on a refused run) | AC-5 | `run-refusal-names-reason.test.js` |
+| `SegmentServing.getFileStream`, `waitForSessionFile` (`waits:` line) | AC-5 | `held-request-says-why.test.js` |
+| `wire-outputs.js` publish listener, `SegmentServing.#initFromFirstSegment` (header kept at publish, reads bounded) | AC-6 | `output-header-kept-at-publish.test.js` |
+
+Files out of scope: `docs/` (task 2.7, no behaviour); the `mpegts` segment format, which has no
+`extractInit` and so no header to keep; the browser and the Home Assistant host (AC-7, task 3.1),
+because a real torrent never starts here.
+
+Depth per risk area. Viewer-facing delivery of the soundtrack (opening, placement, readiness) and
+the bounded header read are high risk: every case of part 3. The two log-only changes (refusal
+reason, `waits:` line) are low risk beyond their own text, but each line is a field signal, so each
+has its positive case, its "not repeated" case and its absence case. Nothing here touches torrent
+startup; no test constructs a torrent client, the torrent thread or the proxy entry point
+(`node scripts/check-tests-start-no-torrent.mjs` passes).
+
+### 2. Types and levels
+
+All tests are integration level in the sense of the plan: the real modules are wired as production
+wires them (`managerWithOwnStore({ planless: true })`, the real `Renditions`, `ViewerRequests`,
+`SegmentServing`, `SegmentStore`, `EncodeRuns`, `EncodeOrchestrator`, `waitForSessionFile`); fakes only
+at the process edge: no encoder process (a run is a value), the output creation `createOrGetSession`
+for soundtrack outputs in the AC-1 to AC-4 file, and the encode inputs (`take`, `roadFrom`,
+`withdrawUnplaced`) in the AC-5 file. Each file is run on its own:
+
+- `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/soundtrack-opens-with-session.test.js`
+- `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/run-refusal-names-reason.test.js`
+- `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/held-request-says-why.test.js`
+- `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/output-header-kept-at-publish.test.js`
+
+AC-7 is the end-to-end check on the Home Assistant host (task 3.1).
+
+### 3. Case coverage
+
+AC-1 (6 tests marked `todo`):
+- positive: a session opened at 0 s makes the `audio-only` output of the viewer's track, re-encoded
+  to AAC, and places the viewer on it at 0 s with no audio-file request; the viewer's other track
+  copied when it is copied; opened at 600 s the viewer is placed at 600 s (boundary: first and a late
+  position); the opened-line carries track, mode, viewer, position and output key (and `(copy)`).
+- negative: the session's answer does not wait while the output is still being created.
+
+AC-2 (2 `todo`, 1 guard): `openSoundtrack` returns null and makes nothing when the picture carries
+its audio; a second viewer given the same soundtrack joins the first output (one creation, placed at
+its own 300 s). The guard (no soundtrack output for a session whose picture carries audio) passes
+before and after the change and is not marked `todo`.
+
+AC-3 (2 `todo`): the player's later `init.mp4` and `segment-00000.mp4` are answered by the output
+opened with the session (the output exists before the ask, one creation in all); when creating the
+output throws, the session's answer is unchanged, one `not opened ... : <error>` line is logged and
+no `opened` line, and the audio-file path then opens the output.
+
+AC-4 (1 `todo`): right after the open, before any audio request, `playbackAudioOutputFor` finds the
+soundtrack and the readiness reason is not `separate-audio-not-observed`.
+
+AC-5 (3 + 3 `todo`): a start whose input is being prepared ends `: its input is being prepared`; a
+position that failed to start 3 times ends `: its input failed here 3 time(s)`; an address no session
+serves ends `: no session serves it`. A held request logs one `[hold] ... waits: <reason>` line when
+its wait begins; a wake with the same state adds none; a change of state (an encoder adopts a run that
+covers the segment) adds one line with a different reason and no more after it.
+
+AC-6 (7 `todo`, 2 guards): the first published piece gives the kept header before any file is asked
+(equal to `prepareSharedInit(extractInit(piece))`, one log line, nobody asked); later pieces are not
+read and the line is not repeated; a piece lacking a declared track keeps nothing and the first piece
+that carries all tracks is the one kept (`kept from #1`); `init.mp4` and `segment-00000.mp4` of an
+output with 470 proven pieces read no piece beyond #0; with #0 to #2 carrying only audio, pieces up to
+#3 are read, one at a time; `init.mp4` asked twice and `segment-00000.mp4` at the same moment read the
+pieces for the header once in all. Guards (hold before and after): an output with no proven piece
+answers `warming-up` and reads nothing; when no piece declares every track the richest header is
+served and `no piece declared <n> tracks; serving an init with <m>` is logged.
+
+Deliberately not covered:
+- the exact wording of the reasons of AC-5's `waits:` line: the spec gives examples only; the tests
+  require a non-empty reason and two different reasons for two different states;
+- the log level of the new lines: the tests accept info, warn and error;
+- a viewer who opens the same session again while already placed (the spec does not say whether the
+  soundtrack open runs again; the open joins the existing output either way);
+- the audio encoder delay applied to the kept header (`prepareSharedInit` is unchanged and covered
+  by its own tests);
+- the `its input failed here <n> time(s)` line from the per-input failure path, only the
+  start-failure-count path: the spec leaves `<n>`'s source open;
+- `mpegts` outputs (no `extractInit`), a source with no soundtrack.
+
+### 4. Rules and exit
+
+- Every new test fails before the code exists, for the reason of its AC. Command: the four above;
+  run on the unmodified code (head `c7eb72dc`) they print `tests 27, pass 3, fail 0, todo 24`: the
+  24 `todo` tests are listed under "failing tests" and the 3 guards pass. Failure reasons:
+  `0 !== 1` (no soundtrack output made, AC-1 to AC-3), `manager.renditions.openSoundtrack is not a
+  function` (AC-2), the readiness reason `separate-audio-not-observed` and a null
+  `playbackAudioOutputFor` (AC-4), a refusal line that does not end in `: <reason>` (AC-5), no
+  `[hold] ... waits:` line (AC-5), no header kept and `469 !== 0` pieces beyond #0 read (AC-6).
+- Deterministic: no timer or sleep is waited for; each test waits for the event it is about (a
+  promise, a store change, a log line, a settled request). `timeout` on each test is a backstop only.
+  The 470 proven pieces are real files in the check's own temp directory; the store proves them from
+  its own directory events, and a check waits for that.
+- Mutation: hand-made mutants of a throwaway reference implementation kept out of the repository (the code each
+  test checks changed one condition at a time); a mutant that survives is a defect in the tests or an
+  equivalent mutant, and is named in the test writer's report.
+- Exit command: `npm test` (lint plus every `no-torrent` test), run by CI and by the implementer once
+  the code is written; the test writer ran only its own four files.

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.2
+
+### Patch Changes
+
+- Open the soundtrack with the session for every admitted viewer, including one whose page already stated a position.
+
 ## 2.108.1
 
 ### Patch Changes

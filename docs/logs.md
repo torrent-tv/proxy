@@ -202,7 +202,9 @@ Written by the proxy while a viewer's session opens and its files are served
   the open made (or joined) the output of the soundtrack that viewer is given and placed them on it,
   with no audio request. `not opened with the session for <consumer>: <reason>` instead means it could not
   (the error, or that the track cannot be served to this viewer); the player's first request for the
-  soundtrack's files then opens it as before. Neither line is written for a picture that carries its own audio.
+  soundtrack's files then opens it as before. `transcode <session> soundtrack not opened with the session for
+  <consumer>: the picture carries its own audio` is written, with no track number, for a picture that has no
+  separate soundtrack. Every open for a named, admitted viewer writes exactly one of these lines.
 - `encode: no encoder could be made for #<a>..#<b> of <key>: <reason>`: the plan placed a start and none was
   made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
   a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an output with an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output

@@ -371,6 +371,7 @@ export class ViewerRequests {
     // the moment they are put on it.
     let alreadyOn = false;
     let placedHere = false;
+    let admitted = false;
     // THE PLACE ON THIS MACHINE, AND THE VIEWER IN IT, in one synchronous call
     // the opening makes the moment it has the output (roadmap item 97, step 14).
     // Asked and placed together, so the next viewer to open anything is asked
@@ -386,6 +387,7 @@ export class ViewerRequests {
             ? { admitted: true, reason: "already watching it", speedX: null }
             : this.#host.admitsWatching(candidate);
           if (answer.admitted) {
+            admitted = true;
             known = this.#host.viewers.of(candidate, consumerId);
             placedHere = this.placeViewerOn(candidate, consumerId, startPositionSeconds) === true;
           }
@@ -406,7 +408,7 @@ export class ViewerRequests {
       // decode as it stands.
       const viewer = this.#host.viewers.of(output, consumerId);
       this.#host.chooseAudioTrack(output, consumerId, audio);
-      if (placedHere || alreadyOn) {
+      if (admitted) {
         this.#openSoundtrackWith(output, consumerId, startPositionSeconds);
       }
       // The picture as their page sees it, which bounds the height made for
@@ -471,10 +473,16 @@ export class ViewerRequests {
    */
   #openSoundtrackWith(output, consumerId, positionSeconds) {
     const renditions = this.#host.renditions;
-    if (!renditions?.servesAudioSeparately?.(output)) return;
+    const consumer = JSON.stringify(String(consumerId)).slice(1, -1);
+    if (!renditions?.servesAudioSeparately?.(output)) {
+      logger.warn(
+        `transcode ${output.id} soundtrack not opened with the session for ${consumer}: the picture carries its own audio`
+      );
+      return;
+    }
     const { trackIndex } = renditions.soundtrackOf(output, consumerId);
     const notOpened = reason => logger.warn(
-      `transcode ${output.id} soundtrack ${trackIndex} not opened with the session for ${JSON.stringify(String(consumerId)).slice(1, -1)}: ${reason}`
+      `transcode ${output.id} soundtrack ${trackIndex} not opened with the session for ${consumer}: ${reason}`
     );
     renditions.openSoundtrack(output, consumerId, positionSeconds).then(
       opened => { if (!opened) notOpened("the track cannot be served to this viewer"); },

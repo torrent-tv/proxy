@@ -351,7 +351,7 @@ test("a consumer id with a line break is written escaped in the opened-with-the-
   assert.ok(said[0].includes(`opened with the session for ${JSON.stringify(consumerId).slice(1, -1)} at `), said[0]);
 });
 
-test("a viewer whose page stated its position before the open gets the soundtrack output opened with the session and is placed on it", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a viewer whose page stated its position before the open gets the soundtrack output opened with the session and is placed on it", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, soundtracks, audioFileAsks, placements, lines, planPost, open } = filmWithTwoSoundtracks(t);
 
   await planPost(FIRST, 0);
@@ -371,7 +371,7 @@ test("a viewer whose page stated its position before the open gets the soundtrac
   );
 });
 
-test("a viewer whose page stated its position at 600 s is placed on the soundtrack output at 600 s", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a viewer whose page stated its position at 600 s is placed on the soundtrack output at 600 s", { timeout: BOUND_MS }, async (t) => {
   const { soundtracks, placements, planPost, open } = filmWithTwoSoundtracks(t);
 
   await planPost(FIRST, 600);
@@ -382,7 +382,7 @@ test("a viewer whose page stated its position at 600 s is placed on the soundtra
   assert.deepEqual(placedOn(placements, soundtracks[0], FIRST).map((one) => one.seconds), [600]);
 });
 
-test("a second viewer whose page stated its position joins the first viewer's soundtrack output", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a second viewer whose page stated its position joins the first viewer's soundtrack output", { timeout: BOUND_MS }, async (t) => {
   const { manager, soundtrackRequests, soundtracks, placements, planPost, open } = filmWithTwoSoundtracks(t);
 
   await planPost(FIRST, 0);
@@ -399,7 +399,7 @@ test("a second viewer whose page stated its position joins the first viewer's so
   assert.deepEqual(placedOn(placements, soundtracks[0], SECOND).map((one) => one.seconds), [300]);
 });
 
-test("a viewer whose page stated its position gets the soundtrack the player asks for afterwards from the output opened with the session", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a viewer whose page stated its position gets the soundtrack the player asks for afterwards from the output opened with the session", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, soundtracks, planPost, open } = filmWithTwoSoundtracks(t);
 
   await planPost(FIRST, 0);
@@ -412,7 +412,7 @@ test("a viewer whose page stated its position gets the soundtrack the player ask
   assert.equal(soundtrackRequests.length, 1, "the request joins what exists and makes nothing");
 });
 
-test("a viewer whose page stated its position and whose picture carries its own audio gets one not-opened line saying so", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a viewer whose page stated its position and whose picture carries its own audio gets one not-opened line saying so", { timeout: BOUND_MS }, async (t) => {
   const { manager, base, soundtrackRequests, lines, planPost, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
 
   await planPost(FIRST, 0);
@@ -427,7 +427,7 @@ test("a viewer whose page stated its position and whose picture carries its own 
   );
 });
 
-test("a viewer with no stated position whose picture carries its own audio gets one not-opened line saying so", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("a viewer with no stated position whose picture carries its own audio gets one not-opened line saying so", { timeout: BOUND_MS }, async (t) => {
   const { soundtrackRequests, lines, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
 
   await open(FIRST, 0);
@@ -440,7 +440,7 @@ test("a viewer with no stated position whose picture carries its own audio gets 
   );
 });
 
-test("the not-opened line for a picture that carries its own audio writes a consumer id with a line break escaped", { todo: "AC-9", timeout: BOUND_MS }, async (t) => {
+test("the not-opened line for a picture that carries its own audio writes a consumer id with a line break escaped", { timeout: BOUND_MS }, async (t) => {
   const { lines, open } = filmWithTwoSoundtracks(t, { audioSeparate: false });
   const consumerId = "viewer-a\nforged line\u0007";
 

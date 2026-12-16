@@ -1270,7 +1270,8 @@ flowchart TB
 The three edges into P13.v (and into P13.a) carry mutually exclusive
 conditions: exactly one is present for an fMP4 output, and P13 does not exist
 for an MPEG-TS output. P6.a is opened with the session (`ViewerRequests.#openSoundtrackWith`,
-`Renditions.openSoundtrack`); a request opens it only where the session did not,
+`Renditions.openSoundtrack`) for every admitted viewer, whether or not the page
+stated a position first; a request opens it only where the session did not,
 because that open failed or the viewer chose another soundtrack through the
 `.../a/:track/warm` route (`Renditions.prepareAudioTrack`), and the other
 requests then find it open.

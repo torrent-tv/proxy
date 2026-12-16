@@ -1268,8 +1268,9 @@ flowchart TB
 
 The three edges into P13.v (and into P13.a) carry mutually exclusive
 conditions: exactly one is present for an fMP4 output, and P13 does not exist
-for an MPEG-TS output. P6.a is opened by whichever of its three requests comes
-first; the others then find it open.
+for an MPEG-TS output. P6.a is opened with the session (`ViewerRequests.#openSoundtrackWith`,
+`Renditions.openSoundtrack`); one of its three requests opens it only where
+that failed, and the others then find it open.
 
 ### 10.2 Measured atomic actions and parallel dependencies
 

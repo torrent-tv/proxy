@@ -37,7 +37,7 @@ its facts and readings are cited by number.
 
 8. The orchestrator carries out a move as a stop and a start, and a start as
    `makeRun({ address, from, to })` (`EncodeOrchestrator.js:1116–1131`,
-   `:1229`); `wire-outputs.js:1079` sends it to `EncodeRuns.makeRunAt`.
+   `:1229`); `wire-outputs.js` sends it to `EncodeRuns.makeRunOrRefusal`.
 9. `#startEncodeRun` bounds the run by the plan's `to` and the input failures
    (`mayReach = this.#inputFailures.boundFor(...)`, `EncodeRuns.js:988–990`),
    takes the input with `encodeInputs.take(session, inputStart, mayReach,
@@ -130,7 +130,7 @@ admitted with (fact 12); `+Infinity` there would bring back the fault.
 
 The admitted stretch is `EncodeInputs`' fact (fact 12); the failure bound is
 `InputFailures`' (fact 9); the session a start is built on is `EncodeRuns`'
-(`makeRunAt`, `EncodeRuns.js:772–780`). The plan asks; it keeps no copy.
+(`makeRunOrRefusal`). The plan asks; it keeps no copy.
 
 `EncodeInputs.roadFrom(output, at)`:
 
@@ -144,7 +144,7 @@ The admitted stretch is `EncodeInputs`' fact (fact 12); the failure bound is
 It reads `#original` and `#requests` and nothing else: it creates no request,
 calls no `#prepare`, reserves no memory, logs nothing.
 
-`EncodeRuns.roadFromAt(address, at)`: the session `makeRunAt` would use (the
+`EncodeRuns.roadFromAt(address, at)`: the session `makeRunOrRefusal` would use (the
 lookup is moved into one private method used by both); none, or no
 `encodeInputs` → `+Infinity`; else `r = encodeInputs.roadFrom(session, at)`;
 a finite `r` is returned as `this.#inputFailures.boundFor(address, at, r)`.

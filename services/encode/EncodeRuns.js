@@ -1046,7 +1046,8 @@ export class EncodeRuns {
         : segmentCount > startIndex ? segmentCount - 1 : startIndex);
     const admittedInput = this.#host.encodeInputs?.take(session, inputStart, mayReach, startIndex) ?? null;
     // An input is never ready on the first ask (`EncodeInputs.take`): the answer
-    // is a wait for the next pass, not a fault.
+    // is a wait for the next pass, not a fault, unless the input is terminal
+    // (`failureOf`): that one will never be ready and is named as a failure.
     const terminal = this.#host.encodeInputs?.failureOf(session);
     this.#whyNoRun = terminal ? `its input failed: ${terminal.reason}` : "its input is being prepared";
     if (!admittedInput) return null;

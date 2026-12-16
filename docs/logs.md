@@ -205,7 +205,7 @@ Written by the proxy while a viewer's session opens and its files are served
   soundtrack's files then opens it as before. Neither line is written for a picture that carries its own audio.
 - `encode: no encoder could be made for #<a>..#<b> of <key>: <reason>`: the plan placed a start and none was
   made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
-  a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output
+  a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an output with an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output
   that has no session. A line without a reason comes from a builder that gave none.
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same

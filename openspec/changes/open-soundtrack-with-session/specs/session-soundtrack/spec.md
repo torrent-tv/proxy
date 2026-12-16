@@ -49,7 +49,7 @@ it could not be opened. A failure leaves the audio-file path to open it as befor
 ### Requirement: A run that could not be made says why
 `encode: no encoder could be made for #<a>..#<b> of <key>` SHALL end with `: <reason>`, one of
 `its input is being prepared`, `its input failed here <n> time(s)`, `no session serves it`.
-An input that `EncodeInputs` holds as terminal (it will never be ready, `EncodeInputs.failureOf`)
+An output with an input that `EncodeInputs` holds as terminal (it will never be ready, `EncodeInputs.failureOf`)
 SHALL NOT be named `its input is being prepared`: the reason names its failure
 (`its input failed: <failure reason>`).
 
@@ -58,7 +58,7 @@ SHALL NOT be named `its input is being prepared`: the reason names its failure
 - **THEN** the line ends with `: its input is being prepared`
 
 #### Scenario: Input terminal
-- **WHEN** a start is planned and the input of its first number is terminal with a failure reason
+- **WHEN** a start is planned and an input of its output is terminal with a failure reason
 - **THEN** the line ends with `: its input failed: <that reason>` and never with `its input is being prepared`
 
 ### Requirement: A held file request says what it waits for

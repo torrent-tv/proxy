@@ -66,7 +66,7 @@ a fake host. Every new test file runs with
    2. `services/encode/EncodeInputs.js`: `roadFrom(output, at)` as in design
       §3.2, with JSDoc; it reads `#original` and `#requests` only.
       `services/encode/EncodeRuns.js`: a private `#sessionAt(address)` taking
-      the lookup out of `makeRunAt` (`:772–780`), used by `makeRunAt` and by
+      the lookup out of `makeRunOrRefusal`, used by `makeRunOrRefusal` and by
       the new `roadFromAt(address, at)` of design §3.2.
       Commit `feat(encode-inputs): answer the road of a start without preparing it #ttv-478`.
    3. `services/encode/EncodeOrchestrator.js`: constructor parameter

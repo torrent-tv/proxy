@@ -357,7 +357,8 @@ export class SegmentServing {
         // Players may fetch the init and first media segment concurrently.
         // Both responses must use the same retained init before rewriting.
         let derivedInit = null;
-        if (!this.#host.segmentStore.initOf(session.outputKey ?? "")) {
+        const keptInit = this.#host.segmentStore.initOf(session.outputKey ?? "");
+        if (!keptInit) {
           const init = cutsAtGivenTimes(session)
             ? await this.#initFromFirstSegment(session)
             : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), session.segmentFormat.initFileName));
@@ -370,11 +371,14 @@ export class SegmentServing {
         const bytes = cutsAtGivenTimes(session) && session.segmentFormat.stripInit
           ? session.segmentFormat.stripInit(raw)
           : raw;
+        // The header both the judgement and the rewrite use: the kept one, or
+        // the one derived for this request when none is kept (computed once).
+        const initBytes = keptInit ?? derivedInit;
         // WHOLE OR SHORT IS A JUDGEMENT ABOUT BYTES, and the format that
         // knows how to read them makes it (`judgeTracks`). What is done about
         // the answer is this path's business and stays here: a whole piece is
         // served, a short one is removed so it can be made again.
-        const verdict = session.segmentFormat.judgeTracks?.(raw, bytes, this.#host.segmentStore.initOf(session.outputKey ?? "") ?? derivedInit) ?? null;
+        const verdict = session.segmentFormat.judgeTracks?.(raw, bytes, initBytes) ?? null;
         if (verdict && !verdict.whole) {
           logger.warn(
             `transcode ${session.id} segment #${index} is short of a track — ` +
@@ -470,7 +474,7 @@ export class SegmentServing {
         const prepared = session.segmentFormat.prepareSegmentBytes(bytes, {
           startSeconds: stampStart,
           rawBytes: raw,
-          initBytes: this.#host.segmentStore.initOf(session.outputKey ?? "")
+          initBytes
         });
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
         return {
@@ -814,7 +818,9 @@ export class SegmentServing {
    * carries it is published (`keepHeaderOfPublished`); this derivation stays
    * for an output published before that listener existed and for a piece that
    * was not seen by it. It reads the proven pieces ONE AT A TIME, in order, and
-   * stops at the first whose header carries the tracks the output declares: no
+   * stops at the first whose header carries the tracks the output declares (when
+   * nothing is declared it never stops early and returns the header with the
+   * most tracks, which no one keeps): no
    * earlier piece is kept while the next is read, and the cost does not grow
    * with how far production has run ahead of the first request. Concurrent
    * callers for one output share one derivation.
@@ -841,18 +847,19 @@ export class SegmentServing {
    * The probe already knows the source's stream list, and the output maps at
    * most one of each (`-map 0:v:0? -map 0:a:0?`), so the count follows from
    * what the source actually has. A film with no soundtrack expects one; an
-   * ordinary file expects two; neither is a convention.
+   * ordinary file expects two; neither is a convention. Zero means unknown (no
+   * cached probe of the file).
    *
    * Deriving it from the produced pieces instead reads correctly only once a
    * piece carrying every track exists, and the whole point is the moment BEFORE
    * that: early pieces written before the video was muxed would set the
    * requirement to one and wave through exactly the header this exists to
-   * reject. The pieces are still consulted, but only as a floor: a piece
-   * carrying more than the probe led us to expect is evidence, and evidence
-   * outranks the probe.
+   * reject. Only the piece in hand is consulted by the keeper; the
+   * derivation reads one piece at a time and prefers a piece carrying more
+   * than the probe led us to expect.
    *
    * @param {HlsSession} session
-   * @returns {number}
+   * @returns {number} 0 when unknown, otherwise 1 or 2.
    */
   #declaredTrackCount(session) {
     const declared = this.#host.declaredTracks(session);
@@ -969,6 +976,8 @@ export class SegmentServing {
   /**
    * A piece of an output has been published: when the output has no header kept
    * and this piece carries the tracks it declares, keep the header from it.
+   * When the output's declared tracks are unknown (no cached probe) nothing is
+   * kept: no piece proves the set complete.
    *
    * Production owns the header, so it is recorded when production publishes the
    * piece that proves it, before anybody asks for a file. Pieces are taken one

@@ -62,7 +62,7 @@ ffmpeg (`host-load: … proxy=42-58%`, issue).
   of a prepared stretch that holds `at` and starts at `at` or `at - 1`;
   otherwise `at`, the least any original input is admitted with.
 - `services/encode/EncodeRuns.js`: `roadFromAt(address, at)` asks the inputs
-  of the session `makeRunAt` would build on, and bounds a finite answer by
+  of the session `makeRunOrRefusal` would build on, and bounds a finite answer by
   `InputFailures.boundFor`, the same two terms `#startEncodeRun` bounds a run
   by.
 - `services/encode/EncodeOrchestrator.js`: takes `roadFrom(address, at)` and

@@ -63,3 +63,24 @@ yet, the output's encoder is not running, a variant is being opened).
 #### Scenario: Segment not made yet
 - **WHEN** a request asks for a segment that has no file and no run covers it
 - **THEN** one `waits:` line names that state, and no further line is logged until the state changes
+
+### Requirement: The output's header is kept when its first piece is published
+When a piece of an output whose pieces carry their own header (`extractInit`) is published and no
+header is kept for that output, the proxy SHALL derive the header from that piece alone and keep it
+(`SegmentStore.keepInit`) when it carries the output's declared tracks, before any request for the
+output's files, and log `segment store: header of <key> kept from #<n> (<tracks> track(s))` once per
+output. Serving `init.mp4` or a segment SHALL NOT read more pieces than those up to the first one
+whose header carries the declared tracks, SHALL read them one at a time without keeping earlier ones,
+and concurrent requests of one output SHALL share one derivation.
+
+#### Scenario: Header kept before any request
+- **WHEN** a run publishes piece #0 of a copied picture and nobody has asked for its files
+- **THEN** the output's header is kept and the `header of <key> kept from #0` line is logged
+
+#### Scenario: An output published far ahead with no kept header
+- **WHEN** an output has 470 proven pieces, no kept header, and piece #0 carries the declared tracks
+- **THEN** a request for `init.mp4` reads one piece
+
+#### Scenario: Two requests at once
+- **WHEN** `init.mp4` and `segment-00000.mp4` of that output are asked for at the same moment
+- **THEN** the pieces needed for the header are read once in all

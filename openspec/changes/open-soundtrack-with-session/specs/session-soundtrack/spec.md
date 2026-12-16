@@ -4,7 +4,9 @@
 When a viewer opens a session whose soundtrack is served as a separate output
 (`Renditions.servesAudioSeparately`), the proxy SHALL open the soundtrack output that viewer is
 given (`Renditions.soundtrackOf`: track and whether it is re-encoded) and place the viewer on it at
-the session's start position, before and without any request of the player for an audio file. The
+the session's start position, before and without any request of the player for an audio file. It
+SHALL do so for every viewer the opening admitted on the picture, whether or not that viewer already
+had a stated position (the page states one with `/api/playback-plan` before it opens the session). The
 session's answer SHALL NOT wait for that output to be created. A session that does not serve audio
 separately opens no soundtrack output.
 
@@ -15,6 +17,12 @@ separately opens no soundtrack output.
 #### Scenario: Opened further into the film
 - **WHEN** a viewer opens the same session at 600 s
 - **THEN** the viewer is placed on the soundtrack output at the position `Renditions` derives for an audio start from 600 s, the same one the audio-file path uses
+
+#### Scenario: The page selected the file before opening the session
+- **WHEN** the viewer's page first posts `/api/playback-plan` with its consumer id and position 0 s
+  (which states the viewer's position) and then opens a new session of that file
+- **THEN** the soundtrack output of the viewer's track exists and the viewer is placed on it, with
+  no audio request made, exactly as for a viewer with no stated position
 
 #### Scenario: The browser plays the soundtrack in the picture's output
 - **WHEN** the session carries its audio in its own output
@@ -40,7 +48,13 @@ Right after the session opens, readiness for that viewer SHALL find the soundtra
 The proxy SHALL log one line per opening:
 `transcode <session> soundtrack <track> (<copy|aac>) opened with the session for <consumer> at <s>s: <output key>`,
 or `transcode <session> soundtrack <track> not opened with the session for <consumer>: <reason>` when
-it could not be opened. A failure leaves the audio-file path to open it as before.
+it could not be opened. Every opening of a session for a named viewer that opens no soundtrack output
+SHALL log a `not opened with the session` line naming why; where the picture carries its own audio
+the line is `transcode <session> soundtrack not opened with the session for <consumer>: the picture carries its own audio`. A failure leaves the audio-file path to open it as before.
+
+#### Scenario: The picture carries its own audio
+- **WHEN** a viewer opens a session whose picture output carries its audio
+- **THEN** one line `transcode <session> soundtrack not opened with the session for <consumer>: the picture carries its own audio` is logged and no soundtrack output is opened
 
 #### Scenario: Opening fails
 - **WHEN** creating the soundtrack output throws

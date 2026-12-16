@@ -58,6 +58,30 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
   `encode-plan-road`; the stale comments of `SegmentServing.js`, `EncodeRuns.js`, `EncodeOrchestrator.js`
   the round 2 review names.
 
+## 2T. Field failure of AC-7 check 1 (AC-9)
+
+Branch `fix/ttv-500-soundtrack-open-wiring`. Cause: proposal, "Field failure of AC-7 check 1".
+
+- [ ] 2T.1 Tests (test writer), in `test/no-torrent/soundtrack-opens-with-session.test.js`, marked
+  `todo: 'AC-9'`: scenario "The page selected the file before opening the session". Before the open
+  the test calls the real `handleApiPlaybackPlanPost` (`routes/api/playback-plan/post.js`) with
+  `{ sourceKey, fileIndex: 0, consumerId, positionSeconds: 0, wantsToPlay: true }`, the manager's own
+  `viewers` (`manager.viewers`, the object `server.js:755` passes) and a fake `playbackPlanner` whose
+  `getPlan` answers at once (as `viewer-source-selection.test.js` does); then the session open, with
+  the real `claim`, `placeViewerOn`, `Viewers`, `Renditions.servesAudioSeparately`, `soundtrackOf` and
+  `openSoundtrack`. Asserts: one soundtrack output made, the viewer on it, no audio-file request, one
+  `opened with the session` line. Scenario "The picture carries its own audio": one
+  `not opened with the session for <consumer>: the picture carries its own audio` line. Fails on
+  `31c46bb1` with `0 !== 1` (no soundtrack output made) and no such line.
+- [ ] 2T.2 Code (implementer): `services/server/ViewerRequests.js` `createOrGetSession`: record in
+  `claim` that the viewer was admitted on the output (`answer.admitted`) and call
+  `#openSoundtrackWith` when that holds, instead of `placedHere || alreadyOn`; `placedHere` stays only
+  for `viewer.report`'s `positionSeconds`. `#openSoundtrackWith`: when `renditions` is absent or
+  `servesAudioSeparately(output)` is false, log the `not opened ... : the picture carries its own audio`
+  line (consumer id escaped as in the other two lines) before returning.
+- [ ] 2T.3 `docs/logs.md` (the new reason), `docs/first-frame-wait-model.md:1272-1275` (it says a request opens P6.a only where the open failed or another track was chosen; on 2.108.1 every page open left it to the request),
+  a changeset.
+
 ## 3. Host check
 
 - [ ] 3.1 The Home Assistant host AC of meta#500 after the release, logs attached to the issue.
@@ -189,6 +213,16 @@ rejection is already dropped) asserts the next request starts a new derivation a
 two tests that called `makeRunAt` (`run-starts-inside-its-input.test.js`) and the one that pinned its
 source text (`one-authority.test.js`) use `makeRunOrRefusal`; they pass before and after `makeRunAt` is
 removed and carry no `todo`.
+
+Field failure round (AC-9), same file:
+
+| Code | AC | Test file |
+| --- | --- | --- |
+| `ViewerRequests.createOrGetSession` gate after the page's `/api/playback-plan` selection (real route handler, real `Viewers`, real `claim`); `#openSoundtrackWith` line where the picture carries its audio | AC-9 | `soundtrack-opens-with-session.test.js` |
+
+Why the earlier tests missed it: every open in that file started from a viewer record with no stated
+position, so `placeInitially` returned true and `placedHere` held. The page always states a position
+through `/api/playback-plan` first; the AC-9 test reproduces that order through the real route.
 
 ### 4. Rules and exit
 

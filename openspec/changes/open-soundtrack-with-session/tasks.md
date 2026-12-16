@@ -46,7 +46,7 @@ Parent: torrent-tv/meta#500. Branch `ttv-500`.
 
 ## 2S. Review round 2 (torrent-tv/proxy#100)
 
-- [ ] 2S.1 Tests (test writer): scenario "A segment served while the declared tracks are unknown";
+- [x] 2S.1 Tests (test writer): scenario "A segment served while the declared tracks are unknown";
   the `opened with the session` line in "A consumer id with a line break"; the wait at
   `output-header-kept-at-publish.test.js:401` uses `until`/`settle` from `helpers/wait.js`
   (`shared-test-helpers-guard.test.js`). The existing test "a segment requested before its init is
@@ -86,6 +86,13 @@ Review round 1 (AC-8), same files:
 | `ViewerRequests` `not opened` line (consumer id escaped) | AC-8 | `soundtrack-opens-with-session.test.js` |
 | `wire-outputs.js` publish listener and `SegmentServing` derivation with no declared tracks; a failed derivation | AC-8 | `output-header-kept-at-publish.test.js` |
 | the single entry point `makeRunOrRefusal` (`makeRunAt` removed) | AC-8 | `one-authority.test.js`, `run-starts-inside-its-input.test.js` |
+
+Review round 3 (AC-8), same files:
+
+| Code | AC | Test file |
+| --- | --- | --- |
+| `SegmentServing.getFileStream` segment path with an empty declared set and no kept header (`prepareSegmentBytes` and `judgeTracks` read the derived header) | AC-8 | `output-header-kept-at-publish.test.js` |
+| `Renditions.openSoundtrack` `opened with the session` line (consumer id escaped) | AC-8 | `soundtrack-opens-with-session.test.js` |
 
 Files out of scope: `docs/` (task 2.7, no behaviour); the `mpegts` segment format, which has no
 `extractInit` and so no header to keep; the browser and the Home Assistant host (AC-7, task 3.1),
@@ -151,6 +158,13 @@ output with 470 proven pieces read no piece beyond #0; with #0 to #2 carrying on
 pieces for the header once in all. Guards (hold before and after): an output with no proven piece
 answers `warming-up` and reads nothing; when no piece declares every track the richest header is
 served and `no piece declared <n> tracks; serving an init with <m>` is logged.
+
+Round 3 (AC-8, 2 `todo`): a segment of an output with no declared tracks and no kept header, whose piece
+begins at 900000 ticks, is served equal to `prepareSegmentBytes` against the derived header (rebased),
+and both `judgeTracks` and `prepareSegmentBytes` receive that same non-empty header, which is not kept;
+the `opened with the session` line writes a consumer id holding `\n` and `\u0007` escaped, one line.
+The wait in "an output with no declared tracks keeps no header at publish" is `settle` from
+`helpers/wait.js` instead of a 50 ms sleep (no `todo`, passes on this head).
 
 Deliberately not covered:
 - the exact wording of the reasons of AC-5's `waits:` line: the spec gives examples only; the tests

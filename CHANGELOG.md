@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.4
+
+### Patch Changes
+
+- Archive the finished OpenSpec changes of the torrent worker dial queue.
+
 ## 2.108.3
 
 ### Patch Changes

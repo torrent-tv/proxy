@@ -180,7 +180,7 @@ waits for bytes (`hasUnmetDemand` false)". (superseded by 1.6: `anyUnmetDemand()
 
 ## 3. Field run (coordinator; only after the release path has put this version on the Home Assistant host)
 
-1. The AC-1 check of meta#498: Firefly S01E01 on the host, played until the file's first minutes are in, paused 3 h 5 min, played. Keep the proxy log of the run.
-2. Read the log with D8 and post the three numbers (and the rates of D8 step 5) on the issue.
+- [x] 1. The AC-1 check of meta#498: Firefly S01E01 on the host, played until the file's first minutes are in, paused 3 h 5 min, played. Keep the proxy log of the run.
+- [x] 2. Read the log with D8 and post the three numbers (and the rates of D8 step 5) on the issue.
 3. Success is a log that contains: the `queue dials:` clause on the memory lines with `taken` rising; `dial-queue: ... window` lines; at least one `resume: first piece after` line
    with a `G` of the pause length and its `reached` or `never reached` line; and `heap per queued entry` lines during the pause. A missing kind is a defect of this change, not a result.

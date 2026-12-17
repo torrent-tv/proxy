@@ -151,9 +151,10 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 
 Measurement of the address queue WebTorrent dials from (`torrent._queue`), by
 `services/torrent/dial-queue.js` (torrent-tv/meta#498, AC-1; how to read them:
-`openspec/changes/dial-queue-age-measure/design.md`, D8). They are in the proxy
-log beside the worker `memory:` line. The `window` and `heap` lines are written
-when that line is; the `resume:` lines are not (see below).
+`openspec/changes/archive/2026-12-17-dial-queue-age-measure/design.md`, D8).
+They are in the proxy log beside the worker `memory:` line. The `window` and
+`heap` lines are written when that line is; the `resume:` lines are not (see
+below).
 
 - `memory: ... queue dials: taken T (connected C, connect timeout O, error E, dropped D, unsettled U), repeat R, address records A`:
   counters summed over the torrents live in the client at that moment, each since it was

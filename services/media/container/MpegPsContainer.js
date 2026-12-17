@@ -14,6 +14,28 @@ const TYPES = new Map([[1, ["video", "mpeg1video"]], [2, ["video", "mpeg2video"]
   [3, ["audio", "mp2"]], [4, ["audio", "mp2"]], [0x0f, ["audio", "aac"]],
   [0x81, ["audio", "ac3"]], [0x87, ["audio", "eac3"]]]);
 
+/** A PES `pts` counts a 90 kHz clock (ISO/IEC 13818-1 §2.4.3.7). */
+const PTS_CLOCK_HZ = 90_000;
+
+/**
+ * The longest time between two coded `pts` of one video or audio stream: ISO/IEC
+ * 13818-1 §2.7.4 has a `pts` coded for each video and audio stream at intervals of
+ * at most 0.7 s. The window opens once the video's sequence header has been read;
+ * its reference is the first video or audio `pts` after that. A picture with no
+ * `pts` within 0.7 s of the reference, on the 33-bit clock, has none to find at
+ * the start, so the scan for the timeline start stops there (torrent-tv/meta#502).
+ */
+const MAX_PTS_INTERVAL_SECONDS = 0.7;
+const MAX_PTS_INTERVAL_TICKS = Math.round(MAX_PTS_INTERVAL_SECONDS * PTS_CLOCK_HZ);
+/** A `pts` has 33 bits (ISO/IEC 13818-1 §2.4.3.7): it wraps after this many ticks. */
+const PTS_CYCLE_TICKS = 2 ** 33;
+
+/** The distance between two `pts` on the 33-bit clock: the smaller of the two modular differences. */
+function ptsDistanceTicks(a, b) {
+  const forward = (((a - b) % PTS_CYCLE_TICKS) + PTS_CYCLE_TICKS) % PTS_CYCLE_TICKS;
+  return Math.min(forward, PTS_CYCLE_TICKS - forward);
+}
+
 /** Program stream declarations and PES headers, without source-read waits. */
 export class MpegPsContainer extends Container {
   #offset = 0;
@@ -21,10 +43,19 @@ export class MpegPsContainer extends Container {
   #tracks = null;
   #mapRead = false;
   #firstTime = null;
+  /** The scan for the timeline start ended: it is not resumed by a later ask. */
+  #startScanned = false;
+  /** The first PES `pts` each stream gave, in seconds, by track number. */
+  #firstTimes = new Map();
   #lastTime = null;
+  /** The video's sequence header has been read: the 0.7 s window of the start scan may open. */
+  #sequenceHeaderRead = false;
+  /** The first `pts` read after the video's sequence header, in whole ticks: the window's reference. */
+  #windowStartTicks = null;
   #videoPrefixes = new Map();
   #packetState = { offset: 0, current: null, elementary: null, complete: false };
-  #duration = null;
+  /** The end of the timed track's packets, once the packet index has them. */
+  #endTime = null;
 
   get formatName() { return "mpegps"; }
   packetIndexBytes() { return this.#packetState.elementary?.index.allocatedBytes() ?? 0; }
@@ -54,16 +85,34 @@ export class MpegPsContainer extends Container {
         this.#packetState.elementary.index.boundsOf(picture.trackNumber) !== null);
       const bounds = index.boundsOf(picture.trackNumber);
       return { format: this.formatName, startTimeSeconds: bounds?.start ?? null,
-        durationSeconds: this.#duration };
+        durationSeconds: bounds ? positiveDuration(this.#endTime, bounds.start) : null };
     }
-    if (picture && (this.#videoPrefixes.size === 0 || this.#firstTime === null)) await this.#scan(false, true);
+    // Once the video's sequence header has been read, the scan waits for the
+    // picture's own first time stamp: an audio PES ahead of it would otherwise
+    // state the start and the picture would begin later than the timeline
+    // (torrent-tv/meta#502).
+    // In a file with a program map (a file without one is read whole by `readTracks`),
+    // once that header has been read it also stops at the first
+    // time stamp of a video or audio stream more than 0.7 s (`MAX_PTS_INTERVAL_SECONDS`, on
+    // the 33-bit clock) from the first one read after that header: a picture with
+    // no time stamp at all by then has no entry, and the answer does not change on a
+    // later ask. A file whose video PES carry no sequence header is scanned to its
+    // end.
+    if (picture && !this.#startScanned && (this.#videoPrefixes.size === 0 || !this.#firstTimes.has(picture.trackNumber))) {
+      await this.#scan(false, picture.trackNumber);
+      this.#startScanned = true;
+    }
     for (const track of tracks.filter(track => track.type === "video")) {
       const prefix = this.#videoPrefixes.get(track.trackNumber);
       const facts = prefix && mpegVideoConfiguration(prefix);
       if (facts) Object.assign(track, facts, { codecId: track.codecId || facts.codecId });
     }
-    return { format: this.formatName, startTimeSeconds: this.#firstTime,
-      durationSeconds: this.#duration };
+    const trackStarts = tracks.filter(track => ["video", "audio"].includes(track.type) && this.#firstTimes.has(track.trackNumber))
+      .map(track => ({ trackNumber: track.trackNumber, type: track.type, startSeconds: this.#firstTimes.get(track.trackNumber), source: "first-packet" }));
+    const pictureStart = trackStarts.find(entry => entry.trackNumber === picture?.trackNumber);
+    return { format: this.formatName, startTimeSeconds: pictureStart?.startSeconds ?? this.#firstTime,
+      ...(pictureStart ? { startTimeSource: pictureStart.source } : {}), trackStarts,
+      durationSeconds: positiveDuration(this.#endTime, pictureStart?.startSeconds ?? this.#firstTime) };
   }
 
   async readPacketIndex(interval) {
@@ -152,12 +201,13 @@ export class MpegPsContainer extends Container {
     const bounds = timed && index.boundsOf(timed.trackNumber);
     if (bounds) {
       this.#firstTime = bounds.start;
-      this.#duration = bounds.end - bounds.start;
+      this.#endTime = bounds.end;
     }
   }
 
-  async #scan(stopAtMap, stopAtPicture = false) {
+  async #scan(stopAtMap, stopAtPicture = null) {
     while (this.#offset < this.fileSize) {
+      let overInterval = false;
       if (this.#offset + 4 > this.fileSize) throw new Error("MPEG-PS start code is truncated.");
       const prefix = await this.readRange(this.#offset, this.#offset + 3);
       if (prefix[0] !== 0 || prefix[1] !== 0 || prefix[2] !== 1) throw new Error("MPEG-PS lost packet synchronization.");
@@ -190,9 +240,16 @@ export class MpegPsContainer extends Container {
           bytes.indexOf(Buffer.from([0, 0, 1, 0xb3]), payload.offset) >= 0) {
           this.#videoPrefixes.set(id, Buffer.from(bytes.subarray(payload.offset)));
         }
+        let streamPts = null, streamKey = null;
         if (payload.pts !== null) {
           if (this.#firstTime === null) this.#firstTime = payload.pts;
+          // A private stream's track number is its substream byte, with a program map or
+          // without one: the number `#readPackets` gives the track.
+          const stream = id === 0xbd && payload.offset < bytes.length ? bytes[payload.offset] : id;
+          if (!this.#firstTimes.has(stream)) this.#firstTimes.set(stream, payload.pts);
           this.#lastTime = Math.max(this.#lastTime ?? payload.pts, payload.pts);
+          streamPts = payload.pts;
+          streamKey = stream;
         }
         if (!this.#mapRead) {
           if (id >= 0xe0 && id <= 0xef) this.#streams.set(id, { type: "video", codecId: this.#streams.get(id)?.codecId || videoCodec(bytes.subarray(payload.offset)) });
@@ -206,10 +263,25 @@ export class MpegPsContainer extends Container {
             else if (substream >= 0x20 && substream <= 0x3f) this.#streams.set(substream, { type: "subtitle", codecId: "dvd_subtitle" });
           }
         }
+        // Only a video or audio stream's `pts` opens, measures and closes the window: a subtitle's
+        // may lie far from the picture. Whole ticks, so a `pts` exactly 0.7 s from the reference is
+        // not over it. The window opens with the first such `pts` read after the video's sequence
+        // header, never one of the PES that carried it or of an earlier one.
+        // A private stream is judged by its substream byte, with a program map or without one:
+        // private audio (0x80-0x8f, 0xa0-0xaf) counts, a subtitle substream never does.
+        const privateAudio = id === 0xbd && payload.offset < bytes.length && isPrivateAudio(bytes[payload.offset]);
+        if (streamPts !== null && (privateAudio || ["video", "audio"].includes(this.#streams.get(streamKey)?.type))) {
+          const ticks = Math.round(streamPts * PTS_CLOCK_HZ);
+          if (this.#sequenceHeaderRead && this.#windowStartTicks === null) this.#windowStartTicks = ticks;
+          overInterval = stopAtPicture !== null && this.#windowStartTicks !== null &&
+            ptsDistanceTicks(ticks, this.#windowStartTicks) > MAX_PTS_INTERVAL_TICKS;
+        }
+        if (this.#videoPrefixes.size > 0) this.#sequenceHeaderRead = true;
       }
       this.#offset = end;
       if (stopAtMap && this.#mapRead) break;
-      if (stopAtPicture && this.#videoPrefixes.size > 0 && this.#firstTime !== null) break;
+      if (stopAtPicture !== null && this.#videoPrefixes.size > 0 && this.#firstTimes.has(stopAtPicture)) break;
+      if (overInterval) break;
     }
   }
 
@@ -253,6 +325,15 @@ export class MpegPsContainer extends Container {
     this.#streams = streams;
     this.#mapRead = true;
   }
+}
+
+function isPrivateAudio(substream) {
+  return (substream >= 0x80 && substream <= 0x8f) || (substream >= 0xa0 && substream <= 0xaf);
+}
+
+// Null when the end is unknown or does not lie after the start.
+function positiveDuration(end, start) {
+  return end !== null && end - start > 0 ? end - start : null;
 }
 
 function videoCodec(bytes) {

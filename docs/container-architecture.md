@@ -44,7 +44,7 @@ first frame, in `readMediaInfo().trackStarts` (one entry `{ trackNumber, type,
 startSeconds, source }` per track; a track whose reading is short or inconsistent
 has no entry, never 0), and the timeline of the film starts where its video track
 does: `startTimeSeconds` is the first enabled video track's entry and
-`startTimeSource` says how it was read. The containers that state the table: MP4, Matroska and AVI. A file with no video track, or with no
+`startTimeSource` says how it was read. The containers that state the table: MP4, Matroska, AVI and MPEG-PS with MPEG-1/2 video. A file with no video track, or with no
 entry for it, keeps its container's earlier rule. An MP4 track with an edit list
 records its first empty edit (`source` `edit-list`); one without records its
 earliest `decode time + composition offset` (`first-sample`, ISO/IEC 14496-12
@@ -60,7 +60,11 @@ a finite number (a `TrackTimestampScale` that is NaN or infinite) gives no entry
 stays the first Cluster's timestamp. An AVI records the time its packet index's clock gives each stream's first packet
 (`stream-header`): `dwStart` times the time base, 0 beyond an hour, and multiplied by
 `dwSampleSize` as FFmpeg does, so a video stream with a `dwSampleSize` above 1 states the
-first picture time its index states. One function gives it to the media info and to the index. Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
+first picture time its index states. One function gives it to the media info and to the index. An MPEG-PS file with MPEG-1/2 video records the first PES `pts` of each video and audio stream
+(`first-packet`); once the video's sequence header has been read, its scan stops at the picture's first `pts`, or, in a file with a program map
+(a file without one is read whole by `readTracks`), at the first `pts` of a video or audio stream more than 0.7 s from the first video or audio `pts`
+read after that header, on the 33-bit `pts` clock (ISO/IEC 13818-1 §2.7.4); a picture with no `pts` at all
+by then has no entry, and a file whose video PES carry no sequence header is scanned to its end. Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
 or HEVC already start at the video's own first packet. The cut grid begins at that start,
 so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
 

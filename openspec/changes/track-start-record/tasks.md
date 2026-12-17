@@ -234,7 +234,7 @@ containers that state the table, and its own changeset)
   cached (design, "The record").
 - [x] 2.6 `AviContainer.js` and `avi-index.js`: one function for a stream's start with the 3600 s guard;
   `readMediaInfo` states the table.
-- [ ] 2.7 `MpegPsContainer.js`: `#firstTimes` per track number, the scan's stop condition, the video's
+- [x] 2.7 `MpegPsContainer.js`: `#firstTimes` per track number, the scan's stop condition, the video's
   start.
 - [ ] 2.8 `FfprobeContainer.js`: keep each stream's `start_time`; the table; the video's start.
 - [ ] 2.9 No other file changes: `cut-grid.js`, `Timeline.js`, `PacketIndex.js`, `AdmittedInput.js`,

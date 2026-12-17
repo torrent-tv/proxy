@@ -3,10 +3,8 @@
  * the timeline start that follows from the picture's (torrent-tv/meta#502,
  * OpenSpec change `track-start-record`, AC-8).
  *
- * MPEG-1/2 video only: the container starts its timeline at the first PES
- * `pts` of any stream. A test marked `todo` fails on `origin/main` for the
- * reason its AC names; one with no marker passes there and says what it keeps
- * unchanged.
+ * MPEG-1/2 video only: before torrent-tv/meta#502 the container started its
+ * timeline at the first PES `pts` of any stream.
  */
 
 import assert from "node:assert/strict";
@@ -74,13 +72,13 @@ const entryOf = (info, type) => {
   return info.trackStarts.find((entry) => entry.type === type);
 };
 
-test("an MPEG-PS whose sound precedes its picture starts its timeline at the picture's first time stamp", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose sound precedes its picture starts its timeline at the picture's first time stamp", async () => {
   const info = await open(packet(AUDIO_ID, AUDIO_START, sound), packet(VIDEO_ID, VIDEO_START, picture)).readMediaInfo();
   assert.equal(info.startTimeSeconds, VIDEO_START);
   assert.equal(info.startTimeSource, "first-packet");
 });
 
-test("an MPEG-PS whose sound precedes its picture records the sound at 0 and the picture at 0.12 s", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose sound precedes its picture records the sound at 0 and the picture at 0.12 s", async () => {
   const info = await open(packet(AUDIO_ID, AUDIO_START, sound), packet(VIDEO_ID, VIDEO_START, picture),
     packet(AUDIO_ID, 0.02, sound), packet(VIDEO_ID, 0.16, sound)).readMediaInfo();
   assert.deepEqual(entryOf(info, "audio"), { trackNumber: AUDIO_ID, type: "audio", startSeconds: AUDIO_START, source: "first-packet" });
@@ -92,13 +90,13 @@ test("an MPEG-PS whose first packet is the picture's starts its timeline at that
   assert.equal(info.startTimeSeconds, VIDEO_START);
 });
 
-test("an MPEG-PS whose first packet is the picture's records the picture at that time stamp", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose first packet is the picture's records the picture at that time stamp", async () => {
   const info = await open(packet(VIDEO_ID, VIDEO_START, picture), packet(AUDIO_ID, 0.2, sound)).readMediaInfo();
   assert.deepEqual(entryOf(info, "video"), { trackNumber: VIDEO_ID, type: "video", startSeconds: VIDEO_START, source: "first-packet" });
   assert.equal(info.startTimeSource, "first-packet");
 });
 
-test("an MPEG-PS read from its program map does not stop at the sound's first time stamp before the picture's is read", { todo: "AC-8" }, async () => {
+test("an MPEG-PS read from its program map does not stop at the sound's first time stamp before the picture's is read", async () => {
   // The first picture packet carries no time stamp; the picture's first one is in its second packet.
   const info = await open(programMap(), packet(VIDEO_ID, null, picture), packet(AUDIO_ID, AUDIO_START, sound), packet(VIDEO_ID, VIDEO_START, sound)).readMediaInfo();
   assert.equal(info.startTimeSeconds, VIDEO_START);
@@ -156,7 +154,7 @@ async function readStoppingAt(label, parts, stopAt) {
   return info;
 }
 
-test("an MPEG-PS whose picture has no time stamp stops its scan at the first time stamp over 0.7 s after the first one read after its sequence header, and records no picture", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose picture has no time stamp stops its scan at the first time stamp over 0.7 s after the first one read after its sequence header, and records no picture", async () => {
   // Sound before the picture PES, which carries the sequence header: the first time stamp read after the header is not the
   // first one of the file (the scenario: sound from 0, the picture PES after the one at 0.2 s, the next at 0.24 s, 0.04 s
   // apart). 0.1 s apart puts one exactly
@@ -173,7 +171,7 @@ test("an MPEG-PS whose picture has no time stamp stops its scan at the first tim
   }
 });
 
-test("an MPEG-PS whose time stamps wrap stops its scan at the first time stamp over 0.7 s from the first one on the 33-bit clock", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose time stamps wrap stops its scan at the first time stamp over 0.7 s from the first one on the 33-bit clock", async () => {
   // The scenario: sound from 2^33 - 0.2 s across the wrap to 0.6 s, 0.04 s apart, after a picture PES with no time
   // stamp that carries the sequence header. The same run downward, from 0.2 s to 2^33 - 0.6 s, crosses the wrap the other way: the distance is the smaller of the two modular differences.
   for (const { firstTicks, stepTicks, label } of [
@@ -188,7 +186,7 @@ test("an MPEG-PS whose time stamps wrap stops its scan at the first time stamp o
 /** An AC-3 PES in private stream 1: the substream byte 0x80, the frame count and the first access unit pointer, then the sound. */
 const privateAudio = (seconds) => packet(0xbd, seconds, Buffer.concat([Buffer.from([0x80, 0, 0, 0]), sound]));
 
-test("an MPEG-PS whose picture has no time stamp stops its scan at the first private-stream sound time stamp over 0.7 s from the first one read after the sequence header", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose picture has no time stamp stops its scan at the first private-stream sound time stamp over 0.7 s from the first one read after the sequence header", async () => {
   // The scenario: the picture PES carries the sequence header and no time stamp; AC-3 PES (substream 0x80) follow from 0,
   // 0.04 s apart, past 0.7 s. A private-stream sound is a sound stream here (ISO/IEC 13818-1 §2.7.4), as the program map lists it
   // under 0xbd or lists no private stream. Without a program map the first scan reads to the end of the file before the window
@@ -202,7 +200,7 @@ test("an MPEG-PS whose picture has no time stamp stops its scan at the first pri
   }
 });
 
-test("an MPEG-PS with no program map and private-stream sound and a picture with no time stamp records that sound and no picture", { todo: "AC-8" }, async () => {
+test("an MPEG-PS with no program map and private-stream sound and a picture with no time stamp records that sound and no picture", async () => {
   const { parts, first } = stampless({ firstTicks: 0, stepTicks: ticksOf(0.04), lead: 0, count: 21, audio: privateAudio });
   const info = await open(...parts.slice(1)).readMediaInfo();
   assert.ok(Array.isArray(info.trackStarts), "readMediaInfo states no trackStarts");
@@ -212,7 +210,7 @@ test("an MPEG-PS with no program map and private-stream sound and a picture with
   assert.equal(info.startTimeSeconds, first);
 });
 
-test("an MPEG-PS whose program map lists private-stream sound by its substream records it under the substream byte at the first time stamp of its PES", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose program map lists private-stream sound by its substream records it under the substream byte at the first time stamp of its PES", async () => {
   // The scenario: the program map lists an AC-3 stream (type 0x81) under its substream byte 0x80; the picture PES with the
   // sequence header has the time stamp 0.5 s, the first AC-3 PES (substream 0x80) 0.3 s, a second one 0.34 s. The track number
   // is the substream byte, the number the packet index gives the track, not 0xbd.
@@ -224,7 +222,7 @@ test("an MPEG-PS whose program map lists private-stream sound by its substream r
   assert.equal(info.startTimeSource, "first-packet");
 });
 
-test("an MPEG-PS whose sound leads its picture by more than 0.7 s starts at the picture's first time stamp and reads its sequence header", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose sound leads its picture by more than 0.7 s starts at the picture's first time stamp and reads its sequence header", async () => {
   // Sound from 0, 0.04 s apart, for 1.0 s; the first picture PES carries the sequence header and the time stamp 1.0 s.
   const lead = Array.from({ length: 25 }, (_, at) => packet(AUDIO_ID, at * 0.04, sound));
   const parts = [programMap(), ...lead, packet(VIDEO_ID, 1, picture), packet(AUDIO_ID, 1.04, sound)];
@@ -242,7 +240,7 @@ test("an MPEG-PS whose sound leads its picture by more than 0.7 s starts at the 
   assert.deepEqual({ width: video.width, height: video.height, fps: video.fps }, { width: 64, height: 48, fps: 25 });
 });
 
-test("an MPEG-PS whose sequence header comes after its first picture PES starts at the picture's first time stamp and reads that header", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose sequence header comes after its first picture PES starts at the picture's first time stamp and reads that header", async () => {
   // The first picture PES carries neither a sequence header nor a time stamp; sound from 0, 0.04 s apart, for 1.0 s; then a
   // picture PES with the sequence header and the time stamp 1.0 s. A window opened at the first picture PES would count
   // from the sound at 0 and stop the scan before that header.
@@ -265,7 +263,7 @@ test("an MPEG-PS whose sequence header comes after its first picture PES starts 
 /** MPEG-1 video: an I, P or B picture (type 1, 2 or 3) with the given `temporal_reference`, in the order shown. */
 const shown = (reference, type) => Buffer.from([0, 0, 1, 0, reference >> 2, ((reference & 3) << 6) | (type << 3) | 7, 0xff, 0xf8]);
 
-test("an MPEG-PS whose pictures are presented before its first picture PES's time stamp counts its duration from that time stamp", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose pictures are presented before its first picture PES's time stamp counts its duration from that time stamp", async () => {
   // The scenario: the first picture PES holds the sequence header, a group of pictures and an I picture shown third
   // (`temporal_reference` 3) with the time stamp 0.12 s; the next PES, with none, holds the two B pictures shown
   // before it, from 0.04 s. The earliest picture shown is at 0.04 s, the last one shown ends at 0.12 + 0.04 s.
@@ -282,7 +280,7 @@ test("an MPEG-PS whose pictures are presented before its first picture PES's tim
     `start ${full.startTimeSeconds} + duration ${full.durationSeconds} is ${full.startTimeSeconds + full.durationSeconds}, not the end ${end} of the last picture shown`);
 });
 
-test("an MPEG-PS whose first picture time stamp is not before the end of its indexed pictures has no duration", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose first picture time stamp is not before the end of its indexed pictures has no duration", async () => {
   // The scenario: the first picture PES carries the time stamp 90000 s and no picture (an empty payload, so the packet
   // index reads no time stamp from it); the indexed pictures run from 0 to 10 s. The second case ends exactly at the start:
   // a difference of 0 is not greater than 0.
@@ -299,7 +297,7 @@ test("an MPEG-PS whose first picture time stamp is not before the end of its ind
   }
 });
 
-test("an MPEG-PS whose subtitle time stamps run past 0.7 s neither stops the scan for the picture's first time stamp nor stands as its reference", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose subtitle time stamps run past 0.7 s neither stops the scan for the picture's first time stamp nor stands as its reference", async () => {
   // Only the time stamps of video and audio streams open, measure and close the 0.7 s window (ISO/IEC 13818-1 §2.7.4).
   // A subtitle (private stream 1, substream 0x20) is muxed ahead of the sound it shows with, so its time stamps run ahead
   // of the audio's. The picture PES with the sequence header has none; the picture's first time stamp is 0.6 s.
@@ -326,7 +324,7 @@ test("an MPEG-PS whose subtitle time stamps run past 0.7 s neither stops the sca
   }
 });
 
-test("an MPEG-PS whose program map lists 0xbd takes a subtitle in private stream 1 neither as sound nor as a track of 0xbd", { todo: "AC-8" }, async () => {
+test("an MPEG-PS whose program map lists 0xbd takes a subtitle in private stream 1 neither as sound nor as a track of 0xbd", async () => {
   // The scenario: the program map lists 0xbd as AC-3 (type 0x81); the picture PES with the sequence header has no time stamp; a
   // DVD subtitle PES (private stream 1, substream 0x20) has the time stamp 5 s; the picture's first time stamp is 0.6 s. AC-3
   // PES (substream 0x80, a sound stream here although the map lists no 0x80) run from 0 to 0.56 s between them. A subtitle

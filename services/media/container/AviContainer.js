@@ -16,7 +16,7 @@ import { AudioTrack } from "../tracks/AudioTrack.js";
 import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { PacketIndex } from "./PacketIndex.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
-import { readAviIndex } from "./avi-index.js";
+import { readAviIndex, streamStartSeconds } from "./avi-index.js";
 import { isUnavailable } from "./unavailable.js";
 import { Mpeg4PictureTiming } from "./mpeg4-picture-timing.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
@@ -342,10 +342,10 @@ export class AviContainer extends Container {
           ? Buffer.concat([strf, Buffer.alloc(2)]) : strf).toString("base64");
       } else track = new ContainerTrack({ ...params, codecId: strh.toString("ascii", 4, 8) });
       track.timeBase = scale > 0 && rate > 0 ? scale / rate : null;
-      track.startTimeSeconds = track.timeBase === null ? null : strh.readUInt32LE(28) * track.timeBase;
       track.durationSeconds = track.timeBase === null ? null : strh.readUInt32LE(32) * track.timeBase;
       track.sampleSize = strh.readUInt32LE(44);
       track.startUnits = strh.readUInt32LE(28);
+      track.startTimeSeconds = streamStartSeconds(track);
       if (["h264", "hevc"].includes(track.codecId)) track.presentationCadenceSeconds = track.timeBase;
       return track;
     });
@@ -368,8 +368,10 @@ export class AviContainer extends Container {
    * torrent-tv/meta#178). FFmpeg skips `dmlh` as well. The main header is
    * read only when no stream states a length.
    *
-   * An AVI has no edit list and no timeline offset of any kind, so its start is
-   * zero — a declaration of the format itself, not an absence.
+   * An AVI has no edit list and no file-wide timeline offset, but each stream's
+   * header states `dwStart`, which the packet index's clock turns into the time
+   * of the stream's first frame. The timeline starts where the picture does, 0
+   * when the file has no picture or states none (torrent-tv/meta#502).
    *
    * @returns {Promise<import("./Container.js").ContainerMediaInfo>}
    */
@@ -379,7 +381,17 @@ export class AviContainer extends Container {
     }
     /** @type {import("./Container.js").ContainerMediaInfo} */
     const info = { format: this.formatName, durationSeconds: null, startTimeSeconds: 0 };
-    const stated = (await this.readTracks())
+    const declared = await this.readTracks();
+    info.trackStarts = declared
+      .filter(track => ["video", "audio"].includes(track.type) && Number.isFinite(track.startTimeSeconds))
+      .map(track => ({ trackNumber: track.trackNumber, type: track.type, startSeconds: track.startTimeSeconds, source: "stream-header" }));
+    const picture = ContainerTrack.firstUsable(declared, "video");
+    const pictureStart = info.trackStarts.find(entry => entry.trackNumber === picture?.trackNumber);
+    if (pictureStart) {
+      info.startTimeSeconds = pictureStart.startSeconds;
+      info.startTimeSource = pictureStart.source;
+    }
+    const stated = declared
       .filter(track => ["video", "audio"].includes(track.type) && (track.type === "video" || track.sampleSize === 0))
       .map(track => track.durationSeconds)
       .filter(seconds => seconds > 0);

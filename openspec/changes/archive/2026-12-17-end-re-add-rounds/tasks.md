@@ -149,15 +149,15 @@ Four parts, skill `writing-tests`. Case numbers are those of 1.2; "AC-2" and "AC
 
 ## 3. Field run (coordinator; after the release path has put this version on the Home Assistant host)
 
-1. Firefly S01E01 on the host, muted, played until the first minutes are in, paused 3 h 5 min, played. Keep the proxy log.
+- [x] 1. Firefly S01E01 on the host, muted, played until the first minutes are in, paused 3 h 5 min, played. Keep the proxy log.
    The pause is read as in the AC-1 comment: last `verified piece` before the pause to the resume.
-2. AC-2: split the tokens of the pause at the lower median of `age` (design D8 of `dial-queue-age-measure`, step 2); the older
+- [x] 2. AC-2: split the tokens of the pause at the lower median of `age` (design D8 of `dial-queue-age-measure`, step 2); the older
    half's `c/(c+o+e)` is not below 0.0386. Give `n`, both halves and `se`.
-3. AC-3: `queue N` of the last memory line of the pause is not above the highest `queue N` of the memory lines in its first 30 min.
+- [x] 3. AC-3: `queue N` of the last memory line of the pause is not above the highest `queue N` of the memory lines in its first 30 min.
    Give the series of `queue N` by hour beside the verdict.
-4. The field line: `queue re-adds: admitted <A>, refused <F>` with `F` rising, and `address records` flat over the pause
+- [x] 4. The field line: `queue re-adds: admitted <A>, refused <F>` with `F` rising, and `address records` flat over the pause
    (AC-1: 146 to 587).
-5. Risk 1 of the design: the median `numConns` of the pause against AC-1's 18, and, when a resume burst occurs, its
+- [x] 5. Risk 1 of the design: the median `numConns` of the pause against AC-1's 18, and, when a resume burst occurs, its
    `resume: connected count reached ... after <T>s` line.
 
 ## 4. Review round 1 of torrent-tv/proxy#97

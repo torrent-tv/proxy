@@ -20,6 +20,7 @@ export const ID = {
   SEEK_POSITION: 0x53ac,
   INFO: 0x1549a966,
   TIMESTAMP_SCALE: 0x2ad7b1,
+  DURATION: 0x4489,
   TRACKS: 0x1654ae6b,
   TRACK_ENTRY: 0xae,
   TRACK_NUMBER: 0xd7,
@@ -194,10 +195,16 @@ export function clusterData({ ticks, blocks, crc = false }) {
  * @param {Array<{ data: Buffer, unknownSize?: boolean, ticks: number }>} params.clusters
  * @param {number[] | null} [params.cues]
  * @param {boolean} [params.cuesBeforeClusters]
+ * @param {number | null} [params.durationTicks] - The Segment's `Duration`, in ticks of 1 ms; none when null.
  * @returns {{ file: Buffer, clusterAt: number[], cuesAt: number | null, segmentDataOffset: number }}
  */
-export function buildMatroska({ tracks, clusters, cues = [], cuesBeforeClusters = false, trailingElements = [] }) {
-  const info = element(ID.INFO, uintElement(ID.TIMESTAMP_SCALE, 1_000_000));
+export function buildMatroska({ tracks, clusters, cues = [], cuesBeforeClusters = false, trailingElements = [], durationTicks = null }) {
+  const duration = Buffer.alloc(8);
+  if (durationTicks !== null) duration.writeDoubleBE(durationTicks);
+  const info = element(
+    ID.INFO,
+    Buffer.concat([uintElement(ID.TIMESTAMP_SCALE, 1_000_000), ...(durationTicks === null ? [] : [element(ID.DURATION, duration)])])
+  );
   const tracksElement = element(ID.TRACKS, Buffer.concat(tracks));
   const clusterElements = clusters.map((cluster) =>
     cluster.unknownSize ? unknownSizeElement(ID.CLUSTER, cluster.data) : element(ID.CLUSTER, cluster.data)

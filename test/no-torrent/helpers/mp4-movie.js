@@ -1,0 +1,135 @@
+/**
+ * @file A whole MP4 built byte by byte from per-track sample tables, for the
+ * checks of where each track's first frame is presented.
+ *
+ * It imports nothing of the proxy: it is the oracle for the container reader
+ * and the packet index. Every sample is one byte of `mdat`, so the tables are
+ * what the file states and nothing else.
+ */
+
+import { box, fullBox, u32 } from "./mp4-file.js";
+
+/**
+ * @typedef {object} MovieTrack
+ * @property {number} id - `tkhd` track id.
+ * @property {"video" | "audio"} kind
+ * @property {number} timescale - `mdhd` timescale.
+ * @property {Array<[number, number]>} durations - `stts` runs: [sample count, delta in ticks].
+ * @property {{ version: 0 | 1, runs: Array<[number, number]> } | null} [offsets] - `ctts`.
+ * @property {number[] | null} [sync] - `stss` sample numbers, 1-based; null for no `stss`.
+ * @property {Array<[number, number]> | null} [edits] - `elst` entries: [segment duration in movie ticks, media time].
+ * @property {boolean} [enabled] - `tkhd` enabled flag; true by default.
+ * @property {number} [sampleCountDeclared] - What `stsz` and `stsc` declare when it is not the `stts` total.
+ * @property {boolean} [truncateTimeTable] - Declare one more `stts` run than the box holds.
+ */
+
+/** @param {number} value @returns {Buffer} */
+function signed32(value) {
+  const out = Buffer.alloc(4);
+  out.writeInt32BE(value);
+  return out;
+}
+
+/** @param {MovieTrack} track @returns {number} */
+function samplesOf(track) {
+  return track.sampleCountDeclared ?? track.durations.reduce((sum, [count]) => sum + count, 0);
+}
+
+/**
+ * The `trak` of one track, its chunk offset pointing at `chunkAt`.
+ *
+ * @param {MovieTrack} track
+ * @param {number} chunkAt
+ * @returns {Buffer}
+ */
+function trackBox(track, chunkAt) {
+  const flags = track.enabled === false ? 0 : 3;
+  const tkhd = box("tkhd", Buffer.concat([Buffer.from([0, 0, 0, flags]), u32(0, 0, track.id, 0, 0), Buffer.alloc(60)]));
+  const mdhd = fullBox("mdhd", Buffer.concat([u32(0, 0, track.timescale, 0), Buffer.alloc(4)]));
+  const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from(track.kind === "video" ? "vide" : "soun"), Buffer.alloc(12)]));
+  const entry = track.kind === "video"
+    ? box("avc1", Buffer.alloc(78))
+    : box("mp4a", Buffer.concat([Buffer.alloc(8), Buffer.alloc(8), Buffer.from([0, 2, 0, 16, 0, 0, 0, 0]), u32(48000 * 65536)]));
+  const stsd = fullBox("stsd", Buffer.concat([u32(1), entry]));
+  const runs = track.durations.map(([count, delta]) => u32(count, delta));
+  const sttsBody = Buffer.concat([u32(track.durations.length + (track.truncateTimeTable ? 1 : 0)), ...runs]);
+  const stts = fullBox("stts", sttsBody);
+  const count = samplesOf(track);
+  const tables = [stsd, stts];
+  if (track.offsets) {
+    const offsets = track.offsets.runs.map(([n, offset]) => Buffer.concat([u32(n), signed32(offset)]));
+    tables.push(fullBox("ctts", Buffer.concat([u32(track.offsets.runs.length), ...offsets]), { version: track.offsets.version }));
+  }
+  if (track.sync) tables.push(fullBox("stss", u32(track.sync.length, ...track.sync)));
+  tables.push(fullBox("stsz", u32(1, count)), fullBox("stsc", u32(1, 1, count, 1)), fullBox("stco", u32(1, chunkAt)));
+  const mdia = box("mdia", mdhd, hdlr, box("minf", box("stbl", ...tables)));
+  const parts = [tkhd];
+  if (track.edits) {
+    const entries = track.edits.map(([duration, time]) => Buffer.concat([u32(duration), signed32(time), u32(0x00010000)]));
+    parts.push(box("edts", fullBox("elst", Buffer.concat([u32(track.edits.length), ...entries]))));
+  }
+  parts.push(mdia);
+  return box("trak", ...parts);
+}
+
+/**
+ * A whole file: `ftyp`, `moov`, `mdat`.
+ *
+ * @param {object} params
+ * @param {number} [params.movieTimescale]
+ * @param {number} params.movieDuration - `mvhd` duration in movie ticks.
+ * @param {MovieTrack[]} params.tracks
+ * @returns {Buffer}
+ */
+export function movieFile({ movieTimescale = 1000, movieDuration, tracks }) {
+  const mvhd = fullBox("mvhd", Buffer.concat([u32(0, 0, movieTimescale, movieDuration), Buffer.alloc(80)]));
+  const moovAt = (first) => {
+    let at = first;
+    return box("moov", mvhd, ...tracks.map((track) => {
+      const trak = trackBox(track, at);
+      at += samplesOf(track);
+      return trak;
+    }));
+  };
+  const ftyp = box("ftyp", Buffer.from("isom"), u32(0), Buffer.from("isom"));
+  const first = ftyp.length + moovAt(0).length + 8;
+  const total = tracks.reduce((sum, track) => sum + samplesOf(track), 0);
+  return Buffer.concat([ftyp, moovAt(first), box("mdat", Buffer.alloc(total, 1))]);
+}
+
+/** A strict reader over a buffer, in the shape the container layer takes. */
+export function readerOf(bytes) {
+  return async (start, end) => bytes.subarray(start, end + 1);
+}
+
+/**
+ * The Wild party shape (torrent-tv/meta#502, measured 2026-12-16): no edit list;
+ * video of timescale 60 whose first sample is a sync sample with a composition
+ * offset of 4 ticks; AAC audio of 1024-sample frames at 48000.
+ *
+ * Video: 900 samples, `stts` `[[1,5],[899,1]]`, `ctts` version 1 `[[1,4],[899,0]]`.
+ * The last frame ends at 904 / 60 s, which `mvhd` (timescale 600) states as 9040.
+ */
+export function wildParty({ edits = { video: null, audio: null }, videoSync = [1, 297, 597], movieDuration = 9040 } = {}) {
+  return movieFile({ movieTimescale: 600, movieDuration, tracks: [
+    { id: 1, kind: "video", timescale: 60, durations: [[1, 5], [899, 1]],
+      offsets: { version: 1, runs: [[1, 4], [899, 0]] }, sync: videoSync, edits: edits.video },
+    { id: 2, kind: "audio", timescale: 48000, durations: [[707, 1024]], edits: edits.audio }
+  ] });
+}
+
+/**
+ * The Firefly S01E03 shape (measured 2026-08-19): no edit list; video of
+ * timescale 24000, delta 1001, `ctts` version 0 beginning `[[1,2002],[1,4004],[1,2002]]`;
+ * audio whose first sample has a composition offset of 1024 ticks at 48000.
+ *
+ * Video: 600 samples, so the last frame ends at 600 x 1001 / 24000 = 25.025 s.
+ */
+export function firefly() {
+  return movieFile({ movieTimescale: 1000, movieDuration: 25025, tracks: [
+    { id: 1, kind: "video", timescale: 24000, durations: [[600, 1001]],
+      offsets: { version: 0, runs: [[1, 2002], [1, 4004], [1, 2002], [597, 0]] }, sync: [1, 121, 241] },
+    { id: 2, kind: "audio", timescale: 48000, durations: [[1175, 1024]],
+      offsets: { version: 0, runs: [[1, 1024], [1174, 0]] } }
+  ] });
+}

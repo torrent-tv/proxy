@@ -4,9 +4,7 @@
  * `track-start-record`, AC-7).
  *
  * The AVI states each stream's `dwStart`; the packet index (`idx1`) starts each
- * stream's clock there, with the rule that a start over 3600 s is 0. A test
- * marked `todo` fails on `origin/main` for the reason its AC names; one with no
- * marker passes there and says what it keeps unchanged.
+ * stream's clock there, with the rule that a start over 3600 s is 0.
  */
 
 import assert from "node:assert/strict";
@@ -103,13 +101,13 @@ const entryOf = (info, type) => {
   return info.trackStarts.find((entry) => entry.type === type);
 };
 
-test("an AVI whose picture has dwStart 2 at 1/25 records the picture at 0.08 s from its stream header", { todo: "AC-7" }, async () => {
+test("an AVI whose picture has dwStart 2 at 1/25 records the picture at 0.08 s from its stream header", async () => {
   const info = await (await open(avi({ videoStart: 2, audioStart: 0 }))).readMediaInfo();
   assert.deepEqual(entryOf(info, "video"), { trackNumber: 0, type: "video", startSeconds: 2 * (1 / 25), source: "stream-header" });
   assert.deepEqual(entryOf(info, "audio"), { trackNumber: 1, type: "audio", startSeconds: 0, source: "stream-header" });
 });
 
-test("an AVI starts its timeline at its picture's start, which is the first picture packet's time in the index", { todo: "AC-7" }, async () => {
+test("an AVI starts its timeline at its picture's start, which is the first picture packet's time in the index", async () => {
   const container = await open(avi({ videoStart: 2, audioStart: 0 }));
   const info = await container.readMediaInfo();
   const keyframes = await container.readKeyframeIndex();
@@ -123,7 +121,7 @@ test("an AVI whose audio alone is delayed starts its timeline at 0 and records t
   assert.equal(info.startTimeSeconds, 0);
 });
 
-test("an AVI whose audio alone is delayed records the audio at its start and the picture at 0", { todo: "AC-7" }, async () => {
+test("an AVI whose audio alone is delayed records the audio at its start and the picture at 0", async () => {
   const info = await (await open(avi({ videoStart: 0, audioStart: 3 }))).readMediaInfo();
   assert.equal(entryOf(info, "video").startSeconds, 0);
   const audio = entryOf(info, "audio");
@@ -131,7 +129,7 @@ test("an AVI whose audio alone is delayed records the audio at its start and the
   assert.equal(audio.source, "stream-header");
 });
 
-test("an AVI whose picture stream has a sample size records the picture at the first picture time the index states", { todo: "AC-7" }, async () => {
+test("an AVI whose picture stream has a sample size records the picture at the first picture time the index states", async () => {
   // The media info's picture start and the index's first keyframe are one number, whatever the sample size does to the index's clock.
   const container = await open(avi({ videoStart: 2, audioStart: 0, videoSampleSize: 2 }));
   const info = await container.readMediaInfo();
@@ -141,19 +139,19 @@ test("an AVI whose picture stream has a sample size records the picture at the f
 });
 
 test("an AVI whose picture starts past 3600 s starts at 0 in the media info and in the index", async () => {
-  // The index treats such a start as 0 (FFmpeg's rule); passes on origin/main.
+  // The index treats such a start as 0 (FFmpeg's rule); as before torrent-tv/meta#502.
   const container = await open(avi({ videoStart: 3601 * 25, audioStart: 0 }));
   const info = await container.readMediaInfo();
   assert.equal(info.startTimeSeconds, 0);
   assert.equal((await container.readKeyframeIndex()).times[0], 0);
 });
 
-test("an AVI whose picture starts past 3600 s records the picture at 0, as the index does", { todo: "AC-7" }, async () => {
+test("an AVI whose picture starts past 3600 s records the picture at 0, as the index does", async () => {
   const info = await (await open(avi({ videoStart: 3601 * 25, audioStart: 0 }))).readMediaInfo();
   assert.deepEqual(entryOf(info, "video"), { trackNumber: 0, type: "video", startSeconds: 0, source: "stream-header" });
 });
 
-test("an AVI whose picture starts at exactly 3600 s keeps that start in the media info and in the index", { todo: "AC-7" }, async () => {
+test("an AVI whose picture starts at exactly 3600 s keeps that start in the media info and in the index", async () => {
   const container = await open(avi({ videoStart: 3600 * 25, audioStart: 0 }));
   const info = await container.readMediaInfo();
   assert.equal(entryOf(info, "video").startSeconds, 3600);

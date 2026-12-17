@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.11
+
+### Patch Changes
+
+- An AVI whose video stream starts after 0 now starts its timeline at the picture, so its first segment is accepted.
+
 ## 2.108.10
 
 ### Patch Changes

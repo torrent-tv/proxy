@@ -141,6 +141,20 @@ function clockOf(stream) {
   };
 }
 
+/**
+ * Where a stream's first frame is, in seconds: the time its clock gives its
+ * first packet, before any packet is counted. The media info and the packet
+ * index both read it from the clock, so the timeline start, the stream's entry
+ * and the first packet's time are one number, whatever the sample size does to
+ * the clock (torrent-tv/meta#502).
+ *
+ * @param {{ type: string, codecId?: string, timeBase: number | null, sampleSize?: number, blockAlign?: number, startUnits?: number }} stream
+ * @returns {number | null} Null when the header states no time base.
+ */
+export function streamStartSeconds(stream) {
+  return stream.timeBase > 0 ? clockOf(stream).seconds() : null;
+}
+
 async function readIdx1({ read, fileSize, movi, idx1, streams, allocation }) {
   if ((idx1.end - idx1.start) % IDX1_ENTRY_BYTES !== 0) throw new Error("AVI packet index entry is truncated.");
   const counts = new Array(streams.length).fill(0);

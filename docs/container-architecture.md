@@ -44,7 +44,7 @@ first frame, in `readMediaInfo().trackStarts` (one entry `{ trackNumber, type,
 startSeconds, source }` per track; a track whose reading is short or inconsistent
 has no entry, never 0), and the timeline of the film starts where its video track
 does: `startTimeSeconds` is the first enabled video track's entry and
-`startTimeSource` says how it was read. The containers that state the table: MP4 and Matroska. A file with no video track, or with no
+`startTimeSource` says how it was read. The containers that state the table: MP4, Matroska and AVI. A file with no video track, or with no
 entry for it, keeps its container's earlier rule. An MP4 track with an edit list
 records its first empty edit (`source` `edit-list`); one without records its
 earliest `decode time + composition offset` (`first-sample`, ISO/IEC 14496-12
@@ -57,7 +57,10 @@ first block of the first usable video and audio track in its first Cluster
 (`first-block`), reading no later Cluster; a block byte that has not arrived makes
 `readMediaInfo` throw `BytesUnavailable` and keeps nothing; a block whose time is not
 a finite number (a `TrackTimestampScale` that is NaN or infinite) gives no entry, and the start
-stays the first Cluster's timestamp. Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
+stays the first Cluster's timestamp. An AVI records the time its packet index's clock gives each stream's first packet
+(`stream-header`): `dwStart` times the time base, 0 beyond an hour, and multiplied by
+`dwSampleSize` as FFmpeg does, so a video stream with a `dwSampleSize` above 1 states the
+first picture time its index states. One function gives it to the media info and to the index. Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
 or HEVC already start at the video's own first packet. The cut grid begins at that start,
 so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
 

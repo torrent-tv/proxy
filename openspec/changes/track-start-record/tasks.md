@@ -232,7 +232,7 @@ containers that state the table, and its own changeset)
 - [x] 2.5 `MatroskaContainer.js`: first-Cluster block reading in `readMediaInfo` (design, "Matroska
   reading"); a block byte not yet held throws `BytesUnavailable` out of `readMediaInfo` and nothing is
   cached (design, "The record").
-- [ ] 2.6 `AviContainer.js` and `avi-index.js`: one function for a stream's start with the 3600 s guard;
+- [x] 2.6 `AviContainer.js` and `avi-index.js`: one function for a stream's start with the 3600 s guard;
   `readMediaInfo` states the table.
 - [ ] 2.7 `MpegPsContainer.js`: `#firstTimes` per track number, the scan's stop condition, the video's
   start.

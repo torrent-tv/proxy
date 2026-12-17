@@ -124,6 +124,8 @@ export class ContainerOrchestrator {
   #activityEpoch = 0;
   #activeReads = 0;
   #readSequence = 0;
+  /** Containers (one per file) whose track starts were already logged. */
+  #loggedStarts = new WeakSet();
 
   activity() { return { epoch: this.#activityEpoch, active: this.#activeReads > 0 }; }
   constructor() {
@@ -267,6 +269,21 @@ export class ContainerOrchestrator {
     return this.cache.get(key)?.answersWithoutReading?.(statement) === true;
   }
 
+  /**
+   * Say, once per file, where its tracks start when any of them starts after 0
+   * — the line that shows in the field whether the timeline start was read from
+   * the tracks (torrent-tv/meta#502). The file is its container: one is cached
+   * per file, however many media-info objects it builds.
+   */
+  #logTrackStarts(container, info, requestId, fileIndex) {
+    const starts = info?.trackStarts;
+    if (!starts?.some((entry) => entry.startSeconds > 0) || this.#loggedStarts.has(container)) return;
+    this.#loggedStarts.add(container);
+    const tracks = starts.map((entry) => `${entry.type} #${entry.trackNumber} ${entry.startSeconds.toFixed(6)}s (${entry.source})`);
+    logger.info(`media request=${requestId} file ${fileIndex} (${info.format}): timeline starts at ` +
+      `${(info.startTimeSeconds ?? 0).toFixed(6)}s from ${info.startTimeSource ?? "earlier-rule"}; track starts ${tracks.join(", ")}`);
+  }
+
   async #inspectRead(params, statement) {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
@@ -301,6 +318,7 @@ export class ContainerOrchestrator {
         }
       } else if (statement === "media-info") {
         value = await container.readMediaInfo();
+        this.#logTrackStarts(container, value, requestId, params.fileIndex);
       } else if (statement === "keyframes") {
         value = await container.readKeyframeIndex();
       } else if (statement === "work-tags" || statement === "cover") {

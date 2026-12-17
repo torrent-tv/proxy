@@ -573,22 +573,37 @@ export class Mp4Container extends Container {
         tracks: fragmentTracks(held, tracks), memory: this.packetMemory, state: this.fragmentState });
       const timeline = ContainerTrack.firstUsable(tracks, "video") ?? ContainerTrack.firstUsable(tracks, "audio");
       const bounds = timeline && index.boundsOf(timeline.trackNumber);
-      if (bounds) this.mediaInfo = { ...(await this.readMediaInfo()), startTimeSeconds: bounds.start,
-        durationSeconds: bounds.end - bounds.start };
+      if (bounds) {
+        // The `moov` holds no samples, so the table read from it alone holds only
+        // edit-list entries that these bounds contradict: replace it with each
+        // track's earliest presented sample (torrent-tv/meta#502).
+        const trackStarts = [];
+        for (const track of tracks) {
+          if ((track.type !== "video" && track.type !== "audio") || track.isEnabled === false) continue;
+          const own = index.boundsOf(track.trackNumber);
+          if (own) trackStarts.push({ trackNumber: track.trackNumber, type: track.type, startSeconds: own.start, source: "first-sample" });
+        }
+        this.mediaInfo = { ...(await this.readMediaInfo()), trackStarts, startTimeSeconds: bounds.start,
+          startTimeSource: "first-sample", durationSeconds: bounds.end - bounds.start };
+      }
     } else index = packetIndexFromMoov(held, this.fileSize, tracks, this.packetMemory);
     this.packetIndex = index;
     return index;
   }
 
   /**
-   * Duration from `mvhd` and the presentation offset from the first track's
-   * edit list, per ISO/IEC 14496-12 §8.2.2 and §8.6.6.
+   * Duration from `mvhd`, and where the film's timeline starts: the video
+   * track's first presented frame (torrent-tv/meta#502).
    *
-   * An edit entry whose `media_time` is -1 is an EMPTY edit: it presents
-   * nothing for `segment_duration`, which shifts everything after it later by
-   * that much. That shift is what a player reports as the file's start, and it
-   * is the only way an MP4 states one — a file without such an edit begins at
-   * zero, which is a declaration, not an absence.
+   * Each enabled video and audio track states its own start in `trackStarts`:
+   * with an edit list, the shift of its first empty edit (ISO/IEC 14496-12
+   * §8.6.6: an empty edit, `media_time` -1, presents nothing for
+   * `segment_duration`); without one, its earliest presented sample,
+   * `CT = DT + CTTS` (§8.6.1.3), which is later than 0 whenever the first
+   * sample has a positive composition offset. The timeline starts where the
+   * video track starts, as it does for a fragmented MP4, MPEG-TS and ASF. A
+   * file with no video track, or whose video track has no readable entry, keeps
+   * the largest first empty edit of any track.
    *
    * @returns {Promise<import("./Container.js").ContainerMediaInfo>}
    */
@@ -621,20 +636,98 @@ export class Mp4Container extends Container {
         }
       }
     }
-    info.startTimeSeconds = movieTimescale > 0
-      ? Mp4Container.#emptyEditSeconds(moov, header, movieTimescale)
-      : null;
+    const { entries, video } = Mp4Container.#trackStarts(moov, header, movieTimescale);
+    info.trackStarts = entries;
+    if (video) {
+      info.startTimeSeconds = video.startSeconds;
+      info.startTimeSource = video.source;
+    } else {
+      info.startTimeSeconds = movieTimescale > 0
+        ? Mp4Container.#emptyEditSeconds(moov, header, movieTimescale)
+        : null;
+    }
     // `mvhd` states the length of the longest track, and a track lasts as long
     // as its edits, the empty one included (ISO/IEC 14496-12, 8.2.2 and 8.6.6).
-    // The film is shown from the end of that empty edit, and the plan's
+    // The film is shown from the start of its video track, and the plan's
     // timeline begins there — as every other container states its length —
-    // so the edit is not the film's. Counted in, a file starting at 5 s listed
-    // five seconds past its last frame (torrent-tv/meta#178).
+    // so the time before it is not the film's. Counted in, a file starting at
+    // 5 s listed five seconds past its last frame (torrent-tv/meta#178).
     if (info.durationSeconds !== null && info.startTimeSeconds > 0) {
       const shown = info.durationSeconds - info.startTimeSeconds;
       info.durationSeconds = shown > 0 ? shown : null;
     }
     return info;
+  }
+
+  /**
+   * When each enabled video and audio track's first frame is presented, in
+   * declared order, and the entry of the first enabled video track.
+   *
+   * A track whose reading is short, truncated or inconsistent has no entry —
+   * never 0 — and nothing here throws: the bytes are the file's own, and a
+   * damaged table of one track must not take the media info with it.
+   *
+   * @param {Buffer} moov
+   * @param {number} header
+   * @param {number} movieTimescale
+   * @returns {{ entries: Array<{ trackNumber: number, type: "video" | "audio", startSeconds: number, source: string }>,
+   *   video: { startSeconds: number, source: string } | null }}
+   */
+  static #trackStarts(moov, header, movieTimescale) {
+    const entries = [];
+    let video = null, videoSeen = false;
+    for (const trak of childrenOf(moov, header, moov.length, "trak")) {
+      const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
+      const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
+      if (!mdia || !tkhd || tkhd.dataOffset + 4 > tkhd.end) continue;
+      // A disabled track "is treated as if it were not present" (ISO/IEC 14496-12 §8.3.2).
+      if ((moov.readUIntBE(tkhd.dataOffset + 1, 3) & 0x000001) === 0) continue;
+      const hdlr = childOf(moov, mdia.dataOffset, mdia.end, "hdlr");
+      if (!hdlr || hdlr.dataOffset + 12 > hdlr.end) continue;
+      const handler = moov.toString("latin1", hdlr.dataOffset + 8, hdlr.dataOffset + 12);
+      const type = handler === "vide" ? "video" : handler === "soun" ? "audio" : null;
+      if (!type) continue;
+      const first = type === "video" && !videoSeen;
+      if (first) videoSeen = true;
+      const idAt = tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12);
+      if (idAt + 4 > tkhd.end) continue;
+      const trackNumber = moov.readUInt32BE(idAt);
+      let read = null;
+      try {
+        read = Mp4Container.#trackStart(moov, trak, mdia, movieTimescale);
+      } catch {
+        read = null;
+      }
+      if (!read) continue;
+      entries.push({ trackNumber, type, startSeconds: read.startSeconds, source: read.source });
+      if (first) video = read;
+    }
+    return { entries, video };
+  }
+
+  /**
+   * One track's start: the first edit's empty shift when the track has an edit
+   * list, else the time of its earliest presented sample.
+   *
+   * @returns {{ startSeconds: number, source: string } | null} Null when the
+   *   track's tables cannot be read.
+   */
+  static #trackStart(moov, trak, mdia, movieTimescale) {
+    const edts = childOf(moov, trak.dataOffset, trak.end, "edts");
+    const elst = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
+    if (elst) {
+      if (elst.dataOffset + 8 > elst.end) return null;
+      const wide = moov[elst.dataOffset] === 1;
+      if (moov.readUInt32BE(elst.dataOffset + 4) < 1) return { startSeconds: 0, source: "edit-list" };
+      const entry = elst.dataOffset + 8;
+      if (entry + (wide ? 20 : 12) > elst.end) return null;
+      const segmentDuration = wide ? Number(moov.readBigUInt64BE(entry)) : moov.readUInt32BE(entry);
+      const mediaTime = wide ? Number(moov.readBigInt64BE(entry + 8)) : moov.readInt32BE(entry + 4);
+      if (mediaTime !== -1 || !(segmentDuration > 0)) return { startSeconds: 0, source: "edit-list" };
+      return movieTimescale > 0 ? { startSeconds: segmentDuration / movieTimescale, source: "edit-list" } : null;
+    }
+    const startSeconds = firstPresentedSeconds(moov, mdia);
+    return startSeconds === null ? null : { startSeconds, source: "first-sample" };
   }
 
   /**
@@ -1157,6 +1250,85 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
     index.dispose();
     throw error;
   }
+}
+
+/**
+ * The time of a track's earliest presented sample, with no edit list:
+ * `min(decode ticks + composition offset) / mdhd timescale`, 0 when not
+ * greater than 0 (ISO/IEC 14496-12 §8.6.1.1, §8.6.1.3).
+ *
+ * The expression is the one `packetIndexFromMoov` gives a sample's `pts`, so
+ * the double is bit-equal to the packet index's (`PacketIndex.inputFor` refuses
+ * a copy unless the first keyframe's `pts` equals the interval's start). Read
+ * from the two run-length tables run against run, so the work is the size of
+ * the tables and not the number of samples: within one stretch of samples
+ * with one offset, decode ticks never decrease, so its earliest sample is its
+ * first.
+ *
+ * @param {Buffer} moov
+ * @param {{ dataOffset: number, end: number }} mdia
+ * @returns {number | null} Null when a table is missing, truncated or the
+ *   tables disagree on the sample count.
+ */
+function firstPresentedSeconds(moov, mdia) {
+  const mdhd = childOf(moov, mdia.dataOffset, mdia.end, "mdhd");
+  if (!mdhd) return null;
+  const scaleAt = mdhd.dataOffset + (moov[mdhd.dataOffset] === 1 ? 20 : 12);
+  if (scaleAt + 4 > mdhd.end) return null;
+  const scale = moov.readUInt32BE(scaleAt);
+  if (!(scale > 0)) return null;
+  const minf = childOf(moov, mdia.dataOffset, mdia.end, "minf");
+  const stbl = minf && childOf(moov, minf.dataOffset, minf.end, "stbl");
+  if (!stbl) return null;
+  const stsz = childOf(moov, stbl.dataOffset, stbl.end, "stsz");
+  const stts = childOf(moov, stbl.dataOffset, stbl.end, "stts");
+  const ctts = childOf(moov, stbl.dataOffset, stbl.end, "ctts");
+  if (!stsz || !stts || stsz.dataOffset + 12 > stsz.end) return null;
+  const count = moov.readUInt32BE(stsz.dataOffset + 8);
+  const uniform = moov.readUInt32BE(stsz.dataOffset + 4);
+  if (!(count > 0) || (!uniform && stsz.dataOffset + 12 + count * 4 > stsz.end)) return null;
+  const runsOf = (box) => {
+    if (box.dataOffset + 8 > box.end) return null;
+    const runs = moov.readUInt32BE(box.dataOffset + 4);
+    return box.dataOffset + 8 + runs * 8 > box.end ? null : runs;
+  };
+  const timeRuns = runsOf(stts);
+  if (timeRuns === null) return null;
+  let timed = 0;
+  for (let run = 0; run < timeRuns; run++) timed += moov.readUInt32BE(stts.dataOffset + 8 + run * 8);
+  if (timed !== count) return null;
+  let compositionRuns = 0;
+  const signed = ctts !== null && moov[ctts.dataOffset] === 1;
+  if (ctts) {
+    if (moov[ctts.dataOffset] > 1) return null;
+    compositionRuns = runsOf(ctts);
+    if (compositionRuns === null) return null;
+    let composed = 0;
+    for (let run = 0; run < compositionRuns; run++) composed += moov.readUInt32BE(ctts.dataOffset + 8 + run * 8);
+    if (composed !== count) return null;
+  }
+  let timeRun = 0, timeLeft = 0, delta = 0, compositionRun = 0, compositionLeft = 0, offset = 0;
+  let ticks = 0, earliest = Number.POSITIVE_INFINITY;
+  for (let left = count; left > 0;) {
+    while (!timeLeft && timeRun < timeRuns) {
+      const at = stts.dataOffset + 8 + timeRun++ * 8;
+      timeLeft = moov.readUInt32BE(at);
+      delta = moov.readUInt32BE(at + 4);
+    }
+    while (ctts && !compositionLeft && compositionRun < compositionRuns) {
+      const at = ctts.dataOffset + 8 + compositionRun++ * 8;
+      compositionLeft = moov.readUInt32BE(at);
+      offset = signed ? moov.readInt32BE(at + 4) : moov.readUInt32BE(at + 4);
+    }
+    const stretch = ctts ? Math.min(timeLeft, compositionLeft) : timeLeft;
+    if (!(stretch > 0)) return null;
+    earliest = Math.min(earliest, ticks + (ctts ? offset : 0));
+    ticks += stretch * delta;
+    timeLeft -= stretch;
+    if (ctts) compositionLeft -= stretch;
+    left -= stretch;
+  }
+  return earliest > 0 ? earliest / scale : 0;
 }
 
 /** Read compressed timing runs without expanding a whole-track array. */

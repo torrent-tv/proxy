@@ -209,19 +209,19 @@ Lint: `npx biome lint <files>`. The exit command of the repository is `npm test`
 
 Stage A
 
-- [ ] 2.1 `services/media/container/Container.js:27`: `trackStarts`, `startTimeSource` on
+- [x] 2.1 `services/media/container/Container.js:27`: `trackStarts`, `startTimeSource` on
   `ContainerMediaInfo`; the base `readMediaInfo` (`:493-500`) is unchanged.
-- [ ] 2.2 `Mp4Container.js`: `static #trackStarts(moov, header, movieTimescale)` beside
+- [x] 2.2 `Mp4Container.js`: `static #trackStarts(moov, header, movieTimescale)` beside
   `#emptyEditSeconds`; `readMediaInfo` (`:595-639`) stores the table and sets `startTimeSeconds` and
   `startTimeSource` from the first enabled video entry, else keeps `#emptyEditSeconds`' value. Keep the
   duration subtraction (`:633-636`). Rewrite the comments at `:582-594` and `:626-632` ("the only way
   an MP4 states one" is no longer true). Reads the `stts` and `ctts` runs; never throws. The
   fragmented branch of `readPacketIndex` (`:576`) replaces `trackStarts` and `startTimeSource` with the
   bounds of the fragments' packet index (design, "MP4", last paragraph).
-- [ ] 2.3 `ContainerOrchestrator.js` (`media-info` branch, `:302`): one log line per file
+- [x] 2.3 `ContainerOrchestrator.js` (`media-info` branch, `:302`): one log line per file
   (`fileIndex`), however many media-info objects the container builds (MPEG-PS builds one per call),
   text in the spec.
-- [ ] 2.4 `docs/container-architecture.md:44-46` (the MP4 sentence and the table, naming only the
+- [x] 2.4 `docs/container-architecture.md:44-46` (the MP4 sentence and the table, naming only the
   containers that state the table at this commit; the edit-list limit of design "MP4" item 3),
   `docs/logs.md` (the line, its `earlier-rule` source); `.changeset/fix-ttv-502-track-start-record.md`,
   one plain sentence (`scripts/check.sh` `changeset-format`).

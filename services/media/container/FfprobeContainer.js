@@ -6,6 +6,7 @@ import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { ffprobeExtradata } from "./ffprobe-record.js";
 import { VideoTrack } from "../tracks/VideoTrack.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
+import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { SubtitleTrack } from "../tracks/SubtitleTrack.js";
 import { TextSubtitleTrack } from "../tracks/TextSubtitleTrack.js";
 import { MatroskaContainer } from "./MatroskaContainer.js";
@@ -58,6 +59,9 @@ export class FfprobeContainer extends Container {
     const records = await this.#read("streams");
     const counts = { video: 0, audio: 0, subtitle: 0 };
     const tracks = [];
+    // What the probe states as each picture's and sound's `start_time`; a stream
+    // that states none (`N/A`) has no entry, never 0.
+    const trackStarts = [];
     for (const record of records) {
       if (record.kind !== "stream" || !Object.hasOwn(counts, record.codec_type)) continue;
       const stream = integer(record.index, "stream index");
@@ -96,10 +100,27 @@ export class FfprobeContainer extends Container {
         track = new Type({ ...base, ...(codecId ? { codecId } : {}), isForced: record["disposition:forced"] === "1" });
       }
       tracks.push(track);
+      const startSeconds = number(record.start_time);
+      if (startSeconds !== null && ["video", "audio"].includes(track.type)) {
+        trackStarts.push({ trackNumber: track.trackNumber, type: track.type, startSeconds, source: "probe-stream" });
+      }
     }
     if (!tracks.length) throw new Error("The packet probe found no declared media streams.");
     const format = records.find(record => record.kind === "format");
-    this.#info = { format: format?.format_name ?? "unknown", durationSeconds: number(format?.duration), startTimeSeconds: number(format?.start_time) };
+    // `format.start_time` is the smallest start of any stream, which a sound
+    // ahead of the picture makes earlier than the picture's first frame
+    // (torrent-tv/meta#502); the timeline starts where the picture does.
+    const picture = ContainerTrack.firstUsable(tracks, "video");
+    const pictureStart = trackStarts.find(entry => entry.trackNumber === picture?.trackNumber);
+    // The probe's `duration` runs from `format.start_time`, so the end of the file is their sum; the
+    // length counts from the timeline's start, as the other readers state theirs.
+    const formatStart = number(format?.start_time);
+    const startTimeSeconds = pictureStart?.startSeconds ?? formatStart;
+    const formatDuration = number(format?.duration);
+    const durationSeconds = formatDuration === null ? null : (formatStart ?? 0) + formatDuration - (startTimeSeconds ?? 0);
+    this.#info = { format: format?.format_name ?? "unknown", durationSeconds,
+      startTimeSeconds, trackStarts,
+      ...(pictureStart ? { startTimeSource: pictureStart.source } : {}) };
     this.#tracks = tracks;
     return tracks;
   }

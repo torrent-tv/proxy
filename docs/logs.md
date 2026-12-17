@@ -227,7 +227,7 @@ orchestrator when a media-info answer holds a track that starts after 0 (torrent
 `media request=<id> file <n> (<format>): timeline starts at <s>s from <source>; track starts <type> #<track> <s>s (<source>), ...`.
 `timeline starts at` is the start of the film's timeline, the video track's own start; the `<source>` after `from`
 is that track's source, or `earlier-rule` when the file has no entry for its video track and its container's earlier rule
-gives the start. A track's `<source>` is `edit-list` or `first-sample` (MP4), `first-block` (Matroska), `stream-header` (AVI) or `first-packet` (MPEG-PS).
+gives the start. A track's `<source>` is `edit-list` or `first-sample` (MP4), `first-block` (Matroska), `stream-header` (AVI), `first-packet` (MPEG-PS) or `probe-stream` (read through `ffprobe`).
 The session line `start=<s>` of the output carries the same value. No line is written when every track starts at 0.
 
 ## Quick triage

@@ -4,8 +4,7 @@
  * `track-start-record`, AC-9).
  *
  * The probe is a fake that answers the records `ffprobe` prints; no process
- * starts. A test marked `todo` fails on `origin/main` for the reason its AC
- * names; one with no marker passes there and says what it keeps unchanged.
+ * starts.
  */
 
 import assert from "node:assert/strict";
@@ -32,7 +31,7 @@ const entryOf = (info, type) => {
   return info.trackStarts.find((entry) => entry.type === type);
 };
 
-test("a probed file whose picture starts at 0.12 s starts its timeline there, from the probe's stream start", { todo: "AC-9" }, async () => {
+test("a probed file whose picture starts at 0.12 s starts its timeline there, from the probe's stream start", async () => {
   const container = await open({ video: "0.120000" });
   const info = await container.readMediaInfo();
   assert.equal(container.formatName, "ffprobe");
@@ -40,7 +39,7 @@ test("a probed file whose picture starts at 0.12 s starts its timeline there, fr
   assert.equal(info.startTimeSource, "probe-stream");
 });
 
-test("a probed file whose picture starts at 0.12 s records the picture there and the sound at 0", { todo: "AC-9" }, async () => {
+test("a probed file whose picture starts at 0.12 s records the picture there and the sound at 0", async () => {
   const info = await (await open({ video: "0.120000" })).readMediaInfo();
   assert.deepEqual(entryOf(info, "video"), { trackNumber: 1, type: "video", startSeconds: 0.12, source: "probe-stream" });
   assert.deepEqual(entryOf(info, "audio"), { trackNumber: 2, type: "audio", startSeconds: 0, source: "probe-stream" });
@@ -51,7 +50,7 @@ test("a probed file whose streams all start at the format's start keeps that sta
   assert.equal(info.startTimeSeconds, 0.08);
 });
 
-test("a probed file whose streams all start at the format's start records each stream there", { todo: "AC-9" }, async () => {
+test("a probed file whose streams all start at the format's start records each stream there", async () => {
   const info = await (await open({ format: "0.080000", video: "0.080000", audio: "0.080000" })).readMediaInfo();
   assert.deepEqual(entryOf(info, "video"), { trackNumber: 1, type: "video", startSeconds: 0.08, source: "probe-stream" });
   assert.equal(info.startTimeSeconds, 0.08);
@@ -62,19 +61,19 @@ test("a probed file whose picture states no start keeps the format's start", asy
   assert.equal(info.startTimeSeconds, 0.05);
 });
 
-test("a probed file whose picture states no start has no picture entry, and never an entry of 0", { todo: "AC-9" }, async () => {
+test("a probed file whose picture states no start has no picture entry, and never an entry of 0", async () => {
   const info = await (await open({ format: "0.050000", video: "N/A", audio: "0.050000" })).readMediaInfo();
   assert.equal(entryOf(info, "video"), undefined);
   assert.deepEqual(entryOf(info, "audio"), { trackNumber: 2, type: "audio", startSeconds: 0.05, source: "probe-stream" });
 });
 
-test("a probed file whose picture starts at 0.53 s counts its duration from the picture's start", { todo: "AC-9" }, async () => {
+test("a probed file whose picture starts at 0.53 s counts its duration from the picture's start", async () => {
   const info = await (await open({ video: "0.530000", audio: "0.000000", duration: "2.490000" })).readMediaInfo();
   assert.equal(info.startTimeSeconds, 0.53);
   assert.equal(info.durationSeconds, 2.49 - 0.53);
 });
 
-test("a probed file whose format starts before its picture counts its duration from the probe's end of file", { todo: "AC-9" }, async () => {
+test("a probed file whose format starts before its picture counts its duration from the probe's end of file", async () => {
   // The probe's end of the file is format.start_time + format.duration = 0.25 + 2.5; the picture starts at 0.5 s.
   const info = await (await open({ format: "0.250000", audio: "0.250000", video: "0.500000", duration: "2.500000" })).readMediaInfo();
   assert.equal(info.startTimeSeconds, 0.5);

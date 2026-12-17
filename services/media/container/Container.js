@@ -27,6 +27,27 @@ import { chapterResult } from "./chapters.js";
  * @property {number | null} startTimeSeconds - Where this file's own timeline
  *   begins. Two files of one release need not agree on it, and the difference
  *   is what keeps a soundtrack shipped separately aligned with its picture.
+ *   It is the first enabled video track's entry of `trackStarts` when that
+ *   table has one, and otherwise the container's earlier rule.
+ * @property {ContainerTrackStart[]} [trackStarts] - When each video and audio
+ *   track's first frame is presented, on the file's clock. A track whose
+ *   reading is short, truncated or inconsistent has no entry; an absent entry
+ *   is never 0.
+ * @property {ContainerTrackStartSource} [startTimeSource] - How the entry that
+ *   gave `startTimeSeconds` was read; absent when the start is the container's
+ *   earlier rule.
+ */
+
+/**
+ * @typedef {"edit-list" | "first-sample" | "first-block" | "stream-header" | "first-packet" | "probe-stream"} ContainerTrackStartSource
+ */
+
+/**
+ * @typedef {object} ContainerTrackStart
+ * @property {number} trackNumber
+ * @property {"video" | "audio"} type
+ * @property {number} startSeconds
+ * @property {ContainerTrackStartSource} source
  */
 
 export class Container {

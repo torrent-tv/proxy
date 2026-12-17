@@ -39,10 +39,27 @@ Playback declarations come from this shared reader. If the header omits usable
 duration, preparation requests indexed packet timing. Opening playback does not
 start an independent ffmpeg URL probe.
 
+Some containers state when each of their video and audio tracks presents its
+first frame, in `readMediaInfo().trackStarts` (one entry `{ trackNumber, type,
+startSeconds, source }` per track; a track whose reading is short or inconsistent
+has no entry, never 0), and the timeline of the film starts where its video track
+does: `startTimeSeconds` is the first enabled video track's entry and
+`startTimeSource` says how it was read. The containers that state the table: MP4. A file with no video track, or with no
+entry for it, keeps its container's earlier rule. An MP4 track with an edit list
+records its first empty edit (`source` `edit-list`); one without records its
+earliest `decode time + composition offset` (`first-sample`, ISO/IEC 14496-12
+§8.6.1.3), which is after 0 whenever its first sample has a positive composition
+offset. An edit list whose first entry's `media_time` is not -1 gives 0, also when that
+`media_time` is smaller than the track's first composition offset: the first frame is then
+shown after 0 and segment #0 is refused as before, a recorded limit. A fragmented MP4 replaces both
+with the earliest `pts` of each track in its packet index (`first-sample`). Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
+or HEVC already start at the video's own first packet. The cut grid begins at that start,
+so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
+
 Every container states its length from the start of its own timeline, because
 the plan publishes each cut as its file time less that start. MPEG-TS, MPEG-PS
-and ASF measure it so from their packets or header. MP4 subtracts the initial
-empty edit from `mvhd`, and Matroska subtracts the first Cluster's timestamp from
+and ASF measure it so from their packets or header. MP4 subtracts the start of
+its video track from `mvhd`, and Matroska subtracts the first Cluster's timestamp from
 `Duration`; a Matroska file with no `Duration` takes the end of its last frame
 from the complete packet index. AVI takes FFmpeg's rule (`avidec.c`, the `strh`
 case): a stream of variable-size samples lasts `dwLength` units of its own

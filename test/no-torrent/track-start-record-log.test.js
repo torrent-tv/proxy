@@ -2,9 +2,6 @@
  * @file The field log line that says where a file's tracks start (torrent-tv/meta#502,
  * OpenSpec change `track-start-record`, AC-10): one line per file, only when
  * a track starts after 0.
- *
- * A test marked `todo` fails on `origin/main` for the reason its AC names; one
- * with no marker passes there and says what it keeps unchanged.
  */
 
 import assert from "node:assert/strict";
@@ -34,12 +31,12 @@ async function answerTwice(bytes) {
   assert.equal((await orchestrator.inspect(params("request-2"), "media-info")).kind, "result");
 }
 
-test("media-info of the Wild party shape logs the track starts once, however many times it is answered", { todo: "AC-10" }, async (t) => {
+test("media-info of the Wild party shape logs the track starts once, however many times it is answered", async (t) => {
   const lines = await logged(t, () => answerTwice(wildParty()));
   assert.equal(lines.length, 1, `lines: ${JSON.stringify(lines)}`);
 });
 
-test("the track-starts line names the request, the file, the format, the timeline start and each track", { todo: "AC-10" }, async (t) => {
+test("the track-starts line names the request, the file, the format, the timeline start and each track", async (t) => {
   const lines = await logged(t, () => answerTwice(wildParty()));
   assert.equal(lines[0]?.slice(lines[0].indexOf("media request=")), LINE);
 });
@@ -61,7 +58,7 @@ function containerBuildingAnObjectPerCall() {
       { trackNumber: 2, type: "audio", startSeconds: 0, source: "first-packet" }] }) };
 }
 
-test("media-info of a container that builds a new media-info object on each call logs the track starts once for the file", { todo: "AC-10" }, async (t) => {
+test("media-info of a container that builds a new media-info object on each call logs the track starts once for the file", async (t) => {
   const orchestrator = new ContainerOrchestrator();
   const container = containerBuildingAnObjectPerCall();
   orchestrator.cache.set("source:3", container);

@@ -44,7 +44,7 @@ first frame, in `readMediaInfo().trackStarts` (one entry `{ trackNumber, type,
 startSeconds, source }` per track; a track whose reading is short or inconsistent
 has no entry, never 0), and the timeline of the film starts where its video track
 does: `startTimeSeconds` is the first enabled video track's entry and
-`startTimeSource` says how it was read. The containers that state the table: MP4, Matroska, AVI and MPEG-PS with MPEG-1/2 video. A file with no video track, or with no
+`startTimeSource` says how it was read. The containers that state the table: MP4, Matroska, AVI, MPEG-PS with MPEG-1/2 video and a format read through `ffprobe`. A file with no video track, or with no
 entry for it, keeps its container's earlier rule. An MP4 track with an edit list
 records its first empty edit (`source` `edit-list`); one without records its
 earliest `decode time + composition offset` (`first-sample`, ISO/IEC 14496-12
@@ -64,8 +64,9 @@ first picture time its index states. One function gives it to the media info and
 (`first-packet`); once the video's sequence header has been read, its scan stops at the picture's first `pts`, or, in a file with a program map
 (a file without one is read whole by `readTracks`), at the first `pts` of a video or audio stream more than 0.7 s from the first video or audio `pts`
 read after that header, on the 33-bit `pts` clock (ISO/IEC 13818-1 §2.7.4); a picture with no `pts` at all
-by then has no entry, and a file whose video PES carry no sequence header is scanned to its end. Containers not in that list keep their own start rule; MPEG-TS, ASF and MPEG-PS with H.264
-or HEVC already start at the video's own first packet. The cut grid begins at that start,
+by then has no entry, and a file whose video PES carry no sequence header is scanned to its end. A format read through `ffprobe` records each stream's `start_time` (`probe-stream`; `N/A`
+gives no entry). MPEG-TS, ASF and MPEG-PS with H.264 or HEVC state no table: their start is already the
+video's own first packet. The cut grid begins at that start,
 so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
 
 Every container states its length from the start of its own timeline, because
@@ -73,7 +74,9 @@ the plan publishes each cut as its file time less that start. MPEG-TS, MPEG-PS
 and ASF measure it so from their packets or header. MP4 subtracts the start of
 its video track from `mvhd`, and Matroska subtracts the start from
 `Duration`; a Matroska file with no `Duration` takes the end of its last frame
-from the complete packet index. AVI takes FFmpeg's rule (`avidec.c`, the `strh`
+from the complete packet index. A format read through `ffprobe` takes the probe's end
+of the file, `format.start_time + format.duration` (`format.start_time` 0 when absent),
+less its start. AVI takes FFmpeg's rule (`avidec.c`, the `strh`
 case): a stream of variable-size samples lasts `dwLength` units of its own
 `dwScale/dwRate`, and the film lasts as long as the longest such stream.
 `avih.dwTotalFrames` counts the first RIFF only under OpenDML, so it is read only

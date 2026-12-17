@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.13
+
+### Patch Changes
+
+- A video read through ffprobe whose sound starts before its picture now starts its timeline at the picture, so its first segment is accepted.
+
 ## 2.108.12
 
 ### Patch Changes

@@ -236,14 +236,14 @@ containers that state the table, and its own changeset)
   `readMediaInfo` states the table.
 - [x] 2.7 `MpegPsContainer.js`: `#firstTimes` per track number, the scan's stop condition, the video's
   start.
-- [ ] 2.8 `FfprobeContainer.js`: keep each stream's `start_time`; the table; the video's start.
-- [ ] 2.9 No other file changes: `cut-grid.js`, `Timeline.js`, `PacketIndex.js`, `AdmittedInput.js`,
+- [x] 2.8 `FfprobeContainer.js`: keep each stream's `start_time`; the table; the video's start.
+- [x] 2.9 No other file changes: `cut-grid.js`, `Timeline.js`, `PacketIndex.js`, `AdmittedInput.js`,
   `admitted-command.js`, `SegmentSourceRanges.js`, `OutputOpening.js`, `Renditions.js`,
   `PreparationReads.js`, `NativeSourceMap.js` take the value through the media info.
 
 ## 3. Verification
 
-- [ ] 3.1 The new test files and the classes of the changed files, each under `timeout`, no torrent;
+- [x] 3.1 The new test files and the classes of the changed files, each under `timeout`, no torrent;
   never the full suite.
 - [ ] 3.2 Home Assistant check (skill `ha-field-check`): Wild party (magnet `urn:btih:1444980b...`,
   tracker `https://plab.site/a`) opens, player muted, page log `playback is live`, no

@@ -79,6 +79,8 @@ const ID_TIMESTAMP = 0xe7;
 const ID_SIMPLE_BLOCK = 0xa3;
 const ID_BLOCK_GROUP = 0xa0;
 const ID_BLOCK = 0xa1;
+/** A block's header: a track number of up to 8 bytes, a 2-byte time, a flags byte (RFC 9559 §10.2). */
+const MAX_BLOCK_HEADER_BYTES = 8 + 2 + 1;
 const ID_BLOCK_DURATION = 0x9b;
 const ID_TRACKS = 0x1654ae6b;
 const ID_TRACK_ENTRY = 0xae;
@@ -420,10 +422,23 @@ export class MatroskaContainer extends Container {
     }
     if (layout.firstClusterAt !== null) {
       info.startTimeSeconds = await clusterTimestampSeconds(reader, layout.firstClusterAt, layout);
+      // A block byte that has not arrived throws `BytesUnavailable` out of here,
+      // and nothing is kept: the next ask reads it (torrent-tv/meta#502).
+      info.trackStarts = await this.#firstBlockStarts(reader, layout);
+      // The timeline begins where the picture does: the first Cluster's
+      // timestamp is the time of whichever track's block is written first, and
+      // a soundtrack's block ahead of the picture's would leave the picture
+      // starting after the grid's first boundary (torrent-tv/meta#502).
+      const video = info.trackStarts.find((entry) => entry.type === "video");
+      if (video) {
+        info.startTimeSeconds = video.startSeconds;
+        info.startTimeSource = video.source;
+      }
     }
     // `Duration` runs from the Segment's timestamp zero, and a muxer that keeps
     // its source's timestamps (FFmpeg's does) puts the first Cluster later. The
-    // plan's timeline begins at that Cluster, as every other container states
+    // plan's timeline begins where the video's first block does (the first
+    // Cluster, when the video has no entry), as every other container states
     // its length, so what lies before it is not the film's: counted in, a file
     // starting at 5 s listed five seconds past its last frame
     // (torrent-tv/meta#178).
@@ -434,6 +449,41 @@ export class MatroskaContainer extends Container {
     if (info.durationSeconds === null && this.#packets) info.durationSeconds = await this.#lastFrameEnd(info.startTimeSeconds);
     this.mediaInfo = info;
     return info;
+  }
+
+  /**
+   * The time of the first block of the first usable video track and of the
+   * first usable audio track in the first Cluster, as the packet index stamps
+   * it: `(cluster ticks + relative ticks x track scale) x secondsPerTick - codec
+   * delay` (`matroska-packets.js`). No later Cluster is read; a track with no
+   * block in the first Cluster has no entry. A damaged Cluster or track table
+   * gives no entry and costs nothing else.
+   *
+   * A byte of the first Cluster's blocks that has not arrived throws
+   * `BytesUnavailable`: that is not a statement that the tracks have no start.
+   *
+   * @param {ElementReader} reader
+   * @param {SegmentLayout} layout
+   * @returns {Promise<Array<{ trackNumber: number, type: "video" | "audio", startSeconds: number, source: "first-block" }>>}
+   */
+  async #firstBlockStarts(reader, layout) {
+    try {
+      const tracks = await this.readTracks();
+      const wanted = new Map();
+      for (const type of ["video", "audio"]) {
+        const track = ContainerTrack.firstUsable(tracks, type);
+        if (track && Number.isSafeInteger(track.trackNumber)) wanted.set(track.trackNumber, track);
+      }
+      if (wanted.size === 0) return [];
+      const found = await firstBlockTimes(reader, layout.firstClusterAt, layout, wanted);
+      // A block time that is not a finite number (a `TrackTimestampScale` of NaN
+      // or infinity) is not a statement of when the track starts: no entry.
+      return [...wanted.values()].filter((track) => Number.isFinite(found.get(track.trackNumber)))
+        .map((track) => ({ trackNumber: track.trackNumber, type: track.type, startSeconds: found.get(track.trackNumber), source: "first-block" }));
+    } catch (error) {
+      if (isUnavailable(error)) throw error;
+      return [];
+    }
   }
 
   /**
@@ -1303,6 +1353,66 @@ async function clusterTimestampSeconds(reader, at, layout) {
     cursor = child.end;
   }
   return null;
+}
+
+/**
+ * The time of each wanted track's first block in a cluster, from the block
+ * headers alone: the cluster's timestamp, then each `SimpleBlock` and each
+ * `BlockGroup`'s `Block` (§10.2, §10.3), stopping when every wanted track has
+ * one, or at the end of the cluster. A block's own header is a track number
+ * and three bytes, so only that is read, whatever the frame's size; an element
+ * of unknown size, a header that does not fit or a block before the
+ * Timestamp ends the reading with what it has.
+ *
+ * @param {ElementReader} reader
+ * @param {number} at - The cluster's first byte.
+ * @param {SegmentLayout} layout
+ * @param {Map<number, { timestampScale?: number, codecDelaySeconds?: number }>} wanted - By track number.
+ * @returns {Promise<Map<number, number>>} Seconds, by track number; a track's
+ *   first block is the one kept, and its time is not a finite number when the
+ *   track's scale is not.
+ */
+async function firstBlockTimes(reader, at, layout, wanted) {
+  const found = new Map();
+  const cluster = await reader.header(at, layout.segmentEnd);
+  if (!cluster || cluster.id !== ID_CLUSTER) return found;
+  const limit = cluster.end ?? layout.segmentEnd;
+  let ticks = null;
+  const note = async (element) => {
+    // A block's header: a track number of up to 8 bytes, then 2 + 1 bytes.
+    const head = await reader.peek(element, Math.min(element.size, MAX_BLOCK_HEADER_BYTES));
+    const header = readBlockHeader(head, 0, head.length);
+    const track = header && wanted.get(header.trackNumber);
+    if (!track || found.has(header.trackNumber)) return;
+    found.set(header.trackNumber, (ticks + header.relativeTicks * (track.timestampScale ?? 1)) * layout.secondsPerTick
+      - (track.codecDelaySeconds ?? 0));
+  };
+  let cursor = cluster.dataOffset;
+  while (cursor < limit && found.size < wanted.size) {
+    const child = await reader.header(cursor, limit);
+    if (!child || child.size === null || child.id === ID_CLUSTER) break;
+    if (child.id === ID_TIMESTAMP) {
+      // An unsigned integer of at most 8 bytes (RFC 8794 §7.1).
+      if (child.size > 8) break;
+      ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+    } else if (child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) {
+      if (ticks === null) break;
+      if (child.id === ID_SIMPLE_BLOCK) await note(child);
+      else {
+        for (let inner = child.dataOffset; inner < child.end;) {
+          const part = await reader.header(inner, child.end);
+          if (!part || part.size === null) break;
+          if (part.id === ID_BLOCK) {
+            await note(part);
+            break;
+          }
+          inner = part.end;
+        }
+      }
+    }
+    cursor = child.end;
+  }
+  return found;
 }
 
 /**

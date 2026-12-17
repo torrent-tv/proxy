@@ -229,7 +229,7 @@ Stage A
 Stage B (one commit each, each with its docs sentence, adding its container to the docs' list of
 containers that state the table, and its own changeset)
 
-- [ ] 2.5 `MatroskaContainer.js`: first-Cluster block reading in `readMediaInfo` (design, "Matroska
+- [x] 2.5 `MatroskaContainer.js`: first-Cluster block reading in `readMediaInfo` (design, "Matroska
   reading"); a block byte not yet held throws `BytesUnavailable` out of `readMediaInfo` and nothing is
   cached (design, "The record").
 - [ ] 2.6 `AviContainer.js` and `avi-index.js`: one function for a stream's start with the 3600 s guard;

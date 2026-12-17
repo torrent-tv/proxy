@@ -4,9 +4,8 @@
  * `track-start-record`, AC-6).
  *
  * The files have no Cues, so the encode input reads them as packets: the
- * route on which segment #0 of such a file is refused on `origin/main`.
- * A test marked `todo` fails there for the reason its AC names; one with no
- * marker passes there and says what it keeps unchanged.
+ * route on which segment #0 of such a file was refused before
+ * torrent-tv/meta#502.
  */
 
 import assert from "node:assert/strict";
@@ -81,7 +80,7 @@ async function segmentZero(container, startTime) {
   return { index, info, grid, interval };
 }
 
-test("Matroska records each track's first block of the first Cluster: audio at 0, picture 83 ms later", { todo: "AC-6" }, async () => {
+test("Matroska records each track's first block of the first Cluster: audio at 0, picture 83 ms later", async () => {
   const trackStarts = tableOf(await (await open(audioFirst())).readMediaInfo());
   assert.equal(trackStarts.length, 2);
   const video = trackStarts.find((entry) => entry.type === "video");
@@ -91,14 +90,14 @@ test("Matroska records each track's first block of the first Cluster: audio at 0
   assert.deepEqual(audio, { trackNumber: AUDIO, type: "audio", startSeconds: 0, source: "first-block" });
 });
 
-test("a Matroska file starts its timeline at its picture's first block, not at the first Cluster's timestamp", { todo: "AC-6" }, async () => {
+test("a Matroska file starts its timeline at its picture's first block, not at the first Cluster's timestamp", async () => {
   const info = await (await open(audioFirst())).readMediaInfo();
   assert.ok(Math.abs(info.startTimeSeconds - 0.083) < 1e-9, `start was ${info.startTimeSeconds}`);
   assert.equal(info.startTimeSource, "first-block");
   assert.ok(Math.abs(info.durationSeconds - (15.083 - 0.083)) < 1e-9, `duration was ${info.durationSeconds}`);
 });
 
-test("segment #0 of a Matroska file read as packets is accepted, as a copy, from the picture's first keyframe", { todo: "AC-6" }, async () => {
+test("segment #0 of a Matroska file read as packets is accepted, as a copy, from the picture's first keyframe", async () => {
   const container = await open(audioFirst());
   const { index, interval, info } = await segmentZero(container);
   const input = index.inputFor({ trackId: VIDEO, ...interval, mode: "copy" });
@@ -109,7 +108,7 @@ test("segment #0 of a Matroska file read as packets is accepted, as a copy, from
 });
 
 test("a grid that begins at the first Cluster's timestamp is refused for the same file", async () => {
-  // The refusal the start removes; passes on origin/main, where the start is 0.
+  // The refusal the start removes; before torrent-tv/meta#502 the start was 0.
   const container = await open(audioFirst());
   const { index, interval } = await segmentZero(container, 0);
   const input = index.inputFor({ trackId: VIDEO, ...interval, mode: "copy" });
@@ -123,7 +122,7 @@ test("a Matroska file whose first block is the picture's starts at the first Clu
   assert.ok(Math.abs(info.startTimeSeconds - 0.13) < 1e-9, `start was ${info.startTimeSeconds}`);
 });
 
-test("a Matroska file whose first block is the picture's records both tracks at the first Cluster's timestamp", { todo: "AC-6" }, async () => {
+test("a Matroska file whose first block is the picture's records both tracks at the first Cluster's timestamp", async () => {
   const file = film({ ticks: 130, blocks: [block(VIDEO, 0, true), block(AUDIO, 0, true)] }, { later: false });
   const info = await (await open(file)).readMediaInfo();
   assert.equal(tableOf(info).length, 2);
@@ -139,14 +138,14 @@ test("a picture absent from the first Cluster leaves the start at the first Clus
   assert.ok(Math.abs(info.startTimeSeconds - 0.13) < 1e-9, `start was ${info.startTimeSeconds}`);
 });
 
-test("a picture absent from the first Cluster has no entry, and never an entry of 0", { todo: "AC-6" }, async () => {
+test("a picture absent from the first Cluster has no entry, and never an entry of 0", async () => {
   const info = await (await open(film({ ticks: 130, blocks: [block(AUDIO, 0, true), block(AUDIO, 32, true)] }))).readMediaInfo();
   assert.equal(tableOf(info).length, 1);
   assert.deepEqual({ ...info.trackStarts[0], startSeconds: undefined }, { trackNumber: AUDIO, type: "audio", startSeconds: undefined, source: "first-block" });
   assert.ok(Math.abs(info.trackStarts[0].startSeconds - 0.13) < 1e-9, `sound was at ${info.trackStarts[0].startSeconds}`);
 });
 
-test("a soundtrack with a codec delay is recorded at its first block's time less the delay, as the packet index stamps it", { todo: "AC-6" }, async () => {
+test("a soundtrack with a codec delay is recorded at its first block's time less the delay, as the packet index stamps it", async () => {
   const delayed = track(AUDIO, 2, "A_AC3", 32_000_000, [uintElement(CODEC_DELAY, 6_500_000)]);
   const container = await open(film({ blocks: [block(AUDIO, 0, true), block(VIDEO, 83, true), block(AUDIO, 32, true), block(VIDEO, 123, false)] }, { audio: delayed }));
   const info = await container.readMediaInfo();
@@ -156,7 +155,7 @@ test("a soundtrack with a codec delay is recorded at its first block's time less
   assert.equal(audio.startSeconds, index.boundsOf(AUDIO).start);
 });
 
-test("a track with a timestamp scale records its first block at the scaled relative time, as the packet index stamps it", { todo: "AC-6" }, async () => {
+test("a track with a timestamp scale records its first block at the scaled relative time, as the packet index stamps it", async () => {
   const scale = Buffer.alloc(8);
   scale.writeDoubleBE(2);
   const scaled = track(VIDEO, 1, "V_VP8", 40_000_000, [element(TIMESTAMP_SCALE, scale)]);
@@ -170,7 +169,7 @@ test("a track with a timestamp scale records its first block at the scaled relat
   assert.equal(video.startSeconds, index.boundsOf(VIDEO).start);
 });
 
-test("a block of a second soundtrack stands for neither the picture nor the first soundtrack", { todo: "AC-6" }, async () => {
+test("a block of a second soundtrack stands for neither the picture nor the first soundtrack", async () => {
   const second = track(3, 2, "A_AC3", 32_000_000);
   const file = film({ blocks: [block(3, 0, true), block(AUDIO, 10, true), block(VIDEO, 83, true), block(VIDEO, 123, false)] }, { extra: [second] });
   const info = await (await open(file)).readMediaInfo();
@@ -181,7 +180,7 @@ test("a block of a second soundtrack stands for neither the picture nor the firs
   assert.ok(Math.abs(sounds[0].startSeconds - 0.01) < 1e-9, `sound was at ${sounds[0].startSeconds}`);
 });
 
-test("a Matroska file whose first Cluster's blocks have not arrived throws BytesUnavailable, caches nothing, and answers once they are held", { todo: "AC-6" }, async () => {
+test("a Matroska file whose first Cluster's blocks have not arrived throws BytesUnavailable, caches nothing, and answers once they are held", async () => {
   const blocks = [block(AUDIO, 0, true), block(VIDEO, 83, true), block(AUDIO, 32, true), block(VIDEO, 123, false)];
   const file = film({ blocks });
   // Where the first Cluster's parts lie: its header (id and a four-byte size), its Timestamp, then the blocks.
@@ -212,7 +211,7 @@ test("a Matroska file whose first Cluster's blocks have not arrived throws Bytes
   assert.ok(Math.abs(info.startTimeSeconds - 0.083) < 1e-9, `start was ${info.startTimeSeconds}`);
 });
 
-test("a picture whose timestamp scale is not a finite number has no entry, and the start stays at the first Cluster's timestamp", { todo: "AC-6" }, async () => {
+test("a picture whose timestamp scale is not a finite number has no entry, and the start stays at the first Cluster's timestamp", async () => {
   for (const factor of [Number.NaN, Number.POSITIVE_INFINITY]) {
     const scale = Buffer.alloc(8);
     scale.writeDoubleBE(factor);

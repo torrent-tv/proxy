@@ -34,6 +34,11 @@ function film() {
 }
 
 const data = film();
+// What `readMediaInfo` reads of the first cluster: its header and Timestamp (24 bytes), then the first
+// picture's block (an element header of 3 bytes, a 4-byte block header, 400 bytes) and the first sound
+// block's (2, 4, 60), since the first block of each track states when that track starts
+// (torrent-tv/meta#502). A byte of them that has not arrived is not an answer about the file.
+const FIRST_CLUSTER_HEAD = 24 + (3 + 4 + 400) + (2 + 4 + 60);
 const SOUND_FRAMES = Math.ceil(CLUSTER / SOUND) * SEGMENTS * SEGMENT / CLUSTER;
 
 /** A container over `data` whose reads answer only what `held` says is held. */
@@ -76,12 +81,12 @@ test("a soundtrack read in the download map's order keeps one table per stretch,
   // for every piece and none of them records anything.
   let heldClusters = new Set();
   // A read answers only when every cluster it touches is held; the
-  // declarations, the first cluster's header and the Cues always are.
+  // declarations, the first cluster's head and the Cues always are.
   const { container, sound } = await over({ held: (from, to) => {
     for (let cluster = 0; cluster < data.clusterAt.length; cluster++) {
       const begin = data.clusterAt[cluster], end = data.clusterAt[cluster + 1] ?? data.cuesAt;
       if (to < begin || from >= end || heldClusters.has(cluster)) continue;
-      if (cluster === 0 && to < begin + 24) continue;
+      if (cluster === 0 && to < begin + FIRST_CLUSTER_HEAD) continue;
       return false;
     }
     return true;

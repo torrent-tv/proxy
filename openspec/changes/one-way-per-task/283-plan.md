@@ -272,6 +272,19 @@ object (fact 9). They are written first, expected to fail (`todo` with the AC id
 5. Biome (`npm test` runs `biome lint .`) covers the layer imports; no extra test.
 6. AC 4 (CI green, changeset) is the pipeline: `changeset-format` runs on the pull request.
 
+7. Commands, AC marks and the expected red state (the test writer, 2026-12-18). Each file runs as
+   `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js`; the exit command is
+   `npm test`. New tests are `todo` with `AC-1` (progress and residence: `file-downloaded-bytes`,
+   `residence-follows-the-store`), `AC-2` (one owner of the conversion: `pieces-spans`, `pieces-only-in-pieces-js`,
+   `byte-ranges`, `held-read-no-piece-objects`, two tests added to `piece-from-whole-file`) and `AC-3`
+   (`no-private-piece-fields`). The helpers are read as `import * as` (or a dynamic `import()` for the new
+   `utils/byte-ranges.js`), so a missing export is a failing test and not a file that cannot load. Before the code
+   exists the failures are: `... exports <name>` (`fileDownloadedBytes`, `residenceOf`, `piecesOfHalfOpen`,
+   `pieceSpanInFile`, `pieceAt`, `pieceStart`, `pieceEnd`); `ERR_MODULE_NOT_FOUND` for `utils/byte-ranges.js`; a refused
+   list of file, line and text for the scan and for `_startPiece`/`_endPiece`; the read path lacking its import of
+   `../demand/pieces.js`; storage ignoring the `pieceSpan` it is passed. The scan's and the field search's own checks, and the
+   no-object-form check of the read path, pass now and stay unmarked.
+
 Mutation testing: by the test writer, on these new tests only.
 
 ## Order of commits (each builds and passes `node scripts/check-tests-start-no-torrent.mjs && npm test`)

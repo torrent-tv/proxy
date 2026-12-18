@@ -45,12 +45,17 @@ The fix uses only the page's own measurements; nothing is assumed for a device.
    load ended, that is the length of the union of its parse span and the
    execute spans of its appends (`executeMs`, added by the paired server
    change, ending at the append sample's age), so an append during the parse
-   and parallel appends to two SourceBuffers count once. A track's rate is the sum of these times over the sum of the
-   fragments' bytes, over the samples the page reports (its last 30 s).
-2. The schedule charges each fragment `bytes × rate` after its delivery and lets
-   the track's next transfer start only when that processing ends; the shared
-   link stays free for the other track meanwhile. The suffix after the near
-   window gets the same bound per track (design §3.3).
+   and parallel appends to two SourceBuffers count once. The page's processing
+   is one service: its rate is the union of these times over the fragments of
+   both tracks, over the sum of those fragments' bytes, over the samples the
+   page reports (its last 30 s), so the overlap the page achieved between the
+   tracks counts once and none is assumed. A fragment whose appends may have
+   left the 30 s window is not used (design §2).
+2. The schedule charges each fragment `bytes × rate` after its delivery, on one
+   queue of the page for all tracks, and lets the track's next transfer start
+   only when that processing ends; the shared link stays free for the other
+   track meanwhile. The suffix after the near window gets the same bounds: per
+   track, and for the page's queue as a whole (design §3.3).
 3. Without a usable sample the term is not charged and the result says
    `browser-processing-unmeasured` for that track. The gate is not held for it:
    a sample exists only after the page has buffered a fragment.

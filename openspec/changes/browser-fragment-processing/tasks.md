@@ -21,6 +21,10 @@ the existing fakes of `ViewerRequests` tests.
 | AC-9 | `Viewer` keeps `executeMs` of append samples (finite ≥ 0, or `null` when absent) and rejects a snapshot with a negative or non-finite `executeMs`, as it rejects other malformed fields. | unit, `test/no-torrent/viewer-states.test.js` |
 | AC-10 | `ViewerRequests` passes the page's whole `appendService` as `browserAppends` to every track only under the existing validity condition (valid buffer capture, same `appendSessionId`), else `null`; the readiness log line contains `browserProcessing`. | unit with the existing `ViewerRequests` fakes |
 | AC-11 | Existing tests that pin the old shape (`appendSeconds`, `appendReason` in `firstRequiredStages`) are updated to the new fields with their intent kept; docs and changeset of design §5 present; `npm test` exits 0 after every commit. | CI, review |
+| AC-13 | Joint rate (design §2, §3.2): a picture fragment of 1000 bytes (parse 100 → 60, append 60 → 20) and a sound fragment of 500 bytes (parse 120 → 90, append 90 → 70), measured together → work 100 ms over 1500 bytes, not 80 + 50 = 130 ms; with the sound's work at 200 → 150 ms instead → 130 ms (no overlap, adds up); two fragments of 1000 bytes working 100 → 0 ms at the same time → 100 ms over 2000 bytes. In the schedule: a picture and a sound fragment of 1 byte that each worked 4 s over the same 4 s → `browserProcessing` names both tracks with `secondsPerByte` 2 and `fragments` 1; a track without a usable sample beside a measured one stays `browser-processing-unmeasured` with no processing in its stage. | unit, `browser-processing.test.js` and `playback-readiness.test.js` |
+| AC-14 | A fragment whose `parseStart` age is greater than the page's sample window, 30 000 ms (`SAMPLE_WINDOW_MS`), is skipped (design §2 item 5), and a usable fragment beside it is still measured; with `parseStart` exactly 30 000 ms (loadEnd 29 995, parseEnd 29 990, one append of 40 ms ending 29 950) it is used: 45 ms. | unit, `browser-processing.test.js` |
+| AC-15 | One page queue (design §3.2), rate 2 s per byte: one ready fragment of 1 byte on each of the picture and the sound → picture delivered at 1 s and in the page at 3 s; sound delivered at 2 s, `browserProcessingSeconds` 2, in the page at 5 s, not 4 s; delay 5 s. Two fragments of 1 byte on each track → picture 2 in the page at 7 s (it waits for sound 1), sound 2 at 9 s; delay 8 s. | unit, `playback-readiness.test.js` |
+| AC-16 | Suffix (design §3.3): two tracks, each with a suffix of 128 bits over a 16 bit/s link (8 s) and 16 bytes at 1 s per byte, the near window held → in the page at 32 s against 12 s of film: delay 20 s (one track alone: 24 s). One track, rate 2 s per byte, a near-window piece of 8 bytes delivered at 4 s and in the page at 20 s, a suffix of 16 bytes → in the page at 52 s: delay 40 s (not 44 − 12 = 32 s). | unit, same file |
 | AC-12 | Field (HA host only, skill `ha-field-check`), after proxy, add-on and server are released: open a film with a separate soundtrack and one without, wait for playback, seek forward once. Pass: the `playback readiness` log lines after the first buffered fragment show `browserProcessing` with `fragments` > 0 for every required track and a finite `secondsPerByte`; before the first fragment they show `browser-processing-unmeasured`; no new stop after start compared with the stall counters of the page log. Logs saved outside git and attached to the issue. | end to end on HA |
 
 ## Tasks
@@ -42,8 +46,20 @@ the existing fakes of `ViewerRequests` tests.
        "Cost". Test writer (fresh): AC-3 case below and a cost case, marked
        `todo`, shown failing. Implementer (fresh): index appends by
        `fragmentId`, leave out appends with `ageMs < bufferingEnd`.
-5. [ ] Reviewer approves on the current head; CI green; merge by rebase.
-6. [ ] Server change `append-execute-span` merged after the add-on carrying
+5. [ ] Review findings (proxy#85, 2026-12-18; spec amended by the
+       coordinator the same day): (1) the page's processing of the picture and
+       of the soundtrack was charged on separate per-track clocks; it is one
+       service, measured jointly and scheduled on one queue (design §1 fact 6,
+       §2 "The set `S`", §3.2, §3.3); (4) a muxed fragment at the 30 s window's
+       edge could lose one buffer's append and be undercounted (design §2 item
+       5). Test writer (fresh): AC-13 to AC-16 cases below, marked `todo`,
+       shown failing; the cost test's fragments spaced in time (the page's work
+       is now one union over all fragments); the stale module comment of
+       `browser-processing.test.js`. Implementer (fresh): `browserProcessingOf`
+       (union over all fragments, item 5), `predictPlaybackReadiness`,
+       `scheduleTransfers`, `scheduleTail`, and the docs' sentences.
+6. [ ] Reviewer approves on the current head; CI green; merge by rebase.
+7. [ ] Server change `append-execute-span` merged after the add-on carrying
        this proxy; release; AC-12.
 
 ## Test plan
@@ -52,11 +68,12 @@ the existing fakes of `ViewerRequests` tests.
 
 1. Files in scope and the tests covering each:
    1. `services/viewer/browser-processing.js` (new, `browserProcessingOf`):
-      `test/no-torrent/browser-processing.test.js` (AC-1, AC-2, AC-3).
+      `test/no-torrent/browser-processing.test.js` (AC-1, AC-2, AC-3, AC-13,
+      AC-14).
    2. `services/viewer/playback-readiness.js` (`predictPlaybackReadiness`,
       `scheduleTransfers`, `scheduleTail`, `firstRequiredStages`, the result's
       `browserProcessing`): `test/no-torrent/playback-readiness.test.js`
-      (AC-4 to AC-8).
+      (AC-4 to AC-8, AC-13, AC-15, AC-16).
    3. `services/viewer/Viewer.js` (`appendServiceSnapshot`):
       `test/no-torrent/viewer-states.test.js` (AC-9).
    4. `services/server/ViewerRequests.js` (`#playbackReadinessFor`: the
@@ -76,9 +93,11 @@ the existing fakes of `ViewerRequests` tests.
 3. Risk areas and depth:
    1. The waiting model (`predictPlaybackReadiness`; high: the start gate
       opens on it). Every case of part 3: the near window (AC-4, AC-5, AC-6),
-      the unmeasured fallback (AC-7) and the suffix bound (AC-8).
-   2. The measurement of one fragment's processing (high: every charged second
-      comes from it). Every case of part 3 (AC-1 to AC-3).
+      the unmeasured fallback (AC-7), the suffix bound (AC-8), the one queue of
+      the page's processing for both tracks (AC-15) and its suffix bounds
+      (AC-16).
+   2. The measurement of the page's processing (high: every charged second
+      comes from it). Every case of part 3 (AC-1 to AC-3, AC-13, AC-14).
    3. Report validation in `Viewer` (medium: untrusted page input). Positive,
       negative and boundary values of `executeMs` (AC-9).
    4. Wiring and log in `ViewerRequests` (low: one input and one log field).
@@ -108,6 +127,10 @@ the Home Assistant host (skill `ha-field-check`), not part of this plan.
 | AC-10 | integration (real `wireOutputs` with `ViewerRequests`, `Viewer` reading and source stats given) | `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/readiness-browser-processing.test.js` | "the page's whole append report measures the processing of the track it watches"; "samples the page measured for another output measure nothing"; "samples of a report whose buffer capture is not valid measure nothing"; "the readiness log line states each track's processing rate and sample count" |
 | AC-11 | CI, review | `npm test` | none new; see "Existing tests that pin the old shape" |
 | AC-12 | end to end, HA host | skill `ha-field-check` | none here |
+| AC-13 | unit | `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/browser-processing.test.js` and the same for `playback-readiness.test.js` | in `browser-processing.test.js`: "processing of the two tracks that overlapped counts once"; "processing of the two tracks that did not overlap adds up"; "processing of the two tracks that began and ended together counts once". In `playback-readiness.test.js`: "the page's rate is measured over both tracks together, the overlap counted once"; "a track with no usable sample stays unmeasured beside a measured one" |
+| AC-14 | unit | `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/browser-processing.test.js` | "a fragment whose parse started before the page's sample window is skipped"; "a fragment whose parse started exactly a window ago is used" |
+| AC-15 | unit | `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/playback-readiness.test.js` | "the page processes one fragment at a time for both tracks"; "the start waits for the page's processing of both tracks"; "the picture waits for the page's processing of the sound as the sound waits for the picture's" |
+| AC-16 | unit | same | "the suffix is not in the page before the page has processed both tracks' suffixes"; "the suffix is not in the page before the page has processed the near window" |
 
 ### 3. Case coverage
 
@@ -137,6 +160,16 @@ the Home Assistant host (skill `ha-field-check`), not part of this plan.
       end charges 0 parse; no sample at all and no usable sample give
       `browser-processing-unmeasured`; `init` fragment samples and `init`
       append samples under a media fragment's identity add nothing.
+   4. Joint measurement (AC-13): a picture and a sound fragment whose work
+      overlaps count the overlap once (100 ms, not 130 ms); two fragments of
+      the two tracks that began and ended together count 100 ms, not 200 ms;
+      two whose work does not overlap add up (130 ms). Not tried: three or
+      more tracks (the page has two buffers).
+   5. Window edge (AC-14): `parseStart` 30 001 ms skipped beside a usable
+      fragment (the append counted alone would be 45 ms); exactly 30 000 ms
+      used (the boundary, 45 ms). A fragment whose parse started during its
+      load (`loadEnd` after `parseEnd`) is used, so the check reads
+      `parseStart`, not `loadEnd` or `parseEnd`.
 2. Schedule (`predictPlaybackReadiness`), link 8 bit/s so one byte is one
    second of transfer, rates measured from the page's samples:
    1. Positive: transfer 2 s plus processing 1 s is in the page at 3 s, not
@@ -155,6 +188,18 @@ the Home Assistant host (skill `ha-field-check`), not part of this plan.
       null` (AC-7); the suffix without a rate gives today's delay, 0 (AC-8).
    3. Boundary: a cold start (no fragment sample at all) on two tracks
       (AC-7); a single-fragment window (AC-4) and a two-fragment window (AC-5).
+   4. One queue (AC-13, AC-15, AC-16), rate 2 s per byte measured jointly
+      from a picture and a sound fragment that worked at the same time (each
+      4 s alone, 1 byte): the result names both tracks at 2 s per byte, not
+      4; one fragment of 1 byte on each track is in the page at 3 s and 5 s
+      (the sound waits for the picture's processing, not 4 s) and the delay
+      is 5 s; two fragments on each track are in the page at 3, 5, 7 and 9 s
+      (the picture waits for the sound's processing as the sound for the
+      picture's) and the delay is 8 s; the suffix of two tracks (16 bytes at
+      1 s per byte each) is in the page at 32 s, delay 20 s; a near-window
+      piece in the page at 20 s holds the suffix's processing (52 s, delay
+      40 s). A measured track beside a track with no sample: only the
+      measured one is charged and named with a rate.
 3. `Viewer` (`executeMs` on append samples): kept when 12.5 and when 0;
    `null` when absent, `null` or `undefined`; the whole append report refused
    (`appendService` null on a fresh viewer) for -1, `NaN`, infinity and the
@@ -173,6 +218,14 @@ the Home Assistant host (skill `ha-field-check`), not part of this plan.
    2. A suffix bound on two tracks (one measured, one not): the per-track
       bound is shown on one track; the `max_t` over tracks is not separately
       exercised.
+   3. That a fragment of an unmeasured track does not wait for the page's
+      queue (design §3.2): its completion enters the forecast only through the
+      constraint "completion less the media ahead" and the start of the
+      track's next transfer, and in every case tried (a measured picture with
+      one or two fragments beside an unmeasured sound) the wait moves the
+      constraints of the unmeasured track to or below the measured track's
+      own, so the delay does not show it. A mutant that makes it wait survives
+      the tests; the rule is in the design and not pinned by a test.
 
 Existing tests that pin the old shape (AC-11, updated by the implementer, not
 edited here):
@@ -243,6 +296,28 @@ edited here):
       names. The fixtures of `playback-readiness.test.js` and
       `readiness-browser-processing.test.js` (append `ageMs` 0, `bufferingEnd`
       0) keep their values and are unchanged.
+   11. Task 5 (one page queue, window edge), run 2026-12-18 on `8b197101`
+      plus these tests: `browser-processing.test.js` 29 tests, 26 pass, 3
+      todo, 0 fail; `playback-readiness.test.js` 79 tests, 73 pass, 6 todo, 0
+      fail. The todo tests fail on the current code: "processing of the two
+      tracks that overlapped counts once" (AC-13) `seconds 0.13`; "processing
+      of the two tracks that began and ended together counts once" (AC-13)
+      `seconds 0.2`; "a fragment whose parse started before the page's sample
+      window is skipped" (AC-14) `fragments 2, expected 1`; "the page's rate
+      is measured over both tracks together" (AC-13) `video: seconds per byte:
+      4, expected 2`; "the page processes one fragment at a time for both
+      tracks" (AC-15) `picture in the page: 5, expected 3`; "the start waits
+      for the page's processing of both tracks" (AC-15) `delay 6, expected 5`;
+      "the picture waits for the page's processing of the sound ..." (AC-15)
+      `delay 10, expected 8`; "the suffix is not in the page before the page
+      has processed both tracks' suffixes" (AC-16) `delay 28, expected 20`;
+      "the suffix is not in the page before the page has processed the near
+      window" (AC-16) `delay 32, expected 40`. Passing today and guarding:
+      "processing of the two tracks that did not overlap adds up", "a
+      fragment whose parse started exactly a window ago is used", "a track
+      with no usable sample stays unmeasured beside a measured one". The
+      cost test's fragments are spaced 100 ms apart (they shared one set of
+      ages, which the union over all fragments counts once).
 2. Deterministic: every forecast takes `now` as input and link and encoder
    readings as values; the `ViewerRequests` tests give the source stats and
    the viewer's reading and wait for the progress promise; no timers, no

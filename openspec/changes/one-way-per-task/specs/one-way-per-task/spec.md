@@ -65,10 +65,11 @@ series' `services/viewer/playback-readiness.js` conversion is excluded from
 this task and remains owned by that series.
 
 Inclusive byte-range union SHALL have one owner in `utils/byte-ranges.js` and
-the existing torrent and media callers SHALL use it. Media container and
-storage sublayers that cannot import `utils/` SHALL receive the required
-function through their existing constructor or composition port; they SHALL
-not import `services/torrent/`.
+the existing torrent and media callers SHALL use it. `torrent/demand/`,
+`media/container/` and `media/tracks/` MAY import that one pure file through a
+narrow `biome.json` exception and no other `utils/` file. Storage sublayers
+SHALL receive the piece-span function through their existing composition port;
+media and storage SHALL not import `services/torrent/`.
 
 No conversion arithmetic SHALL remain in other `services/` files except the
 explicitly named forecast exclusion and the documented exemption list in the

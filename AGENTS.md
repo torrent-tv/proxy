@@ -66,7 +66,8 @@ back; do not assume Linux (a POSIX-only signal must degrade elsewhere).
   a value, an empty track list or an unsupported format
   (`docs/container-architecture.md`).
 - **The media layer is exercised with plain values.** `services/media/container/`
-  and `services/media/tracks/` import only each other; the files beside them
+  and `services/media/tracks/` import only each other and the pure
+  `utils/byte-ranges.js`; the files beside them
   reach their own domain and the logger. Torrent contents, held bytes, viewer
   position and encoder cost are handed in.
 - **Which thread does a piece of work is decided by measurement.** Today

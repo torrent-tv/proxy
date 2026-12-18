@@ -18,7 +18,7 @@ const FILES = [
 ];
 const OBJECT_FORMS = /\b(pieceSpanInFile|piecesOf|piecesOfHalfOpen)\s*\(/;
 
-test("the held-bytes read path imports its piece conversion from demand/pieces.js", { todo: "AC-2" }, () => {
+test("the held-bytes read path imports its piece conversion from demand/pieces.js", () => {
   for (const file of FILES) {
     assert.match(codeOf(sourceOf(file)), /from\s+["']\.\.\/demand\/pieces\.js["']/, file);
   }

@@ -1,4 +1,5 @@
 import { pieceStoreOf } from "../piece-store-of.js";
+import { pieceAt, pieceStart, pieceEnd } from "../demand/pieces.js";
 
 /**
  * How many pieces one read for a reader asks of the store at once: the threads
@@ -64,8 +65,8 @@ export function heldRangesOf(torrent, fileIndex) {
   if (!(length > 0)) {
     return [];
   }
-  const first = Math.floor(offset / pieceLength);
-  const last = Math.floor((offset + length - 1) / pieceLength);
+  const first = pieceAt(offset, pieceLength);
+  const last = pieceAt(offset + length - 1, pieceLength);
   /** @type {Array<[number, number]>} */
   const ranges = [];
   let runStart = -1;
@@ -98,8 +99,8 @@ export function heldRangesOf(torrent, fileIndex) {
  * @returns {[number, number]}
  */
 function rangeWithin(firstPiece, lastPiece, pieceLength, offset, length) {
-  const start = Math.max(0, firstPiece * pieceLength - offset);
-  const end = Math.min(length - 1, (lastPiece + 1) * pieceLength - 1 - offset);
+  const start = Math.max(0, pieceStart(firstPiece, pieceLength) - offset);
+  const end = Math.min(length - 1, pieceEnd(lastPiece, pieceLength) - 1 - offset);
   return [start, end];
 }
 
@@ -121,8 +122,8 @@ export function isRangeHeld(torrent, fileIndex, start, end) {
     return false;
   }
   const offset = Number(file.offset) || 0;
-  const first = Math.floor((offset + start) / pieceLength);
-  const last = Math.floor((offset + end) / pieceLength);
+  const first = pieceAt(offset + start, pieceLength);
+  const last = pieceAt(offset + end, pieceLength);
   for (let index = first; index <= last; index += 1) {
     if (store.locationOf(index) === "missing") {
       return false;
@@ -146,19 +147,19 @@ export async function readHeldBytes(torrent, fileIndex, start, end, logger = nul
   const last = Math.min(end, Number(file.length) - 1);
   const absoluteStart = (Number(file.offset) || 0) + start;
   const absoluteEnd = (Number(file.offset) || 0) + last;
-  const firstPiece = Math.floor(absoluteStart / pieceLength);
-  const lastPiece = Math.floor(absoluteEnd / pieceLength);
+  const firstPiece = pieceAt(absoluteStart, pieceLength);
+  const lastPiece = pieceAt(absoluteEnd, pieceLength);
   const indexes = Array.from({ length: lastPiece - firstPiece + 1 }, (_, index) => firstPiece + index);
   const release = store.holdAvailable(indexes);
   if (!release) return null;
   try {
     const owned = Buffer.allocUnsafeSlow(last - start + 1);
     for (const index of indexes) {
-      const from = Math.max(absoluteStart, index * pieceLength);
-      const to = Math.min(absoluteEnd, (index + 1) * pieceLength - 1);
+      const from = Math.max(absoluteStart, pieceStart(index, pieceLength));
+      const to = Math.min(absoluteEnd, pieceEnd(index, pieceLength) - 1);
       const wanted = to - from + 1;
       const bytes = await new Promise((resolve, reject) => {
-        store.get(index, { offset: from - index * pieceLength, length: wanted }, (error, value) => {
+        store.get(index, { offset: from - pieceStart(index, pieceLength), length: wanted }, (error, value) => {
           if (error) reject(error);
           else resolve(value);
         });
@@ -197,14 +198,13 @@ export async function readHeldRanges(torrent, fileIndex, ranges, maxBytes, logge
     if (!Number.isSafeInteger(bytes) || bytes > maxBytes) return null;
     const absoluteStart = (Number(file.offset) || 0) + start;
     const absoluteEnd = (Number(file.offset) || 0) + end;
-    const first = Math.floor(absoluteStart / pieceLength);
-    const last = Math.floor(absoluteEnd / pieceLength);
+    const first = pieceAt(absoluteStart, pieceLength);
+    const last = pieceAt(absoluteEnd, pieceLength);
     for (let index = first; index <= last; index++) {
       indexes.add(index);
-      const pieceStart = index * pieceLength;
       const span = pieceSpans.get(index) ?? { start: Number.POSITIVE_INFINITY, end: -1, ranges: [] };
-      span.start = Math.min(span.start, Math.max(absoluteStart, pieceStart));
-      span.end = Math.max(span.end, Math.min(absoluteEnd, pieceStart + pieceLength - 1));
+      span.start = Math.min(span.start, Math.max(absoluteStart, pieceStart(index, pieceLength)));
+      span.end = Math.max(span.end, Math.min(absoluteEnd, pieceEnd(index, pieceLength) - 1));
       span.ranges.push({ rangeIndex, absoluteStart, absoluteEnd });
       pieceSpans.set(index, span);
     }
@@ -233,14 +233,14 @@ export async function readHeldRanges(torrent, fileIndex, ranges, maxBytes, logge
     // starts); more would only queue behind them and ahead of everything else
     // this process reads or writes.
     const readOne = async ([index, span]) => {
-      const pieceStart = index * pieceLength;
-      const offset = span.start - pieceStart;
+      const startOfPiece = pieceStart(index, pieceLength);
+      const offset = span.start - startOfPiece;
       const length = span.end - span.start + 1;
       const [only] = span.ranges;
       // A piece holding one range alone is read into the copy itself; one
       // shared by several ranges is read once and divided, as before.
       if (span.ranges.length === 1 && typeof store.getInto === "function") {
-        const from = Math.max(only.absoluteStart, pieceStart);
+        const from = Math.max(only.absoluteStart, startOfPiece);
         const filled = await store.getInto(index, offset, result[only.rangeIndex].subarray(from - only.absoluteStart, from - only.absoluteStart + length));
         if (!filled) return false;
         onRead?.(length);
@@ -255,8 +255,8 @@ export async function readHeldRanges(torrent, fileIndex, ranges, maxBytes, logge
       if (!buffer || buffer.length !== length) return false;
       onRead?.(length);
       for (const { rangeIndex, absoluteStart, absoluteEnd } of span.ranges) {
-        const from = Math.max(absoluteStart, pieceStart);
-        const to = Math.min(absoluteEnd, pieceStart + pieceLength - 1);
+        const from = Math.max(absoluteStart, startOfPiece);
+        const to = Math.min(absoluteEnd, pieceEnd(index, pieceLength) - 1);
         const sourceStart = from - span.start;
         result[rangeIndex].set(buffer.subarray(sourceStart, sourceStart + to - from + 1), from - absoluteStart);
       }

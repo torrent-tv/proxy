@@ -35,13 +35,70 @@ the headers set by hooks on every answer.
 - **THEN** the answer is 416 with `Content-Range: bytes */1000`
 
 ### Requirement: Bytes become pieces only in pieces.js (#283)
-Conversions between bytes and piece numbers SHALL be made by
-`services/torrent/demand/pieces.js`; no other file in `services/` SHALL
-divide or multiply by a piece length outside a named exemption list.
+Conversions between byte offsets and piece numbers SHALL be made by
+`services/torrent/demand/pieces.js`. The owner SHALL expose inclusive and
+half-open byte-range conversion, plus the clipped file-byte span belonging to
+a piece. Invalid or empty inputs SHALL return `null` (or the established empty
+result for list operations) and SHALL not be rounded into a piece. Callers
+outside the torrent demand layer SHALL receive the needed conversion functions
+through the existing composition boundary when `biome.json` forbids importing
+the demand layer. Worker loops SHALL not allocate a range object or array per
+piece. Inclusive byte ranges stay inclusive at existing interfaces; half-open
+ranges stay half-open at their existing interfaces.
+
+`fileDownloadedBytes` SHALL derive its piece interval from the file's declared
+offset and length, preserve the current `pieceDownloadedBytes` accounting and
+first/last-piece trimming, treat a null deselected piece as zero, and return
+the file length when all bytes of a file ending on a piece boundary are
+downloaded. For partially downloaded boundary pieces, it SHALL preserve the
+current aggregate byte-count semantics; the piece-level missing-byte total does
+not identify which byte positions inside that piece arrived. It SHALL not read WebTorrent's private
+`_startPiece`/`_endPiece` fields.
+
+Storage residence means the authoritative piece store reports the piece at a
+location other than `missing`. The WebTorrent completion bitfield alone does
+not establish storage residence and SHALL NOT be used as a fallback for
+residence ranges. Download progress remains a separate measure: its current
+piece accounting uses the bitfield for verified pieces and the piece's missing
+byte count for an in-progress piece; a null piece counts as zero. The forecast
+series' `services/viewer/playback-readiness.js` conversion is excluded from
+this task and remains owned by that series.
+
+Inclusive byte-range union SHALL have one owner in `utils/byte-ranges.js` and
+the existing torrent and media callers SHALL use it. Media container and
+storage sublayers that cannot import `utils/` SHALL receive the required
+function through their existing constructor or composition port; they SHALL
+not import `services/torrent/`.
+
+No conversion arithmetic SHALL remain in other `services/` files except the
+explicitly named forecast exclusion and the documented exemption list in the
+static check.
 
 #### Scenario: A file ending on a piece boundary
 - **WHEN** every piece of a file that ends exactly on a piece boundary is held
 - **THEN** its downloaded bytes equal its length
+
+#### Scenario: Partial and deselected piece progress
+- **WHEN** a file spans a partially downloaded piece or a null deselected
+  piece
+- **THEN** only the file's downloaded bytes are counted and a null piece
+  contributes zero without throwing
+
+#### Scenario: Range conventions and invalid inputs
+- **WHEN** callers convert an inclusive range, a half-open range, or a piece's
+  file span
+- **THEN** each helper preserves its named convention, clips the piece span to
+  the file, and returns `null` for invalid or empty inputs
+
+#### Scenario: Residence without authoritative store data
+- **WHEN** the bitfield says a piece is complete but no piece-store location is
+  available
+- **THEN** residence and held ranges do not report that piece as held
+
+#### Scenario: Allocation-free worker conversion
+- **WHEN** a worker reads or groups byte ranges by pieces
+- **THEN** conversion uses scalar results or caller-owned output storage and
+  creates no per-piece object or range array
 
 ### Requirement: One codec name table (#284)
 Codec ids and FOURCCs SHALL be named by `services/media/tracks/codec-names.js`.

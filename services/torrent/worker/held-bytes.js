@@ -15,8 +15,10 @@ const FILE_READS_AT_ONCE = Math.max(1, Number.parseInt(process.env.UV_THREADPOOL
  * asking the swarm for anything.
  *
  * Storage answers both questions: which pieces remain available, and how to
- * read them. The library bitfield is not a second availability authority.
- * They are here because
+ * read them. The library bitfield is not a second availability authority:
+ * residence (`residenceOf` in `torrent-pool.js`) is read from the store the same
+ * way, and only download progress is counted from the bitfield
+ * (`pieceDownloadedBytes` there). They are here because
  * of that and for no other reason — everything else that used to keep them
  * company, the subtitle plan and the cue walk and the cursor a browser follows,
  * is what a FILE says about itself and moved to the thread the sessions are on

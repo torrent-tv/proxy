@@ -29,24 +29,30 @@ the existing fakes of `ViewerRequests` tests.
 
 ## Tasks
 
-1. [ ] Test writer (fresh): test plan below (skill `writing-tests`), tests for
+1. [x] Test writer (fresh): test plan below (skill `writing-tests`), tests for
        AC-1…AC-10 marked `todo`, each shown failing for its AC's reason;
-       commit `test(readiness): AC-1 … AC-10 browser fragment processing #ttv-260`.
+       commits `test(readiness): check AC-1 … AC-10 browser fragment processing #ttv-260`
+       and `test(readiness): check AC-3 fragment loaded twice #ttv-260`.
 2. [x] Implementer (fresh, from the test commit): design §2–§5, removing the
-       `todo` markers of the tests it makes pass; AC-11; `npm test` exits 0.
+       `todo` markers of the tests it makes pass; AC-11; `npm test` exits 0;
+       commit `fix(readiness): charge the browser's processing of each fragment #ttv-260`.
 3. [x] Review finding (proxy#81, 2026-11-12): parse and append spans overlap
        (design §1 facts 4, 5). Design §2 now takes the union of intervals.
        Test writer (fresh): AC-1/AC-2/AC-3 cases below for the union, the
        overlap and the missing `ageMs`, marked `todo`, shown failing; fixtures
        of the existing tests given explicit append ages. Implementer (fresh):
        `browserProcessingOf` and the docs' formula sentences to design §2.
+       Commits `test(readiness): check the union of parse and append spans #ttv-260`
+       and `fix(readiness): count a fragment's parse and appends once where they overlap #ttv-260`.
 4. [x] Review findings (proxy#82, 2026-11-12 17:01): (1) cost O(fragments ×
        appends) on page-chosen sample counts; (2) an append of a later load of
        the same fragment was charged to this load. Design §2 items 3, 4 and
        "Cost". Test writer (fresh): AC-3 case below and a cost case, marked
        `todo`, shown failing. Implementer (fresh): index appends by
-       `fragmentId`, leave out appends with `ageMs < bufferingEnd`.
-5. [ ] Review findings (proxy#85, 2026-12-18; spec amended by the
+       `fragmentId`, leave out appends with `ageMs < bufferingEnd`. Commits
+       `test(readiness): check a later load's appends and the linear cost #ttv-260`
+       and `fix(readiness): leave out a later load's appends and index them once #ttv-260`.
+5. [x] Review findings (proxy#85, 2026-12-18; spec amended by the
        coordinator the same day): (1) the page's processing of the picture and
        of the soundtrack was charged on separate per-track clocks; it is one
        service, measured jointly and scheduled on one queue (design §1 fact 6,
@@ -57,7 +63,9 @@ the existing fakes of `ViewerRequests` tests.
        is now one union over all fragments); the stale module comment of
        `browser-processing.test.js`. Implementer (fresh): `browserProcessingOf`
        (union over all fragments, item 5), `predictPlaybackReadiness`,
-       `scheduleTransfers`, `scheduleTail`, and the docs' sentences.
+       `scheduleTransfers`, `scheduleTail`, and the docs' sentences. Commits
+       `test(readiness): check the page's processing as one queue and the window edge #ttv-260`
+       and `fix(readiness): schedule the page's processing as one queue and measure it jointly #ttv-260`.
 6. [ ] Reviewer approves on the current head; CI green; merge by rebase.
 7. [ ] Server change `append-execute-span` merged after the add-on carrying
        this proxy; release; AC-12.

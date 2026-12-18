@@ -1,8 +1,8 @@
 # Design: browser fragment processing in the readiness schedule
 
 Line numbers are at proxy `origin/main` `0fddd3a3`; re-locate by name.
-hls.js references are to the npm package `hls.js@1.7.4` (`src/`), the version in
-server `package-lock.json`.
+hls.js references are to the npm package `hls.js@1.7.5` (`src/`), the version
+pinned in server `package.json` and `package-lock.json`.
 
 ## 1. Facts
 
@@ -37,9 +37,10 @@ server `package-lock.json`.
 3. `frag.stats.parsing.start` can be earlier than `loading.end` when hls.js
    streams a fragment into the transmuxer while it loads; time before the load
    ends is transfer, which the schedule already charges on the link.
-4. A fragment's appends can execute before its parse ends. hls.js triggers
-   `BUFFER_APPENDING` from `_handleTransmuxComplete` (`stream-controller.ts`,
-   `bufferFragmentData`), and the operation's `executeStart` is set as soon as
+4. A fragment's appends can execute before its parse ends. The transmuxer's
+   result handler, `_handleTransmuxComplete` (`stream-controller.ts`), calls
+   `bufferFragmentData` (`base-stream-controller.ts`), which triggers
+   `BUFFER_APPENDING`, and the operation's `executeStart` is set as soon as
    the buffer's queue reaches it (`buffer-controller.ts`, `execute`);
    `frag.stats.parsing.end` is set later, in `_handleTransmuxerFlush`
    (`base-stream-controller.ts`), on the transmuxer's separate `flush` message

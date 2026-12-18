@@ -1,25 +1,33 @@
 /**
- * The browser's own work on each media fragment, measured from the page's
- * samples (torrent-tv/meta#260), and a track's rate as that work over the
- * fragments' bytes.
+ * The browser's own work on media fragments, measured from the page's samples
+ * (torrent-tv/meta#260), and the page's rate as that work over the fragments'
+ * bytes.
  *
- * One fragment's work is the time during which the page was parsing or
- * appending it after its load ended: the length of the union of its parse span
- * and the execute spans of its media appends in either SourceBuffer. A union,
- * not a sum: hls.js can execute an append before the parse ends, and separate
- * SourceBuffers append in parallel, so a moment of both counts once. Every
- * span is clipped to start no earlier than the end of the load: a parse that
- * hls.js streams while the fragment loads overlaps the transfer, which the
- * schedule already charges on the link. A gap between spans — an append's wait
- * in its buffer's queue, or behind the picture — is not work and is not
- * counted. An append that ended after the fragment was buffered belongs to a
- * later load of the same fragment (hls.js records every append of a load before
- * it marks the load buffered) and is left out. A fragment is used only when
- * every one of these facts is in its samples; a partial value is never made.
+ * The work on a set of fragments is the time during which the page was parsing
+ * or appending them after their loads ended: the length of the union of every
+ * fragment's parse span and the execute spans of its media appends in either
+ * SourceBuffer. A union, not a sum: hls.js can execute an append before the
+ * parse ends, separate SourceBuffers append in parallel, and the page serves
+ * the picture's and the soundtrack's fragments on one clock, so a moment of
+ * more than one counts once, and a moment when they did not overlap counts as
+ * it happened. Every span is clipped to start no earlier than the end of the
+ * load: a parse that hls.js streams while the fragment loads overlaps the
+ * transfer, which the schedule already charges on the link. A gap between
+ * spans, an append's wait in its buffer's queue or behind the picture, is not
+ * work and is not counted. An append that ended after the fragment was
+ * buffered belongs to a later load of the same fragment (hls.js records every
+ * append of a load before it marks the load buffered) and is left out. A
+ * fragment is used only when every one of these facts is in its samples; a
+ * partial value is never made.
+ *
+ * The page keeps a sample for a window only, so a fragment whose parse began
+ * before that window may have lost an append of its own with it, and is not
+ * used.
  *
  * The page chooses how many samples it reports, so the append samples are
  * indexed by `fragmentId` once per call and each fragment reads only its own:
- * the cost is linear in the samples, never fragments × appends.
+ * the cost is linear in the samples plus one sort of the spans, never
+ * fragments × appends.
  *
  * Ages are milliseconds before the page's snapshot, so a later event has a
  * smaller age. An append's `ageMs` is the age of the end of its execution, so
@@ -31,7 +39,14 @@ export const BROWSER_PROCESSING_UNMEASURED = "browser-processing-unmeasured";
 const BUFFERS = ["video", "audio"];
 
 /**
- * @param {object | null} fragments - `fragmentService[track]` of the output's own track.
+ * How long the page keeps a sample: `SAMPLE_WINDOW_MS` of the server's
+ * `public/domain/append-service.js` and `fragment-service.js` (30 s).
+ */
+const PAGE_SAMPLE_WINDOW_MS = 30_000;
+
+/**
+ * @param {object | null} fragments - `{ media: { samples } }`: one output track's `fragmentService[track]`, or, for
+ *   the page's joint measurement, the media samples of every output track in one list.
  * @param {object | null} appends - the whole `appendService` (`{ video, audio }`).
  * @returns {{ secondsPerByte: number, fragments: number, bytes: number, seconds: number }
  *   | { reason: "browser-processing-unmeasured" }}
@@ -49,7 +64,7 @@ export function browserProcessingOf(fragments, appends) {
     if (isIdentity(sample?.fragmentId)) loads.set(sample.fragmentId, (loads.get(sample.fragmentId) ?? 0) + 1);
   }
   const appendsOf = appendsByFragment(appends);
-  let workMs = 0;
+  const spans = [];
   let bytes = 0;
   let used = 0;
   for (const sample of samples) {
@@ -58,15 +73,19 @@ export function browserProcessingOf(fragments, appends) {
     const ages = sample.eventAgesMs;
     // Buffered: every append of the fragment is done.
     if (![ages?.loadEnd, ages?.parseStart, ages?.parseEnd, ages?.bufferingEnd].every(isMilliseconds)) continue;
-    const spans = appendSpans(appendsOf.get(sample.fragmentId), ages);
-    if (spans === null) continue;
+    // An append of this load executes after its parse started, so when the
+    // parse began before the page's window an append may have left the report.
+    if (ages.parseStart > PAGE_SAMPLE_WINDOW_MS) continue;
+    const own = appendSpans(appendsOf.get(sample.fragmentId), ages);
+    if (own === null) continue;
+    // Pushed one by one: the page chooses how many appends one identity has.
+    for (const span of own) spans.push(span);
     spans.push([ages.parseEnd, Math.min(ages.parseStart, ages.loadEnd)]);
-    workMs += unionLength(spans);
     bytes += sample.bytes;
     used += 1;
   }
   if (used === 0) return { reason: BROWSER_PROCESSING_UNMEASURED };
-  const seconds = workMs / 1000;
+  const seconds = unionLength(spans) / 1000;
   return { secondsPerByte: seconds / bytes, fragments: used, bytes, seconds };
 }
 

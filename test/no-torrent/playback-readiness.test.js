@@ -1492,7 +1492,7 @@ function concurrentSamples(bytes, workMs) {
   };
 }
 
-test("the page's rate is measured over both tracks together, the overlap counted once", { todo: "AC-13" }, () => {
+test("the page's rate is measured over both tracks together, the overlap counted once", () => {
   // Each track alone worked 4 s on 1 byte; they worked at the same time, so
   // the page worked 4 s on 2 bytes: 2 s per byte, not 4 s per byte.
   const samples = concurrentSamples(1, 4000);
@@ -1524,7 +1524,7 @@ test("a track with no usable sample stays unmeasured beside a measured one", () 
   assert.equal(forecast.firstRequiredStages[1].browserProcessingSeconds, null);
 });
 
-test("the page processes one fragment at a time for both tracks", { todo: "AC-15" }, () => {
+test("the page processes one fragment at a time for both tracks", () => {
   // The page's rate is 2 s per byte; each track has one ready fragment of 1
   // byte. The picture is delivered at 1 s and processed until 3 s. The sound
   // is delivered at 2 s, when the page is busy, starts when it is free at 3 s
@@ -1541,7 +1541,7 @@ test("the page processes one fragment at a time for both tracks", { todo: "AC-15
   near(audio.completionSeconds, 5, "sound in the page");
 });
 
-test("the start waits for the page's processing of both tracks", { todo: "AC-15" }, () => {
+test("the start waits for the page's processing of both tracks", () => {
   const samples = concurrentSamples(1, 4000);
 
   const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.video),
@@ -1550,8 +1550,7 @@ test("the start waits for the page's processing of both tracks", { todo: "AC-15"
   near(forecast.delaySeconds, 5, "delay: the sound in the page at 5 s, nothing of the film held");
 });
 
-test("the picture waits for the page's processing of the sound as the sound waits for the picture's",
-  { todo: "AC-15" }, () => {
+test("the picture waits for the page's processing of the sound as the sound waits for the picture's", () => {
     // Two fragments of 1 byte on each track, 2 s per byte. Picture 1: delivered
     // at 1 s, in the page at 3 s. Sound 1: delivered at 2 s, in the page at 5 s.
     // Picture 2 is requested at 3 s and delivered at 4 s, but the page is busy
@@ -1588,7 +1587,7 @@ function suffixFilm(tracks, held, samples) {
   };
 }
 
-test("the suffix is not in the page before the page has processed both tracks' suffixes", { todo: "AC-16" }, () => {
+test("the suffix is not in the page before the page has processed both tracks' suffixes", () => {
   // The page's rate is 1 s per byte. Each track alone is done at 8 s of
   // transfer plus 16 s of processing, 24 s; the page has one queue: 16 bytes
   // of each, 32 s of processing, in the page at 32 s against 12 s of film.
@@ -1597,7 +1596,7 @@ test("the suffix is not in the page before the page has processed both tracks' s
   near(predictPlaybackReadiness(suffixFilm(2, true, samples)).delaySeconds, 20, "delay");
 });
 
-test("the suffix is not in the page before the page has processed the near window", { todo: "AC-16" }, () => {
+test("the suffix is not in the page before the page has processed the near window", () => {
   // The page's rate is 2 s per byte. The near window's piece of 8 bytes is
   // delivered at 4 s and in the page at 20 s. The suffix is 16 bytes: its
   // transfer, 8 s from 4 s, ends at 12 s; its processing, 32 s, starts when the

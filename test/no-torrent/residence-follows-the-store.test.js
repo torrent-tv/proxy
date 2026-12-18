@@ -37,19 +37,19 @@ function residence(torrent, file) {
   return pool.residenceOf(torrent, file);
 }
 
-test("a complete bitfield without a store is not held: residence says missing and no range is held", { todo: "AC-1" }, () => {
+test("a complete bitfield without a store is not held: residence says missing and no range is held", () => {
   const torrent = torrentOf();
   assert.deepEqual(residence(torrent, FILES[0]), [{ start: 0, end: 32, location: "missing" }]);
   assert.deepEqual(heldRangesOf(torrent, 0), []);
 });
 
-test("a store with a missing location for every piece is not held, whatever the bitfield says", { todo: "AC-1" }, () => {
+test("a store with a missing location for every piece is not held, whatever the bitfield says", () => {
   const torrent = torrentOf(["missing", "missing", "missing", "missing"]);
   assert.deepEqual(residence(torrent, FILES[0]), [{ start: 0, end: 32, location: "missing" }]);
   assert.deepEqual(heldRangesOf(torrent, 0), []);
 });
 
-test("a disk piece and a ram piece are held in both and keep their locations apart", { todo: "AC-1" }, () => {
+test("a disk piece and a ram piece are held in both and keep their locations apart", () => {
   const torrent = torrentOf(["disk", "ram", "missing", "missing"]);
   assert.deepEqual(residence(torrent, FILES[0]), [
     { start: 0, end: 16, location: "disk" },
@@ -58,12 +58,12 @@ test("a disk piece and a ram piece are held in both and keep their locations apa
   assert.deepEqual(heldRangesOf(torrent, 0), [[0, 31]]);
 });
 
-test("neighbouring pieces at the same location are one residence range ending at the file length", { todo: "AC-1" }, () => {
+test("neighbouring pieces at the same location are one residence range ending at the file length", () => {
   const torrent = torrentOf(["disk", "disk", "missing", "missing"]);
   assert.deepEqual(residence(torrent, FILES[0]), [{ start: 0, end: 32, location: "disk" }]);
 });
 
-test("a file starting on a piece boundary and ending inside the short last piece is clipped to the file", { todo: "AC-1" }, () => {
+test("a file starting on a piece boundary and ending inside the short last piece is clipped to the file", () => {
   const torrent = torrentOf(["disk", "disk", "missing", "disk"]);
   assert.deepEqual(residence(torrent, FILES[1]), [
     { start: 0, end: 16, location: "missing" },
@@ -72,7 +72,7 @@ test("a file starting on a piece boundary and ending inside the short last piece
   assert.deepEqual(heldRangesOf(torrent, 1), [[16, 19]]);
 });
 
-test("a file one byte longer than a piece boundary reports the piece that holds its last byte", { todo: "AC-1" }, () => {
+test("a file one byte longer than a piece boundary reports the piece that holds its last byte", () => {
   const torrent = torrentOf(["disk", "ram", "missing", "missing"]);
   assert.deepEqual(residence(torrent, { offset: 0, length: 17 }), [
     { start: 0, end: 16, location: "disk" },

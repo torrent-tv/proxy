@@ -36,34 +36,34 @@ function downloaded(torrent, file) {
   return pool.fileDownloadedBytes(torrent, file);
 }
 
-test("a file ending exactly on a piece boundary with every piece held is downloaded in full", { todo: "AC-1" }, () => {
+test("a file ending exactly on a piece boundary with every piece held is downloaded in full", () => {
   const torrent = torrentOf({ length: 64, held: [1, 2] });
   assert.equal(downloaded(torrent, { offset: 16, length: 32 }), 32);
 });
 
-test("a file ending on a piece boundary with its first piece missing counts only the later pieces", { todo: "AC-1" }, () => {
+test("a file ending on a piece boundary with its first piece missing counts only the later pieces", () => {
   const torrent = torrentOf({ length: 64, held: [2] });
   assert.equal(downloaded(torrent, { offset: 16, length: 32 }), 16);
 });
 
-test("a file starting and ending inside pieces drops the foreign head and tail bytes", { todo: "AC-1" }, () => {
+test("a file starting and ending inside pieces drops the foreign head and tail bytes", () => {
   // Bytes 10..39: 6 of piece 0, all of piece 1, 8 of piece 2.
   const torrent = torrentOf({ length: 64, held: [0, 1, 2] });
   assert.equal(downloaded(torrent, { offset: 10, length: 30 }), 30);
 });
 
-test("a file ending at the end of a short last piece is downloaded in full", { todo: "AC-1" }, () => {
+test("a file ending at the end of a short last piece is downloaded in full", () => {
   // 56 bytes: the last piece holds 8.
   const torrent = torrentOf({ length: 56, held: [2, 3] });
   assert.equal(downloaded(torrent, { offset: 32, length: 24 }), 24);
 });
 
-test("a partly downloaded boundary piece adds its downloaded bytes to the file", { todo: "AC-1" }, () => {
+test("a partly downloaded boundary piece adds its downloaded bytes to the file", () => {
   const torrent = torrentOf({ length: 64, held: [1], missing: { 2: 4 } });
   assert.equal(downloaded(torrent, { offset: 16, length: 32 }), 28);
 });
 
-test("a file inside one partly downloaded piece never counts a negative number", { todo: "AC-1" }, () => {
+test("a file inside one partly downloaded piece never counts a negative number", () => {
   // File bytes 4..11 of piece 0, whose last 10 bytes are still missing.
   const torrent = torrentOf({ length: 64, held: [], missing: { 0: 10 } });
   const bytes = downloaded(torrent, { offset: 4, length: 8 });
@@ -71,13 +71,13 @@ test("a file inside one partly downloaded piece never counts a negative number",
   assert.ok(bytes <= 8, `got ${bytes}`);
 });
 
-test("a deselected null piece counts zero and does not stop the other pieces", { todo: "AC-1" }, () => {
+test("a deselected null piece counts zero and does not stop the other pieces", () => {
   const torrent = torrentOf({ length: 64, held: [1] });
   assert.equal(torrent.pieces[0], null);
   assert.equal(downloaded(torrent, { offset: 0, length: 32 }), 16);
 });
 
-test("a torrent without bitfield or pieces, or no file, counts zero", { todo: "AC-1" }, () => {
+test("a torrent without bitfield or pieces, or no file, counts zero", () => {
   const torrent = torrentOf({ length: 64, held: [0, 1] });
   const file = { offset: 0, length: 32 };
   assert.equal(downloaded({ ...torrent, bitfield: undefined }, file), 0);

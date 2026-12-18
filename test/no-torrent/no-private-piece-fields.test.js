@@ -28,7 +28,7 @@ test("the search finds the private fields in text that names them", () => {
   assert.deepEqual(privateFieldUses([{ file: "a.js", text: "const start = piecesOf(x).from;" }]), []);
 });
 
-test("no file under services or utils names _startPiece or _endPiece", { todo: "AC-3" }, () => {
+test("no file under services or utils names _startPiece or _endPiece", () => {
   const sources = [...jsFilesUnder("services"), ...jsFilesUnder("utils")].map(file => ({ file, text: readFileSync(file, "utf8") }));
   assert.ok(sources.length > 0);
   assert.deepEqual(privateFieldUses(sources), []);

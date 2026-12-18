@@ -19,6 +19,7 @@ import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress }
 import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
 import { logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
+import { piecesOf, piecesOfHalfOpen, pieceSpanInFile } from "./demand/pieces.js";
 import { demandProgress } from "./demand-progress.js";
 import { Urgency, urgencyName } from "./demand/index.js";
 import { demandFor, firstClassStatement, forgetTorrent, holdSpeculative, reconcileAll, hasUnmetDemand, anyUnmetDemand, selectionLimitOf } from "./download/registry.js";
@@ -992,40 +993,72 @@ function torrentDownloadedBytes(torrent) {
 
 /**
  * Downloaded bytes of a single file, null-safe (mirrors webtorrent's
- * `file.downloaded`, including the first/last-piece offset trims, but never
- * throws on a deselected null piece).
+ * `file.downloaded`, but never throws on a deselected null piece).
+ *
+ * Counted from the file's own offset and length. A piece at either end of the
+ * file can hold bytes of the neighbouring file; what a piece reports as
+ * downloaded is a count, not which of its bytes arrived, so those foreign
+ * bytes are taken off the count of that piece and what is left is the file's.
  *
  * @param {import("webtorrent").Torrent} torrent
- * @param {import("webtorrent").TorrentFile & { _startPiece?: number, _endPiece?: number, offset?: number, length?: number }} file
+ * @param {{ offset?: number, length?: number } | undefined} file
  * @returns {number}
  */
-function fileDownloadedBytes(torrent, file) {
+export function fileDownloadedBytes(torrent, file) {
   if (!torrent?.bitfield || !Array.isArray(torrent.pieces) || !file) {
     return 0;
   }
-  const start = file._startPiece;
-  const end = file._endPiece;
   const pieceLength = torrent.pieceLength;
-  if (!Number.isInteger(start) || !Number.isInteger(end) || !(pieceLength > 0)) {
+  const range = piecesOf({ fileOffset: file.offset, byteStart: 0, byteEnd: file.length - 1, pieceLength });
+  if (!range) {
     return 0;
   }
   let downloaded = 0;
-  for (let index = start; index <= end; index += 1) {
-    const pieceDownloaded = pieceDownloadedBytes(torrent, index);
-    downloaded += pieceDownloaded;
-    if (index === start) {
-      // First piece may carry irrelevant bytes from the previous file.
-      const irrelevant = file.offset % pieceLength;
-      downloaded -= Math.min(irrelevant, pieceDownloaded);
+  for (let index = range.from; index <= range.to; index += 1) {
+    const span = pieceSpanInFile({ index, fileOffset: file.offset, fileLength: file.length, pieceLength });
+    if (!span) {
+      continue;
     }
-    if (index === end) {
-      // Last piece may carry irrelevant bytes from the next file.
-      const lastLen = index === torrent.pieces.length - 1 ? torrent.lastPieceLength : pieceLength;
-      const irrelevant = lastLen - ((file.offset + file.length) % pieceLength);
-      downloaded -= Math.min(irrelevant, pieceDownloaded);
-    }
+    const len = index === torrent.pieces.length - 1 ? torrent.lastPieceLength : pieceLength;
+    const foreign = len - (span.end - span.start);
+    downloaded += Math.max(0, pieceDownloadedBytes(torrent, index) - foreign);
   }
   return downloaded;
+}
+
+/**
+ * Where each part of a file lives, as the piece store reports it.
+ *
+ * Half-open ranges relative to the file, neighbours at the same location
+ * merged. Residence is the store's answer and only that: a piece the store
+ * does not report is "missing" whatever the library bitfield says, the same
+ * rule `worker/held-bytes.js` states for what is held. Download progress is a
+ * different quantity and is counted from the bitfield (`pieceDownloadedBytes`).
+ *
+ * @param {import("webtorrent").Torrent} torrent
+ * @param {{ offset: number, length?: number }} file
+ * @returns {Array<{ start: number, end: number, location: string }>}
+ */
+export function residenceOf(torrent, file) {
+  const residence = [];
+  const fileLength = typeof file.length === "number" ? file.length : 0;
+  const pieceLength = torrent.pieceLength;
+  const range = piecesOfHalfOpen({ fileOffset: file.offset, byteStart: 0, byteEnd: fileLength, pieceLength });
+  if (!range) {
+    return residence;
+  }
+  const store = pieceStoreOf(torrent);
+  for (let index = range.from; index <= range.to; index += 1) {
+    const span = pieceSpanInFile({ index, fileOffset: file.offset, fileLength, pieceLength });
+    if (!span) {
+      continue;
+    }
+    const location = store?.locationOf?.(index) ?? "missing";
+    const previous = residence.at(-1);
+    if (previous?.location === location && previous.end === span.start) previous.end = span.end;
+    else residence.push({ start: span.start, end: span.end, location });
+  }
+  return residence;
 }
 
 /**
@@ -2644,18 +2677,7 @@ export class TorrentPool {
     // deselected null piece — see fileDownloadedBytes).
     const fileLength = typeof file.length === "number" ? file.length : 0;
     const fileDownloaded = fileDownloadedBytes(torrent, file);
-    const residence = [];
-    const store = pieceStoreOf(torrent);
-    const firstPiece = Math.floor(file.offset / torrent.pieceLength);
-    const lastPiece = Math.ceil((file.offset + fileLength) / torrent.pieceLength);
-    for (let index = firstPiece; index < lastPiece; index += 1) {
-      const start = Math.max(0, index * torrent.pieceLength - file.offset);
-      const end = Math.min(fileLength, (index + 1) * torrent.pieceLength - file.offset);
-      const location = store?.locationOf?.(index) ?? (torrent.bitfield?.get(index) ? "available" : "missing");
-      const previous = residence.at(-1);
-      if (previous?.location === location && previous.end === start) previous.end = end;
-      else residence.push({ start, end, location });
-    }
+    const residence = residenceOf(torrent, file);
 
     return {
       ...base,

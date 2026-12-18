@@ -75,22 +75,31 @@ accounts for a source, encoder or link that cannot keep pace over time. New
 exact ranges and measurements replace estimates on later polls.
 
 Each delivered fragment is in the page only once the page has processed it:
-its bytes times the track's measured browser processing rate
-(`services/viewer/browser-processing.js`). That rate is the page's own work over
-the bytes of the fragments it reports from its last 30 s: for each fragment,
-the time during which the page was parsing it or executing one of its appends
-after its load ended (the length of the union of those spans). A moment when
-an append executes while the parse runs, or when appends to the picture and the
-sound buffer execute together, counts once. An append's wait in its buffer's
-queue or behind the picture is not counted, nor is an append that ended after
-the fragment was buffered, which belongs to a later load of it. hls.js asks for a
-stream's next fragment only after the previous one is buffered, so a track's
-next transfer starts when that processing ends, while the link serves the other
-track. In the suffix a measured track finishes no earlier than its own bits at
-the full link rate plus its own processing. Without a usable sample for a
-track, nothing is charged for it and the result names the track
-`browser-processing-unmeasured`; the result's `browserProcessing` states each
-track's rate and sample count, or that reason.
+its bytes times the page's measured browser processing rate
+(`services/viewer/browser-processing.js`). The page's processing is one
+service for both tracks, and its rate is the page's own work over the bytes of
+the fragments of both tracks that it reports from its last 30 s: the time
+during which the page was parsing them or executing one of their appends after
+their loads ended (the length of the union of those spans). A moment when an
+append executes while the parse runs, when appends to the picture and the
+sound buffer execute together, or when the picture's and the soundtrack's
+processing overlap, counts once; a moment when they did not overlap counts as
+it happened. An append's wait in its buffer's queue or behind the picture is
+not counted, nor is an append that ended after the fragment was buffered, which
+belongs to a later load of it. A fragment whose parse began before the 30 s
+window is not used: an append of its own may have left the report with the
+window. The page processes one fragment at a time, in the order the fragments
+are delivered, so a fragment waits while the page processes the other track's.
+hls.js asks for a stream's next fragment only after the previous one is
+buffered, so a track's next transfer starts when that processing ends, while
+the link serves the other track. In the suffix a measured track finishes no
+earlier than its own bits at the full link rate plus its own processing, and
+the page finishes no earlier than the later of the near window's processing
+and the start of the suffix's delivery, plus the processing of every track's suffix.
+A track with no usable fragment of its own is charged nothing, does not wait
+for the page and is named `browser-processing-unmeasured`; the result's
+`browserProcessing` states each track's own sample count and the page's rate, or
+that reason.
 
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow

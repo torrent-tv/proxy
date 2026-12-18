@@ -264,12 +264,15 @@ Recent HLS fragment and append samples carry the playlist fragment sequence
 and optional part index. These generated playlists use
 `#EXT-X-MEDIA-SEQUENCE:0`, so a complete fragment with no part index maps to
 the output segment with the same index. The proxy retains that mapping in the
-first-required-stage diagnostic as observed work only. It does not use the
-completed span as a future service duration or as an ETA. Separately, the
-start forecast measures each track's processing rate from these samples: a
-buffered fragment's parse after its load ended and its appends' `executeMs`
-(the append's own execution, without its queue or block wait; `null` or absent
-from a page that does not measure it), over the fragment's bytes.
+first-required-stage diagnostic as observed work, which is evidence and not an
+ETA. The start forecast also uses these samples: it measures the page's
+processing rate, one rate for both tracks, as the time during which the page
+parsed a buffered fragment after its load ended or executed one of its appends
+(`executeMs`, the append's own execution without its queue or block wait;
+`null` or absent from a page that does not measure it), counted once where
+those spans overlap, over the bytes of the fragments of both tracks, and
+charges each fragment still to come its bytes times that rate. It does not use
+the completed span of one fragment as that fragment's future service duration.
 
 The progress response may include `playbackReadiness`:
 

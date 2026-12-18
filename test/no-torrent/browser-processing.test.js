@@ -146,7 +146,7 @@ test("a track's rate is its total work over its total bytes, not a mean of per-f
 const PICTURE = { id: "main:0:1:3:12:", fragment: { bytes: 1000, loadEnd: 100, parseStart: 100, parseEnd: 60,
   bufferingEnd: 20 }, append: [40, 20] };
 
-test("processing of the two tracks that overlapped counts once", { todo: "AC-13" }, () => {
+test("processing of the two tracks that overlapped counts once", () => {
   // Picture: parse 100 -> 60, append 60 -> 20: 80 ms. Sound (500 bytes): parse
   // 120 -> 90, append 90 -> 70: 50 ms. Together the page worked 120 -> 20,
   // 100 ms, not 80 + 50 = 130 ms.
@@ -171,7 +171,7 @@ test("processing of the two tracks that did not overlap adds up", () => {
   assertMeasured(result, { secondsPerByte: 0.13 / 1500, fragments: 2, bytes: 1500, seconds: 0.13 });
 });
 
-test("processing of the two tracks that began and ended together counts once", { todo: "AC-13" }, () => {
+test("processing of the two tracks that began and ended together counts once", () => {
   // Both fragments worked 100 -> 0: the page's 100 ms over 2000 bytes, not 200 ms.
   const result = browserProcessingOf(fragments([
     fragment({ id: "main:0:1:3:12:", bytes: 1000, loadEnd: 100, parseStart: 100, parseEnd: 50, bufferingEnd: 0 }),
@@ -292,7 +292,7 @@ function muxedAtTheEdge(parseStart) {
     bufferingEnd: parseEnd - 40 }), append: append(id, 40, parseEnd - 40) };
 }
 
-test("a fragment whose parse started before the page's sample window is skipped", { todo: "AC-14" }, () => {
+test("a fragment whose parse started before the page's sample window is skipped", () => {
   // An append of the fragment executes after its parse started, so one of the
   // sound buffer's may have left the report with the window: the 45 ms
   // counted from the picture buffer's append alone would be too little.

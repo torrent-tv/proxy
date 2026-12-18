@@ -266,7 +266,8 @@ function mergeCaptureSummary(previous, capture) {
  *   that track; `clientRanges` are what the page reports holding, in seconds;
  *   `fragmentService` is the page's fragment samples of that track and
  *   `browserAppends` its whole append report, from which the browser's
- *   processing of the track's fragments is measured ({@link ./browser-processing.js}).
+ *   processing is measured ({@link ./browser-processing.js}): one rate for the
+ *   page, over the fragments of every track together, and one queue for it.
  * @param {Array<{ at: number, value: number }>} input.linkReadings - Bits/s.
  * @returns {object}
  */
@@ -353,6 +354,18 @@ export function predictPlaybackReadiness(input = {}) {
     return result(false, null, buffered, reserve, null, "timeline-unavailable", 0);
   }
 
+  // The page's processing is one service for both tracks: its rate is measured
+  // over the fragments of every output track together, from the page's whole
+  // append report, so the time the picture's and the soundtrack's processing
+  // overlapped counts once and a time they did not counts as it happened.
+  const pageSamples = [];
+  for (const track of tracks) {
+    const samples = track.fragmentService?.media?.samples;
+    if (Array.isArray(samples)) for (const sample of samples) pageSamples.push(sample);
+  }
+  const pageProcessing = browserProcessingOf({ media: { samples: pageSamples } },
+    tracks.find((track) => track.browserAppends)?.browserAppends ?? null);
+
   const trackState = tracks.map((track, trackIndex) => ({
     track,
     clientRanges: measuredRanges[trackIndex] ??
@@ -379,9 +392,12 @@ export function predictPlaybackReadiness(input = {}) {
     segmentCount: Number.isSafeInteger(track.segmentCount) ? track.segmentCount
       : Math.max(0, ...track.segments.map(segment => segment.index + 1)),
     clockSeconds: Number.isFinite(track.clockOffsetSeconds) ? track.clockOffsetSeconds : 0,
-    // The page's own processing of this track's fragments, in seconds per
-    // byte, or why it is unmeasured: then nothing is charged for it.
-    browser: browserProcessingOf(track.fragmentService ?? null, track.browserAppends ?? null)
+    // The page's processing of this track's fragments: the page's joint rate
+    // in seconds per byte, with the track's own used fragments, when the track
+    // has a used fragment of its own and the page is measured; else why it is
+    // unmeasured, and nothing is charged for it.
+    browser: measuredProcessing(browserProcessingOf(track.fragmentService ?? null, track.browserAppends ?? null),
+      pageProcessing)
   }));
   const missingFirstGeometry = trackState.slice(0, requiredTracks).some(({ segments }) => {
     const first = segments.find(segment => segment.endSeconds > position);
@@ -700,17 +716,18 @@ export function predictPlaybackReadiness(input = {}) {
     productions.push({ at: producedAt, trackIndex, segment, requiresSource: sourceArrivalAt > 0, sourceArrivalAt,
       sourcePlanned, runAdmissionAt, runOpenSeconds, productionStartAt, encodeWork });
     const browser = trackState[trackIndex].browser;
+    const measured = Number.isFinite(browser.secondsPerByte);
     transferJobs.push({ trackIndex, segment, sizeBits, readyAt: producedAt, sourceArrivalAt, sourcePlanned,
-      order: transferJobs.length,
-      browserSeconds: Number.isFinite(browser.secondsPerByte) ? sizeBits / 8 * browser.secondsPerByte : 0 });
+      order: transferJobs.length, measured, browserSeconds: measured ? sizeBits / 8 * browser.secondsPerByte : 0 });
   }
   // A transfer waits only for work that is ready on its own stream and for
   // bytes already being served by the shared link. A video piece whose encode
   // is still running cannot reserve link time ahead of a ready audio piece.
   // Each stream remains ordered; the single link remains shared. A fragment
   // is in the page once the page has processed it, and its stream asks for
-  // the next one only then.
-  const transfers = scheduleTransfers(transferJobs, link);
+  // the next one only then. The page processes one fragment at a time, for
+  // both streams.
+  const { transfers, pageFreeAt } = scheduleTransfers(transferJobs, link);
   const transferFinish = transfers.reduce((finish, transfer) => Math.max(finish, transfer.deliveryAt), 0);
   for (const transfer of transfers) {
     const { trackIndex, segment, deliveryAt, completionAt, browserSeconds, sourceArrivalAt, sourcePlanned } = transfer;
@@ -794,7 +811,7 @@ export function predictPlaybackReadiness(input = {}) {
   let tailUnmappedTracks = new Set();
   if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
     const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, runStarts, trackFinish,
-      link, position, buffered, reserve, transferFinish, constrain, duration, stock: tailStock,
+      link, position, buffered, reserve, transferFinish, pageFreeAt, constrain, duration, stock: tailStock,
       cushionStock: tailCushionStock });
     if (stop?.reason) {
       return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
@@ -964,6 +981,20 @@ export function predictPlaybackReadiness(input = {}) {
 
 }
 
+/**
+ * A track's processing: the page's rate over this track's own used fragments,
+ * or why the track is unmeasured. The rate of one track is not used for
+ * another's bytes unless the page's samples measured them together.
+ *
+ * @param {object} own - {@link browserProcessingOf} of the track's own fragments.
+ * @param {object} page - {@link browserProcessingOf} of every track's fragments together.
+ */
+function measuredProcessing(own, page) {
+  return Number.isFinite(own.secondsPerByte) && Number.isFinite(page.secondsPerByte)
+    ? { secondsPerByte: page.secondsPerByte, fragments: own.fragments }
+    : { reason: own.reason ?? page.reason };
+}
+
 /** A playlist piece with an index and a positive span in seconds. */
 function isPiece(segment) {
   return Number.isInteger(segment?.index) && Number.isFinite(segment?.startSeconds) &&
@@ -974,15 +1005,23 @@ function isPiece(segment) {
  * Serve each stream's fragments in order on one shared link, starting the
  * earliest released fragment whenever the link becomes free.
  *
- * hls.js 1.7.4 asks for a stream's next fragment only after the previous one
+ * hls.js 1.7.5 asks for a stream's next fragment only after the previous one
  * is buffered (a stream controller leaves `PARSED` for `IDLE` in
- * `onFragBuffered`), so a stream is free again when the page has processed
- * its fragment. The link is free once the bytes are delivered: the other
+ * `onFragBuffered`, through `fragBufferedComplete`), so a stream is free again
+ * when the page has processed its fragment. The link is free once the bytes are delivered: the other
  * stream uses it meanwhile.
  *
+ * The page's processing is one service for both streams: it processes one
+ * fragment at a time, in the order the fragments are delivered, so a fragment
+ * waits for the page while the page processes another stream's. A fragment of
+ * a track with no measured rate is charged nothing and does not wait for the
+ * page.
+ *
  * @param {Array<{ trackIndex: number, segment: object, sizeBits: number, readyAt: number,
- *   order: number, browserSeconds: number }>} jobs
+ *   order: number, measured: boolean, browserSeconds: number }>} jobs
  * @param {{ finish: (bits: number, startAt: number) => number }} link
+ * @returns {{ transfers: object[], pageFreeAt: number }} The schedule, and when the page has processed
+ *   the last measured fragment (0 when there is none).
  */
 function scheduleTransfers(jobs, link) {
   const queues = new Map();
@@ -995,6 +1034,7 @@ function scheduleTransfers(jobs, link) {
   const trackFreeAt = new Map();
   const transfers = [];
   let linkFreeAt = 0;
+  let pageFreeAt = 0;
   while (transfers.length < jobs.length) {
     let selected = null;
     let selectedReadyAt = Number.POSITIVE_INFINITY;
@@ -1010,13 +1050,17 @@ function scheduleTransfers(jobs, link) {
     }
     if (!selected) break;
     const deliveryAt = link.finish(selected.sizeBits, Math.max(linkFreeAt, selectedReadyAt));
-    const completionAt = deliveryAt + selected.browserSeconds;
+    let completionAt = deliveryAt;
+    if (selected.measured) {
+      completionAt = Math.max(deliveryAt, pageFreeAt) + selected.browserSeconds;
+      pageFreeAt = completionAt;
+    }
     transfers.push({ ...selected, deliveryAt, completionAt });
     served.set(selected.trackIndex, (served.get(selected.trackIndex) ?? 0) + 1);
     trackFreeAt.set(selected.trackIndex, completionAt);
     linkFreeAt = deliveryAt;
   }
-  return transfers;
+  return { transfers, pageFreeAt };
 }
 
 /**
@@ -1189,7 +1233,8 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
  * @returns {{ reason: string, unavailableSource?: object } | null} Why there is no answer, or null.
  */
 function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, runStarts, trackFinish, link,
-  position, buffered, reserve, transferFinish, constrain, duration, stock = null, cushionStock = null }) {
+  position, buffered, reserve, transferFinish, pageFreeAt, constrain, duration, stock = null,
+  cushionStock = null }) {
   const tailStart = Math.max(position, ...trackState.map(state => state.tailStartSeconds));
   if (!Number.isFinite(tailStart)) return null;
   const exactSources = scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
@@ -1307,10 +1352,16 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     // A stream's transfers and the page's processing of them alternate (the
     // next fragment is asked for once the last is buffered), so a measured
     // track is not in the page before its own bits at the full link rate plus
-    // its own processing.
-    const processedAt = trackBits.reduce((latest, { state, bits }) => Number.isFinite(state.browser.secondsPerByte)
-      ? Math.max(latest, link.finish(bits, deliveryStart) + bits / 8 * state.browser.secondsPerByte) : latest, 0);
-    const completedAt = Math.max(latestTrackFinish, deliveryAt, processedAt);
+    // its own processing. The page processes every track's suffix on one
+    // queue: not before the near window's processing is done nor before the
+    // suffix's first delivery, and it takes the sum of every track's
+    // processing.
+    const measuredBits = trackBits.filter(({ state }) => Number.isFinite(state.browser.secondsPerByte));
+    const trackDoneAt = measuredBits.reduce((latest, { state, bits }) =>
+      Math.max(latest, link.finish(bits, deliveryStart) + bits / 8 * state.browser.secondsPerByte), 0);
+    const pageDoneAt = measuredBits.length === 0 ? 0 : measuredBits.reduce((done, { state, bits }) =>
+      done + bits / 8 * state.browser.secondsPerByte, Math.max(deliveryStart, pageFreeAt));
+    const completedAt = Math.max(latestTrackFinish, deliveryAt, trackDoneAt, pageDoneAt);
     const ahead = Math.max(0, end - position);
     constrain(completedAt - Math.max(0, ahead - reserve), "delivery", 0,
       trackState[0]?.segments.at(-1)?.index ?? 0, completedAt, ahead, false, sourceArrivalAt, false);

@@ -22,11 +22,12 @@ The work is not small and it is not only per fragment:
    section 5): first picture fragment append acknowledgement 35.4 ms, first
    soundtrack fragment 13.0 ms, first soundtrack fragment load-to-parsed
    847.5 ms, a later one 3.7 ms.
-2. hls.js 1.7.4 (the version the server serves) requests a stream's next
+2. hls.js 1.7.5 (the version the server serves) requests a stream's next
    fragment only after the previous one is buffered: a stream controller stays
    in `PARSED` after `FRAG_PARSED` (`base-stream-controller.ts`, `this.state =
    State.PARSED`) and returns to `IDLE`, where `doTickIdle` loads the next
-   fragment, only in `onFragBuffered` (`stream-controller.ts`). The schedule
+   fragment, only in `onFragBuffered` (`stream-controller.ts`, through
+   `fragBufferedComplete` of `base-stream-controller.ts`). The schedule
    today lets a track's next transfer start as soon as its previous delivery
    ends (`scheduleTransfers`, `trackFreeAt.set(trackIndex, deliveryAt)`). So the
    browser's processing delays every later fragment of that track, and the

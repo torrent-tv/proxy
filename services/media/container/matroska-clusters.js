@@ -42,6 +42,7 @@
  */
 
 import { crc32 } from "node:zlib";
+import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { readUint, readVint } from "./ebml-reader.js";
 import { ElementReader, MAX_HEADER_BYTES } from "./ebml-stream.js";
 import { isUnavailable } from "./unavailable.js";
@@ -480,7 +481,7 @@ async function searchForClusters(state, plan, held, readers) {
       }
       if (accepted !== null) {
         if (accepted - 1 >= start) {
-          state.scanned = mergeIntervals([...state.scanned, [start, accepted - 1]]);
+          state.scanned = unionInclusive([...state.scanned, [start, accepted - 1]]);
         }
         at = accepted;
         continue;
@@ -489,7 +490,7 @@ async function searchForClusters(state, plan, held, readers) {
         // Every position whose whole id lies in this portion has been looked
         // at; the next portion overlaps by the id's length less one, so an id
         // cut by the boundary is found there.
-        state.scanned = mergeIntervals([...state.scanned, [start, last - idLength + 1]]);
+        state.scanned = unionInclusive([...state.scanned, [start, last - idLength + 1]]);
         at = last - idLength + 2;
         continue;
       }
@@ -498,7 +499,7 @@ async function searchForClusters(state, plan, held, readers) {
       const runEndsHere = end === to && runTo < plan.segmentEnd - 1;
       const finished = runEndsHere ? end - (MAX_HEADER_BYTES - 1) : end;
       if (finished >= start) {
-        state.scanned = mergeIntervals([...state.scanned, [start, finished]]);
+        state.scanned = unionInclusive([...state.scanned, [start, finished]]);
       }
       at = end + 1;
     }
@@ -544,24 +545,6 @@ async function settleCandidate(state, plan, held, readers, at) {
   }
   await extendChains(state, plan, held, readers.structure);
   return "accepted";
-}
-
-/**
- * @param {Array<[number, number]>} intervals
- * @returns {Array<[number, number]>}
- */
-function mergeIntervals(intervals) {
-  const sorted = [...intervals].sort((left, right) => left[0] - right[0]);
-  const merged = [];
-  for (const [start, end] of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && start <= last[1] + 1) {
-      last[1] = Math.max(last[1], end);
-    } else {
-      merged.push([start, end]);
-    }
-  }
-  return merged;
 }
 
 /**

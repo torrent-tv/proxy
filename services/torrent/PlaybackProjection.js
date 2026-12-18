@@ -46,6 +46,7 @@
  */
 
 import { Urgency } from "./demand/Urgency.js";
+import { unionInclusive } from "../../utils/byte-ranges.js";
 
 /** A segment's band as one number: the level, then the priority within it (as `coalescedZones` keys it). */
 function bandKeyOf(level, priority) {
@@ -196,7 +197,7 @@ class HeldBytes {
 
   adds(ranges) {
     let added = 0;
-    for (const [start, end] of merged(ranges)) {
+    for (const [start, end] of unionInclusive(ranges)) {
       let at = start;
       for (let index = this.#from(start); at <= end && index < this.#ranges.length && this.#ranges[index][0] <= end; index++) {
         const [heldStart, heldEnd] = this.#ranges[index];
@@ -209,7 +210,7 @@ class HeldBytes {
   }
 
   add(ranges) {
-    for (const [start, end] of merged(ranges)) {
+    for (const [start, end] of unionInclusive(ranges)) {
       this.total += this.adds([[start, end]]);
       const first = this.#from(start - 1);
       let last = first, joinedStart = start, joinedEnd = end;
@@ -221,18 +222,6 @@ class HeldBytes {
       this.#ranges.splice(first, last - first, [joinedStart, joinedEnd]);
     }
   }
-}
-
-/** Inclusive ranges merged where they overlap or touch, ascending. */
-function merged(ranges) {
-  const sorted = [...ranges].sort((left, right) => left[0] - right[0]);
-  const out = [];
-  for (const [start, end] of sorted) {
-    const previous = out.at(-1);
-    if (previous && start <= previous[1] + 1) previous[1] = Math.max(previous[1], end);
-    else out.push([start, end]);
-  }
-  return out;
 }
 
 /**

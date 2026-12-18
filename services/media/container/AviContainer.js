@@ -7,6 +7,7 @@
  * reassembled only for an AVI that states no index.
  */
 
+import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { FFMPEG_STREAM_SEARCH_SECONDS } from "./ffmpeg-stream-search.js";
 import { Container } from "./Container.js";
 import { MPEG4_FOURCCS } from "../tracks/codec-names.js";
@@ -286,14 +287,7 @@ export class AviContainer extends Container {
     const intervalRanges = index.mediaRanges({ from: interval.from, to: interval.to, picture: picture?.trackNumber ?? null,
       streams: requested.map(track => track.trackNumber) }).map(padded);
     const ranges = [...commonRanges, ...intervalRanges];
-    ranges.sort((left, right) => left[0] - right[0]);
-    const union = [];
-    for (const range of ranges) {
-      const previous = union.at(-1);
-      if (previous && range[0] <= previous[1] + 1) previous[1] = Math.max(previous[1], range[1]);
-      else union.push([...range]);
-    }
-    return { kind: "result", from: interval.from, to: interval.to, ranges: union, commonRanges, intervalRanges, fileLength: this.fileSize,
+    return { kind: "result", from: interval.from, to: interval.to, ranges: unionInclusive(ranges), commonRanges, intervalRanges, fileLength: this.fileSize,
       streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS };
   }
 

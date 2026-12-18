@@ -216,7 +216,9 @@ server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of
 - `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).
 - `store/source-registry.js` — registered sources; `utils/` — logger, units,
-  shared helpers.
+  shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges, no
+  imports of its own) is the one `utils/` file that `torrent/demand/` and
+  `media/container/` may import (`biome.json`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` and build helpers;
   `assets/calibration/` — encode calibration samples.
 - `openspec/` — specifications and changes of this repository.

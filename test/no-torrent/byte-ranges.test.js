@@ -11,26 +11,26 @@ import assert from "node:assert/strict";
 /** @returns {Promise<typeof import("../../utils/byte-ranges.js")>} */
 const loaded = () => import("../../utils/byte-ranges.js");
 
-test("touching and overlapping tuples merge and a one byte gap does not", { todo: "AC-2" }, async () => {
+test("touching and overlapping tuples merge and a one byte gap does not", async () => {
   const { unionInclusive } = await loaded();
   assert.deepEqual(unionInclusive([[0, 9], [10, 19]]), [[0, 19]]);
   assert.deepEqual(unionInclusive([[0, 9], [5, 19]]), [[0, 19]]);
   assert.deepEqual(unionInclusive([[0, 9], [11, 19]]), [[0, 9], [11, 19]]);
 });
 
-test("tuples given in any order come back ascending, a contained range absorbed", { todo: "AC-2" }, async () => {
+test("tuples given in any order come back ascending, a contained range absorbed", async () => {
   const { unionInclusive } = await loaded();
   assert.deepEqual(unionInclusive([[30, 39], [0, 99], [100, 120], [5, 6]]), [[0, 120]]);
   assert.deepEqual(unionInclusive([[50, 59], [0, 9]]), [[0, 9], [50, 59]]);
 });
 
-test("no tuples give none and one tuple gives itself", { todo: "AC-2" }, async () => {
+test("no tuples give none and one tuple gives itself", async () => {
   const { unionInclusive } = await loaded();
   assert.deepEqual(unionInclusive([]), []);
   assert.deepEqual(unionInclusive([[3, 3]]), [[3, 3]]);
 });
 
-test("the input and its tuples are left unchanged and the result holds new tuples", { todo: "AC-2" }, async () => {
+test("the input and its tuples are left unchanged and the result holds new tuples", async () => {
   const { unionInclusive } = await loaded();
   const first = Object.freeze([20, 29]);
   const second = Object.freeze([0, 25]);
@@ -43,7 +43,7 @@ test("the input and its tuples are left unchanged and the result holds new tuple
   assert.notEqual(alone[0], first);
 });
 
-test("objects merge by the named keys and come back as new objects with those keys only", { todo: "AC-2" }, async () => {
+test("objects merge by the named keys and come back as new objects with those keys only", async () => {
   const { unionInclusiveBy } = await loaded();
   const input = Object.freeze([
     Object.freeze({ byteStart: 100, byteEnd: 199, urgency: 1 }),
@@ -55,7 +55,7 @@ test("objects merge by the named keys and come back as new objects with those ke
   assert.ok(!input.includes(result[0]));
 });
 
-test("objects with other key names merge the same way", { todo: "AC-2" }, async () => {
+test("objects with other key names merge the same way", async () => {
   const { unionInclusiveBy } = await loaded();
   assert.deepEqual(unionInclusiveBy([{ from: 5, to: 9 }, { from: 0, to: 4 }, { from: 11, to: 12 }], "from", "to"), [
     { from: 0, to: 9 },

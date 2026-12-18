@@ -29,7 +29,31 @@
   "overrides": [
     {
       "includes": [
-        "services/torrent/demand/**",
+        "services/torrent/demand/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../../../utils/byte-ranges.js"
+                    ],
+                    "message": "This layer states facts and imports nothing above itself. Anything it needs from outside — a logger, a clock, a way to read bytes — is passed in. The one exception is `utils/byte-ranges.js`: a pure union of inclusive ranges with no imports of its own, which the layer would otherwise take as a function in every constructor that merges ranges."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
         "services/encode/segment-formats/**",
         "services/encode/output/**",
         "services/viewer/**"
@@ -237,9 +261,10 @@
                     "group": [
                       "../**",
                       "!../container/**",
-                      "!../tracks/**"
+                      "!../tracks/**",
+                      "!../../../utils/byte-ranges.js"
                     ],
-                    "message": "THE MEDIA DOMAIN. A container answers for itself and hands out tracks/; a track is one stream inside one. They know nothing of torrents, encoders, viewers or this proxy's own logger: the four functions a container is built with are its whole outside world. Written as an exception to `../**` rather than as a list of forbidden layers — a list only catches what somebody remembered to write in it, and the list that stood here let `../../utils/logger.js` straight through."
+                    "message": "THE MEDIA DOMAIN. A container answers for itself and hands out tracks/; a track is one stream inside one. They know nothing of torrents, encoders, viewers or this proxy's own logger: the four functions a container is built with are its whole outside world, and one pure file, `utils/byte-ranges.js` (the union of inclusive byte ranges, no imports of its own, which would otherwise be a fifth function every container is built with). Written as an exception to `../**` rather than as a list of forbidden layers — a list only catches what somebody remembered to write in it, and the list that stood here let `../../utils/logger.js` straight through."
                   }
                 ]
               }

@@ -1,7 +1,7 @@
 # Design: browser fragment processing in the readiness schedule
 
 Line numbers are at proxy `origin/main` `0fddd3a3`; re-locate by name.
-hls.js references are to the npm package `hls.js@1.7.4` (`src/`), the version in
+hls.js references are to the npm package `hls.js@1.7.5` (`src/`), the version in
 server `package-lock.json`.
 
 ## 1. Facts
@@ -54,28 +54,33 @@ server `package-lock.json`.
    clock as the fragment's `eventAgesMs`. No new page field is needed.
 6. A stream controller loads its next fragment only after the previous one is
    buffered (proposal, "Why", 2). The two stream controllers (main and audio)
-   are independent; they share the network.
+   each run this cycle for their own track and share the network. Whether the
+   page works on the picture and the sound at the same time is not given by
+   hls.js: it depends on the page and on the machine, which are unknown, so
+   neither parallel nor serial work is assumed (meta#260: "never invent
+   independence between audio/video").
 7. `predictPlaybackReadiness` today: `completion.at = deliveryAt + appendSeconds`
    with `appendSeconds = 0` (no caller supplies it), `scheduleTransfers` sets
    `trackFreeAt = deliveryAt`, `scheduleTail` bounds the suffix by
    `max(latestTrackFinish, link.finish(outputBits, deliveryStart))`.
 
-## 2. Measured processing of one fragment and of a track
+## 2. Measured processing of one fragment and of the stream
 
 New pure module `services/viewer/browser-processing.js`:
 
 ```js
 /**
- * @param {object | null} fragments - `fragmentService[track]` of the output's own track.
+ * @param {Array<object | null>} trackFragments - `fragmentService[track]` of each output track.
  * @param {object | null} appends - the whole `appendService` (`{ video, audio }`).
  * @returns {{ secondsPerByte: number, fragments: number, bytes: number, seconds: number }
  *   | { reason: "browser-processing-unmeasured" }}
  */
-export function browserProcessingOf(fragments, appends)
+export function browserProcessingOf(trackFragments, appends)
 ```
 
-For each sample `f` of `fragments.media.samples`, it is used only when all of
-these hold; otherwise it is skipped (no partial value):
+For each sample `f` of `trackFragments[t].media.samples` of every output track
+`t`, it is used only when all of these hold; otherwise it is skipped (no
+partial value):
 
 1. `f.bytes` is a positive safe integer; `f.fragmentId` is a non-empty string.
 2. `f.eventAgesMs.loadEnd`, `parseStart`, `parseEnd` and `bufferingEnd` are
@@ -92,7 +97,7 @@ these hold; otherwise it is skipped (no partial value):
    `executeMs` ≥ 0.
 
 Its processing is the time during which the page was parsing or appending it
-after its load ended: the length of the union of these age intervals, in ms
+after its load ended: these age intervals, in ms
 (ages grow into the past, so a later event has a smaller age; an interval is
 written `[later, earlier]` and is empty when `later ≥ earlier`):
 
@@ -101,28 +106,38 @@ load    = age.loadEnd
 parse   = [age.parseEnd, min(age.parseStart, load)]
 appends = for each append sample a of this load (3), in either buffer:
           [a.ageMs, min(a.ageMs + a.executeMs, load)]
-work(f) = length of the union of parse and appends
+work(f) = the intervals parse and appends
 ```
 
-The union counts each moment once (facts 4 and 5): an append that executes
-while the parse is still running, and appends to the picture and the sound
-buffer that execute at the same time (separate SourceBuffers work in
-parallel), are not added twice. A gap between intervals, such as an append's
+The stream's work is the length of the union of the intervals of every used
+fragment of every track. The union counts each moment once (facts 4 and 5): an
+append that executes while the parse is still running, appends to the picture
+and the sound buffer that execute at the same time, and work on a picture
+fragment while the page works on a sound fragment, are not added twice; work
+done one after the other is added. All samples are on one clock (fact 5), so
+whatever overlap of the picture's and the sound's work the machine allowed is
+in the measurement, and none is assumed (fact 6). Example: picture work
+100 ms, sound work 20 ms; done fully in parallel the union is 100 ms, done one
+after the other it is 120 ms. A gap between intervals, such as an append's
 wait in its buffer's queue or behind the picture (fact 2), is not counted.
 Every interval is clipped to start no earlier than the end of the load (fact
 3), and every append interval ends no later than `age.bufferingEnd` (3), so
-`work(f)` never exceeds `age.loadEnd - age.bufferingEnd`.
+one fragment's intervals lie within `[age.bufferingEnd, age.loadEnd]`.
 
 Cost: the page chooses how many samples it reports, and the forecast runs on
 every progress request, so the append samples are indexed by `fragmentId` once
 per call and each fragment reads only its own; the work is linear in the
-number of samples plus the sorting of each fragment's own intervals, never
-fragments × appends.
+number of samples plus one sort of the intervals, never fragments × appends.
 
-The track's result is `seconds = Σ work / 1000`, `bytes = Σ f.bytes`,
-`secondsPerByte = seconds / bytes`, `fragments` = number of used samples. With
-no used sample: `{ reason: "browser-processing-unmeasured" }`. When several
-media samples in `fragments` share one `fragmentId` (a fragment loaded again),
+The stream's result is `seconds` = the union length / 1000, `bytes = Σ f.bytes`
+over every track, `secondsPerByte = seconds / bytes`, `fragments` = number of
+used samples. When a track has no used sample (or there is no track, or no
+append report): `{ reason: "browser-processing-unmeasured" }` for the whole
+stream, because a rate from the other track alone would stand for a mix of
+bytes the page was not seen working on. `fragmentId` starts with the parent
+(`main` or `audio`, fact 1.3), so the two tracks' identities never collide.
+When several media samples of one track share one `fragmentId` (a fragment
+loaded again),
 none of them is used: the append samples join by `fragmentId` only, so which
 appends belong to which load is not shown, and charging all of them to each
 load would count the same append twice.
@@ -130,6 +145,16 @@ load would count the same append twice.
 This is total work over total bytes, the same aggregation the encoder rate uses
 (`summarizeRate`, work over working time), so one large or one small fragment
 does not weigh more than its bytes.
+
+Stated limit: the page keeps each sample set for 30 s by its own clock
+(fact 1), and the proxy does not know that window. A fragment whose sample is
+still kept while one of its appends has already left the window is measured
+without that append. An append can end before its fragment's sample is
+recorded at `FRAG_PARSED` (fact 4), and a track loads its next fragment only
+after the previous one is buffered (fact 6), so this can only happen to the
+oldest fragment of each track in a report, and only lowers that fragment's
+work; detecting it would need the window length or a horizon that
+would also drop the first fragment of a fresh report, so it is not corrected.
 
 ## 3. Schedule
 
@@ -146,42 +171,56 @@ reads 0 because no test sets it).
 
 ### 3.2 Near window
 
-In `predictPlaybackReadiness`, each `trackState` entry gets
-`browser = browserProcessingOf(track.fragmentService, track.browserAppends)`.
+In `predictPlaybackReadiness`, one
+`browser = browserProcessingOf(tracks.map(t => t.fragmentService), browserAppends)`
+for the stream (every track carries the same `browserAppends`).
 
 Each transfer job gets `browserSeconds = sizeBits / 8 × browser.secondsPerByte`
-when measured, else 0. In `scheduleTransfers`:
+when measured, else 0. In `scheduleTransfers` the page's processing is one
+queue for every track:
 
 ```
 deliveryAt   = link.finish(sizeBits, max(linkFreeAt, max(readyAt, trackFreeAt[track])))
-completionAt = deliveryAt + browserSeconds
+completionAt = max(deliveryAt, browserFreeAt) + browserSeconds
 linkFreeAt   = deliveryAt                 // the link is free during processing
+browserFreeAt = completionAt              // one queue at the rate measured over both tracks
 trackFreeAt[track] = completionAt         // hls.js asks for the next fragment after buffering
 ```
+
+The rate already holds the overlap the machine allowed (§2), so one queue
+gives back the measured busy time for the same byte mix; a queue per track
+would add that overlap a second time, as if the page always worked on both
+tracks in parallel.
 
 `completions[].at = completionAt` (replacing `deliveryAt + appendSeconds`);
 the continuity constraint on delivery is unchanged in form.
 
 ### 3.3 Suffix
 
-In `scheduleTail`, for each track with a measured rate and output bits
+In `scheduleTail`, with a measured rate `r` and each track's output bits
 `bits_t = bitsPerMediaSecond × (end - deliveryStart)` (the same per-track term
-summed into `outputBits` today), the track cannot finish before
+summed into `outputBits` today), the suffix cannot be in the page before
 
 ```
-trackDone_t = link.finish(bits_t, deliveryStart') + bits_t / 8 × secondsPerByte_t
+trackDone_t = link.finish(bits_t, deliveryStart') + bits_t / 8 × r
+queueDone   = deliveryStart' + outputBits / 8 × r
+processedAt = max(queueDone, max_t trackDone_t)
 ```
 
 where `deliveryStart'` is the same start the aggregate link term uses. A track's
 transfers and its processing alternate (fact 6), so its own transfer time at
 the full link rate plus its own processing time is a lower bound on its
-completion. `completedAt = max(latestTrackFinish, deliveryAt, max_t trackDone_t)`.
+completion; and the one processing queue (§3.2) cannot finish every track's
+bits sooner than their total processing from the delivery start.
+`completedAt = max(latestTrackFinish, deliveryAt, processedAt)`; unmeasured,
+`processedAt` is not a bound.
 
 ### 3.4 First required stages
 
 For the first required fragment of each track: `browserProcessingSeconds` =
-its `browserSeconds` and `completionSeconds = deliveryCompleteSeconds +
-browserProcessingSeconds` when the track is measured; otherwise
+its `browserSeconds` and `completionSeconds` = its `completionAt` (its delivery,
+any wait behind the other track's processing, then its own processing) when
+the stream is measured; otherwise
 `browserProcessingSeconds: null`, `browserProcessingReason:
 "browser-processing-unmeasured"`, `completionSeconds: null`. The fields
 `appendSeconds` and `appendReason` are replaced by these two;
@@ -191,8 +230,8 @@ null with their reasons (those separate distributions are still not used), and
 
 ### 3.5 Result and log
 
-The result of a computed forecast carries `browserProcessing: [{ track,
-secondsPerByte, fragments }` or `{ track, reason }]` in track order. The
+The result of a computed forecast carries `browserProcessing: { secondsPerByte,
+fragments, bytes }` or `{ reason }` for the stream. The
 readiness log line (`playback readiness <session> …`) prints it as part of the
 forecast. The answer to the page carries it too, as `playbackReadiness.browserProcessing`
 (`ViewerRequests` removes only `firstRequiredStages` before answering); the page

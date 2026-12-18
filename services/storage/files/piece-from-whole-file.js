@@ -35,17 +35,22 @@ import fs from "node:fs/promises";
  * @param {Array<{ offset: number, length: number }>} params.files - The
  *   torrent's files in order, as it lays them out.
  * @param {(fileIndex: number) => { path: string, length: number } | null} params.wholeFileAt
+ * @param {(params: { index: number, fileOffset: number, fileLength: number, pieceLength: number }) => { start: number, end: number } | null} params.pieceSpan
+ *   - Where the piece lies in the torrent, half-open (`pieceSpanInFile` of
+ *   `torrent/demand/pieces.js`, which storage cannot import, so the caller passes it).
+ *   Null when the piece is not in the torrent.
  * @returns {Promise<Buffer | null>}
  */
-export async function pieceFromWholeFiles({ index, pieceLength, length, files, wholeFileAt }) {
+export async function pieceFromWholeFiles({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) {
   if (!Array.isArray(files) || files.length === 0 || !(pieceLength > 0)) {
     return null;
   }
-  const pieceStart = index * pieceLength;
-  const pieceEnd = Math.min(pieceStart + pieceLength, length) - 1;
-  if (pieceStart > pieceEnd) {
+  const span = pieceSpan({ index, fileOffset: 0, fileLength: length, pieceLength });
+  if (!span) {
     return null;
   }
+  const pieceStart = span.start;
+  const pieceEnd = span.end - 1;
   const piece = Buffer.allocUnsafe(pieceEnd - pieceStart + 1);
   let filled = 0;
   for (const [fileIndex, file] of files.entries()) {
@@ -89,17 +94,22 @@ export async function pieceFromWholeFiles({ index, pieceLength, length, files, w
  * @param {number} params.length
  * @param {Array<{ offset: number, length: number }>} params.files
  * @param {(fileIndex: number) => { path: string, length: number } | null} params.wholeFileAt
+ * @param {(params: { index: number, fileOffset: number, fileLength: number, pieceLength: number }) => { start: number, end: number } | null} params.pieceSpan
+ *   - Where the piece lies in the torrent, half-open (`pieceSpanInFile` of
+ *   `torrent/demand/pieces.js`, which storage cannot import, so the caller passes it).
+ *   Null when the piece is not in the torrent.
  * @returns {boolean}
  */
-export function pieceIsInWholeFiles({ index, pieceLength, length, files, wholeFileAt }) {
+export function pieceIsInWholeFiles({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) {
   if (!Array.isArray(files) || files.length === 0 || !(pieceLength > 0)) {
     return false;
   }
-  const pieceStart = index * pieceLength;
-  const pieceEnd = Math.min(pieceStart + pieceLength, length) - 1;
-  if (pieceStart > pieceEnd) {
+  const span = pieceSpan({ index, fileOffset: 0, fileLength: length, pieceLength });
+  if (!span) {
     return false;
   }
+  const pieceStart = span.start;
+  const pieceEnd = span.end - 1;
   let covered = 0;
   for (const [fileIndex, file] of files.entries()) {
     const fileStart = Number(file?.offset ?? 0);

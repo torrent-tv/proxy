@@ -99,7 +99,7 @@ test("the scan skips the owner and reports an exemption that matches no line as 
   assert.deepEqual(elsewhere.refused, ["x.js:1: const a = index * pieceLength;"], "an exemption of another file allows nothing here");
 });
 
-test("no file under services or utils converts bytes to pieces outside pieces.js and the named exemptions", { todo: "AC-2" }, () => {
+test("no file under services or utils converts bytes to pieces outside pieces.js and the named exemptions", () => {
   const sources = [...jsFilesUnder("services"), ...jsFilesUnder("utils")].map(file => ({
     file: path.relative(process.cwd(), file).split(path.sep).join("/"),
     text: readFileSync(file, "utf8")

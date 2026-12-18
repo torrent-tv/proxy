@@ -27,7 +27,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
-import { pieceStart, pieceEnd } from "../demand/pieces.js";
+import { pieceSpanInFile, pieceStart, pieceEnd } from "../demand/pieces.js";
 import { createSendStream } from "./channel.js";
 import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
@@ -1142,7 +1142,8 @@ pool.buildStoresWith({
       pieceLength,
       length,
       files,
-      wholeFileAt: (fileIndex) => completedFiles.find(infoHashOf(files), fileIndex)
+      wholeFileAt: (fileIndex) => completedFiles.find(infoHashOf(files), fileIndex),
+      pieceSpan: pieceSpanInFile
     }),
   isPieceElsewhere: ({ index, pieceLength, length, files }) =>
     pieceIsInWholeFiles({
@@ -1150,7 +1151,8 @@ pool.buildStoresWith({
       pieceLength,
       length,
       files,
-      wholeFileAt: (fileIndex) => completedFiles.find(infoHashOf(files), fileIndex)
+      wholeFileAt: (fileIndex) => completedFiles.find(infoHashOf(files), fileIndex),
+      pieceSpan: pieceSpanInFile
     })
 });
 void completedFiles.adopt(() => null).then((adopted) => {

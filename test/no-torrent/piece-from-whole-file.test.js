@@ -14,8 +14,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pieceFromWholeFiles, pieceIsInWholeFiles } from "../../services/storage/files/piece-from-whole-file.js";
+import * as pieces from "../../services/torrent/demand/pieces.js";
 
 const PIECE = 16;
+
+/** The piece geometry the torrent component hands storage; storage does not import it. */
+const pieceSpan = pieces.pieceSpanInFile;
 
 /**
  * Two files laid end to end, as a torrent lays them out, with a piece straddling
@@ -56,7 +60,7 @@ test("a piece inside one file comes back byte for byte", async () => {
       pieceLength: PIECE,
       length,
       files,
-      wholeFileAt: holds(root, [0, 1])
+      wholeFileAt: holds(root, [0, 1]), pieceSpan
     });
     assert.deepEqual(piece, bytes.subarray(0, PIECE));
   } finally {
@@ -74,7 +78,7 @@ test("a piece straddling two files is stitched from both", async () => {
       pieceLength: PIECE,
       length,
       files,
-      wholeFileAt: holds(root, [0, 1])
+      wholeFileAt: holds(root, [0, 1]), pieceSpan
     });
     assert.deepEqual(piece, bytes.subarray(PIECE, PIECE * 2));
   } finally {
@@ -91,7 +95,7 @@ test("the last piece is read to the end of the torrent and no further", async ()
       pieceLength: PIECE,
       length,
       files,
-      wholeFileAt: holds(root, [0, 1])
+      wholeFileAt: holds(root, [0, 1]), pieceSpan
     });
     assert.equal(piece.length, 12);
     assert.deepEqual(piece, bytes.subarray(32));
@@ -110,19 +114,49 @@ test("a piece any part of which is not held whole is refused, not half read", as
       pieceLength: PIECE,
       length,
       files,
-      wholeFileAt: holds(root, [0])
+      wholeFileAt: holds(root, [0]), pieceSpan
     });
     assert.equal(piece, null);
     assert.equal(
-      pieceIsInWholeFiles({ index: 1, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0]) }),
+      pieceIsInWholeFiles({ index: 1, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0]), pieceSpan }),
       false
     );
     // And one wholly inside the file that IS held is both readable and known to
     // be a duplicate of what is on the spill.
     assert.equal(
-      pieceIsInWholeFiles({ index: 0, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0]) }),
+      pieceIsInWholeFiles({ index: 0, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0]), pieceSpan }),
       true
     );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("the span of a piece comes from the function the caller passes, asked for the whole torrent", { todo: "AC-2" }, async () => {
+  const { root, files, length, bytes } = await twoFiles();
+  try {
+    const asked = [];
+    // A span of the first 8 bytes of piece 0: the piece read is what the span says.
+    const narrow = request => {
+      asked.push(request);
+      return { start: 0, end: 8 };
+    };
+    const args = { index: 0, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0, 1]), pieceSpan: narrow };
+    assert.deepEqual(await pieceFromWholeFiles(args), bytes.subarray(0, 8));
+    assert.equal(pieceIsInWholeFiles(args), true);
+    assert.deepEqual(asked[0], { index: 0, fileOffset: 0, fileLength: length, pieceLength: PIECE });
+    assert.equal(asked.length, 2);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("a piece the span function does not place in the torrent is not read and not known", { todo: "AC-2" }, async () => {
+  const { root, files, length } = await twoFiles();
+  try {
+    const args = { index: 0, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0, 1]), pieceSpan: () => null };
+    assert.equal(await pieceFromWholeFiles(args), null);
+    assert.equal(pieceIsInWholeFiles(args), false);
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }

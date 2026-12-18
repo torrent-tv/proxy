@@ -177,7 +177,9 @@ is half-open `[start, end)`. Bad geometry (non-finite, negative, non-integer whe
    `matroska-clusters.js :553` (`mergeIntervals`) call it with their tuples. `Window.unionOf` becomes a
    call to `unionInclusiveBy(ranges, "byteStart", "byteEnd")` and stays exported (test and
    `DemandRegister` use it).
-3. Layer decision (needs coordinator acknowledgment; it departs from the issue's "gets it passed in"):
+3. Layer decision (accepted by the coordinator 2026-12-18; it departs from the issue's "gets it passed in",
+   which is analysis text, not an owner decision; the media rule's message, which says a container's four
+   functions are its whole outside world, is amended to name the one pure `utils/` file it may import):
    `demand/**` and `media/container/**` cannot import `utils/`, and passing the function down
    (`ContainerFactory.create` params to seven container constructors, `PacketIndex`, `matroska-clusters`;
    `DemandRegister`, built in `download/registry.js:164` and in ten tests with no arguments) costs a new
@@ -186,9 +188,7 @@ is half-open `[start, end)`. Bad geometry (non-finite, negative, non-integer whe
    (`median.js`, `clamp.js`) in its rule. So: add `!../../../utils/byte-ranges.js` to a `demand/**` rule of
    its own (the shared override also covers `viewer/**` and `encode/output/**`, which must not get it) and
    to the `media/container/**, tracks/**` rule, each with the reason in the message; `docs/layout.md:218` names
-   `utils/byte-ranges.js`. If the coordinator rejects this, the issue's route is the fallback: a `unionInclusive`
-   function in the params of `ContainerFactory.create` and an option of `DemandRegister`, with a default
-   supplied by `registry.js` (not by `Window.js`).
+   `utils/byte-ranges.js`.
 4. Not changed: `SwarmSelection.js:112-118` and `supply-margin.js:178-193` (fact 6).
 
 ## Bitfield or held

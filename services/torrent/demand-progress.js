@@ -1,3 +1,5 @@
+import { piecesOf, pieceSpanInFile } from "./demand/pieces.js";
+
 /** Count exact wanted bytes and their available residence without a read window. */
 export function demandProgress({ windows, file, pieceLength, locationOf }) {
   if (!Number.isSafeInteger(pieceLength) || pieceLength <= 0 || typeof locationOf !== "function") return null;
@@ -13,12 +15,13 @@ export function demandProgress({ windows, file, pieceLength, locationOf }) {
   let totalBytes = 0, downloadedBytes = 0;
   for (const [from, to] of ranges) {
     totalBytes += to - from + 1;
-    const first = Math.floor((file.offset + from) / pieceLength), last = Math.floor((file.offset + to) / pieceLength);
-    for (let index = first; index <= last; index++) {
+    const pieces = piecesOf({ fileOffset: file.offset, byteStart: from, byteEnd: to, pieceLength });
+    if (!pieces) continue;
+    for (let index = pieces.from; index <= pieces.to; index++) {
       if (locationOf(index) === "missing") continue;
-      const start = Math.max(from, index * pieceLength - file.offset);
-      const end = Math.min(to, (index + 1) * pieceLength - file.offset - 1);
-      downloadedBytes += end - start + 1;
+      const span = pieceSpanInFile({ index, fileOffset: file.offset, fileLength: file.length, pieceLength });
+      if (!span) break;
+      downloadedBytes += Math.min(to + 1, span.end) - Math.max(from, span.start);
     }
   }
   return { totalBytes, downloadedBytes };

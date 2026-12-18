@@ -132,7 +132,7 @@ test("a piece any part of which is not held whole is refused, not half read", as
   }
 });
 
-test("the span of a piece comes from the function the caller passes, asked for the whole torrent", { todo: "AC-2" }, async () => {
+test("the span of a piece comes from the function the caller passes, asked for the whole torrent", async () => {
   const { root, files, length, bytes } = await twoFiles();
   try {
     const asked = [];
@@ -151,7 +151,7 @@ test("the span of a piece comes from the function the caller passes, asked for t
   }
 });
 
-test("a piece the span function does not place in the torrent is not read and not known", { todo: "AC-2" }, async () => {
+test("a piece the span function does not place in the torrent is not read and not known", async () => {
   const { root, files, length } = await twoFiles();
   try {
     const args = { index: 0, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0, 1]), pieceSpan: () => null };

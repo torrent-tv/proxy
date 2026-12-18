@@ -1,3 +1,5 @@
+import { unionInclusive } from "../../utils/byte-ranges.js";
+
 /** The one conversion of a source interval into complete decode input. */
 export class SegmentInputs {
   #index;
@@ -23,7 +25,7 @@ export class SegmentInputs {
       ranges.push(...input.ranges);
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };
-    return { kind: "result", from, to, tracks: packets, ranges: unionRanges(ranges) };
+    return { kind: "result", from, to, tracks: packets, ranges: unionInclusive(ranges) };
   }
 
   downloadZones(zones) {
@@ -37,13 +39,3 @@ export class SegmentInputs {
   }
 }
 
-function unionRanges(ranges) {
-  const ordered = ranges.map(range => [...range]).sort((a, b) => a[0] - b[0]);
-  const result = [];
-  for (const [start, end] of ordered) {
-    const previous = result.at(-1);
-    if (previous && start <= previous[1] + 1) previous[1] = Math.max(previous[1], end);
-    else result.push([start, end]);
-  }
-  return result;
-}

@@ -1,3 +1,4 @@
+import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { PacketRecords } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
@@ -298,17 +299,10 @@ function validatePacket(packet) {
 
 /** Inclusive byte ranges, merged without filling gaps between separate packets. */
 function normalizeRanges(ranges) {
-  const ordered = ranges.map(([start, end]) => {
+  for (const [start, end] of ranges) {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
       throw new TypeError("Invalid packet byte range.");
     }
-    return [start, end];
-  }).sort((left, right) => left[0] - right[0]);
-  const result = [];
-  for (const range of ordered) {
-    const previous = result[result.length - 1];
-    if (previous && range[0] <= previous[1] + 1) previous[1] = Math.max(previous[1], range[1]);
-    else result.push(range);
   }
-  return result;
+  return unionInclusive(ranges);
 }

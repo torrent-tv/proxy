@@ -12,6 +12,8 @@
  * `pieces.js`.
  */
 
+import { unionInclusiveBy } from "../../../utils/byte-ranges.js";
+
 /**
  * A range of one file that somebody says they will need.
  */
@@ -112,18 +114,5 @@ export class Window {
  * @returns {Array<{ byteStart: number, byteEnd: number }>}
  */
 export function unionOf(ranges) {
-  const sorted = [...ranges].sort((left, right) => left.byteStart - right.byteStart);
-  /** @type {Array<{ byteStart: number, byteEnd: number }>} */
-  const merged = [];
-  for (const range of sorted) {
-    const last = merged[merged.length - 1];
-    // `+ 1` because ranges are inclusive: 0-99 and 100-199 are one run of 200
-    // bytes, not two runs with nothing between them.
-    if (last && range.byteStart <= last.byteEnd + 1) {
-      last.byteEnd = Math.max(last.byteEnd, range.byteEnd);
-      continue;
-    }
-    merged.push({ byteStart: range.byteStart, byteEnd: range.byteEnd });
-  }
-  return merged;
+  return unionInclusiveBy(ranges, "byteStart", "byteEnd");
 }

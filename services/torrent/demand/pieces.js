@@ -14,7 +14,8 @@
  *
  * Conventions. A byte offset is torrent-absolute unless its name says it is
  * relative to a file. A piece index is an integer. An end named `byteEnd` is
- * inclusive; an end named `end` is half-open, `[start, end)`. Each caller keeps
+ * inclusive, except in `piecesOfHalfOpen`, whose `byteEnd` is one past the last
+ * byte; an end named `end` is half-open, `[start, end)`. Each caller keeps
  * the convention of its own data and picks the function that matches it. The
  * functions taking an object return null for bad geometry; the scalars
  * (`pieceAt`, `pieceStart`, `pieceEnd`) check nothing and allocate nothing,

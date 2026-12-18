@@ -105,32 +105,32 @@ async function readinessFor(t, id, options) {
   return (await parts.viewerRequests.getSessionProgress(session.id, "viewer-one")).playbackReadiness;
 }
 
-test("the page's whole append report measures the processing of the track it watches",
+test("the page's whole append report measures the processing of the stream it watches",
   { timeout: 10_000 }, async (t) => {
     const readiness = await readinessFor(t, "aaaaaaaabbbbcccc");
 
-    assert.equal(readiness.browserProcessing?.length, 1);
-    assert.equal(readiness.browserProcessing[0].fragments, 1);
+    assert.equal(readiness.browserProcessing?.fragments, 1);
+    assert.equal(readiness.browserProcessing.bytes, 1000);
     // Both buffers' appends of the fragment: 10 + max(20, 40) ms over 1000 bytes.
-    assert.ok(Math.abs(readiness.browserProcessing[0].secondsPerByte - 5e-5) < 1e-12,
-      `${readiness.browserProcessing[0].secondsPerByte} seconds per byte`);
+    assert.ok(Math.abs(readiness.browserProcessing.secondsPerByte - 5e-5) < 1e-12,
+      `${readiness.browserProcessing.secondsPerByte} seconds per byte`);
   });
 
 test("samples the page measured for another output measure nothing", { timeout: 10_000 },
   async (t) => {
     const readiness = await readinessFor(t, "bbbbbbbbccccdddd", { appendSessionId: "another-output" });
 
-    assert.deepEqual(readiness.browserProcessing?.map(entry => entry.reason), ["browser-processing-unmeasured"]);
+    assert.deepEqual(readiness.browserProcessing, { reason: "browser-processing-unmeasured" });
   });
 
 test("samples of a report whose buffer capture is not valid measure nothing", { timeout: 10_000 },
   async (t) => {
     const readiness = await readinessFor(t, "ccccccccddddeeee", { bufferValidity: "unknown" });
 
-    assert.deepEqual(readiness.browserProcessing?.map(entry => entry.reason), ["browser-processing-unmeasured"]);
+    assert.deepEqual(readiness.browserProcessing, { reason: "browser-processing-unmeasured" });
   });
 
-test("the readiness log line states each track's processing rate and sample count",
+test("the readiness log line states the stream's processing rate and sample count",
   { timeout: 10_000 }, async (t) => {
     const lines = [];
     const originalInfo = logger.info;
@@ -142,6 +142,6 @@ test("the readiness log line states each track's processing rate and sample coun
     const line = lines.find(message => message.startsWith("playback readiness "));
     assert.ok(line, "a readiness line is logged");
     const stated = JSON.parse(line.slice(line.indexOf("{")));
-    assert.equal(stated.browserProcessing?.[0]?.fragments, 1);
-    assert.ok(Math.abs(stated.browserProcessing[0].secondsPerByte - 5e-5) < 1e-12);
+    assert.equal(stated.browserProcessing?.fragments, 1);
+    assert.ok(Math.abs(stated.browserProcessing.secondsPerByte - 5e-5) < 1e-12);
   });

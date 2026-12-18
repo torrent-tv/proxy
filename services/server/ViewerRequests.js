@@ -1037,8 +1037,8 @@ export class ViewerRequests {
         clientRanges: bufferCaptureValid ? viewerReading?.bufferedRanges?.[output === session ? "video" : "audio"] ??
           viewerReading?.bufferedRanges?.media : null,
         // Browser-observed append and fragment-parse samples. The forecast
-        // measures the page's processing of this track's fragments from its
-        // fragment samples and the page's whole append report
+        // measures the page's processing of the stream's fragments from every
+        // track's fragment samples and the page's whole append report
         // (`browserAppends`): a muxed fragment appends to both buffers, so
         // this track's buffer alone does not hold all its appends.
         appendService: bufferCaptureValid && viewerReading?.appendSessionId === session.id && viewerReading?.appendService?.[trackName]

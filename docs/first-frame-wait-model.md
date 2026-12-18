@@ -377,16 +377,17 @@ orchestration. The torrent runs in one worker thread
    cost; per-track processing at the track's measured rate, tracks in
    parallel and each serial in itself, a segment starting only when its whole
    input is held; delivery on one link queue (`transferFinish`); and the
-   page's processing of each fragment (the union of its B8 parse and its B12
-   append execute spans in every SourceBuffer, after its load ended, so
-   overlapping spans count once; an append that ended after the fragment was
-   buffered belongs to a later load and is left out), charged as
-   its bytes times the track's rate measured from the page's own samples
-   (`browserProcessingOf`, fed by `ViewerRequests` with the track's fragment
-   samples and the page's whole append report). A track's next transfer
-   starts only when the previous fragment is processed; the link serves the
-   other track meanwhile. A track without a usable sample is charged nothing
-   and named `browser-processing-unmeasured`. The single link queue is the
+   page's processing of each fragment (the union of the B8 parse and the B12
+   append execute spans in every SourceBuffer of every fragment of every
+   track, each after its fragment's load ended, so overlapping spans count
+   once; an append that ended after the fragment was buffered belongs to a
+   later load and is left out), charged as its bytes times the stream's rate
+   measured from the page's own samples (`browserProcessingOf`, fed by
+   `ViewerRequests` with every track's fragment samples and the page's whole
+   append report), in one processing queue for every track. A track's next
+   transfer starts only when the previous fragment is processed; the link
+   serves the other track meanwhile. Without a usable sample for every track
+   nothing is charged and the stream is named `browser-processing-unmeasured`. The single link queue is the
    calculation's assumption about R5.m, not an established property of it. The delay is the largest
    lateness of a production or delivery against the media already ahead of
    it, over the near window and the tail to the end of the film.
@@ -851,7 +852,7 @@ accurate.
 | Source-piece service | Missing source ranges needed by a segment | `rate.finish(bytes, availableAt)` on one modeled source service, using explicit piece arrivals before a measured rate | Field28: GET for audio segment 115 waited 7,598 ms; send took 21 ms | The forecast's relevant segment arrival was included in the 3.675 s first-required value, but no per-piece completion snapshot was logged | The observable end-to-end source/output wait is measured; source piece arrival and input readiness are not separately joined to this segment. |
 | Encoder admission and production | Start the actual required run, hand it input, produce and publish the segment | Per-track run-start queue and rate curve; no allocation of CPU/encoder capacity across concurrent outputs/sessions | Field28: audio run 115 requested at +5.577 s and started at +5.691 s; audio segment response completed at +8.159 s from seek | The model treated the required segment as completing at +4.586 s from seek | The model omits shared proxy encoder contention and does not expose a same-segment admission/input/publication prediction chain. Correct this before rating the stage stable. |
 | Client-link delivery | Transfer required output bytes to the browser | One `link.finish(sizeBits, time)` queue shared by all modeled jobs | Field28 audio transfer: 21 ms; video segment: 2,217 ms send after 1,730 ms fetch | Link contribution is embedded in `firstRequiredSegmentsSeconds`; not logged separately in the per-stage forecast | Observed spans exist, but per-track forecast contribution is not saved. Link queue assumption and concurrent channel use remain unvalidated. |
-| Browser append, readiness, playback and presentation | Remux, append, metadata, readiness polling/release, `play()`, decoded audio and moving-frame confirmation | Each media fragment's B8 parse and B12 append execution enter as one processing term, the fragment's bytes times the track's rate measured from the page's samples (`browserProcessingOf`); B9–B11 and C1–C7 are not represented in the numeric segment estimate | Field28: readiness `ready=true` at +10.760 s; `playing` at +11.006 s; advancing `timeupdate` at +11.220 s | No complete predicted completion for these actions | These actions are measured in browser/proxy traces but omitted from the end-to-end formula. Add them as causal dependencies; do not infer their time from segment delivery. |
+| Browser append, readiness, playback and presentation | Remux, append, metadata, readiness polling/release, `play()`, decoded audio and moving-frame confirmation | Each media fragment's B8 parse and B12 append execution enter as one processing term, the fragment's bytes times the stream's rate measured from the page's samples of every track together, in one processing queue for every track (`browserProcessingOf`); B9–B11 and C1–C7 are not represented in the numeric segment estimate | Field28: readiness `ready=true` at +10.760 s; `playing` at +11.006 s; advancing `timeupdate` at +11.220 s | No complete predicted completion for these actions | These actions are measured in browser/proxy traces but omitted from the end-to-end formula. Add them as causal dependencies; do not infer their time from segment delivery. |
 
 The atomic inventory in 8.1 gives the row-level description, logging boundary,
 and a real-session example where one was captured. Later captures now measure
@@ -928,13 +929,18 @@ and init/media data. Recent per-operation byte/time samples are retained with
 their age relative to the snapshot. The browser also reports per-fragment
 network payload bytes, media start time and elapsed time from full fragment
 load through parse.
-These are observation inputs only. A mean append duration is not used as a
-forecast: the model needs a validated mapping from fragment work to append
-operations and joint service observations before it can price that stage.
+A mean append duration is not used as a forecast: an append's elapsed time
+includes its queue and block wait. The forecast prices the stage from the
+joint observation instead (section 7, item 2): the page's busy time on parse
+and append execution (`executeMs`) over every track together, per byte,
+charged in one processing queue for every track, so the overlap of the
+picture's and the sound's work the machine allowed is measured, not assumed.
 For an unbuffered first required segment, the diagnostic records browser
 load-to-parse and append-request-to-acknowledgement as separate unknown
-predecessors with explicit reasons. The event intervals describe completed
-work; they do not supply a distribution for future work. A segment already in
+predecessors with explicit reasons, beside the processing term
+(`browserProcessingSeconds`, or `browserProcessingReason`). Those two event
+intervals describe completed work; they do not supply a distribution for
+future work. A segment already in
 the browser buffer has zero remaining work for these stages.
 The append interval starts when HLS.js emits the append request and ends at
 its acknowledgement; it includes any queue delay before the browser completes
@@ -945,10 +951,11 @@ transmux operation span; the second covers buffer append work through the
 fragment's buffered event. They retain fragment identity and media start time
 for paired prediction evidence. Each boundary is sent as its age at the report
 snapshot on the same browser monotonic clock, preserving overlap with network
-load. They remain completed-work observations until a process-based conditional
-distribution and shared-resource model are available.
-Shared browser work and service uncertainty remain outside the numeric
-first-frame estimate.
+load. Apart from the processing term above, they remain completed-work
+observations until a process-based conditional distribution and
+shared-resource model are available.
+Browser work other than fragment parse and append (B9–B11, C1–C7) and service
+uncertainty remain outside the numeric first-frame estimate.
 See the audit for the target Mermaid graph and step-by-step Luna High plan.
 
 ## 9. Seek, soundtrack and quality change

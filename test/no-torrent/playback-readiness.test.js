@@ -1298,9 +1298,10 @@ test("a forecast time already past does not make missing bytes held", () => {
 
 // THE BROWSER'S PROCESSING OF EACH FRAGMENT (torrent-tv/meta#260). The page
 // reports, per track, its fragment samples (`fragmentService[track]`) and, for
-// the whole page, its append samples (`appendService`); the forecast charges
-// each fragment its bytes times the track's measured seconds per byte after
-// its delivery, and the track's next request waits for it.
+// the whole page, its append samples (`appendService`); the forecast measures
+// one rate, the page's busy time over the bytes of every track together, and
+// charges each fragment its bytes at that rate in one processing queue for
+// every track, after its delivery; the track's next request waits for it.
 
 const UNMEASURED_PROCESSING = "browser-processing-unmeasured";
 
@@ -1321,6 +1322,27 @@ function browserSamples(bytes, workMs, { usable = true } = {}) {
       fragmentSequence: 99, partIndex: null, fragmentStartSeconds: 396, executeMs: workMs / 2 }] } },
     audio: { init: empty, media: empty } }
   };
+}
+
+/**
+ * The page's samples of one buffered picture fragment and one buffered sound
+ * fragment of `bytes` each, whose work took `workMs` each, one after the
+ * other: picture over the ages [0, workMs], sound over [2 workMs, 3 workMs].
+ * The stream's rate is `workMs / bytes` ms per byte.
+ */
+function pairedSamples(bytes, workMs) {
+  const picture = browserSamples(bytes, workMs);
+  const fragmentId = "audio:0:0:99:396:";
+  const empty = { samples: [] };
+  const browserAppends = { video: picture.browserAppends.video, audio: { init: empty, media: { samples: [{ bytes,
+    elapsedMs: workMs, ageMs: 2 * workMs, fragmentId, fragmentSequence: 99, partIndex: null,
+    fragmentStartSeconds: 396, executeMs: workMs / 2 }] } } };
+  const sound = { init: empty, media: { samples: [{ bytes, elapsedMs: workMs, ageMs: 2 * workMs, fragmentId,
+    fragmentSequence: 99, partIndex: null, fragmentStartSeconds: 396,
+    eventAgesMs: { loadEnd: 3 * workMs, parseStart: 3 * workMs, parseEnd: 2.5 * workMs,
+      bufferingEnd: 2 * workMs } }] } };
+  return { picture: { fragmentService: picture.fragmentService, browserAppends },
+    sound: { fragmentService: sound, browserAppends } };
 }
 
 /** One track of ready one-second pieces of `bytes` each over a link of 8 bit/s: one second per byte. */
@@ -1387,15 +1409,42 @@ test("the start delay counts each fragment's processing before the next request"
 });
 
 test("the other track uses the link while a fragment is processed", () => {
-  const samples = browserSamples(2, 1000);
-  const picture = readyTrack("video", 1, 1, samples);
-  const sound = readyTrack("audio", 1, 1, { fragmentService: { init: { samples: [] }, media: { samples: [] } },
-    browserAppends: samples.browserAppends });
+  const samples = pairedSamples(2, 1000);
+  const picture = readyTrack("video", 1, 1, samples.picture);
+  const sound = readyTrack("audio", 1, 1, samples.sound);
 
   const [video, audio] = predictPlaybackReadiness(readyFilm([picture, sound])).firstRequiredStages;
 
   near(video.completionSeconds, 1.5, "the picture is processed for 0.5 s after its delivery at 1 s");
   near(audio.deliveryCompleteSeconds, 2, "the sound is delivered right after the picture, not after its processing");
+});
+
+test("the page processes the tracks' fragments in one queue at the rate measured over both", () => {
+  // 2 s per byte over both tracks. The picture's byte is delivered at 1 s and
+  // processed 1 -> 3 s; the sound's byte is delivered at 2 s and waits for the
+  // picture: processed 3 -> 5 s, not 2 -> 4 s as if the page worked on both
+  // at once beyond what the rate already holds.
+  const samples = pairedSamples(1, 2000);
+  const [video, audio] = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.picture),
+    readyTrack("audio", 1, 1, samples.sound)])).firstRequiredStages;
+
+  near(video.completionSeconds, 3, "picture");
+  near(audio.deliveryCompleteSeconds, 2, "sound delivered");
+  near(audio.browserProcessingSeconds, 2, "sound processing");
+  near(audio.completionSeconds, 5, "sound completion");
+});
+
+test("a track without a usable sample leaves the stream unmeasured", () => {
+  // The picture alone is measured; the rate would stand for its bytes only.
+  const samples = browserSamples(2, 1000);
+  const sound = { fragmentService: { init: { samples: [] }, media: { samples: [] } },
+    browserAppends: samples.browserAppends };
+  const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples),
+    readyTrack("audio", 1, 1, sound)]));
+
+  assert.deepEqual(forecast.browserProcessing, { reason: UNMEASURED_PROCESSING });
+  assert.equal(forecast.firstRequiredStages[0].completionSeconds, null);
+  assert.equal(forecast.firstRequiredStages[1].browserProcessingReason, UNMEASURED_PROCESSING);
 });
 
 function unmeasuredFilm(samples) {
@@ -1404,23 +1453,21 @@ function unmeasuredFilm(samples) {
   return readyFilm([readyTrack("video", 2, 1, samples), readyTrack("audio", 2, 1, samples.browserAppends ? sound : {})]);
 }
 
-test("without a usable sample the forecast charges nothing and names each track unmeasured",
+test("without a usable sample the forecast charges nothing and names the stream unmeasured",
   () => {
     const unusable = predictPlaybackReadiness(unmeasuredFilm(browserSamples(2, 1000, { usable: false })));
     const absent = predictPlaybackReadiness(unmeasuredFilm({}));
 
     assert.equal(unusable.delaySeconds, absent.delaySeconds);
     assert.equal(unusable.reason, absent.reason);
-    assert.deepEqual(unusable.browserProcessing, [
-      { track: "video", reason: UNMEASURED_PROCESSING }, { track: "audio", reason: UNMEASURED_PROCESSING }]);
+    assert.deepEqual(unusable.browserProcessing, { reason: UNMEASURED_PROCESSING });
   });
 
-test("before the page has buffered a fragment every track is named unmeasured", () => {
+test("before the page has buffered a fragment the stream is named unmeasured", () => {
   const forecast = predictPlaybackReadiness(unmeasuredFilm({}));
 
   assert.equal(forecast.reason, "minimum-safe-delay");
-  assert.deepEqual(forecast.browserProcessing, [
-    { track: "video", reason: UNMEASURED_PROCESSING }, { track: "audio", reason: UNMEASURED_PROCESSING }]);
+  assert.deepEqual(forecast.browserProcessing, { reason: UNMEASURED_PROCESSING });
 });
 
 test("an unmeasured first required fragment states no processing and no completion", () => {
@@ -1432,13 +1479,20 @@ test("an unmeasured first required fragment states no processing and no completi
   assert.equal(first.completionSeconds, null);
 });
 
-test("a measured track names its rate and sample count in the result", () => {
-  const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 2, 1, browserSamples(2, 1000))]));
+test("a measured stream names its rate, fragments and bytes in the result", () => {
+  const one = predictPlaybackReadiness(readyFilm([readyTrack("video", 2, 1, browserSamples(2, 1000))]));
 
-  assert.equal(forecast.browserProcessing.length, 1);
-  assert.equal(forecast.browserProcessing[0].track, "video");
-  assert.equal(forecast.browserProcessing[0].fragments, 1);
-  near(forecast.browserProcessing[0].secondsPerByte, 0.5, "seconds per byte");
+  assert.deepEqual(Object.keys(one.browserProcessing).sort(), ["bytes", "fragments", "secondsPerByte"]);
+  assert.equal(one.browserProcessing.fragments, 1);
+  assert.equal(one.browserProcessing.bytes, 2);
+  near(one.browserProcessing.secondsPerByte, 0.5, "seconds per byte");
+
+  const samples = pairedSamples(2, 1000);
+  const two = predictPlaybackReadiness(readyFilm([readyTrack("video", 2, 1, samples.picture),
+    readyTrack("audio", 2, 1, samples.sound)]));
+  assert.equal(two.browserProcessing.fragments, 2);
+  assert.equal(two.browserProcessing.bytes, 4);
+  near(two.browserProcessing.secondsPerByte, 0.5, "seconds per byte over both tracks");
 });
 
 test("the suffix finishes a measured track no earlier than its own transfer plus its processing",
@@ -1461,4 +1515,29 @@ test("the suffix finishes a measured track no earlier than its own transfer plus
 
     assert.equal(predictPlaybackReadiness(film({})).delaySeconds, 0, "unmeasured: as before");
     near(predictPlaybackReadiness(film(browserSamples(2, 2000))).delaySeconds, 12, "measured");
+  });
+
+test("the suffix of two tracks finishes no earlier than the page has processed both tracks' bytes",
+  () => {
+    // As above with a sound track beside the picture: 2 x 128 bits of suffix
+    // are delivered over 16 s at 16 bit/s, and 2 x 16 bytes at 1 s per byte
+    // take the page's one queue 32 s from the start of delivery. In the page
+    // at 32 s against 12 s of film: a delay of 20 s. Each track's own bits
+    // plus their processing alone, as if the page worked on both at once,
+    // would give 8 + 16 = 24 s, a delay of 12 s. Unmeasured, the suffix is
+    // delivered at 16 s: a delay of 4 s.
+    const now = 10_000;
+    const track = (id, samples) => ({ id, sourceIds: ["source"], processedSeconds: 12, bitsPerMediaSecond: 16,
+      readings: [{ at: now, value: 1 }], clientRanges: [{ start: 0, end: 4 }],
+      segments: [0, 1, 2].map(index => ({ index, startSeconds: index * 4, endSeconds: (index + 1) * 4 })),
+      readySegmentIndices: [0, 1, 2], segmentSizesBytes: new Map([[0, 8], [1, 8], [2, 8]]), ...samples });
+    const film = (picture, sound) => ({
+      now, positionSeconds: 0, durationSeconds: 12, bufferedAheadSeconds: 4, bufferLimitSeconds: 12,
+      reserveSeconds: 0, lookaheadSeconds: 4, requiredAudio: true, sources: [{ id: "source", complete: true }],
+      tracks: [track("video", picture), track("audio", sound)], linkReadings: [{ at: now, value: 16 }]
+    });
+    const samples = pairedSamples(2, 2000);
+
+    near(predictPlaybackReadiness(film({}, {})).delaySeconds, 4, "unmeasured: as before");
+    near(predictPlaybackReadiness(film(samples.picture, samples.sound)).delaySeconds, 20, "measured");
   });

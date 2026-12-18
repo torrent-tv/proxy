@@ -1,25 +1,35 @@
 /**
- * The browser's own work on each media fragment, measured from the page's
- * samples (torrent-tv/meta#260), and a track's rate as that work over the
- * fragments' bytes.
+ * The browser's own work on the media fragments of every output track,
+ * measured from the page's samples (torrent-tv/meta#260), and the stream's
+ * rate as that work over the fragments' bytes.
  *
  * One fragment's work is the time during which the page was parsing or
- * appending it after its load ended: the length of the union of its parse span
- * and the execute spans of its media appends in either SourceBuffer. A union,
- * not a sum: hls.js can execute an append before the parse ends, and separate
- * SourceBuffers append in parallel, so a moment of both counts once. Every
- * span is clipped to start no earlier than the end of the load: a parse that
- * hls.js streams while the fragment loads overlaps the transfer, which the
- * schedule already charges on the link. A gap between spans — an append's wait
- * in its buffer's queue, or behind the picture — is not work and is not
- * counted. An append that ended after the fragment was buffered belongs to a
- * later load of the same fragment (hls.js records every append of a load before
- * it marks the load buffered) and is left out. A fragment is used only when
- * every one of these facts is in its samples; a partial value is never made.
+ * appending it after its load ended: its parse span and the execute spans of
+ * its media appends in either SourceBuffer. Every span is clipped to start no
+ * earlier than the end of the load: a parse that hls.js streams while the
+ * fragment loads overlaps the transfer, which the schedule already charges on
+ * the link. A gap between spans — an append's wait in its buffer's queue, or
+ * behind the picture — is not work and is not counted. An append that ended
+ * after the fragment was buffered belongs to a later load of the same fragment
+ * (hls.js records every append of a load before it marks the load buffered)
+ * and is left out. A fragment is used only when every one of these facts is in
+ * its samples; a partial value is never made.
+ *
+ * The stream's work is the length of the union of the spans of every used
+ * fragment of every track: a moment when the page worked on two things at once
+ * — a parse and an append, two SourceBuffers, the picture and the sound —
+ * counts once, and a moment when it worked on one counts once. Whether the
+ * page can work on the picture and the sound in parallel depends on the page
+ * and on the machine, which is unknown, so it is not assumed either way: both
+ * tracks' spans are in one report on one clock, and their joint busy time is
+ * what is measured. Every track must have a used fragment; otherwise the
+ * stream is unmeasured, because the rate would then stand for a byte mix the
+ * page was not seen working on.
  *
  * The page chooses how many samples it reports, so the append samples are
  * indexed by `fragmentId` once per call and each fragment reads only its own:
- * the cost is linear in the samples, never fragments × appends.
+ * the cost is linear in the samples plus one sort of the spans, never
+ * fragments × appends.
  *
  * Ages are milliseconds before the page's snapshot, so a later event has a
  * smaller age. An append's `ageMs` is the age of the end of its execution, so
@@ -31,16 +41,36 @@ export const BROWSER_PROCESSING_UNMEASURED = "browser-processing-unmeasured";
 const BUFFERS = ["video", "audio"];
 
 /**
- * @param {object | null} fragments - `fragmentService[track]` of the output's own track.
+ * @param {Array<object | null>} trackFragments - `fragmentService[track]` of each output track.
  * @param {object | null} appends - the whole `appendService` (`{ video, audio }`).
  * @returns {{ secondsPerByte: number, fragments: number, bytes: number, seconds: number }
  *   | { reason: "browser-processing-unmeasured" }}
  */
-export function browserProcessingOf(fragments, appends) {
-  const samples = fragments?.media?.samples;
-  if (!Array.isArray(samples) || !appends || typeof appends !== "object") {
+export function browserProcessingOf(trackFragments, appends) {
+  if (!Array.isArray(trackFragments) || trackFragments.length === 0 || !appends || typeof appends !== "object") {
     return { reason: BROWSER_PROCESSING_UNMEASURED };
   }
+  const appendsOf = appendsByFragment(appends);
+  const spans = [];
+  let bytes = 0;
+  let used = 0;
+  for (const fragments of trackFragments) {
+    const track = trackWork(fragments?.media?.samples, appendsOf);
+    if (track.used === 0) return { reason: BROWSER_PROCESSING_UNMEASURED };
+    for (const span of track.spans) spans.push(span);
+    bytes += track.bytes;
+    used += track.used;
+  }
+  const seconds = unionLength(spans) / 1000;
+  return { secondsPerByte: seconds / bytes, fragments: used, bytes, seconds };
+}
+
+/**
+ * The spans, bytes and number of the used fragments of one track's samples.
+ */
+function trackWork(samples, appendsOf) {
+  const work = { spans: [], bytes: 0, used: 0 };
+  if (!Array.isArray(samples)) return work;
   // A fragment loaded again has two samples under one identity, and its
   // appends join by identity only: which append belongs to which load is not
   // shown, so neither load is measured.
@@ -48,10 +78,6 @@ export function browserProcessingOf(fragments, appends) {
   for (const sample of samples) {
     if (isIdentity(sample?.fragmentId)) loads.set(sample.fragmentId, (loads.get(sample.fragmentId) ?? 0) + 1);
   }
-  const appendsOf = appendsByFragment(appends);
-  let workMs = 0;
-  let bytes = 0;
-  let used = 0;
   for (const sample of samples) {
     if (!Number.isSafeInteger(sample?.bytes) || sample.bytes <= 0 || !isIdentity(sample.fragmentId) ||
       loads.get(sample.fragmentId) !== 1) continue;
@@ -61,13 +87,11 @@ export function browserProcessingOf(fragments, appends) {
     const spans = appendSpans(appendsOf.get(sample.fragmentId), ages);
     if (spans === null) continue;
     spans.push([ages.parseEnd, Math.min(ages.parseStart, ages.loadEnd)]);
-    workMs += unionLength(spans);
-    bytes += sample.bytes;
-    used += 1;
+    for (const span of spans) work.spans.push(span);
+    work.bytes += sample.bytes;
+    work.used += 1;
   }
-  if (used === 0) return { reason: BROWSER_PROCESSING_UNMEASURED };
-  const seconds = workMs / 1000;
-  return { secondsPerByte: seconds / bytes, fragments: used, bytes, seconds };
+  return work;
 }
 
 /**

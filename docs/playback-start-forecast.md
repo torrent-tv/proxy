@@ -75,22 +75,28 @@ accounts for a source, encoder or link that cannot keep pace over time. New
 exact ranges and measurements replace estimates on later polls.
 
 Each delivered fragment is in the page only once the page has processed it:
-its bytes times the track's measured browser processing rate
+its bytes times the stream's measured browser processing rate
 (`services/viewer/browser-processing.js`). That rate is the page's own work over
-the bytes of the fragments it reports from its last 30 s: for each fragment,
-the time during which the page was parsing it or executing one of its appends
-after its load ended (the length of the union of those spans). A moment when
-an append executes while the parse runs, or when appends to the picture and the
-sound buffer execute together, counts once. An append's wait in its buffer's
+the bytes of the fragments of every track it reports from its last 30 s: the
+time during which the page was parsing a fragment or executing one of its
+appends after that fragment's load ended (the length of the union of those
+spans over every fragment of every track). A moment when an append executes
+while the parse runs, when appends to the picture and the sound buffer execute
+together, or when the page works on a picture and a sound fragment at once,
+counts once; whether the page can do that is not assumed, it is in the
+measurement. An append's wait in its buffer's
 queue or behind the picture is not counted, nor is an append that ended after
 the fragment was buffered, which belongs to a later load of it. hls.js asks for a
 stream's next fragment only after the previous one is buffered, so a track's
 next transfer starts when that processing ends, while the link serves the other
-track. In the suffix a measured track finishes no earlier than its own bits at
-the full link rate plus its own processing. Without a usable sample for a
-track, nothing is charged for it and the result names the track
-`browser-processing-unmeasured`; the result's `browserProcessing` states each
-track's rate and sample count, or that reason.
+track. The page's processing is one queue for every track: a fragment's
+processing starts at its delivery or when the processing before it ends,
+whichever is later. In the suffix a track finishes no earlier than its own bits
+at the full link rate plus their processing, and the suffix no earlier than the
+processing of every track's bits from the start of its delivery. Without a
+usable sample for every track, nothing is charged and the result names the
+stream `browser-processing-unmeasured`; the result's `browserProcessing` states
+the stream's rate, sample count and bytes, or that reason.
 
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow

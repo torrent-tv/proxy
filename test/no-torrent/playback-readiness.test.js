@@ -1462,3 +1462,147 @@ test("the suffix finishes a measured track no earlier than its own transfer plus
     assert.equal(predictPlaybackReadiness(film({})).delaySeconds, 0, "unmeasured: as before");
     near(predictPlaybackReadiness(film(browserSamples(2, 2000))).delaySeconds, 12, "measured");
   });
+
+// THE PAGE'S PROCESSING IS ONE SERVICE. Its rate is measured over the samples
+// of both tracks together, and the schedule has one queue for it.
+
+/**
+ * The page's samples of one buffered fragment of each track, a picture
+ * fragment and a sound fragment of `bytes` that the page worked on over the
+ * same `workMs`, ending at the snapshot: the page worked `workMs` for the two
+ * together, `workMs / 2 / bytes` ms per byte, where each alone is `workMs /
+ * bytes`. The sound's fragment sample is on its own track, the append report is
+ * the page's whole.
+ */
+function concurrentSamples(bytes, workMs) {
+  const empty = { samples: [] };
+  const sample = (fragmentId, appendWork) => ({
+    fragment: { bytes, elapsedMs: workMs, ageMs: 0, fragmentId, fragmentSequence: 99, partIndex: null,
+      fragmentStartSeconds: 396,
+      eventAgesMs: { loadEnd: workMs, parseStart: workMs, parseEnd: workMs / 2, bufferingEnd: 0 } },
+    append: { bytes, elapsedMs: workMs, ageMs: 0, fragmentId, fragmentSequence: 99, partIndex: null,
+      fragmentStartSeconds: 396, executeMs: appendWork } });
+  const picture = sample("main:0:0:99:396:", workMs / 2);
+  const sound = sample("audio:0:0:99:396:", workMs / 2);
+  const browserAppends = { video: { init: empty, media: { samples: [picture.append] } },
+    audio: { init: empty, media: { samples: [sound.append] } } };
+  return {
+    video: { fragmentService: { init: empty, media: { samples: [picture.fragment] } }, browserAppends },
+    audio: { fragmentService: { init: empty, media: { samples: [sound.fragment] } }, browserAppends }
+  };
+}
+
+test("the page's rate is measured over both tracks together, the overlap counted once", { todo: "AC-13" }, () => {
+  // Each track alone worked 4 s on 1 byte; they worked at the same time, so
+  // the page worked 4 s on 2 bytes: 2 s per byte, not 4 s per byte.
+  const samples = concurrentSamples(1, 4000);
+
+  const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.video),
+    readyTrack("audio", 1, 1, samples.audio)]));
+
+  assert.equal(forecast.browserProcessing.length, 2);
+  for (const entry of forecast.browserProcessing) {
+    assert.equal(entry.fragments, 1, `${entry.track}: its own fragment`);
+    near(entry.secondsPerByte, 2, `${entry.track}: seconds per byte`);
+  }
+});
+
+test("a track with no usable sample stays unmeasured beside a measured one", () => {
+  // The picture's fragment measures the page; the sound has no fragment
+  // sample, so nothing is charged for it and the picture's rate is not used
+  // for its bytes.
+  const samples = concurrentSamples(1, 4000);
+  const sound = { fragmentService: { init: { samples: [] }, media: { samples: [] } },
+    browserAppends: samples.video.browserAppends };
+
+  const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.video),
+    readyTrack("audio", 1, 1, sound)]));
+
+  assert.deepEqual(forecast.browserProcessing.map(entry => entry.track), ["video", "audio"]);
+  assert.equal(forecast.browserProcessing[0].fragments, 1);
+  assert.deepEqual(forecast.browserProcessing[1], { track: "audio", reason: UNMEASURED_PROCESSING });
+  assert.equal(forecast.firstRequiredStages[1].browserProcessingSeconds, null);
+});
+
+test("the page processes one fragment at a time for both tracks", { todo: "AC-15" }, () => {
+  // The page's rate is 2 s per byte; each track has one ready fragment of 1
+  // byte. The picture is delivered at 1 s and processed until 3 s. The sound
+  // is delivered at 2 s, when the page is busy, starts when it is free at 3 s
+  // and is in the page at 5 s, not at 4 s.
+  const samples = concurrentSamples(1, 4000);
+
+  const [video, audio] = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.video),
+    readyTrack("audio", 1, 1, samples.audio)])).firstRequiredStages;
+
+  near(video.deliveryCompleteSeconds, 1, "picture delivery");
+  near(video.completionSeconds, 3, "picture in the page");
+  near(audio.deliveryCompleteSeconds, 2, "the sound's transfer does not wait for the picture's processing");
+  near(audio.browserProcessingSeconds, 2, "the sound's own processing");
+  near(audio.completionSeconds, 5, "sound in the page");
+});
+
+test("the start waits for the page's processing of both tracks", { todo: "AC-15" }, () => {
+  const samples = concurrentSamples(1, 4000);
+
+  const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 1, 1, samples.video),
+    readyTrack("audio", 1, 1, samples.audio)]));
+
+  near(forecast.delaySeconds, 5, "delay: the sound in the page at 5 s, nothing of the film held");
+});
+
+test("the picture waits for the page's processing of the sound as the sound waits for the picture's",
+  { todo: "AC-15" }, () => {
+    // Two fragments of 1 byte on each track, 2 s per byte. Picture 1: delivered
+    // at 1 s, in the page at 3 s. Sound 1: delivered at 2 s, in the page at 5 s.
+    // Picture 2 is requested at 3 s and delivered at 4 s, but the page is busy
+    // until 5 s: in the page at 7 s. Sound 2 is requested at 5 s, delivered at
+    // 6 s, and waits until 7 s: in the page at 9 s, against the 1 s of film
+    // the page holds before it: a delay of 8 s.
+    const samples = concurrentSamples(1, 4000);
+
+    const forecast = predictPlaybackReadiness(readyFilm([readyTrack("video", 2, 1, samples.video),
+      readyTrack("audio", 2, 1, samples.audio)]));
+
+    near(forecast.delaySeconds, 8, "delay");
+    assert.equal(forecast.holdingBy.track, "audio");
+    near(forecast.holdingBy.atSeconds, 9, "the sound's second fragment in the page");
+  });
+
+/**
+ * Twelve seconds of film of `tracks` ready tracks, 16 bit/s each over a link of
+ * 16 bit/s, the near window the first 4 s, which the page holds when
+ * `held` and which is one piece of 8 bytes when not. The suffix of each
+ * track is 8 s: 128 bits, 8 s over the whole link, 16 bytes.
+ */
+function suffixFilm(tracks, held, samples) {
+  const now = 10_000;
+  const track = (id, own) => ({ id, sourceIds: ["source"], processedSeconds: 12, bitsPerMediaSecond: 16,
+    readings: [{ at: now, value: 1 }], clientRanges: held ? [{ start: 0, end: 4 }] : [],
+    segments: [0, 1, 2].map(index => ({ index, startSeconds: index * 4, endSeconds: (index + 1) * 4 })),
+    readySegmentIndices: [0, 1, 2], segmentSizesBytes: new Map([[0, 8], [1, 8], [2, 8]]), ...own });
+  return {
+    now, positionSeconds: 0, durationSeconds: 12, bufferedAheadSeconds: held ? 4 : 0, bufferLimitSeconds: 12,
+    reserveSeconds: 0, lookaheadSeconds: 4, requiredAudio: tracks === 2, sources: [{ id: "source", complete: true }],
+    tracks: [track("video", samples.video), ...(tracks === 2 ? [track("audio", samples.audio)] : [])],
+    linkReadings: [{ at: now, value: 16 }]
+  };
+}
+
+test("the suffix is not in the page before the page has processed both tracks' suffixes", { todo: "AC-16" }, () => {
+  // The page's rate is 1 s per byte. Each track alone is done at 8 s of
+  // transfer plus 16 s of processing, 24 s; the page has one queue: 16 bytes
+  // of each, 32 s of processing, in the page at 32 s against 12 s of film.
+  const samples = concurrentSamples(1, 2000);
+
+  near(predictPlaybackReadiness(suffixFilm(2, true, samples)).delaySeconds, 20, "delay");
+});
+
+test("the suffix is not in the page before the page has processed the near window", { todo: "AC-16" }, () => {
+  // The page's rate is 2 s per byte. The near window's piece of 8 bytes is
+  // delivered at 4 s and in the page at 20 s. The suffix is 16 bytes: its
+  // transfer, 8 s from 4 s, ends at 12 s; its processing, 32 s, starts when the
+  // page is free at 20 s: in the page at 52 s, not at 4 + 8 + 32 = 44 s.
+  const samples = { video: browserSamples(2, 4000) };
+
+  near(predictPlaybackReadiness(suffixFilm(1, false, samples)).delaySeconds, 40, "delay: 52 s against 12 s of film");
+});

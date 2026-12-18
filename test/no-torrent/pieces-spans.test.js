@@ -19,7 +19,7 @@ function exported(name) {
   return pieces[name];
 }
 
-test("a half-open range gives the pieces of the same range with an inclusive end", { todo: "AC-2" }, () => {
+test("a half-open range gives the pieces of the same range with an inclusive end", () => {
   const halfOpen = exported("piecesOfHalfOpen");
   for (const [fileOffset, byteStart, byteEnd] of [[0, 0, 16], [0, 0, 17], [10, 0, 22], [10, 5, 6], [32, 0, 32], [7, -5, 40]]) {
     assert.deepEqual(
@@ -30,12 +30,12 @@ test("a half-open range gives the pieces of the same range with an inclusive end
   }
 });
 
-test("a half-open range ending exactly on a piece boundary does not reach the next piece", { todo: "AC-2" }, () => {
+test("a half-open range ending exactly on a piece boundary does not reach the next piece", () => {
   const halfOpen = exported("piecesOfHalfOpen");
   assert.deepEqual(halfOpen({ fileOffset: 10, byteStart: 0, byteEnd: 22, pieceLength: PIECE }), { from: 0, to: 1 });
 });
 
-test("an empty or reversed half-open range, or a bad geometry, gives null", { todo: "AC-2" }, () => {
+test("an empty or reversed half-open range, or a bad geometry, gives null", () => {
   const halfOpen = exported("piecesOfHalfOpen");
   assert.equal(halfOpen({ fileOffset: 0, byteStart: 5, byteEnd: 5, pieceLength: PIECE }), null);
   assert.equal(halfOpen({ fileOffset: 0, byteStart: 5, byteEnd: 4, pieceLength: PIECE }), null);
@@ -45,36 +45,36 @@ test("an empty or reversed half-open range, or a bad geometry, gives null", { to
   assert.equal(halfOpen({ fileOffset: 0, byteStart: 0, byteEnd: Number.POSITIVE_INFINITY, pieceLength: PIECE }), null);
 });
 
-test("a piece span is clipped at the start of the file", { todo: "AC-2" }, () => {
+test("a piece span is clipped at the start of the file", () => {
   const span = exported("pieceSpanInFile");
   // The file is torrent bytes 10..39.
   assert.deepEqual(span({ index: 0, fileOffset: 10, fileLength: 30, pieceLength: PIECE }), { start: 0, end: 6 });
 });
 
-test("a piece span inside the file is the whole piece, relative to the file", { todo: "AC-2" }, () => {
+test("a piece span inside the file is the whole piece, relative to the file", () => {
   const span = exported("pieceSpanInFile");
   assert.deepEqual(span({ index: 1, fileOffset: 10, fileLength: 30, pieceLength: PIECE }), { start: 6, end: 22 });
 });
 
-test("a piece span is clipped at the end of the file", { todo: "AC-2" }, () => {
+test("a piece span is clipped at the end of the file", () => {
   const span = exported("pieceSpanInFile");
   assert.deepEqual(span({ index: 2, fileOffset: 10, fileLength: 30, pieceLength: PIECE }), { start: 22, end: 30 });
 });
 
-test("a piece span of a file that is the whole torrent is the span of the piece in the torrent", { todo: "AC-2" }, () => {
+test("a piece span of a file that is the whole torrent is the span of the piece in the torrent", () => {
   const span = exported("pieceSpanInFile");
   // A 40 byte torrent: the last piece holds 8 bytes.
   assert.deepEqual(span({ index: 2, fileOffset: 0, fileLength: 40, pieceLength: PIECE }), { start: 32, end: 40 });
 });
 
-test("a piece before, after or only touching the file has no span", { todo: "AC-2" }, () => {
+test("a piece before, after or only touching the file has no span", () => {
   const span = exported("pieceSpanInFile");
   assert.equal(span({ index: 0, fileOffset: 32, fileLength: 8, pieceLength: PIECE }), null);
   assert.equal(span({ index: 1, fileOffset: 32, fileLength: 8, pieceLength: PIECE }), null, "piece 1 ends where the file starts");
   assert.equal(span({ index: 3, fileOffset: 10, fileLength: 30, pieceLength: PIECE }), null);
 });
 
-test("a piece span of bad input is null", { todo: "AC-2" }, () => {
+test("a piece span of bad input is null", () => {
   const span = exported("pieceSpanInFile");
   const good = { index: 1, fileOffset: 10, fileLength: 30, pieceLength: PIECE };
   assert.notEqual(span(good), null);
@@ -83,14 +83,14 @@ test("a piece span of bad input is null", { todo: "AC-2" }, () => {
   }
 });
 
-test("the byte just before a piece boundary is in the earlier piece and the boundary byte in the next", { todo: "AC-2" }, () => {
+test("the byte just before a piece boundary is in the earlier piece and the boundary byte in the next", () => {
   const pieceAt = exported("pieceAt");
   assert.equal(pieceAt(0, PIECE), 0);
   assert.equal(pieceAt(PIECE - 1, PIECE), 0);
   assert.equal(pieceAt(PIECE, PIECE), 1);
 });
 
-test("a piece starts where the previous one ends, exclusive", { todo: "AC-2" }, () => {
+test("a piece starts where the previous one ends, exclusive", () => {
   const pieceStart = exported("pieceStart");
   const pieceEnd = exported("pieceEnd");
   assert.equal(pieceStart(3, PIECE), 48);

@@ -11,6 +11,15 @@
  * had already been floored.
  *
  * Pure arithmetic on numbers: no torrent, no file object, nothing to stub.
+ *
+ * Conventions. A byte offset is torrent-absolute unless its name says it is
+ * relative to a file. A piece index is an integer. An end named `byteEnd` is
+ * inclusive; an end named `end` is half-open, `[start, end)`. Each caller keeps
+ * the convention of its own data and picks the function that matches it. The
+ * functions taking an object return null for bad geometry; the scalars
+ * (`pieceAt`, `pieceStart`, `pieceEnd`) check nothing and allocate nothing,
+ * because the held-bytes read path calls them once per piece and has already
+ * checked the piece length.
  */
 
 /**
@@ -41,6 +50,95 @@ export function piecesOf({ fileOffset, byteStart, byteEnd, pieceLength }) {
     from: Math.floor((fileOffset + Math.max(0, byteStart)) / pieceLength),
     to: Math.floor((fileOffset + byteEnd) / pieceLength)
   };
+}
+
+/**
+ * The pieces that hold a half-open byte range of a file.
+ *
+ * The same answer as `piecesOf` with `byteEnd - 1`: a range that ends exactly on
+ * a piece boundary does not reach the next piece.
+ *
+ * @param {object} params
+ * @param {number} params.fileOffset - Where the file starts within the torrent.
+ * @param {number} params.byteStart - First byte wanted, relative to the file.
+ * @param {number} params.byteEnd - One past the last byte wanted, relative to the file.
+ * @param {number} params.pieceLength
+ * @returns {{ from: number, to: number } | null} Inclusive piece indexes. Null
+ *   when the range is empty or not a range, or the geometry is not usable.
+ */
+export function piecesOfHalfOpen({ fileOffset, byteStart, byteEnd, pieceLength }) {
+  if (!Number.isFinite(byteStart) || !Number.isFinite(byteEnd) || byteEnd <= Math.max(0, byteStart)) {
+    return null;
+  }
+  return piecesOf({ fileOffset, byteStart, byteEnd: byteEnd - 1, pieceLength });
+}
+
+/**
+ * The part of one piece that lies inside a file.
+ *
+ * The first piece of a file usually starts before it and the last usually ends
+ * after it, and the last piece of the torrent is shorter than the rest; the
+ * span is what is left once both are cut away. With `fileOffset: 0` and the
+ * torrent length as `fileLength` it is the span of a piece within the torrent.
+ *
+ * @param {object} params
+ * @param {number} params.index - Piece index within the torrent.
+ * @param {number} params.fileOffset - Where the file starts within the torrent.
+ * @param {number} params.fileLength
+ * @param {number} params.pieceLength
+ * @returns {{ start: number, end: number } | null} Half-open, relative to the
+ *   file. Null for bad geometry and for a piece that does not touch the file.
+ */
+export function pieceSpanInFile({ index, fileOffset, fileLength, pieceLength }) {
+  if (!Number.isInteger(index) || index < 0) {
+    return null;
+  }
+  if (!Number.isFinite(pieceLength) || pieceLength <= 0) {
+    return null;
+  }
+  if (!Number.isFinite(fileOffset) || fileOffset < 0 || !Number.isFinite(fileLength) || fileLength <= 0) {
+    return null;
+  }
+  const start = Math.max(fileOffset, pieceStart(index, pieceLength));
+  const end = Math.min(fileOffset + fileLength, pieceEnd(index, pieceLength));
+  if (end <= start) {
+    return null;
+  }
+  return { start: start - fileOffset, end: end - fileOffset };
+}
+
+/**
+ * The piece that holds a byte.
+ *
+ * @param {number} byte - Torrent-absolute.
+ * @param {number} pieceLength - Positive; not checked.
+ * @returns {number}
+ */
+export function pieceAt(byte, pieceLength) {
+  return Math.floor(byte / pieceLength);
+}
+
+/**
+ * The first byte of a piece.
+ *
+ * @param {number} index
+ * @param {number} pieceLength - Positive; not checked.
+ * @returns {number} Torrent-absolute.
+ */
+export function pieceStart(index, pieceLength) {
+  return index * pieceLength;
+}
+
+/**
+ * One past the last byte of a piece, which is the first byte of the next one.
+ * The last piece of a torrent can be shorter; the caller clips to the length.
+ *
+ * @param {number} index
+ * @param {number} pieceLength - Positive; not checked.
+ * @returns {number} Torrent-absolute, exclusive.
+ */
+export function pieceEnd(index, pieceLength) {
+  return (index + 1) * pieceLength;
 }
 
 /**

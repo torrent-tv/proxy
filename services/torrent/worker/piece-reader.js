@@ -23,6 +23,7 @@
 import { medianOf } from "../../../utils/median.js";
 import { pieceStoreOf } from "../piece-store-of.js";
 import { urgencyName } from "../demand/index.js";
+import { pieceAt, pieceStart, pieceEnd } from "../demand/pieces.js";
 import { demandFor } from "../download/registry.js";
 import { logger } from "../../../utils/logger.js";
 import { minimumBufferFrom, requiredSpeedFrom } from "../supply-margin.js";
@@ -303,15 +304,16 @@ export async function* readFragments({ torrent, fileIndex, start, end, cancellat
   if (!store || !file) throw new Error("The source file or shared piece store is unavailable.");
   const pieceLength = torrent.pieceLength;
   const absoluteStart = file.offset + start, absoluteEnd = file.offset + end;
-  const first = Math.floor(absoluteStart / pieceLength), last = Math.floor(absoluteEnd / pieceLength);
+  const first = pieceAt(absoluteStart, pieceLength), last = pieceAt(absoluteEnd, pieceLength);
   const { register } = demandFor(torrent);
   let release = null;
   try {
     for (let index = first; index <= last; index++) {
       if (cancellation.isCancelled()) return;
-      const pieceStart = index * pieceLength;
+      const startOfPiece = pieceStart(index, pieceLength);
+      const endOfPiece = pieceEnd(index, pieceLength);
       const wanted = () => register.windows().some(window => window.fileIndex === fileIndex &&
-        window.byteStart + file.offset < pieceStart + pieceLength && window.byteEnd + file.offset >= pieceStart);
+        window.byteStart + file.offset < endOfPiece && window.byteEnd + file.offset >= startOfPiece);
       let retries = 0;
       while (true) {
         const waitAt = Date.now();
@@ -320,7 +322,7 @@ export async function* readFragments({ torrent, fileIndex, start, end, cancellat
         if (index > first && waitedMs >= PIECE_WAIT_LOG_MS) {
           const key = `${torrent.infoHash ?? "?"}/${file.name ?? "?"}`;
           noteSupplyWait(key, file.name ?? "", waitedMs);
-          const level = register.urgencyAt(fileIndex, Math.max(0, pieceStart - file.offset));
+          const level = register.urgencyAt(fileIndex, Math.max(0, startOfPiece - file.offset));
           if (level !== null) noteWaitLevel(key, waitedMs, level);
         }
         if (cancellation.isCancelled()) return;
@@ -335,8 +337,8 @@ export async function* readFragments({ torrent, fileIndex, start, end, cancellat
         }
         let released = false;
         release = () => { if (!released) { released = true; store.unpin(index); } };
-        const from = Math.max(absoluteStart, pieceStart) - pieceStart;
-        const through = Math.min(absoluteEnd, pieceStart + pieceLength - 1) - pieceStart;
+        const from = Math.max(absoluteStart, startOfPiece) - startOfPiece;
+        const through = Math.min(absoluteEnd, endOfPiece - 1) - startOfPiece;
         yield { pieceIndex: index, buffer: located.buffer, offset: located.offset + from,
           length: through - from + 1, release };
         release();

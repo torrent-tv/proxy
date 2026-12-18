@@ -27,6 +27,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
+import { pieceStart, pieceEnd } from "../demand/pieces.js";
 import { createSendStream } from "./channel.js";
 import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
@@ -539,8 +540,8 @@ async function runCommand(command, params, id) {
         const stats = pool.getFileStats(torrent, params.fileIndex);
         const ranges = [];
         if (forecast) for (const [piece, availableAt] of forecast.arrivals) {
-          const start = piece * torrent.pieceLength;
-          const end = Math.min(torrent.length, (piece + 1) * torrent.pieceLength);
+          const start = pieceStart(piece, torrent.pieceLength);
+          const end = Math.min(torrent.length, pieceEnd(piece, torrent.pieceLength));
           if (end > start) ranges.push({ start, end, availableAt });
         }
         finishStatsTrace("ok", { forecast: params.forecast === true });
@@ -1044,8 +1045,8 @@ function bytesOfPiece(torrent, piece) {
   const pieceLength = Number(torrent.pieceLength);
   const length = Number(torrent.length);
   if (!(pieceLength > 0) || !(length > 0)) return [];
-  const start = piece * pieceLength;
-  const end = Math.min(length, start + pieceLength) - 1;
+  const start = pieceStart(piece, pieceLength);
+  const end = Math.min(length, pieceEnd(piece, pieceLength)) - 1;
   const arrived = [];
   (torrent.files ?? []).forEach((file, fileIndex) => {
     const from = Math.max(start, file.offset), to = Math.min(end, file.offset + file.length - 1);

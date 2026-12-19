@@ -240,7 +240,7 @@ test("a track with no reading at all has the seed and no scope", () => {
 });
 
 // Scope chooses only what is summarized: the captures are those of every measured reading, whatever its scope (design 4.4, item 1).
-test("readings of no scope are no rate, but they stay the track's measured captures: the seed is the summary, the encoder capture is valid", { todo: "AC-3" }, () => {
+test("readings of no scope are no rate, but they stay the track's measured captures: the seed is the summary, the encoder capture is valid", () => {
   const readings = [reading(1.5, 100, null), reading(1.5, 200, null)];
   const rate = trackRateReadings(readings, { predicted: null, projected: 1.2 }, 400, readiness);
   const seed = new RateTrend();
@@ -254,7 +254,7 @@ test("readings of no scope are no rate, but they stay the track's measured captu
   assert.equal(capture.provenance, "measured");
 });
 
-test("readings of no scope and no seed give no summary and still their captures", { todo: "AC-3" }, () => {
+test("readings of no scope and no seed give no summary and still their captures", () => {
   const rate = trackRateReadings([reading(1.5, 100, null)], { predicted: null, projected: null }, 400, readiness);
   assert.notEqual(rate, null);
   assert.equal(rate.summary, null);
@@ -263,7 +263,7 @@ test("readings of no scope and no seed give no summary and still their captures"
   assert.equal(rate.captures[0].validity, "valid");
 });
 
-test("a scoped reading's summary keeps the captures of the other scopes' readings too", { todo: "AC-3" }, () => {
+test("a scoped reading's summary keeps the captures of the other scopes' readings too", () => {
   const alone = reading(2, 100, ["video"]);
   const together = reading(1.28, 200, ["audio", "video"]);
   const rate = trackRateReadings([alone, together], { predicted: null, projected: 9 }, 400, readiness);

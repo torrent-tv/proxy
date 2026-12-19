@@ -264,15 +264,19 @@ The processor serves an interval in one of two ways, never both:
    (`EncodeRuns`, from `EncodeOrchestrator.runningOutputs`), or none when the
    set changed during it; the forecast summarizes only the readings of the
    newest reading that states one (`ViewerRequests` `trackRateReadings`), and a
-   reading of no known set is not used. A measured rate already contains the
-   penalty, the machine's share and the other encoders, so none of them is
-   applied to it.
+   reading of no known set is not used as a rate. The scope chooses only what
+   is summarized: every measured reading stays the encoder's capture, so the
+   track keeps the processed seconds and ranges of its live runs. A measured
+   rate already contains the penalty, the machine's share and the other
+   encoders, so none of them is applied to it.
 2. Intrinsic: otherwise every track encoding and every other encoder
    running progresses at `C / (p × (Σc + B))` film seconds per second, with
    `C` the share of the machine encoders get (`ProcessorBudget.left()`), `p`
    the measured penalty for the other running jobs (`penaltyFor`), `c` each
    track's price on a quiet machine (`EncodeCost.loadOfOutput`) and `B` the
-   other encoders' price. The machine's use is then `C`, never more. A
+   other encoders' price. The other encoders are the running set less one run
+   per track, as a multiset: a second run of a track's output is one of them.
+   The machine's use is then `C`, never more. A
    soundtrack's price learned beside the picture has the penalty of its
    reading taken off, and a reading taken beside another encoder is not kept
    as a speed alone, so the penalty is not charged twice.

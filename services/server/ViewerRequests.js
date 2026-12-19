@@ -160,7 +160,8 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
 
 /**
  * The encoder's rate of one output as the forecast reads it, with the scope
- * the rate was measured in, or the projection that seeds it.
+ * the rate was measured in, or the projection that seeds it, and the captures
+ * of its measured readings.
  *
  * ONE SCOPE. A reading is a wall rate taken beside the encoders running then
  * (`scopeOutputs`); the forecast uses it unchanged only while that same set
@@ -168,47 +169,59 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
  * that states a set names the scope, and only the readings of that set (as a
  * multiset, in any order) are summarized; a reading whose set changed while it
  * was taken (`null`), or that states none, is a rate of no known set and is
- * never summarized (torrent-tv/meta#257).
+ * never summarized (torrent-tv/meta#257). With no scoped reading the summary
+ * is the projected seed, or none.
+ *
+ * Scope chooses only what is summarized. The captures are those of every
+ * measured reading, whatever its scope: they are the encoder's measured
+ * progress, so the track keeps its processed seconds and ranges. Given the
+ * projection's capture when no reading had a scope, a live run's finished
+ * work was charged again (review round 1 of torrent-tv/proxy#115).
  *
  * @param {object[]} readings - The output's speed readings, in measurement order.
  * @param {{ predicted: number | null | undefined, projected: number | null | undefined }} seed
  * @param {number} now
  * @param {{ rateSummaryOf: Function, RateTrend: Function }} playbackReadiness
- * @returns {{ summary: object, captures: object[], scope: { outputs: string[] } | null } | null}
+ * @returns {{ summary: object | null, captures: object[], scope: { outputs: string[] } | null } | null}
  */
 export function trackRateReadings(readings, { predicted, projected }, now, playbackReadiness) {
   const taken = (readings ?? []).filter(reading => reading.at <= now);
+  const captures = taken.map(captureOfReading);
   const scoped = taken.reduce((newest, reading) => Array.isArray(reading.scopeOutputs) &&
     (newest === null || reading.at >= newest.at) ? reading : newest, null);
   const scopeKey = scoped ? runningSetKey(scoped.scopeOutputs) : null;
   const measured = scoped ? taken.filter(reading => Array.isArray(reading.scopeOutputs) &&
     runningSetKey(reading.scopeOutputs) === scopeKey) : [];
   const summary = measured.length > 0 ? playbackReadiness.rateSummaryOf(measured) : null;
-  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures: measured.map(reading => ({ owner: reading.captureOwner,
-    clock: reading.captureClock, clockEpoch: reading.captureClockEpoch,
-    startedAt: reading.captureStartedAtMonotonic, completedAt: reading.captureCompletedAtMonotonic,
-    revision: reading.at,
-    validity: reading.captureOwner === "proxy-encoder" && reading.captureClock === "performance" &&
-      Number.isFinite(reading.captureClockEpoch) && Number.isFinite(reading.captureStartedAtMonotonic) &&
-      Number.isFinite(reading.captureCompletedAtMonotonic) && Number.isFinite(reading.at) &&
-      reading.captureCompletedAtMonotonic >= reading.captureStartedAtMonotonic
-      ? "valid" : "unknown",
-    unknownReason: reading.captureOwner === "proxy-encoder" && reading.captureClock === "performance" &&
-      Number.isFinite(reading.captureClockEpoch) && Number.isFinite(reading.captureStartedAtMonotonic) &&
-      Number.isFinite(reading.captureCompletedAtMonotonic) && Number.isFinite(reading.at) &&
-      reading.captureCompletedAtMonotonic >= reading.captureStartedAtMonotonic
-      ? null : "encoder-sample-capture-unavailable" })) };
+  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures };
   const rate = Number(predicted ?? projected);
-  if (Number.isFinite(rate) && rate > 0) {
-    const seed = new playbackReadiness.RateTrend();
-    seed.add(now, rate);
-    const source = predicted === null || predicted === undefined
-      ? "current-cost-projection" : "stored-encode-prediction";
-    return { summary: seed.snapshot(), captures: [{ owner: "proxy-encoder", clock: "performance",
-      clockEpoch: null, startedAt: null, completedAt: null, revision: null, provenance: "projected", source,
-      validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null };
-  }
-  return null;
+  const seeded = Number.isFinite(rate) && rate > 0;
+  const seed = seeded ? new playbackReadiness.RateTrend() : null;
+  seed?.add(now, rate);
+  if (captures.length > 0) return { summary: seed?.snapshot() ?? null, captures, scope: null };
+  if (!seeded) return null;
+  const source = predicted === null || predicted === undefined
+    ? "current-cost-projection" : "stored-encode-prediction";
+  return { summary: seed.snapshot(), captures: [{ owner: "proxy-encoder", clock: "performance",
+    clockEpoch: null, startedAt: null, completedAt: null, revision: null, provenance: "projected", source,
+    validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null };
+}
+
+/**
+ * The capture of one measured speed reading: valid when the encoder took it on
+ * the performance clock with its start, end and time stated.
+ *
+ * @param {object} reading
+ * @returns {object}
+ */
+function captureOfReading(reading) {
+  const valid = reading.captureOwner === "proxy-encoder" && reading.captureClock === "performance" &&
+    Number.isFinite(reading.captureClockEpoch) && Number.isFinite(reading.captureStartedAtMonotonic) &&
+    Number.isFinite(reading.captureCompletedAtMonotonic) && Number.isFinite(reading.at) &&
+    reading.captureCompletedAtMonotonic >= reading.captureStartedAtMonotonic;
+  return { owner: reading.captureOwner, clock: reading.captureClock, clockEpoch: reading.captureClockEpoch,
+    startedAt: reading.captureStartedAtMonotonic, completedAt: reading.captureCompletedAtMonotonic,
+    revision: reading.at, validity: valid ? "valid" : "unknown", unknownReason: valid ? null : "encoder-sample-capture-unavailable" };
 }
 
 /**
@@ -1369,8 +1382,10 @@ export class ViewerRequests {
    * What the forecast shares between its tracks, read from the one owner of
    * each fact (torrent-tv/meta#257): the share of the machine encoders get and
    * the contention penalty for each count of other jobs (`ProcessorBudget`),
-   * the encoders running now that are none of these tracks and their price
-   * (`EncodeOrchestrator.runningOutputs`, `EncodeCost.loadOfOutput`), and the
+   * the encoders running now less one run per track, as a multiset, and their
+   * price (`EncodeOrchestrator.runningOutputs`, `EncodeCost.loadOfOutput`): with
+   * two runs of a track's output alive, the second is background, and so is
+   * its cost and contention (review round 1 of torrent-tv/proxy#115); and the
    * memory encoder inputs may hold and hold (`EncodeInputs.memoryOf`). A fact
    * nobody states is null, never 0: the forecast names it.
    *
@@ -1384,8 +1399,11 @@ export class ViewerRequests {
     const known = value => Number.isFinite(value) && value >= 0 ? value : null;
     let processorFacts = null;
     if (processor && Array.isArray(running)) {
-      const ids = new Set(tracks.map(track => track.id));
-      const outputs = running.filter(output => !ids.has(output));
+      const outputs = [...running];
+      for (const { id } of tracks) {
+        const at = outputs.indexOf(id);
+        if (at >= 0) outputs.splice(at, 1);
+      }
       const costs = outputs.map(output => this.#host.encodeCost?.loadOfOutput(output)?.costSec);
       processorFacts = { capacityShare: processor.left(), capacityKnown: processor.availability()?.known === true,
         penalties: Array.from({ length: outputs.length + tracks.length }, (_, others) => {

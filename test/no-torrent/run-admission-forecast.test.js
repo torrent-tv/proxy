@@ -506,7 +506,7 @@ test("with no memory facts a run's admission is named, not taken for free memory
 });
 
 // AC-1: two runs of one output are alive.
-test("two runs of one output alive count as the track and one background run: 1 s of work at cost 0.5 beside a background cost of 0.5 ends at 1 s, not at 0.5 s", { todo: "AC-1" }, async t => {
+test("two runs of one output alive count as the track and one background run: 1 s of work at cost 0.5 beside a background cost of 0.5 ends at 1 s, not at 0.5 s", async t => {
   // The orchestrator says `[video, video]` run: the track is one of them, the other is background (a multiset). Speed 1 / (0.5 + 0.5) = 1x, the
   // penalty for one other run being 1. With the output's every entry taken for the track, the speed would be 1 / 0.5 = 2x.
   const forecast = await pollForecast(t, { open: 0, measured: false, projected: 2, running: [OUTPUT_KEY, OUTPUT_KEY] });
@@ -576,7 +576,7 @@ test("the holding line says how long the run waited for memory: 1.00s, from its 
 });
 
 // AC-3: readings of no scope are no rate in any running set, but they are the run's measured progress.
-test("readings of no scope keep the run's measured progress: 10 s already made are not made again, so the 2 s left are made long before the player needs them", { todo: "AC-3" }, async t => {
+test("readings of no scope keep the run's measured progress: 10 s already made are not made again, so the 2 s left are made long before the player needs them", async t => {
   // The picture's measured readings of 1.5x have no scope (the running set changed while each was taken); the projected seed is 1.2x. The
   // forecast's rate is the seed's, as an intrinsic cost of 1 / 1.2. The live run has made 10 s of its 12 pieces of 1 s, and its capture is
   // valid, so `processedSeconds` is 10 and `processingRanges` [0, 10): pieces 10 and 11 remain, 1 s of work each alone at 1.2x: made at

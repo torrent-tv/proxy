@@ -65,6 +65,21 @@ export class ProcessorBudget {
   }
 
   /**
+   * The share of the machine an encoder gets now, or null where the host's
+   * load is unknown (no reading yet, or the latest one not a share of the
+   * machine, `HostLoad`): a forecast names an unknown capacity rather than
+   * taking the whole machine (torrent-tv/meta#257 round 3). `left()` keeps its
+   * answer for the encoders' plan and the quality offer, which must always
+   * have one.
+   *
+   * @returns {number | null}
+   */
+  leftKnown() {
+    const availability = this.availability();
+    return availability?.known === true ? leftForEncoders(availability) : null;
+  }
+
+  /**
    * A speed measured alone on a quiet machine, as it would run now.
    *
    * @param {number} aloneSpeed

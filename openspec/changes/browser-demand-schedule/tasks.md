@@ -1,0 +1,84 @@
+# Tasks: browser-demand-schedule (torrent-tv/meta#259, parent #185)
+
+Branch `feat/ttv-259-browser-demand`, worktree `proxy-ttv-259`; paired server
+change `request-demand-report` (branch `feat/ttv-259-browser-demand`, worktree
+`server-ttv-259`). Start of the test and implementation stages: after #255
+(proxy PR #24) and #256 (`feat/ttv-256-encoder-forecast`) are on `main`; see
+`design.md` §10.
+
+No check on this Mac starts a real torrent. Every new test passes plain values
+to `predictPlaybackReadiness`, `scheduleLink`, `demandJobsOf` and
+`requestDemandSnapshot`; `Viewer` and `ViewerRequests` get fake hosts as in
+`test/no-torrent/viewer-requests-wait-estimate.test.js`. Static check before any
+run: none of the new files imports WebTorrent, `TorrentPool`, the torrent worker
+or the proxy entry point.
+
+## Pass/fail command
+
+Only the test files of this change and of the files it touches, never the whole
+`npm test` (it runs in CI):
+
+```
+npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --test \
+  test/no-torrent/link-schedule.test.js test/no-torrent/request-demand.test.js \
+  test/no-torrent/viewer-report-request-demand.test.js \
+  test/no-torrent/playback-readiness-demand.test.js \
+  test/no-torrent/viewer-requests-request-demand.test.js \
+  test/no-torrent/playback-readiness.test.js test/no-torrent/forecast-tail.test.js \
+  test/no-torrent/playback-start-regressions.test.js test/no-torrent/source-service.test.js \
+  test/no-torrent/viewer-forecast-parity.test.js test/no-torrent/audio-buffer-continuity.test.js \
+  test/no-torrent/browser-processing.test.js test/no-torrent/composition-root-states-no-facts.test.js
+```
+
+The first five files are new; the rest are the existing tests of the touched
+modules. Each run is under `timeout` set to the last passing run of the same
+files plus the build, never in a loop.
+
+## Acceptance criteria
+
+| id | criterion | check |
+|---|---|---|
+| AC-1 | Audio ready at 1 s, video ready at 10 s, each transfer 1 s on the shared link: both complete at 11 s; release after production moves only the released job. | Spec scenarios "Audio ready at 1 s, video at 10 s", "Release after production delays the transfer", "The link never idles…" in `link-schedule.test.js` and `playback-readiness-demand.test.js`; existing test "a ready audio fragment uses the shared link…" stays |
+| AC-2 | Production-ready but unreleased work cannot reserve the link; repeated requests and cancellation keep one demand per fragment. | Spec scenarios of the requirements "…does not reserve the link" and "A repeated or cancelled request…" in `link-schedule.test.js`, `request-demand.test.js`, `viewer-report-request-demand.test.js` |
+| AC-3 | Both init alternatives, playlists and probe/control competition have explicit dependencies and one capacity. | Spec scenarios of "Init and playlists are jobs…" and "Probe and control traffic take the same capacity once" in `link-schedule.test.js`, `request-demand.test.js`, `viewer-requests-request-demand.test.js` |
+| AC-4 | Cross-window cases preserve order and unknown future release; targeted contracts pass and the paired changes publish. | Spec scenarios of "Near and tail are one schedule…" and "An unknown release or size is named…" in `link-schedule.test.js`, `playback-readiness-demand.test.js`; pass/fail command exits 0; CI `Required checks` green; released by the release App (root `AGENTS.md` Process 10) |
+| AC-L | The readiness line carries `demand`; `Viewer` logs each request's first appearance and outcome once. | Spec requirement "The forecast says what demand it used": `viewer-requests-request-demand.test.js`, `viewer-report-request-demand.test.js` with a recording logger |
+| AC-D | `docs/browser-proxy-contract.md` (field `requestDemand`), `docs/playback-start-forecast.md`, `docs/first-frame-wait-model.md` (R5 rows, section 8.6 crosswalk, the sentence that the single link queue is an assumption), `docs/layout.md` (two new modules) describe the schedule; a `patch` changeset of one plain sentence; no sentence says the tail waits for the latest near delivery. | review against the code at the merge; `check.sh changeset-format` |
+
+## Tasks
+
+1. [ ] Test writer (fresh, after #255 and #256 are on `main`): the test plan of
+   `design.md` §9; new files `link-schedule.test.js`,
+   `request-demand.test.js`, `viewer-report-request-demand.test.js`,
+   `playback-readiness-demand.test.js`,
+   `viewer-requests-request-demand.test.js`, helper
+   `test/no-torrent/support/request-demand.js` (builds an all-released demand
+   for existing fixtures); the existing fixtures migrated to pass it; tests of
+   AC-1…AC-4 and AC-L marked `todo`, each failing for its AC's reason;
+   mutation test on the new and changed tests. Commit
+   `test(readiness): check browser demand scheduling AC-1 to AC-4 #ttv-259`.
+2. [ ] Implementer (fresh, `git worktree add ../proxy-ttv-259-impl <test-sha>`):
+   1. Commit A, a pure move: `scheduleTransfers` → `services/viewer/link-schedule.js`
+      `scheduleLink`, same behaviour; existing tests pass.
+   2. Commit B: `services/viewer/request-demand.js` (`requestDemandSnapshot`,
+      `demandOfPath`, `demandJobsOf`); `Viewer.js` intake and edge logs;
+      `net-report/post.js`; `ViewerRequests` `initFactsOf`/`playlistBytesOf`
+      readers and the `input.requestDemand` and fingerprint.
+   3. Commit C: `scheduleLink` release/dependency/`completeAfter`;
+      `playback-readiness.js` job assembly, the new reasons, the tail merge,
+      the `demand` result.
+   4. Commit D: docs (AC-D) and the changeset.
+   Each commit builds and passes the pass/fail command; no attribution lines.
+3. [ ] Reviewer (single reviewer, all lenses; the diff reads a browser-reported
+   value, an untrusted input: caps, types, identity, log escaping).
+4. [ ] Join: rebase onto the tip, PR approved by the reviewer, CI green,
+   merged by rebase; the release App publishes the proxy; the add-on carries it;
+   then the server change merges (paired).
+
+## Open items (not blockers)
+
+1. Assumptions A1–A7 of `design.md` §11 are marked; A2 (control and media on one
+   capacity) and A3 (release age basis) need Home Assistant measurements and are
+   not part of the acceptance.
+2. A measured size for an init that does not exist yet would lift
+   `init-size-unavailable`; no source exists today (A5).

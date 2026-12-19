@@ -1,0 +1,476 @@
+# Design: browser request demand and shared link work in the start forecast
+
+Line numbers are at proxy `origin/main` 3f10cec7 (server `origin/main`
+d123f6b); the implementer re-locates by name after rebasing on #255 and #256
+(§10). hls.js references are to `hls.js@1.7.5` (`src/`), the version pinned in
+server `package.json`; read from the npm tarball, not from the Mac's
+`node_modules` (1.7.4 there). Times in the scenarios are seconds from the
+forecast snapshot (`now`).
+
+## 1. Facts
+
+Each fact names its anchor; anything unmeasured is in §11.
+
+1. **The schedule today.** `predictPlaybackReadiness` builds one
+   `transferJobs` entry per fragment not already held by the page with
+   `readyAt = producedAt` (`playback-readiness.js` `transferJobs.push`, ~L720)
+   and `scheduleTransfers(transferJobs, link)` (L1026) serves "the earliest
+   released fragment" per stream: a job's start is
+   `max(linkFreeAt, job.readyAt, trackFreeAt)`; `trackFreeAt` is the end of the
+   stream's previous fragment *as the page processes it* (#260, merged:
+   `completionAt`). "Released" there means produced. The audio-ready-at-1 s,
+   video-at-10 s case already completes at 11 s (`playback-readiness.test.js`,
+   "a ready audio fragment uses the shared link while video production is
+   unfinished").
+2. **The tail is a separate bundle.** `scheduleTail` (L1235) prices the film
+   after the near window as one fluid transfer of every track's bits starting
+   at `deliveryStart = max(transferFinish, earliestTrackStart)` (L1350), where
+   `transferFinish` is the latest near delivery of any track. Audit §7.5:
+   "the near/tail queue split is an approximation".
+3. **hls.js releases a stream's next request only after the previous is
+   buffered, and only below the forward limit.**
+   1. State after a fragment is `PARSING`, then `PARSED`; `FRAG_BUFFERED` →
+      `onFragBuffered` → `fragBufferedComplete` sets `State.IDLE`
+      (`stream-controller.ts` L963–985, `base-stream-controller.ts` L892–908).
+   2. In `IDLE`, `doTickIdle` returns without a request while
+      `bufferInfo.len >= maxBufLen` (`stream-controller.ts` L319–322;
+      `audio-stream-controller.ts` L372, L399). Both controllers read the same
+      figure: `Hls#maxBufferLength` is `streamController.maxBufferLength`
+      (`hls.ts` L1059; `stream-controller.ts` L1584–1590 =
+      `getMaxBufferLength(levelInfo.maxBitrate)`).
+   3. So a stream has at most one media request open. The page already relies
+      on it (`hls-player.js`: "hls.js keeps one fragment outstanding per
+      track") and `restartLoadAt` reads the public `Hls#inFlightFragments`
+      (`{ main, audio }` → `{ frag, state }`, `hls.ts` L670, `base-stream-controller.ts`
+      L255).
+4. **The init request is made with the fragment's.** `loadInitSegmentIfNeeded`
+   starts inside the same fragment load (`base-stream-controller.ts`
+   L1063–1090: `Promise.all([keyLoadingPromise, initDataPromise])`), so the
+   init and the first media request are released together and both occupy the
+   link; the init is requested once per session (`SegmentServing.js`: "cache
+   the FIRST one … the player fetches it once").
+5. **Two init alternatives exist on the proxy** (`SegmentServing.js` init
+   branch, ~L231–250): a retained init (`segmentStore.initOf`); else, when the
+   output cuts at given times (`cutsAtGivenTimes(session)`), the init is lifted
+   from the first published piece (`#initFromFirstSegment`, answers null until a
+   piece is published); else the file the run writes at its opening
+   (`readFile(…, initFileName)`, `ENOENT` until written). The choice is a fact
+   of the output, not a formula per container.
+6. **Where the page issues every request.** Every request of the page passes
+   `WebRtcProxy.fetch` (`webrtc-proxy.js` L1184), which holds the open set
+   (`#pending`, L259, L1226: `startedAt`, `path`, `channel`, `chunks`) and
+   sends `request-cancel` on abort (L1247). Control and media may use two
+   channels or two SCTP associations (`isBulkPath` L114 and
+   `#controlChannelFor`) on one network path (`first-frame-wait-model.md` §4:
+   R5.m media connection, R5.c control connection, R5.n "the network path…
+   capacity not measured; the link probe measures only R5.m").
+7. **The report already carries the capture.** `net-report.js` builds the body
+   with `captureRevision`, `appendEpoch`, `appendSnapshotAt`, `bufferedRanges`,
+   `bufferLimitSeconds` (L356–392) every 1.5 s (`REPORT_INTERVAL_MS`, L30) and
+   on `reportNow`; the proxy keeps `bufferedRanges` only when `useCapture`
+   holds (`Viewer.js` `netReport`, L709). `bufferLimitSeconds` is the
+   page's ceiling (`BUFFER_CEILING` event), not the figure hls.js gates on.
+8. **The page starts loading late on purpose.** `autoStartLoad: false`
+   (`hls-player.js` L1224); `startLoad` is called by page code (L1654). Before
+   it, a stream is `STOPPED`.
+9. **`FRAG_LOADING` is logged only with `?waitTrace=1`** (`wait-trace.js`
+   L199); the forecast never sees it.
+
+## 2. Principle
+
+The link is **one machine scheduled with release dates and precedence
+constraints** (single-machine scheduling, Graham notation `1 | r_j, prec | ·`),
+dispatched **non-delay** (work-conserving): whenever the link is free and a job
+is eligible, the link serves the eligible job with the earliest eligibility.
+For makespan any non-delay schedule is optimal on one machine, so AC-1's 11 s
+is the optimum, not a tuned figure. The release date of a job is a
+**measured fact or it is unknown**: no release is inferred from production
+readiness, and a job with no release fact is not placed (it is named). The
+per-stream outstanding limit is a **precedence chain** (one open request per
+stream, next after the previous is buffered), which is the page's own
+mechanism (fact 3), not a fitted constraint. This extends the scheduler of
+#185/#260; it is not a second engine.
+
+Why not earliest-deadline-first among released jobs: the forecast's quantity is
+the delay that makes every presentation deadline met; the order among released
+jobs affects only which deadline is missed first and no fact says hls.js or the
+proxy orders by deadline. Non-delay earliest-eligible keeps the order the code
+has today and the replay of audit §6 (11 s) unchanged.
+
+## 3. Wire contract: page → proxy, field `requestDemand` of the net report
+
+Owner of each fact: the page owns what it asked, when, and whether it cancelled;
+the proxy owns sizes, init alternative and playlist bytes. The page sends no
+size it does not know and the proxy keeps no copy of what the page owns beyond
+the latest capture.
+
+```
+requestDemand: {
+  available: true,
+  epoch: string,                    // = appendEpoch of the same report
+  snapshotAt: number,               // = appendSnapshotAt: ages below are at this moment, page clock
+  forwardLimitSeconds: number|null, // Hls#maxBufferLength, the figure both stream controllers gate on
+  streams: { video: Stream|null, audio: Stream|null },   // from Hls#inFlightFragments (main, audio)
+  open:   Request[],                // requests with no outcome yet, at most MAX_ENTRIES
+  closed: Request[],                // outcomes in the last 30 s (SAMPLE_WINDOW_MS), at most MAX_ENTRIES
+  truncated: boolean                // MAX_ENTRIES cut something: the capture is invalid for scheduling
+}
+| { available: false, reason: "http-transport" | "no-player" }
+
+Stream  = { state: "IDLE"|"FRAG_LOADING"|"PARSING"|"PARSED"|"WAITING_LEVEL"
+                  |"STOPPED"|"ERROR"|"ENDED"|"OTHER",     // hls.js State; any other name → "OTHER"
+            sn: integer|null,                              // frag.sn of fragCurrent
+            releasedAgeMs: number|null }                   // snapshotAt − frag.stats.loading.start
+Request = { id: string,            // `${method} ${path without consumer} #${attempt}`, ≤ 240 chars
+            path: string,          // pathname + query without `consumer`, ≤ 200 chars (keeps `generation`)
+            method: string,
+            link: "media"|"control",         // channel the request left on
+            attempt: integer ≥ 1,            // nth request of this method+path in this epoch
+            releasedAgeMs: number ≥ 0,       // snapshotAt − the moment fetch() sent it
+            receivedBytes: integer ≥ 0,      // open: body bytes so far; closed: final body bytes
+            closedAgeMs?: number ≥ 0,        // closed only
+            outcome?: "completed"|"cancelled"|"failed"|"replaced" }  // closed only
+```
+
+Caps (`MAX_ENTRIES` 64, path 200 characters, `id` 240 characters) are chosen
+validation bounds with no measured basis, named constants in both repositories
+(`server` `request-demand.js`, proxy `request-demand.js`) and marked chosen;
+they change together. `SAMPLE_WINDOW_MS` (30 000 ms) is the page's existing
+sample window (`append-service.js`, `fragment-service.js`).
+
+Rules (identity and cancellation):
+
+1. `id` is unique within a report. A repeat of a request (same method and
+   path) is a new `attempt` and a new `id`; the earlier attempt is in `closed`
+   with its outcome. Two entries with the same `id`, an `open` entry that is
+   also in `closed`, or two open entries of one method+path make the capture
+   invalid (`request-demand-invalid`).
+2. A request replaced on a new connection (`TransportReplacedError`, loader
+   `load()` again) closes the old attempt as `replaced` and opens the next.
+   An abort closes it as `cancelled` at the abort, before any later request.
+3. The snapshot replaces the previous one; it is not cumulative. `closed` is
+   the page's evidence that a request ended; its sizes are the measured size
+   source for control requests (§7).
+4. Ages are on the page clock and are interpreted only with the capture they
+   come with (same `epoch`, newer `captureRevision`), exactly as the buffered
+   ranges (`bufferCapture.validity`); nothing subtracts two hosts' clocks.
+
+## 4. Proxy intake
+
+1. `routes/api/transcode-sessions/net-report/post.js`: pass
+   `requestDemand: body.requestDemand` beside `appendService` (L144–145) as an
+   object or `undefined`.
+2. `Viewer.js`: new `requestDemandSnapshot(value)` beside
+   `appendServiceSnapshot` (L84) validating every field of §3 (types, ranges,
+   caps, rule 1) and returning `{ available: true, … }`,
+   `{ available: false, reason }` (page said so) or `null` (malformed); stored
+   in `netReport.requestDemand` and `netReport.requestDemandReceivedAt` **only
+   when `useCapture`** holds, preserved when `stale || staleCapture`, else
+   cleared — the same three-way rule as `bufferedRanges` (L709). It is not
+   cumulative, so no monotonicity check. `Viewer.js` logs the edges of the set:
+   `request demand <session> consumer=<id>: opened <id> releasedAgeMs=<n>` for
+   an `id` new since the previous capture, `closed <id> outcome=<o>
+   bytes=<n>` for one that left `open` (from `closed`), once each.
+3. `ViewerRequests.#forecast` (the `tracks.push` at L1034 and the `input` at
+   L1113): add `input.requestDemand = { capture, report, receivedAtAgeMs,
+   outputs }` where `capture` is the `bufferCapture` record used for the
+   buffered ranges, `report` is `netReport.requestDemand` (or
+   `{ available:false, reason:"no-report" }`) and `outputs` maps each track to
+   the proxy facts of §5 (segment sizes already in `segmentSizesBytes`;
+   `initFacts`, `playlistBytes` per output). The proxy's own facts are looked
+   up where `ViewerRequests` already reads them (`segmentStore`, `outputs`);
+   no new host method is needed beyond `initFactsOf(output)` and
+   `playlistBytesOf(output)`, each a plain reader over `segmentStore.initOf`,
+   `cutsAtGivenTimes(output)` and the output's `playlistText`.
+   `forecastInputState`/`browserServiceFingerprint` (L56–70) gain the demand
+   fingerprint so the readiness line is rewritten when the demand changes.
+
+## 5. Jobs and release classes: `services/viewer/request-demand.js` (new, pure)
+
+```js
+/**
+ * @param {{ report, capture, tracks: Array<{ id, outputIndex, sessionId, initFacts, playlistBytes,
+ *   segmentSizesBytes, segments, clientRanges }>, positionSeconds, generation, now }} input
+ * @returns {{ jobs: LinkJob[], streams: StreamFact[], unmodeled: Array<{kind, reason, track?}>,
+ *   unavailable: { reason: string, … } | null, summary: object }}
+ */
+export function demandJobsOf(input)
+export function requestDemandSnapshot(value)      // the validator of §4 (used by Viewer.js)
+export function demandOfPath(path, outputs)       // { kind, trackIndex, index, generation } | null
+```
+
+`demandOfPath` classifies a reported path with the proxy's own route grammar
+(`/transcode/:sessionId/:fileName`, `/v/:height/:fileName`,
+`/a/:trackIndex/:fileName`, `server.js` L830–848), `segmentFormat.initFileName`,
+`isSegmentFileName`, `segmentIndexFromName`, `PLAYLIST_FILE_NAME`/`isOutputName`,
+`/api/link-probe?bytes=N`, `/api/transcode-sessions/:id/{progress,seek,
+net-report,release,fragment-far}`; the URL grammar has one owner (the proxy).
+Kinds: `media`, `init`, `playlist`, `probe`, `control`, `other`.
+
+**Release classes** of a media job of stream `s`, segment `k` (the next
+required fragment of the stream not held by the page):
+
+| Class | Condition (page fact → proxy reading) | Release time |
+|---|---|---|
+| `released` | an `open` request for (`s`, `k`) at the current generation | `−releasedAge` (report receipt basis, §11 A3), start no earlier than 0 |
+| `chained` | `streams[s].state` ∈ {`FRAG_LOADING` of an earlier fragment, `PARSING`, `PARSED`}: the stream's previous request is not buffered | the previous job's `completionAt` (#260's processing end), as `trackFreeAt` does today |
+| `now` | `IDLE` and `forwardSeconds(s) < forwardLimitSeconds` | 0 (the stream asks as soon as the report is read) |
+| `gated` | `IDLE` and `forwardSeconds(s) ≥ forwardLimitSeconds` | none: it waits for playback; **named** `playback-gated-release`, not in the queue |
+| `dependency` | `WAITING_LEVEL`: an open `playlist` request of the output exists | after that request's completion |
+| `unknown` | `STOPPED`, `ERROR`, `ENDED`, `OTHER`, `WAITING_LEVEL` with no open playlist, no `forwardLimitSeconds`, no report, or an `open` entry of `s` that does not match `k` | none; reason named |
+
+`forwardSeconds(s)` = `contiguousEnd(clientRanges(s), at) − position` (the
+proxy's exact media time, `media-time.js`); hls.js's `maxBufferHole` tolerance
+is not modelled (§11 A6). A required job whose class is `unknown` makes the
+forecast unavailable (`request-release-unavailable`, naming track, state, and
+segment); a `gated` job is not placed and is named in `summary.futureDemand`.
+
+**Size of a job (remaining bits at the snapshot).** Media: the existing size
+(`segmentSizesBytes` exact, else bitrate × seconds) minus `receivedBytes` of its
+open request; `receivedBytes` greater than the size makes the capture
+`request-demand-inconsistent`. Init: `initFacts.bytes` (retained size); playlist:
+`playlistBytes`; probe: `bytes` in its path; control and `other`: the
+`receivedBytes` of the newest `closed` request of the same kind and route in
+this epoch, else unknown. Bytes that arrived after the snapshot are not known;
+the remaining size is an upper bound (§11 A4).
+
+**Required and competing demand.** Required: media of the tracks the viewer
+needs (`requiredAudio`), their init (when the output has one) and the playlist
+of an output a required stream waits on. Competing: probe, control, `other`,
+and any request of a generation that is not current (a seek's earlier viewing:
+its bytes still travel). An unknown size of a required job →
+`init-size-unavailable` / `playlist-release-unavailable` /
+`segment-size-unavailable`; of a competing job in flight →
+`competing-demand-size-unavailable`; the forecast is unavailable with the
+reason and `unavailableDemand: { id, kind, track }`. Future competing demand
+(the next poll, report or probe) has no release fact in the report: it is not
+scheduled and it is named, `summary.unmodeled: [{ kind: "control-future",
+reason: "release-by-timer-not-reported" }]`.
+
+**Init alternatives** (`initFacts`, from `ViewerRequests`):
+
+| `initFacts.alternative` | Proxy fact | Init readable at | Bytes |
+|---|---|---|---|
+| `retained` | `segmentStore.initOf(outputKey)` is non-empty | already (job completed, zero remaining) | its length |
+| `run-open` | not retained, `!cutsAtGivenTimes`, the file is written by the run | the run's opening complete = `productionStartAt` of the output's first run (#256's per-run opening; until #256 lands, the existing `startupRemainingSeconds` start) | unknown until written → `init-size-unavailable` |
+| `first-piece` | not retained, `cutsAtGivenTimes` | production complete of the first published piece (`productions[first].at`) | unknown until a piece is published → `init-size-unavailable` |
+
+The init is a job outside its stream's media chain: hls.js requests it
+together with the first fragment (fact 4), so the two are not serial. The init
+is `released` when an open init request exists, else it gets the media job's
+class; on the link it ties before its media fragment (lower `order`) and uses
+the same capacity. The media fragment's **completion** (not its transfer)
+depends on the init's completion (`completeAfter`): the fragment is complete
+when both are delivered and processed.
+
+**Link identity.** Every job has `linkId = "viewer-path"`; `link: "media" |
+"control"` in the report is kept for the log only. Two channels are two queues
+of one link until a measurement (§11 A2) shows a separate capacity; the
+capacity is the measured `linkReadings` curve of the media connection (R5.m),
+and a control transfer's bits are charged to it once.
+
+## 6. Schedule: `services/viewer/link-schedule.js` (new, pure)
+
+`scheduleTransfers` (L1026, with #260's `measured`/`browserSeconds` page queue)
+moves here unchanged in its first commit (a pure move: existing tests pass);
+then it changes.
+
+```js
+/**
+ * @param {Array<{ id, kind, stream, order, sizeBits, readyAt,
+ *   release: { kind: "released"|"chained"|"now"|"dependency", at?: number, after?: string },
+ *   after?: string[],           // must complete before this job may start (playlist → media)
+ *   completeAfter?: string[],   // this job's completion waits for these (init → its media fragment)
+ *   measured?: boolean, browserSeconds?: number }>} jobs   // placed jobs only; `stream: null` = outside any chain
+ * @param {{ finish: (bits, startAt) => number }} link
+ * @returns {{ transfers: Array<{ id, startAt, deliveryAt, completionAt }>, pageFreeAt: number }}
+ */
+export function scheduleLink(jobs, link)
+```
+
+Eligibility `eligibleAt(job) = max(job.readyAt, releaseAt(job), completionAt of
+every id in job.after, completionAt of the stream's previous job)`, where
+`releaseAt` is `max(0, at)` for `released`, the named job's completion for
+`chained`/`dependency`, 0 for `now`. The link serves, whenever it is free, the
+job with the smallest `eligibleAt`; ties by `releaseAt`, then `order`. Start =
+`max(linkFreeAt, eligibleAt)`; `deliveryAt = link.finish(sizeBits, start)`; the
+page-processing queue of #260 is applied to media jobs as today. The media jobs
+of a stream run in `order`, one at a time (init, playlist, probe and control
+jobs have `stream: null`); `completionAt = max(deliveryAt, completionAt of
+every id in completeAfter) + browserSeconds`; a job `after` itself, a missing id or a cycle throws (a
+programming error, tested). Invariants the tests check on generated cases:
+no two transfers overlap on the link; a job never starts before its
+`eligibleAt`; the link is never idle while a job is eligible (non-delay); one
+stream has at most one job on the link or in the page's queue at a time.
+
+## 7. Near and tail (`playback-readiness.js`)
+
+1. Job assembly: where `transferJobs.push` stands, add the job fields of §5
+   (`kind`, `stream`, `release`, `after`); init, playlist, probe and control
+   jobs are built by `demandJobsOf` and appended with `order` below the media
+   jobs of their stream. `predictPlaybackReadiness` returns early with the
+   `demandJobsOf` unavailable reason before scheduling.
+2. Tail merge. `scheduleTail` replaces `deliveryStart = max(transferFinish,
+   earliestTrackStart)` for the **released part of the tail**: per track, one
+   fluid job with `readyAt = that track's tail production start`, stream = the
+   track, `order` after its near jobs, bits = the track's tail bits whose media
+   time is before `position + forwardLimitSeconds`; it is `chained` after the
+   track's last near job, so it starts when that track's last near fragment is
+   processed, not when every track's near fragments are. The tail bits at or
+   beyond `position + forwardLimitSeconds` are `gated`: priced as today (one
+   fluid transfer after the merged schedule's last delivery) and named in
+   `summary.futureDemand` with `fromSeconds`. The `completedAt = max(latestTrackFinish,
+   deliveryAt, …)` of #260 is kept. When `forwardLimitSeconds` is absent the
+   whole tail stays gated.
+3. Merge only on a release fact: the tail job of a track is merged only when
+   that track's stream state is `released`/`chained`/`now`; with `unknown` the
+   forecast is unavailable (`request-release-unavailable`), with `gated` the
+   job is not merged. The same function builds near and tail, so order across
+   windows is the one stream chain.
+
+## 8. Result and log
+
+New fields on the forecast result (`result(...)` unchanged for the old ones):
+
+```
+demand: {
+  jobs: { open, released, chained, now, dependency, gated, unknown, completed },
+  linkId: "viewer-path",
+  init: [{ track, alternative, bytes, readyAtSeconds }],
+  futureDemand: [{ kind: "playback-gated-release", track, fromSeconds }],
+  unmodeled: [{ kind, reason, track? }],
+  tail: { mergedUntilSeconds, gatedFromSeconds }
+}
+unavailableDemand?: { id?, kind, track, state?, segment? }
+```
+
+New reasons: `request-demand-unavailable` (no report / page says
+`available:false`), `request-demand-invalid`, `request-demand-inconsistent`,
+`request-release-unavailable`, `init-size-unavailable`,
+`playlist-release-unavailable`, `competing-demand-size-unavailable`.
+
+Log: the existing `playback readiness` line (`ViewerRequests` L1225) carries
+`demand` (jobs per class, init alternative per track, unmodeled, tail merge
+edge); it is rewritten on a demand fingerprint change. `Viewer.js` logs the
+open/closed edges (§4.2). A field reading therefore joins page release
+(`FRAG_LOADING` of `?waitTrace=1`, `id` = method + path + attempt) to the
+proxy's `http-start`/response lines by path and attempt, and shows per forecast
+whether a fragment was `released`, `chained` or `gated`.
+
+## 9. Test plan
+
+Pass/fail command for the change (never the whole suite):
+
+```
+npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --test \
+  test/no-torrent/link-schedule.test.js test/no-torrent/request-demand.test.js \
+  test/no-torrent/viewer-report-request-demand.test.js \
+  test/no-torrent/playback-readiness-demand.test.js \
+  test/no-torrent/viewer-requests-request-demand.test.js \
+  test/no-torrent/playback-readiness.test.js test/no-torrent/forecast-tail.test.js \
+  test/no-torrent/playback-start-regressions.test.js test/no-torrent/source-service.test.js \
+  test/no-torrent/viewer-forecast-parity.test.js test/no-torrent/audio-buffer-continuity.test.js \
+  test/no-torrent/browser-processing.test.js test/no-torrent/composition-root-states-no-facts.test.js
+```
+
+All of it is pure values and fakes; no file starts a torrent (checked
+statically by `scripts/check-tests-start-no-torrent.mjs`, which CI runs). The
+whole `npm test` is CI only; every file above also runs locally under the
+no-torrent guard (`--require refuse-torrent.cjs`) when the owner permits a run
+of these classes; the `test` plan stage runs none (this stage ran none).
+
+| AC | File (new unless noted) | Asserts | Where it runs |
+|---|---|---|---|
+| 1 | `link-schedule.test.js` | spec scenarios "Audio ready at 1 s, video at 10 s", "Release after ready", "No reservation by video" with the numeric results; invariants over generated cases (seeded) | local + CI |
+| 1 | `playback-readiness-demand.test.js` | the same case through `predictPlaybackReadiness` with all fragments `released`: deliveries 2 and 11 | local + CI |
+| 2 | `link-schedule.test.js` | "Produced but unreleased", "Per-stream limit" | local + CI |
+| 2 | `request-demand.test.js` | identity: repeat is a new attempt, cancel closes the earlier attempt, partial `receivedBytes`, duplicate/inconsistent captures refused, old generation is competing demand | local + CI |
+| 2 | `viewer-report-request-demand.test.js` | `useCapture`/stale/preserve rule, malformed → null, edge logs once | local + CI |
+| 3 | `link-schedule.test.js` | init alternatives, playlist dependency, probe and control competition, one capacity for two channels | local + CI |
+| 3 | `request-demand.test.js` | `initFacts` → job `readyAt`/bytes per alternative, `init-size-unavailable`, `competing-demand-size-unavailable`, path classification | local + CI |
+| 3 | `viewer-requests-request-demand.test.js` | `ViewerRequests` passes `requestDemand`, `initFacts`, `playlistBytes` and logs `demand` (recording logger, fake host as `viewer-requests-wait-estimate.test.js`) | local + CI |
+| 4 | `link-schedule.test.js` | per-track chain across windows, tail job merge numbers | local + CI |
+| 4 | `playback-readiness-demand.test.js` | merge when the limit justifies it, `gated` named, `unknown` → `request-release-unavailable`, near/tail order | local + CI |
+| 4 | existing files above | migrated fixtures (a shared `support/request-demand.js` helper builds an all-`released` demand for existing inputs); results unchanged | local + CI |
+| 4 | CI | `Required checks` green on the proxy PR; published by the release App | CI only |
+
+Existing tests: absence of `input.requestDemand` is the state "no demand
+facts" and yields `request-demand-unavailable`, so fixtures that call the
+forecast (`playback-readiness.test.js` `input()`, `support/whole-film-forecast.js`,
+`forecast-tail.test.js`, `source-service.test.js`,
+`playback-start-regressions.test.js`, `audio-buffer-continuity.test.js`) pass
+the all-released demand of the shared helper. #256 migrates 11 files to its
+track fields in the same fixtures; the test writer starts from the tip after
+#256 (§10).
+
+## 10. Order, overlap and conflict avoidance
+
+| Item | State read | Overlap with this change | Rule |
+|---|---|---|---|
+| #260 | merged (proxy `3caa0e96`…, server `d123f6b`) | `scheduleTransfers`/`scheduleTail` page-processing queue, `browser-processing.js` | already in the base; `link-schedule.js` moves its code unchanged first |
+| #255 (proxy PR #24, branch `chore/ttv-255-opening-work`) | open | `predictPlaybackReadiness` renamed `predictPlaybackContinuity` plus a wrapper (L270, ~L944); `ViewerRequests` `startupWork` input (the `input` at L1113 and the cleanup after the readiness line) | merges first (small); this change reads `input.requestDemand` in the inner function and adds the field beside `startupWork`; rebase, no shared lines |
+| #256 (`feat/ttv-256-encoder-forecast`, local 469b8a22, not pushed) | impl running | `runStarts`/`productions`/`trackFinish` (L611–716), `startupRemainingSeconds`/`runSpans` removal in `ViewerRequests` (L1058), 11 test files | merges before this change's tests start; `readyAt = producedAt` stays the single hand-off; init `run-open` readiness reads #256's opening completion |
+| This change | – | `transferJobs.push` (L720) and `scheduleTail` delivery block (L1335–1360) only | both repositories on branches `feat/ttv-259-browser-demand`; proxy merges and releases first (add-on carries it), then server |
+
+The OpenSpec change itself adds only new files (this folder) and conflicts with
+nothing. Implementation tasks start after #255 and #256 are on `main`; the
+implementer's worktree is created from that tip.
+
+## 11. Assumptions and the measurement that settles each
+
+| # | Assumption | Settled by |
+|---|---|---|
+| A1 | Each stream has at most one media request open (§1.3, read from source) | the `open` list in logged reports on the Home Assistant host never shows two media entries of one stream; a violation makes the capture invalid (`request-demand-invalid`) and is logged |
+| A2 | Media and control share one capacity (`linkId`) | on the HA host, link-probe rate alone and with a concurrent control stream, same viewer path, both associations (not run here) |
+| A3 | A release age is read from the report's receipt (uplink transit of the report is not subtracted) | the page's report round trip is an upper bound of that transit; a paired page-release age against the proxy's route-entry time of the same path+attempt in the logs |
+| A4 | `remaining = size − receivedBytes@snapshot` is an upper bound | `receivedBytes` of a request in two consecutive reports against `now` between them |
+| A5 | Init size is unknown until the init exists | proxy log of `initOf` length at first serve; if stable per output, a later change may add a measured size |
+| A6 | hls.js's `maxBufferHole` tolerance and `Hls#maxBufferLength` are not different from the proxy's exact `contiguousEnd` reading at the gate | the page logs `forwardLimitSeconds` and `bufferInfo.len` at the first `IDLE` gate in a field run |
+| A7 | `State` names are stable at hls.js 1.7.5 | `OTHER` maps any other name to `unknown` release; a version bump re-reads `base-stream-controller.ts` `State` (a test lists the names) |
+
+Unknown inputs are not guessed: each is named in the result when it applies.
+
+## 12. Forecast of the task (recorded in `~/.codex/forecasting/log.jsonl`, task `torrent-tv/meta#259`)
+
+Self estimate written before any history: 240 min; per stage o/m/p (min, one
+instance): tests proxy 25/45/90, tests server 20/35/70, implementation proxy
+40/70/140, implementation server 30/55/110, review 15/30/60, release 10/20/45.
+Kind `torrent-tv forecast change two repos: tests, code, review, release`;
+T-shirt L (stages: tests proxy L, tests server M, implementation proxy L,
+server M, review M); counted size 4 AC. Review rounds `[2, 3, 5, 8]` (round
+numbers seen in torrent-tv test-writer run descriptions of #498, #500, #256,
+#260). Classes not thin: n = 16, 18, 8, 26, 28, 46 for the stages and 13 for the
+whole task; no class was widened. Risk: a usage-limit wait inside one agent run,
+p = 3/16 (3 of 16 torrent-tv sonnet/high test-writer runs; minutes 252.3, the
+median of 252.3, 706.1, 96.3). Not quantified: waiting for #255 and #256 to
+merge (no source of its length yet).
+
+| Method | P50 min | P80 min |
+|---|---|---|
+| self | 240 | 240 |
+| class (13 top-level torrent-tv sessions) | 65.4 | 438.4 |
+| stages (Monte Carlo) | 55.3 | 147.8 |
+| cpm | 34.7 | 34.7 |
+| pert_history | 73.8 | 100.5 |
+| pert_self | 294.6 | 361.0 |
+| triangular_self | 306.0 | 419.9 |
+| ebs (n = 50) | 125.3 | 176.7 |
+| tshirt_stages, tshirt_task, parametric, risk_history | null (no logged actuals of this kind; the release stage has no T-shirt because the script fails on a mixed token set) | |
+
+Committed P80 (skill rule: the P80 of `class` when it is not thin):
+438.4 min, from the start of the first test stage; the P80 of `stages`
+(147.8 min) is a lower bound that omits the wait for #255 and #256.
+
+## 13. Rejected alternatives
+
+1. **Page sends only `FRAG_LOADING` events.** They carry no cancellation, no
+   bytes and no state of a stream that is not loading; the schedule needs the
+   open set and the gate state.
+2. **Proxy infers release from its own route entries.** The proxy sees a
+   request after uplink transit and cannot see a cancel that has not arrived or
+   a stream that has not asked; the release fact belongs to the page.
+3. **Schedule the tail ASAP after the near window (today).** Charges link time
+   to fragments the page does not ask for until playback advances; kept only for
+   the gated part, named.
+4. **Independent links for control and media.** No measurement supports it
+   (A2); the shared path is the rule until one does.

@@ -685,7 +685,7 @@ async function runsMemory({ runs, filmSeconds, audioPieces, lookaheadSeconds = 1
     memory: await memoryWithHeld(["source-video"], { allowedBytes: 10 * MB, wholes: held }) } });
 }
 
-test("a live run ending inside the window gives its hold back after its own last piece: two runs of the soundtrack's pieces end together at 1 s, the picture is admitted at 1 s, not 0.5 s", { todo: "AC-1 AC-2" }, async () => {
+test("a live run ending inside the window gives its hold back after its own last piece: two runs of the soundtrack's pieces end together at 1 s, the picture is admitted at 1 s, not 0.5 s", async () => {
   // Runs A (piece 0, hold run:a, 3 MB) and B (piece 1, hold run:b, 3 MB) of the soundtrack, 1 s of work each, cost 0.5, penalty 1: both chains of "audio"
   // are active from 0 s, 1 / (1 x (0.5 + 0.5)) = 1x: both pieces end at 1 s, and each run gives back its 3 MB then (rule 4.6 item 4, 4.7.8 item 1).
   // The picture's run needs 5 MB of the 10 MB allowance, 4 MB are free: it is admitted at 1 s. On one chain the first piece would end at 0.5 s (2x)

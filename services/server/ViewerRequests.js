@@ -1382,10 +1382,12 @@ export class ViewerRequests {
    * What the forecast shares between its tracks, read from the one owner of
    * each fact (torrent-tv/meta#257): the share of the machine encoders get and
    * the contention penalty for each count of other jobs (`ProcessorBudget`),
-   * the encoders running now less one run per track, as a multiset, and their
-   * price (`EncodeOrchestrator.runningOutputs`, `EncodeCost.loadOfOutput`): with
-   * two runs of a track's output alive, the second is background, and so is
-   * its cost and contention (review round 1 of torrent-tv/proxy#115); and the
+   * the encoders running now of outputs that are no track's, as a multiset,
+   * and their price (`EncodeOrchestrator.runningOutputs`,
+   * `EncodeCost.loadOfOutput`): every run of a track's output is that track's
+   * work, which the forecast schedules (torrent-tv/meta#257 round 3); a
+   * penalty for every count of other jobs up to the running set and one more
+   * job per track; and the
    * memory of encoder inputs as its owner states it, the ledger and its rule
    * (`EncodeInputs.memoryOf`). A fact
    * nobody states is null, never 0: the forecast names it.
@@ -1399,14 +1401,11 @@ export class ViewerRequests {
     const memory = this.#host.encodeInputs?.memoryOf?.() ?? null;
     let processorFacts = null;
     if (processor && Array.isArray(running)) {
-      const outputs = [...running];
-      for (const { id } of tracks) {
-        const at = outputs.indexOf(id);
-        if (at >= 0) outputs.splice(at, 1);
-      }
+      const ids = new Set(tracks.map(track => track.id));
+      const outputs = running.filter(output => !ids.has(output));
       const costs = outputs.map(output => this.#host.encodeCost?.loadOfOutput(output)?.costSec);
       processorFacts = { capacityShare: processor.leftKnown(), capacityKnown: processor.availability()?.known === true,
-        penalties: Array.from({ length: outputs.length + tracks.length }, (_, others) => {
+        penalties: Array.from({ length: running.length + tracks.length }, (_, others) => {
           const { penalty, measured } = processor.penaltyFor(others);
           return { others, penalty, measured };
         }),

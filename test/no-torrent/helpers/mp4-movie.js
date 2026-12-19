@@ -23,6 +23,7 @@ import { box, fullBox, u32 } from "./mp4-file.js";
  * @property {boolean} [truncateTimeTable] - Declare one more `stts` run than the box holds.
  * @property {string} [codec] - A video track's sample entry type; `avc1` by default.
  * @property {Buffer} [configuration] - The `avcC` bytes written inside a video sample entry.
+ * @property {Buffer[]} [entryBoxes] - Boxes (`av1C`, `esds`) written after the fields of a video or soundtrack sample entry.
  */
 
 /** @param {number} value @returns {Buffer} */
@@ -50,8 +51,8 @@ function trackBox(track, chunkAt) {
   const mdhd = fullBox("mdhd", Buffer.concat([u32(0, 0, track.timescale, 0), Buffer.alloc(4)]));
   const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from(track.kind === "video" ? "vide" : "soun"), Buffer.alloc(12)]));
   const entry = track.kind === "video"
-    ? box(track.codec ?? "avc1", Buffer.alloc(78), ...(track.configuration ? [box("avcC", track.configuration)] : []))
-    : box("mp4a", Buffer.concat([Buffer.alloc(8), Buffer.alloc(8), Buffer.from([0, 2, 0, 16, 0, 0, 0, 0]), u32(48000 * 65536)]));
+    ? box(track.codec ?? "avc1", Buffer.alloc(78), ...(track.configuration ? [box("avcC", track.configuration)] : []), ...(track.entryBoxes ?? []))
+    : box("mp4a", Buffer.concat([Buffer.alloc(8), Buffer.alloc(8), Buffer.from([0, 2, 0, 16, 0, 0, 0, 0]), u32(48000 * 65536), ...(track.entryBoxes ?? [])]));
   const stsd = fullBox("stsd", Buffer.concat([u32(1), entry]));
   const runs = track.durations.map(([count, delta]) => u32(count, delta));
   const sttsBody = Buffer.concat([u32(track.durations.length + (track.truncateTimeTable ? 1 : 0)), ...runs]);

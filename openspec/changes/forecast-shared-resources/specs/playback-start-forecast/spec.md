@@ -80,10 +80,19 @@ scheduled the same way.
   and 2, each 4 MB of input and 1 s of work at cost 0.5, sources arrived; the
   soundtrack's new run on the `original-copy` path needing 3 MB (header 0,
   deferred 3 MB); penalty 1 for every count, capacity share 1; `heldBytes`
-  8 MB, all of it the picture run's inputs of pieces 0 and 1
+  8 MB, all of it the picture run's `heldInputs` of pieces 0 and 1, 4 MB each
 - **THEN** the picture holds pieces 0 and 1 from 0 s and pieces 1 and 2 from
   0.5 s (8 MB, 2 MB free), and piece 2 alone from 1 s; the soundtrack is
   admitted at 1 s, not at 0 s as a hold of one piece would give
+
+#### Scenario: The input ahead does not fit (AC-2)
+- **GIVEN** allowance 10 MB; 5 MB held by output `other` (not a forecast
+  track); the picture's live `packets` run over pieces 0 and 1, holding only
+  piece 0's input (4 MB), each piece 4 MB of input and 1 s of work at cost 0.5,
+  sources arrived; opening 0.5 s for a new run
+- **THEN** piece 1's input (4 MB, 1 MB free) is not admitted at 0 s; at 0.5 s
+  piece 0 is made and its input released (5 MB free), piece 1's input is taken
+  then and piece 1 is made by the same run from 0.5 s to 1 s, with no opening
 
 #### Scenario: Memory only a foreign output could free (AC-2, AC-4)
 - **GIVEN** allowance 10 MB, 6 MB held by output `other`, which is not a

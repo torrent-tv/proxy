@@ -119,7 +119,8 @@ input.resources = {
 track.processor = { costSecondsPerSecond: number | null };   // EncodeCost.loadOfOutput(track.id)?.costSec ?? null
 track.readings                     // unchanged shape: the summary of the readings of ONE scope (§4.4)
 track.readingScope = { outputs: string[] } | null;           // that scope; null for no measured reading
-track.runs[i].heldBytes = number | null;                     // live run: run.originalInput?.bytes, or for a packets run the bytes of the inputs it holds now (A3); null when unknown
+track.runs[i].heldBytes = number | null;                     // live original-copy run: run.originalInput?.bytes ?? null
+track.runs[i].heldInputs = [{ piece: number, bytes: number }] | null; // live packets run: each input it holds now (A3), the piece it writes and the piece ahead; null when unknown
 track.input.copyResource = string;                           // EncodeInputs.admissionOf: COPY_SERVICE
 track.input.prepared[i].heldBytes = number | null;           // the held result's bytes
 track.input.pendingMemory[i].minimumBytes = number | null;   // #wanted.get(key)?.required
@@ -327,8 +328,13 @@ resume their generators at the event time; retry waiting admissions in
       `packets` admits a piece's input before it and releases it after it, and
       admits the next piece's input when the piece starts, if the run reaches
       that piece (A3: the input ahead is prepared while a piece is written), so
-      a packets run holds at most two pieces' inputs; after the last piece of a
-      stretch, `release(stretch memory)`.
+      a packets run holds at most two pieces' inputs; a live packets run's
+      `heldInputs` are admitted at the start and each is released when its
+      piece is made. An input ahead that does not fit when its piece before
+      starts is taken when its own piece is due; if it does not fit then
+      either, the run ends there (`nextPacketInputs.next` returns null) and that
+      piece is the first piece of a new run (item 4, with its opening). After
+      the last piece of a stretch, `release(stretch memory)`.
    6. after the near window, the tail: the runs of `tailRunsCost` (`:1784–1850`)
       as `work(copy, header)` then `all([delay(open), work(copy, deferred)])`
       each, without memory (recorded limit L2), then

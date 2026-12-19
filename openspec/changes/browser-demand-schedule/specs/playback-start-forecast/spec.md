@@ -414,3 +414,59 @@ stored report does not reset; later reports log only ids new to the memory.
 #### Scenario: A new epoch (AC-8)
 - **GIVEN** a report of a new epoch
 - **THEN** its closed records are logged as a first report's
+
+### Requirement: A source's arrivals are indexed in place, never rebuilt per piece
+
+The forecast SHALL keep, for each source, one list of its future arrivals
+sorted by start then end, each entry carrying `maximumEnd`, the largest end
+among it and the entries before it. A range added to the list, whether by the
+near window or by the tail, SHALL be put at the place of its sort order (after
+every entry of the same start and end) and SHALL repair `maximumEnd` only of
+the entries after it that it raises; the list SHALL NOT be copied, filtered or
+sorted again for it. A range whose `finish` is not above 0 SHALL be left out,
+as `indexedArrivals` leaves it. The list after any sequence of additions SHALL
+equal `indexedArrivals` of every range added, entry by entry, and every
+`latestArrival` of it SHALL give the same finish and the same `plan.finish`.
+The number of whole-list sorts of a forecast SHALL NOT depend on the number of
+unique tail pieces. The cost of the forecast SHALL stay in the field line
+`readiness parts … start forecast <n>ms` and in the minute line
+`start forecasts in …: … longest <n>ms`.
+
+#### Scenario: Equal to the whole rebuild on generated additions (AC-9)
+- **GIVEN** generated lists of initial arrivals (with and without `planned`,
+  some with `finish` 0) and generated additions in any order, overlapping,
+  nested, of equal start, of equal start and end, and with an end beyond every
+  later entry
+- **WHEN** each addition is made with `withArrival(arrivals, range)` and, apart,
+  the whole list is indexed with `indexedArrivals`
+- **THEN** after every addition the two lists are equal entry by entry
+  (`start`, `end`, `begin`, `finish`, `planned`, `maximumEnd`, order), and
+  `latestArrival` of both for generated intervals gives the same finish and the
+  same `plan.finish`
+
+#### Scenario: A range of finish 0 is left out (AC-9)
+- **GIVEN** an addition whose `finish` is 0 or negative
+- **THEN** the list is unchanged
+
+#### Scenario: A forecast with planned arrivals above the tail is unchanged (AC-9)
+- **GIVEN** a source with planned arrivals at addresses above every tail piece
+  and tail pieces whose deadlines order them in a different address order
+  (two tracks reading one source), the forecast of the code before this
+  change recorded as expected values
+- **THEN** `predictPlaybackReadiness` gives the same verdict, the same times
+  and the same log fields, deep equal, as the recorded ones
+
+#### Scenario: Whole-list sorts do not grow with the tail (AC-10)
+- **GIVEN** `Array.prototype.sort` replaced for the test by a counter that
+  counts the sorts of arrays whose entries have `finish`, and one source with
+  planned arrivals above its tail pieces
+- **WHEN** the forecast is made with 0 unique tail pieces, with N, and with 2N
+- **THEN** the three counts are equal (the whole lists are sorted once each
+  when indexed, none per piece); before this change the count grew with N
+
+#### Scenario: Cost is in the field line (AC-11)
+- **GIVEN** `ViewerRequests` with a recording logger and a fake forecast
+- **WHEN** a readiness forecast is made
+- **THEN** one `readiness parts <session>` line is logged and it contains
+  `start forecast <integer>ms`; `ForecastDiagnostics.note` logs the minute line
+  with `longest <integer>ms` once a minute has passed

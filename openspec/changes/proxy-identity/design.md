@@ -3,7 +3,7 @@
 Normative with the issue torrent-tv/meta#475 ("How" 1, 3, 6). Read before
 coding: `services/identity/installation-id.js`, `services/transport/tunnel-client.js`
 (`createTunnelClient`, the `open` and `message` listeners of `connect`),
-`bin/cli.js` (`installationId` call, `clientName`, `registerClientSafe`,
+`bin/cli.js` (`installationId` call, `registerClientSafe`,
 `registerWithRetry`, the `createTunnelClient` call and its `onConnect`).
 
 ## 1. Key and id: `services/identity/proxy-key.js` (new)
@@ -56,13 +56,11 @@ coding: `services/identity/installation-id.js`, `services/transport/tunnel-clien
    print an error naming `<stateDir>/identity-key.pem` (or "the state directory
    `identity-key.pem`" when no state directory) and exit 1 before anything
    starts.
-3. `clientName` default: `proxy-${clientId.slice(3, 11)}` (the first eight hex
-   characters after `k1-`).
-4. Remove `registerClientSafe`, `registerWithRetry`, `registrationInProgress`,
+3. Remove `registerClientSafe`, `registerWithRetry`, `registrationInProgress`,
    the `registerClient` import, the `onConnect` call of `registerClientSafe`
    and `await registerWithRetry()` at the end of `startProxy`. Delete
    `services/transport/registry-api.js` and `services/identity/installation-id.js`.
-5. `README.md` row for `--id` (line 302) is replaced by the key file note.
+4. `README.md` row for `--id` (line 302) is replaced by the key file note.
 
 ## 4. Fit with the current code (checked 2026-12-16)
 
@@ -78,5 +76,7 @@ coding: `services/identity/installation-id.js`, `services/transport/tunnel-clien
 ## 5. Rollout
 
 Proxy first (new proxy against the current server: no challenge, legacy
-tunnel with its `x-proxy-name` upsert, no HTTP registration). Then the
-server.
+tunnel stored by the server from its headers, no HTTP registration). Then the
+server. The proxy sends no display name (`remove-proxy-display-name`), so the
+server change of that name, which stores a proxy that sends none, is released
+before the proxy that sends none.

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.14
+
+### Patch Changes
+
+- The proxy now reads the requests the page reports it has released and logs when each one opens and ends.
+
 ## 2.108.13
 
 ### Patch Changes

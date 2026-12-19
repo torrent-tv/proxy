@@ -41,7 +41,7 @@ async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation
 
 const mediaJobs = (demand, stream = "video") => demand.jobs.filter(item => item.kind === "media" && item.stream === stream);
 
-test("a repeat after a cancel is one job of the open attempt's size, not the sum of attempts", { todo: "AC-2" }, async () => {
+test("a repeat after a cancel is one job of the open attempt's size, not the sum of attempts", async () => {
   const demand = await demandOf(demandReport({
     streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { attempt: 2, releasedAgeMs: 1000 })],
@@ -54,7 +54,7 @@ test("a repeat after a cancel is one job of the open attempt's size, not the sum
   assert.deepEqual(jobs[0].release, { kind: "released", at: -1 });
 });
 
-test("an open request with 5 bytes received leaves a job of 40 bits", { todo: "AC-2" }, async () => {
+test("an open request with 5 bytes received leaves a job of 40 bits", async () => {
   const demand = await demandOf(demandReport({
     streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { receivedBytes: 5 })]
@@ -63,7 +63,7 @@ test("an open request with 5 bytes received leaves a job of 40 bits", { todo: "A
 });
 
 test("an open request that has received the whole fragment leaves a job of 0 bits and is consistent",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({
       streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request(segmentPath(VIDEO, 0), { receivedBytes: 10 })]
@@ -73,7 +73,7 @@ test("an open request that has received the whole fragment leaves a job of 0 bit
   });
 
 test("a cancelled request with no replacement below the forward limit is released now with its full size",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({
       streams: { video: stream("IDLE") },
       closed: [request(segmentPath(VIDEO, 0), { outcome: "cancelled", receivedBytes: 5 })]
@@ -85,7 +85,7 @@ test("a cancelled request with no replacement below the forward limit is release
   });
 
 test("an idle stream at the forward limit places no job and names playback-gated future demand from its media second",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") } }),
       { tracks: [trackOf("video", VIDEO, { clientRanges: [{ start: 0, end: 30 }] })] });
     assert.equal(demand.unavailable, null);
@@ -93,39 +93,39 @@ test("an idle stream at the forward limit places no job and names playback-gated
     assert.deepEqual(demand.summary.futureDemand, [{ kind: "playback-gated-release", track: "video", fromSeconds: 30 }]);
   });
 
-test("two open entries with one id make the capture invalid", { todo: "AC-2" }, async () => {
+test("two open entries with one id make the capture invalid", async () => {
   const entry = request(segmentPath(VIDEO, 0));
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [entry, { ...entry, method: "POST", path: segmentPath(VIDEO, 1) }] }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
-test("an id that is both open and closed makes the capture invalid", { todo: "AC-2" }, async () => {
+test("an id that is both open and closed makes the capture invalid", async () => {
   const entry = request(segmentPath(VIDEO, 0));
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) }, open: [entry],
     closed: [{ ...entry, outcome: "cancelled", closedAgeMs: 10 }] }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
-test("two open requests of one method and path make the capture invalid", { todo: "AC-2" }, async () => {
+test("two open requests of one method and path make the capture invalid", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { attempt: 1 }), request(segmentPath(VIDEO, 0), { attempt: 2 })] }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
-test("a capture the page cut at its entry cap is invalid for scheduling", { todo: "AC-2" }, async () => {
+test("a capture the page cut at its entry cap is invalid for scheduling", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0))], truncated: true }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
-test("an open request that has received more bytes than the fragment is inconsistent", { todo: "AC-2" }, async () => {
+test("an open request that has received more bytes than the fragment is inconsistent", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { receivedBytes: 11 })] }));
   assert.equal(demand.unavailable.reason, "request-demand-inconsistent");
 });
 
-test("an open request of an earlier viewing is competing demand and never the required fragment", { todo: "AC-2" }, async () => {
+test("an open request of an earlier viewing is competing demand and never the required fragment", async () => {
   const old = request(segmentPath(VIDEO, 0, "?generation=1"), { releasedAgeMs: 1000 });
   const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") }, open: [old] }), { generation: 2 });
   assert.equal(demand.unavailable, null);
@@ -138,7 +138,7 @@ test("an open request of an earlier viewing is competing demand and never the re
   assert.equal(required[0].release.kind, "now", "the current viewing asks for its own fragment");
 });
 
-test("a retained init schedules no transfer and is named with its alternative", { todo: "AC-3" }, async () => {
+test("a retained init schedules no transfer and is named with its alternative", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0))] }));
   assert.equal(demand.jobs.some(item => item.kind === "init"), false);
@@ -146,7 +146,7 @@ test("a retained init schedules no transfer and is named with its alternative", 
 });
 
 test("an init written at the run's opening is a job of 80 bits readable at 5 s, before and under its fragment",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const init = request(initPath(VIDEO), { releasedAgeMs: 2000 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [init, request(segmentPath(VIDEO, 0))] }),
@@ -164,14 +164,14 @@ test("an init written at the run's opening is a job of 80 bits readable at 5 s, 
       "the init is not a link predecessor of the fragment");
   });
 
-test("an init without an open request takes the release class of its fragment", { todo: "AC-3" }, async () => {
+test("an init without an open request takes the release class of its fragment", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") } }),
     { tracks: [trackOf("video", VIDEO, { initFacts: { alternative: "first-piece", bytes: 10, readyAtSeconds: 8 } })] });
   assert.equal(demand.jobs.find(item => item.kind === "init").release.kind, "now");
 });
 
 test("an init of unknown size is unavailable and names the run-open alternative and when it is readable",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") } }),
       { tracks: [trackOf("video", VIDEO, { initFacts: { alternative: "run-open", bytes: null, readyAtSeconds: 5 } })] });
     assert.equal(demand.unavailable.reason, "init-size-unavailable");
@@ -180,7 +180,7 @@ test("an init of unknown size is unavailable and names the run-open alternative 
   });
 
 test("an init of unknown size names the first-piece alternative when the output cuts at given times",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") } }),
       { tracks: [trackOf("video", VIDEO, { initFacts: { alternative: "first-piece", bytes: null, readyAtSeconds: 8 } })] });
     assert.equal(demand.unavailable.reason, "init-size-unavailable");
@@ -189,7 +189,7 @@ test("an init of unknown size names the first-piece alternative when the output 
   });
 
 test("a stream waiting for its level depends on the open playlist request: 80 bits, released 0.5 s ago",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const playlist = request(playlistPath(VIDEO), { releasedAgeMs: 500 });
     const demand = await demandOf(demandReport({ streams: { video: stream("WAITING_LEVEL") }, open: [playlist] }),
       { tracks: [trackOf("video", VIDEO, { playlistBytes: 10 })] });
@@ -202,12 +202,12 @@ test("a stream waiting for its level depends on the open playlist request: 80 bi
     assert.deepEqual(fragment.after, [playlistJob.id]);
   });
 
-test("a stream waiting for a playlist nobody asked for is unavailable", { todo: "AC-3" }, async () => {
+test("a stream waiting for a playlist nobody asked for is unavailable", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("WAITING_LEVEL") } }));
   assert.equal(demand.unavailable.reason, "playlist-release-unavailable");
 });
 
-test("a link probe in flight is a competing job of the size its path states", { todo: "AC-3" }, async () => {
+test("a link probe in flight is a competing job of the size its path states", async () => {
   const probe = request("/api/link-probe?bytes=5", { releasedAgeMs: 1500, link: "media" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [probe, request(segmentPath(VIDEO, 0))] }));
@@ -221,7 +221,7 @@ test("a link probe in flight is a competing job of the size its path states", { 
 });
 
 test("a control request on the second channel takes the size of the newest completed request of its route, on the same link",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const path = `/api/transcode-sessions/${VIDEO}/net-report`;
     const control = request(path, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -239,14 +239,14 @@ test("a control request on the second channel takes the size of the newest compl
     assert.equal(mediaJobs(demand)[0].linkId, "viewer-path");
   });
 
-test("an open control request with no completed request of its route is unavailable", { todo: "AC-3" }, async () => {
+test("an open control request with no completed request of its route is unavailable", async () => {
   const control = request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [control, request(segmentPath(VIDEO, 0))] }));
   assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
 });
 
-test("with no competing request open the future control traffic is named unmodeled", { todo: "AC-3" }, async () => {
+test("with no competing request open the future control traffic is named unmodeled", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0))] }));
   assert.deepEqual(demand.summary.unmodeled, [{ kind: "control-future", reason: "release-by-timer-not-reported" }]);
@@ -254,7 +254,7 @@ test("with no competing request open the future control traffic is named unmodel
 });
 
 test("the proxy's route grammar classifies a reported path: media, init, playlist, probe, control",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { demandOfPath } = await loadDemand();
     const outputs = [{ sessionId: VIDEO }, { sessionId: AUDIO }];
     assert.deepEqual(demandOfPath(segmentPath(VIDEO, 3), outputs),
@@ -272,13 +272,13 @@ test("the proxy's route grammar classifies a reported path: media, init, playlis
   });
 
 test("a stopped loader with no open request makes the demand unavailable and names the track and state",
-  { todo: "AC-4" }, async () => {
+  async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("STOPPED") } }));
     assert.equal(demand.unavailable.reason, "request-release-unavailable");
   });
 
 test("every state with no release fact is unavailable: error, ended, other, no limit, a mismatching open request",
-  { todo: "AC-4" }, async () => {
+  async () => {
     const reasonOf = async (report) => (await demandOf(report)).unavailable.reason;
     for (const state of ["ERROR", "ENDED", "OTHER"]) {
       assert.equal(await reasonOf(demandReport({ streams: { video: stream(state) } })),
@@ -291,14 +291,14 @@ test("every state with no release fact is unavailable: error, ended, other, no l
     "an open request for fragment 2 is not the required fragment 0");
   });
 
-test("no report and a page that says it has none are unavailable as request-demand-unavailable", { todo: "AC-4" }, async () => {
+test("no report and a page that says it has none are unavailable as request-demand-unavailable", async () => {
   assert.equal((await demandOf(undefined)).unavailable.reason, "request-demand-unavailable");
   assert.equal((await demandOf({ available: false, reason: "http-transport" })).unavailable.reason,
     "request-demand-unavailable");
 });
 
 test("a report the page sent is kept: types, ranges and the entry caps decide, an unknown state is OTHER",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const { requestDemandSnapshot } = await loadDemand();
     const report = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000), audio: stream("HOVERING") },
       open: [request(segmentPath(VIDEO, 0))] });
@@ -311,7 +311,7 @@ test("a report the page sent is kept: types, ranges and the entry caps decide, a
     assert.equal(requestDemandSnapshot({ available: false, reason: "made-up" }), null);
   });
 
-test("a malformed report is null: not an object, a bad type, a negative size, a missing outcome", { todo: "AC-2" }, async () => {
+test("a malformed report is null: not an object, a bad type, a negative size, a missing outcome", async () => {
     const { requestDemandSnapshot } = await loadDemand();
   const entry = request(segmentPath(VIDEO, 0));
   for (const bad of [null, "report", [], { ...demandReport(), open: "none" }, { ...demandReport(), epoch: 7 },
@@ -326,7 +326,7 @@ test("a malformed report is null: not an object, a bad type, a negative size, a 
 });
 
 test("the entry cap and the path cap are exact: 64 entries and 200 characters pass, one more does not",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const { requestDemandSnapshot } = await loadDemand();
     const many = count => demandReport({ open: Array.from({ length: count }, (_, index) =>
       request(segmentPath(VIDEO, index))) });

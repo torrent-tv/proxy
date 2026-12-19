@@ -381,7 +381,7 @@ export function wireOutputs({
     parts.lifecycle.observeUse();
     parts.encodeRuns.planEncodersSoon();
     parts.viewerChanges.emit("change");
-  } });
+  }, log: line => logger.info(line) });
   // What encoding and the requests of a viewer are told about a person: values
   // and names, never the viewer itself (`viewer/choices.js`).
   const viewerRelations = viewerRelationsFor(parts.viewers);

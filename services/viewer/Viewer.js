@@ -42,6 +42,7 @@
 
 import { Assignments } from "./Assignments.js";
 import { bufferTrend, trendRunStart } from "./buffer-trend.js";
+import { requestDemandSnapshot } from "./request-demand.js";
 
 const APPEND_TRACKS = ["video", "audio"];
 const APPEND_KINDS = ["init", "media"];
@@ -79,6 +80,32 @@ function browserCaptureOf(report, sessionId) {
     validity: valid ? "valid" : "unknown",
     unknownReason: valid ? null : "missing-or-invalid-browser-capture"
   };
+}
+
+/**
+ * Say each request of the page's report once when it first appears and once
+ * when it ends, so a field reading joins the page's release of a request to the
+ * proxy's own lines for the same path (torrent-tv/meta#259). The ids are
+ * validated printable text ({@link requestDemandSnapshot}).
+ *
+ * @param {(line: string) => void} log
+ * @param {string} sessionId
+ * @param {string} consumerId
+ * @param {object | null | undefined} previous - The kept report before this one.
+ * @param {{ open: object[], closed: object[] }} current
+ */
+function sayRequestDemandEdges(log, sessionId, consumerId, previous, current) {
+  const before = previous?.available === true ? previous : null;
+  const wasOpen = new Set((before?.open ?? []).map(({ id }) => id));
+  const wasClosed = new Set((before?.closed ?? []).map(({ id }) => id));
+  const prefix = `request demand ${sessionId} consumer=${consumerId}:`;
+  for (const { id, releasedAgeMs } of current.open) {
+    if (!wasOpen.has(id) && !wasClosed.has(id)) log(`${prefix} opened ${id} releasedAgeMs=${releasedAgeMs}`);
+  }
+  if (!before) return;
+  for (const { id, outcome, receivedBytes } of current.closed) {
+    if (!wasClosed.has(id)) log(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes}`);
+  }
 }
 
 function appendServiceSnapshot(value) {
@@ -192,13 +219,19 @@ function fragmentServiceIsMonotonic(next, previous) {
 export const ACCEPT_WINDOW_MS = 30_000;
 
 export class Viewer {
+  /** Where the viewer writes what it sees of the page's requests; passed in, as this layer imports nothing above itself. */
+  #log;
+
   /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
    * @param {number} [now] - When they arrived. Presence starts here, so a
    *   viewer counts as watching from the instant they are known.
+   * @param {object} [params]
+   * @param {(line: string) => void} [params.log] - Takes one log line. Without it nothing is written.
    */
-  constructor(id, now = Date.now()) {
+  constructor(id, now = Date.now(), { log } = {}) {
+    this.#log = typeof log === "function" ? log : () => {};
     this.id = String(id ?? "");
     /**
      * Which soundtrack this viewer is listening to and whether their browser
@@ -525,6 +558,8 @@ export class Viewer {
    * @param {number} [report.appendEpochStartedAt] - Browser epoch start clock used to reject delayed reports from an older reporter.
    * @param {object} [report.appendService] - Cumulative append totals and recent per-operation byte/time samples.
    * @param {object} [report.fragmentService] - Cumulative fragment parse totals and recent per-fragment samples.
+   * @param {object} [report.requestDemand] - The page's open and recently closed requests and the state of its
+   *   streams ({@link requestDemandSnapshot}); kept like the buffered ranges, with the capture it came in.
    * @param {number} report.bufferedAheadSec
    * @param {number} [report.bufferLimitSeconds] - The largest forward buffer
    *   this browser accepted for the current player.
@@ -569,6 +604,7 @@ export class Viewer {
       linkSampleRevision = null,
       appendService: appendServiceReading = null,
       fragmentService: fragmentServiceReading = null,
+      requestDemand: requestDemandReading = null,
       bufferedAheadSec,
       bufferedRanges,
       timestampOffsets,
@@ -680,6 +716,10 @@ export class Viewer {
       unknownReason: "missing-link-sample-capture"
     };
     const useCapture = !stale && !staleCapture && newerCapture && browserCapture.validity === "valid";
+    // The page's ages and counts mean something only with the capture they came with: the same epoch.
+    const incomingRequestDemand = requestDemandReading === null ? null : requestDemandSnapshot(requestDemandReading);
+    const requestDemand = incomingRequestDemand?.available === true && incomingRequestDemand.epoch !== browserCapture.epoch
+      ? null : incomingRequestDemand;
     this.netReport = {
       linkMbps: lastLinkMbps,
       linkMeasuredAt,
@@ -711,6 +751,9 @@ export class Viewer {
           .map((key) => [key, bufferedRanges[key].slice(0, 256).filter((range) =>
             Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.start >= 0 && range.end > range.start)
             .map(({ start, end }) => ({ start, end }))])) : null,
+      requestDemand: preserveCapture ? previous?.requestDemand ?? null : useCapture ? requestDemand : null,
+      requestDemandReceivedAt: preserveCapture ? previous?.requestDemandReceivedAt ?? null
+        : useCapture && requestDemand ? now : null,
       bufferLimitSeconds: preserveCapture ? previous?.bufferLimitSeconds ?? null : useCapture && Number.isFinite(bufferLimitSeconds) && bufferLimitSeconds > 0
         ? bufferLimitSeconds
         : useCapture ? null : this.netReport?.bufferLimitSeconds ?? null,
@@ -718,6 +761,9 @@ export class Viewer {
         Number.isFinite(positionSeconds) && positionSeconds >= 0 ? positionSeconds : null,
       at: now
     };
+    if (useCapture && requestDemand?.available === true) {
+      sayRequestDemandEdges(this.#log, appendSessionId, this.id, previous?.requestDemand, requestDemand);
+    }
     // Where the picture is now. A report states a place the viewer has played
     // to, not a place they moved to: their buffer's history stands.
     if (stale) {

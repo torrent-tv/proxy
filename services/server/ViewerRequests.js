@@ -9,7 +9,7 @@
 
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
-import { isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
+import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { withSubtitleReadiness } from "./subtitle-readiness.js";
 
 /** @param {{ spec: { sourceFileIndexes: number[] }, file: { fileIndex: number } }} output */
@@ -64,6 +64,21 @@ function browserServiceFingerprint(tracks) {
   }) : null;
   return JSON.stringify(tracks.map(track => [track.id,
     serviceFingerprint(track.appendService), serviceFingerprint(track.fragmentService)]));
+}
+
+/**
+ * What of the page's request demand the readiness line must be written again
+ * for: which requests are open or ended and what each stream is doing, not the
+ * ages, which grow with every report.
+ *
+ * @param {{ report: object, outputs: object[] }} demand - The forecast's `requestDemand`.
+ */
+function requestDemandFingerprint({ report, outputs }) {
+  if (report?.available !== true) return JSON.stringify([report?.available ?? null, report?.reason ?? null]);
+  return JSON.stringify([report.epoch, report.forwardLimitSeconds,
+    [report.streams.video, report.streams.audio].map(stream => stream && [stream.state, stream.sn]),
+    report.open.map(({ id }) => id), report.closed.map(({ id, outcome }) => [id, outcome]),
+    outputs.map(({ initFacts, playlistBytes }) => [initFacts?.alternative ?? null, initFacts?.bytes ?? null, playlistBytes])]);
 }
 
 export function forecastInputState(tracks, identity) {
@@ -1121,6 +1136,23 @@ export class ViewerRequests {
       // Disk room remaining after stock reserved for other active outputs.
       sourceStorageBytes: this.#host.sourceStorageBytes?.(session.outputKey ?? session.id) ?? null,
       requiredAudio: requiresSeparateAudio,
+      // The page's requests and the proxy's own facts of each output (torrent-tv/meta#259). The page's
+      // report counts only with the capture it came in: one the forecast does not trust is none.
+      requestDemand: {
+        capture: rawBufferCapture,
+        report: bufferCaptureValid && viewerReading?.requestDemand ? viewerReading.requestDemand
+          : { available: false, reason: "no-report" },
+        receivedAtAgeMs: Number.isFinite(viewerReading?.requestDemandReceivedAt)
+          ? Math.max(0, now - viewerReading.requestDemandReceivedAt) : 0,
+        outputs: outputs.map(output => ({
+          // A soundtrack's files are served under its picture's session at `a/<track>/`.
+          sessionId: session.id,
+          audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
+          segmentFormat: output.segmentFormat,
+          initFacts: this.#initFactsOf(output),
+          playlistBytes: Buffer.byteLength(output.playlistText ?? "")
+        }))
+      },
       sources: [...sourceMeasurements.values()],
       tracks,
       linkReadings: viewerReading?.linkCapture?.validity === "valid" ? measurement.link.snapshot() : null
@@ -1212,11 +1244,14 @@ export class ViewerRequests {
     ]) : null;
     const browserEvidenceKey = browserServiceFingerprint(tracks);
     const browserEvidenceChanged = measurement.browserEvidenceKey !== browserEvidenceKey;
+    // A changed demand is new evidence for the same reason, as a changed browser sample is.
+    const requestDemandKey = requestDemandFingerprint(input.requestDemand);
     if (measurement.forecastReason !== forecast.reason || measurement.forecastInputKey !== forecastInputKey ||
-        browserEvidenceChanged) {
+        browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey) {
       measurement.forecastReason = forecast.reason;
       measurement.forecastInputKey = forecastInputKey;
       measurement.browserEvidenceKey = browserEvidenceKey;
+      measurement.requestDemandKey = requestDemandKey;
       if (forecast.subtitles) this.#host.observeWait?.(session.file.sourceKey, "process", {
         process: "C3", phase: "event", fileIndex: session.file.fileIndex,
         trackIndex: forecast.subtitles.trackIndex, ready: forecast.subtitles.ready,
@@ -1260,6 +1295,24 @@ export class ViewerRequests {
         startedAt: waitStartedAt, endedAt: waitEndedAt, durationMs: waitEndedAt - waitStartedAt,
         outcome: waitOutcome });
     }
+  }
+
+  /**
+   * The init segment of an output as the forecast needs it: its size when the
+   * proxy keeps it, else which of the two ways it will be made says when it is
+   * readable. A size that does not exist yet is not known (null), and null is
+   * never turned into zero. Null for an output whose format has no init.
+   *
+   * @param {object} output
+   * @returns {{ alternative: "retained" | "first-piece" | "run-open", bytes: number | null,
+   *   readyAtSeconds: number | null } | null}
+   */
+  #initFactsOf(output) {
+    if (!output.segmentFormat || output.segmentFormat.initFileName === null) return null;
+    const kept = this.#host.segmentStore.initOf(output.outputKey ?? "");
+    if (kept?.length > 0) return { alternative: "retained", bytes: kept.length, readyAtSeconds: 0 };
+    // Lifted from the first published piece when the output cuts at given times; else written by the run.
+    return { alternative: cutsAtGivenTimes(output) ? "first-piece" : "run-open", bytes: null, readyAtSeconds: null };
   }
 
   /**

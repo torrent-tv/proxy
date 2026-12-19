@@ -291,8 +291,7 @@ Not covered, with the reason: the A3 check (design 5) and L1 to L3 are recorded 
 
 Written by the test writer after the amendment of design 4.2.3, 4.4, 4.6 and 4.7.4. Every expected figure names the
 design rule it follows. Fixtures: `support/memory-facts.js` (ledger, real rule `realMemory`, `sharedClaimOf`; the
-stand-in `unboundedMemory` and `fixtureClaimOf` for fixtures that are not about memory, which also state the former
-`allowedBytes`/`heldBytes` until the ledger is read); `heldBytes` of runs and prepared stretches became `hold`, a
+stand-in `unboundedMemory` and `fixtureClaimOf` for fixtures that are not about memory); `heldBytes` of runs and prepared stretches became `hold`, a
 packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingSpeed` and `running`;
 `liveRun` takes `hold` and `heldInputs`. `support/whole-film-forecast.js` names `processor-cost-unavailable`.
 

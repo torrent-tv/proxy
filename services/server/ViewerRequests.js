@@ -1483,7 +1483,14 @@ export class ViewerRequests {
           (holding.sourcePlanned ? "the torrent's queues" : "the measured download rate") : "")) +
       (holding.kind === "production" && forecast.holdingRun ? `; run ${forecast.holdingRun.state} admitted at ` +
         `${seconds(forecast.holdingRun.admissionSeconds)}s, header copy ${seconds(forecast.holdingRun.headerCopySeconds)}s, ` +
-        `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` : "") +
+        `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` +
+        // How the processor served the held piece, and how long its run waited
+        // for the memory of encoder inputs (torrent-tv/meta#257): checked on
+        // the host against the speed the run then measured for the piece.
+        (forecast.holdingRun.processorModel ? `; processor ${forecast.holdingRun.processorModel} ` +
+          `${seconds(forecast.holdingRun.processorSpeed)}x with ${forecast.holdingRun.runningOutputs ?? "?"} running` : "") +
+        (forecast.holdingRun.memoryWaitSeconds > 0
+          ? `; memory admission waited ${seconds(forecast.holdingRun.memoryWaitSeconds)}s` : "") : "") +
       `; buffered ${seconds(forecast.bufferedSeconds)}s; rates ${rates.join(", ") || "none"}; download ${downloads.join(", ") || "none"}`);
   }
 

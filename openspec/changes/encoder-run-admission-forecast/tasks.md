@@ -69,6 +69,11 @@ CI runs the full no-torrent suite.
    estimate creates no address for held bytes, arrivals or download demand, and
    that the tail derives a run's byte range from the same density only to split
    its copy into header and stretch (design §3.2.1).
+   The sentence "Missing distant addresses alone do not make the forecast
+   noncomputable" (`docs/playback-start-forecast.md:107`) is reworded to what
+   `playback-readiness.js:930–932` does: unmapped tail addresses give reason
+   `tail-source-addresses-unavailable` with the computed delay in
+   `diagnosticDelaySeconds` (design §3.6.1).
 4. [ ] Reviewer: one reviewer, every lens; design §3 against the diff; no new
    dependency expected (A03).
 5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), result on the issue.

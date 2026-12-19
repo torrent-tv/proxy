@@ -286,9 +286,17 @@ unknowns give the same reasons. Keep the reference
 
 #### 3.6.1 An unmapped tail run's byte range (amended 2026-12-19)
 
-Coordinator decision of 2026-12-19: the rule "Missing distant addresses alone
-do not make the forecast noncomputable" (`docs/playback-start-forecast.md`,
-ec74554c, torrent-tv/meta#245) holds. The tail already prices unresolved
+Coordinator decision of 2026-12-19, corrected the same day against the code:
+a tail with pieces that carry no `sourceInputs` keeps today's answer, an
+unavailable forecast with reason `"tail-source-addresses-unavailable"` and the
+computed delay in `diagnosticDelaySeconds` (`playback-readiness.js:930–932`);
+this change does not alter that rule. The sentence "Missing distant addresses
+alone do not make the forecast noncomputable" (`docs/playback-start-forecast.md`,
+ec74554c, torrent-tv/meta#245) disagrees with that code and is reworded in the
+implementation commit. What this section adds is the run's terms inside
+`diagnosticDelaySeconds`, so the field log still shows what such a run waits
+for; only a null `copySplitAt` turns them into `"copy-service-unavailable"`,
+term `"header-bytes"`. The tail already prices unresolved
 source work with `estimateUnmappedSourceBytes` (`playback-readiness.js:1906–1919`),
 called for the tail's copy bytes with an empty coverage (`:1572`), so it gives
 `density × mediaSeconds` with no held-fraction scaling. The density is the one

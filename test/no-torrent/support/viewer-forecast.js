@@ -120,6 +120,7 @@ export function admission(fields = {}) {
  * @param {{ share: number, forEncoders?: number, known: boolean } | null} [facts.availability] - What the host's load reading says of the machine; the whole machine, known, by default.
  * @param {Map<number, number> | null} [facts.penalties] - The measured contention penalty for each count of other jobs; none measured by default.
  * @param {Record<string, number>} [facts.prices] - The cost of outputs that are no track's, by output key.
+ * @param {Array<{ address: string, index: number | null } | null>} [facts.waits] - Receives the wait each forecast tells the encode orchestrator (`noteViewerWaiting`).
  * @param {number[]} [facts.penaltyCalls] - Receives the count of other jobs of each contention penalty the manager asks for.
  * @param {{ video?: number[], audio?: number[] } | null} [facts.made] - The pieces each output has made, by its index; none made when null.
  * @param {number | null} [facts.audioOpen] - The soundtrack's calibrated start-up in seconds, as the audio calibration states it; none when null.
@@ -135,7 +136,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   audio = null, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
   pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null,
   readings = null, availability = { share: 1, forEncoders: 1, known: true }, penalties = null, prices = {},
-  penaltyCalls = [], made = null, pieceSeconds = 1, audioOpen = null } = {}) {
+  penaltyCalls = [], waits = [], made = null, pieceSeconds = 1, audioOpen = null } = {}) {
   const previousNow = Date.now;
   const previousInfo = logger.info;
   Date.now = () => NOW;
@@ -204,6 +205,8 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   if (penalties !== null) manager.processor.penalties = penalties;
   const penaltyFor = manager.processor.penaltyFor.bind(manager.processor);
   manager.processor.penaltyFor = others => { penaltyCalls.push(others); return penaltyFor(others); };
+  const told = manager.encodeOrchestrator.noteViewerWaiting.bind(manager.encodeOrchestrator);
+  manager.encodeOrchestrator.noteViewerWaiting = (viewer, wait) => { waits.push(wait); return told(viewer, wait); };
   manager.encodeInputs.memoryOf = () => memory;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
   if (made !== null) {

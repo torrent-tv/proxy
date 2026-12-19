@@ -88,7 +88,7 @@ async function withDeferredCopyRunning(rigged, from, to) {
   await until(() => rigged.gate.waiting.length > 0, "the stretch's read, asked for once the answer is given");
 }
 
-test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", { todo: "AC-2" }, () => {
+test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", () => {
   const { inputs } = rig();
   const { copySplitAt, claimOf, ...stated } = inputs.admissionOf(picture);
   assert.deepEqual(stated, { path: null, copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [],
@@ -195,7 +195,7 @@ test("the stretch bound never exceeds the memory encoder inputs may hold", async
   assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, 60, "100 bytes by the copy, 60 by memory");
 });
 
-test("a stretch whose deferred copy is running lists what is left of its copy and the hold its input made", { todo: "AC-2" }, async () => {
+test("a stretch whose deferred copy is running lists what is left of its copy and the hold its input made", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   await withMeasuredRate(rigged);
   await withDeferredCopyRunning(rigged, 20, 40);
@@ -468,7 +468,7 @@ test("every copy reads through the torrent thread, which is the one copy resourc
   input.release();
 });
 
-test("the ledger states the allowance, the policy capacity and each whole reservation by the hold of the input that made it: it appears while an input is held and leaves when it is released", { todo: "AC-2" }, async () => {
+test("the ledger states the allowance, the policy capacity and each whole reservation by the hold of the input that made it: it appears while an input is held and leaves when it is released", async () => {
   const rigged = rig({ allowance: () => 10_000, capacity: () => 5000 });
   const { ledger, admit, release } = rigged.inputs.memoryOf();
   assert.equal(typeof admit, "function", "the inputs cannot say what an admission is charged");
@@ -485,7 +485,7 @@ test("the ledger states the allowance, the policy capacity and each whole reserv
   assert.deepEqual(rigged.inputs.memoryOf().ledger.wholes, []);
 });
 
-test("a shared input's parts are stated in order with the hold that pins them, and the part its file keeps stays after the release", { todo: "AC-2" }, async () => {
+test("a shared input's parts are stated in order with the hold that pins them, and the part its file keeps stays after the release", async () => {
   const rigged = rig({ common: [HEADER], allowance: () => 10_000 });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   await input.whole;
@@ -502,7 +502,7 @@ test("a shared input's parts are stated in order with the hold that pins them, a
     "the stretch's own range leaves, the common range of an owned file stays");
 });
 
-test("the ledger's rule is the store's: the rule frees what the real release frees", { todo: "AC-2" }, async () => {
+test("the ledger's rule is the store's: the rule frees what the real release frees", async () => {
   const rigged = rig({ common: [HEADER], allowance: () => 10_000 });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   await input.whole;
@@ -526,7 +526,7 @@ const packetInputs = (source = packetSource) => {
   return inputs;
 };
 
-test("a packets input is one whole reservation of its piece's bytes under the hold it names", { todo: "AC-2" }, async () => {
+test("a packets input is one whole reservation of its piece's bytes under the hold it names", async () => {
   const inputs = packetInputs();
   const input = await admitted(inputs, picture, 3, 3);
   assert.deepEqual(inputs.memoryOf().ledger.wholes, [{ hold: input.hold, bytes: 2 }]);
@@ -535,7 +535,7 @@ test("a packets input is one whole reservation of its piece's bytes under the ho
   inputs.forget(picture);
 });
 
-test("the claim of a packets stretch is its piece's source bytes, as one whole claim", { todo: "AC-2" }, async () => {
+test("the claim of a packets stretch is its piece's source bytes, as one whole claim", async () => {
   const inputs = packetInputs();
   assert.deepEqual(inputs.admissionOf(picture).claimOf([{ sourceId: "film:0", first: 0, last: 1 }], 2_000),
     { unavailable: "input-path" }, "no input has been resolved for the output yet");
@@ -545,7 +545,7 @@ test("the claim of a packets stretch is its piece's source bytes, as one whole c
   inputs.forget(picture);
 });
 
-test("the claim of a packets stretch whose last input converted a PCM track cannot be stated: the converted packets' bytes are not known before the input is resolved", { todo: "AC-2" }, async () => {
+test("the claim of a packets stretch whose last input converted a PCM track cannot be stated: the converted packets' bytes are not known before the input is resolved", async () => {
   const pcm = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "audio", codecId: "pcm_u16le", channels: 1, sampleRate: 48_000, trackNumber: 1 },
     packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
@@ -558,7 +558,7 @@ test("the claim of a packets stretch whose last input converted a PCM track cann
   inputs.forget(picture);
 });
 
-test("the claim of a copied stretch is its ranges joined with the container's common ranges, per file", { todo: "AC-2" }, async () => {
+test("the claim of a copied stretch is its ranges joined with the container's common ranges, per file", async () => {
   const rigged = rig({ common: [HEADER] });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).claimOf([{ sourceId: "film:0", first: 100, last: 149 }], 50),
@@ -566,7 +566,7 @@ test("the claim of a copied stretch is its ranges joined with the container's co
   input.release();
 });
 
-test("the claim of a copied stretch whose sources state no common ranges cannot be stated", { todo: "AC-2" }, async () => {
+test("the claim of a copied stretch whose sources state no common ranges cannot be stated", async () => {
   const rigged = rig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.equal(rigged.inputs.admissionOf(picture).path, "original-copy");
@@ -574,7 +574,7 @@ test("the claim of a copied stretch whose sources state no common ranges cannot 
   input.release();
 });
 
-test("a file read from disk is not charged: the claim names only the file that is copied, and a stretch of the disk file alone is charged 0", { todo: "AC-2" }, async () => {
+test("a file read from disk is not charged: the claim names only the file that is copied, and a stretch of the disk file alone is charged 0", async () => {
   // Source `a:0` (the whole file opened from disk) and source `b:1` with the common range [0, 9]; allowance 100 bytes.
   const disk = { length: 4000, release: async () => {}, stream: () => null };
   const sourceOf = (sourceKey, fileIndex, ranges, common) => ({ sourceKey, fileIndex, timeShiftSeconds: 0,
@@ -597,7 +597,7 @@ test("a file read from disk is not charged: the claim names only the file that i
   inputs.forget(picture);
 });
 
-test("the ledger answers as the store admits: a claim [0, 19] and [140, 209] is charged 70 bytes by the rule and reserved 70 by the real admission, and each hold the ledger names is an input's", { todo: "AC-2" }, async () => {
+test("the ledger answers as the store admits: a claim [0, 19] and [140, 209] is charged 70 bytes by the rule and reserved 70 by the real admission, and each hold the ledger names is an input's", async () => {
   // `video`'s earlier run on file f is released and its common range [0, 19] kept (f owned by `video`); allowance 100 bytes.
   const wanted = [[0, 19]];
   const rigged = rig({ common: [[0, 19]], ranges: wanted, allowance: () => 100 });
@@ -622,7 +622,7 @@ test("the ledger answers as the store admits: a claim [0, 19] and [140, 209] is 
   input.release();
 });
 
-test("the ledger refuses a claim the store refuses: with 85 bytes, 70 more over the 20 kept do not fit and the real request waits for memory", { todo: "AC-2" }, async () => {
+test("the ledger refuses a claim the store refuses: with 85 bytes, 70 more over the 20 kept do not fit and the real request waits for memory", async () => {
   const wanted = [[0, 19]];
   const rigged = rig({ common: [[0, 19]], ranges: wanted, allowance: () => 85 });
   const earlier = await admitted(rigged.inputs, picture, 0, 0);

@@ -43,7 +43,7 @@ const pinsOf = (ledger, file, first) => ledger.parts.find(part => part.file === 
 const shapeOf = ledger => ledger.parts.map(({ file, first, last, common, pins }) => ({ file, first, last, common, pins: [...pins].sort() }));
 
 // Rule 3: a release frees only what no one else keeps.
-test("a release frees only what no other hold pins: with the file owned, L1 frees 0, then L2 frees 40 and the common range stays", { todo: "AC-2" }, async () => {
+test("a release frees only what no other hold pins: with the file owned, L1 frees 0, then L2 frees 40 and the common range stays", async () => {
   const { releaseHold } = await rule();
   // Parts [0, 19] (common, 20 bytes) and [100, 139] (40 bytes), each pinned by L1 and L2; f owned.
   const ledger = frozen({ allowedBytes: 100, ownedFiles: ["f"], parts: [
@@ -56,7 +56,7 @@ test("a release frees only what no other hold pins: with the file owned, L1 free
   assert.deepEqual(second.ledger.ownedFiles, ["f"]);
 });
 
-test("a release frees the common range too when its file has no owner: L1 frees 0, L2 frees 60", { todo: "AC-2" }, async () => {
+test("a release frees the common range too when its file has no owner: L1 frees 0, L2 frees 60", async () => {
   const { releaseHold } = await rule();
   const ledger = frozen({ allowedBytes: 100, ownedFiles: [], parts: [
     partOf("f", 0, 19, { common: true, pins: ["L1", "L2"] }), partOf("f", 100, 139, { pins: ["L1", "L2"] })] });
@@ -67,7 +67,7 @@ test("a release frees the common range too when its file has no owner: L1 frees 
   assert.deepEqual(second.ledger.parts, []);
 });
 
-test("a release gives back a whole reservation in full and names no part", { todo: "AC-2" }, async () => {
+test("a release gives back a whole reservation in full and names no part", async () => {
   const { releaseHold } = await rule();
   const ledger = frozen({ allowedBytes: 100, wholes: [{ hold: "h1", bytes: 30 }, { hold: "h2", bytes: 50 }] });
   const answer = releaseHold(ledger, "h1");
@@ -75,7 +75,7 @@ test("a release gives back a whole reservation in full and names no part", { tod
   assert.deepEqual(answer.ledger.wholes, [{ hold: "h2", bytes: 50 }]);
 });
 
-test("a hold the ledger does not name frees 0 and changes nothing", { todo: "AC-2" }, async () => {
+test("a hold the ledger does not name frees 0 and changes nothing", async () => {
   const { releaseHold } = await rule();
   const ledger = frozen({ allowedBytes: 100, wholes: [{ hold: "h1", bytes: 30 }], parts: [partOf("f", 0, 19, { pins: ["L1"] })] });
   const answer = releaseHold(ledger, "never-made");
@@ -83,7 +83,7 @@ test("a hold the ledger does not name frees 0 and changes nothing", { todo: "AC-
   assert.deepEqual(answer.ledger, ledger);
 });
 
-test("a part still loading is kept when its last pin ends", { todo: "AC-2" }, async () => {
+test("a part still loading is kept when its last pin ends", async () => {
   const { releaseHold } = await rule();
   const ledger = frozen({ allowedBytes: 100, parts: [partOf("f", 100, 139, { loading: true, pins: ["L1"] })] });
   const answer = releaseHold(ledger, "L1");
@@ -91,7 +91,7 @@ test("a part still loading is kept when its last pin ends", { todo: "AC-2" }, as
   assert.deepEqual(answer.ledger.parts, [partOf("f", 100, 139, { loading: true, pins: [] })]);
 });
 
-test("a release writes nothing into the ledger it was given", { todo: "AC-2" }, async () => {
+test("a release writes nothing into the ledger it was given", async () => {
   const { releaseHold } = await rule();
   const ledger = frozen({ allowedBytes: 100, wholes: [{ hold: "h1", bytes: 30 }], parts: [partOf("f", 0, 19, { pins: ["L1"] })] });
   assert.doesNotThrow(() => releaseHold(ledger, "L1"));
@@ -99,7 +99,7 @@ test("a release writes nothing into the ledger it was given", { todo: "AC-2" }, 
 });
 
 // Rule 2: a shared claim is charged only the ranges not held.
-test("a shared claim is charged only the ranges no part holds: [0, 19] held, [140, 209] new, 70 bytes with header 0 and deferred 70", { todo: "AC-2" }, async () => {
+test("a shared claim is charged only the ranges no part holds: [0, 19] held, [140, 209] new, 70 bytes with header 0 and deferred 70", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, ownedFiles: ["f"], parts: [partOf("f", 0, 19, { common: true })] });
   const answer = admitClaim(ledger, "N", shared("f", [[0, 19], [140, 209]], [[0, 19]]));
@@ -111,14 +111,14 @@ test("a shared claim is charged only the ranges no part holds: [0, 19] held, [14
   assert.equal(heldOf(answer.ledger), 90, "20 held before, 70 charged");
 });
 
-test("a shared claim of ranges nobody holds is charged all of them and splits at the largest: [0, 19], [100, 109], [140, 209] are 100 bytes, 30 before the answer and 70 after", { todo: "AC-2" }, async () => {
+test("a shared claim of ranges nobody holds is charged all of them and splits at the largest: [0, 19], [100, 109], [140, 209] are 100 bytes, 30 before the answer and 70 after", async () => {
   const { admitClaim } = await rule();
   const answer = admitClaim(frozen({ allowedBytes: 1000 }), "N", shared("f", [[0, 19], [100, 109], [140, 209]], [[0, 19]]));
   assert.equal(answer.chargedBytes, 100, "20 + 10 + 70");
   assert.deepEqual(answer.copy, { headerBytes: 30, deferredBytes: 70 }, "the largest range, [140, 209], is deferred; the other 20 + 10 are copied before");
 });
 
-test("the split is made file by file: the largest range of each file is deferred", { todo: "AC-2" }, async () => {
+test("the split is made file by file: the largest range of each file is deferred", async () => {
   const { admitClaim } = await rule();
   const claim = { kind: "shared", files: [
     { file: "a", ranges: [[0, 9], [100, 199]], commonRanges: [[0, 9]] },
@@ -128,7 +128,7 @@ test("the split is made file by file: the largest range of each file is deferred
   assert.deepEqual(answer.copy, { headerBytes: 10 + 10, deferredBytes: 100 + 50 }, "a: 10 before, 100 after; b: 10 before, 50 after");
 });
 
-test("a claim of one range is read before the answer: [0, 59] is charged 60 bytes, header 60 and deferred 0", { todo: "AC-2" }, async () => {
+test("a claim of one range is read before the answer: [0, 59] is charged 60 bytes, header 60 and deferred 0", async () => {
   const { admitClaim } = await rule();
   // Rule: `copySplitOf` over the file's claim ranges defers nothing when the claim has one range (design 4.2.3, item 1.2).
   const answer = admitClaim(frozen({ allowedBytes: 100 }), "M", shared("g", [[0, 59]]));
@@ -136,7 +136,7 @@ test("a claim of one range is read before the answer: [0, 59] is charged 60 byte
   assert.deepEqual(answer.copy, { headerBytes: 60, deferredBytes: 0 });
 });
 
-test("parts a claim adds are cut at its common ranges, the common ones marked, each pinned by the hold, and its file becomes owned", { todo: "AC-2" }, async () => {
+test("parts a claim adds are cut at its common ranges, the common ones marked, each pinned by the hold, and its file becomes owned", async () => {
   const { admitClaim } = await rule();
   const answer = admitClaim(frozen({ allowedBytes: 1000 }), "N", shared("g", [[0, 99]], [[0, 19]]));
   assert.deepEqual(shapeOf(answer.ledger), [{ file: "g", first: 0, last: 19, common: true, pins: ["N"] },
@@ -145,7 +145,7 @@ test("parts a claim adds are cut at its common ranges, the common ones marked, e
   assert.equal(answer.chargedBytes, 100);
 });
 
-test("a shared claim is admitted when what it needs is exactly the room, and refused one byte over", { todo: "AC-2" }, async () => {
+test("a shared claim is admitted when what it needs is exactly the room, and refused one byte over", async () => {
   const { admitClaim } = await rule();
   // Allowance 100, 30 held by a whole reservation: 70 of room.
   const base = { allowedBytes: 100, wholes: [{ hold: "h", bytes: 30 }] };
@@ -155,14 +155,14 @@ test("a shared claim is admitted when what it needs is exactly the room, and ref
   assert.deepEqual(refused.ledger, ledgerOf(base), "a shared refusal leaves the ledger unchanged");
 });
 
-test("a shared claim is bounded by the policy's capacity: 40 admitted, 41 refused, where the allowance has room for both", { todo: "AC-2" }, async () => {
+test("a shared claim is bounded by the policy's capacity: 40 admitted, 41 refused, where the allowance has room for both", async () => {
   const { admitClaim } = await rule();
   const base = { allowedBytes: 100, capacityBytes: 40 };
   assert.equal(admitClaim(frozen(base), "N", shared("g", [[0, 39]])).chargedBytes, 40);
   assert.equal(admitClaim(frozen(base), "N", shared("g", [[0, 40]])).refused, true);
 });
 
-test("a shared claim of ranges all held is charged 0 and admitted with no room left, and pins the parts", { todo: "AC-2" }, async () => {
+test("a shared claim of ranges all held is charged 0 and admitted with no room left, and pins the parts", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 20, ownedFiles: ["f"], parts: [partOf("f", 0, 19, { common: true })] });
   const answer = admitClaim(ledger, "N", shared("f", [[0, 19]], [[0, 19]]));
@@ -171,21 +171,21 @@ test("a shared claim of ranges all held is charged 0 and admitted with no room l
   assert.equal(heldOf(answer.ledger), 20);
 });
 
-test("a shared claim of no file is charged 0: a file read from disk is not charged", { todo: "AC-2" }, async () => {
+test("a shared claim of no file is charged 0: a file read from disk is not charged", async () => {
   const { admitClaim } = await rule();
   const answer = admitClaim(frozen({ allowedBytes: 0 }), "N", { kind: "shared", files: [] });
   assert.equal(answer.chargedBytes, 0);
   assert.deepEqual(answer.copy, { headerBytes: 0, deferredBytes: 0 });
 });
 
-test("a part another file holds does not cover the claim's file: equal offsets of different files are both charged", { todo: "AC-2" }, async () => {
+test("a part another file holds does not cover the claim's file: equal offsets of different files are both charged", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, parts: [partOf("f", 0, 19, { common: true })] });
   assert.equal(admitClaim(ledger, "N", shared("g", [[0, 19]])).chargedBytes, 20);
 });
 
 // Rule 2, no trim: unused shared parts make room only for a whole reservation.
-test("unused shared parts make room only for a whole reservation: a shared claim of 90 against 100 - 20 is refused, a whole claim of 90 discards the part and is admitted", { todo: "AC-2" }, async () => {
+test("unused shared parts make room only for a whole reservation: a shared claim of 90 against 100 - 20 is refused, a whole claim of 90 discards the part and is admitted", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, ownedFiles: ["f"], parts: [partOf("f", 0, 19, { common: true })] });
   const refused = admitClaim(ledger, "N", shared("g", [[0, 89]]));
@@ -200,7 +200,7 @@ test("unused shared parts make room only for a whole reservation: a shared claim
 });
 
 // Rule 1: the trim of a whole claim.
-test("a whole claim discards unused parts in order only until the rest fit: of two 20-byte parts, 70 bytes discard the first", { todo: "AC-2" }, async () => {
+test("a whole claim discards unused parts in order only until the rest fit: of two 20-byte parts, 70 bytes discard the first", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, ownedFiles: ["f"], parts: [
     partOf("f", 0, 19, { common: true }), partOf("f", 100, 119, { common: true })] });
@@ -210,7 +210,7 @@ test("a whole claim discards unused parts in order only until the rest fit: of t
   assert.deepEqual(answer.ledger.wholes, [{ hold: "N", bytes: 70 }]);
 });
 
-test("a whole claim never discards a pinned or a loading part", { todo: "AC-2" }, async () => {
+test("a whole claim never discards a pinned or a loading part", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, parts: [partOf("f", 0, 19, { pins: ["L1"] }), partOf("f", 100, 119, { loading: true })] });
   // Both parts stay: 40 held, 60 of room: 60 is admitted, 61 is not.
@@ -220,14 +220,14 @@ test("a whole claim never discards a pinned or a loading part", { todo: "AC-2" }
   assert.deepEqual(refused.ledger.parts, ledger.parts, "nothing was free to discard");
 });
 
-test("a whole claim is admitted when the room is exactly its bytes and refused one byte over", { todo: "AC-2" }, async () => {
+test("a whole claim is admitted when the room is exactly its bytes and refused one byte over", async () => {
   const { admitClaim } = await rule();
   const base = { allowedBytes: 100, wholes: [{ hold: "h", bytes: 30 }] };
   assert.equal(admitClaim(frozen(base), "N", { kind: "whole", bytes: 70 }).chargedBytes, 70);
   assert.equal(admitClaim(frozen(base), "N", { kind: "whole", bytes: 71 }).refused, true);
 });
 
-test("a refused whole claim keeps the trim: the unused part is gone from the ledger the refusal returns", { todo: "AC-2" }, async () => {
+test("a refused whole claim keeps the trim: the unused part is gone from the ledger the refusal returns", async () => {
   const { admitClaim } = await rule();
   // 50 held whole and a 20-byte unused part; 60 more do not fit even with the part gone (100 - 50 = 50).
   const ledger = frozen({ allowedBytes: 100, wholes: [{ hold: "h", bytes: 50 }], ownedFiles: ["f"], parts: [partOf("f", 0, 19, { common: true })] });
@@ -237,7 +237,7 @@ test("a refused whole claim keeps the trim: the unused part is gone from the led
   assert.deepEqual(answer.ledger.wholes, [{ hold: "h", bytes: 50 }]);
 });
 
-test("an admission writes nothing into the ledger it was given", { todo: "AC-2" }, async () => {
+test("an admission writes nothing into the ledger it was given", async () => {
   const { admitClaim } = await rule();
   const ledger = frozen({ allowedBytes: 100, ownedFiles: ["f"], parts: [partOf("f", 0, 19, { common: true })] });
   assert.doesNotThrow(() => admitClaim(ledger, "N", shared("f", [[0, 19], [140, 209]], [[0, 19]])));
@@ -245,7 +245,7 @@ test("an admission writes nothing into the ledger it was given", { todo: "AC-2" 
   assert.doesNotThrow(() => admitClaim(ledger, "N", { kind: "whole", bytes: 1000 }));
 });
 
-test("two admissions in turn see each other: a second claim of the same ranges is charged 0 and shares the pin", { todo: "AC-2" }, async () => {
+test("two admissions in turn see each other: a second claim of the same ranges is charged 0 and shares the pin", async () => {
   const { admitClaim } = await rule();
   const first = admitClaim(frozen({ allowedBytes: 100 }), "N", shared("f", [[0, 49]]));
   const second = admitClaim(first.ledger, "M", shared("f", [[0, 49]]));

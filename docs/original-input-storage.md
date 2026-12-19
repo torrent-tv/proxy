@@ -21,6 +21,19 @@ continue a shorter response. Unused common parts survive seeks while an output
 of the file exists. They are wanted memory, not required memory, and can be
 reclaimed by an allowance reduction or another input's reservation.
 
+Each part keeps its pins by name: the lease of the input that pinned it
+(`lease:<n>`), or `transient` for an admission's protection while its budget is
+revised and for an HTTP response's pin. A whole reservation, made for a packets
+input or for an original input whose sources state no common ranges, is named
+`hold:<n>`, and an admitted input carries its name as `hold`.
+`EncodeInputs.memoryOf()` states the reservations, the parts with their pins
+and the owned files as a ledger, with the rule of
+`services/encode/memory-ledger.js` that answers what an admission is charged
+and what a hold frees. This store takes its missing ranges, its trim order and
+what an unpinned part keeps from the same file, so the ledger and the store
+are one code; the start forecast schedules its runs on that ledger
+(torrent-tv/meta#257).
+
 Three sizes have different meanings. `input.bytes` is the complete admitted
 input and still bounds FFmpeg's on-disk `cache:` file. Reservations cover only
 additional memory. Copy-rate readings use only actually copied bytes and their

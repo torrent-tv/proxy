@@ -151,6 +151,8 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
     };
     return {
       kind: "result", original: true, sources, bytes, fingerprint: hash.digest("hex"),
+      // The hold its memory is named by in the memory ledger: the lease of the shared store, else its reservation's.
+      hold: storage ? storage.id : releaseBudget.hold ?? null,
       // What the copy took so far; final once `whole` has settled.
       get copyMs() { return storage ? storage.stats.copyMs : copyMs; },
       get copiedBytes() { return storage ? storage.stats.copiedBytes : bytes; },
@@ -256,9 +258,21 @@ function largestRangeOf(ranges) {
  */
 export function copySplitOf(ranges) {
   const total = ranges.reduce((sum, [first, last]) => sum + last - first + 1, 0);
-  if (ranges.length < 2) return { beforeAnswerBytes: total, deferredBytes: 0 };
-  const [first, last] = ranges[largestRangeOf(ranges)];
+  const deferred = deferredRangeOf(ranges);
+  if (!deferred) return { beforeAnswerBytes: total, deferredBytes: 0 };
+  const [first, last] = deferred;
   return { beforeAnswerBytes: total - (last - first + 1), deferredBytes: last - first + 1 };
+}
+
+/**
+ * The range of one source copied after the answer ({@link copySplitOf}): its
+ * largest when it has several, none when it has one.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive, disjoint.
+ * @returns {[number, number] | null}
+ */
+export function deferredRangeOf(ranges) {
+  return ranges.length < 2 ? null : ranges[largestRangeOf(ranges)];
 }
 
 /** The bytes an original input of these sources holds once copied. */

@@ -292,7 +292,7 @@ test("a part that could not be read is unknown and unknown equals unknown", asyn
 });
 
 // Changed with AC-L: a part name from the file is written in its logged form.
-test("a record that lacks a part the host has is not used", { todo: "AC-L" }, async (t) => {
+test("a record that lacks a part the host has is not used", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   editFile(dir, (file) => {
@@ -502,7 +502,7 @@ const setTimes = (dir, value) => editFile(dir, (file) => {
 
 for (const [name, value] of BEYOND_DATE) {
   for (const section of [DECODE, SOFTWARE_SECTION]) {
-    test(`a ${section} record whose time is ${name} is not used, the start measures it again and does not throw`, { todo: "AC-4" }, async (t) => {
+    test(`a ${section} record whose time is ${name} is not used, the start measures it again and does not throw`, async (t) => {
       const dir = stateDirectory(t);
       await runStart({ dir });
       editFile(dir, (file) => { file.sections[section][0].measuredAt = value; });
@@ -511,7 +511,7 @@ for (const [name, value] of BEYOND_DATE) {
     });
   }
 
-  test(`a record whose time is ${name} is named in the warn line of its section`, { todo: "AC-4" }, async (t) => {
+  test(`a record whose time is ${name} is named in the warn line of its section`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     setTimes(dir, value);
@@ -523,7 +523,7 @@ for (const [name, value] of BEYOND_DATE) {
     }
   });
 
-  test(`after a record whose time is ${name} the file holds only records a Date can write and the next start uses them`, { todo: "AC-4" }, async (t) => {
+  test(`after a record whose time is ${name} the file holds only records a Date can write and the next start uses them`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     setTimes(dir, value);
@@ -536,7 +536,7 @@ for (const [name, value] of BEYOND_DATE) {
     assert.deepEqual(measuredSections(third.calls), []);
   });
 
-  test(`restore does not throw for a record whose time is ${name} and answers with a reason and no results`, { todo: "AC-4" }, async (t) => {
+  test(`restore does not throw for a record whose time is ${name} and answers with a reason and no results`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     setTimes(dir, value);
@@ -547,7 +547,7 @@ for (const [name, value] of BEYOND_DATE) {
     assert.equal(typeof answer.reason, "string");
   });
 
-  test(`save does not throw beside a record whose time is ${name} and leaves no record beyond the range`, { todo: "AC-4" }, async (t) => {
+  test(`save does not throw beside a record whose time is ${name} and leaves no record beyond the range`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     setTimes(dir, value);
@@ -558,7 +558,7 @@ for (const [name, value] of BEYOND_DATE) {
     assert.equal(records.at(-1).proxyVersion, V17);
   });
 
-  test(`a record whose time is ${name} does not hide a good older record`, { todo: "AC-4" }, async (t) => {
+  test(`a record whose time is ${name} does not hide a good older record`, async (t) => {
     const dir = stateDirectory(t);
     const first = await runStart({ dir });
     editFile(dir, (file) => {
@@ -1030,7 +1030,6 @@ const REASON_CASES = [
   // The three that follow changed with AC-L: what the file said is written in its logged form.
   {
     name: "a record of another proxy version",
-    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, version: V16 });
       return { version: V17 };
@@ -1042,7 +1041,6 @@ const REASON_CASES = [
   },
   {
     name: "a record whose cpu differs",
-    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, fingerprint: fingerprintWith({ cpu: "A" }) });
       return { fingerprint: fingerprintWith({ cpu: "B" }) };
@@ -1054,7 +1052,6 @@ const REASON_CASES = [
   },
   {
     name: "a record of another version and another cpu",
-    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, version: V16, fingerprint: fingerprintWith({ cpu: "A" }) });
       return { version: V17, fingerprint: fingerprintWith({ cpu: "B" }) };
@@ -1066,8 +1063,8 @@ const REASON_CASES = [
   }
 ];
 
-for (const { name, todo, arrange, expected } of REASON_CASES) {
-  test(`${name} is the reason given before the measurement`, todo ? { todo } : {}, async (t) => {
+for (const { name, arrange, expected } of REASON_CASES) {
+  test(`${name} is the reason given before the measurement`, async (t) => {
     const dir = stateDirectory(t);
     const options = await arrange({ dir });
     const { log } = await runStart({ dir, ...options });
@@ -1089,7 +1086,7 @@ test("a corrupt file is the reason given before the measurement, at warn level, 
 });
 
 // Changed with AC-L: the names and the old values come from the file and are written in their logged form.
-test("every part that changed is named, with what it was and what it is", { todo: "AC-L" }, async (t) => {
+test("every part that changed is named, with what it was and what it is", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, fingerprint: fingerprintWith({ cpu: "A", threads: 4 }) });
   const { log } = await runStart({ dir, fingerprint: fingerprintWith({ cpu: "B", threads: 8 }) });
@@ -1099,7 +1096,7 @@ test("every part that changed is named, with what it was and what it is", { todo
 });
 
 // Changed with AC-L: the version of the record is written in its logged form.
-test("the version a change is reported from is that of the section's newest record", { todo: "AC-L" }, async (t) => {
+test("the version a change is reported from is that of the section's newest record", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   await runStart({ dir, version: V16 });
@@ -1127,7 +1124,7 @@ test("the record of a later build is reported as record 2 of 2", async (t) => {
 
 // The four checks of the compare line that follow changed with AC-L: the version of the earlier
 // record and the names of its families and presets are written in their logged form.
-test("the calibration of a new build is compared with the earlier record's figures", { todo: "AC-L" }, async (t) => {
+test("the calibration of a new build is compared with the earlier record's figures", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V16, clock, calibrations: { software: calibrationOf("software", { fast: 8.0e6, error: 0.02 }) } });
@@ -1140,7 +1137,7 @@ test("the calibration of a new build is compared with the earlier record's figur
   assert.match(line, /interpolation error 2\.0%->3\.5%/);
 });
 
-test("a preset only the earlier record has is written with none on the new side", { todo: "AC-L" }, async (t) => {
+test("a preset only the earlier record has is written with none on the new side", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const { log } = await runStart({ dir, version: V17,
@@ -1148,7 +1145,7 @@ test("a preset only the earlier record has is written with none on the new side"
   assert.match(lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "", /"superfast" .*->none/);
 });
 
-test("the decode cost of a new build is compared with the earlier record's terms", { todo: "AC-L" }, async (t) => {
+test("the decode cost of a new build is compared with the earlier record's terms", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16, decodeModel: decodeModelOf({ pixel: 0.003536 }) });
   const { log } = await runStart({ dir, version: V17, decodeModel: decodeModelOf({ pixel: 0.004117 }) });
@@ -1156,7 +1153,7 @@ test("the decode cost of a new build is compared with the earlier record's terms
   assert.ok(line.includes('"h264" pixel 0.003536->0.004117 bitrate 0.001000->0.001000 constant 0.0100->0.0100'), line);
 });
 
-test("the figures are compared with the newest earlier record that has the same parts", { todo: "AC-L" }, async (t) => {
+test("the figures are compared with the newest earlier record that has the same parts", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, fingerprint: fingerprintWith({ cpu: "A" }), calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1170,7 +1167,7 @@ test("the figures are compared with the newest earlier record that has the same 
   assert.match(line, /640x360=6\.0->10\.1Mpx\/s/);
 });
 
-test("the figures are compared with the newest of several earlier records that have the same parts", { todo: "AC-L" }, async (t) => {
+test("the figures are compared with the newest of several earlier records that have the same parts", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1382,7 +1379,7 @@ const PLACES = [
   }
 ];
 
-test("LOGGED_VALUE_MAX is a whole number that writes every value of a real host whole", { todo: "AC-L" }, async () => {
+test("LOGGED_VALUE_MAX is a whole number that writes every value of a real host whole", async () => {
   const max = await loggedValueMax();
   const values = [
     V15, V16, V17, FINGERPRINT.ffmpeg, FINGERPRINT.x264, FINGERPRINT.cpu, FINGERPRINT.machine, FINGERPRINT.platform,
@@ -1396,7 +1393,7 @@ for (const place of PLACES) {
   for (const kindName of place.kinds) {
     const kind = HOSTILE[kindName];
     const pinned = place.writtenSafelyToday?.includes(kindName) ?? false;
-    test(`${pinned ? "PINNING: " : ""}${place.name}: ${kindName} in the file reaches the log only as its logged form`, pinned ? {} : { todo: "AC-L" }, async (t) => {
+    test(`${pinned ? "PINNING: " : ""}${place.name}: ${kindName} in the file reaches the log only as its logged form`, async (t) => {
       const max = kind.byLimit || place.byLimit ? await loggedValueMax() : null;
       const value = kind.value(max);
       const { log } = await place.arrange(stateDirectory(t), value);

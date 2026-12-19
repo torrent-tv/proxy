@@ -11,9 +11,12 @@ Memory is stated as `EncodeInputs`' ledger (design §4.2.3): the allowance is
 its `allowedBytes`, with `capacityBytes` null; "N MB held by X" is one whole
 reservation (`wholes`) of hold X unless its parts are named; a part is pinned
 by the holds named, and its file is owned by the tracks reading it. A new
-`original-copy` run has no common ranges and claims its own range unless
-stated; "header 0, deferred N MB" is such a run. Byte figures in the ledger
-scenarios are inclusive ranges.
+`original-copy` run claims its file's common range and its own media range,
+the larger; "header 0, deferred N MB" is such a run whose common range is
+already held by a part of its file (charged 0 bytes, read before the answer
+0) and whose media range is N MB, read after the answer (design §4.2.3,
+`copySplitOf` on two ranges). Byte figures in the ledger scenarios are
+inclusive ranges.
 
 ## ADDED Requirements
 

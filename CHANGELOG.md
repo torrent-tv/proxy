@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.22
+
+### Patch Changes
+
+- The start forecast now shares the processor, the copy of encoder input and its memory between the picture and the soundtrack, so the wait it shows no longer counts each of them as if it had the machine to itself.
+
 ## 2.108.21
 
 ### Patch Changes

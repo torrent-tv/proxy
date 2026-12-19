@@ -391,7 +391,7 @@ const FAILING_STORES = [
 ];
 
 for (const { name, failing, message, warnings } of FAILING_STORES) {
-  test(`when ${name} the start logs a warn line holding the message for each failed call`, { todo: "AC-4" }, async () => {
+  test(`when ${name} the start logs a warn line holding the message for each failed call`, async () => {
     const lines = [];
     const { measures } = hostMeasures();
     await measureHost({
@@ -401,7 +401,7 @@ for (const { name, failing, message, warnings } of FAILING_STORES) {
     assert.ok(reported.length >= warnings, `${reported.length} warn lines hold ${JSON.stringify(message)}; the warnings are ${JSON.stringify(lines)}`);
   });
 
-  test(`when ${name} the start measures in the order of a start without a store`, { todo: "AC-4" }, async () => {
+  test(`when ${name} the start measures in the order of a start without a store`, async () => {
     const plain = hostMeasures();
     await measureHost({ ...base, logger: LOGGER, transcode: true, measures: plain.measures });
     const withStore = hostMeasures();
@@ -409,7 +409,7 @@ for (const { name, failing, message, warnings } of FAILING_STORES) {
     assert.deepEqual(namesOf(withStore.calls), namesOf(plain.calls));
   });
 
-  test(`when ${name} the start returns the keys and values of a start without a store`, { todo: "AC-4" }, async () => {
+  test(`when ${name} the start returns the keys and values of a start without a store`, async () => {
     const expected = await measureHost({ ...base, logger: LOGGER, transcode: true, measures: hostMeasures().measures });
     const host = await measureHost({ ...base, logger: LOGGER, transcode: true, measures: hostMeasures().measures, hostCalibrationStore: throwingStore(failing) });
     assert.deepEqual(Object.keys(host), Object.keys(expected));

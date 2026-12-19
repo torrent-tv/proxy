@@ -1369,6 +1369,7 @@ export class ViewerRequests {
       holding?.kind === "production" ? { address: holding.track, index: holding.segment } : null);
     delete forecast.firstRequiredStages;
     delete forecast.holdingRun;
+    delete forecast.holdingTail;
     waitOutcome = "forecast-ready";
     return forecast;
     } finally {

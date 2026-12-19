@@ -366,7 +366,11 @@ by the tail names the tail's first piece not made and is said as the tail's,
 with its processing stage and no run:
 `by the production of the tail of <track> from #2 in 1440.00s against 840.00s
 of media before it; tail work 720.00s from 0.00s to 1440.00s; processor
-intrinsic 0.50x with 1 running; background none` (`holdingTail`).
+intrinsic 0.50x with 1 running; background none` (`holdingTail`). A hold by
+production tells the encode orchestrator the piece it waits for at either
+stage (`noteViewerWaiting`): for a tail hold, the tail's first piece not made,
+so the run making it is judged first; a tail hold with no mapped piece tells
+no piece.
 
 Recorded limits: a run that is opening or waiting for input is in a reading's
 running set but holds no processor in the schedule, and a set that changes and

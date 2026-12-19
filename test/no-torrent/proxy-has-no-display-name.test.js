@@ -15,16 +15,16 @@ import { sourceOf } from "./helpers/source-text.js";
 
 const OPTION = /--name\b/;
 
-test("the command line declares no --name option", { todo: "AC-2" }, () => {
+test("the command line declares no --name option", () => {
   assert.equal(OPTION.test(sourceOf(path.join("bin", "cli.js"))), false);
 });
 
-test("the command line and the tunnel client keep no clientName", { todo: "AC-2" }, () => {
+test("the command line and the tunnel client keep no clientName", () => {
   for (const file of [path.join("bin", "cli.js"), path.join("services", "transport", "tunnel-client.js")]) {
     assert.equal(sourceOf(file).includes("clientName"), false, `${file} still names clientName`);
   }
 });
 
-test("the README options table lists no --name", { todo: "AC-2" }, () => {
+test("the README options table lists no --name", () => {
   assert.equal(OPTION.test(sourceOf("README.md")), false);
 });

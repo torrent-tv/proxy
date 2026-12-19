@@ -110,7 +110,7 @@ test("a move opens a second connection and answers each request where it arrived
   assert.equal(registry.accepted.length, 2);
 });
 
-test("the first connection carries no display name and keeps the other identifying headers", { todo: "AC-1" }, async (t) => {
+test("the first connection carries no display name and keeps the other identifying headers", async (t) => {
   const registry = await startRegistry();
   const client = createTunnelClient({
     serverUrl: registry.url,
@@ -136,7 +136,7 @@ test("the first connection carries no display name and keeps the other identifyi
   assert.equal(headers["x-proxy-follows-moves"], "1");
 });
 
-test("the connection opened after server-moving carries no display name either", { todo: "AC-1" }, async (t) => {
+test("the connection opened after server-moving carries no display name either", async (t) => {
   const registry = await startRegistry();
   const client = createTunnelClient({
     serverUrl: registry.url,

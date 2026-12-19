@@ -937,10 +937,12 @@ kind `source`, `delivery` and `position-not-held` tell no piece, as before.
 Reason: the product rule "the viewer must see playback without
 interruption … prepare data until it can, then play" (meta `AGENTS.md`,
 "Product rules"). A tail hold by production says that the start waits for
-the encoders' work on the tail, and the shortfall judged first is the
-orchestrator's way to give that work the machine ("a run making a piece the
-start forecast holds a viewer for needs all it can make",
-`EncodeOrchestrator.js:827–829`). Told the window's last, already made piece,
+the encoders' work on the tail. The orchestrator judges the shortfall of the
+run the viewer waits for first ("a run making a piece the start forecast
+holds a viewer for needs all it can make", `EncodeOrchestrator.js:827–829`),
+and that shortfall decides only whether fetching ahead pauses to leave the
+processor to the encoders (`wire-outputs.js:754–783`); which run is paused
+still follows the map's leading band (`EncodeOrchestrator.js:837–856`). Told the window's last, already made piece,
 the orchestrator could not see a wait the forecast had measured. No code
 changes. `docs/playback-start-forecast.md` says it in one sentence, and the
 `patch` changeset says it.

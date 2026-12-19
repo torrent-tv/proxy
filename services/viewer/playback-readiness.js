@@ -1884,8 +1884,6 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
     service.set(id, { effective: state.curve ? state.curve.rateAt(0) : null,
       scopeKey: Array.isArray(track.readingScope?.outputs) ? runningSetKey(track.readingScope.outputs) : null,
       cost: track.processor?.costSecondsPerSecond ?? null });
-    const at = { segmentIndex: null };
-    owners.set(id, { trackIndex, at });
     // The copy each live run and prepared stretch is still making, on the copy
     // service from the snapshot, beside everything else.
     const copies = new Map();
@@ -1893,19 +1891,37 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
       if (!(span.copyRemainingSeconds > 0) || copyBytesPerSecond === null) continue;
       const copyId = `${id} copy ${copies.size}`;
       copies.set(span, copyId);
-      owners.set(copyId, { trackIndex, at });
+      owners.set(copyId, { trackIndex, at: { segmentIndex: null } });
       chains.push({ id: copyId, output: id, stages: (function* () {
         yield { kind: "work", resource: "copy", key: copyResource ?? undefined, amount: span.copyRemainingSeconds * copyBytesPerSecond };
       })() });
     }
-    chains.push({ id, output: id, stages: trackChain({ chainId: id, trackIndex, state, facts, copies, at, made, tails, rangesOf,
-      jobs: jobs.filter(job => job.trackIndex === trackIndex), tail: tailPlan?.plans?.get(trackIndex) ?? null,
-      // A term of a run is named with the run; a term of a shared resource, with the resource.
-      fail: named => {
-        const where = { trackId: track.id, segmentIndex: at.segmentIndex, ...(named.term ? { term: named.term } : {}) };
-        failed ??= named.resource ? { reason: named.reason, unavailableResource: { resource: named.resource, ...where } }
-          : { reason: named.reason, unavailableRun: where };
-      } }) });
+    const trackJobs = jobs.filter(job => job.trackIndex === trackIndex);
+    // Each live run of the track that makes a piece of the window is a chain
+    // of its own, so the track's runs alive at once all produce from the
+    // snapshot, as the encoders do (design 4.7.8). A piece belongs to the
+    // first live run whose stretch holds it; a run that makes only tail
+    // pieces is part of the tail's one stage.
+    const ownerOf = job => facts.runs.find(span => job.segment.startSeconds >= span.start && job.segment.startSeconds < span.end) ?? null;
+    const chained = facts.runs.filter(span => trackJobs.some(job => ownerOf(job) === span && !job.produced && job.encodeWork > 0));
+    const runChains = new Map(chained.map(span => [span, `${id} run ${facts.runs.indexOf(span)}`]));
+    // The holds that come back at the end of the track's main chain, after its tail.
+    const deferred = [];
+    const chainOf = (chainId, fields) => {
+      const at = { segmentIndex: null };
+      owners.set(chainId, { trackIndex, at });
+      service.set(chainId, service.get(id));
+      chains.push({ id: chainId, output: id, stages: trackChain({ chainId, trackIndex, state, facts, copies, at, made, tails, rangesOf,
+        jobs: trackJobs, ownerOf, runChains, deferred, ...fields,
+        // A term of a run is named with the run; a term of a shared resource, with the resource.
+        fail: named => {
+          const where = { trackId: track.id, segmentIndex: at.segmentIndex, ...(named.term ? { term: named.term } : {}) };
+          failed ??= named.resource ? { reason: named.reason, unavailableResource: { resource: named.resource, ...where } }
+            : { reason: named.reason, unavailableRun: where };
+        } }) });
+    };
+    for (const [span, chainId] of runChains) chainOf(chainId, { only: span, tail: null });
+    chainOf(id, { only: null, tail: tailPlan?.plans?.get(trackIndex) ?? null });
   });
   const scheduled = scheduleResources({ chains, processor: resources.processor ?? null, service, memory: resources.memory ?? null,
     copyCapacity });
@@ -1962,12 +1978,39 @@ const chargeUnavailable = claim => ({ reason: "encoder-memory-charge-unavailable
  * states each input it holds now by its piece and hold (`heldInputs`); a
  * prepared packets input is the input of its first piece.
  *
+ * Each live run of the track that makes a piece of the window is a chain of
+ * its own (`only`, design 4.7.8): it walks the pieces that run makes, as one
+ * live run's pieces are walked, and gives back its run's hold after its last
+ * piece when the run ends in the window. The track's main chain walks every
+ * other piece, waits for a run's chain before the first piece after that run,
+ * and for every run's chain before its tail; what comes back at the end
+ * (a run reaching past the window, an input whose piece is not in it) comes
+ * back at the end of the main chain, after the tail (`deferred`).
+ *
  * @returns {Generator<import("./resource-schedule.js").Stage, void, import("./resource-schedule.js").StageResult>}
  */
-function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail }) {
+function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail,
+  only, ownerOf, runChains, deferred }) {
   const { input, openSeconds } = facts;
   const packets = input.path === "packets";
   let now = 0;
+  // The pieces this chain walks: a run's chain, those its run makes; the main
+  // chain, the track's pieces, skipping those a run's chain makes.
+  const list = only ? jobs.filter(job => ownerOf(job) === only) : jobs;
+  const elsewhere = job => only === null && runChains.has(ownerOf(job));
+  const runs = only ? [only] : facts.runs.filter(span => !runChains.has(span));
+  const preparedSpans = only ? [] : input.prepared;
+  const runFacts = only ? { ...facts, runs: [only], input: { ...input, prepared: [] } } : facts;
+  const waited = new Set();
+  // Waits for the chain of each run whose stretch ends by `before` seconds of film (all of them when null).
+  function* afterRuns(before) {
+    for (const [span, runChainId] of runChains ?? []) {
+      if (only !== null || waited.has(span) || (before !== null && span.end > before)) continue;
+      waited.add(span);
+      const answer = yield { kind: "after", chain: runChainId };
+      now = Math.max(now, answer.at);
+    }
+  }
   const holdsPiece = (span, job) => job.segment.startSeconds >= span.start && job.segment.startSeconds < span.end;
   const toMake = job => !job.produced && job.encodeWork > 0;
   const rangesOfPiece = piece => rangesOf(state.track, piece);
@@ -1983,10 +2026,10 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
   const copyDone = span => copies.has(span) ? { kind: "after", chain: copies.get(span) } : until(span.copyRemainingSeconds);
   // The hold of a live run or a prepared original stretch comes back after the
   // last piece it makes: the track's last piece inside it, when the run ends
-  // there; when it reaches past every piece here, at the end of the chain. A
-  // prepared packets input, and each input a live packets run states
-  // (`heldInputs`), come back with their piece (`holds`).
-  const held = [...facts.runs, ...(packets ? [] : input.prepared)].filter(span => span.hold !== null).map(span => {
+  // there; when it reaches past every piece here, at the end of the track's
+  // main chain. A prepared packets input, and each input a live packets run
+  // states (`heldInputs`), come back with their piece (`holds`).
+  const held = [...runs, ...(packets ? [] : preparedSpans)].filter(span => span.hold !== null).map(span => {
     const inside = jobs.filter(job => holdsPiece(span, job));
     const last = inside.at(-1) ?? null;
     const ends = last !== null && (span.end <= last.segment.endSeconds ||
@@ -2004,7 +2047,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
   // The piece a packets run makes after the one at `place`: the next piece to
   // make, when the same run makes it.
   const nextOfRun = (run, place) => {
-    const next = jobs.slice(place + 1).find(toMake) ?? null;
+    const next = list.slice(place + 1).find(toMake) ?? null;
     return next !== null && runOf.get(next) === run ? next : null;
   };
   // A packets run that a live run or a prepared stretch begins. Its first
@@ -2015,9 +2058,9 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
   // no hold the schedule can give back, and takes the others as any packets run.
   const packetRun = (span, terms, job) => {
     const run = { packets: true, hold: null, last: null, terms, span,
-      holds: new Map([[job, input.prepared.includes(span) ? span.hold : null]]) };
-    for (const piece of jobs) if (holdsPiece(span, piece)) runOf.set(piece, run);
-    if (!facts.runs.includes(span) || span.heldInputs === null) return run;
+      holds: new Map([[job, preparedSpans.includes(span) ? span.hold : null]]) };
+    for (const piece of list) if (holdsPiece(span, piece)) runOf.set(piece, run);
+    if (!runs.includes(span) || span.heldInputs === null) return run;
     run.holds.clear();
     for (const { piece, hold } of span.heldInputs) {
       const owner = jobs.find(candidate => candidate.segment.index === piece) ?? null;
@@ -2030,8 +2073,10 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
   const ended = new Set();
   // The input of the piece just made, given back as the next piece starts.
   let carried = null;
-  for (let place = 0; place < jobs.length; place += 1) {
-    const job = jobs[place];
+  for (let place = 0; place < list.length; place += 1) {
+    const job = list[place];
+    if (elsewhere(job)) continue;
+    yield* afterRuns(job.segment.startSeconds);
     at.segmentIndex = job.segment.index;
     if (!toMake(job)) {
       made.set(job, { at: 0, productionStartAt: Math.max(now, job.sourceArrivalAt), terms: NO_RUN_TERMS,
@@ -2050,14 +2095,14 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
       const due = yield { kind: "admit", choose: fits => fits(hold, claim) ? { hold, claim, value: true } : { value: false } };
       if (due.granted) run.holds.set(job, hold);
       else {
-        for (const piece of jobs.slice(place)) if (runOf.get(piece) === run) runOf.delete(piece);
+        for (const piece of list.slice(place)) if (runOf.get(piece) === run) runOf.delete(piece);
         if (run.span) ended.add(run.span);
         run = undefined;
       }
     }
     if (!run) {
-      const live = facts.runs.find(span => !ended.has(span) && holdsPiece(span, job));
-      const prepared = live ? null : input.prepared.find(span => !ended.has(span) && holdsPiece(span, job));
+      const live = runs.find(span => !ended.has(span) && holdsPiece(span, job));
+      const prepared = live ? null : preparedSpans.find(span => !ended.has(span) && holdsPiece(span, job));
       if (live) {
         if (live.state === "stopped") return fail({ reason: "encoder-run-stopped" });
         if (!Number.isFinite(live.openingRemainingSeconds)) return fail({ reason: "run-open-unavailable" });
@@ -2069,7 +2114,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
         if (packets) run = packetRun(live, terms, job);
         else {
           run = { packets: false, hold: null, last: null, terms };
-          for (const piece of jobs) if (holdsPiece(live, piece)) runOf.set(piece, run);
+          for (const piece of list) if (holdsPiece(live, piece)) runOf.set(piece, run);
         }
       } else if (prepared) {
         if (openSeconds === null) return fail({ reason: "run-open-unavailable" });
@@ -2083,10 +2128,10 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
         if (packets) run = packetRun(prepared, terms, job);
         else {
           run = { packets: false, hold: null, last: null, terms };
-          for (const piece of jobs) if (holdsPiece(prepared, piece)) runOf.set(piece, run);
+          for (const piece of list) if (holdsPiece(prepared, piece)) runOf.set(piece, run);
         }
       } else {
-        const started = yield* newRun({ job, place, jobs, facts, ended, rangesOf: rangesOfPiece, trackPieces: state.segments,
+        const started = yield* newRun({ job, place, jobs: list, facts: runFacts, ended, rangesOf: rangesOfPiece, trackPieces: state.segments,
           asked: now, hold: newHold() });
         if (started.reason) return fail(started);
         ({ run, now } = started);
@@ -2127,6 +2172,8 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
     if (run.last === job && run.hold !== null) yield release(run.hold);
     yield* giveBack(job);
   }
+  // The tail, and what comes back at the end, follow every run's chain.
+  yield* afterRuns(null);
   if (tail?.work > 0) {
     at.segmentIndex = tail.segmentIndex;
     if (tail.live) ({ at: now } = yield { kind: "all", stages: [until(tail.live.openingRemainingSeconds), copyDone(tail.live)] });
@@ -2138,9 +2185,13 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
     const answer = yield processing(tail.work);
     tails.set(trackIndex, { productionStart, finishedAt: answer.at });
   }
+  // A run's chain leaves to the main chain what reaches past the window.
   for (const entry of held) {
-    if (!entry.given) yield release(entry.hold);
+    if (entry.given) continue;
+    if (only !== null && entry.last === null) deferred.push(entry.hold);
+    else yield release(entry.hold);
   }
+  if (only === null) for (const hold of deferred) yield release(hold);
 }
 
 /**

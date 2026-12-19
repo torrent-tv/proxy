@@ -472,7 +472,13 @@ them, a change is a change of the tests):
    forecast's track id; `mergedUntilSeconds` is `null` when no tail is merged.
 7. `Viewer` stores `netReport.requestDemand` and `requestDemandReceivedAt`; its
    log lines are `request demand <session> consumer=<id>: opened <id>
-   releasedAgeMs=<n>` and `... closed <id> outcome=<o> bytes=<n>`.
+   releasedAgeMs=<n>` and `... closed <id> outcome=<o> bytes=<n>`. The viewer
+   layer imports nothing above itself (`biome.json` viewer rule), so it writes
+   them through a `log` function passed in: `new Viewer(id, now, { log })` and
+   `new Viewers({ onChange, log })`; `services/server/wire-outputs.js`, which
+   builds `Viewers`, passes `logger.info` of `utils/logger.js`. Without `log`
+   nothing is written. Tests pass a recording `log`. (Coordinator amendment
+   2026-12-19.)
 8. `scheduleLink` returns `transfers` in service order.
 9. The validator `requestDemandSnapshot` returns `null` for a report over the
    entry cap (64) or a path over 200 characters; a duplicate id is not its

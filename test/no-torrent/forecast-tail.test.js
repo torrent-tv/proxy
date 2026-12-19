@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
 import { packetRunFacts } from "./support/run-facts.js";
+import { tailFilm } from "./support/tail-film.js";
 
 /** A deterministic sequence in [0, 1). */
 function randomFrom(seed) {
@@ -387,3 +389,21 @@ test("the saved 3,600-second suffix counterexample stays at the first-piece comp
   assert.equal(answer.reason, "minimum-safe-delay");
   assert.ok(Math.abs(answer.delaySeconds - 5.333333333333333) < 1e-9, `${answer.delaySeconds} s`);
 });
+
+// What the forecast of `tailFilm` gave before the arrival index (commit fcac96b1,
+// fixtures/tail-film-forecast.json.md): two tracks read one source up and down
+// the file, so the tail's unique pieces come in deadline order and not in address
+// order, with the torrent thread's plan above every one of them.
+const recordedTailFilm = JSON.parse(readFileSync(new URL("./fixtures/tail-film-forecast.json", import.meta.url), "utf8"));
+
+test("a source with planned arrivals above its tail, read by two tracks in different orders, gives the forecast it gave before the arrival index",
+  () => {
+    assert.deepStrictEqual(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })),
+      recordedTailFilm["planned-above-the-tail"]);
+  });
+
+test("the same source with planned arrivals inside the tail as well gives the forecast it gave before the arrival index",
+  () => {
+    assert.deepStrictEqual(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })),
+      recordedTailFilm["planned-above-and-inside-the-tail"]);
+  });

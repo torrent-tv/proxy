@@ -1,0 +1,11 @@
+# tail-film-forecast.json
+
+What `predictPlaybackReadiness` gave for `tailFilm` of `test/no-torrent/support/tail-film.js`, through
+`predictWithReleasedDemand` of `test/no-torrent/support/request-demand.js`, before the arrival index of
+torrent-tv/meta#259 (the code of commit `fcac96b1`). Read by `test/no-torrent/forecast-tail.test.js`.
+
+- Keys: `planned-above-the-tail` is `tailFilm({ tailPieces: 11 })`; `planned-above-and-inside-the-tail` is
+  `tailFilm({ tailPieces: 11, plannedInside: true })`.
+- Made with `node --require ./test/no-torrent/support/refuse-torrent.cjs <script>` where the script printed
+  `JSON.stringify` of both answers (two spaces) on the worktree at `3352f816`, whose `services/` equals `fcac96b1`'s.
+- Never regenerated to make a test pass: a change in these values is a change in what the forecast says.

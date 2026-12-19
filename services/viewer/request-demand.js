@@ -195,7 +195,8 @@ const held = (ranges, segment) => ranges.some(range => range.start <= segment.st
 
 /**
  * The next fragment the track's stream asks for. The forecast always states it as `requiredIndex`: the first
- * piece its own test of what the page holds does not count as held (`pieceHeld` of `playback-readiness.js`:
+ * piece, other than one ending within the player's seek tolerance of the position, that its own test of what
+ * the page holds does not count as held (`pieceHeld` of `playback-readiness.js`:
  * the piece's served ranges against the page's ranges read with the report's error and the seek tolerance),
  * because a fragment's served timestamps differ from its nominal boundaries. A caller that states none (the
  * unit tests of this module) gets the first fragment that ends after the position and that the page's ranges

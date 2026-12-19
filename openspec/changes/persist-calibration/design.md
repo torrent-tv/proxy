@@ -399,7 +399,7 @@ calibration`). Time stamps are ISO 8601 UTC; an age is the clock `now()` minus
    rules 1 and 5: output is escaped for the context it is written into, here a
    log line): a person or a program can edit it, and a line break in a value
    would start a line that this proxy did not write, and an over-long value
-   would make one line as long as the file (the log is bounded only by its own
+   would make a line as long as that value (the log is bounded only by its own
    `MAX_FILE_BYTES`, `utils/logger.js:41`). So every value that comes from the file
    (a record's proxy version, the name and value of a part, the name of a
    section, a family or a preset name, the message of the JSON parse error, a
@@ -408,7 +408,14 @@ calibration`). Time stamps are ISO 8601 UTC; an age is the clock `now()` minus
    else `JSON.stringify` of the longest prefix of the text (the value itself for
    a string, else its JSON text) followed by `...` that has at most
    `LOGGED_VALUE_MAX` characters. The result is always a JSON value of at most
-   `LOGGED_VALUE_MAX` characters without a line break or control character.
+   `LOGGED_VALUE_MAX` characters without a line feed, carriage return or C0
+   control character, the characters `JSON.stringify` escapes. DEL, the C1
+   range and U+2028/U+2029 are written as they are: the logger ends a line with
+   `\n` only (`utils/logger.js:133`). The bound is per value: a line holds as
+   many values as the file has parts, families or presets, and a file with
+   thousands of them makes a long line; writing it takes write access to the
+   state directory, which also holds the log, and `LocalObservations.js:185`
+   puts no size limit on its file either.
    `LOGGED_VALUE_MAX` is one exported named constant of the store, marked in its
    comment as chosen (meta `AGENTS.md`, Engineering judgement); the owner set no
    limit. It is at least as large as the logged form of the longest value the

@@ -7,7 +7,8 @@
  * Pure values only; nothing here starts a torrent.
  */
 
-import { predictPlaybackReadiness } from "../../../services/viewer/playback-readiness.js";
+import { forecastRate, predictPlaybackReadiness } from "../../../services/viewer/playback-readiness.js";
+import { COPY_RESOURCE } from "./run-facts.js";
 
 /** The page's capture of the report: valid, one epoch, the current viewing. */
 export const CAPTURE = Object.freeze({ validity: "valid", epoch: "page-one", generation: 0, revision: 1 });
@@ -117,8 +118,52 @@ export function releasedDemandOf(input) {
     receivedAtAgeMs: 0, outputs };
 }
 
-/** `predictPlaybackReadiness` for a fixture that states no demand: it gets the all-released one. */
+/**
+ * The resource facts of a fixture written before the forecast shared the
+ * processor, the copy service and memory (torrent-tv/meta#257), where it states
+ * none: capacity share 1, penalty 1 for every count, no background run, memory
+ * without bound, the one copy resource, and for each track
+ * - the scope of its readings: every track of the fixture that has readings
+ *   (they were measured with the viewer's tracks running and nothing else), and
+ * - the cost that gives, alone, the speed of its readings (`1 / speed`), so a
+ *   track left running alone after the other ends is made at the speed the
+ *   fixture states, as it was when each track had its own curve.
+ * What a fixture states itself (`resources`, a track's `readingScope`,
+ * `processor`, `input.copyResource`, `heldBytes`) is kept.
+ *
+ * @param {object} input
+ * @returns {object}
+ */
+export function withResourceFacts(input) {
+  const tracks = Array.isArray(input.tracks) ? input.tracks : [];
+  const named = tracks.map((track, index) => String(track.id ?? index));
+  const speedOf = track => track.readings === undefined || track.readings === null ? null
+    : forecastRate(track.readings, input.now, 0, "piece");
+  const measured = named.filter((_, index) => speedOf(tracks[index]) !== null);
+  return { ...input,
+    resources: input.resources ?? {
+      processor: { capacityShare: 1, capacityKnown: true, background: { outputs: [], costSecondsPerSecond: 0 },
+        penalties: Array.from({ length: Math.max(1, tracks.length) }, (_, others) => ({ others, penalty: 1, measured: false })) },
+      memory: { allowedBytes: Number.MAX_SAFE_INTEGER, heldBytes: 0 } },
+    tracks: tracks.map((track, index) => {
+      const speed = speedOf(track);
+      return { ...track,
+        readingScope: track.readingScope !== undefined ? track.readingScope
+          : speed === null ? null : { outputs: measured },
+        processor: track.processor ?? { costSecondsPerSecond: speed > 0 ? 1 / speed : null },
+        ...(track.input ? { input: { ...track.input, copyResource: track.input.copyResource ?? COPY_RESOURCE,
+          prepared: (track.input.prepared ?? []).map(stretch => ({ heldBytes: 0, ...stretch })),
+          pendingMemory: (track.input.pendingMemory ?? []) } } : {}),
+        ...(Array.isArray(track.runs) ? { runs: track.runs.map(run => ({ ...(run.heldInputs ? {} : { heldBytes: 0 }), ...run })) } : {}) };
+    }) };
+}
+
+/**
+ * `predictPlaybackReadiness` for a fixture that states no demand or resource
+ * facts: it gets the all-released demand and the resource facts above.
+ */
 export function predictWithReleasedDemand(input = {}) {
+  const stated = withResourceFacts(input);
   return predictPlaybackReadiness(input.requestDemand === undefined
-    ? { ...input, requestDemand: releasedDemandOf(input) } : input);
+    ? { ...stated, requestDemand: releasedDemandOf(stated) } : stated);
 }

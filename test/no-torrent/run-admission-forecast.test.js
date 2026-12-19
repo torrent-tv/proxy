@@ -15,7 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
-import { admission, liveRun, pollForecast } from "./support/viewer-forecast.js";
+import { admission, liveRun, OUTPUT_KEY, pollForecast } from "./support/viewer-forecast.js";
 
 const MB = 1_000_000;
 const NOW = 10_000;
@@ -508,4 +508,96 @@ test("an unavailable reason is logged once while it stands, with its track and p
   assert.equal(blocked.length, 1, "three polls, one change");
   assert.equal(blocked[0][2].segment, 0);
   assert.match(blocked[0][2].outputKey, /^forecast:/);
+});
+
+// What `ViewerRequests` hands the forecast of the shared resources (torrent-tv/meta#257).
+// A copied original of 4 MB with a header of 1 MB holds 5 MB in memory while its run makes it.
+
+const copiedPiece = (fields = {}) => admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB,
+  stretchBytes: 4 * MB, ...fields });
+
+test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", async t => {
+  const refused = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
+    memory: { allowedBytes: 4 * MB, heldBytes: 0 } });
+  assert.equal(refused.reason, "encoder-memory-release-unknown");
+  assert.deepEqual(refused.unavailableResource, { resource: "memory", term: "release", trackId: OUTPUT_KEY, segmentIndex: 0 });
+  const fits = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
+    memory: { allowedBytes: 5 * MB, heldBytes: 0 } });
+  assert.equal(fits.reason, "minimum-safe-delay");
+});
+
+test("the bytes a live run holds are the track's own, given back when its last piece is made; held by none, they are another output's and never given back", async t => {
+  const holding = heldBytes => pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: copiedPiece(),
+    runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes })],
+    memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } });
+  const own = await holding(6 * MB);
+  assert.equal(own.reason, "minimum-safe-delay", "the third piece's run waits for the first run's 6 MB and has the room then");
+  const foreign = await holding(undefined);
+  assert.equal(foreign.reason, "encoder-memory-release-unknown");
+});
+
+test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", async t => {
+  const forecast = await pollForecast(t, { segmentBytes: 4 * MB,
+    input: copiedPiece({ pendingMemory: [{ from: 0, to: 0, minimumBytes: 5 * MB }] }),
+    memory: { allowedBytes: 5 * MB, heldBytes: 0 } });
+  assert.equal(forecast.reason, "minimum-safe-delay");
+});
+
+test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", async t => {
+  const forecast = await pollForecast(t, { open: 0, projected: 2 });
+  near(forecast.delaySeconds, 1, "1 s of work at the measured 1x");
+  assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
+});
+
+test("a rate measured beside another output is not used while that output does not run: the cost decides, 2x", async t => {
+  const forecast = await pollForecast(t, { open: 0, projected: 2, scope: ["other", OUTPUT_KEY] });
+  near(forecast.delaySeconds, 0.5, "1 s of work at 1 / 0.5");
+  assert.equal(forecast.resourceAllocation.effectiveIntervals, 0);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
+});
+
+test("an output with no reading in scope and no cost is blocked once with its track and piece, as the processor's intrinsic cost", async t => {
+  const events = [];
+  const forecast = await pollForecast(t, { events, polls: 3, measured: false, projected: null });
+  assert.equal(forecast.reason, "processor-cost-unavailable");
+  assert.equal(forecast.delaySeconds, null);
+  assert.equal(forecast.unavailableResource.term, "intrinsic-cost");
+  const blocked = events.filter(([, , fields]) => fields.phase === "forecast-blocked");
+  assert.equal(blocked.length, 1, "three polls, one change");
+  assert.equal(blocked[0][2].segment, 0);
+  assert.equal(blocked[0][2].forecastPhase, "processor-cost-unavailable");
+});
+
+// AC-L: what the log says of the processor.
+test("the holding line says the processor model, its speed and how many ran: intrinsic 2.00x with 1 running", async t => {
+  const lines = [];
+  await pollForecast(t, { lines, segments: 2, segmentBytes: 4 * MB, arrival: 2, open: 5, measured: false, projected: 2,
+    input: admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB, stretchBytes: 4 * MB }) });
+  const held = lines.find(line => line.startsWith("playback held "));
+  assert.ok(held?.includes("; processor intrinsic 2.00x with 1 running"), held);
+});
+
+test("the holding line says no memory wait where there was none", async t => {
+  const lines = [];
+  await pollForecast(t, { lines, segments: 2, segmentBytes: 4 * MB, arrival: 2, open: 5,
+    input: admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB, stretchBytes: 4 * MB }) });
+  const held = lines.find(line => line.startsWith("playback held "));
+  assert.ok(held && !held.includes("memory admission waited"), held);
+});
+
+test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", async t => {
+  // Allowance 10 MB, 6 MB held by the soundtrack's live original-copy run over its two pieces (1 s of work each at 2x, from the
+  // arrival of their source at 0.5 s): it gives them back at 1.5 s. The picture's run needs 10 MB for its two pieces of
+  // 5 MB, the first of which does not fit the 4 MB of room: it asks at 0.5 s and is admitted at 1.5 s.
+  const lines = [];
+  const forecast = await pollForecast(t, { lines, segments: 2, segmentBytes: 5 * MB, arrival: 0.5, open: 0, measured: false, projected: 2,
+    memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB },
+    input: admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB, stretchBytes: 10 * MB }),
+    audio: { input: admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB, stretchBytes: 6 * MB }),
+      runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes: 6 * MB })] } });
+  assert.equal(forecast.holdingBy.kind, "production");
+  assert.equal(forecast.holdingBy.track, OUTPUT_KEY);
+  const held = lines.find(line => line.startsWith("playback held "));
+  assert.ok(held?.includes("; memory admission waited 1.00s"), held ?? JSON.stringify(forecast));
 });

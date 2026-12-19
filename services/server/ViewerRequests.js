@@ -158,10 +158,33 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
     revision: captures.at(-1).revision ?? null, samples: captures, validity: "valid", unknownReason: null };
 }
 
+/**
+ * The encoder's rate of one output as the forecast reads it, with the scope
+ * the rate was measured in, or the projection that seeds it.
+ *
+ * ONE SCOPE. A reading is a wall rate taken beside the encoders running then
+ * (`scopeOutputs`); the forecast uses it unchanged only while that same set
+ * runs, so readings of different sets are not one rate. The newest reading
+ * that states a set names the scope, and only the readings of that set (as a
+ * multiset, in any order) are summarized; a reading whose set changed while it
+ * was taken (`null`), or that states none, is a rate of no known set and is
+ * never summarized (torrent-tv/meta#257).
+ *
+ * @param {object[]} readings - The output's speed readings, in measurement order.
+ * @param {{ predicted: number | null | undefined, projected: number | null | undefined }} seed
+ * @param {number} now
+ * @param {{ rateSummaryOf: Function, RateTrend: Function }} playbackReadiness
+ * @returns {{ summary: object, captures: object[], scope: { outputs: string[] } | null } | null}
+ */
 export function trackRateReadings(readings, { predicted, projected }, now, playbackReadiness) {
-  const measured = (readings ?? []).filter(reading => reading.at <= now);
+  const taken = (readings ?? []).filter(reading => reading.at <= now);
+  const scoped = taken.reduce((newest, reading) => Array.isArray(reading.scopeOutputs) &&
+    (newest === null || reading.at >= newest.at) ? reading : newest, null);
+  const scopeKey = scoped ? runningSetKey(scoped.scopeOutputs) : null;
+  const measured = scoped ? taken.filter(reading => Array.isArray(reading.scopeOutputs) &&
+    runningSetKey(reading.scopeOutputs) === scopeKey) : [];
   const summary = measured.length > 0 ? playbackReadiness.rateSummaryOf(measured) : null;
-  if (summary) return { summary, captures: measured.map(reading => ({ owner: reading.captureOwner,
+  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures: measured.map(reading => ({ owner: reading.captureOwner,
     clock: reading.captureClock, clockEpoch: reading.captureClockEpoch,
     startedAt: reading.captureStartedAtMonotonic, completedAt: reading.captureCompletedAtMonotonic,
     revision: reading.at,
@@ -183,9 +206,22 @@ export function trackRateReadings(readings, { predicted, projected }, now, playb
       ? "current-cost-projection" : "stored-encode-prediction";
     return { summary: seed.snapshot(), captures: [{ owner: "proxy-encoder", clock: "performance",
       clockEpoch: null, startedAt: null, completedAt: null, revision: null, provenance: "projected", source,
-      validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }] };
+      validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null };
   }
   return null;
+}
+
+/**
+ * One name for a set of running outputs, the same for the same outputs the
+ * same number of times in any order: the entries sorted and joined by a line
+ * break, which no output key holds. The forecast names a set the same way
+ * (`runningSetKey`, `services/viewer/resource-schedule.js`).
+ *
+ * @param {string[]} outputs
+ * @returns {string}
+ */
+function runningSetKey(outputs) {
+  return outputs.map(String).sort().join("\n");
 }
 
 function observeForecastInput(observeWait, sourceKey, state, event) {
@@ -1091,6 +1127,12 @@ export class ViewerRequests {
         // numeric seed it was before capture provenance was carried here.
         // Other invalid measured captures stay out of the forecast.
         readings: encoderCaptureValid || projectedRateCanSeedForecast ? trackRates : [],
+        // The encoders those readings ran beside: the forecast uses them as
+        // measured only while the same set runs (a projected seed has none),
+        // and the output's own price on a quiet machine otherwise
+        // (`EncodeCost.loadOfOutput`, torrent-tv/meta#257).
+        readingScope: trackRate?.scope ?? null,
+        processor: { costSecondsPerSecond: this.#host.encodeCost?.loadOfOutput(output.outputKey)?.costSec ?? null },
         capture: encoderCapture,
         segments,
         tailSegments: forecastGeometry?.tailSegments ?? [],
@@ -1156,6 +1198,7 @@ export class ViewerRequests {
       },
       sources: [...sourceMeasurements.values()],
       tracks,
+      resources: this.#resourcesOf(tracks),
       linkReadings: viewerReading?.linkCapture?.validity === "valid" ? measurement.link.snapshot() : null
     };
     // A subtitle track chosen inside THIS file is the last input the forecast
@@ -1230,8 +1273,9 @@ export class ViewerRequests {
     }
     // A source whose bytes cannot be placed, or the run of a piece whose
     // admission, copy or opening is not known: each is said once per change.
-    const unavailableInput = forecast.unavailableSource ?? (forecast.unavailableRun
-      ? { sourceId: null, trackId: forecast.unavailableRun.trackId, segmentIndex: forecast.unavailableRun.segmentIndex,
+    const unavailableNamed = forecast.unavailableRun ?? forecast.unavailableResource ?? null;
+    const unavailableInput = forecast.unavailableSource ?? (unavailableNamed
+      ? { sourceId: null, trackId: unavailableNamed.trackId ?? null, segmentIndex: unavailableNamed.segmentIndex ?? null,
         phase: forecast.reason } : null);
     const previousInputState = measurement.forecastInputState ?? null;
     const currentInputState = forecastInputState(tracks, unavailableInput);
@@ -1322,10 +1366,46 @@ export class ViewerRequests {
   }
 
   /**
+   * What the forecast shares between its tracks, read from the one owner of
+   * each fact (torrent-tv/meta#257): the share of the machine encoders get and
+   * the contention penalty for each count of other jobs (`ProcessorBudget`),
+   * the encoders running now that are none of these tracks and their price
+   * (`EncodeOrchestrator.runningOutputs`, `EncodeCost.loadOfOutput`), and the
+   * memory encoder inputs may hold and hold (`EncodeInputs.memoryOf`). A fact
+   * nobody states is null, never 0: the forecast names it.
+   *
+   * @param {Array<{ id: string }>} tracks
+   * @returns {{ processor: object | null, memory: { allowedBytes: number | null, heldBytes: number | null } }}
+   */
+  #resourcesOf(tracks) {
+    const running = this.#host.runningOutputs?.() ?? null;
+    const processor = this.#host.processor ?? null;
+    const memory = this.#host.encodeInputs?.memoryOf?.() ?? null;
+    const known = value => Number.isFinite(value) && value >= 0 ? value : null;
+    let processorFacts = null;
+    if (processor && Array.isArray(running)) {
+      const ids = new Set(tracks.map(track => track.id));
+      const outputs = running.filter(output => !ids.has(output));
+      const costs = outputs.map(output => this.#host.encodeCost?.loadOfOutput(output)?.costSec);
+      processorFacts = { capacityShare: processor.left(), capacityKnown: processor.availability()?.known === true,
+        penalties: Array.from({ length: outputs.length + tracks.length }, (_, others) => {
+          const { penalty, measured } = processor.penaltyFor(others);
+          return { others, penalty, measured };
+        }),
+        background: { outputs, costSecondsPerSecond: costs.every(cost => Number.isFinite(cost) && cost > 0)
+          ? costs.reduce((sum, cost) => sum + cost, 0) : null } };
+    }
+    return { processor: processorFacts,
+      memory: { allowedBytes: known(memory?.allowedBytes), heldBytes: known(memory?.heldBytes) } };
+  }
+
+  /**
    * What the forecast reads of an output's runs and its input: the open, each
-   * live run with what is left of its opening and its copy, and the input's
-   * path, copy rate, stretch bound, prepared stretches and requests waiting for
-   * memory, in the output's media seconds. A term nobody measured is null.
+   * live run with what is left of its opening and its copy and the bytes its
+   * input holds, and the input's path, copy rate, copy resource, stretch bound,
+   * prepared stretches with the bytes they hold and requests waiting for
+   * memory with the least each could run on, in the output's media seconds. A
+   * term nobody measured is null.
    *
    * @param {object} output
    * @param {object[]} liveRuns
@@ -1351,12 +1431,18 @@ export class ViewerRequests {
           state: this.#host.runIsStopped?.(run) ? "stopped" : producing ? "producing" : "starting",
           openingRemainingSeconds: producing ? 0 : openSeconds === null || !(run.startedAt > 0) || !Number.isFinite(spent)
             ? null : Math.max(0, openSeconds - Math.max(0, spent)),
-          copyRemainingSeconds: seconds(copyRemainingMs(run.originalInput ?? {}, copyBytesPerMs, now))
+          copyRemainingSeconds: seconds(copyRemainingMs(run.originalInput ?? {}, copyBytesPerMs, now)),
+          // What its original input holds in memory until the run ends.
+          heldBytes: Number.isFinite(run.originalInput?.bytes) ? run.originalInput.bytes : null,
+          // A run fed packet by packet: each input it holds now, the one it writes and the one ahead, by
+          // its piece (EncodeRuns, torrent-tv/meta#257).
+          heldInputs: typeof run.heldInputs === "function" ? run.heldInputs() : null
         };
       }),
       input: { ...input,
-        prepared: input.prepared.map(stretch => ({ ...stretchOf(stretch), copyRemainingSeconds: seconds(stretch.copyRemainingMs) })),
-        pendingMemory: input.pendingMemory.map(stretchOf) }
+        prepared: input.prepared.map(stretch => ({ ...stretchOf(stretch), copyRemainingSeconds: seconds(stretch.copyRemainingMs),
+          heldBytes: stretch.heldBytes ?? null })),
+        pendingMemory: input.pendingMemory.map(request => ({ ...stretchOf(request), minimumBytes: request.minimumBytes ?? null })) }
     };
   }
 
@@ -1400,7 +1486,14 @@ export class ViewerRequests {
           (holding.sourcePlanned ? "the torrent's queues" : "the measured download rate") : "")) +
       (holding.kind === "production" && forecast.holdingRun ? `; run ${forecast.holdingRun.state} admitted at ` +
         `${seconds(forecast.holdingRun.admissionSeconds)}s, header copy ${seconds(forecast.holdingRun.headerCopySeconds)}s, ` +
-        `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` : "") +
+        `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` +
+        // How the processor served the held piece, and how long its run waited
+        // for the memory of encoder inputs (torrent-tv/meta#257): checked on
+        // the host against the speed the run then measured for the piece.
+        (forecast.holdingRun.processorModel ? `; processor ${forecast.holdingRun.processorModel} ` +
+          `${seconds(forecast.holdingRun.processorSpeed)}x with ${forecast.holdingRun.runningOutputs ?? "?"} running` : "") +
+        (forecast.holdingRun.memoryWaitSeconds > 0
+          ? `; memory admission waited ${seconds(forecast.holdingRun.memoryWaitSeconds)}s` : "") : "") +
       `; buffered ${seconds(forecast.bufferedSeconds)}s; rates ${rates.join(", ") || "none"}; download ${downloads.join(", ") || "none"}`);
   }
 

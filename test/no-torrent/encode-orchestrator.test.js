@@ -33,6 +33,7 @@ const RUN_COSTS = { killCostSec: 0, firstByteWaitSec: 0.12 };
 
 
 const PICTURE = "torrent:abc:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
+const SOUNDTRACK = "torrent:abc:fmt=fmp4:grid=kf@0:audio-only:a=0/copy";
 
 /** What every run of these tests reads as now; a measurement advances it. */
 const clock = { at: 1000 };
@@ -207,6 +208,31 @@ test("how many encoders are running is answered by the one thing that makes them
   // that is leaving.
   made.adopt(PICTURE, { id: "leaving", from: 400, to: 499, head: 400, speedX: 1, isAlive: false, isSuspended: false, stop() {} });
   assert.equal(made.runningCount(), 1);
+});
+
+test("the outputs that are running are named, one entry for each encoder running", () => {
+  // A speed reading is taken beside whatever else runs: the set is what the reading's scope is made of (torrent-tv/meta#257).
+  const { made, buildRun, processes } = orchestrator();
+  assert.equal(typeof made.runningOutputs, "function", "the orchestrator cannot say which outputs are running");
+  assert.deepEqual(made.runningOutputs(), [], "nothing is running before anything is made");
+
+  const first = buildRun({ from: 0, to: 99 });
+  const second = buildRun({ from: 100, to: 199 });
+  const sound = buildRun({ address: SOUNDTRACK, from: 0, to: 99 });
+  made.adopt(PICTURE, first);
+  made.adopt(PICTURE, second);
+  made.adopt(SOUNDTRACK, sound);
+  assert.deepEqual([...made.runningOutputs()].sort(), [PICTURE, PICTURE, SOUNDTRACK].sort(),
+    "two processes on one output are two entries");
+  assert.equal(made.runningOutputs().length, made.runningCount(), "the same encoders runningCount counts");
+
+  processes.get(first).emit("close", 0, null);
+  assert.deepEqual([...made.runningOutputs()].sort(), [PICTURE, SOUNDTRACK].sort(), "a run that has ended is forgotten as it ends");
+
+  made.adopt(PICTURE, { id: "parked", from: 300, to: 399, head: 300, speedX: 1, isAlive: true, isSuspended: true, stop() {} });
+  made.adopt(PICTURE, { id: "leaving", from: 400, to: 499, head: 400, speedX: 1, isAlive: false, isSuspended: false, stop() {} });
+  assert.deepEqual([...made.runningOutputs()].sort(), [PICTURE, SOUNDTRACK].sort(),
+    "an encoder parked, or on its way out, is not running");
 });
 
 test("a viewer waiting gets an encoder at what they are waiting for", () => {

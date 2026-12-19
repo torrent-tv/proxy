@@ -1,0 +1,196 @@
+# Tasks: forecast-shared-resources (torrent-tv/meta#257)
+
+Branch `feat/ttv-257-forecast-resources`. No check on this Mac starts a real
+torrent: `predictPlaybackReadiness` and `scheduleResources` take plain values;
+`EncodeCost` is built as in `test/no-torrent/encode-cost.test.js`;
+`EncodeInputs` gets a fake `resolve`, reads, clock and `reserve` as in
+`test/no-torrent/input-copy-while-open.test.js`; `ViewerRequests` gets a fake
+host as in `test/no-torrent/viewer-requests-admission.test.js`.
+
+## Pass/fail command
+
+Only the test files of this change and of the files it touches, never the
+whole `npm test`:
+
+```
+npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --test \
+  test/no-torrent/resource-schedule.test.js \
+  test/no-torrent/forecast-resources.test.js \
+  test/no-torrent/encode-cost.test.js \
+  test/no-torrent/copy-admitted-on-an-idle-machine.test.js \
+  test/no-torrent/encode-inputs-admission-of.test.js \
+  test/no-torrent/encode-inputs.test.js \
+  test/no-torrent/input-copy-while-open.test.js \
+  test/no-torrent/speed-readings.test.js \
+  test/no-torrent/encode-orchestrator.test.js \
+  test/no-torrent/encoder-projection-capture.test.js \
+  test/no-torrent/run-admission-forecast.test.js \
+  test/no-torrent/playback-readiness.test.js \
+  test/no-torrent/playback-readiness-demand.test.js \
+  test/no-torrent/forecast-tail.test.js \
+  test/no-torrent/audio-buffer-continuity.test.js \
+  test/no-torrent/playback-start-regressions.test.js \
+  test/no-torrent/source-service.test.js \
+  test/no-torrent/viewer-requests-admission.test.js \
+  test/no-torrent/viewer-requests-wait-estimate.test.js \
+  test/no-torrent/viewer-requests-request-demand.test.js \
+  test/no-torrent/viewer-forecast-parity.test.js \
+  test/no-torrent/composition-root-states-no-facts.test.js \
+  test/no-torrent/speed-reading-scope.test.js \
+  test/no-torrent/manager-surface.test.js \
+  test/no-torrent/readiness-browser-processing.test.js \
+  test/no-torrent/speculative-hold.test.js \
+  test/no-torrent/source-arrivals.test.js
+```
+
+The first two files are new; the rest are the existing tests of the touched
+modules and every file that calls `predictPlaybackReadiness`
+(`grep -l "predictPlaybackReadiness\|predictWithReleasedDemand" test/no-torrent`).
+CI runs the full no-torrent suite.
+
+## Acceptance criteria
+
+| id | criterion | check |
+|---|---|---|
+| AC-1 | Two jobs on a shared resource never receive more than its capacity; independent resources keep their overlap. | Spec scenarios of "Jobs on one resource never receive more than its capacity": the two-encode, penalty, background and two-copy cases in `resource-schedule.test.js` (scheduler alone) and the overlap, two-copy and tail cases in `forecast-resources.test.js` (through `predictPlaybackReadiness`). |
+| AC-2 | Completion releases capacity and changes remaining completion times; admission respects actual memory reservations. | Spec scenarios of "Completion releases capacity and memory admits runs" in `resource-schedule.test.js` and `forecast-resources.test.js`; `EncodeInputs.admissionOf` states `heldBytes` and `minimumBytes` and `memoryOf()` the allowance and holdings (`encode-inputs-admission-of.test.js`); `ViewerRequests` sends `resources.memory` and each live run's `heldBytes` (`viewer-requests-admission.test.js`). |
+| AC-3 | Already-contended service is not penalized twice; tests distinguish intrinsic and effective measurements with explicit scopes. | Spec scenarios of "An effective rate is used only in its own scope": the measured-together case in `forecast-resources.test.js`; the soundtrack's own cost in `encode-cost.test.js`; readings of one scope in `viewer-requests-admission.test.js` (`trackRateReadings`); a reading's `scopeOutputs` kept by `SpeedReadings` (`speed-readings.test.js`) and set or null by `EncodeRuns` with `EncodeOrchestrator.runningOutputs` (`encode-orchestrator.test.js`); busy-period copy capacity in `input-copy-while-open.test.js`. |
+| AC-4 | Missing per-job cost or resource identity produces a named unavailable term. | Spec scenarios of "A missing cost, capacity, identity or release is named" in `resource-schedule.test.js` and `forecast-resources.test.js`. |
+| AC-L | The holding line says the processor service and memory wait of the held piece. | `viewer-requests-wait-estimate.test.js` with a recording logger: `; processor intrinsic 2.00x with 1 running` and `; memory admission waited 1.00s` for the admission scenario's figures. |
+| AC-P | Implementation and documentation are published. | Pass/fail command exits 0; CI `Required checks` green; `docs/playback-start-forecast.md` and `playback-readiness.js:1–20`, `:607–620` describe the shared resources (review); a `patch` changeset; no use of `encode-rate-unavailable` left in any repository beside meta (`grep -rn`); released by the release App (meta `AGENTS.md` Process rule 10). |
+
+## Tasks
+
+1. [x] Planner: this change (proposal, design, spec, tasks).
+2. [ ] Test writer (skill `writing-tests`): the test plan below; new tests
+   marked `{ todo: '<AC id>' }`, each shown to fail for its AC's reason at the
+   planner's commit. Existing fixtures gain `resources` and `readingScope`:
+   the shared helpers (`test/no-torrent/support/request-demand.js`,
+   `support/run-facts.js`, `support/whole-film-forecast.js`,
+   `support/viewer-forecast.js`) give, where a fixture states none, capacity
+   share 1, penalty 1 for every count, no background, a large memory
+   allowance, copy resource `torrent-thread-reads`, and each track's readings
+   the scope of every track of the fixture that has readings (what those
+   fixtures meant: measured with the viewer's tracks running and nothing
+   else). A fixture whose tracks then end at different times needs costs; the
+   test writer gives each such fixture the costs its figures imply and lists
+   them in the test plan. Commit
+   `test(forecast): AC-1 AC-2 AC-3 AC-4 AC-L shared processor, copy and memory #ttv-257`.
+3. [ ] Implementer, worktree from the test commit
+   (`git worktree add ../proxy-ttv-257-impl <test-sha>`): design §5 A3 check
+   first, then §4.1–§4.9 in order, one commit per step, each passing the
+   pass/fail command; removes each `todo` it makes pass.
+4. [ ] Reviewer: one reviewer, every lens; design §4 against the diff; no new
+   dependency expected (A03).
+5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), Home Assistant field
+   check of design §4.8, result on the issue.
+
+## Test plan
+
+Written by the test writer (skill `writing-tests`), from the issue and this change only.
+
+### 1. Scope and risk
+
+Files in scope, with their tests:
+
+| file | tests |
+|---|---|
+| `services/viewer/resource-schedule.js` (new) | `resource-schedule.test.js` (scheduler alone, plain values and generators) |
+| `services/viewer/playback-readiness.js` | `forecast-resources.test.js` (through `predictPlaybackReadiness`); existing `playback-readiness*.test.js`, `forecast-tail.test.js`, `run-admission-forecast.test.js` etc. run on shared fixtures that now carry resource facts |
+| `services/encode/quality/EncodeCost.js` | `encode-cost.test.js` |
+| `services/encode/EncodeInputs.js` | `encode-inputs-admission-of.test.js` (`copyResource`, `heldBytes`, `minimumBytes`, `memoryOf`), `input-copy-while-open.test.js` (busy-period capacity and `beside <k>`) |
+| `services/encode/EncodeOrchestrator.js` `runningOutputs`, `EncodeRuns` scope, `SpeedReadings.note` | `encode-orchestrator.test.js`, `speed-reading-scope.test.js` (real `EncodeRuns`), `speed-readings.test.js` |
+| `services/server/ViewerRequests.js` (`trackRateReadings`, resource facts, `unavailableInput`, `#sayHolding`) | `viewer-requests-admission.test.js` (`trackRateReadings`), `run-admission-forecast.test.js` (the real manager: memory, live-run holds, minimum bytes, scope, cost, blocked event, holding line) |
+| `services/server/wire-outputs.js` | `composition-root-states-no-facts.test.js` (existing, must stay green) |
+
+Out of scope: the link schedule, source arrivals, the browser's processing and the
+continuity constraints (design section 7, not changed; their existing tests run as part
+of the pass/fail command); `docs/` and the changeset (review, AC-P); the `ProcessorBudget`
+and `contention.js` arithmetic (unchanged, read through `penaltyFor`); the Home Assistant
+field check (`design.md` 4.8) and a per-device copy split (L3).
+
+Depth per risk area: the allocation arithmetic (processor sharing, copy sharing, memory
+admission, effective against intrinsic) is high risk: every spec scenario, and the
+boundaries (exact room, one byte less, zero rate, a cost of 0, negative or NaN, a
+missing copy key alone and overlapping, a scope in another order, a different count of
+one output). Memory is renewable admission only: high. Plumbing of facts (`ViewerRequests`,
+`EncodeInputs.admissionOf`) is medium: the main case and one negative each. Nothing here
+starts or touches a torrent (see 2).
+
+### 2. Types and levels, with the runner command
+
+All tests are `node:test` in `test/no-torrent/`, run under the refusing guard. One file:
+
+```
+node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js
+```
+
+Torrent check (static, before any run): `node scripts/check-tests-start-no-torrent.mjs`.
+No test constructs a torrent pool, worker or client; `EncodeRuns` is built by the manager
+helper with fakes for resolution and reads and an encoder path that names no program
+(`speed-reading-scope.test.js`).
+
+| AC | level | where |
+|---|---|---|
+| AC-1 | unit (scheduler), integration (forecast) | `resource-schedule.test.js`, `forecast-resources.test.js` |
+| AC-2 | unit, integration | the same; `encode-inputs-admission-of.test.js`; `run-admission-forecast.test.js` (memory and holds through `ViewerRequests`) |
+| AC-3 | unit and integration | `resource-schedule.test.js`, `forecast-resources.test.js`, `encode-cost.test.js`, `speed-readings.test.js`, `speed-reading-scope.test.js`, `encode-orchestrator.test.js`, `viewer-requests-admission.test.js`, `input-copy-while-open.test.js`, `run-admission-forecast.test.js` |
+| AC-4 | unit, integration | `resource-schedule.test.js`, `forecast-resources.test.js`, `run-admission-forecast.test.js` (blocked event) |
+| AC-L | integration | `run-admission-forecast.test.js` (recording logger on the real manager, one output and, for the memory wait, two: `pollForecast` option `audio`) |
+
+### 3. Case coverage (one row per spec scenario, then boundaries)
+
+Figures are the spec's; every expected number is hand-calculated in the test's comment.
+
+| AC | spec scenario | tests |
+|---|---|---|
+| AC-1 | Two encodes at once (both 2 s, `maxMachineShare` 1) | scheduler: two encodes; forecast: picture and soundtrack at once |
+| AC-1 | A measured penalty (2.5 s) | scheduler and forecast; forecast also says `penaltyMeasured` true, and false when no penalty was measured |
+| AC-1 | A background encoder (2 s) | scheduler and forecast |
+| AC-1 | Different resources overlap (1 s; 2 s and 2.5 s) | scheduler and forecast |
+| AC-1 | Two copies on one copy service (2 s, 3 s; two keys 1 s, 2 s) | scheduler and forecast, both keys |
+| AC-1 | The tail shares the processor (10 s) | scheduler and forecast |
+| AC-1 | boundaries | capacity share 0.5 gives 0.5x and use 0.5; `until`, `delay`, `all` add no work |
+| AC-2 | The soundtrack ends first (1 s, 2 s) | scheduler and forecast; a job started later is handed the capacity |
+| AC-2 | Admission waits for a release (admitted 1 s, starts 2 s, ends 2.5 s) | scheduler (the room at each call), forecast with the soundtrack's live run, and with the same bytes as a prepared stretch; the figures that make the held piece's production hold the start (source arrival 0.5 s, reserve 1 s) give `holdingRun.memoryWaitSeconds` 0.5 (the spec's 1 s needs the picture's only piece to hold by its production, which a delivery of the same instant wins; see report) |
+| AC-2 | Memory only a foreign output could free | scheduler and forecast: `encoder-memory-release-unknown` with `{resource, term, trackId}`; `run-admission-forecast.test.js` through `ViewerRequests` |
+| AC-2 | A packets run holds the input ahead (pieces 0 and 1 from 0 s, 1 and 2 from 0.5 s, 2 from 1 s; soundtrack admitted at 1 s) | forecast: live packets run of three 4 MB pieces, soundtrack run of 3 MB, allowance 10 MB, snapshot `heldBytes` 8 MB all of it the picture run's own inputs (its live run `heldBytes` 8 MB); a hold of one piece would give 0 s |
+| AC-2 | The input ahead does not fit (piece 1's input taken at 0.5 s by the same run, no opening) | forecast: live packets run with `heldInputs` [piece 0, 4 MB], 5 MB held by another output, pieces of 1 s and 4 s so piece 1 holds the start: it ends at 2.5 s, delay 1.5 s (a new run with its opening would give 2 s) |
+| AC-2 | boundaries | room exactly the first piece admits at once, one byte less does not; the stretch is the pieces that fit; a request with a stated minimum; room unknown is `encoder-memory-unavailable`; a reservation is not given twice |
+| AC-2 | facts | `admissionOf` says `copyResource`, `heldBytes`, `minimumBytes`; `memoryOf()` says allowance and holdings and changes nothing; a live run's `heldBytes` is its own |
+| AC-3 | Measured together, used together, then alone (1 s, 1.64 s) | scheduler and forecast, scope order irrelevant, scope of another set not used, scope with a background run, rate 0 is infinity |
+| AC-3 | A soundtrack's own cost (0.125) | `encode-cost.test.js`; with no measured penalty 1 / 1.28 less 0.5; a reading beside another encoder is not an alone speed; one alone is |
+| AC-3 | Readings of one scope only | `trackRateReadings`: newest scoped reading's scope, order and duplicates, none scoped gives the seed and no scope |
+| AC-3 | Busy-period copy capacity (3000 bytes/ms) | `input-copy-while-open.test.js`: overlap, a gap is not copying time, an unfinished period is not kept, `beside <k>`, alone as before |
+| AC-3 | scope of a reading | `SpeedReadings` keeps it (array, null, absent, copy); `EncodeOrchestrator.runningOutputs` (one entry per run, parked and leaving excluded); a real `EncodeRuns` run sets it or null when the set changed |
+| AC-3 | field | the held piece says `processorModel`, `processorSpeed`, `runningOutputs` |
+| AC-4 | Soundtrack cost unknown | scheduler, forecast, and through `ViewerRequests` (one `forecast-blocked` event with the track, piece and reason) |
+| AC-4 | Background cost unknown | scheduler and forecast, with `outputs` |
+| AC-4 | Copies without identity | scheduler and forecast; one copy alone needs none; a key with no capacity is `copy-service-unavailable` |
+| AC-4 | No resource facts | forecast: `resource-facts-unavailable`, term `resources`; scheduler: no processor facts, and a cost of 0, negative or NaN |
+| AC-L | holding line | `; processor intrinsic 2.00x with 1 running`; `; memory admission waited 1.00s` in a two-output manager scenario (soundtrack's live run holds 6 MB of 10 MB from the source's arrival at 0.5 s and releases at 1.5 s; the picture's run asks at 0.5 s, admitted at 1.5 s); no `memory admission waited` where there was none |
+
+Not covered, with the reason: the A3 check (design 5) and L1 to L3 are recorded limits, not tests.
+
+### 4. Rules and exit
+
+1. Every new test is marked `todo` with its AC and fails now for its AC's reason. Command:
+   the file command above with `--test-reporter=tap`; expected: each `not ok ... # TODO AC-n`
+   shows a wrong number from the old per-track model, a missing field
+   (`copyResource`, `memoryOf`, `runningOutputs`, `scopeOutputs`, `scope`,
+   `resourceAllocation`, `holdingRun.processorModel`), a missing reason, or, for
+   `resource-schedule.test.js`, the missing module `services/viewer/resource-schedule.js`.
+2. Tests that pass now and must go on passing (alone-speed kept, a lone copy is its own
+   rate, an idle gap is not copying time, no memory wait line) carry no `todo`.
+3. Deterministic: no timers; `EncodeInputs` has a test clock; the scheduler has no clock.
+4. Fixtures changed so that the shared helpers give each fixture the resource facts it
+   meant (`support/request-demand.js` `withResourceFacts`; `support/run-facts.js`,
+   `helpers/admitted-input.js`, `support/viewer-forecast.js` `priceByProjection`, `liveRun`
+   `heldBytes`, `pollForecast` options `scope`, `projected`, `memory`):
+   capacity share 1, penalty 1 for every count, no background, memory without bound, copy
+   resource `torrent-thread-reads`, each track's readings scoped to every track of the
+   fixture that has readings, and a cost of `1 / speed of the readings` (or of the
+   stubbed projection) so a track left alone after another ends is made at the speed
+   the fixture states. These fixtures meant one rate per track and their answers do not change.
+5. Exit: the pass/fail command of this file; `npm test` is run by CI.
+

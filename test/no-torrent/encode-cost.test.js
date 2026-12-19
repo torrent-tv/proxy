@@ -25,6 +25,7 @@ function costOn(readings = {}) {
   const cost = new EncodeCost({
     outputs: {
       familyOf: (session) => readings.familyOf?.(session) ?? [],
+      outputsOn: (address) => readings.outputsOn?.(address) ?? [],
       variantHeightOf: () => 0
     },
     host: () => {
@@ -32,7 +33,7 @@ function costOn(readings = {}) {
       return {
         benchmark: readings.benchmark ?? null,
         decodeModel: null,
-        contentionPenalties: null,
+        contentionPenalties: readings.contentionPenalties ?? null,
         availability: { known: true, share: host.share }
       };
     },
@@ -288,4 +289,53 @@ test("nothing is attributed to a soundtrack while something running has no price
   await watchItRun(cost, sound, 4);
 
   assert.equal(cost.audioVersionFor(sound), 0);
+});
+
+/**
+ * The picture priced 0.5 s/s (read alone at 2x), then a soundtrack read beside it by two running encoders.
+ *
+ * @param {{ penalties?: Map<number, number> | null }} [what]
+ */
+async function pictureThenSoundtrackBeside({ penalties = null } = {}) {
+  const picture = sessionProducing({ transcodeVideo: false });
+  const sound = sessionProducing({ audioOnly: true });
+  let running = 1;
+  const { cost } = costOn({
+    runningEncoders: () => running,
+    familyOf: () => [picture, sound],
+    contentionPenalties: penalties,
+    outputsOn: address => address === "video" ? [picture] : address === "audio" ? [sound] : []
+  });
+  await watchItRun(cost, picture, 2);
+  running = 2;
+  return { cost, picture, sound, beside: speedX => watchItRun(cost, sound, speedX) };
+}
+
+test("a soundtrack read beside the picture is priced with the penalty taken off: 1 / (1.28 x 1.25) less the picture's 0.5 is 0.125", async () => {
+  // The reading already contains what one other encoder costs it; the picture's cost is added again by
+  // the budget, and the penalty it adds is the one the reading was taken under (torrent-tv/meta#257).
+  const { cost, beside } = await pictureThenSoundtrackBeside({ penalties: new Map([[1, 1.25]]) });
+  assert.equal(cost.loadOfOutput("video").costSec, 0.5);
+  await beside(1.28);
+  assert.ok(Math.abs(cost.loadOfOutput("audio").costSec - 0.125) < 1e-9, `${cost.loadOfOutput("audio").costSec} against 0.125`);
+});
+
+test("a soundtrack read beside the picture where no penalty was measured is priced with penalty 1: 1 / 1.28 less 0.5", async () => {
+  const { cost, beside } = await pictureThenSoundtrackBeside();
+  await beside(1.28);
+  assert.ok(Math.abs(cost.loadOfOutput("audio").costSec - (1 / 1.28 - 0.5)) < 1e-9,
+    `${cost.loadOfOutput("audio").costSec} against ${1 / 1.28 - 0.5}`);
+});
+
+test("a soundtrack's reading beside the picture is not kept as its speed alone", async () => {
+  const { sound, beside } = await pictureThenSoundtrackBeside({ penalties: new Map([[1, 1.25]]) });
+  await beside(1.28);
+  assert.equal(qualityStateOf(sound).lastAloneSpeed > 0, false, "a speed read beside another encoder is not an alone speed");
+});
+
+test("a soundtrack read alone keeps that speed as its speed alone", async () => {
+  const { cost } = costOn();
+  const sound = sessionProducing({ audioOnly: true });
+  await watchItRun(cost, sound, 40);
+  assert.equal(qualityStateOf(sound).lastAloneSpeed, 40);
 });

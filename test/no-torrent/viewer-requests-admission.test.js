@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EncodeAdmission } from "../../services/encode/EncodeAdmission.js";
-import { ViewerRequests } from "../../services/server/ViewerRequests.js";
+import { trackRateReadings, ViewerRequests } from "../../services/server/ViewerRequests.js";
+import { RateTrend, rateSummaryOf } from "../../services/viewer/playback-readiness.js";
 import { chooseAudioTrack, placeInitially } from "../../services/viewer/choices.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 
@@ -199,4 +200,41 @@ test("opening places once through viewer operations and copies the accepted audi
   assert.deepEqual(viewer.audio, { trackIndex: 2, transcode: true });
   assert.equal(viewer.outputs.has("first"), true);
   assert.equal(viewer.outputs.has("second"), true);
+});
+
+// The rate the forecast reads of a track is the summary of the readings of ONE scope (torrent-tv/meta#257).
+const readiness = { RateTrend, rateSummaryOf };
+const reading = (speed, at, scopeOutputs) => ({ speed, at, ...(scopeOutputs === undefined ? {} : { scopeOutputs }),
+  captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
+  captureStartedAtMonotonic: at - 20, captureCompletedAtMonotonic: at - 10 });
+
+test("a track's rate is the summary of the newest scoped reading's scope alone, with that scope", () => {
+  const alone = reading(2, 100, ["video"]);
+  const together = reading(1.28, 200, ["audio", "video"]);
+  const unscoped = reading(1.3, 300, null);
+  const rate = trackRateReadings([alone, together, unscoped], { predicted: null, projected: 9 }, 400, readiness);
+  assert.deepEqual(rate.summary, rateSummaryOf([together]), "2x was taken with the picture alone, 1.3x in a set that changed");
+  assert.deepEqual(rate.scope, { outputs: ["audio", "video"] });
+});
+
+test("readings of the same set stated in another order, or twice, are one scope; a different count of one output is not", () => {
+  const first = reading(1.2, 100, ["audio", "video"]);
+  const reordered = reading(1.4, 200, ["video", "audio"]);
+  const doubled = reading(3, 150, ["video", "video", "audio"]);
+  const rate = trackRateReadings([first, doubled, reordered], { predicted: null, projected: 9 }, 400, readiness);
+  assert.deepEqual(rate.summary, rateSummaryOf([first, reordered]));
+  assert.deepEqual([...rate.scope.outputs].sort(), ["audio", "video"]);
+});
+
+test("a track whose readings have no scope has no measured rate: the projected seed, and no scope", () => {
+  const rate = trackRateReadings([reading(1.3, 100, null), reading(1.4, 200)], { predicted: null, projected: 1.75 }, 400, readiness);
+  const seed = new RateTrend();
+  seed.add(400, 1.75);
+  assert.deepEqual(rate.summary, seed.snapshot());
+  assert.equal(rate.scope, null);
+});
+
+test("a track with no reading at all has the seed and no scope", () => {
+  const rate = trackRateReadings([], { predicted: 2.25, projected: 9 }, 400, readiness);
+  assert.equal(rate.scope, null);
 });

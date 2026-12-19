@@ -324,6 +324,8 @@ export function wireOutputs({
     noteRunSpeedMeasured: (session, run) => {
       void parts.encodeCost.learnFrom(session, run);
     },
+    // The encoders running beside a reading: its scope (torrent-tv/meta#257).
+    runningOutputs: () => parts.encodeOrchestrator.runningOutputs(),
     // What an admitted encode was seen to do, filed under its configuration.
     observeEncodeEnded: (session) => {
       if (!parts.localObservations || !session?.spec?.video?.encode) {
@@ -628,6 +630,13 @@ export function wireOutputs({
     openSecondsOf: (output) => runStartSecondsOf(output),
     // What this output's encoder input says of admission and copy, for the start forecast.
     admissionOf: (output) => parts.encodeInputs.admissionOf(output),
+    // What the forecast shares between its tracks: the encoders running, the
+    // machine's share and penalties, each output's price and the memory of
+    // encoder inputs (torrent-tv/meta#257).
+    runningOutputs: () => parts.encodeOrchestrator.runningOutputs(),
+    get processor() { return parts.processor; },
+    get encodeCost() { return parts.encodeCost; },
+    get encodeInputs() { return parts.encodeInputs; },
     runIsStopped: (run) => run.state === ENCODE_RUN_STATE.SUSPENDED,
     initialOutputBitsPerMediaSecondOf: (output) => {
       const description = audioDescriptionOf(output);

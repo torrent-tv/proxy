@@ -67,7 +67,8 @@ A malformed exact map entry remains an explicit refusal.
 Past the look-ahead, the forecast does not visit each segment. For each
 unfinished source file it estimates remaining bytes from file length, duration
 and the fraction not already held or mapped. It estimates unfinished output
-work from each track's remaining duration and measured encoding rate, and
+work from each track's remaining duration, made on the processor the tracks
+share (see "Shared resources" below), and
 delivery from output size per media second and measured link rate. Shared
 source files and the client link are charged once. The suffix work scales with
 the number of sources and tracks rather than the number of segments.
@@ -208,8 +209,10 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
 - A piece inside a prepared stretch (admitted, not yet taken by a run) spawns
   when its input is here; its opening overlaps the copy that remains, and the
   opening and the copy are charged once for the stretch.
-- Any other piece starts a run, admitted at the later of the track's previous
-  production and the arrival of its bytes. On `original-copy` the run's copy
+- Any other piece starts a run, asked for at the later of the track's previous
+  production and the arrival of its bytes, and admitted when the memory of
+  encoder inputs has room for its first piece (see "Shared resources" below).
+  On `original-copy` the run's copy
   is split at its own start (`EncodeInputs.copySplitAt`): the container's
   common ranges (header, index, tail) and the run's own byte range are joined,
   every range but the largest is copied before the answer and the largest,
@@ -220,9 +223,8 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   layout is not known the split is unknown and the run is
   `copy-service-unavailable`, term `header-bytes`. A stretch is the piece
   and the pieces after it whose bytes are held at its admission, within the
-  stretch bound (`EncodeInputs.targetInputBytes`); with no bound known a run
-  holds one piece. The memory room left at a future admission is allocation
-  shared between outputs and is not modelled.
+  stretch bound (`EncodeInputs.targetInputBytes`) and the memory room left at
+  that admission; with no bound known a run holds one piece.
 - The suffix charges one such run for each stretch its source bytes need, one
   after another on the track; a packet run has no end and is one run, and so is a
   prepared packets input, which covers every piece from its first.
@@ -230,11 +232,94 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
 A required term nobody measured is unknown and the forecast says which, with
 the track and the piece, and no unknown is replaced by 0: `encoder-run-stopped`
 (a suspended run holds the piece), `encoder-memory-admission-pending` (the
-input's request was refused for memory), `run-open-unavailable`,
+input's request was refused for memory and states no least it could run on),
+`run-open-unavailable`,
 `encoder-input-path-unknown` and `copy-service-unavailable`. The held start
 says what its run charged: `run new admitted at 2.00s, header copy 1.00s, open
 5.00s, stretch copy 4.00s`, and the later `encode-run … opened in` and `encode
 input … stretch copied` lines give the measured terms to compare with.
+
+### Shared resources
+
+The tracks' runs share three resources of the proxy (torrent-tv/meta#257):
+the processor, the copy service the inputs of original files are copied on,
+and the memory encoder inputs may hold. Each track's pieces, in media order,
+and then its tail are one chain of work, and the chains are scheduled
+together (`services/viewer/resource-schedule.js`) as a fluid schedule
+dispatched by events: between two events the stages that are active share each
+resource, and when a stage ends (a piece is made, a copy is done, memory comes
+back) the shares are worked out again, so a track that ends hands its part of
+the machine to the one still encoding. Stages on different resources overlap:
+a piece is encoded while another run's input is copied.
+
+The processor serves an interval in one of two ways, never both:
+
+1. Effective: a track's measured rate, used unchanged, when the interval's
+   running set (the outputs of the forecast's tracks encoding then and of the
+   other encoders running now, one entry per run) is the set its readings
+   were taken in. A speed reading carries that set as its scope
+   (`EncodeRuns`, from `EncodeOrchestrator.runningOutputs`), or none when the
+   set changed during it; the forecast summarizes only the readings of the
+   newest reading that states one (`ViewerRequests` `trackRateReadings`), and a
+   reading of no known set is not used. A measured rate already contains the
+   penalty, the machine's share and the other encoders, so none of them is
+   applied to it.
+2. Intrinsic: otherwise every track encoding and every other encoder
+   running progresses at `C / (p × (Σc + B))` film seconds per second, with
+   `C` the share of the machine encoders get (`ProcessorBudget.left()`), `p`
+   the measured penalty for the other running jobs (`penaltyFor`), `c` each
+   track's price on a quiet machine (`EncodeCost.loadOfOutput`) and `B` the
+   other encoders' price. The machine's use is then `C`, never more. A
+   soundtrack's price learned beside the picture has the penalty of its
+   reading taken off, and a reading taken beside another encoder is not kept
+   as a speed alone, so the penalty is not charged twice.
+
+Copies on one copy service share its capacity equally. One copy service is
+measured, the reads of the torrent thread (`EncodeInputs.COPY_SERVICE`), and
+its capacity is every byte copied whole over each busy period of the service
+(from the first copy in flight until none is), so two copies at once do not
+each read half of it; the `stretch copied` line says `beside <k>`, the most
+copies in flight during that copy.
+
+Memory is admission only. A new run is admitted when the room left (the
+allowance less what is held, plus what this schedule's runs have given back)
+holds its first piece; its stretch is the pieces that fit that room. The
+memory a run or a prepared stretch holds comes back when its last piece is
+made; a request refused for memory that states the least it could run on is
+scheduled the same way. A run fed packet by packet holds the input of the
+piece it writes and of the piece after it, which is prepared as soon as a
+piece is taken (`next-packet-input.js`): the input ahead is admitted when a
+piece starts if the room holds it, the input of the piece made just before
+being given back in the same instant; otherwise it is taken when its own piece
+is due, and if the room does not hold it then either, the run ends there, as
+`nextPacketInputs.next` answers null, and the piece begins a new run with its
+opening. Each input comes back when its piece is made. A live packets run
+states each input it holds now with its piece (`heldInputs`, from
+`EncodeRuns`), its own memory. Memory held by anything else, and the other encoders
+running, go on through the forecast: an admission only their end could
+answer is `encoder-memory-release-unknown`, not a guessed time.
+
+A term the schedule needs and is not given is named in `unavailableResource`
+with the resource, the term and the track, and never taken as 0:
+`processor-cost-unavailable` (term `intrinsic-cost` for a track with neither a
+rate in scope nor a price, `background-cost` with the other encoders'
+`outputs`), `processor-allocation-unavailable` (no processor facts, or no
+penalty for a count of jobs), `copy-resource-unavailable` (term
+`resource-identity`: two copies at once, one of no copy service),
+`copy-service-unavailable` (a copy service with no capacity),
+`encoder-memory-unavailable` (no allowance known) and
+`encoder-memory-release-unknown`; `resource-facts-unavailable` when the
+forecast is given no resource facts at all. The result says
+`resourceAllocation` (intervals of each kind and the machine's largest use),
+`capacityShare`, `capacityKnown` and `penaltyMeasured`, and the held start
+says how the processor made its piece and how long its run waited for memory:
+`; processor intrinsic 2.00x with 2 running; memory admission waited 1.00s`.
+
+Recorded limits: a run that is opening or waiting for input is in a reading's
+running set but holds no processor in the schedule, and a set that changes and
+changes back between two readings is not seen; the tail's runs are admitted
+without a wait for memory, its processing being one stage; one copy service
+serves every copy until copies are measured on two devices.
 
 The audit's other findings about service measurements and delivery remain
 evaluation questions for field measurements. They do not require scheduling

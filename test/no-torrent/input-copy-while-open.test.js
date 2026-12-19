@@ -197,3 +197,93 @@ test("a stretch released before it is copied is not told about", async () => {
   for (let turn = 0; turn < 4; turn++) await setImmediate();
   assert.deepEqual(told, []);
 });
+
+// The copy service's capacity: the bytes copied over each busy period of the copy service (torrent-tv/meta#257).
+const MB = 1_000_000;
+
+/**
+ * EncodeInputs over two outputs of two sources, each a header of `header` bytes
+ * and a stretch of film copied after the answer. The clock is the test's. A
+ * header is read at once; a stretch is read when the check lets it go, with
+ * the bytes or, when told, refused.
+ */
+function busyRig() {
+  const clock = { at: 0 };
+  const lines = [];
+  const waiting = new Map();
+  const layout = new Map([["a", { header: MB, stretch: 3 * MB }], ["b", { header: 500_000, stretch: 1_500_000 }]]);
+  const sourcesOf = key => { const { header, stretch } = layout.get(key);
+    return [{ sourceKey: key, fileIndex: 0, timeShiftSeconds: 0, input: { original: true, fileLength: header + stretch,
+      ranges: [[0, header - 1], [header, header + stretch - 1]], selections: [] } }]; };
+  const inputs = new EncodeInputs({ matroskaIdOf,
+    resolve: async output => ({ kind: "result", sources: sourcesOf(output.id) }),
+    readRanges: (source, list) => {
+      const buffers = list.map(([start, end]) => Buffer.alloc(end - start + 1));
+      if (list[0][0] === 0) return Promise.resolve(buffers);
+      return new Promise(resolve => waiting.set(source.sourceKey, outcome => resolve(outcome === "refuse" ? null : buffers)));
+    },
+    reviseBudget: async () => inputs.allow(100 * MB), changed: () => {}, failed: (_output, error) => { throw error; },
+    now: () => clock.at, log: line => lines.push(line) });
+  const turns = async () => { for (let turn = 0; turn < 12; turn++) await setImmediate(); };
+  /** The copy of the output starts at `at` (its header is read at once and the answer given). */
+  const start = async (key, at) => {
+    clock.at = at;
+    inputs.take({ id: key }, 0, 0);
+    await turns();
+    assert.equal(waiting.has(key), true, `the stretch of ${key} is being copied`);
+  };
+  /** The copy of the output ends at `at`, whole or refused. */
+  const end = async (key, at, outcome = "copied") => { clock.at = at; waiting.get(key)(outcome); waiting.delete(key); await turns(); };
+  return { inputs, lines, start, end, rate: key => inputs.admissionOf({ id: key }).copyBytesPerSecond };
+}
+
+test("copies that overlap are one busy period: 4 MB from 0 to 2 s and 2 MB from 1 s to 2 s are one sample of 3000 bytes/ms", async () => {
+  const rig = busyRig();
+  await rig.start("a", 0);
+  await rig.start("b", 1000);
+  await rig.end("a", 2000);
+  assert.equal(rig.rate("a"), null, "the busy period is not over while the second copy is in flight");
+  await rig.end("b", 2000);
+  assert.equal(rig.rate("a"), 3_000_000, "6 MB over the 2 s the copy service was busy; the two samples of 2000 bytes/ms each said it was 2 MB/s");
+});
+
+test("copies one after the other are periods of their own: an idle gap is not copying time", async () => {
+  const rig = busyRig();
+  await rig.start("a", 0);
+  await rig.end("a", 2000);
+  assert.equal(rig.rate("a"), 2_000_000, "4 MB in 2 s");
+  await rig.start("b", 5000);
+  await rig.end("b", 6000);
+  assert.equal(rig.rate("a"), 2_000_000, "2 MB in 1 s is 2000 bytes/ms again; one period of 6 s would have made it 1000");
+});
+
+test("a busy period in which a copy did not settle whole is not kept", async () => {
+  const rig = busyRig();
+  await rig.start("a", 0);
+  await rig.start("b", 1000);
+  await rig.end("a", 2000);
+  await rig.end("b", 2000, "refuse");
+  assert.equal(rig.rate("a"), null, "bytes that were not all copied say nothing of the rate");
+});
+
+test("each copy says how many were in flight beside it", async () => {
+  const rig = busyRig();
+  await rig.start("a", 0);
+  await rig.start("b", 1000);
+  await rig.end("a", 2000);
+  await rig.end("b", 2000);
+  const said = rig.lines.filter(line => line.includes(": stretch copied,"));
+  assert.equal(said.length, 2);
+  for (const line of said) assert.match(line, /beside 2\b/, line);
+  const alone = busyRig();
+  await alone.start("a", 0);
+  await alone.end("a", 2000);
+  assert.match(alone.lines.find(line => line.includes(": stretch copied,")), /beside 1\b/);
+});
+
+test("a copy alone is its own rate: 4 MB in 2 s is 2000 bytes/ms", async () => {
+  const rig = busyRig();
+  await rig.start("a", 0);
+  await rig.end("a", 2000);
+  assert.equal(rig.rate("a"), 2_000_000);
+});

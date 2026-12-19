@@ -77,3 +77,26 @@ test("a reading older than the horizon is not kept, and other outputs are their 
   assert.deepEqual(readings.windowOf(picture).map(r => r.speed), [2, 3], "a reading of no speed is not one");
   assert.equal(rateSummaryOf([]), null);
 });
+
+test("a reading keeps the running set it was taken in, or none when that set changed during it", () => {
+  const readings = new SpeedReadings(120);
+  const output = {};
+  readings.note(output, { speed: 2, at: 1000, scopeOutputs: ["audio", "video"] });
+  readings.note(output, { speed: 1.3, at: 2000, scopeOutputs: null });
+  readings.note(output, { speed: 1.28, at: 3000, scopeOutputs: ["video", "video"] });
+  readings.note(output, { speed: 3, at: 4000 });
+  const [together, changed, twice, unsaid] = readings.windowOf(output);
+  assert.deepEqual(together.scopeOutputs, ["audio", "video"]);
+  assert.equal(changed.scopeOutputs, null, "a set that changed is no scope");
+  assert.deepEqual(twice.scopeOutputs, ["video", "video"], "two runs of one output are two entries");
+  assert.equal(Array.isArray(unsaid.scopeOutputs), false, "a reading that states no set has none");
+});
+
+test("a reading's scope is the set at the time, not the caller's array as it later changes", () => {
+  const readings = new SpeedReadings(120);
+  const output = {};
+  const running = ["video"];
+  readings.note(output, { speed: 2, at: 1000, scopeOutputs: running });
+  running.push("audio");
+  assert.deepEqual(readings.windowOf(output)[0].scopeOutputs, ["video"]);
+});

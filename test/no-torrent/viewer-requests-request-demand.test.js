@@ -26,6 +26,7 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { demandReport, playlistPath, request, segmentPath, stream } from "./support/request-demand.js";
+import { priceByProjection } from "./support/viewer-forecast.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 const OUTPUT_KEY = "demand:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
@@ -86,6 +87,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   manager.viewers.of(session, "viewer");
   viewer.report(viewerReport(1, demand, linkMbps));
   manager.encodeCost.projectedSpeedOf = () => 0.5;
+  priceByProjection(manager);
   manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
   manager.getSourceStats = async () => {

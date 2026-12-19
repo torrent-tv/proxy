@@ -567,6 +567,24 @@ export class EncodeOrchestrator {
     return byAddress;
   }
 
+  /**
+   * The output of every encoder running: alive and not parked, one entry per
+   * run, so two runs of one output are two entries. The encoders
+   * `runningCount` counts; a speed reading's scope is made of this set
+   * (torrent-tv/meta#257).
+   *
+   * @returns {string[]}
+   */
+  runningOutputs() {
+    const running = [];
+    for (const [address, runs] of this.#runs) {
+      for (const run of runs) {
+        if (run.isAlive && !run.isSuspended) running.push(address);
+      }
+    }
+    return running;
+  }
+
   runningCount() {
     let running = 0;
     for (const runs of this.#runs.values()) {

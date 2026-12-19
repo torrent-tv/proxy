@@ -12,6 +12,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { readFileSync } from "node:fs";
+import { priceByProjection } from "./support/viewer-forecast.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
@@ -67,6 +68,7 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
         path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
         releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.encodeCost.projectedSpeedOf = () => 0.5;
+  priceByProjection(manager);
   manager.sourceInputsFor = (_output, index) => index === missingMapAt ? null : [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
   manager.getSourceStats = async () => {

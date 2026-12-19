@@ -46,9 +46,9 @@ export const RECORDS_KEPT = 20;
  * The most characters one value of the file takes in a log line. Marked as
  * chosen: the owner set no limit. It must hold whole every value a real host
  * writes (the longest of the test fixture host, its x264 version text and its
- * machine model, are 24 characters each in their logged form) and stop a value
- * as long as the file from making a line as long as the file; the log is bounded
- * only by its own rotation.
+ * machine model, are 24 characters each in their logged form) and bound each
+ * value; a line holds as many values as the file has parts, families or presets,
+ * and the log is bounded only by its own rotation.
  */
 export const LOGGED_VALUE_MAX = 128;
 
@@ -73,8 +73,9 @@ const change = (before, after) => `${before}->${after}`;
  * A value that comes from the file, as a log line may carry it: its JSON text
  * when that has at most `LOGGED_VALUE_MAX` characters, else the JSON text of the
  * longest prefix of the value (of its JSON text, for a value that is not a
- * string) with `...` after it that fits. Quotes escape a line break and a control
- * character. A value JSON cannot write (`undefined`) is `missing`.
+ * string) with `...` after it that fits. Quotes escape a line feed, a carriage
+ * return and a C0 control character; DEL, the C1 range and U+2028/U+2029 are
+ * written as they are. A value JSON cannot write (`undefined`) is `missing`.
  *
  * @param {unknown} value
  * @returns {string}

@@ -319,28 +319,28 @@ test("the split of a run at the film's start merges the header into its stretch,
 const ranges = (...pairs) => pairs.map(([first, last]) => ({ sourceId: "film:0", first, last }));
 const STRETCH_SPLIT = { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false };
 
-test("two entries that touch are the one range they make: united with the common ranges, as for one entry", { todo: "AC-5" }, async () => {
+test("two entries that touch are the one range they make: united with the common ranges, as for one entry", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 2_999_999], [3_000_000, 3_999_999])), STRETCH_SPLIT);
   input.release();
 });
 
-test("entries in any order are the same set", { todo: "AC-5" }, async () => {
+test("entries in any order are the same set", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([3_000_000, 3_999_999], [2_000_000, 2_999_999])), STRETCH_SPLIT);
   input.release();
 });
 
-test("an entry that is a common range itself adds nothing to the split", { todo: "AC-5" }, async () => {
+test("an entry that is a common range itself adds nothing to the split", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([0, 999_999], [2_000_000, 3_999_999])), STRETCH_SPLIT);
   input.release();
 });
 
-test("a range named by several entries is counted once", { todo: "AC-5" }, async () => {
+test("a range named by several entries is counted once", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 3_999_999], [2_000_000, 3_999_999], [5_500_000, 5_999_999])),
@@ -348,7 +348,7 @@ test("a range named by several entries is counted once", { todo: "AC-5" }, async
   input.release();
 });
 
-test("entries apart from each other stay two ranges: the common ranges and one of them are copied before the answer", { todo: "AC-5" }, async () => {
+test("entries apart from each other stay two ranges: the common ranges and one of them are copied before the answer", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 2_999_999], [4_000_000, 4_999_999])),
@@ -356,7 +356,7 @@ test("entries apart from each other stay two ranges: the common ranges and one o
   input.release();
 });
 
-test("entries that together join the common ranges are one range: all of it is copied before the answer", { todo: "AC-5" }, async () => {
+test("entries that together join the common ranges are one range: all of it is copied before the answer", async () => {
   const rigged = layoutRig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([1_000_000, 3_499_999], [3_500_000, 5_499_999])),
@@ -364,7 +364,7 @@ test("entries that together join the common ranges are one range: all of it is c
   input.release();
 });
 
-test("the entries of each source are united with that source's own common ranges", { todo: "AC-5" }, async () => {
+test("the entries of each source are united with that source's own common ranges", async () => {
   const rigged = layoutRig({ twoSources: true, secondCommon: [[0, 99]] });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt([

@@ -246,29 +246,34 @@ export class EncodeInputs {
 
   /**
    * How the copy of a run over `stretch` divides at its answer: the container's
-   * common ranges (its header, index and tail, the same for every start) and
-   * the run's own range in each source, joined as the input would hold them;
+   * common ranges (its header, index and tail, the same for every start) united
+   * with the run's own ranges in each source, as the input would hold them;
    * all but the largest range are copied before the answer, the largest while
    * the run opens (`copySplitOf`). Read-only, like `admissionOf`.
    *
    * @param {object} output
-   * @param {Array<{ sourceId: string, first: number, last: number }>} stretch - The run's own byte range in each source it reads, inclusive.
+   * @param {Array<{ sourceId: string, first: number, last: number }>} stretch - The run's own byte ranges, inclusive, one entry for each range; several for one source are united with its common ranges.
    * @returns {{ headerBytes: number, deferredBytes: number, singleRange: boolean } | null} Null where the container's layout is not known: no copied original input resolved for the output, or a source without common ranges.
    */
   copySplitAt(output, stretch) {
     const terms = this.#terms.get(output);
     if (terms?.path !== "original-copy" || terms.commonRanges === null) return null;
+    const own = new Map();
+    for (const { sourceId, first, last } of stretch) {
+      if (!terms.commonRanges.has(sourceId)) return null;
+      const ranges = own.get(sourceId);
+      if (ranges) ranges.push([first, last]);
+      else own.set(sourceId, [[first, last]]);
+    }
     let headerBytes = 0;
     let deferredBytes = 0;
     let singleRange = true;
-    for (const { sourceId, first, last } of stretch) {
-      const common = terms.commonRanges.get(sourceId);
-      if (!common) return null;
-      const ranges = unionInclusive([...common, [first, last]]);
-      const split = copySplitOf(ranges);
+    for (const [sourceId, ranges] of own) {
+      const united = unionInclusive([...terms.commonRanges.get(sourceId), ...ranges]);
+      const split = copySplitOf(united);
       headerBytes += split.beforeAnswerBytes;
       deferredBytes += split.deferredBytes;
-      singleRange &&= ranges.length === 1;
+      singleRange &&= united.length === 1;
     }
     return { headerBytes, deferredBytes, singleRange };
   }

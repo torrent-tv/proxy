@@ -107,7 +107,7 @@ const asksFor = async options => {
   return { asked, forecast: predictPlaybackReadiness(state) };
 };
 
-test("a piece that registers both file edges and its own bytes is asked for by each of its ranges, not by their hull", { todo: "AC-5" }, async () => {
+test("a piece that registers both file edges and its own bytes is asked for by each of its ranges, not by their hull", async () => {
   const { asked } = await asksFor();
   assert.ok(asked.calls.length > 0, "the run asked");
   for (const stretch of asked.calls) {
@@ -116,13 +116,13 @@ test("a piece that registers both file edges and its own bytes is asked for by e
   }
 });
 
-test("a piece that registers both file edges is charged its own copy: header copy 1.5 s, stretch copy 2 s, not a header copy of the file", { todo: "AC-5" }, async () => {
+test("a piece that registers both file edges is charged its own copy: header copy 1.5 s, stretch copy 2 s, not a header copy of the file", async () => {
   const { asked, forecast } = await asksFor();
   for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false });
   assert.deepEqual(terms(first(forecast)), ["new", 0, 1.5, 5, 2, 6.5, 7.5]);
 });
 
-test("the pieces of one run are asked for together: two adjacent pieces are charged the copy of their one stretch", { todo: "AC-5" }, async () => {
+test("the pieces of one run are asked for together: two adjacent pieces are charged the copy of their one stretch", async () => {
   const asked = asking(await copySplitOf(SIX_MB));
   const state = registering({ position: 1, clientRanges: [{ start: 0, end: 1 }], pieces: 3, pieceBytes: 2 * MB, open: 5,
     input: copied({ stretchBytes: 8 * MB, copySplitAt: asked.copySplitAt }) },
@@ -172,14 +172,14 @@ const BETWEEN = [
 ];
 
 for (const [kind, between] of BETWEEN) {
-  test(`a piece ${kind} between two pieces of a run is asked for with them, no bytes but theirs and the common ranges`, { todo: "AC-8" }, async () => {
+  test(`a piece ${kind} between two pieces of a run is asked for with them, no bytes but theirs and the common ranges`, async () => {
     const asked = asking(await copySplitOf(SIX_MB));
     predictPlaybackReadiness(threePieces(asked.copySplitAt, between));
     assert.ok(asked.calls.length > 0, "the run asked");
     for (const stretch of asked.calls) assert.deepEqual(namedBy(stretch), [[0, 999_999], [2_000_000, 4_999_999], [5_500_000, 5_999_999]]);
   });
 
-  test(`a piece ${kind} between two pieces of a run lies in its stretch: header 1.5 MB before the answer, 3 MB while it opens`, { todo: "AC-8" }, async () => {
+  test(`a piece ${kind} between two pieces of a run lies in its stretch: header 1.5 MB before the answer, 3 MB while it opens`, async () => {
     const asked = asking(await copySplitOf(SIX_MB));
     const stage = first(predictPlaybackReadiness(threePieces(asked.copySplitAt, between)));
     for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 3_000_000, singleRange: false });
@@ -187,7 +187,7 @@ for (const [kind, between] of BETWEEN) {
   });
 }
 
-test("a made piece outside a run's first and last piece is not in its stretch", { todo: "AC-8" }, async () => {
+test("a made piece outside a run's first and last piece is not in its stretch", async () => {
   const asked = asking(await copySplitOf({ fileLength: 8_000_000, common: [[0, 999_999], [7_500_000, 7_999_999]] }));
   // Pieces 0 and 4 are held by the page, pieces 1 to 3 are the run: its stretch is 3 000 000 to 5 999 999.
   const state = registering({ position: 1, pieces: 5, pieceBytes: 1_600_000, open: 5, clientRanges: [{ start: 0, end: 1 }, { start: 4, end: 5 }],
@@ -219,20 +219,20 @@ async function tailOf(made) {
   return { asked, forecast: predictPlaybackReadiness(state) };
 }
 
-test("a tail run over pieces with a made piece between them is asked for the bytes of the pieces it holds and of the made piece between them", { todo: "AC-8" }, async () => {
+test("a tail run over pieces with a made piece between them is asked for the bytes of the pieces it holds and of the made piece between them", async () => {
   const { asked } = await tailOf([2]);
   assert.ok(asked.calls.length > 0, "the tail's run asked");
   for (const stretch of asked.calls) assert.deepEqual(namedBy(stretch), [[0, 999_999], [2_000_000, 5_999_999], [9_500_000, 9_999_999]]);
 });
 
-test("a tail run over pieces with a made piece between them is charged one stretch: 4 MB while it opens, 1.5 MB before the answer", { todo: "AC-8" }, async () => {
+test("a tail run over pieces with a made piece between them is charged one stretch: 4 MB while it opens, 1.5 MB before the answer", async () => {
   const { asked } = await tailOf([2]);
   assert.ok(asked.answers.length > 0, "the tail's run asked");
   for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 4_000_000, singleRange: false });
 });
 
 for (const [place, made] of [["before", 1], ["after", 4]]) {
-  test(`a made piece ${place} a tail run's pieces is not in its stretch`, { todo: "AC-8" }, async () => {
+  test(`a made piece ${place} a tail run's pieces is not in its stretch`, async () => {
     const { asked } = await tailOf([made]);
     assert.ok(asked.answers.length > 0, "the tail's run asked");
     for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 3_000_000, singleRange: false });
@@ -267,14 +267,14 @@ function fieldScene(copySplitAt) {
 
 const FIELD_ANSWER = { headerBytes: COMMON_BYTES, deferredBytes: OWN_BYTES, singleRange: false };
 
-test("each of the field's 614 runs is answered the common bytes before its answer and its own bytes while it opens", { todo: "AC-6" }, async () => {
+test("each of the field's 614 runs is answered the common bytes before its answer and its own bytes while it opens", async () => {
   const asked = asking(await copySplitOf({ fileLength: FILE, common: FIELD_COMMON }));
   predictPlaybackReadiness(fieldScene(asked.copySplitAt));
   assert.equal(asked.answers.length, PIECES - 1, "every run but the page's asked once");
   for (const answer of asked.answers) assert.deepEqual(answer, FIELD_ANSWER);
 });
 
-test("the field's scene is delayed as when every run is answered the common bytes: no figure depends on the file length", { todo: "AC-6" }, async () => {
+test("the field's scene is delayed as when every run is answered the common bytes: no figure depends on the file length", async () => {
   const real = predictPlaybackReadiness(fieldScene(await copySplitOf({ fileLength: FILE, common: FIELD_COMMON })));
   const constant = predictPlaybackReadiness(fieldScene(() => FIELD_ANSWER));
   assert.equal(constant.reason, "minimum-safe-delay");
@@ -282,7 +282,7 @@ test("the field's scene is delayed as when every run is answered the common byte
 });
 
 // AC-7: the holding line states the run's own header copy.
-test("the holding line states the run's own header copy: 0.09 s, not the file over the copy rate", { todo: "AC-7" }, async t => {
+test("the holding line states the run's own header copy: 0.09 s, not the file over the copy rate", async t => {
   const lines = [];
   const copySplitAt = await copySplitOf({ sourceKey: "torrent:abc", fileLength: FILE, common: FIELD_COMMON });
   const forecast = await pollForecast(t, { lines, segments: PIECES, position: 300, open: 0.67, fileLength: FILE,

@@ -60,8 +60,8 @@ That volume is charged at the measured torrent rate; the estimate creates no
 address for held bytes, arrivals or download demand, and never treats guessed
 bytes as present. For a run whose pieces are not mapped (near window or
 tail), the forecast also derives the run's byte range from the same density,
-only to tell which of the container's common ranges the run's copy touches and
-so split it into header and stretch (see the run schedule below).
+only to unite it with the container's common ranges and so split the run's
+copy into header and stretch (see the run schedule below).
 A malformed exact map entry remains an explicit refusal.
 
 Past the look-ahead, the forecast does not visit each segment. For each
@@ -211,7 +211,10 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
 - Any other piece starts a run, admitted at the later of the track's previous
   production and the arrival of its bytes. On `original-copy` the run's copy
   is split at its own start (`EncodeInputs.copySplitAt`): the container's
-  common ranges (header, index, tail) and the run's own byte range are joined,
+  common ranges (header, index, tail) and the run's own ranges are united (every
+  range its pieces register, and those of the pieces its stretch passes over,
+  not their hull, which is the whole file: the registered ranges include the
+  common ranges),
   every range but the largest is copied before the answer and the largest,
   usually the stretch of film, while the run opens: the start is the answer
   plus the longer of the opening and the deferred copy. Where the common

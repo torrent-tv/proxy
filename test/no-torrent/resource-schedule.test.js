@@ -7,6 +7,13 @@
  * Figures in the scenarios: processor capacity share 1, no background run and
  * penalty 1 for every count unless stated. A chain is recorded by the time each
  * of its stages completed, which the scheduler hands back to the generator.
+ *
+ * Memory is the ledger of `EncodeInputs` and its rule (design 4.2.3), which the
+ * scheduler carries and never reads inside. Here the rule is a stand-in over a
+ * ledger of the room left and the bytes each hold frees when it ends
+ * (`stubMemory`): a claim of N bytes is admitted when the room holds N, and a
+ * release gives back what the ledger says that hold frees, which can be less
+ * than the claim it made (a range another hold pins stays).
  */
 
 import test from "node:test";
@@ -49,7 +56,28 @@ const copy = (amount, key = COPY) => ({ kind: "work", resource: "copy", key, amo
 const nameless = (amount, ...key) => ({ kind: "work", resource: "copy", ...(key.length > 0 ? { key: key[0] } : {}), amount });
 const intrinsic = cost => ({ effective: null, scopeKey: null, cost });
 
-function run(chains, { processor = processorOf(), service = new Map(), memory = { roomBytes: 1e12 }, copyCapacity = new Map() } = {}) {
+/**
+ * A memory rule over a ledger `{ room, frees }`: `room` bytes are free and
+ * `frees[hold]` is what releasing `hold` gives back. A claim `{ bytes, keeps }`
+ * is admitted when `bytes <= room`; the hold then frees `bytes - keeps` when it
+ * ends (`keeps` is what another hold still pins). A refusal answers
+ * `refused: true` with the ledger it was given.
+ */
+function stubMemory({ room, frees = {} }) {
+  return { ledger: { room, frees },
+    admit: (ledger, hold, claim) => claim.bytes > ledger.room ? { ledger, refused: true }
+      : { ledger: { room: ledger.room - claim.bytes, frees: { ...ledger.frees, [hold]: claim.bytes - (claim.keeps ?? 0) } },
+        chargedBytes: claim.bytes, copy: claim.copy ?? { headerBytes: 0, deferredBytes: 0 } },
+    release: (ledger, hold) => ({ ledger: { room: ledger.room + (ledger.frees[hold] ?? 0), frees: { ...ledger.frees, [hold]: 0 } },
+      freedBytes: ledger.frees[hold] ?? 0 }) };
+}
+
+/** An admission of `bytes` for `hold`: granted with `value` when the rule admits the claim, as the forecast's `choose` does. */
+const admitting = (hold, bytes, value = hold, extra = {}) => ({ kind: "admit",
+  choose: fits => fits(hold, { bytes, ...extra }) ? { hold, claim: { bytes, ...extra }, value } : null });
+const releasing = hold => ({ kind: "release", hold });
+
+function run(chains, { processor = processorOf(), service = new Map(), memory = stubMemory({ room: 1e12 }), copyCapacity = new Map() } = {}) {
   return scheduler().then(scheduleResources => scheduleResources({
     chains: chains.map(({ id, output, stages }) => ({ id, output, stages })), processor, service, memory, copyCapacity }));
 }
@@ -154,52 +182,121 @@ test("a job that ends hands its capacity to a job that started later on the same
   near(video.times.work, 2);
 });
 
-test("an admission waits for the release of the memory that holds the room, and is told the time of the release", async () => {
-  const holder = chainOf("audio", [["work", cpu(2)], ["release", { kind: "release", bytes: 6 * MB }]]);
-  const calls = [];
-  const waiting = chainOf("video", [["admit", { kind: "admit", choose: (room, at) => {
-    calls.push([room, at]);
-    return room >= 5 * MB ? { bytes: 5 * MB, value: "admitted" } : null;
+// Rule: an admission is granted when the ledger's rule admits its claim; the scheduler keeps the ledger the rule answers
+// and a release gives back what the rule says the hold frees (design 4.6, stages 3 and 4).
+test("an admission waits for the release of the memory that holds the room, and is told the time of the release", { todo: "AC-2" }, async () => {
+  // 6 MB are held by `run-a`, 4 MB of room: the 5 MB claim waits for the release at 1 s (2 s of work alone at 2x).
+  const holder = chainOf("audio", [["work", cpu(2)], ["release", releasing("run-a")]]);
+  const asked = [];
+  const waiting = chainOf("video", [["admit", { kind: "admit", choose: (fits, at) => {
+    const answer = fits("run-v", { bytes: 5 * MB });
+    asked.push([answer?.chargedBytes ?? null, at]);
+    return answer ? { hold: "run-v", claim: { bytes: 5 * MB }, value: "admitted" } : null;
   } }], ["work", cpu(1)]]);
-  await run([holder, waiting], { memory: { roomBytes: 4 * MB },
+  await run([holder, waiting], { memory: stubMemory({ room: 4 * MB, frees: { "run-a": 6 * MB } }),
     service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]) });
   near(holder.times.work, 1, "2 s of work alone at 2x");
-  assert.deepEqual(calls[0], [4 * MB, 0], "asked at once, with the room the snapshot left");
-  assert.deepEqual(calls.at(-1), [10 * MB, 1], "and again at the release, with the room it gave back");
+  assert.deepEqual(asked[0], [null, 0], "asked at once: 5 MB against 4 MB of room");
+  assert.deepEqual(asked.at(-1), [5 * MB, 1], "and again at the release, with the rule's answer: 5 MB charged");
   near(waiting.times.admit, 1);
   assert.equal(waiting.times.granted, "admitted", "what the choice returned is what the chain is given");
   near(waiting.times.work, 1.5, "alone on the processor again: 1 s of work at 2x");
 });
 
-test("memory an admission reserved is not given to the next one until it is released", async () => {
-  const first = chainOf("audio", [["admit", { kind: "admit", choose: room => room >= 6 * MB ? { bytes: 6 * MB, value: 1 } : null }],
-    ["work", cpu(1)], ["release", { kind: "release", bytes: 6 * MB }]]);
-  const second = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 6 * MB ? { bytes: 6 * MB, value: 2 } : null }]]);
-  await run([first, second], { memory: { roomBytes: 10 * MB }, service: new Map([["audio", intrinsic(0.5)]]) });
+test("memory an admission took is not given to the next one until it is released: the rule's ledger is kept", { todo: "AC-2" }, async () => {
+  const first = chainOf("audio", [["admit", admitting("a", 6 * MB)], ["work", cpu(1)], ["release", releasing("a")]]);
+  const second = chainOf("video", [["admit", admitting("v", 6 * MB)]]);
+  await run([first, second], { memory: stubMemory({ room: 10 * MB }), service: new Map([["audio", intrinsic(0.5)]]) });
   near(first.times.admit, 0);
-  near(second.times.admit, 0.5, "10 MB hold one 6 MB admission; the second comes when the first's work (0.5 s) is done");
+  near(second.times.admit, 0.5, "10 MB hold one 6 MB claim; the second comes when the first's work (1 s at 2x = 0.5 s) is done");
 });
 
-test("memory that no chain of the schedule releases leaves the admission unanswered by name", async () => {
-  const waiting = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 5 * MB ? { bytes: 5 * MB, value: 1 } : null }]]);
-  const answer = await run([waiting], { memory: { roomBytes: 4 * MB } });
+test("a release gives back what the rule says the hold frees, not the bytes it was charged: 2 of 6 MB leave the 7 MB claim waiting", { todo: "AC-2" }, async () => {
+  // `a` was charged 6 MB, 4 MB of which another hold still pins: releasing it frees 2 MB (room 4 -> 6 MB, under 7 MB).
+  const holder = chainOf("audio", [["admit", admitting("a", 6 * MB, "a", { keeps: 4 * MB })], ["work", cpu(1)], ["release", releasing("a")]]);
+  const waiting = chainOf("video", [["admit", admitting("v", 7 * MB)]]);
+  const answer = await run([holder, waiting], { memory: stubMemory({ room: 10 * MB }), service: new Map([["audio", intrinsic(0.5)]]) });
+  assert.equal(answer.unavailable.reason, "encoder-memory-release-unknown", "room after the release is 4 + 2 = 6 MB: no release is left to come");
+  assert.equal(answer.unavailable.chainId, "video");
+});
+
+test("memory that no chain of the schedule releases leaves the admission unanswered by name", { todo: "AC-2" }, async () => {
+  const waiting = chainOf("video", [["admit", admitting("v", 5 * MB)]]);
+  const answer = await run([waiting], { memory: stubMemory({ room: 4 * MB }) });
   assert.equal(answer.unavailable.reason, "encoder-memory-release-unknown");
   assert.equal(answer.unavailable.term, "release");
   assert.equal(answer.unavailable.chainId, "video");
 });
 
-test("the room that holds the first piece exactly is enough: no wait", async () => {
-  const exact = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 5 * MB ? { bytes: 5 * MB, value: 1 } : null }]]);
-  const answer = await run([exact], { memory: { roomBytes: 5 * MB } });
+test("the room that holds the first claim exactly is enough: no wait", { todo: "AC-2" }, async () => {
+  const exact = chainOf("video", [["admit", admitting("v", 5 * MB)]]);
+  const answer = await run([exact], { memory: stubMemory({ room: 5 * MB }) });
   assert.equal(answer.unavailable, null);
   near(exact.times.admit, 0);
 });
 
-test("an admission with no known room is named, not taken for unlimited", async () => {
-  const waiting = chainOf("video", [["admit", { kind: "admit", choose: () => ({ bytes: 1, value: 1 }) }]]);
-  const answer = await run([waiting], { memory: { roomBytes: null } });
+test("a claim one byte over the room waits", { todo: "AC-2" }, async () => {
+  const over = chainOf("video", [["admit", admitting("v", 5 * MB + 1)]]);
+  const answer = await run([over], { memory: stubMemory({ room: 5 * MB }) });
+  assert.equal(answer.unavailable.reason, "encoder-memory-release-unknown");
+});
+
+test("an admission with no memory facts is named, not taken for unlimited", async () => {
+  const waiting = chainOf("video", [["admit", { kind: "admit", choose: () => ({ value: 1 }) }]]);
+  const answer = await run([waiting], { memory: null });
   assert.equal(answer.unavailable.reason, "encoder-memory-unavailable");
   assert.equal(answer.unavailable.term, "capacity");
+  assert.equal(answer.unavailable.chainId, "video");
+});
+
+test("unknown memory stays unknown after a release: a chain that releases a hold and then asks is named, and nothing is admitted", { todo: "AC-4" }, async () => {
+  const chain = chainOf("video", [["work", cpu(1)], ["release", releasing("h")], ["admit", { kind: "admit", choose: () => ({ value: "granted" }) }]]);
+  const answer = await run([chain], { memory: null, service: new Map([["video", intrinsic(0.5)]]) });
+  assert.equal(answer.unavailable.reason, "encoder-memory-unavailable");
+  assert.equal(answer.unavailable.term, "capacity");
+  assert.equal(answer.unavailable.chainId, "video");
+  assert.equal(chain.times.granted, undefined, "no admission was granted on a room nobody knows");
+});
+
+test("the holds an admission releases are released first, in the same instant, with no other admission between: the exchange is granted at 1 s, the claim that waited at 2 s", { todo: "AC-2" }, async () => {
+  // Room 5 MB. At 0 s `a` takes 4 MB and `w` (4 MB) waits behind it. At 1 s the chain exchanges `a` for `b` (4 MB):
+  // releasing `a` gives room 5, `b` takes 4, `w` is asked after the exchange and still waits; `b` is released at 2 s, and `w` is admitted.
+  const exchanging = chainOf("audio", [["admit", admitting("a", 4 * MB)], ["until", { kind: "until", at: 1 }],
+    ["exchange", { ...admitting("b", 4 * MB), releasing: ["a"] }], ["until2", { kind: "until", at: 2 }], ["release", releasing("b")]]);
+  const waiting = chainOf("video", [["admit", admitting("w", 4 * MB)]]);
+  await run([exchanging, waiting], { memory: stubMemory({ room: 5 * MB }) });
+  near(exchanging.times.exchange, 1);
+  near(waiting.times.admit, 2, "a retry between the release and the exchange's own claim would admit it at 1 s and leave the exchange waiting for ever");
+});
+
+test("an admission whose choice names no claim takes no memory", { todo: "AC-2" }, async () => {
+  const free = chainOf("audio", [["admit", { kind: "admit", choose: () => ({ value: "free" }) }]]);
+  const taking = chainOf("video", [["admit", admitting("v", 5 * MB)]]);
+  await run([free, taking], { memory: stubMemory({ room: 5 * MB }) });
+  assert.equal(free.times.granted, "free");
+  near(taking.times.admit, 0, "the whole room is still there");
+});
+
+test("asking whether a claim fits commits nothing: a choice that probes 3 MB and takes 5 MB leaves the other 5 MB", { todo: "AC-2" }, async () => {
+  const probing = chainOf("audio", [["admit", { kind: "admit", choose: fits => {
+    fits("probe", { bytes: 3 * MB });
+    return fits("held", { bytes: 5 * MB }) ? { hold: "held", claim: { bytes: 5 * MB }, value: 1 } : null;
+  } }]]);
+  const next = chainOf("video", [["admit", admitting("v", 5 * MB)]]);
+  await run([probing, next], { memory: stubMemory({ room: 10 * MB }) });
+  near(probing.times.admit, 0);
+  near(next.times.admit, 0, "10 MB less the 5 MB taken leave 5 MB; the 3 MB probe took nothing");
+});
+
+test("what the rule says of a claim, the charge and the copy split, reaches the choice", { todo: "AC-2" }, async () => {
+  let seen;
+  const chain = chainOf("video", [["admit", { kind: "admit", choose: fits => {
+    seen = fits("v", { bytes: 7 * MB, copy: { headerBytes: MB, deferredBytes: 6 * MB } });
+    return { hold: "v", claim: { bytes: 7 * MB }, value: seen };
+  } }]]);
+  await run([chain], { memory: stubMemory({ room: 10 * MB }) });
+  assert.equal(seen.chargedBytes, 7 * MB);
+  assert.deepEqual(seen.copy, { headerBytes: MB, deferredBytes: 6 * MB });
 });
 
 // AC-3

@@ -319,7 +319,7 @@ export function predictPlaybackReadiness(input = {}) {
         }
       }
       if (!produced && encodeWork > 0 && !state.curve) {
-        unknownReason ??= "encode-rate-unavailable";
+        unknownReason ??= "processor-cost-unavailable";
       }
       jobs.push({
         trackIndex,
@@ -339,7 +339,7 @@ export function predictPlaybackReadiness(input = {}) {
   }
   for (const { track, curve } of trackState) {
     if (jobs.some((job) => job.track === track && !job.produced) && !curve) {
-      return result(false, null, buffered, reserve, null, "encode-rate-unavailable", preparedSegments);
+      return result(false, null, buffered, reserve, null, "processor-cost-unavailable", preparedSegments);
     }
   }
 

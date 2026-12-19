@@ -18,6 +18,7 @@ import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support
 import { packetRunFacts } from "./support/run-facts.js";
 import { admission, liveRun, OUTPUT_KEY, pollForecast } from "./support/viewer-forecast.js";
 import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
+import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
 test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
@@ -451,36 +452,66 @@ test("an unavailable reason is logged once while it stands, with its track and p
 });
 
 // What `ViewerRequests` hands the forecast of the shared resources (torrent-tv/meta#257).
-// A copied original of 4 MB with a header of 1 MB holds 5 MB in memory while its run makes it.
+// Memory is `EncodeInputs`' ledger and its rule, passed on unchanged (design 4.4, item 4); each live run names its
+// hold. A copied original of 4 MB with a header of 1 MB claims 5 MB: its stretch [0, 4 MB) and the container's common
+// range [100 MB, 101 MB), which lies beside the pieces. The ledger's rule charges what a claim names and gives back
+// what a hold frees: a run's whole reservation here.
+const HEADER = [[100 * MB, 101 * MB - 1]];
 
 const copiedPiece = (fields = {}) => admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB,
-  stretchBytes: 4 * MB, ...fields });
+  stretchBytes: 4 * MB, claimOf: sharedClaimOf(HEADER), ...fields });
 
-test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", async t => {
+test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", { todo: "AC-2" }, async t => {
   const refused = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
-    memory: { allowedBytes: 4 * MB, heldBytes: 0 } });
+    memory: await realMemory({ allowedBytes: 4 * MB }) });
   assert.equal(refused.reason, "encoder-memory-release-unknown");
   assert.deepEqual(refused.unavailableResource, { resource: "memory", term: "release", trackId: OUTPUT_KEY, segmentIndex: 0 });
   const fits = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
-    memory: { allowedBytes: 5 * MB, heldBytes: 0 } });
+    memory: await realMemory({ allowedBytes: 5 * MB }) });
   assert.equal(fits.reason, "minimum-safe-delay");
 });
 
-test("the bytes a live run holds are the track's own, given back when its last piece is made; held by none, they are another output's and never given back", async t => {
-  const holding = heldBytes => pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: copiedPiece(),
-    runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes })],
-    memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } });
-  const own = await holding(6 * MB);
-  assert.equal(own.reason, "minimum-safe-delay", "the third piece's run waits for the first run's 6 MB and has the room then");
+test("a live run's hold is the track's own, given back when its last piece is made; a run that names none holds memory that is another output's and never given back", { todo: "AC-2" }, async t => {
+  const holding = async hold => pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: copiedPiece(),
+    runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, hold })],
+    memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:0", bytes: 6 * MB }] }) });
+  const own = await holding("run:0");
+  assert.equal(own.reason, "minimum-safe-delay", "the third piece's run (5 MB) waits for the first run's 6 MB of the 4 MB of room and has the room then");
   const foreign = await holding(undefined);
   assert.equal(foreign.reason, "encoder-memory-release-unknown");
 });
 
-test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", async t => {
+test("a prepared stretch's hold reaches the forecast and is given back after its last piece", { todo: "AC-2" }, async t => {
+  // The prepared stretch is pieces 0 and 1 (hold `prepared:0`, 6 MB of 10); the third piece's run claims 5 MB, 4 MB of room.
+  const prepared = hold => copiedPiece({ prepared: [{ from: 0, to: 1, copyRemainingMs: 0, hold }] });
+  const own = await pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: prepared("prepared:0"),
+    memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "prepared:0", bytes: 6 * MB }] }) });
+  assert.equal(own.reason, "minimum-safe-delay");
+  const unnamed = await pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: prepared(null),
+    memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "prepared:0", bytes: 6 * MB }] }) });
+  assert.equal(unnamed.reason, "encoder-memory-release-unknown", "a prepared stretch that names no hold is never released by the schedule");
+});
+
+test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", { todo: "AC-2" }, async t => {
   const forecast = await pollForecast(t, { segmentBytes: 4 * MB,
     input: copiedPiece({ pendingMemory: [{ from: 0, to: 0, minimumBytes: 5 * MB }] }),
-    memory: { allowedBytes: 5 * MB, heldBytes: 0 } });
+    memory: await realMemory({ allowedBytes: 5 * MB }) });
   assert.equal(forecast.reason, "minimum-safe-delay");
+});
+
+test("with no memory facts a run's admission is named, not taken for free memory", async t => {
+  const forecast = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(), memory: null });
+  assert.equal(forecast.reason, "encoder-memory-unavailable");
+  assert.equal(forecast.unavailableResource.term, "capacity");
+});
+
+// AC-1: two runs of one output are alive.
+test("two runs of one output alive count as the track and one background run: 1 s of work at cost 0.5 beside a background cost of 0.5 ends at 1 s, not at 0.5 s", { todo: "AC-1" }, async t => {
+  // The orchestrator says `[video, video]` run: the track is one of them, the other is background (a multiset). Speed 1 / (0.5 + 0.5) = 1x, the
+  // penalty for one other run being 1. With the output's every entry taken for the track, the speed would be 1 / 0.5 = 2x.
+  const forecast = await pollForecast(t, { open: 0, measured: false, projected: 2, running: [OUTPUT_KEY, OUTPUT_KEY] });
+  near(forecast.delaySeconds, 1);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
 });
 
 test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", async t => {
@@ -526,18 +557,33 @@ test("the holding line says no memory wait where there was none", async t => {
   assert.ok(held && !held.includes("memory admission waited"), held);
 });
 
-test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", async t => {
-  // Allowance 10 MB, 6 MB held by the soundtrack's live original-copy run over its two pieces (1 s of work each at 2x, from the
+test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", { todo: "AC-2" }, async t => {
+  // Allowance 10 MB, 6 MB held (hold `run:audio`) by the soundtrack's live original-copy run over its two pieces (1 s of work each at 2x, from the
   // arrival of their source at 0.5 s): it gives them back at 1.5 s. The picture's run needs 10 MB for its two pieces of
   // 5 MB, the first of which does not fit the 4 MB of room: it asks at 0.5 s and is admitted at 1.5 s.
   const lines = [];
+  const copying = bytes => admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB,
+    stretchBytes: bytes, claimOf: sharedClaimOf() });
   const forecast = await pollForecast(t, { lines, segments: 2, segmentBytes: 5 * MB, arrival: 0.5, open: 0, measured: false, projected: 2,
-    memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB },
-    input: admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB, stretchBytes: 10 * MB }),
-    audio: { input: admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB, stretchBytes: 6 * MB }),
-      runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes: 6 * MB })] } });
+    memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:audio", bytes: 6 * MB }] }),
+    input: copying(10 * MB),
+    audio: { input: copying(6 * MB),
+      runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, hold: "run:audio" })] } });
   assert.equal(forecast.holdingBy.kind, "production");
   assert.equal(forecast.holdingBy.track, OUTPUT_KEY);
   const held = lines.find(line => line.startsWith("playback held "));
   assert.ok(held?.includes("; memory admission waited 1.00s"), held ?? JSON.stringify(forecast));
+});
+
+// AC-3: readings of no scope are no rate in any running set, but they are the run's measured progress.
+test("readings of no scope keep the run's measured progress: 10 s already made are not made again, so the 2 s left are made long before the player needs them", { todo: "AC-3" }, async t => {
+  // The picture's measured readings of 1.5x have no scope (the running set changed while each was taken); the projected seed is 1.2x. The
+  // forecast's rate is the seed's, as an intrinsic cost of 1 / 1.2. The live run has made 10 s of its 12 pieces of 1 s, and its capture is
+  // valid, so `processedSeconds` is 10 and `processingRanges` [0, 10): pieces 10 and 11 remain, 1 s of work each alone at 1.2x: made at
+  // 0.8333 s and 1.6667 s, long before the player reaches 10 s and 11 s, so the start needs no delay. Were the measured capture lost, the run's
+  // finished work would be charged again: piece 0 would end at 0.8333 s and hold the start by that long.
+  const forecast = await pollForecast(t, { segments: 12, scope: null, readingSpeed: 1.5, projected: 1.2, open: 0,
+    runs: [liveRun({ from: 0, to: 11, state: "PRODUCING", processedSeconds: 10 })] });
+  assert.equal(typeof forecast.delaySeconds, "number", forecast.reason);
+  near(forecast.delaySeconds, 0);
 });

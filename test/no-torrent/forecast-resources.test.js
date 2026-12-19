@@ -12,6 +12,13 @@
  * unless stated: a rate measured in no known set of jobs, which the forecast
  * must not use, so that a forecast made from it shows. Nothing here reaches a
  * torrent.
+ *
+ * Memory is stated as `EncodeInputs`' ledger (design 4.2.3) with the real rule
+ * (`realMemory`): the allowance is its `allowedBytes`; "N MB held by X" is one
+ * whole reservation of hold X; a new `original-copy` run has no common ranges
+ * and claims its own range unless stated, so it is charged its stretch, header
+ * 0 and all of it deferred. A live run names its hold, a live packets run each
+ * input it holds by piece and hold.
  */
 
 import test from "node:test";
@@ -19,6 +26,7 @@ import assert from "node:assert/strict";
 import { predictPlaybackReadiness as predict } from "../../services/viewer/playback-readiness.js";
 import { releasedDemandOf } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
+import { fixtureClaimOf, realMemory, sharedClaimOf, unboundedMemory } from "./support/memory-facts.js";
 
 const MB = 1_000_000;
 const NOW = 10_000;
@@ -27,44 +35,47 @@ const COPY = "torrent-thread-reads";
 const near = (actual, expected, message) =>
   assert.ok(Math.abs(actual - expected) < 1e-3, `${message ?? ""} ${actual} against ${expected}`);
 
-/** What `admissionOf` says of an output whose runs copy the original: the split is the stretch's own bytes, all after the answer. */
-function copied({ rate, stretchBytes = 100 * MB, headerBytes = 0, resource = COPY, prepared = [], pendingMemory = [] }) {
+/**
+ * What `admissionOf` says of an output whose runs copy the original: the claim of a stretch is its own range joined
+ * with the container's `common` ranges (none unless stated).
+ */
+function copied({ rate, stretchBytes = 100 * MB, headerBytes = 0, resource = COPY, prepared = [], pendingMemory = [], common = [] }) {
   return { ...packetRunFacts().input, path: "original-copy", copyBytesPerSecond: rate, stretchBytes, copyResource: resource,
     copySplitAt: stretch => ({ headerBytes,
       deferredBytes: stretch.reduce((sum, { first, last }) => sum + last - first + 1, 0) - headerBytes, singleRange: false }),
-    prepared, pendingMemory };
+    claimOf: sharedClaimOf(common), prepared, pendingMemory };
 }
 
-/** A live run over `start`..`end` seconds of film that has opened and copied. */
-const producing = (start, end, heldBytes = 0) =>
-  ({ start, end, state: "producing", openingRemainingSeconds: 0, copyRemainingSeconds: 0, heldBytes });
+/** A live run over `start`..`end` seconds of film that has opened and copied; `hold` is its original input's, `heldInputs` a packets run's. */
+const producing = (start, end, { hold = null, heldInputs = null } = {}) =>
+  ({ start, end, state: "producing", openingRemainingSeconds: 0, copyRemainingSeconds: 0, hold, heldInputs });
 
 /**
  * One track as the viewer states it: `pieces` seconds of film each, every piece
  * `pieceBytes` of its own source, held; the readings, their scope, the cost,
  * the runs and the input.
  */
-function trackOf(id, { pieces = [2], pieceBytes = 1000, cost = null, rate = 4, scope = null, open = 0, runs = [],
-  input = packetRunFacts().input, ready = [] } = {}) {
+function trackOf(id, { pieces = [2], pieceBytes = 1000, firstByte = 0, sourceId = `source-${id}`, cost = null, rate = 4, scope = null,
+  open = 0, runs = [], input = packetRunFacts().input, ready = [] } = {}) {
   let start = 0;
   const segments = pieces.map((seconds, index) => {
     const piece = { index, startSeconds: start, endSeconds: start + seconds,
-      sourceInputs: [{ sourceId: `source-${id}`, ranges: [{ start: index * pieceBytes, end: (index + 1) * pieceBytes }] }] };
+      sourceInputs: [{ sourceId, ranges: [{ start: firstByte + index * pieceBytes, end: firstByte + (index + 1) * pieceBytes }] }] };
     start += seconds;
     return piece;
   });
-  return { id, sourceIds: [`source-${id}`], processedSeconds: 0, bitsPerMediaSecond: 8,
+  return { id, sourceIds: [sourceId], processedSeconds: 0, bitsPerMediaSecond: 8,
     ...(rate === null ? {} : { readings: [{ at: NOW - 1000, value: rate }, { at: NOW, value: rate }] }),
     readingScope: scope === null ? null : { outputs: scope },
     processor: { costSecondsPerSecond: cost },
-    ...packetRunFacts({ openSeconds: open, runs, input }),
+    ...packetRunFacts({ openSeconds: open, runs, input: { ...input, claimOf: input.claimOf ?? fixtureClaimOf(input) } }),
     processingRanges: [], segments, readySegmentIndices: ready,
     segmentSizesBytes: new Map(ready.map(index => [index, 100])) };
 }
 
 /** The processor and memory facts the viewer gives: a penalty for each count of other jobs up to `count`, 1 unless stated; no background; memory without bound. */
 function resourcesOf(count, { by = {}, background = { outputs: [], costSecondsPerSecond: 0 }, capacityShare = 1,
-  memory = { allowedBytes: 1e12, heldBytes: 0 } } = {}) {
+  memory = unboundedMemory() } = {}) {
   return { processor: { capacityShare, capacityKnown: true, background,
     penalties: Array.from({ length: count }, (_, others) => ({ others, penalty: by[others]?.penalty ?? 1,
       measured: by[others]?.measured ?? false })) },
@@ -73,15 +84,26 @@ function resourcesOf(count, { by = {}, background = { outputs: [], costSecondsPe
 
 /**
  * A forecast of the tracks named, picture first; the soundtrack is required when it is given.
- * `arrivals` is the second after the snapshot at which a track's source bytes arrive, by track id.
+ * `arrivals` is the second after the snapshot at which a track's source bytes arrive, by track id;
+ * `pieceArrivals` the same for each piece of a track's source, by track id (0 is held now).
  */
-function scene(tracks, { resources = {}, filmSeconds = null, lookaheadSeconds = 120, reserveSeconds = 0, arrivals = {} } = {}) {
+function scene(tracks, { resources = {}, filmSeconds = null, lookaheadSeconds = 120, reserveSeconds = 0, arrivals = {}, pieceArrivals = {} } = {}) {
   const total = Math.max(...tracks.map(track => track.segments.at(-1).endSeconds));
   const input = {
     now: NOW, positionSeconds: 0, durationSeconds: filmSeconds ?? total, bufferedAheadSeconds: 0, bufferLimitSeconds: 600,
     reserveSeconds, lookaheadSeconds, requiredAudio: tracks.length === 2,
-    sources: tracks.map(track => { const length = track.segments.at(-1).sourceInputs[0].ranges[0].end;
+    sources: tracks.filter((track, place) => tracks.findIndex(other => other.sourceIds[0] === track.sourceIds[0]) === place).map(track => {
+      const length = Math.max(...tracks.filter(other => other.sourceIds[0] === track.sourceIds[0])
+        .map(other => other.segments.at(-1).sourceInputs[0].ranges[0].end));
       const arrival = arrivals[track.id] ?? 0;
+      const pieces = pieceArrivals[track.id];
+      const range = piece => piece.sourceInputs[0].ranges[0];
+      if (pieces) {
+        return { id: track.sourceIds[0], complete: false, fileOffset: 0, fileLength: length, pieceLength: length,
+          residence: track.segments.filter((_, index) => !(pieces[index] > 0)).map(piece => ({ ...range(piece), location: "memory" })),
+          downloadForecast: { measuredAt: NOW, ranges: track.segments.flatMap((piece, index) => pieces[index] > 0
+            ? [{ ...range(piece), availableAt: NOW + pieces[index] * 1000 }] : []) } };
+      }
       return { id: track.sourceIds[0], complete: false, fileOffset: 0, fileLength: length, pieceLength: length,
         residence: arrival > 0 ? [] : [{ start: 0, end: length, location: "memory" }],
         downloadForecast: { measuredAt: NOW, ranges: arrival > 0 ? [{ start: 0, end: length, availableAt: NOW + arrival * 1000 }] : [] } }; }),
@@ -181,64 +203,66 @@ test("the soundtrack ends first and the picture takes the machine from then: 3 s
 });
 
 /**
- * The soundtrack's live run holds 6 MB over its pieces 0 and 1 (1 s of work
- * each); the picture's new run needs 5 MB and copies it at 5 MB/s while it
- * opens for 0.5 s; the allowance is 10 MB.
+ * The soundtrack's live run (hold `run:audio`, an original input) holds 6 MB over its pieces 0 and 1 (1 s of work
+ * each); the picture's new run needs 5 MB and copies it at 5 MB/s while it opens for 0.5 s; the allowance is 10 MB.
+ * Rule: a release frees what the ledger says the hold frees, here its whole reservation of 6 MB (design 4.2.3, item 1.3).
  */
-function memoryScene({ audio = {}, held = 6 * MB, allowed = 10 * MB } = {}) {
+async function memoryScene({ audio = {}, held = 6 * MB, allowed = 10 * MB } = {}) {
   return scene([
     picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) }),
-    soundtrack({ pieces: [1, 1], cost: 0.5, runs: [producing(0, 2, 6 * MB)], ...audio })],
-  { filmSeconds: 2, resources: { memory: { allowedBytes: allowed, heldBytes: held } } });
+    soundtrack({ pieces: [1, 1], cost: 0.5, input: copied({ rate: MB }), runs: [producing(0, 2, { hold: "run:audio" })], ...audio })],
+  { filmSeconds: 2, resources: { memory: await realMemory({ allowedBytes: allowed, wholes: [{ hold: "run:audio", bytes: held }] }) } });
 }
 
-test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", () => {
-  const forecast = forecastOf(memoryScene());
+test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", { todo: "AC-2" }, async () => {
+  const forecast = forecastOf(await memoryScene());
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").productionCompleteSeconds, 0.5, "the soundtrack's first piece: 1 s of work at 2x");
   const video = stageOf(forecast, "video");
-  near(video.runAdmissionSeconds, 1, "the 6 MB come back when the soundtrack's second piece is made at 1 s");
+  near(video.runAdmissionSeconds, 1, "the 6 MB of `run:audio` come back when the soundtrack's second piece is made at 1 s: 4 + 6 = 10 MB of room");
   near(video.productionStartSeconds, 2, "5 MB at 5 MB/s from 1 s");
   near(video.productionCompleteSeconds, 2.5);
 });
 
-test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", () => {
-  // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs 0 and 1 are held from 0 s; piece 1 starts at 0.5 s and takes
-  // input 2, so 1 and 2 are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is written and piece 2 is held alone (4 MB, 6 free).
-  // The 8 MB held at the snapshot are all the picture run's inputs of pieces 0 and 1, which is the run's own hold.
+test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, async () => {
+  // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs `in0` and `in1` are held from 0 s; piece 1 starts at 0.5 s, `in0` is given
+  // back in that instant and `in2` taken (one exchange), so `in1` and `in2` are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is made, `in1`
+  // is given back and piece 2's `in2` is held alone (4 MB, 6 free), which holds the soundtrack's 3 MB. The 8 MB held at the snapshot are
+  // all the picture run's inputs of pieces 0 and 1: the holds `in0` and `in1`.
   const forecast = forecastOf(scene([
-    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [{ ...producing(0, 3, null), heldInputs: [{ piece: 0, bytes: 4 * MB }, { piece: 1, bytes: 4 * MB }] }] }),
+    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [producing(0, 3, { heldInputs: [{ piece: 0, hold: "in0" }, { piece: 1, hold: "in1" }] })] }),
     soundtrack({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, input: copied({ rate: 3 * MB, stretchBytes: 3 * MB }) })],
-  { filmSeconds: 3, resources: { memory: { allowedBytes: 10 * MB, heldBytes: 8 * MB } } }));
+  { filmSeconds: 3, resources: { memory: await realMemory({ allowedBytes: 10 * MB,
+    wholes: [{ hold: "in0", bytes: 4 * MB }, { hold: "in1", bytes: 4 * MB }] }) } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
 });
 
-test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", () => {
-  // Allowance 10 MB, 5 MB held by `other`, the picture's run holds piece 0's input (4 MB): 1 MB free, so piece 1's input
-  // (4 MB) waits. Piece 0 (1 s of film, 0.5 s of work) is made at 0.5 s, its input is released (5 MB free) and piece 1's
-  // is taken then; piece 1 (4 s of film, 2 s of work) ends at 2.5 s, 1.5 s after the 1 s of media before it.
+test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", { todo: "AC-2" }, async () => {
+  // Allowance 10 MB, 5 MB held by `other` and the picture run's input of piece 0 (`in0`, 4 MB): 1 MB free, so piece 1's input
+  // (4 MB) waits. Piece 0 (1 s of film, 0.5 s of work) is made at 0.5 s, `in0` is released (5 MB free) and piece 1's input is
+  // taken then; piece 1 (4 s of film, 2 s of work) ends at 2.5 s, 1.5 s after the 1 s of media before it.
   const forecast = forecastOf(scene([picture({ pieces: [1, 4], pieceBytes: 4 * MB, cost: 0.5, open: 0.5,
-    runs: [{ ...producing(0, 5, null), heldInputs: [{ piece: 0, bytes: 4 * MB }] }] })],
-  { resources: { memory: { allowedBytes: 10 * MB, heldBytes: 9 * MB } } }));
+    runs: [producing(0, 5, { heldInputs: [{ piece: 0, hold: "in0" }] })] })],
+  { resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "other", bytes: 5 * MB }, { hold: "in0", bytes: 4 * MB }] }) } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
   assert.equal(forecast.holdingBy.segment, 1);
   near(forecast.holdingBy.atSeconds, 2.5);
   near(forecast.delaySeconds, 1.5, "a new run with its opening of 0.5 s would end piece 1 at 3 s and give 2 s");
 });
 
-test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", () => {
-  const prepared = [{ start: 0, end: 2, copyRemainingSeconds: 0, heldBytes: 6 * MB }];
-  const forecast = forecastOf(memoryScene({ audio: { runs: [], input: { ...packetRunFacts().input, copyResource: COPY, prepared } } }));
+test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", { todo: "AC-2" }, async () => {
+  const prepared = [{ start: 0, end: 2, copyRemainingSeconds: 0, hold: "run:audio" }];
+  const forecast = forecastOf(await memoryScene({ audio: { runs: [], input: { ...copied({ rate: MB }), prepared } } }));
   const video = stageOf(forecast, "video");
   near(video.runAdmissionSeconds, 1);
   near(video.productionCompleteSeconds, 2.5);
 });
 
-test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", () => {
+test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", { todo: "AC-2" }, async () => {
   const forecast = forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) })],
-  { resources: { memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } } }));
+  { resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "other", bytes: 6 * MB }] }) } }));
   assert.equal(forecast.reason, "encoder-memory-release-unknown");
   assert.equal(forecast.delaySeconds, null);
   assert.equal(forecast.unavailableResource.resource, "memory");
@@ -246,38 +270,145 @@ test("memory only an output outside the forecast holds is never released by the 
   assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
-test("a room that holds the first piece exactly admits it at once, and one byte less does not", () => {
-  const only = held => forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5,
-    input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) })],
-  { resources: { memory: { allowedBytes: 10 * MB, heldBytes: held } } }));
-  const fits = only(5 * MB);
-  assert.equal(fits.reason, "minimum-safe-delay");
-  near(stageOf(fits, "video").runAdmissionSeconds, 0);
-  assert.equal(only(5 * MB + 1).reason, "encoder-memory-release-unknown");
+test("a live run that names no hold, and a live packets run that names no inputs, keep what they hold in the ledger for good: named, with the track", { todo: "AC-2" }, async () => {
+  // Design 4.2.3, item 5: a hold the schedule cannot name is never released by it, so an admission only its release could give is unknown.
+  const held = await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:audio", bytes: 6 * MB }] });
+  const unnamed = forecastOf(await memoryScene({ audio: { runs: [producing(0, 2, { hold: null })] } }));
+  assert.equal(unnamed.reason, "encoder-memory-release-unknown");
+  const packets = forecastOf(scene([
+    picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) }),
+    soundtrack({ pieces: [1, 1], cost: 0.5, runs: [producing(0, 2, { heldInputs: null })] })],
+  { filmSeconds: 2, resources: { memory: held } }));
+  assert.equal(packets.reason, "encoder-memory-release-unknown");
+  assert.equal(packets.unavailableResource.term, "release");
 });
 
-test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", () => {
+test("a room that holds the first piece exactly admits it at once, and one byte less does not", { todo: "AC-2" }, async () => {
+  const only = async held => forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5,
+    input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) })],
+  { resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "other", bytes: held }] }) } }));
+  const fits = await only(5 * MB);
+  assert.equal(fits.reason, "minimum-safe-delay");
+  near(stageOf(fits, "video").runAdmissionSeconds, 0);
+  assert.equal((await only(5 * MB + 1)).reason, "encoder-memory-release-unknown");
+});
+
+test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", { todo: "AC-2" }, async () => {
+  // The first run's claim of pieces 0 and 1 is 6 MB against 4: it takes piece 0 (3 MB) and its part [0, 3 MB) is pinned by it;
+  // at its release (1.5 s) the part is discarded (no common range, no owner needed), 3 MB come back, and piece 1's run is admitted.
   const forecast = forecastOf(scene([picture({ pieces: [1, 1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 3 * MB }) })],
-  { resources: { memory: { allowedBytes: 4 * MB, heldBytes: 0 } } }));
+  { resources: { memory: await realMemory({ allowedBytes: 4 * MB }) } }));
   near(stageOf(forecast, "video").productionCompleteSeconds, 1.5, "piece 0: copy 1 s beside the 0.5 s open, then 1 s of work at 2x");
   assert.equal(forecast.holdingBy.segment, 1);
   near(forecast.holdingBy.atSeconds, 3, "piece 1: admitted at 1.5 s, copied by 2.5 s, made at 3 s");
   near(forecast.delaySeconds, 2, "3 s with 1 s of media before it");
 });
 
-test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", () => {
+test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", { todo: "AC-2" }, async () => {
   const pending = [{ start: 0, end: 1, minimumBytes: 3 * MB }];
-  const fitted = forecastOf(scene([picture({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
-    input: copied({ rate: 3 * MB, pendingMemory: pending }) })],
-  { resources: { memory: { allowedBytes: 5 * MB, heldBytes: 2 * MB } } }));
+  const picturePending = () => picture({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
+    input: copied({ rate: 3 * MB, pendingMemory: pending }) });
+  const fitted = forecastOf(scene([picturePending()],
+    { resources: { memory: await realMemory({ allowedBytes: 5 * MB, wholes: [{ hold: "other", bytes: 2 * MB }] }) } }));
   assert.equal(fitted.reason, "minimum-safe-delay");
   near(stageOf(fitted, "video").runAdmissionSeconds, 0);
   near(fitted.delaySeconds, 1.5, "copy 1 s beside the 0.5 s open, then 1 s of work at 2x");
-  const refused = forecastOf(scene([picture({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
-    input: copied({ rate: 3 * MB, pendingMemory: pending }) })],
-  { resources: { memory: { allowedBytes: 4 * MB, heldBytes: 2 * MB } } }));
+  const refused = forecastOf(scene([picturePending()],
+    { resources: { memory: await realMemory({ allowedBytes: 4 * MB, wholes: [{ hold: "other", bytes: 2 * MB }] }) } }));
   assert.equal(refused.reason, "encoder-memory-release-unknown", "2 MB of room hold less than the 3 MB the request needs at least");
+});
+
+// The ledger's rule decides what an admission is charged and what a release frees (design 4.2.3); the forecast adds no byte.
+test("a second run on a file whose header is held is charged only its own 7 MB: admitted at 0 s, copy done at 1 s, piece made at 1.5 s", { todo: "AC-2" }, async () => {
+  // Allowance 10 MB; file f's common range [0, 2 MB) is held, pinned by no hold, f owned by `video`. The run reads that common range
+  // and its own range [3 MB, 10 MB) (7 MB). Rule: a range a part already holds is not charged again (fact 3): charged 7 MB, room 10 - 2 = 8 MB.
+  // The common range is held, so nothing is copied before the answer; the 7 MB are copied while the run opens (0 s): 7 MB at 7 MB/s = 1 s;
+  // 1 s of work at cost 0.5 alone is 0.5 s: 1.5 s. Charging the 2 MB again would need 9 MB against 8 and wait for a release that never comes.
+  const forecast = forecastOf(scene([picture({ pieces: [1], pieceBytes: 7 * MB, firstByte: 3 * MB, sourceId: "f", cost: 0.5,
+    input: copied({ rate: 7 * MB, common: [[0, 2 * MB - 1]] }) })],
+  { resources: { memory: await realMemory({ allowedBytes: 10 * MB, ownedFiles: ["f"],
+    parts: [{ file: "f", first: 0, last: 2 * MB - 1, common: true, loading: false, pins: [] }] }) } }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  const video = stageOf(forecast, "video");
+  near(video.runAdmissionSeconds, 0);
+  near(video.productionStartSeconds, 1, "7 MB at 7 MB/s, none before the answer");
+  near(video.productionCompleteSeconds, 1.5);
+});
+
+test("a file two outputs own frees only the range no other hold pins: the picture's run is admitted at 2 s, not at 1 s", { todo: "AC-2" }, async () => {
+  // Allowance 10 MB; picture and soundtrack read file f, owned by both. The ledger holds f's common range [0, 2 MB) and its range S
+  // [2 MB, 6 MB), each pinned by `L1` (the picture's live run) and `L2` (the soundtrack's): 6 MB held, 4 MB of room.
+  // Picture piece 0 (1 s of work) and soundtrack piece 0 (3 s), costs 0.5 and 0.5, share the processor at 1x: the picture's piece is made at 1 s.
+  // Releasing `L1` frees 0 (both ranges are still pinned by `L2`). The picture's piece 1 begins a new run over the common range and its
+  // own [8 MB, 15 MB) (7 MB): it asks at 1 s, charged 7 MB (the common range is held) against 4 MB: it waits. The soundtrack's remaining
+  // 2 s run alone at 2x: made at 2 s; releasing `L2` frees S (4 MB) and keeps the common range (f is owned): room 8 MB, so the run is
+  // admitted at 2 s. Its copy of 7 MB at 7 MB/s takes 1 s (3 s), its 1 s of work alone at 2x 0.5 s: made at 3.5 s.
+  // A release of each run's whole 6 MB input would admit it at 1 s.
+  const common = [[0, 2 * MB - 1]];
+  const forecast = forecastOf(scene([
+    picture({ pieces: [1, 1], pieceBytes: 7 * MB, firstByte: 8 * MB - 7 * MB, sourceId: "f", cost: 0.5,
+      input: copied({ rate: 7 * MB, common }), runs: [producing(0, 1, { hold: "L1" })] }),
+    soundtrack({ pieces: [3], sourceId: "f", cost: 0.5, input: copied({ rate: 7 * MB, common }), runs: [producing(0, 3, { hold: "L2" })] })],
+  { filmSeconds: 3, resources: { memory: await realMemory({ allowedBytes: 10 * MB, ownedFiles: ["f"], parts: [
+    { file: "f", first: 0, last: 2 * MB - 1, common: true, loading: false, pins: ["L1", "L2"] },
+    { file: "f", first: 2 * MB, last: 6 * MB - 1, common: false, loading: false, pins: ["L1", "L2"] }] }) } }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(stageOf(forecast, "audio").productionCompleteSeconds, 2);
+  const video = stageOf(forecast, "video");
+  near(video.runAdmissionSeconds, 2, "asked at 1 s, admitted when `L2` frees S");
+  near(video.productionStartSeconds, 3);
+  near(video.productionCompleteSeconds, 3.5);
+});
+
+test("a prepared packets input is given back with its piece, not at the chain's end: the soundtrack is admitted at 0.5 s and made at 2 s, the picture's piece 1 at 3.5 s", { todo: "AC-2" }, async () => {
+  // Allowance 10 MB; the picture's prepared input for piece 0 (`p0`, 4 MB, no copy left) is held. Piece 0 is made at 0.5 s (1 s of work at
+  // 2x: the soundtrack waits for memory, so the picture is alone) and `p0` is released then (rule: a packets input comes back with its
+  // piece): room 10 MB, so the soundtrack's 7 MB claim is admitted at 0.5 s. Its copy of 7 MB at 7 MB/s ends at 1.5 s (opening 0 s),
+  // its 1 s of work alone at 2x at 2 s. Piece 1's source arrives at 3 s: its input is taken then and the piece is made at 3.5 s.
+  // Held to the chain's end, `p0` would admit the soundtrack at 3.5 s.
+  const forecast = forecastOf(scene([
+    picture({ pieces: [1, 1], pieceBytes: 4 * MB, cost: 0.5,
+      input: { ...packetRunFacts().input, prepared: [{ start: 0, end: Number.POSITIVE_INFINITY, copyRemainingSeconds: 0, hold: "p0" }] } }),
+    soundtrack({ pieces: [1], pieceBytes: 7 * MB, cost: 0.5, input: copied({ rate: 7 * MB, stretchBytes: 7 * MB }) })],
+  { filmSeconds: 2, pieceArrivals: { video: [0, 3] },
+    resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "p0", bytes: 4 * MB }] }) } }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(stageOf(forecast, "video").productionCompleteSeconds, 3.5);
+  const audio = stageOf(forecast, "audio");
+  near(audio.runAdmissionSeconds, 0.5);
+  near(audio.productionCompleteSeconds, 2);
+});
+
+// A claim that cannot be stated is named, never taken for 0 (design 4.2.3, item 5).
+test("a claim the input cannot state is named with its term: a packets input that converted a PCM track", { todo: "AC-4" }, () => {
+  const converted = { ...packetRunFacts().input, claimOf: () => ({ unavailable: "pcm-normalization" }) };
+  const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5, input: converted })]));
+  assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
+  assert.equal(forecast.delaySeconds, null);
+  assert.equal(forecast.unavailableResource.resource, "memory");
+  assert.equal(forecast.unavailableResource.term, "pcm-normalization");
+  assert.equal(forecast.unavailableResource.trackId, "video");
+});
+
+test("a copied original whose sources state no common ranges names that term for its claim", { todo: "AC-4" }, () => {
+  const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5,
+    input: { ...copied({ rate: MB }), claimOf: () => ({ unavailable: "common-ranges" }) } })]));
+  assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
+  assert.equal(forecast.unavailableResource.term, "common-ranges");
+  assert.equal(forecast.unavailableResource.trackId, "video");
+});
+
+test("no memory facts name the capacity even after a live run's hold ends: unknown memory stays unknown", () => {
+  // The soundtrack's live run is released at 1 s; the picture's run asks after it. A room nobody states does not become a number.
+  const input = scene([
+    picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) }),
+    soundtrack({ pieces: [1, 1], cost: 0.5, input: copied({ rate: MB }), runs: [producing(0, 2, { hold: "run:audio" })] })],
+  { filmSeconds: 2 });
+  const forecast = forecastOf({ ...input, resources: { ...input.resources, memory: null } });
+  assert.equal(forecast.reason, "encoder-memory-unavailable");
+  assert.equal(forecast.unavailableResource.term, "capacity");
+  assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
 // AC-3
@@ -330,12 +461,13 @@ function holdingPiece(id, options = {}) {
 }
 const arriving = (...ids) => Object.fromEntries(ids.map(id => [id, 0.5]));
 
-test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", () => {
-  // The soundtrack's live run (pieces of 1 s at 2x) holds 6 MB of the 10 MB and gives them back at 1 s.
+test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", { todo: "AC-2" }, async () => {
+  // The soundtrack's live run (hold `run:audio`, pieces of 1 s at 2x) holds 6 MB of the 10 MB and gives them back at 1 s.
   const forecast = forecastOf(scene([
     holdingPiece("video", { cost: 0.5, open: 0.5, pieceBytes: 5 * MB, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) }),
-    soundtrack({ pieces: [1, 1], cost: 0.5, runs: [producing(0, 2, 6 * MB)] })],
-  { filmSeconds: 2, reserveSeconds: 1, arrivals: arriving("video"), resources: { memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } } }));
+    soundtrack({ pieces: [1, 1], cost: 0.5, input: copied({ rate: MB }), runs: [producing(0, 2, { hold: "run:audio" })] })],
+  { filmSeconds: 2, reserveSeconds: 1, arrivals: arriving("video"),
+    resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:audio", bytes: 6 * MB }] }) } }));
   assert.equal(forecast.holdingBy.kind, "production");
   assert.equal(forecast.holdingBy.track, "video");
   near(forecast.holdingBy.atSeconds, 2.5, "admitted at 1 s, copied by 2 s, 1 s of work at 2x");

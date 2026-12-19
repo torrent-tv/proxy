@@ -285,3 +285,31 @@ Not covered, with the reason: the A3 check (design 5) and L1 to L3 are recorded 
    the fixture states. These fixtures meant one rate per track and their answers do not change.
 5. Exit: the pass/fail command of this file; `npm test` is run by CI.
 
+
+### 5. Round 2: the memory ledger and its holds
+
+Written by the test writer after the amendment of design 4.2.3, 4.4, 4.6 and 4.7.4. Every expected figure names the
+design rule it follows. Fixtures: `support/memory-facts.js` (ledger, real rule `realMemory`, `sharedClaimOf`; the
+stand-in `unboundedMemory` and `fixtureClaimOf` for fixtures that are not about memory, which also state the former
+`allowedBytes`/`heldBytes` until the ledger is read); `heldBytes` of runs and prepared stretches became `hold`, a
+packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingSpeed` and `running`;
+`liveRun` takes `hold` and `heldInputs`. `support/whole-film-forecast.js` names `processor-cost-unavailable`.
+
+| AC | scenario | test | rule behind the figures |
+|---|---|---|---|
+| AC-2 | A release frees only what no one keeps (owned: 0 then 40; not owned: 0 then 60) | `memory-ledger.test.js` | 4.2.3 item 1.3: a part left unpinned is discarded unless common and its file owned |
+| AC-2 | A claim is charged only the ranges not held (70, header 0, deferred 70, 90 held) | `memory-ledger.test.js` | item 1.2: charged = bytes no part covers; split = missing bytes outside / inside each file's largest range; the spec states a one-range claim with no common range as header 0, deferred N |
+| AC-2 | Unused shared parts make room only for a whole reservation | `memory-ledger.test.js` | item 1.2 (no trim) against 1.1 (trim until parts fit `allowed - wholes - bytes`); a refused whole keeps the trim |
+| AC-2 | Boundaries: exact room, one byte over, capacity, pinned or loading parts, input not written, unknown hold frees 0 | `memory-ledger.test.js` | items 1.1 to 1.3 |
+| AC-2 | A file read from disk is not charged; `claimOf` of packets, copy, PCM, no common ranges, no input | `encode-inputs-admission-of.test.js` | 4.2.3 item 3 |
+| AC-2 | The ledger answers as the store admits (70 charged and reserved; 85 refused and `needs-memory`); `memoryOf()` shape; hold ids; a prepared stretch names its hold | `encode-inputs-admission-of.test.js` | items 1, 2 |
+| AC-2 | Lease and reservation holds on inputs | `original-input-sharing.test.js`, `admitted-input.test.js` | item 2 |
+| AC-2 | Scheduler: `fits`, committed ledger, release frees the rule's answer, `releasing` exchange (granted 1 s, waiter 2 s), no claim takes no memory | `resource-schedule.test.js` | 4.6 stages 3 and 4 |
+| AC-4 | Unknown memory stays unknown after a release | `resource-schedule.test.js`, `forecast-resources.test.js` | 4.6 stage 4 |
+| AC-2 | Second run on a file whose header is held (admitted 0 s, copy 1 s, made 1.5 s) | `forecast-resources.test.js` | 4.2.3 fact 3: 7 MB charged against 8 MB of room; 7 MB / 7 MB/s; 1 s of work at cost 0.5 is 0.5 s |
+| AC-2 | Shared ranges with two owners (L1 frees 0 at 1 s; L2 frees S at 2 s; admitted 2 s; made 3.5 s) | `forecast-resources.test.js` | item 1.3: pins; soundtrack 3 s of work at 1x for 1 s then 2 s at 2x |
+| AC-2 | Prepared packets input given back with its piece (soundtrack admitted 0.5 s, made 2 s; piece 1 made 3.5 s) | `forecast-resources.test.js` | 4.7.4.3; 1 s of work alone at 2x is 0.5 s; copy 7 MB / 7 MB/s is 1 s |
+| AC-2 | Former memory scenarios restated with holds (header-held, input ahead, ahead does not fit, prepared, foreign, exact room, stretch that fits, minimum), a run or packets run that names no hold | `forecast-resources.test.js`, `run-admission-forecast.test.js` | figures unchanged; whole reservations of 6 MB, 4 MB + 4 MB, 5 MB |
+| AC-4 | A claim that cannot be stated is named (`pcm-normalization`, `common-ranges`) | `forecast-resources.test.js` | 4.7.4.4 |
+| AC-1 | Two runs of one output are alive (1 s, not 0.5 s) | `run-admission-forecast.test.js` | 4.4.4: multiset; speed 1 / (0.5 + 0.5) = 1x |
+| AC-3 | Readings of no scope keep the run's measured progress (captures; delay 0, not 0.8333 s) | `viewer-requests-admission.test.js`, `run-admission-forecast.test.js` | 4.4.1: scope chooses only the summary; piece 10 ends at 1 / 1.2 s, before the player needs it |

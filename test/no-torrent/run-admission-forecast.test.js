@@ -570,7 +570,7 @@ test("an output with no reading in scope and no cost is blocked once with its tr
 });
 
 // AC-L: what the log says of the processor.
-test("the holding line says the processor model, its speed and how many ran: intrinsic 2.00x with 1 running", { todo: "AC-L" }, async t => {
+test("the holding line says the processor model, its speed and how many ran: intrinsic 2.00x with 1 running", async t => {
   const lines = [];
   await pollForecast(t, { lines, segments: 2, segmentBytes: 4 * MB, arrival: 2, open: 5, measured: false, projected: 2,
     input: admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB, stretchBytes: 4 * MB }) });
@@ -586,7 +586,7 @@ test("the holding line says no memory wait where there was none", async t => {
   assert.ok(held && !held.includes("memory admission waited"), held);
 });
 
-test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", { todo: "AC-L" }, async t => {
+test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", async t => {
   // Allowance 10 MB, 6 MB held by the soundtrack's live original-copy run over its two pieces (1 s of work each at 2x, from the
   // arrival of their source at 0.5 s): it gives them back at 1.5 s. The picture's run needs 10 MB for its two pieces of
   // 5 MB, the first of which does not fit the 4 MB of room: it asks at 0.5 s and is admitted at 1.5 s.

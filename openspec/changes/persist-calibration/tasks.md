@@ -75,6 +75,114 @@ A start of a later version, and the comparison line it logs, cannot be made on
 the host on demand without a second release; AC-2 and AC-L cover them with a
 real file and a recording logger.
 
+## Test plan
+
+Written by the test writer from the specification only (skill `writing-tests`).
+The tests are marked `{ todo: '<AC id>' }`; the unmark patch removes the marks
+when the implementation makes them pass.
+
+### 1. Scope and risk
+
+1. Files in scope and the tests that cover each:
+   1. `services/encode/HostCalibrationStore.js` (new): `test/no-torrent/host-calibration-store.test.js`
+      (real file I/O in a temporary directory, injected clock and recording logger).
+   2. `services/encode/measure-host.js`: `test/no-torrent/measure-host.test.js`
+      (unit: fake measures and a fake store with the interface of `design.md`
+      section 6) and `host-calibration-store.test.js` (integration: `measureHost`
+      with the real store).
+   3. `services/encode/fingerprint.js`: `host-calibration-store.test.js`
+      (`readHostFingerprint` reads `machine` and `platform`, with a fake
+      `startupProcesses.spawn`; `configurationKeyOf` pinned), and
+      `local-encoding-data.test.js`, `processor-bound-shares.test.js` unchanged.
+   Shared fakes: `test/no-torrent/helpers/host-calibration.js`.
+2. Out of scope, and why:
+   1. `server.js` wiring (build the store, hand it to `measureHost`): a test
+      would start the whole composition root, which builds the torrent pool;
+      `state-dir-resolved-once.test.js` and `composition-root-states-no-facts.test.js`
+      pass unchanged, and AC-F checks the wiring on the host.
+   2. `bin/cli.js`, `services/transport/`, `routes/` untouched (AC-9): checked by
+      `git diff origin/main --stat` at review, not by a test.
+   3. `utils/atomic-json.js`: unchanged; `atomic-json.test.js` passes unchanged.
+   4. Docs and the changeset (AC-D), the host procedure (AC-F), CI (AC-P): not
+      unit-testable; see the AC table.
+3. Depth per risk area:
+   1. Torrent startup: `measureHost` runs in the startup before the tunnel connects,
+      so the area is high risk and follows the safety requirement: every check
+      uses fake measures, no check imports the torrent pool, WebTorrent or
+      `server.js`, and every run loads `refuse-torrent.cjs`.
+   2. Disk state (the file, its validity, bounds, concurrent writers): high risk,
+      every case of part 3 below.
+   3. Fingerprint parts and the reuse rule: high risk, one case per part and per
+      direction.
+   4. Log lines: medium, each line of `design.md` section 10 with its exact text,
+      the reasons one by one.
+   5. `measureHost` order and arguments: low, the main case and the pinned
+      arguments.
+
+### 2. Types and levels, with the runner command
+
+All use `node:test`.
+
+1. Unit, `measure-host.test.js` (fake store, fake measures):
+   `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/measure-host.test.js`
+2. Integration, `host-calibration-store.test.js` (real store and file, fake
+   measures): the same command with that file. It is an integration check because
+   the file's content and the log lines are the behaviour.
+3. End to end: AC-F on the Home Assistant host only (procedure above); nothing here
+   runs a real ffmpeg or torrent.
+4. Pass/fail command: the one in "Pass/fail command" above, under `timeout`. Measured
+   2026-12-19 before the change: the seven files run in about 1 s wall, 0.1 s of
+   runner time each. The limit for a run is 30 s, a chosen backstop (about 30 times
+   the measured wall time), never what a test waits for.
+
+### 3. Case coverage
+
+Counts are tests, including one per table row.
+
+| AC | what is checked | positive | negative and boundary |
+|---|---|---|---|
+| AC-1 | records written (fields, parts, results, clock); no raw reading; second start restores both sections, calls every other measure, returns equal values; device host keeps both calibrations; a restore appends nothing (same bytes) | 12 integration, 6 unit | a null `interpolationError` and `segmentKbps` of a device mode survive the round trip |
+| AC-2 | another version measures and appends, the earlier record is unchanged; the earlier build uses its own record; newest of several; a newer record of another host does not hide a fitting one | 5 | none: the cases are the negatives |
+| AC-3 | each part alone (9 rows, `bound` three ways), detected encoder changes, `unknown` equals `unknown`, a part absent from the record; parts per section asked of the store; `readHostFingerprint` machine and platform; `configurationKeyOf` pinned, and unchanged by the new fields | 18 integration, 4 unit | `bound` from none, to none, 1.5 to 2 |
+| AC-4 | six corrupt or cut files (not used, warn line, file valid afterwards, next start restores); 12 bad-record kinds of the decode cost and 14 of the calibration, each not used; a bad newest record beside a good older one | 41 | a term of exactly 0 is valid; a time of 0, below 0, null, a string is not |
+| AC-5 | five incomplete results from the spec plus a calibration that lists modes but is not complete (used by the run as today, nothing kept, line says why); all incomplete leaves the file byte for byte; device with no passing mode; abort in the decode benchmark and in a calibration; a measurement that throws; a write that throws; a rename that fails (no temporary file) | 19 integration, 2 unit | previous file compared byte for byte |
+| AC-6 | at, one below and above `RECORDS_KEPT`, oldest dropped, other sections untouched, constant is a whole number of at least 2 | 5 | boundary values |
+| AC-7 | two stores, two sections; two stores, one section; the writer handed in is the one used | 3 | the stale-read case: both stores read before either saves |
+| AC-8 | nothing written, both measured, both reasons logged | 2 | |
+| AC-9 | order with the fingerprint first, with a store the ask-measure-save order, pinned arguments and keys without and with a store, without transcode the store is not asked | 3 todo, 5 pinned | |
+| AC-L | restored line, age in each unit and at each unit's edge, parts in the line, device label; each reason alone and combined; several changed parts; newest record's version; kept line; compare lines (calibration, decode, none on one side, newest of several same-parts records, other parts, first record); a restored section logs no compare | 32 | edges 59 s, 60 s, 59 min, 60 min, 23 h, 24 h |
+
+Not covered, and why:
+
+1. Reading nothing with an empty directory (AC-8): a read is not observable;
+   the write is, and `readFileSync("")` fails anyway.
+2. The value of `machine` on a host that has `/proc/device-tree/model`: the path is
+   fixed and the value host-dependent; only a non-empty string is checked.
+3. That `RECORDS_KEPT` is "marked as chosen" in its comment, and its value 20:
+   the spec says tests name no number; review checks the comment.
+4. Real parallel processes: not deterministic; interleaving is shown by two stores
+   in one process (AC-7).
+5. The start time: no requirement (owner).
+6. How `measureHost` hands an incomplete result to the store: the interface is left
+   open (`design.md`, "Interface details the tests fix", item 6); the file and the
+   log line are what is checked.
+
+### 4. Rules and exit
+
+1. Every new test fails before the code exists. The store module is imported
+   inside each test, so each test of `host-calibration-store.test.js` fails alone
+   with `ERR_MODULE_NOT_FOUND` for `services/encode/HostCalibrationStore.js`,
+   under its own AC; the two `readHostFingerprint` tests fail on the missing
+   `platform` and `machine`, and the `measure-host.test.js` tests fail on their own
+   assertions (order, no restore, no save, no ask). Run:
+   `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/host-calibration-store.test.js test/no-torrent/measure-host.test.js`;
+   `node:test` lists the todo tests under "failing tests" and exits 0.
+2. Checks marked PINNING pass before and after (the keys and arguments of
+   `measureHost`, `configurationKeyOf`, no store use without transcode).
+3. Deterministic: no timers, no sleeps, no network; the clock and logger are
+   injected; files only in a temporary directory removed after the test.
+4. Exit: the pass/fail command above.
+
 ## Constraints
 
 1. Which measurements run, how each is taken, and their order relative to each
@@ -128,7 +236,9 @@ real file and a recording logger.
    `readHostFingerprint` before `benchmarkDecodeCost`); new tests marked
    `{ todo: '<AC id>' }`, each shown to fail for its AC's reason; mutation
    tests on the new and changed tests only. Commit
-   `test(calibration): AC-1 to AC-9 AC-L keep calibration records between starts #ttv-524`.
+   `test(calibration): keep calibration records between starts, AC-1 to AC-9 AC-L #ttv-524`
+   (the subject starts with a lower-case word, as `.githooks/commit-msg` and
+   commitlint `subject-case` require).
 4. [ ] Implementer, worktree from the test commit, one commit
    `feat(calibration): keep calibration records between starts #ttv-524`:
    1. `fingerprint.js`: `machine`, `platform`, the per-part view of a section's

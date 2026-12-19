@@ -20,7 +20,7 @@ import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { Output } from "../../services/encode/output/Output.js";
 import { outputSpec } from "./helpers/output-spec.js";
-import { managerWithOwnStore } from "./helpers/manager.js";
+import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
@@ -32,6 +32,7 @@ function wired(t) {
   // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
   const parts = managerWithOwnStore({
     startStopCost: { firstByteWaitSec: 0 },
+    availability: WHOLE_MACHINE,
     segmentStore: new SegmentStore({ root }),
     setSpeculativeHold: (held, because) => { told.push({ held, because }); }
   }).manager;

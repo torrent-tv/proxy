@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { unionInclusive } from "../../utils/byte-ranges.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
-import { admission, liveRun, OUTPUT_KEY, pollForecast } from "./support/viewer-forecast.js";
+import { admission, AUDIO_KEY, liveRun, OUTPUT_KEY, pollForecast, SESSION_ID } from "./support/viewer-forecast.js";
 import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
 import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 
@@ -505,13 +505,39 @@ test("with no memory facts a run's admission is named, not taken for free memory
   assert.equal(forecast.unavailableResource.term, "capacity");
 });
 
-// AC-1: two runs of one output are alive.
-test("two runs of one output alive count as the track and one background run: 1 s of work at cost 0.5 beside a background cost of 0.5 ends at 1 s, not at 0.5 s", async t => {
-  // The orchestrator says `[video, video]` run: the track is one of them, the other is background (a multiset). Speed 1 / (0.5 + 0.5) = 1x, the
-  // penalty for one other run being 1. With the output's every entry taken for the track, the speed would be 1 / 0.5 = 2x.
-  const forecast = await pollForecast(t, { open: 0, measured: false, projected: 2, running: [OUTPUT_KEY, OUTPUT_KEY] });
-  near(forecast.delaySeconds, 1);
-  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
+// AC-1, AC-2: a live run of a track's output is that track's work (design 4.4.4, 4.7.8). Round 3 changed this test: with the
+// running set `[video, video]`, round 2 took the second entry for background and gave 1 s; the second run is a chain of the
+// picture, so the background is empty, the penalties go up to two others, and both runs produce from the snapshot.
+const readinessOf = lines => {
+  const line = lines.find(text => text.startsWith("playback readiness "));
+  assert.ok(line, "no readiness line");
+  return JSON.parse(line.slice(line.indexOf("{")));
+};
+
+test("two runs of one output alive are the picture's work, not background: both produce from 0 s, so the start waits 1.25 s, not 1.5 s", { todo: "AC-1 AC-2" }, async t => {
+  // Two pieces of 1 s of work at cost 0.5; run A over piece 0, run B over piece 1, both producing, nothing made; the penalty for one other job is 1.25.
+  // Both run from 0 s at 1 / (1.25 x (0.5 + 0.5)) = 0.8x (design 4.6 item 1: Σc is the two chains' costs, background 0): piece 0 is made at 1.25 s
+  // and so is piece 1 (1 s of work each). The start waits max(1.25 - 0, 1.25 - 1) = 1.25 s. With the second run as background (round 2), piece 0 is
+  // made at 1.25 s and piece 1 at 2.5 s alone on one chain: 2.5 - 1 = 1.5 s.
+  const lines = [];
+  const penaltyCalls = [];
+  const forecast = await pollForecast(t, { lines, penaltyCalls, segments: 2, open: 0, measured: false, projected: 2,
+    running: [OUTPUT_KEY, OUTPUT_KEY], penalties: new Map([[1, 1.25]]),
+    runs: [liveRun({ from: 0, to: 0, state: "PRODUCING" }), liveRun({ from: 1, to: 1, state: "PRODUCING", processedSeconds: 1, startPositionSeconds: 1 })] });
+  assert.deepEqual(penaltyCalls, [0, 1, 2], "running set 2 + tracks 1 - 1 others at most");
+  assert.deepEqual(readinessOf(lines).background, { outputs: [], costSecondsPerSecond: 0 });
+  near(forecast.delaySeconds, 1.25);
+  assert.equal(forecast.holdingBy.segment, 0);
+});
+
+// AC-1: background is the running set's runs of outputs that are no forecast track's.
+test("background is only other outputs' runs: of [video, other, video, audio, other] the two `other` at 0.25 each, 0.5, with penalties up to 6 others", { todo: "AC-1" }, async t => {
+  const lines = [];
+  const penaltyCalls = [];
+  await pollForecast(t, { lines, penaltyCalls, segments: 1, open: 0, measured: false, projected: 2, audio: {},
+    running: [OUTPUT_KEY, "other", OUTPUT_KEY, AUDIO_KEY, "other"], prices: { other: 0.25 } });
+  assert.deepEqual(penaltyCalls, [0, 1, 2, 3, 4, 5, 6], "running set 5 + tracks 2 - 1 others at most");
+  assert.deepEqual(readinessOf(lines).background, { outputs: ["other", "other"], costSecondsPerSecond: 0.5 });
 });
 
 test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", async t => {
@@ -573,6 +599,109 @@ test("the holding line says how long the run waited for memory: 1.00s, from its 
   assert.equal(forecast.holdingBy.track, OUTPUT_KEY);
   const held = lines.find(line => line.startsWith("playback held "));
   assert.ok(held?.includes("; memory admission waited 1.00s"), held ?? JSON.stringify(forecast));
+});
+
+// AC-1: a handoff of the picture's runs does not hold the soundtrack's tail (design 4.4.4, 4.7.8 item 4; the field's 1707 s of design 1.3).
+// Pieces of 60 s, as for the tail hold below: the scenario's figures times 60. Pieces 0 and 1 are the window, made on both tracks; the tails (pieces 2 to
+// 11) are made by nothing yet. The picture's tail is two live runs of its output (A over pieces 2 and 3, B from piece 4), the soundtrack's one run, none
+// producing yet. Costs 0.1 and 0.5, share 0.75, penalty 1.25 beside one other job and 1.5 beside two (measured); running set `[video, video, audio]`.
+test("a handoff of the picture does not hold the soundtrack's tail: both tails of 600 s at 1x end at 600 s, before the 720 - 60 s the film leaves, so nothing holds", { todo: "AC-1" }, async t => {
+  // Rule 4.4.4: every run of a track's output is that track's work, so the background is empty and both tails are active from 0 s: 0.75 / (1.25 x (0.1 + 0.5))
+  // = 1x (4.6 item 1), 600 s of work each. The film ends 720 s after the position, the reserve is one piece, 60 s: 600 - (720 - 60) < 0. With the run `video` twice
+  // minus one per track left as background (round 2): 0.75 / (1.5 x 0.7) = 0.7143x, the tails end at 840 s and hold the start by 180 s.
+  const lines = [];
+  const forecast = await pollForecast(t, { lines, segments: 12, pieceSeconds: 60, open: 0, audioOpen: 0, storageBytes: 1e12, measured: false,
+    prices: { [OUTPUT_KEY]: 0.1, [AUDIO_KEY]: 0.5 }, availability: { share: 0.75, forEncoders: 0.75, known: true },
+    penalties: new Map([[1, 1.25], [2, 1.5]]), running: [OUTPUT_KEY, OUTPUT_KEY, AUDIO_KEY],
+    made: { video: [0, 1], audio: [0, 1] },
+    runs: [liveRun({ from: 2, to: 3 }), liveRun({ from: 4, to: 11 })], audio: { runs: [liveRun({ from: 2, to: 11 })] } });
+  near(forecast.delaySeconds, 0, forecast.reason);
+  assert.notEqual(forecast.holdingBy?.kind, "production", JSON.stringify(forecast.holdingBy));
+  assert.ok(!lines.some(line => line.startsWith("playback held ") && line.includes("the tail of")), lines.join("\n"));
+});
+
+// AC-L (round 3): what the holding line says of a hold by the tail (design 4.7.9, 4.8 item 1).
+// The near window is the output geometry's own 120 s, so the film of the scenario "A tail hold names the tail" is stated with pieces of
+// 60 s: every figure of the scenario times 60 (the processing rate and the shares are not times, the reserve is one piece). Pieces 0 and 1 are
+// the window; the picture's 14 pieces are made, the soundtrack's 2 to 13 are not and one live run makes them (it started producing at 120 s,
+// so nothing of the tail is processed). Cost 0.5 and a share of 0.25 of the machine give 0.25 / 0.5 = 0.5x: the tail's 720 s of work run from
+// 0 s to 1440 s; the film ends 840 s after the position, the reserve is 60 s: the start waits 1440 - (840 - 60) = 660 s.
+const TAIL_FILM = { segments: 14, pieceSeconds: 60, open: 0, audioOpen: 0, storageBytes: 1e12, measured: false,
+  prices: { [AUDIO_KEY]: 0.5, [OUTPUT_KEY]: 0.5 }, running: [AUDIO_KEY], availability: { share: 0.25, forEncoders: 0.25, known: true },
+  made: { video: Array.from({ length: 14 }, (_, index) => index), audio: [0, 1] },
+  audio: { runs: [liveRun({ from: 2, to: 13, state: "PRODUCING", processedSeconds: 120, startPositionSeconds: 120 })] } };
+
+test("a tail hold is said as the tail's: the tail of the soundtrack from #2, its work, its processor and its background, never a window piece or a run", { todo: "AC-L" }, async t => {
+  const lines = [];
+  const forecast = await pollForecast(t, { ...TAIL_FILM, lines });
+  assert.equal(forecast.holdingBy.stage, "tail", JSON.stringify(forecast.holdingBy));
+  const held = lines.filter(line => line.startsWith("playback held "));
+  assert.equal(held.length, 1);
+  assert.equal(held[0], `playback held ${SESSION_ID} consumer=viewer: delay 660.00s by the production of the tail of ${AUDIO_KEY} from #2 ` +
+    "in 1440.00s against 840.00s of media before it; tail work 720.00s from 0.00s to 1440.00s; processor intrinsic 0.50x with 1 running; " +
+    "background none; buffered 0.00s; rates video copy 2.00x, audio encode 2.00x, audio encode 2.00x; download 50.00 MB/s");
+});
+
+test("a window hold is still said by its piece and its run, not as a tail: the same film with its second piece not made and its source arriving at 0.5 s", { todo: "AC-L" }, async t => {
+  // The soundtrack's piece 1 is not made and its run is producing it, the tail is made, so no tail stage holds: the window's last piece does,
+  // by its production (the source is not held, so the viewer's reserve is charged against it).
+  const lines = [];
+  const forecast = await pollForecast(t, { ...TAIL_FILM, lines, arrival: 0.5, made: { video: TAIL_FILM.made.video, audio: [0, ...Array.from({ length: 12 }, (_, index) => index + 2)] },
+    audio: { runs: [liveRun({ from: 1, to: 1, state: "PRODUCING", processedSeconds: 60, startPositionSeconds: 60 })] } });
+  assert.equal(forecast.holdingBy.stage, "window", JSON.stringify(forecast.holdingBy));
+  const held = lines.find(line => line.startsWith("playback held "));
+  assert.ok(held?.includes(`by the production of ${AUDIO_KEY} #1 in `), held);
+  assert.ok(held.includes("; run ") && held.includes("; processor "), held);
+  assert.ok(!held.includes("the tail of") && !held.includes("tail work"), held);
+});
+
+// AC-L (round 3): the readiness line states what the processor model rests on (design 4.8 item 2).
+test("the readiness line states the background, each track's reading scope and its readings by scope, and the seconds each processor model served", { todo: "AC-L" }, async t => {
+  // Picture: 2x in {video}, 1.28x in {audio, video}, then two of 1.3x in no scope: the newest scoped reading names the scope {audio, video},
+  // which one reading has, one has another and two have none. Soundtrack: one reading of 1.28x in {video, audio}, the same set in the other
+  // order. One piece of 1 s of work each, both made at the measured 1.28x while both run: 1 / 1.28 = 0.78125 s, every interval effective.
+  const lines = [];
+  await pollForecast(t, { lines, segments: 1, open: 0, audioOpen: 0, running: [OUTPUT_KEY, AUDIO_KEY],
+    readings: [{ speed: 2, scope: [OUTPUT_KEY] }, { speed: 1.28, scope: [AUDIO_KEY, OUTPUT_KEY] }, { speed: 1.3, scope: null }, { speed: 1.3, scope: null }],
+    audio: { readings: [{ speed: 1.28, scope: [OUTPUT_KEY, AUDIO_KEY] }] } });
+  const line = readinessOf(lines);
+  const track = id => line.tracks.find(entry => entry.id === id);
+  assert.deepEqual(track(OUTPUT_KEY).readingScope, [AUDIO_KEY, OUTPUT_KEY]);
+  assert.deepEqual(track(OUTPUT_KEY).readingsByScope, { summarized: 1, otherScope: 1, noScope: 2 });
+  assert.deepEqual(track(AUDIO_KEY).readingScope, [AUDIO_KEY, OUTPUT_KEY]);
+  assert.deepEqual(track(AUDIO_KEY).readingsByScope, { summarized: 1, otherScope: 0, noScope: 0 });
+  assert.deepEqual(line.background, { outputs: [], costSecondsPerSecond: 0 });
+  near(line.resourceAllocation.effectiveSeconds, 1 / 1.28);
+  assert.equal(line.resourceAllocation.intrinsicSeconds, 0);
+});
+
+// AC-4 (round 3): an unknown share of the machine is named, not taken for the whole machine (design 4.11).
+const UNKNOWN_SHARE = { share: 1, forEncoders: 1, known: false };
+
+test("an unknown share of the machine is named: the picture's piece waits for a capacity nobody knows, not for 1", { todo: "AC-4" }, async t => {
+  const forecast = await pollForecast(t, { segments: 1, open: 0, measured: false, projected: 2, availability: UNKNOWN_SHARE });
+  assert.equal(forecast.capacityShare ?? null, null, "an unavailable answer carries no share, or null");
+  assert.equal(forecast.capacityKnown ?? false, false);
+  assert.equal(forecast.reason, "processor-allocation-unavailable");
+  assert.equal(forecast.delaySeconds, null);
+  assert.deepEqual(forecast.unavailableResource, { resource: "processor", term: "capacity", trackId: OUTPUT_KEY, segmentIndex: 0 });
+});
+
+test("an unknown share does not stop a forecast whose every interval is a measured rate in its own scope: both pieces at 1 s, the share null", { todo: "AC-4" }, async t => {
+  const scope = [{ speed: 1, scope: [AUDIO_KEY, OUTPUT_KEY] }];
+  const forecast = await pollForecast(t, { segments: 1, open: 0, audioOpen: 0, running: [OUTPUT_KEY, AUDIO_KEY], availability: UNKNOWN_SHARE,
+    readings: scope, audio: { readings: scope } });
+  assert.equal(forecast.capacityShare, null);
+  near(forecast.delaySeconds, 1, "1 s of work each at the measured 1x");
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
+});
+
+test("a known share is the share encoders get: 0.3 of a machine whose other work leaves 0.6", async t => {
+  const forecast = await pollForecast(t, { segments: 1, open: 0, measured: false, projected: 2,
+    availability: { share: 0.6, forEncoders: 0.3, known: true } });
+  assert.equal(forecast.capacityShare, 0.3);
+  assert.equal(forecast.capacityKnown, true);
+  near(forecast.delaySeconds, 1 / (0.3 / 0.5) , "1 s of work at 0.3 / 0.5 = 0.6x");
 });
 
 // AC-3: readings of no scope are no rate in any running set, but they are the run's measured progress.

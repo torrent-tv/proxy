@@ -124,7 +124,7 @@ CI runs the full no-torrent suite.
 11. [x] Planner: design §1.3, §2 item 2, §3, §4.4.4, §4.6 item 6, §4.7.6,
     §4.7.8, §4.7.9, §4.8, §4.10, §4.11, §5 A4, §6 L6; the spec's round-3
     scenarios; this section and test plan section 6.
-12. [ ] Test writer, round 3 (skill `writing-tests`), on
+12. [x] Test writer, round 3 (skill `writing-tests`), on
     `feat/ttv-257-field-fixes` from the planner's commit: test plan section 6
     filled; a test per round-3 scenario, marked `{ todo: '<AC id>' }` and shown
     to fail at the planner's commit for its AC's reason; the round-2 test of
@@ -351,22 +351,50 @@ packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingS
 
 ### 6. Round 3: a live run is its track's work, tail holds named, unknown capacity
 
-Placeholders for the test writer (design §4.4.4, §4.6 item 6, §4.7.8, §4.7.9,
-§4.8, §4.11). Each row gets its test file and the rule behind its figures;
-figures are the spec's, hand-calculated there.
+Each row names its test files and the rule behind its figures; figures are the
+spec's, hand-calculated there and rechecked against the rule named here (lesson
+meta#531). A test marked `todo` fails at the planner's commit for the reason in
+the last column; the others pass there and guard the behaviour the change keeps.
+Command for one file: `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js`.
 
-| AC | scenario | test | rule behind the figures |
-|---|---|---|---|
-| AC-1, AC-2 | Two runs of one output are alive (background empty; penalties 0–2; piece 0 at 1.25 s with 2 running, piece 1 at 1.75 s with 1 running) | (test writer) | §4.4.4; §4.7.8 items 1–2 |
-| AC-1 | Background is only other outputs' runs (`["other", "other"]`, 0.5; penalties 0–6) | (test writer) | §4.4.4 |
-| AC-1 | A handoff of the picture does not hold the soundtrack's tail (both tails at 10 s; no tail hold; 14 s and 3 s at fa8e6a4d) | (test writer) | §4.4.4; §4.7.8 item 4 (L6) |
-| AC-1, AC-2 | boundaries: a live run ending inside the window releases its hold after its last piece and the main chain does not release it again; a new run after a run chain is admitted when that chain's last piece is made (`after`); a run reaching past the window releases its hold at the main chain's end; one live run alone gives today's times | (test writer) | §4.7.8 items 1–3 |
-| AC-L | A tail hold names the tail (`holdingBy`, `holdingTail`, no `holdingRun`; the exact line; `segment` null without ` from #`) | (test writer) | §4.7.9; §4.8 item 1 |
-| AC-L | boundaries: a window hold keeps `; run` and `; processor`; a tail source or delivery hold says the tail form without `; tail work`; a repeated line with another stage is said again | (test writer) | §4.7.9; §4.8 item 1 |
-| AC-L | The readiness line states what the processor model rests on (`effectiveSeconds` 1, `intrinsicSeconds` 0.64; `background`; `readingScope`; `readingsByScope`) | (test writer) | §4.6 item 6; §4.8 item 2 |
-| AC-4 | An unknown share of the machine is named (`leftKnown` null, `left` 1; `processor-allocation-unavailable`, term `capacity`; effective case answers; known 0.3) | (test writer) | §4.11 |
+Figures of the two scenarios that go through `ViewerRequests` with pieces are
+the spec's times 60: the near window is the output geometry's own
+`LOOKAHEAD_PAUSE_SECONDS` (120 s, `wire-outputs.js:233`), so a film whose tail
+starts after two pieces has pieces of 60 s, the reserve is one piece, and costs,
+shares and penalties are not times. At fa8e6a4d the tail-hold fixture gives the
+delay 660 s (11 s times 60) held by "audio #1" (the window's last piece), which
+confirms the figures.
 
-Fixtures changed (test writer lists them here): those that state a background
-with an output of a forecast track, and those whose `ProcessorBudget` stub has
-no `leftKnown`.
+| AC | scenario | test | rule behind the figures | fails at the planner's commit because |
+|---|---|---|---|---|
+| AC-1, AC-2 | Two runs of one output are alive (background empty; penalties 0–2; piece 0 at 1.25 s with 2 running, piece 1 at 1.75 s with 1 running) | `forecast-resources.test.js` (the times: delay 1.25 s, `intrinsicSeconds` 1.75); `run-admission-forecast.test.js` (round 2's test restated: `penaltyFor` asked for 0, 1, 2 others, `background` empty, delay 1.25 s) | §4.6 item 1: speed 1 / (p x (Σc + B)) = 1 / (1.25 x 1) = 0.8x for both chains; piece 0 at 1 / 0.8 = 1.25 s; piece 1 has 2 - 1.25 x 0.8 = 1 s left at 1 / 0.5 = 2x: 1.75 s; §4.7.8 items 1–2; §4.4.4 (penalties up to running 2 + tracks 1 - 1) | the second run is background and one chain (delay 0.5 s in the plain forecast, 1.5 s through the viewer; penalties asked for 0 and 1) |
+| AC-1 | Background is only other outputs' runs (`["other", "other"]`, 0.5; penalties 0–6) | `run-admission-forecast.test.js` | §4.4.4: running `[video, other, video, audio, other]` less the entries of tracks `video` and `audio`; 0.25 + 0.25 = 0.5; penalties up to 5 + 2 - 1 = 6 | `penaltyFor` asked for 0 to 4 |
+| AC-1 | A handoff of the picture does not hold the soundtrack's tail (both tails at 10 s; no tail hold; 14 s and 3 s at fa8e6a4d) | `run-admission-forecast.test.js` (through `ViewerRequests`, pieces of 60 s: the field's defect is the background built there); `forecast-resources.test.js` (plain values, background empty: guard, passes at the planner's commit) | §4.6 item 1: 0.75 / (1.25 x (0.1 + 0.5)) = 1x, both tails 10 s (600 s) end at 10 s; the film leaves 12 - 1 = 11 s (660 s); §4.4.4, §4.7.8 item 4. With the old background `[video]`: 0.75 / (1.5 x 0.7) = 0.7143x, 14 s, hold 3 s (180 s; measured at fa8e6a4d: 179.99999 s) | through the viewer: delay 180 s, the tail holds. Plain values: passes (no chain is built for runs of tail pieces) |
+| AC-1, AC-2 | boundaries: a live run ending inside the window releases its hold after its last piece and the main chain does not release it again; a new run after a run chain is admitted when that chain's last piece is made (`after`); a run reaching past the window releases its hold at the main chain's end; one live run alone gives today's times | `forecast-resources.test.js`: two runs of the soundtrack (holds 3 MB each, 10 MB allowance, the picture's run needs 5 MB, 4 free): both end at 1 s at 1 / (1 x (0.5 + 0.5)) = 1x, admitted at 1 s; a run for piece 1 admitted at max(1, 0.5) = 1 s, opening 2 s, made at 3.5 s; the run over all 4 pieces releases at 2 s (the tail's end at 2x), not 1 s; one run, 3 pieces, 0.5 s each | §4.7.8 items 1–3; §4.6 item 4; "no second release by the main chain" has no observable beside the memory times and is not tested alone | run-ending-inside: one chain gives 0.5 s. The other three pass (guards) |
+| AC-L | A tail hold names the tail (`holdingBy`, `holdingTail`, no `holdingRun`; the exact line; `segment` null without ` from #`) | `forecast-resources.test.js` (`holdingBy`, `holdingTail`; `segment` null with no `tailSegments`); `run-admission-forecast.test.js` (the exact line, pieces of 60 s: 660, 1440, 840, 720 s) | §4.6 item 1: 0.25 / (1 x 0.5) = 0.5x; tail work 14 - 2 = 12 s from 0 s to 24 s; §4.7.9: segment is the tail's first piece not made (2); delay 24 - (14 - 1) = 11 s | `holdingBy` has no `stage`, names piece 1 (the window's last) |
+| AC-L | boundaries: a window hold keeps `; run` and `; processor`; a tail source or delivery hold says the tail form without `; tail work`; a repeated line with another stage is said again | `forecast-resources.test.js` and `run-admission-forecast.test.js`: a window hold (soundtrack piece 1 not made, source at 0.5 s so its production holds) says `stage` window, `; run`, `; processor`, no `tail`. Not tested: the tail source or delivery hold (the fixture's link and sources do not make one hold) and the repeated line with another stage (its key is private to `ViewerRequests`; the reviewer reads it) | §4.7.9; §4.8 item 1 | `stage` missing |
+| AC-L | The readiness line states what the processor model rests on (`effectiveSeconds` 1, `intrinsicSeconds` 0.64; `background`; `readingScope`; `readingsByScope`) | `resource-schedule.test.js` (seconds, a copy-only interval adds neither, a zero rate adds nothing); `forecast-resources.test.js` (seconds through the forecast); `run-admission-forecast.test.js` (the line's `background`, `readingScope`, `readingsByScope`, seconds 1 / 1.28 effective) | §4.6 item 6: 1.28 s at 1.28x = 1 s effective, 1.28 s alone at 2x = 0.64 s intrinsic; §4.8 item 2: the newest reading with a scope names it (2x in `{video}`, 1.28x in `{audio, video}`, two of no scope: 1, 1, 2) | the fields are missing |
+| AC-4 | An unknown share of the machine is named (`leftKnown` null, `left` 1; `processor-allocation-unavailable`, term `capacity`; effective case answers; known 0.3) | `processor-budget.test.js` (`leftKnown`); `forecast-resources.test.js` (reason, term, the effective case answers: guards, the scheduler already does this); `run-admission-forecast.test.js` (`capacityShare` from `ViewerRequests`; known 0.3 is a guard) | §4.11; §2 item 1: an effective interval needs no capacity. The unavailable answer carries `capacityShare` null or no share (the tests accept both) | `leftKnown` is not a function; the viewer hands the forecast 1 |
 
+Fixtures changed (listed by the test writer):
+
+1. `support/viewer-forecast.js` (`pollForecast`): options `readings`, `availability`
+   (the whole machine, known, by default: the viewer now needs a known share),
+   `penalties`, `prices`, `penaltyCalls`, `made`, `pieceSeconds`, `audioOpen`;
+   `audio.readings`. `SESSION_ID` is exported.
+2. `helpers/manager.js`: option `availability` and `WHOLE_MACHINE`, passed by the
+   four files that forecast through a manager with no host load
+   (`readiness-browser-processing`, `speculative-hold`, `viewer-forecast-parity`,
+   `viewer-requests-request-demand`): with `capacityShare` from `leftKnown()` their
+   forecasts named an unknown capacity (18 tests of four files, checked by a temporary
+   `ViewerRequests` change, restored); their expectations are unchanged.
+3. `forecast-resources.test.js`: `trackOf` option `tailFrom` (the track's
+   `tailSegments`), `scene` option `resources.count` (penalty entries),
+   `capacityKnown` from the share.
+4. No fixture states a background with an output of a forecast track: none
+   changed for that.
+
+Round 2's test "two runs of one output alive count as the track and one
+background run" is replaced by "two runs of one output alive are the picture's
+work, not background" (marked `todo`): its premise, the second run as background,
+is what round 3 removes.

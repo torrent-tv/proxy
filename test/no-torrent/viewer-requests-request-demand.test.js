@@ -22,7 +22,7 @@ import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { logger } from "../../utils/logger.js";
-import { managerWithOwnStore } from "./helpers/manager.js";
+import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { demandReport, playlistPath, request, segmentPath, stream } from "./support/request-demand.js";
@@ -77,7 +77,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   Date.now = () => 1_800_000_000_000;
   logger.info = message => lines.push(String(message));
   // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
-  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 } });
+  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE });
   t.after(() => { Date.now = previousNow; logger.info = originalInfo; cleanup(); });
   manager.lookaheadSeconds = 120;
   const session = fakeSession(manager);

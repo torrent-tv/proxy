@@ -10,3 +10,6 @@ torrent-tv/meta#259 (the code of commit `fcac96b1`). Read by `test/no-torrent/fo
   `JSON.stringify` of both answers (two spaces) on the worktree at `3352f816`, whose `services/` equals `fcac96b1`'s.
 - Never regenerated to make a test pass: a change in these values is a change in what the forecast says.
 - The test compares an answer on the top-level keys of the recording only: a key the forecast gained after the recording (torrent-tv/meta#257) is not compared.
+- `holdingBy.stage` (`window` or `tail`, torrent-tv/meta#257 round 3) is a field added after the recording: the recording tests leave it out of the comparison
+  and a test of its own asserts it (`window` for `planned-above-the-tail`, whose hold is the delivery of near-window piece 0; `tail` for
+  `planned-above-and-inside-the-tail`, whose hold is the source of tail piece 4).

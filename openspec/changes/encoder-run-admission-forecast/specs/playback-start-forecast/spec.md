@@ -157,8 +157,8 @@ no bound it SHALL hold one segment.
   outside every live run; `copySplitAt` records its argument and answers as the
   real one would for `commonRanges` `[[0, 999999], [59500000, 59999999]]`:
   `{ headerBytes: 1500000, deferredBytes: 4000000, singleRange: false }`
-- **THEN** the tail has one run; `copySplitAt` was called with
-  `[{ sourceId: "source", first: 40000000, last: 43999999 }]`; the run costs
+- **THEN** the tail has one run; `copySplitAt` was called with one entry per
+  piece whose union is `[40000000, 43999999]`; the run costs
   1.5 s + max(5 s, 4 s) = 6.5 s and the tail's production finishes
   6.5 s + 4 s / 10 = 6.9 s after the track's previous production; the forecast
   stays unavailable with reason `tail-source-addresses-unavailable` (today's
@@ -210,8 +210,9 @@ unavailable reason above SHALL be logged once per change with track and segment.
 
 For a copied original input the forecast SHALL ask `copySplitAt` for the run's
 own bytes as a set: every range its pieces read, as stated, several per source,
-and the ranges of the pieces its stretch passes over (made, or with no work,
-between the run's first and last piece). `copySplitAt` SHALL unite them with the
+and the ranges of the pieces its stretch passes over (made, with no work, or,
+in the tail, held by a live run, between the run's first and last piece; the
+near window's run stops at a live run's piece, so none lies inside it there). `copySplitAt` SHALL unite them with the
 container's common ranges, as the container builds the input it hands to the
 run (`unionInclusive` of the common ranges and the stretch's range), and split
 the union (`copySplitOf`). The forecast SHALL NOT replace a piece's ranges by

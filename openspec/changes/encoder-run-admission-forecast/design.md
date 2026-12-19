@@ -117,6 +117,12 @@ median copy rate in bytes/ms; null when the rate is null.
 
 #### 3.2.1 Per-start header bytes: `EncodeInputs.copySplitAt(output, stretch)`
 
+Amended 2026-12-19 (§7, torrent-tv/meta#259): items 3 and 4 below describe one
+entry per run, the run's hull; `stretch` now holds one entry per registered
+range of the run's pieces and of the pieces its stretch passes over, several per
+source, and `copySplitAt` unites each source's entries with its common ranges
+(§7.2).
+
 Amended 2026-12-19 after review round 1 of PR #108 (§4). `headerBytes` and
 `singleRange` of the last resolved input are removed from `#terms`,
 `admissionOf`, `originalTermsOf`, `ViewerRequests.#runFactsOf` and
@@ -448,7 +454,8 @@ it.
 
 A stretch is one range, from its first piece's first own byte to its last
 piece's last (`#admitStretch` resolves `from` to `to` as one interval). The
-pieces a run's stretch passes over, made or with no work, between its first and
+pieces a run's stretch passes over, made, with no work or (tail only) held by a
+live run, between its first and
 last piece (`startOfRun`'s loop skips them, `tailRunsCost` filters them out)
 therefore enter the entries too: left out, a made piece between two pieces of
 one run splits the stretch into two ranges and the smaller is charged before

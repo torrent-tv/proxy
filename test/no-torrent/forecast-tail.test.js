@@ -394,16 +394,22 @@ test("the saved 3,600-second suffix counterexample stays at the first-piece comp
 // fixtures/tail-film-forecast.json.md): two tracks read one source up and down
 // the file, so the tail's unique pieces come in deadline order and not in address
 // order, with the torrent thread's plan above every one of them.
+//
+// The answer is compared on the keys of the recording, at the top level: a key the
+// forecast gained after the recording (torrent-tv/meta#257 adds `resourceAllocation`,
+// `capacityShare`, `capacityKnown` and `penaltyMeasured`) is not compared, and any
+// change in a recorded value still fails.
 const recordedTailFilm = JSON.parse(readFileSync(new URL("./fixtures/tail-film-forecast.json", import.meta.url), "utf8"));
+const onRecordedKeys = (answer, recorded) => Object.fromEntries(Object.keys(recorded).map(key => [key, answer[key]]));
 
 test("a source with planned arrivals above its tail, read by two tracks in different orders, gives the forecast it gave before the arrival index",
   () => {
-    assert.deepStrictEqual(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })),
-      recordedTailFilm["planned-above-the-tail"]);
+    const recorded = recordedTailFilm["planned-above-the-tail"];
+    assert.deepStrictEqual(onRecordedKeys(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })), recorded), recorded);
   });
 
 test("the same source with planned arrivals inside the tail as well gives the forecast it gave before the arrival index",
   () => {
-    assert.deepStrictEqual(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })),
-      recordedTailFilm["planned-above-and-inside-the-tail"]);
+    const recorded = recordedTailFilm["planned-above-and-inside-the-tail"];
+    assert.deepStrictEqual(onRecordedKeys(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })), recorded), recorded);
   });

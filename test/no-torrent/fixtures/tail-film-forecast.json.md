@@ -9,3 +9,4 @@ torrent-tv/meta#259 (the code of commit `fcac96b1`). Read by `test/no-torrent/fo
 - Made with `node --require ./test/no-torrent/support/refuse-torrent.cjs <script>` where the script printed
   `JSON.stringify` of both answers (two spaces) on the worktree at `3352f816`, whose `services/` equals `fcac96b1`'s.
 - Never regenerated to make a test pass: a change in these values is a change in what the forecast says.
+- The test compares an answer on the top-level keys of the recording only: a key the forecast gained after the recording (torrent-tv/meta#257) is not compared.

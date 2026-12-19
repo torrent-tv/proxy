@@ -158,7 +158,7 @@ Branch `feat/ttv-257-field-fixes-r2` from 392e8f80.
     is told); the spec's scenarios "A suspended run of a track's output is
     named, not scheduled" and "A tail hold is the wait the encode orchestrator
     is told"; this section and test plan section 7.
-18. [ ] Test writer (skill `writing-tests`), from the planner's commit: test plan
+18. [x] Test writer (skill `writing-tests`), from the planner's commit: test plan
     section 7 filled; a test per row, in `forecast-resources.test.js` and
     `run-admission-forecast.test.js`. Finding 3 (`holdingTail` in the page's
     answer) is the one row expected to fail at 392e8f80, marked
@@ -433,12 +433,12 @@ is what round 3 removes.
 
 ### 7. Round 3, review round 1: a suspended run, a tail hold's wait, the page's answer
 
-Placeholder rows; the test writer fills them (task 18). Figures are the spec's;
-the first row's answer was measured by the planner with `predictPlaybackReadiness`
-on plain values at 392e8f80 (design §4.7.8 item 5).
+Figures are the spec's; the first row's answer was measured by the planner with
+`predictPlaybackReadiness` on plain values at 392e8f80 (design §4.7.8 item 5) and
+rechecked by the tests.
 
 | AC | scenario | test | rule behind the figures | fails at 392e8f80 because |
 |---|---|---|---|---|
-| AC-1 | A suspended run of a track's output is named, not scheduled (`encoder-run-stopped`, video #1; the same with a third piece; run A suspended: #0) | `forecast-resources.test.js` | §4.7.8 item 5: a run chain stops at its first piece to make when its run's state is `"stopped"` (`playback-readiness.js:2123`), before any resource; penalties 0..1 (running 1 + tracks 1 − 1) | it passes: a guard against a change that schedules a suspended run |
-| AC-L | A tail hold is the wait the encode orchestrator is told (`{ address: "audio", index: 2 }`; no mapped piece: index null) | `run-admission-forecast.test.js` (host `noteViewerWaiting` recorded, pieces of 60 s as in section 6) | §4.12; §4.7.9: `segment` is the tail's first piece not made | it passes: a guard |
-| AC-L | The same: `holdingTail` and `holdingRun` are not in the page's answer | `run-admission-forecast.test.js` | §4.10 step 6, finding 3; proposal "Impact": no contract with the browser changes | `holdingTail` is in the answer (`ViewerRequests.js:1370–1371` deletes only `holdingRun`) |
+| AC-1 | A suspended run of a track's output is named, not scheduled (`encoder-run-stopped`, video #1; the same with a third piece; run A suspended: #0) | `forecast-resources.test.js`, three tests (pieces [1, 2] and [1, 2, 1], cost 0.5, penalty 1.25 for one other, table of 2 entries) | §4.7.8 item 5: a run chain stops at its first piece to make when its run's state is `"stopped"` (`playback-readiness.js:2123`), before any resource; the table is running 1 + tracks 1 - 1 = 0..1 others, so scheduling run B would need 2 others | it passes: a guard (mutated: the check removed, 5 tests fail) |
+| AC-L | A tail hold is the wait the encode orchestrator is told (`{ address: audio, index: 2 }`) | `run-admission-forecast.test.js` (host `noteViewerWaiting` recorded, pieces of 60 s as in section 6) | §4.12; §4.7.9: `segment` is the tail's first piece not made | it passes: a guard (mutated: tail piece - 1, or no tail wait: the test fails). The `index` null case for no mapped piece is not tested here: the manager's geometry always lists the tail's pieces, so the fixture cannot map none; `noteViewerWaiting` reading a non-integer as no wait is `EncodeOrchestrator.js:686–690` |
+| AC-L | The same: `holdingTail` and `holdingRun` are not in the page's answer | `run-admission-forecast.test.js` | §4.10 step 6, finding 3; proposal "Impact": no contract with the browser changes | `holdingTail` is in the answer (`ViewerRequests.js:1370–1371` deletes only `holdingRun`); marked `todo` |

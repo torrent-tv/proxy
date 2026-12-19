@@ -48,9 +48,7 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
   try {
     for (const source of sources) {
       const { ranges } = source.input;
-      const largest = ranges.reduce((best, range, index) =>
-        range[1] - range[0] > ranges[best][1] - ranges[best][0] ? index : best, 0);
-      const deferred = !files.has(source.fileIndex) && ranges.length > 1 ? largest : -1;
+      const deferred = !files.has(source.fileIndex) && ranges.length > 1 ? largestRangeOf(ranges) : -1;
       const first = ranges.filter((_, index) => index !== deferred);
       const buffers = await read(source, first);
       if (buffers === null) return { kind: "needs-bytes", sourceKey: source.sourceKey, fileIndex: source.fileIndex, ranges };
@@ -232,6 +230,35 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
   } finally {
     if (!retained) releaseBudget();
   }
+}
+
+/**
+ * The place of the range an input defers past its answer: the largest, the
+ * first of equal ones. The stretch of film is that range when the input has
+ * several.
+ *
+ * @param {Array<[number, number]>} ranges - One source's inclusive, disjoint ranges.
+ * @returns {number}
+ */
+function largestRangeOf(ranges) {
+  return ranges.reduce((best, range, index) =>
+    range[1] - range[0] > ranges[best][1] - ranges[best][0] ? index : best, 0);
+}
+
+/**
+ * How one source's copy divides at the answer: with several ranges the largest
+ * is copied while the run opens and the rest before the answer; with one range
+ * all of it is copied before. `admitOriginalInput` and the start forecast take
+ * the rule from here, so it has one owner.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive, disjoint.
+ * @returns {{ beforeAnswerBytes: number, deferredBytes: number }}
+ */
+export function copySplitOf(ranges) {
+  const total = ranges.reduce((sum, [first, last]) => sum + last - first + 1, 0);
+  if (ranges.length < 2) return { beforeAnswerBytes: total, deferredBytes: 0 };
+  const [first, last] = ranges[largestRangeOf(ranges)];
+  return { beforeAnswerBytes: total - (last - first + 1), deferredBytes: last - first + 1 };
 }
 
 /** The bytes an original input of these sources holds once copied. */

@@ -1074,8 +1074,11 @@ export class ViewerRequests {
         })) : [],
         // What a run's start costs this output, the runs it has and what
         // remains of each, and what its input says of admission and copy: the
-        // forecast schedules each run from these (`startOfRun`).
-        ...this.#runFactsOf(output, encoderCaptureValid ? liveRuns : [], now),
+        // forecast schedules each run from these (`startOfRun`). The runs are
+        // built whatever the rate's capture: a run's opening and copy are facts
+        // of the run, and a cold start, with the rate still a projection, is
+        // when a run is opening.
+        ...this.#runFactsOf(output, liveRuns, now),
         bitsPerMediaSecond: Number.isFinite(observedMbps) && observedMbps > 0 ? observedMbps * 1_000_000 :
           this.#host.initialOutputBitsPerMediaSecondOf?.(output) ?? 0,
         durationSeconds: output.timeline?.publishedStartOf(output.timeline.segmentCount) ?? session.file.durationSeconds,
@@ -1321,13 +1324,13 @@ export class ViewerRequests {
    * memory, in the output's media seconds. A term nobody measured is null.
    *
    * @param {object} output
-   * @param {object[]} liveRuns - Runs whose progress carries a valid capture.
+   * @param {object[]} liveRuns
    * @param {number} now - Milliseconds.
    * @returns {{ openSeconds: number | null, runs: object[], input: object }}
    */
   #runFactsOf(output, liveRuns, now) {
     const openSeconds = this.#host.openSecondsOf?.(output) ?? null;
-    const input = this.#host.admissionOf?.(output) ?? { path: null, headerBytes: null, singleRange: null,
+    const input = this.#host.admissionOf?.(output) ?? { path: null, copySplitAt: null,
       copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] };
     const startOf = index => output.timeline?.publishedStartOf?.(index);
     const stretchOf = ({ from, to }) => ({ start: startOf(from),

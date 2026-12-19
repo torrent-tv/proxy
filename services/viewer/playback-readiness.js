@@ -703,10 +703,12 @@ export function predictPlaybackReadiness(input = {}) {
     let productionStartAt = Math.max(trackFinish[trackIndex], sourceArrivalAt);
     if (!job.produced && encodeWork > 0) {
       const scheduled = startOfRun({ jobs, position, facts: runFacts[trackIndex], cursor: runCursors[trackIndex],
-        trackFinish: trackFinish[trackIndex] });
+        trackFinish: trackFinish[trackIndex],
+        rangesOf: piece => pieceSourceRanges(piece, track.sourceIds, sourceState, duration) });
       if (scheduled.reason) {
         return { ...result(false, null, buffered, reserve, null, scheduled.reason, preparedSegments),
-          unavailableRun: { trackId: track.id, segmentIndex: segment.index } };
+          unavailableRun: { trackId: track.id, segmentIndex: segment.index,
+            ...(scheduled.term ? { term: scheduled.term } : {}) } };
       }
       ({ productionStartAt, terms } = scheduled);
     }
@@ -1431,7 +1433,10 @@ function tailWorkOf({ trackState, runFacts, sourceState, duration, trackFinish, 
     let productionStart = trackFinish[trackIndex];
     if (work > 0) {
       const cost = tailRunsCost({ state, facts: runFacts[trackIndex], sourceState, duration, tailStart, trackFinish: productionStart });
-      if (cost.reason) return { reason: cost.reason, unavailableRun: { trackId: track.id, segmentIndex: cost.segmentIndex } };
+      if (cost.reason) {
+        return { reason: cost.reason, unavailableRun: { trackId: track.id, segmentIndex: cost.segmentIndex,
+          ...(cost.term ? { term: cost.term } : {}) } };
+      }
       productionStart = cost.productionStartAt;
     }
     const finishedAt = work > 0 ? processing.finish(work, productionStart) : trackFinish[trackIndex];
@@ -1571,6 +1576,9 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
 const NO_RUN_TERMS = Object.freeze({ state: null, admissionAt: null, headerCopySeconds: null, openSeconds: 0,
   stretchCopySeconds: null });
 
+/** The copy of a run cannot be split: the container's layout is not known. */
+const NO_COPY_SPLIT = Object.freeze({ reason: "copy-service-unavailable", term: "header-bytes" });
+
 const INPUT_PATHS = new Set(["packets", "original-copy", "original-file"]);
 
 /**
@@ -1586,8 +1594,8 @@ function runFactsOf(track) {
   const positive = value => Number.isFinite(value) && value > 0 ? value : null;
   const spans = list => (Array.isArray(list) ? list : []).filter(span => Number.isFinite(span?.start) && span.end > span.start);
   return { openSeconds: known(track.openSeconds), runs: spans(track.runs),
-    input: { path: INPUT_PATHS.has(input.path) ? input.path : null, headerBytes: known(input.headerBytes),
-      singleRange: typeof input.singleRange === "boolean" ? input.singleRange : null,
+    input: { path: INPUT_PATHS.has(input.path) ? input.path : null,
+      copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null,
       copyBytesPerSecond: positive(input.copyBytesPerSecond), stretchBytes: positive(input.stretchBytes),
       prepared: spans(input.prepared), pendingMemory: spans(input.pendingMemory) } };
 }
@@ -1615,6 +1623,66 @@ function sourceBytesOf(segment, estimatedSourceBytes) {
 }
 
 /**
+ * The bytes of each source a piece reads, inclusive: the ranges its source
+ * inputs name, or, where none are mapped, the range its media times give at
+ * the file's density. Used to ask where a run's stretch lies, never as bytes
+ * held or arrived.
+ *
+ * @param {object} piece
+ * @param {string[]} sourceIds - The track's sources.
+ * @param {Map<string, { source: object }>} sourceState
+ * @param {number} duration
+ * @returns {Map<string, [number, number]>}
+ */
+function pieceSourceRanges(piece, sourceIds, sourceState, duration) {
+  const ranges = new Map();
+  const add = (sourceId, first, last) => {
+    const known = ranges.get(sourceId);
+    if (known) { known[0] = Math.min(known[0], first); known[1] = Math.max(known[1], last); }
+    else ranges.set(sourceId, [first, last]);
+  };
+  if (Array.isArray(piece.sourceInputs)) {
+    for (const input of piece.sourceInputs) {
+      for (const range of Array.isArray(input?.ranges) ? input.ranges : []) {
+        if (Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start) {
+          add(input.sourceId, range.start, range.end - 1);
+        }
+      }
+    }
+  } else {
+    for (const sourceId of sourceIds ?? []) {
+      const source = sourceState.get(sourceId)?.source;
+      const range = source ? estimatedSourceRange(source, piece.startSeconds, piece.endSeconds, duration) : null;
+      if (range) add(sourceId, range.first, range.last);
+    }
+  }
+  return ranges;
+}
+
+/**
+ * How the copy of a run over these pieces divides at its answer, asked of the
+ * input for the run's own bytes, or null where that is not known.
+ *
+ * @param {{ copySplitAt: Function }} input
+ * @param {object[]} pieces
+ * @param {(piece: object) => Map<string, [number, number]>} rangesOf
+ * @returns {{ headerBytes: number, deferredBytes: number } | null}
+ */
+function splitOfRun(input, pieces, rangesOf) {
+  const merged = new Map();
+  for (const piece of pieces) {
+    for (const [sourceId, [first, last]] of rangesOf(piece)) {
+      const known = merged.get(sourceId);
+      if (known) { known[0] = Math.min(known[0], first); known[1] = Math.max(known[1], last); }
+      else merged.set(sourceId, [first, last]);
+    }
+  }
+  if (merged.size === 0) return null;
+  const split = input.copySplitAt([...merged].map(([sourceId, [first, last]]) => ({ sourceId, first, last })));
+  return Number.isFinite(split?.headerBytes) && Number.isFinite(split?.deferredBytes) ? split : null;
+}
+
+/**
  * When the run that makes a piece starts to produce it, and what that run
  * charged: the answer for a piece of a live run, a prepared stretch, or a run
  * to be admitted, or the reason it cannot be said.
@@ -1625,9 +1693,10 @@ function sourceBytesOf(segment, estimatedSourceBytes) {
  * @param {ReturnType<typeof runFactsOf>} params.facts - Its track's runs and input.
  * @param {{ prepared: object | null, terms: object | null }} params.cursor - The prepared stretch the track last used.
  * @param {number} params.trackFinish - When the track's previous piece is made.
- * @returns {{ productionStartAt: number, terms: object } | { reason: string }}
+ * @param {(piece: object) => Map<string, [number, number]>} params.rangesOf - The bytes of each source a piece reads.
+ * @returns {{ productionStartAt: number, terms: object } | { reason: string, term?: string }}
  */
-function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
+function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf }) {
   const job = jobs[position];
   const { input, openSeconds } = facts;
   const at = job.segment.startSeconds;
@@ -1661,9 +1730,8 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
   if (input.path === null) return { reason: "encoder-input-path-unknown" };
   if (openSeconds === null) return { reason: "run-open-unavailable" };
   const copied = input.path === "original-copy";
-  if (copied && (input.copyBytesPerSecond === null || input.headerBytes === null || input.singleRange === null)) {
-    return { reason: "copy-service-unavailable" };
-  }
+  if (copied && input.copyBytesPerSecond === null) return { reason: "copy-service-unavailable" };
+  if (copied && input.copySplitAt === null) return NO_COPY_SPLIT;
   // A new run, admitted when its piece's bytes are held and the track is free.
   // Its stretch: the pieces after it whose bytes are held by then, within the
   // stretch bound; a packet run has no end, and with no bound known the run
@@ -1672,6 +1740,7 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
   const terms = { state: "new", admissionAt: admitAt, headerCopySeconds: 0, openSeconds, stretchCopySeconds: 0 };
   const limit = input.path === "packets" ? Number.POSITIVE_INFINITY : input.stretchBytes;
   let stretchBytes = job.copyBytes;
+  const pieces = [job.segment];
   for (let next = position + 1; limit !== null && next < jobs.length; next += 1) {
     const candidate = jobs[next];
     if (candidate.trackIndex !== job.trackIndex || candidate.produced || candidate.encodeWork === 0) continue;
@@ -1681,17 +1750,16 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
       facts.runs.some(placed) || input.prepared.some(placed) || input.pendingMemory.some(placed)) break;
     candidate.stretch = terms;
     stretchBytes += candidate.copyBytes;
+    pieces.push(candidate.segment);
   }
   if (copied) {
-    const rate = input.copyBytesPerSecond;
     // Every range but the largest is copied before the answer; the largest, the
-    // stretch of film, while the run opens. A source with one range is copied
-    // whole before the answer.
-    if (input.singleRange) terms.headerCopySeconds = stretchBytes / rate;
-    else {
-      terms.headerCopySeconds = input.headerBytes / rate;
-      terms.stretchCopySeconds = stretchBytes / rate;
-    }
+    // stretch of film, while the run opens: split for this run's own bytes,
+    // which the container's common ranges can touch or leave out.
+    const split = splitOfRun(input, pieces, rangesOf);
+    if (!split) return NO_COPY_SPLIT;
+    terms.headerCopySeconds = split.headerBytes / input.copyBytesPerSecond;
+    terms.stretchCopySeconds = split.deferredBytes / input.copyBytesPerSecond;
   }
   return { productionStartAt: admitAt + terms.headerCopySeconds + Math.max(openSeconds, terms.stretchCopySeconds), terms };
 }
@@ -1711,7 +1779,7 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
  * @param {number} params.duration
  * @param {number} params.tailStart
  * @param {number} params.trackFinish - When the track's previous piece is made.
- * @returns {{ productionStartAt: number } | { reason: string, segmentIndex: number | null }}
+ * @returns {{ productionStartAt: number } | { reason: string, term?: string, segmentIndex: number | null }}
  */
 function tailRunsCost({ state, facts, sourceState, duration, tailStart, trackFinish }) {
   const { input, openSeconds } = facts;
@@ -1729,14 +1797,13 @@ function tailRunsCost({ state, facts, sourceState, duration, tailStart, trackFin
     startAt = Math.max(startAt, live.openingRemainingSeconds, live.copyRemainingSeconds);
   }
   const outside = pieces.length > 0 ? pieces.filter(piece => !facts.runs.some(span => holds(span, piece.startSeconds)))
-    : live ? [] : [{ startSeconds: first, sourceInputs: null }];
+    : live ? [] : [{ startSeconds: first, endSeconds: state.tailEndSeconds, sourceInputs: null }];
   if (outside.length === 0) return { productionStartAt: startAt };
   if (input.path === null) return { reason: "encoder-input-path-unknown", segmentIndex };
   if (openSeconds === null) return { reason: "run-open-unavailable", segmentIndex };
   const copied = input.path === "original-copy";
-  if (copied && (input.copyBytesPerSecond === null || input.headerBytes === null || input.singleRange === null)) {
-    return { reason: "copy-service-unavailable", segmentIndex };
-  }
+  if (copied && input.copyBytesPerSecond === null) return { reason: "copy-service-unavailable", segmentIndex };
+  if (copied && input.copySplitAt === null) return { ...NO_COPY_SPLIT, segmentIndex };
   // Bytes each piece copies: those its source inputs name; where none are
   // mapped, the file's density over the piece, shared by the pieces.
   const mapped = outside.map(piece => sourceBytesOf(piece, NO_SOURCE_BYTES));
@@ -1751,19 +1818,24 @@ function tailRunsCost({ state, facts, sourceState, duration, tailStart, trackFin
   const runs = [];
   outside.forEach((piece, place) => {
     const current = runs.at(-1);
-    if (current && limit !== null && current.bytes + bytes[place] <= limit) current.bytes += bytes[place];
-    else runs.push({ bytes: bytes[place] });
+    if (current && limit !== null && current.bytes + bytes[place] <= limit) {
+      current.bytes += bytes[place];
+      current.pieces.push(piece);
+    } else runs.push({ bytes: bytes[place], pieces: [piece] });
   });
+  const rangesOf = piece => pieceSourceRanges(piece, state.track.sourceIds, sourceState, duration);
   for (const run of runs) {
     let header = 0;
     let stretch = 0;
     if (copied) {
-      const rate = input.copyBytesPerSecond;
-      if (input.singleRange) header = run.bytes / rate;
-      else {
-        header = input.headerBytes / rate;
-        stretch = run.bytes / rate;
-      }
+      // Where the run lies decides which of the container's common ranges its
+      // own range touches: asked for the run's own bytes, as a run of the near
+      // window is. A run of unmapped pieces takes its range from the file's
+      // density over its media times.
+      const split = splitOfRun(input, run.pieces, rangesOf);
+      if (!split) return { ...NO_COPY_SPLIT, segmentIndex: run.pieces[0].index ?? segmentIndex };
+      header = split.headerBytes / input.copyBytesPerSecond;
+      stretch = split.deferredBytes / input.copyBytesPerSecond;
     }
     startAt += header + Math.max(openSeconds, stretch);
   }
@@ -2074,14 +2146,48 @@ function numericCoverage(ranges) {
 }
 
 /**
+ * Bytes of a source per second of media: the one stated, else the file's length
+ * over the film's duration; 0 when neither is known.
+ *
+ * @param {{ bytesPerMediaSecond?: number, fileLength?: number }} source
+ * @param {number} durationSeconds
+ * @returns {number}
+ */
+function sourceDensityOf(source, durationSeconds) {
+  const fileLength = Number(source.fileLength);
+  return Number(source.bytesPerMediaSecond) > 0 ? Number(source.bytesPerMediaSecond)
+    : fileLength > 0 && durationSeconds > 0 ? fileLength / durationSeconds : 0;
+}
+
+/**
+ * The range of a source that media seconds `fromSeconds` to `toSeconds` lie in
+ * at the density the tail is priced at, inclusive. It places a run's stretch to
+ * tell which of the container's common ranges it touches; the bytes in it are
+ * not held, arrived or asked for.
+ *
+ * @param {{ bytesPerMediaSecond?: number, fileLength?: number }} source
+ * @param {number} fromSeconds
+ * @param {number} toSeconds
+ * @param {number} durationSeconds
+ * @returns {{ first: number, last: number } | null}
+ */
+function estimatedSourceRange(source, fromSeconds, toSeconds, durationSeconds) {
+  const density = sourceDensityOf(source, durationSeconds);
+  if (!(density > 0) || !(toSeconds > fromSeconds)) return null;
+  const fileLength = Number(source.fileLength);
+  const first = Math.floor(density * Math.max(0, fromSeconds));
+  const last = Math.min(fileLength > 0 ? fileLength : Number.POSITIVE_INFINITY, Math.ceil(density * toSeconds)) - 1;
+  return last >= first ? { first, last } : null;
+}
+
+/**
  * Estimate download work without claiming an address or held byte. The whole
  * file's measured density, reduced by the held fraction, prices unresolved
  * intervals and the aggregate suffix.
  */
 function estimateUnmappedSourceBytes(source, mediaSeconds, durationSeconds, coverage = null, from = 0) {
   const fileLength = Number(source.fileLength);
-  const density = Number(source.bytesPerMediaSecond) > 0 ? Number(source.bytesPerMediaSecond)
-    : fileLength > 0 && durationSeconds > 0 ? fileLength / durationSeconds : 0;
+  const density = sourceDensityOf(source, durationSeconds);
   if (!(density > 0) || !(mediaSeconds > 0)) return null;
   const heldRanges = coverage ?? source.residence;
   if (!(fileLength > 0) || !Array.isArray(heldRanges)) return density * mediaSeconds;

@@ -220,7 +220,6 @@ test("the private key appears in no tunnel message, header or log line of a conn
   const holder = {};
   const started = startClient(t, server, {
     identity,
-    name: "a proxy",
     baseUrl: "http://203.0.113.5:8080",
     onConnect: () => { holder.client?.sendEndpoint({ externalIp: null, externalPort: 1, protocol: "tcp" }); }
   });

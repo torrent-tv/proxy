@@ -65,7 +65,6 @@ test("a move opens a second connection and answers each request where it arrived
     serverUrl: registry.url,
     proxyId: "p1",
     token: "t",
-    name: "Кухня",
     baseUrl: "http://192.168.1.5:9090",
     onLog: (line) => lines.push(line),
     onCanServeRequest: () => ({ copy: [1080], transcode: [] }),
@@ -81,7 +80,6 @@ test("a move opens a second connection and answers each request where it arrived
   client.connect();
   await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the first connection");
   const [old] = registry.accepted;
-  assert.equal(decodeURIComponent(old.headers["x-proxy-name"]), "Кухня");
   assert.equal(old.headers["x-proxy-base-url"], "http://192.168.1.5:9090");
   assert.equal(old.headers["x-proxy-follows-moves"], "1");
 
@@ -110,6 +108,56 @@ test("a move opens a second connection and answers each request where it arrived
   await until(() => lines.some((line) => line.includes("Tunnel handed over")), "the handover");
   assert.equal(lines.filter((line) => line.includes("Reconnecting in")).length, 0, lines.join("\n"));
   assert.equal(registry.accepted.length, 2);
+});
+
+test("the first connection carries no display name and keeps the other identifying headers", { todo: "AC-1" }, async (t) => {
+  const registry = await startRegistry();
+  const client = createTunnelClient({
+    serverUrl: registry.url,
+    proxyId: "p1",
+    token: "t",
+    baseUrl: "http://192.168.1.5:9090",
+    onLog: () => {},
+    connectionLifetimeMs: 60_000
+  });
+  t.after(async () => {
+    client.disconnect();
+    await registry.close();
+  });
+
+  client.connect();
+  await until(() => registry.accepted.length === 1, "the first connection");
+  const { headers } = registry.accepted[0];
+
+  assert.equal("x-proxy-name" in headers, false, `x-proxy-name arrived as ${JSON.stringify(headers["x-proxy-name"])}`);
+  assert.equal(headers["x-proxy-id"], "p1");
+  assert.equal(headers["x-proxy-token"], "t");
+  assert.equal(headers["x-proxy-base-url"], "http://192.168.1.5:9090");
+  assert.equal(headers["x-proxy-follows-moves"], "1");
+});
+
+test("the connection opened after server-moving carries no display name either", { todo: "AC-1" }, async (t) => {
+  const registry = await startRegistry();
+  const client = createTunnelClient({
+    serverUrl: registry.url,
+    proxyId: "p1",
+    token: "t",
+    baseUrl: "http://192.168.1.5:9090",
+    onLog: () => {},
+    connectionLifetimeMs: 60_000
+  });
+  t.after(async () => {
+    client.disconnect();
+    await registry.close();
+  });
+
+  client.connect();
+  await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the first connection");
+  registry.accepted[0].socket.send(JSON.stringify({ type: "server-moving" }));
+  await until(() => registry.accepted.length === 2, "the renewal connection");
+
+  assert.equal("x-proxy-name" in registry.accepted[1].headers, false);
+  assert.equal(registry.accepted[1].headers["x-proxy-id"], "p1");
 });
 
 test("a move whose new connection is refused keeps the old one carrying the tunnel", async (t) => {

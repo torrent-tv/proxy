@@ -14,58 +14,137 @@ element(0xe0, Buffer.concat([uintElement(0xb0, 720), uintElement(0xba, 480)])), 
 element(0x63a2, codecPrivate)]))`. A test that fails on `origin/main` is marked `todo` with its AC id
 of meta#520. Every test file runs under `refuse-torrent.cjs`.
 
-- [ ] 1.1 `test/no-torrent/matroska-picture-rate.test.js`, AC-2 and AC-3: the spec's Matroska
+- [x] 1.1 `test/no-torrent/matroska-picture-rate.test.js`, AC-2 and AC-3: the spec's Matroska
   scenarios, each through `readTracks()`; the MPEG-2 header case also with a sequence extension
   whose rate extensions are not 0 (`frame_rate_extension_n` 1, `_d` 0: twice the code's rate);
   a 720x480 MPEG-2 header with `frame_rate_code` 4 and `DefaultDuration` 41708333 (header wins,
   30000/1001); a `CodecPrivate` without a start code, and a truncated one, with and without
   `DefaultDuration`; an audio track with `DefaultDuration` keeps no `fps`.
-- [ ] 1.2 `test/no-torrent/mp4-fragment-picture-rate.test.js`, AC-4: the spec's fragmented MP4
+- [x] 1.2 `test/no-torrent/mp4-fragment-picture-rate.test.js`, AC-4: the spec's fragmented MP4
   scenario and its zero case; an `avc1` fragmented track with a fixed SPS rate keeps the SPS rate;
   a progressive MP4 keeps its `stts` rate (no marker).
-- [ ] 1.3 `test/no-torrent/picture-rate-prices-decode.test.js`, AC-5: Matroska bytes of the Laputa
+- [x] 1.3 `test/no-torrent/picture-rate-prices-decode.test.js`, AC-5: Matroska bytes of the Laputa
   shape (720x480 `V_MPEG2`, `DefaultDuration` 41708333, an AC-3 track) through `readTracks`,
   `playbackDeclarations` (`media.bitrateKbps` 7603) and `sourceDecodeCharacteristics`:
   `megapixelsPerSecond` 720·480·(1e9/41708333)/1e6; `EncodeCost.loadForCandidate` for a 360x240
   libx264 ultrafast candidate on a fake host (benchmark measured at 360x240, decode model
   `{ pixelTerm: 0.001439, bitrateTerm: 0.005817, constantTerm: 0 }`) gives `costSec > 0`.
-- [ ] 1.4 `test/no-torrent/unpriced-decode.test.js`, AC-6: `canSustainOutput` answers for a
+- [x] 1.4 `test/no-torrent/unpriced-decode.test.js`, AC-6: `canSustainOutput` answers for a
   calibrated host with no decode model, and with a model and no source (`missingDecode`
   `["frame rate"]`): `sustainable` false and the two reasons of the spec; `benchmark` null stays
   `{ speed: null, sustainable: true }`; an observation prices as before (no marker);
   `decideOutputFormat` for a 720x480 source with no `fps` refuses with the spec's reason and
   `bound` `machine`, and, with no serving outputs, its `machineAdmission` fake is never called; `missingDecodeInputs` for
   each missing field and for none.
-- [ ] 1.5 `test/no-torrent/decode-cost.test.js`, "an observation prices a host whose clips were
+- [x] 1.5 `test/no-torrent/decode-cost.test.js`, "an observation prices a host whose clips were
   never fitted": the first assertion (`{ speed: null, sustainable: true }`) becomes the AC-6 answer
   for a host with no decode model. Search every test for other assertions of `sustainable: true`
   on a calibrated host with an unpriced decode and change each the same way, listing them in the
-  commit body.
-- [ ] 1.6 `test/no-torrent/picture-rate-log.test.js`, AC-7: the plan line through
+  commit body: `decode-cost` (the first assertion) and, in `rate-control-in-the-output`, the cases
+  "an unfinished output beyond machine capacity does not prevent a viable requested encode" and "a
+  speed setting named in the request is the one given, and only where it was measured at that size",
+  which asked a calibrated host with no decode price for an output and now price it from an
+  observed decode cost of 0.001 s per second.
+- [x] 1.6 `test/no-torrent/picture-rate-log.test.js`, AC-7: the plan line through
   `createPlaybackPlanner` with a fake `readDeclarations` and a recording logger (the line with a
   rate, without a rate, with no video track); the encode-choice line through `EncodeCost` with a
   recording logger, priced by the model and unpriced.
-- [ ] 1.7 Mutation testing of these new and changed tests by the test writer only: hand mutants of
+- [x] 1.7 Mutation testing of these new and changed tests by the test writer only: hand mutants of
   a throwaway reference implementation, none committed.
 
 ### Test plan
 
-Command for one file (never the whole suite; owner's rule): `timeout 300 node --require
-./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<file>`. Lint:
-`npx biome lint <files>`. The repository's exit command is `npm test`; the implementer runs it
-after the code commit, under `timeout 900` (`TEST_LIMIT_SECONDS`, `scripts/check.sh:46`).
-
-1. Scope: `MatroskaContainer.js`, `Mp4Container.js`, `SourceFile.js`, `hwaccel.js`,
-   `output-format.js`, `EncodeCost.js`, `playback-planner.js`; the existing tests of each changed
-   file run unchanged except 1.5: `matroska-track-readings`, `container-media-info`,
-   `track-start-record-mp4`, `mp4-fragmented-local`, `decode-cost`, `concurrent-cost`,
-   `local-encoding-data`, `output-speed`, `rate-control-in-the-output`, `encode-plan-road`,
-   `playback-declarations`.
-2. Depth: high for AC-2, AC-5 and AC-6 (the field failure and the refusal); medium for AC-3, AC-4
-   and AC-7. Torrent startup: none; every byte reader is a function over a `Buffer`, the host and
-   logger are fakes.
-3. Exit: each `todo` test fails on `origin/main` for its AC's reason (`fps` null, a refusal with the
-   old reason, the old log text); `npm test` in proxy passes after 2.
+1. Scope and risk.
+   1. In scope, with the tests of each: `MatroskaContainer.js` (`matroska-picture-rate`),
+      `Mp4Container.js` (`mp4-fragment-picture-rate`), `SourceFile.js` (`unpriced-decode`:
+      `missingDecodeInputs`, `sourceDecodeCharacteristics`), `hwaccel.js` (`unpriced-decode`,
+      `decode-cost`), `output-format.js` (`unpriced-decode`), `EncodeCost.js`
+      (`picture-rate-prices-decode`, `picture-rate-log`), `playback-planner.js`
+      (`picture-rate-log`). The chain from the file's bytes to a priced candidate is
+      `picture-rate-prices-decode`.
+   2. Existing tests of the changed files run unchanged except 1.5: `matroska-track-readings`,
+      `container-media-info`, `track-start-record-mp4`, `mp4-fragmented-local`, `concurrent-cost`,
+      `local-encoding-data`, `output-speed`, `encode-plan-road`, `playback-declarations`,
+      `encode-cost`, `quality-offer`, `quality-variants`, `prediction-per-mode`, `effective-speed`.
+   3. Out of scope, with the reason: `OutputOpening.js` (it only hands `missingDecodeInputs` of the
+      file to `decideOutputFormat`; the refusal it turns into 409 `no-capacity` is covered by
+      `viewer-requests-admission` and is unchanged); the MPEG-PS, MPEG-TS, AVI, ASF and ffprobe
+      readers (no change); the browser and the server (no change); a source with no rate anywhere
+      read from block time stamps (out of scope of the change).
+   4. Depth: high for AC-2, AC-5 and AC-6 (the field failure and the refusal): every case of part 3.
+      Medium for AC-3, AC-4 and AC-7: the positive case of each codec or line, the boundary values
+      and one negative. Torrent startup: none in any area. Every reader is a function over a
+      `Buffer`; the host, the machine admission, the planner's torrent pool and the logger are
+      fakes. Every file runs under `refuse-torrent.cjs`.
+2. Types and levels. All are `node:test` and all unit or integration without a process edge; the
+   lowest level that shows each AC. Command for one file (never the whole suite; owner's rule):
+   `timeout 300 node --require ./test/no-torrent/support/refuse-torrent.cjs --test
+   test/no-torrent/<file>`. Lint: `node_modules/.bin/biome lint <files>`.
+   1. Unit over a `Buffer`: AC-2 and AC-3 `matroska-picture-rate.test.js`; AC-4
+      `mp4-fragment-picture-rate.test.js`.
+   2. Unit over plain values with fakes: AC-6 `unpriced-decode.test.js` (`canSustainOutput`,
+      `decideOutputFormat` with a recording machine admission, `missingDecodeInputs`) and
+      `decode-cost.test.js`.
+   3. Integration of real modules: AC-5 `picture-rate-prices-decode.test.js` (Matroska bytes,
+      `readTracks`, `playbackDeclarations`, `sourceDecodeCharacteristics`, `SourceFile`,
+      `EncodeCost.loadForCandidate` on a fake calibrated host); AC-7 `picture-rate-log.test.js`
+      (`createPlaybackPlanner` with fake `readDeclarations`, `EncodeCost.chooseEncodeBudget`, the
+      singleton `logger.info` recorded by `t.mock.method`).
+   4. End to end: AC-8 on the Home Assistant host (task 3.2); none here.
+3. Case coverage. The interface the tests assume where the spec does not name one is marked (a).
+   1. AC-2 positive: header `frame_rate_code` 1 with extension 0/0 and `DefaultDuration` 40000000
+      reads 24000/1001; code 4 reads 30000/1001 against `DefaultDuration` 41708333; extension
+      `n=1, d=0` doubles, `n=1, d=1` keeps; MPEG-1 header with no extension; no `CodecPrivate`
+      reads `1e9/41708333`. Negative and boundary: no sequence start code, truncated header and a
+      reserved `frame_rate_code` 0 each read `DefaultDuration`'s rate, or null without one, and
+      `readTracks` resolves with the soundtrack after the damaged picture track.
+   2. AC-3 positive: `V_VP8`, `V_VP9`, `V_AV1`, `V_MPEG4/ISO/ASP`, `V_MPEG1`, `V_MS/VFW/FOURCC` with
+      40000000 read 25; H.264 with no fixed rate reads `1e9/33366666`, with a fixed rate keeps the
+      SPS rate. Negative and boundary: no `DefaultDuration` reads null; `DefaultDuration` 0 reads null
+      (also for H.264 with no fixed rate); a soundtrack with `DefaultDuration` has no `fps`; a
+      non-MPEG codec ignores a sequence header in `CodecPrivate`.
+   3. AC-4 positive: `vp09` at 24000 with empty `stts` and `trex` 1001 reads 24000/1001; `avc1` with
+      no fixed SPS rate reads it too. Negative and boundary: duration 0 reads null; the `trex` of
+      another track id is not used; a `trex` for no track of this id reads null; a fixed SPS rate
+      wins; samples in `stts` win over the `trex`; a progressive file keeps its `stts` rate; no
+      `mvex` and an empty `stts` reads null.
+   4. AC-5: the declared `fps`, `megapixelsPerSecond` and `megabitsPerSecond` of the Laputa shape;
+      `costSec` of the candidate equals the model's decode cost plus the encode cost at the
+      benchmarked speed, and is null for the same file with no rate.
+   5. AC-6 positive: no model, and a model with no source, with and without names; names joined
+      with `, `; the no-model reason wins over the names; an observation and a priced decode
+      carry no `unpriced`; `decideOutputFormat` refuses at the wanted size and at every AUTO rung
+      with the reason, `bound` `machine`, and no question to the admission; a priced source is
+      given its output; `missingDecodeInputs` names each field in the order size, frame rate,
+      bitrate, for 0, negative and NaN, for `null` and for every combination (against
+      `sourceDecodeCharacteristics`). Boundary: `benchmark` null stays `sustainable: true`;
+      `benchmark` `[]` stays `sustainable: false` with no reason. (a) `decideOutputFormat` reads the
+      missing names from `source.missingDecode`, beside `source.decode`; `OutputOpening` fills it
+      with `missingDecodeInputs(file.media)`. (a) `missingDecodeInputs` is exported by `SourceFile.js`.
+   6. AC-7 positive: the plan line ends ` mpeg2video/ac3 picture 720x480 at 23.976 fps`; the
+      encode-choice line says `decoding priced from the startup model at 8.29 Mpx/s and 7.60 Mbit/s`.
+      Negative: ` picture 720x480, frame rate not stated`; no `picture` with no video track; `decoding
+      unpriced: this machine has no measurement of decoding` with no model; `decoding unpriced: the
+      source's decoding cost is unknown` with a model and no source (the line may go on with the
+      names; only that prefix is asserted); the measured form `decoding 0.2500 s per second,
+      measured on this file` is kept.
+   7. Not covered, with the reason: a machine admission that refuses while the size is unpriced
+      (`machineRefusal` winning) is unreachable, since `machineCan` refuses every size before the
+      admission is asked; a `DefaultDuration` written per field is a recorded limit, not behaviour;
+      HEVC in Matroska takes the same branch as H.264 and has no fixed-rate fixture here.
+4. Rules and exit.
+   1. Each `todo` test fails on `origin/main`'s code for its AC's reason: `fps` null (AC-2, AC-3,
+      AC-4, AC-5), `sustainable: true` or no `unpriced` or `missingDecodeInputs is not a function`
+      (AC-6), the old plan line or `decoding from the startup model` (AC-7). Recorded by running
+      each file with the command of part 2 before the code exists.
+   2. No timer, sleep, network or file: every input is a `Buffer` or a value; the logger is
+      replaced for the length of one test by `t.mock.method`.
+   3. A float rate computed as `1e9 / ns` and as `1 / (ns / 1e9)` differs in the last bits, so a
+      `DefaultDuration` rate is compared to a billionth of a frame per second; a rate a codec states
+      is compared exactly.
+   4. Exit: `npm test` in proxy (lint, then every `no-torrent` test), run by the implementer after
+      the code commit under `timeout 900`; locally only the files of this change and of the changed
+      files' callers run (owner's rule), and CI runs the rest.
 
 ## 2. Code (implementer)
 

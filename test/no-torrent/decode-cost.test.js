@@ -162,9 +162,10 @@ test("a reading from the running encoder outranks the model of the clips", () =>
   assert.equal(withObservation.sustainable, false);
 });
 
-test("an observation prices a host whose clips were never fitted", () => {
+test("an observation prices a host whose clips were never fitted", { todo: "AC-6" }, () => {
   // No model at all — clips missing, or a fit rejected. Before an observation
-  // nothing can be refused; after one, the same rung is priced and refused.
+  // the rung is refused for want of a measurement of decoding; after one, the
+  // same rung is priced and refused.
   const benchmark = [{ preset: "ultrafast", pixelsPerSec: 11.2e6 }];
   const outputPixelsPerSec = 426 * 240 * 24;
 
@@ -174,7 +175,7 @@ test("an observation prices a host whose clips were never fitted", () => {
     source: MEASURED_FILM,
     outputPixelsPerSec
   });
-  assert.deepEqual(unpriced, { speed: null, sustainable: true });
+  assert.deepEqual(unpriced, { speed: null, sustainable: false, unpriced: "this machine has no measurement of decoding" });
 
   const priced = canSustainOutput({
     benchmark,

@@ -236,7 +236,8 @@
                   {
                     "group": [
                       "../../**",
-                      "../worker/**"
+                      "../worker/**",
+                      "!../worker/WebTorrentTailRepeatAdapter.js"
                     ],
                     "message": "What the swarm is told is decided from what is wanted (demand/) and what is held (storage/), and from nothing else."
                   }

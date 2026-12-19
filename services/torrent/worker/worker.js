@@ -39,6 +39,7 @@ import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
 import { collectOwnedConnections, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
+import { acceptedUtpConnections, torrentOfFile } from "./WebTorrentTailRepeatAdapter.js";
 import { describeQueueDials, describeQueueReAdds, reportDialQueue } from "../dial-queue.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
@@ -806,7 +807,7 @@ startMemoryReport({
         peers: describePeerCensus(pool.client?.torrents ?? [], Date.now(), peersFirstSeen),
         unownedUtp: describeUnownedUtp({
           dialled: dialledUtpConnections,
-          accepted: pool.client?._connPool?.utpServer?.connections ?? [],
+          accepted: acceptedUtpConnections(pool.client),
           owned: collectOwnedConnections(pool.client),
           dialledForDestroyed: connectionsDialledForDestroyedPeer
         })
@@ -1070,8 +1071,7 @@ const arrivalsWired = new WeakSet();
  * decided by the read window ahead of the playhead, not by which of the two
  * paths a segment takes, and the piece exists (and is worth reading for
  * subtitles) whichever one that is. `verified` is WebTorrent's own signal for
- * exactly that instant, set at the same place the bitfield itself is (`
- * _markVerified`), so nothing here is guessing at readiness a different way.
+ * exactly that instant, emitted when the piece is marked in the bitfield.
  *
  * @param {string} sourceKey
  * @param {object} torrent
@@ -1129,7 +1129,7 @@ function announceWholeFiles(sourceKey, description) {
  * @param {object[]} files
  * @returns {string}
  */
-const infoHashOf = (files) => String(files?.[0]?._torrent?.infoHash ?? "").toLowerCase();
+const infoHashOf = (files) => String(torrentOfFile(files?.[0])?.infoHash ?? "").toLowerCase();
 
 // WHERE A PIECE COMES FROM WHEN NEITHER TIER HAS IT. Handed to every store this
 // pool builds, so a film already assembled into a file is read from that file:

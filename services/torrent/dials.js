@@ -5,6 +5,8 @@
  * hook registers (see the dynamic import in `worker/worker.js`).
  */
 
+import { torrentPeers } from "./worker/WebTorrentTailRepeatAdapter.js";
+
 /**
  * WebTorrent's own `maxConns` when the client states none (webtorrent 2.8.5,
  * index.js). More remembered addresses than this could not be dialled at once.
@@ -28,9 +30,9 @@ export function connectionLimitOf(torrent) {
  * outgoing peers with a socket (`conn`) and `connected === false`. Reads fields
  * only. 0 for a missing torrent or a torrent without a peer map.
  *
- * WHY THIS IS COUNTED (torrent-tv/meta#477). WebTorrent 2.8.5 `_drain`
- * (lib/torrent.js:2091) dials the next queued address while `_numConns` is
- * below `maxConns`, and `_numConns` grows only when a peer connects
+ * WHY THIS IS COUNTED (torrent-tv/meta#477). WebTorrent 2.8.5 dial loop
+ * (lib/torrent.js:2091) dials the next queued address while the connected count is
+ * below `maxConns`, and the connected count grows only when a peer connects
  * (lib/torrent.js:1204-1210). A dial in progress is therefore invisible to the
  * limit, so a long queue is dialled all at once. Every uTP dial allocates two
  * 128 KiB buffers (utp-native index.js:24, lib/connection.js:31), so the
@@ -42,7 +44,7 @@ export function connectionLimitOf(torrent) {
  */
 export function countDialsInProgress(torrent) {
   let dials = 0;
-  for (const peer of torrent?._peers?.values?.() ?? []) {
+  for (const peer of torrentPeers(torrent)) {
     if ((peer?.type === "tcpOutgoing" || peer?.type === "utpOutgoing") && peer.conn && peer.connected === false) {
       dials += 1;
     }

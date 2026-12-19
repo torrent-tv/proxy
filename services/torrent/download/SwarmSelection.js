@@ -30,6 +30,7 @@
  * urgent piece is missing, conditional levels may be stated at zero.
  */
 
+import { selectionItems, wireRequests } from "../worker/WebTorrentTailRepeatAdapter.js";
 import {
   isConditional,
   piecesOf,
@@ -191,7 +192,7 @@ export class SwarmSelection {
   #cancelUnwanted(ranges) {
     const wanted = [...ranges];
     for (const wire of this.#torrent.wires ?? []) {
-      for (const request of [...(wire.requests ?? [])]) {
+      for (const request of [...wireRequests(wire)]) {
         if (wanted.some((range) => request.piece >= range.from && request.piece <= range.to)) continue;
         if (typeof wire.cancel !== "function") continue;
         try {
@@ -359,9 +360,7 @@ export class SwarmSelection {
    * @returns {boolean}
    */
   #libraryHolds({ from, to }) {
-    const items = Array.isArray(this.#torrent?._selections?._items)
-      ? this.#torrent._selections._items
-      : [];
+    const items = selectionItems(this.#torrent);
     return items.some((item) => item?.from === from && item?.to === to);
   }
 

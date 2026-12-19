@@ -110,9 +110,9 @@ The request and response fields the page relies on:
 - `torrent/worker/` — the torrent thread, assembled in `worker.js`, which hands
   `torrent/` the piece store's class. `held-bytes.js` lists which ranges of a
   file are held whole and reads them without fetching (an answer with nothing
-  where a range is not whole). `WebTorrentTailRepeatAdapter` is the only live
-  code that reads private piece buffers or wire request queues, or changes
-  reservations, for the late-tail exception.
+  where a range is not whole). `WebTorrentTailRepeatAdapter` owns access to
+  private WebTorrent state and wire request queues, including block arrival
+  and reservations for the late-tail exception.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played
   file, handed to `viewer/DownloadMaps` as `resolvePlayback`; reads
   `segment-reading.js` and `SegmentSourceRanges.js` through ports.

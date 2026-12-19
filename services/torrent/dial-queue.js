@@ -3,9 +3,9 @@
  * AC-1; OpenSpec change `dial-queue-age-measure`, decisions D1-D8).
  *
  * WebTorrent 2.8.5 keeps the addresses it has not dialled yet in
- * `torrent._queue`, takes the OLDEST with `_drain` (`lib/torrent.js:2090-2113`)
+ * the dial queue, takes the OLDEST with the dial loop (`lib/torrent.js:2090-2113`)
  * and removes an entry only by dialling it: stock `removePeer` never touches
- * `_queue` (`lib/torrent.js:1220-1236`); only this repository's
+ * the dial queue (`lib/torrent.js:1220-1236`); only this repository's
  * `dropRemovedPeersFromQueue` does. This module
  * records, for every dial taken from that queue, how long the entry waited,
  * how the dial ended, and whether the address had been dialled before; it
@@ -24,6 +24,10 @@
 import v8 from "node:v8";
 import vm from "node:vm";
 import { performance } from "node:perf_hooks";
+import {
+  connectedPeerCount, createPeerRegistrationScratch, dialQueue, hasPeer,
+  observeDialQueuePush, registerQueuedPeer, wrapDrain, wrapInternalAddPeer,
+} from "./worker/WebTorrentTailRepeatAdapter.js";
 import { countDialsInProgress } from "./dials.js";
 
 /** What `peer.destroy` is called with when a dial runs into `CONNECT_TIMEOUT_*` (webtorrent 2.8.5 `lib/peer.js:264`). */
@@ -54,7 +58,7 @@ const states = new WeakMap();
  * @property {WeakSet<object>} dialled - Peers whose dial was recorded.
  * @property {Map<string, { reportedAt: number | null, dials: number, roundEndedAt: number | null }>} addresses
  * @property {{ admitted: number, refused: number }} reAdds - Re-adds `limitReAddRounds` let through and refused.
- * @property {boolean} limitingReAdds - True once `limitReAddRounds` wrapped `_addPeer`.
+ * @property {boolean} limitingReAdds - True once `limitReAddRounds` wrapped the internal add-peer method.
  * @property {boolean} reporting - True while a wrapped `addPeer` call is on the stack.
  * @property {number} taken
  * @property {{ c: number, o: number, e: number, d: number }} outcomes
@@ -74,7 +78,7 @@ function emptyWindow(since) {
 
 const seconds = (ms) => (ms / 1000).toFixed(1);
 const hash8 = (torrent) => String(torrent?.infoHash ?? "?").slice(0, 8);
-const queueLength = (torrent) => torrent?._queue?.length ?? 0;
+const queueLength = (torrent) => dialQueue(torrent)?.length ?? 0;
 const nothing = () => {};
 
 /** The address record of `addr`, created on first sight. */
@@ -90,16 +94,16 @@ function addressRecord(state, addr) {
 /**
  * Start measuring the dial queue of one torrent. Call it once, straight after
  * the torrent is added and after `limitDialsToConnectionLimit` and
- * `dropRemovedPeersFromQueue`, so the `_drain` wrapper made here is the
+ * `dropRemovedPeersFromQueue`, so this module’s dial loop wrapper is the
  * outermost one. Calling it again on the same torrent changes nothing.
  *
  * Installs three own-property wrappers that call the original and return its
  * result unchanged:
- * - `torrent._queue.push` stamps each pushed peer with the clock and an origin:
+ * - A push onto the dial queue stamps each pushed peer with the clock and an origin:
  *   `s` inside a `torrent.addPeer` call (a source reported the address,
  *   `lib/torrent.js:1036-1073`), else `r` (WebTorrent re-adds an address after
- *   a close, `_addPeer` at `lib/torrent.js:2122-2150`). Exact because
- *   `_addPeer` pushes synchronously (`lib/torrent.js:1116`). It is also the only
+ *   a close, the internal add-peer method at `lib/torrent.js:2122-2150`). Exact because
+ *   the internal add-peer method pushes synchronously (`lib/torrent.js:1116`). It is also the only
  *   place that creates the address record of a push, so an address WebTorrent
  *   refused (`lib/torrent.js:1045-1060`, `1081-1085`) gets none; for origin `s`
  *   it sets the record's report time.
@@ -107,8 +111,8 @@ function addressRecord(state, addr) {
  *   returns `false` and the address already has a record, sets that record's
  *   report time: a source repeating a known address is a report. A refused
  *   address with no record gets none.
- * - `torrent._drain` records a dial exactly when the head of the queue, not
- *   destroyed before the call, has a `conn` after it (`_drain` sets `conn`
+ * - The dial loop records a dial exactly when the head of the queue, not
+ *   destroyed before the call, has a `conn` after it (the dial loop sets `conn`
  *   and nothing else does, `lib/torrent.js:2109-2113`), observes how that
  *   dial ends (design D3), and checks the open resume burst.
  *
@@ -148,15 +152,12 @@ export function measureDialQueue(torrent, { log = nothing, now = () => performan
   states.set(torrent, state);
   wrapPush(torrent, state);
   wrapAddPeer(torrent, state);
-  wrapDrain(torrent, state);
+  observeDrain(torrent, state);
 }
 
-/** `torrent._queue.push`: stamp each pushed peer and make its address record (design D2 item 1). */
+/** A push onto the dial queue: stamp each pushed peer and make its address record (design D2 item 1). */
 function wrapPush(torrent, state) {
-  const queue = torrent._queue;
-  if (!Array.isArray(queue)) return;
-  const push = queue.push;
-  queue.push = function pushAndStamp(...items) {
+  observeDialQueuePush(torrent, items => {
     const at = state.now();
     const origin = state.reporting ? "s" : "r";
     for (const item of items) {
@@ -167,8 +168,7 @@ function wrapPush(torrent, state) {
         if (origin === "s") record.reportedAt = at;
       }
     }
-    return push.apply(this, items);
-  };
+  });
 }
 
 /** `torrent.addPeer`: the origin of the pushes it makes, and the report time of a refused address that has a record (D2 item 2). */
@@ -192,18 +192,16 @@ function wrapAddPeer(torrent, state) {
   };
 }
 
-/** `torrent._drain`: record a dial taken, then check the open burst (D2 item 3, D5). */
-function wrapDrain(torrent, state) {
-  const drain = torrent._drain;
-  if (typeof drain !== "function") return;
-  torrent._drain = function drainAndRecord(...args) {
-    const next = this._queue?.[0];
+/** The dial loop: record a dial taken, then check the open burst (D2 item 3, D5). */
+function observeDrain(torrent, state) {
+  wrapDrain(torrent, drain => function drainAndRecord(...args) {
+    const next = dialQueue(this)?.[0];
     const destroyedBefore = next?.destroyed;
     const result = drain.apply(this, args);
     if (next && !destroyedBefore && next.conn && !state.dialled.has(next)) recordDial(state, this, next);
     checkBurst(state, this);
     return result;
-  };
+  });
 }
 
 /** One dial taken: the record of D2, and the observation of its outcome (D3). */
@@ -238,7 +236,7 @@ function recordDial(state, torrent, peer) {
       if (current) {
         if (outcome === CONNECTED) current.roundEndedAt = null;
         // WebTorrent's TCP fallback is the one re-add that leaves `retries` at 0 (`lib/torrent.js:2128`);
-        // `retries` is read here, not at the take: `_addPeer` may dial before the close handler sets it.
+        // `retries` is read here, not at the take: the internal add-peer method may dial before the close handler sets it.
         else if (origin === "r" && peer.retries === 0) current.roundEndedAt = takenAt;
       }
     }
@@ -271,10 +269,10 @@ function recordDial(state, torrent, peer) {
  * starts the next round, for ever. `peer.js:59` starts `retries` at 0 and
  * `peer.js:231` resets it only on a received handshake.
  *
- * Wraps the torrent's own `_addPeer` once. A call with a string address made
+ * Wraps the torrent's internal add-peer method once. A call with a string address made
  * outside every `addPeer` call is a re-add. It is refused (returns `null`,
  * the original is not called, the address's record is deleted, one refusal is
- * counted) when the torrent is neither destroyed nor paused, `_peers` has no
+ * counted) when the torrent is neither destroyed nor paused, the peer registry has no
  * entry for the address (so the original would accept it), the address has a
  * round end (a TCP fallback that timed out or errored, see `recordDial`) and no
  * source reported it at or after that time. Every other call goes to the original with its arguments and result; a
@@ -287,15 +285,12 @@ function recordDial(state, torrent, peer) {
 export function limitReAddRounds(torrent) {
   const state = states.get(torrent);
   if (!state || state.limitingReAdds) return;
-  const addPeerInternal = torrent._addPeer;
-  if (typeof addPeerInternal !== "function") return;
-  state.limitingReAdds = true;
-  torrent._addPeer = function addPeerWithinRound(addr, ...rest) {
+  state.limitingReAdds = wrapInternalAddPeer(torrent, addPeerInternal => function addPeerWithinRound(addr, ...rest) {
     if (typeof addr !== "string" || state.reporting) return addPeerInternal.call(this, addr, ...rest);
     const record = state.addresses.get(addr);
     // Refuse only a call the original would accept: another peer of the address, a pause or a destroy
     // makes the original refuse it itself, so it passes through and the record stays.
-    const wouldAccept = !this.destroyed && !this.paused && !this._peers?.has(addr);
+    const wouldAccept = !this.destroyed && !this.paused && !hasPeer(this, addr);
     if (wouldAccept && record && record.roundEndedAt !== null && (record.reportedAt === null || record.reportedAt < record.roundEndedAt)) {
       state.addresses.delete(addr);
       state.reAdds.refused += 1;
@@ -304,7 +299,7 @@ export function limitReAddRounds(torrent) {
     const result = addPeerInternal.call(this, addr, ...rest);
     if (result) state.reAdds.admitted += 1;
     return result;
-  };
+  });
 }
 
 // ---------------------------------------------------------------- the window line
@@ -362,7 +357,7 @@ export function noteVerifiedForDialQueue(torrent, { askedAgoMs = 0 } = {}) {
   const state = states.get(torrent);
   if (!state) return;
   const now = state.now();
-  const conns = Number(torrent._numConns) || 0;
+  const conns = Number(connectedPeerCount(torrent)) || 0;
   checkBurst(state, torrent);
   if (state.lastVerifiedAt !== null) {
     const gap = now - state.lastVerifiedAt;
@@ -396,7 +391,7 @@ function openBurst(state, torrent, { now, gap, conns, askedAgoMs }) {
 function checkBurst(state, torrent) {
   const burst = state.burst;
   if (!burst) return;
-  const conns = Number(torrent._numConns) || 0;
+  const conns = Number(connectedPeerCount(torrent)) || 0;
   if (conns > burst.peak) burst.peak = conns;
   if (conns < burst.target) return;
   state.burst = null;
@@ -487,13 +482,13 @@ const defaultHeapUsed = () => v8.getHeapStatistics().used_heap_size;
  * Synchronous, so nothing else runs between the readings: a full collection
  * and a reading (a), again (b; `b - a` is the noise), then one clone of every
  * queue entry, a full collection and the third reading (c). A clone is what
- * `_addPeer` builds without its `_drain` (`lib/torrent.js:1076-1117`): the
+ * the internal add-peer method builds before entering the dial loop (`lib/torrent.js:1076-1117`): the
  * class's static outgoing factory for the entry's own transport
  * (`lib/peer.js:378-393`), a fresh copy of the address string, the torrent's
  * `throttleGroups`, the entry's `source`, registered by
- * `torrent._registerPeer` called on a scratch object (`lib/torrent.js:1183-1217`)
- * and pushed to a scratch queue. No `_drain`, timer or socket; the torrent is
- * not changed and the clones are released on return.
+ * the peer registration method called on a scratch object (`lib/torrent.js:1183-1217`)
+ * and pushed to a scratch queue. The scratch object holds no timer or socket. The real torrent stays unchanged
+ * and the clones are released on return.
  *
  * @param {object} torrent
  * @param {object} [options]
@@ -504,7 +499,7 @@ const defaultHeapUsed = () => v8.getHeapStatistics().used_heap_size;
  *   null for an empty queue or when no collection function can be obtained.
  */
 export function measureQueuedEntryHeap(torrent, { collect, heapUsed = defaultHeapUsed, now = () => performance.now() } = {}) {
-  const queue = torrent?._queue;
+  const queue = dialQueue(torrent);
   if (!Array.isArray(queue) || queue.length === 0) return null;
   const gc = collect ?? defaultCollect();
   if (typeof gc !== "function") return null;
@@ -514,15 +509,14 @@ export function measureQueuedEntryHeap(torrent, { collect, heapUsed = defaultHea
   const a = heapUsed();
   gc();
   const b = heapUsed();
-  let scratch = { _peers: new Map(), _queue: [], _peersLength: 0, _numConns: 0 };
+  let scratch = createPeerRegistrationScratch();
   for (let index = 0; index < entries; index += 1) {
     const entry = queue[index];
     const Peer = entry.constructor;
     const make = entry.type === "utpOutgoing" ? Peer.createUTPOutgoingPeer : Peer.createTCPOutgoingPeer;
     const addr = Buffer.from(entry.addr, "latin1").toString("latin1");
     const clone = make.call(Peer, addr, scratch, torrent.client.throttleGroups, entry.source);
-    torrent._registerPeer.call(scratch, clone);
-    scratch._queue.push(clone);
+    registerQueuedPeer(torrent, scratch, clone);
   }
   gc();
   const c = heapUsed();

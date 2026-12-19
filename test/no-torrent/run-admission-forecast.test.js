@@ -13,72 +13,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { unionInclusive } from "../../utils/byte-ranges.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
 import { admission, liveRun, pollForecast } from "./support/viewer-forecast.js";
-
-const MB = 1_000_000;
-const NOW = 10_000;
-const TRACK = "video";
-
-/** A live run of a track as the viewer states it to the forecast. */
-function run(overrides = {}) {
-  return { start: 0, end: 1, state: "starting", openingRemainingSeconds: 0, copyRemainingSeconds: 0, ...overrides };
-}
-
-/**
- * What `EncodeInputs.copySplitAt` answers for a run's stretch of an input whose
- * container states one header range of `headerBytes`: that range is copied
- * before the answer and the stretch of film, bytes from `first` to `last` of
- * each entry, while the run opens; with `whole` the input has one range per
- * source and all of the stretch is copied before the answer. `calls` takes each
- * argument it was asked with.
- */
-function splitting({ headerBytes = MB, whole = false, calls = null } = {}) {
-  return stretch => {
-    calls?.push(stretch);
-    const bytes = stretch.reduce((sum, { first, last }) => sum + last - first + 1, 0);
-    return whole ? { headerBytes: bytes, deferredBytes: 0, singleRange: true }
-      : { headerBytes, deferredBytes: bytes, singleRange: false };
-  };
-}
-
-/** What the input says of a copied original: the header range, then the rest of each stretch. */
-function copied(overrides = {}) {
-  return { ...packetRunFacts().input, path: "original-copy", copySplitAt: splitting(),
-    copyBytesPerSecond: MB, stretchBytes: 4 * MB, ...overrides };
-}
-
-/**
- * One track of `pieces` pieces, one second of media each, read from one source
- * whose bytes (`pieceBytes` per piece) arrive `arrival` seconds from now; 0 is
- * held. The viewer is at the start of the film.
- */
-function scene({ position = 0, pieces = 1, pieceSeconds = 1, pieceBytes = MB, arrival = 0, arrivals = null, open = 5, runs = [], input = packetRunFacts().input,
-  rate = 1, processingRanges = [], lookaheadSeconds = 120, reserveSeconds = 0, clientRanges, tailSegments, extra = {} } = {}) {
-  const total = pieces * pieceBytes;
-  const segments = Array.from({ length: pieces }, (_, index) => ({ index, startSeconds: index * pieceSeconds,
-    endSeconds: (index + 1) * pieceSeconds,
-    sourceInputs: [{ sourceId: "source", ranges: [{ start: index * pieceBytes, end: (index + 1) * pieceBytes }] }] }));
-  return {
-    now: NOW, positionSeconds: position, durationSeconds: pieces * pieceSeconds, bufferedAheadSeconds: 0,
-    bufferLimitSeconds: 600, reserveSeconds, lookaheadSeconds,
-    sources: [{ id: "source", complete: false, fileOffset: 0, fileLength: total, pieceLength: pieceBytes,
-      residence: arrivals ? [] : arrival > 0 ? [] : [{ start: 0, end: total, location: "memory" }],
-      downloadForecast: { measuredAt: NOW, ranges: arrivals
-        ? arrivals.map((at, index) => ({ start: index * pieceBytes, end: (index + 1) * pieceBytes, availableAt: NOW + at * 1000 }))
-        : arrival > 0 ? [{ start: 0, end: total, availableAt: NOW + arrival * 1000 }] : [] } }],
-    tracks: [{ id: TRACK, sourceIds: ["source"], processedSeconds: 0, bitsPerMediaSecond: 8,
-      readings: [{ at: NOW - 1_000, value: rate }, { at: NOW, value: rate }],
-      ...packetRunFacts({ openSeconds: open, runs, input }),
-      processingRanges, segments, ...(clientRanges ? { clientRanges } : {}), ...(tailSegments ? { tailSegments } : {}),
-      readySegmentIndices: [], segmentSizesBytes: new Map(), ...extra }],
-    linkReadings: [{ at: NOW - 1_000, value: 1e12 }, { at: NOW, value: 1e12 }]
-  };
-}
-
-const first = forecast => forecast.firstRequiredStages[0];
-const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-3, `${message ?? ""} ${actual} against ${expected}`);
+import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
 test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
@@ -271,7 +210,8 @@ test("an unmapped tail run asks for its split at the range its media times give 
   const forecast = predictPlaybackReadiness(unmappedTailScene({
     copySplitAt: stretch => { calls.push(stretch); return { headerBytes: 1.5 * MB, deferredBytes: 4 * MB, singleRange: false }; } }));
   assert.ok(calls.length > 0, "the run asked");
-  for (const stretch of calls) assert.deepEqual(stretch, [{ sourceId: "source", first: 40_000_000, last: 43_999_999 }]);
+  // The run's bytes are asked for as a set: a range for each piece, which touch.
+  for (const stretch of calls) assert.deepEqual(unionInclusive(stretch.map(({ first, last }) => [first, last])), [[40_000_000, 43_999_999]]);
   // The answer stays unavailable while the pieces have no address; the work it
   // would take is the diagnostic delay: 1.5 s + max(5 s, 4 s), then 4 s at 10x.
   near(forecast.diagnosticDelaySeconds, 6.9, "one run: 1.5 s + 5 s + 0.4 s of work");

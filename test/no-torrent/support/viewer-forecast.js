@@ -75,6 +75,11 @@ export function admission(fields = {}) {
  * @param {number | null} [facts.open] - Measured open in seconds; null is none measured.
  * @param {number | null} [facts.startup] - The host's first-byte wait, the open's fallback.
  * @param {number} [facts.segmentBytes] - Bytes each piece reads from the source.
+ * @param {number} [facts.fileLength] - The source's length; every piece's bytes by default.
+ * @param {number} [facts.pieceLength] - The source's torrent piece length; `segmentBytes` by default.
+ * @param {(index: number) => object[]} [facts.sourceInputs] - What each piece's source inputs name; one range of `segmentBytes` by default.
+ * @param {number | null} [facts.storageBytes] - What the proxy may keep of downloaded pieces on disk; null leaves the machine budget's own answer, which depends on the machine.
+ * @param {number} [facts.position] - The piece the viewer is at (its first second) and the page asks for; 0 by default.
  * @param {number} [facts.arrival] - Seconds from now at which each piece's source bytes arrive; 0 is held now.
  * @param {object[]} [facts.runs] - Live runs of the output.
  * @param {object} [facts.input] - What `admissionOf` answers.
@@ -85,7 +90,8 @@ export function admission(fields = {}) {
  * @returns {Promise<object>} The forecast of the last poll.
  */
 export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
-  input = admission(), measured = true, events = [], lines = [], polls = 1 } = {}) {
+  input = admission(), measured = true, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
+  pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null } = {}) {
   const previousNow = Date.now;
   const previousInfo = logger.info;
   Date.now = () => NOW;
@@ -93,7 +99,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   const { manager, store, cleanup } = managerWithOwnStore({ planless: true, startStopCost: startup === null ? null : { firstByteWaitSec: startup },
     observeWait: (...values) => events.push(values) });
   t.after(() => { Date.now = previousNow; logger.info = previousInfo; cleanup(); });
-  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: segments * segmentBytes })
+  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: fileLength })
     .learn({ width: 1920, height: 1080, durationSeconds: segments, bitrateKbps: 20_000 });
   const session = outputOn(manager, {
     id: SESSION_ID,
@@ -122,34 +128,35 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
     linkSampleRevision: 1, captureClockEpoch: performance.timeOrigin, captureEpoch: String(performance.timeOrigin),
     captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
     captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
-    appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
+    appendSessionId: session.id, positionSeconds: position, bufferedAheadSec: 0, bufferLimitSeconds: 30,
     waiting: true, playing: false,
     // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
     appendEpoch: String(performance.timeOrigin),
     requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
-      forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
-      open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
-        path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
+      forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: position, releasedAgeMs: 1000 }, audio: null },
+      open: [{ id: `GET /transcode/${session.id}/segment-${String(position).padStart(5, "0")}.mp4 #1`,
+        path: `/transcode/${session.id}/segment-${String(position).padStart(5, "0")}.mp4`, method: "GET", link: "media", attempt: 1,
         releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.lookaheadSeconds = 120;
   manager.encodeCost.projectedSpeedOf = () => 1;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
+  if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
   manager.encodeInputs.admissionOf = () => input;
   manager.encodeRuns.liveRunsOf = () => runs;
   manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: 1, at,
     captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
     captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 })) : [];
-  manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
+  manager.sourceInputsFor = (_output, index) => sourceInputs?.(index) ?? [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * segmentBytes, end: (index + 1) * segmentBytes }] }];
   manager.getSourceStats = async () => {
     const startedAt = performance.now();
     const capture = { owner: "torrent-worker", clock: "performance", clockEpoch: performance.timeOrigin,
       startedAt, completedAt: performance.now(), revision: 1, validity: "valid", unknownReason: null };
-    return { fileAvailable: false, downloadSpeed: 50_000_000, fileOffset: 0, fileLength: segments * segmentBytes,
-      pieceLength: segmentBytes, sourceCapture: capture,
-      residence: arrival > 0 ? [] : [{ start: 0, end: segments * segmentBytes, location: "memory" }],
+    return { fileAvailable: false, downloadSpeed: 50_000_000, fileOffset: 0, fileLength,
+      pieceLength, sourceCapture: capture,
+      residence: arrival > 0 ? [] : [{ start: 0, end: fileLength, location: "memory" }],
       downloadForecast: { measuredAt: NOW, ranges: arrival > 0
-        ? [{ start: 0, end: segments * segmentBytes, availableAt: NOW + arrival * 1000 }] : [], capture } };
+        ? [{ start: 0, end: fileLength, availableAt: NOW + arrival * 1000 }] : [], capture } };
   };
   let progress;
   for (let poll = 0; poll < polls; poll++) {

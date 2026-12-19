@@ -85,7 +85,7 @@ CI runs the full no-torrent suite.
    "A copy run is charged the bytes it copies before its answer and no others"
    of the spec, AC-5 to AC-8. Commit
    `docs(forecast): charge a copy run only the bytes it copies before its answer #ttv-259`.
-7. [ ] Test writer (skill `writing-tests`): `test/no-torrent/run-copy-split-forecast.test.js`
+7. [x] Test writer (skill `writing-tests`): `test/no-torrent/run-copy-split-forecast.test.js`
    (new; AC-5 to AC-8 on plain values and through the manager) and the scenario
    "Several ranges of one source ..." in `encode-inputs-admission-of.test.js`;
    new tests marked `{ todo: '<AC id>' }` and shown to fail for the AC's reason
@@ -228,3 +228,109 @@ All `node:test`, under `refuse-torrent.cjs`.
 2. No timers: the clock of `EncodeInputs` and `RunClock` is the test's own;
    `Date.now` is fixed in the manager tests.
 3. Exit: the pass/fail command above.
+
+## Test plan: a copy run is charged its own bytes (torrent-tv/meta#259, AC-5 to AC-8)
+
+Written by the test writer (skill `writing-tests`), from the requirement "A copy
+run is charged the bytes it copies before its answer and no others" and design
+section 7 only.
+
+### 1. Scope and risk
+
+1. In scope, with their tests:
+   1. `services/viewer/playback-readiness.js` (`pieceSourceRanges`, `splitOfRun`,
+      `startOfRun`, `tailRunsCost`: the run's bytes as a set, the pieces a
+      stretch passes over): `run-copy-split-forecast.test.js` (new, plain values),
+      with the unmapped-tail test of `run-admission-forecast.test.js`, which
+      asserts the bytes asked for as a set, since one entry is now asked for each
+      piece.
+   2. `services/encode/EncodeInputs.js` (`copySplitAt` groups the entries by
+      source and unites them with the common ranges): the new scenarios of
+      `encode-inputs-admission-of.test.js` (real `EncodeInputs`, fake storage and
+      clock), and the real `copySplitAt` in every scene of
+      `run-copy-split-forecast.test.js`.
+   3. `services/encode/OriginalInput.js` (`copySplitOf`, unchanged): the cases of
+      its rule in `encode-inputs-admission-of.test.js`.
+   4. `services/server/ViewerRequests.js` (`#sayHolding`, unchanged): the AC-7 test
+      through the real manager (`support/viewer-forecast.js`, which gains the
+      options `position`, `fileLength`, `pieceLength`, `sourceInputs` and
+      `storageBytes`).
+2. Out of scope: `MatroskaContainer` and `AviContainer` (the container builds
+   `commonRanges`, unchanged; the fixtures state them), `joinedWithinPieces`
+   (recorded limit of design 7.5: the gap a join adds is not modelled), the
+   holding line's other fields (AC-L). The scene helpers move, unchanged, from
+   `run-admission-forecast.test.js` to `support/run-admission-scene.js` so both
+   files use them.
+3. Depth: the run schedule's charge is high risk (every case of part 3); the
+   `copySplitAt` grouping is high risk (a wrong sum is the 63 392 s of the
+   field); `copySplitOf` and the holding line are low (the positive case and a
+   negative). Nothing here touches torrent startup: every boundary is a fake and
+   `scripts/check-tests-start-no-torrent.mjs` passes.
+
+### 2. Types and levels
+
+All `node:test`, under `refuse-torrent.cjs`, each run under `timeout`.
+
+1. Unit, plain values and real `EncodeInputs`:
+   `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/run-copy-split-forecast.test.js test/no-torrent/encode-inputs-admission-of.test.js`
+   (AC-5, AC-6, AC-8: the forecast's entries and the real answer).
+2. Integration, the real manager and forecast: the AC-7 test of the first file
+   (same command): the holding line is written where `ViewerRequests` and the
+   forecast meet.
+3. No end-to-end level: the field check is task 9 on the Home Assistant host.
+
+### 3. Case coverage
+
+1. AC-5, positive: a piece registering both file edges and its own bytes asks for
+   each range (the exact three entries of the scenario) and is charged
+   1 500 000 / 2 000 000 (header copy 1.5 s, start 6.5 s, not 6 s and 11 s); two
+   adjacent pieces of one run are charged their one stretch; in `EncodeInputs`,
+   two touching entries, entries in any order, a common range named as an entry,
+   a range named twice, entries apart (2 500 000 / 1 000 000), entries that join
+   the common ranges (one range, all before the answer), and several sources each
+   united with their own common ranges. Negative: a source not read among several
+   entries gives null; a run whose pieces have no bytes to place, and an answer
+   that is not a finite number, are `copy-service-unavailable` naming the header
+   bytes (no delay of NaN).
+2. AC-6: the field's scene on the real `copySplitAt`: 614 answers, each
+   `{ headerBytes: 3744190, deferredBytes: 6600000, singleRange: false }`, and a
+   delay equal to that of the same scene answered by a constant (no timing
+   threshold, no figure of the file length).
+3. AC-7: the holding line holds `header copy 0.09s, open 0.67s, stretch copy
+   0.17s` for a copied film of the field's figures.
+4. AC-8: a piece between two pieces of a run, held by the page, made by the proxy
+   and with no work left, in the near window: the entries name the common
+   ranges and bytes 2 000 000 to 4 999 999 and nothing else, and the answer is
+   1 500 000 / 3 000 000; boundary: a made piece before the run's first piece
+   and after its last is not in its stretch (near window and tail); the tail run
+   over pieces with a made piece between them (1 500 000 / 4 000 000). The made
+   piece's own bytes are what separate 1 500 000 / 3 000 000 from the 2 500 000 /
+   1 000 000 of the scenario without it.
+5. `copySplitOf`: no range, one range, several ranges (the largest deferred).
+   Not covered: which of two ranges of equal size is deferred (the rule returns
+   sizes only, so the choice cannot be observed); the `joinedWithinPieces` gap
+   (design 7.5).
+6. Two fixture notes. In the AC-7 scene the viewer is at piece 300 and the
+   holding run is the last piece of the near window (#419): at the 1x rate that
+   `support/viewer-forecast.js` states, each run takes longer than the media it
+   makes, so the last holds; at 14.57x the delivery of piece 300 holds and no run
+   is said. The line's run is a mid-film run either way, and the check is of its
+   figures. The AC-5 scenario's `scene` options also need the source named as
+   the container names it (`film:0`), which `registering` of the new file sets.
+7. Behaviours that already hold are unmarked: the null for a source not read among
+   several entries, the two unavailable cases of 1, and `copySplitOf`.
+
+### 4. Rules and exit
+
+1. Every new test marked `{ todo: '<AC id>' }` fails on `origin/main` 1fa52423 for
+   its reason: the entries are one hull `[0, 5 999 999]`, the answer
+   `{ headerBytes: 6000000, deferredBytes: 0, singleRange: true }`, the AC-6
+   delay 63 392.07 s against 777.56 s and `header copy 102.07s` in the line;
+   `EncodeInputs` sums the splits of its entries, so two touching entries answer
+   3 000 000 / 2 000 000. A made piece left out gives the 2 500 000 / 1 000 000
+   of AC-8 (checked on a throw-away implementation of design 7.2 with only that
+   step left out). The command above lists them under "failing tests" with their
+   AC.
+2. No timers and no network: the manager tests fix `Date.now`; `EncodeInputs` has
+   the test's clock and fake reads.
+3. Exit: the pass/fail command above, with `run-copy-split-forecast.test.js` added.

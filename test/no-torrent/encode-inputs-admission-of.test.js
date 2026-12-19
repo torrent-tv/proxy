@@ -13,7 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
-import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
+import { admitOriginalInput, copySplitOf } from "../../services/encode/OriginalInput.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { until } from "./helpers/wait.js";
 
@@ -311,6 +311,88 @@ test("the split of a run at the film's start merges the header into its stretch,
   assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(own(500_000, 2_499_999)),
     { headerBytes: 500_000, deferredBytes: 2_500_000, singleRange: false });
   input.release();
+});
+
+// The run's own bytes are a set: several entries of one source are united with
+// that source's common ranges as the input the run is handed is, and the union
+// is what is split (torrent-tv/meta#259).
+const ranges = (...pairs) => pairs.map(([first, last]) => ({ sourceId: "film:0", first, last }));
+const STRETCH_SPLIT = { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false };
+
+test("two entries that touch are the one range they make: united with the common ranges, as for one entry", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 2_999_999], [3_000_000, 3_999_999])), STRETCH_SPLIT);
+  input.release();
+});
+
+test("entries in any order are the same set", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([3_000_000, 3_999_999], [2_000_000, 2_999_999])), STRETCH_SPLIT);
+  input.release();
+});
+
+test("an entry that is a common range itself adds nothing to the split", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([0, 999_999], [2_000_000, 3_999_999])), STRETCH_SPLIT);
+  input.release();
+});
+
+test("a range named by several entries is counted once", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 3_999_999], [2_000_000, 3_999_999], [5_500_000, 5_999_999])),
+    STRETCH_SPLIT);
+  input.release();
+});
+
+test("entries apart from each other stay two ranges: the common ranges and one of them are copied before the answer", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([2_000_000, 2_999_999], [4_000_000, 4_999_999])),
+    { headerBytes: 2_500_000, deferredBytes: 1_000_000, singleRange: false });
+  input.release();
+});
+
+test("entries that together join the common ranges are one range: all of it is copied before the answer", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(ranges([1_000_000, 3_499_999], [3_500_000, 5_499_999])),
+    { headerBytes: 6_000_000, deferredBytes: 0, singleRange: true });
+  input.release();
+});
+
+test("the entries of each source are united with that source's own common ranges", { todo: "AC-5" }, async () => {
+  const rigged = layoutRig({ twoSources: true, secondCommon: [[0, 99]] });
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt([
+    ...ranges([2_000_000, 2_999_999], [3_000_000, 3_999_999]),
+    { sourceId: "film:1", first: 200, last: 299 }, { sourceId: "film:1", first: 300, last: 399 }]),
+  { headerBytes: 1_500_100, deferredBytes: 2_000_200, singleRange: false });
+  input.release();
+});
+
+test("a source the input does not read among several entries gives no split", async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([...ranges([2_000_000, 2_999_999]),
+    { sourceId: "film:9", first: 0, last: 9 }]), null);
+  input.release();
+});
+
+test("with no ranges to copy nothing is copied", () => {
+  assert.deepEqual(copySplitOf([]), { beforeAnswerBytes: 0, deferredBytes: 0 });
+});
+
+test("one range is copied whole before the answer", () => {
+  assert.deepEqual(copySplitOf([[5, 14]]), { beforeAnswerBytes: 10, deferredBytes: 0 });
+});
+
+test("of several ranges the largest is copied while the run opens, the others before the answer", () => {
+  assert.deepEqual(copySplitOf([[0, 4], [10, 29], [40, 44]]), { beforeAnswerBytes: 10, deferredBytes: 20 });
+  assert.deepEqual(copySplitOf([[0, 29], [40, 44], [50, 54]]), { beforeAnswerBytes: 10, deferredBytes: 30 });
 });
 
 test("with no input resolved for the output, there is no split", () => {

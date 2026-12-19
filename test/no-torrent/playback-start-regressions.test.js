@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { EncodeRun } from "../../services/encode/EncodeRun.js";
 import { SoftwareEncoder } from "../../services/encode/SoftwareEncoder.js";
-import { predictPlaybackReadiness } from "../../services/viewer/playback-readiness.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 
 function encode() {
   const child = new EventEmitter();

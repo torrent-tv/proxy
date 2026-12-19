@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sourceService } from "../../services/viewer/ViewerPlaybackState.js";
-import { forecastRate, predictPlaybackReadiness, RateTrend } from "../../services/viewer/playback-readiness.js";
+import { forecastRate, RateTrend } from "../../services/viewer/playback-readiness.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 
 /** A source's rate summary from readings `[at, bytes per second]`, as the trend keeps it. */
 function summaryOf(...readings) {

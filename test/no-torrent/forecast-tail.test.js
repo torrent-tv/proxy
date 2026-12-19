@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { predictPlaybackReadiness, RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
+import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
 
 /** A deterministic sequence in [0, 1). */

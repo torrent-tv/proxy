@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { completionPointUnderRelativeLoss, predictPlaybackReadiness, RateTrend, forecastRate }
+import { completionPointUnderRelativeLoss, RateTrend, forecastRate }
   from "../../services/viewer/playback-readiness.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 
 /** Served ranges in milliseconds, as the format states them for a piece. */
 function servedMs(...pairs) {

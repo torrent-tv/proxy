@@ -20,6 +20,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
+import { priceByProjection } from "./support/viewer-forecast.js";
 
 const OUTPUT = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
 const FRAGMENT = "main:0:0:1:4:";
@@ -52,6 +53,7 @@ function wired(t, id) {
   // The output's init is retained with its size, as the forecast needs it (torrent-tv/meta#259).
   built.store.keepInit(OUTPUT, Buffer.alloc(100, 1));
   parts.encodeCost.projectedSpeedOf = () => 0.5;
+  priceByProjection(parts);
   parts.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 1e7, end: (index + 1) * 1e7 }] }];
   parts.getSourceStats = async () => {

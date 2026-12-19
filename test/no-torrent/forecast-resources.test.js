@@ -202,6 +202,17 @@ test("a run waits for memory that the soundtrack's run releases when its last pi
   near(video.productionCompleteSeconds, 2.5);
 });
 
+test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, () => {
+  // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs 0 and 1 are held from 0 s; piece 1 starts at 0.5 s and takes
+  // input 2, so 1 and 2 are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is written and piece 2 is held alone (4 MB, 6 free).
+  const forecast = forecastOf(scene([
+    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [producing(0, 3)] }),
+    soundtrack({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, input: copied({ rate: 3 * MB, stretchBytes: 3 * MB }) })],
+  { filmSeconds: 3, resources: { memory: { allowedBytes: 10 * MB, heldBytes: 0 } } }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
+});
+
 test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", { todo: "AC-2" }, () => {
   const prepared = [{ start: 0, end: 2, copyRemainingSeconds: 0, heldBytes: 6 * MB }];
   const forecast = forecastOf(memoryScene({ audio: { runs: [], input: { ...packetRunFacts().input, copyResource: COPY, prepared } } }));
@@ -278,11 +289,12 @@ test("the order a scope is stated in does not matter", { todo: "AC-3" }, () => {
   near(stageOf(forecast, "video").productionCompleteSeconds, 1.64);
 });
 
-test("a rate measured with the picture alone is not used while the soundtrack runs too: costs and the penalty decide", { todo: "AC-3" }, () => {
+test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", { todo: "AC-3" }, () => {
   const forecast = forecastOf(measuredScene({ scope: ["video"], rate: 3 }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1, "1 / (1.25 x (0.5 + 0.125)) = 1.28x, not 3x");
-  near(stageOf(forecast, "video").productionCompleteSeconds, 1.64);
-  assert.equal(forecast.resourceAllocation.effectiveIntervals, 0);
+  near(stageOf(forecast, "video").productionCompleteSeconds, 1 + 1.28 / 3, "1.28 s done at 1 s; alone, the measured set, the other 1.28 s run at 3x");
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
+  assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
 });
 
 test("a rate measured beside a background run is used while that run is the background, and the cost takes over after", { todo: "AC-3" }, () => {

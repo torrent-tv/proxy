@@ -21,7 +21,8 @@ import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { unionInclusive } from "../../utils/byte-ranges.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
-import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness, withResourceFacts } from "./support/request-demand.js";
+import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 import { MB, copied, first, near, run, scene } from "./support/run-admission-scene.js";
 import { admission, pollForecast } from "./support/viewer-forecast.js";
 
@@ -114,15 +115,15 @@ const asksFor = async options => {
 test("a piece that registers both file edges and its own bytes is asked for by each of its ranges, not by their hull", async () => {
   const { asked } = await asksFor();
   assert.ok(asked.calls.length > 0, "the run asked");
-  {
-    assert.deepEqual(granted(asked.calls), [{ sourceId: SOURCE, first: 0, last: 999_999 },
+  for (const stretch of asked.calls) {
+    assert.deepEqual(stretch, [{ sourceId: SOURCE, first: 0, last: 999_999 },
       { sourceId: SOURCE, first: 2_000_000, last: 3_999_999 }, { sourceId: SOURCE, first: 5_500_000, last: 5_999_999 }]);
   }
 });
 
 test("a piece that registers both file edges is charged its own copy: header copy 1.5 s, stretch copy 2 s, not a header copy of the file", async () => {
   const { asked, forecast } = await asksFor();
-  assert.deepEqual(granted(asked.answers), { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false });
+  for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false });
   assert.deepEqual(terms(first(forecast)), ["new", 0, 1.5, 5, 2, 6.5, 7.5]);
 });
 
@@ -283,7 +284,7 @@ test("each of the field's 614 runs is answered the common bytes before its answe
   const asked = asking(await copySplitOf({ fileLength: FILE, common: FIELD_COMMON }));
   predictPlaybackReadiness(fieldScene(asked.copySplitAt));
   assert.equal(asked.answers.length, PIECES - 1, "every run but the page's asked once");
-  assert.deepEqual(granted(asked.answers), FIELD_ANSWER);
+  for (const answer of asked.answers) assert.deepEqual(answer, FIELD_ANSWER);
 });
 
 test("the field's scene is delayed as when every run is answered the common bytes: no figure depends on the file length", async () => {
@@ -305,4 +306,40 @@ test("the holding line states the run's own header copy: 0.09 s, not the file ov
   // 6 600 000 B at 40 MB/s is 0.165 s, printed with two decimals: a time measured as the difference of two absolute
   // times in the schedule (meta#257) may round either way at that half.
   assert.match(held ?? "", /run new admitted at [0-9.]+s, header copy 0\.09s, open 0\.67s, stretch copy 0\.1[67]s/, held);
+});
+
+test("the field's run copies its own bytes in 0.165 s and its common bytes in 0.0936 s: the figures the holding line rounds", async () => {
+  // 6 600 000 B at 40 MB/s is 0.165 s; the stage carries the term the holding line is said from (`holdingRun.stretchCopySeconds`).
+  const state = fieldScene(await copySplitOf({ fileLength: FILE, common: FIELD_COMMON }));
+  delete state.tracks[0].tailSegments;
+  const stage = first(predictPlaybackReadiness({ ...state, lookaheadSeconds: DURATION, reserveSeconds: 0, positionSeconds: 300 }));
+  assert.equal(stage.runState, "new");
+  near(stage.runStretchCopySeconds, 0.165, "6 600 000 B over 40 MB/s");
+  assert.ok(Math.abs(stage.runStretchCopySeconds - 0.165) < 1e-9, String(stage.runStretchCopySeconds));
+  near(stage.runHeaderCopySeconds, 3_744_190 / (40 * MB), "the common bytes over the copy rate");
+});
+
+// Production takes the split from the ledger's rule over the claim of the stretch (`admitClaim`), not from `copySplitAt`: the
+// same scenes with the real rule and a claim stated as `EncodeInputs.admissionOf` states it give the same copy terms.
+test("through the real ledger rule the edge-ranges scene has the same copy terms: header copy 1.5 s, stretch copy 2 s", async () => {
+  const state = registering({ position: 1, clientRanges: [{ start: 0, end: 1 }], pieces: 2, pieceBytes: 3 * MB, open: 5,
+    input: copied({ stretchBytes: 3 * MB, copySplitAt: await copySplitOf(SIX_MB) }) },
+  index => index === 1 ? registers([2_000_000, 4_000_000]) : [COMMON[0]].map(([start, end]) => ({ start, end })));
+  state.tracks[0].input.claimOf = sharedClaimOf(LAYOUT);
+  const stated = withResourceFacts(state);
+  const memory = await realMemory({ allowedBytes: 100 * MB });
+  const stage = first(predictPlaybackReadiness({ ...stated, resources: { ...stated.resources, memory } }));
+  assert.deepEqual(terms(stage), ["new", 0, 1.5, 5, 2, 6.5, 7.5]);
+});
+
+test("through the real ledger rule the field's run has the same copy terms: common bytes before the answer, 0.165 s of its own", async () => {
+  const state = fieldScene(await copySplitOf({ fileLength: FILE, common: FIELD_COMMON }));
+  delete state.tracks[0].tailSegments;
+  state.tracks[0].input.claimOf = sharedClaimOf(FIELD_COMMON);
+  const stated = withResourceFacts({ ...state, lookaheadSeconds: DURATION, reserveSeconds: 0, positionSeconds: 300 });
+  const memory = await realMemory({ allowedBytes: 100 * FILE });
+  const stage = first(predictPlaybackReadiness({ ...stated, resources: { ...stated.resources, memory } }));
+  assert.equal(stage.runState, "new");
+  assert.ok(Math.abs(stage.runStretchCopySeconds - 0.165) < 1e-9, String(stage.runStretchCopySeconds));
+  near(stage.runHeaderCopySeconds, COMMON_BYTES / (40 * MB));
 });

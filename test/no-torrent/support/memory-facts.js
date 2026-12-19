@@ -103,8 +103,12 @@ export function fixtureClaimOf(input) {
  * @returns {(stretch: Array<{ sourceId: string, first: number, last: number }>) => object}
  */
 export function sharedClaimOf(common = []) {
-  return stretch => ({ kind: "shared", files: stretch.map(({ sourceId, first, last }) => ({ file: sourceId,
-    ranges: joined([...common, [first, last]]), commonRanges: common })) });
+  return stretch => {
+    const byFile = new Map();
+    for (const { sourceId, first, last } of stretch) byFile.set(sourceId, [...(byFile.get(sourceId) ?? []), [first, last]]);
+    return { kind: "shared", files: [...byFile].map(([file, entries]) => ({ file,
+      ranges: joined([...common, ...entries]), commonRanges: common })) };
+  };
 }
 
 /** Sorted inclusive ranges with overlapping or touching ones joined. */

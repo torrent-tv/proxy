@@ -140,23 +140,42 @@ All `node:test`, under `refuse-torrent.cjs`.
    stretch bound within memory, pending memory and its leaving.
 4. AC-L: the holding line with a production hold, no run text for a delivery
    hold, the blocker event once over three polls.
-5. Not covered: the header bytes of a new run at its own start (spec scenario
-   "New run's header bytes at its own start", both branches). The amended
-   design 4 names no function or track field through which the forecast gets
-   the container's common ranges for a run's start, so no contract can be
-   pinned yet; reported to the coordinator. Also not covered: the `?` form of a
-   null term in the holding line (the spec does not say which term prints `?`).
+5. Per-start header bytes (design 3.2.1, 3.6.1), AC-3: `EncodeInputs.copySplitAt`
+   through `admissionOf` (stretch in the middle of the film with the figures
+   1 500 000 / 2 000 000, stretch touching the first common range with
+   500 000 / 2 500 000, a stretch the common range touches is one range, two
+   sources and `singleRange` false, null for: no input resolved, no common ranges,
+   any source without them, a source not read, a packet input, a whole file on
+   disk, and no request, reservation or log made); the forecast asks at the run's
+   own stretch and charges the answer (admission 0 s, header copy 1.5 s, open 5 s,
+   stretch copy 2 s, start 6.5 s, complete 7.5 s; null answer is
+   `copy-service-unavailable` with term `header-bytes`, the track and the piece;
+   no copy rate has no term); an unmapped tail run asks at the range its media
+   times give at the file's density (40 000 000 to 43 999 999, finish 6.9 s). The
+   migrated copy tests state the split through a fake `copySplitAt` (the header as
+   stated, the stretch as `deferredBytes`).
+   Not covered: the `?` form of a null term in the holding line (the spec does
+   not say which term prints `?`).
 6. Guards, kept without `todo`: a packet tail outside a live run and the
    late-bytes new run pass on the planner's commit; the starting run with a valid
    capture and the prepared packets input with no end (through the manager and on
    plain values) pass on `82f2d259`, which already maps a null `to` to an
    unbounded stretch.
+7. Two figures of the spec need a fixture note. The scenario "The forecast asks
+   for the split at the run's own start" gives its first required stage the
+   admission 0 s only when the page holds piece 0 (`clientRanges` 0 to 1 s):
+   otherwise piece 0 is a piece to make and piece 1 a second run. The scenario
+   "An unmapped tail run" is observed as `diagnosticDelaySeconds` 6.9 s: a tail
+   with pieces that have no source inputs stays `tail-source-addresses-unavailable`
+   (`forecast-tail.test.js`, "unmapped tail addresses retain an explicit aggregate
+   work estimate").
 
 ### 4. Rules and exit
 
 1. Every new test marked `{ todo: '<AC id>' }` fails on the planner's commit
-   `3268a493` for its reason (the two amendment tests, on
-   `82f2d259`); the command above lists them under "failing tests" with their AC. Tests that already pass there by the old formula are
+   `3268a493` for its reason (the amendment tests, on the code of the commit
+   before them); the command above lists them under "failing tests" with their
+   AC. Tests that already pass there by the old formula are
    unmarked guards.
 2. No timers: the clock of `EncodeInputs` and `RunClock` is the test's own;
    `Date.now` is fixed in the manager tests.

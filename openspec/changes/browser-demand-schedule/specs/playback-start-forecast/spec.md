@@ -276,7 +276,9 @@ its open media request of the current viewing, else the `sn` of a stream that is
 `FRAG_LOADING`, `PARSING` or `PARSED`. The forecast's held test SHALL name the
 fragment only for a stream the page names none for. A fragment the page names
 SHALL be pending whatever the held test says, and the stream's fragments below it
-SHALL NOT be pending. When the open request and the stream's `sn` name different
+SHALL be held: no job, their served ranges counted as on the page, except a piece
+ending within the player's seek tolerance of the position, which stays priced.
+Competing jobs SHALL start in the order of their reported release time. When the open request and the stream's `sn` name different
 fragments the forecast SHALL be unavailable with `request-release-unavailable`,
 detail `loader-disagrees`, naming both.
 
@@ -289,6 +291,13 @@ detail `loader-disagrees`, naming both.
   scheduled; fragment 1 is delivered at 1 s and fragment 2, chained after it, at 2 s
   (not `request-release-unavailable` for fragment 0); `demand.required` has `index` 1,
   `source` `page`, `heldTestIndex` 0 and `heldShortBySeconds` 0.1
+
+#### Scenario: The page's range ends short of a passed fragment (AC-6)
+- **GIVEN** fragment 0 served over 0-10 s and fragment 1 over 10-20 s; the page's
+  range is 0-9.896 s (0.104 s short); the stream is `FRAG_LOADING` with `sn` 1 and an
+  open request for it released at −0.5 s
+- **THEN** the forecast is not `media-continuity-unavailable`: fragment 0's served
+  range counts as on the page, fragment 1 is the one job, and the start is priced
 
 #### Scenario: A named fragment is pending though the held test says held (AC-6)
 - **GIVEN** fragment 1 lies inside the page's ranges, the stream is `FRAG_LOADING`

@@ -210,7 +210,7 @@ test("how many encoders are running is answered by the one thing that makes them
   assert.equal(made.runningCount(), 1);
 });
 
-test("the outputs that are running are named, one entry for each encoder running", { todo: "AC-3" }, () => {
+test("the outputs that are running are named, one entry for each encoder running", () => {
   // A speed reading is taken beside whatever else runs: the set is what the reading's scope is made of (torrent-tv/meta#257).
   const { made, buildRun, processes } = orchestrator();
   assert.equal(typeof made.runningOutputs, "function", "the orchestrator cannot say which outputs are running");

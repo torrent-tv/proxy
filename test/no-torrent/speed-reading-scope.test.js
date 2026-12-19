@@ -80,7 +80,7 @@ async function aRunBuiltByEncodeRuns(t) {
   return { run, session, manager };
 }
 
-test("a reading carries the outputs running when it was taken when they are the same as at the run's previous reading", { timeout: 10_000, todo: "AC-3" }, async (t) => {
+test("a reading carries the outputs running when it was taken when they are the same as at the run's previous reading", { timeout: 10_000 }, async (t) => {
   const { run, session, manager } = await aRunBuiltByEncodeRuns(t);
   assert.equal(typeof manager.encodeOrchestrator.runningOutputs, "function", "the orchestrator cannot say which outputs are running");
   run.onSpeedMeasured({ speed: 2, at: 1000 });
@@ -91,7 +91,7 @@ test("a reading carries the outputs running when it was taken when they are the 
   assert.deepEqual([...second.scopeOutputs].sort(), [...running].sort());
 });
 
-test("a reading carries no scope when an output started running since the run's previous reading, and carries one again after", { timeout: 10_000, todo: "AC-3" }, async (t) => {
+test("a reading carries no scope when an output started running since the run's previous reading, and carries one again after", { timeout: 10_000 }, async (t) => {
   const { run, session, manager } = await aRunBuiltByEncodeRuns(t);
   assert.equal(typeof manager.encodeOrchestrator.runningOutputs, "function", "the orchestrator cannot say which outputs are running");
   run.onSpeedMeasured({ speed: 2, at: 1000 });

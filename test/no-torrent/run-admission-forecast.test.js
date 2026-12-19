@@ -516,7 +516,7 @@ test("an unavailable reason is logged once while it stands, with its track and p
 const copiedPiece = (fields = {}) => admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB,
   stretchBytes: 4 * MB, ...fields });
 
-test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", { todo: "AC-2" }, async t => {
+test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", async t => {
   const refused = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
     memory: { allowedBytes: 4 * MB, heldBytes: 0 } });
   assert.equal(refused.reason, "encoder-memory-release-unknown");
@@ -526,7 +526,7 @@ test("the memory the encoder inputs may hold reaches the forecast: a room of 4 M
   assert.equal(fits.reason, "minimum-safe-delay");
 });
 
-test("the bytes a live run holds are the track's own, given back when its last piece is made; held by none, they are another output's and never given back", { todo: "AC-2" }, async t => {
+test("the bytes a live run holds are the track's own, given back when its last piece is made; held by none, they are another output's and never given back", async t => {
   const holding = heldBytes => pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: copiedPiece(),
     runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes })],
     memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } });
@@ -536,28 +536,28 @@ test("the bytes a live run holds are the track's own, given back when its last p
   assert.equal(foreign.reason, "encoder-memory-release-unknown");
 });
 
-test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", { todo: "AC-2" }, async t => {
+test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", async t => {
   const forecast = await pollForecast(t, { segmentBytes: 4 * MB,
     input: copiedPiece({ pendingMemory: [{ from: 0, to: 0, minimumBytes: 5 * MB }] }),
     memory: { allowedBytes: 5 * MB, heldBytes: 0 } });
   assert.equal(forecast.reason, "minimum-safe-delay");
 });
 
-test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", { todo: "AC-3" }, async t => {
+test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", async t => {
   const forecast = await pollForecast(t, { open: 0, projected: 2 });
   near(forecast.delaySeconds, 1, "1 s of work at the measured 1x");
   assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
   assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
 });
 
-test("a rate measured beside another output is not used while that output does not run: the cost decides, 2x", { todo: "AC-3" }, async t => {
+test("a rate measured beside another output is not used while that output does not run: the cost decides, 2x", async t => {
   const forecast = await pollForecast(t, { open: 0, projected: 2, scope: ["other", OUTPUT_KEY] });
   near(forecast.delaySeconds, 0.5, "1 s of work at 1 / 0.5");
   assert.equal(forecast.resourceAllocation.effectiveIntervals, 0);
   assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
 });
 
-test("an output with no reading in scope and no cost is blocked once with its track and piece, as the processor's intrinsic cost", { todo: "AC-4" }, async t => {
+test("an output with no reading in scope and no cost is blocked once with its track and piece, as the processor's intrinsic cost", async t => {
   const events = [];
   const forecast = await pollForecast(t, { events, polls: 3, measured: false, projected: null });
   assert.equal(forecast.reason, "processor-cost-unavailable");

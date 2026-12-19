@@ -1033,7 +1033,11 @@ export class EncodeCost {
     // every other running encode HAS a price. Otherwise the unpriced work would
     // land in the soundtrack's account and refuse steps on it.
     let othersCostSec = 0;
-    if (this.#runningEncoders() > 1) {
+    // The contention the reading was taken under: penalty 1 alone, by the rule
+    // of `contention.js`.
+    let penalty = 1;
+    const running = this.#runningEncoders();
+    if (running > 1) {
       if (kind !== "audio") {
         return;
       }
@@ -1042,14 +1046,18 @@ export class EncodeCost {
         return; // something running has no price; nothing can be attributed
       }
       othersCostSec = others;
+      ({ penalty } = contentionPenalty(running - 1, this.#host().contentionPenalties));
     }
     // What this encode did with the machine to itself — the one figure a live
     // reading is authority on, and what withdraws a quality step that has been
     // seen failing without letting it speak for steps nobody has run, judged
     // at what the machine leaves encoders now. The time the input waited for
     // the swarm is not in it, so a starved run no longer reads as a slow
-    // machine.
-    state.lastAloneSpeed = quietSpeed;
+    // machine. Only a reading taken alone is a speed alone: filed from a
+    // soundtrack read beside the picture, `#loadOfSession` returned the shared
+    // reading before the soundtrack's own price, and a forecast that shares
+    // the machine charged the contention twice (torrent-tv/meta#257).
+    if (running <= 1) state.lastAloneSpeed = quietSpeed;
     // What the offer predicted for this very step, against what it then did
     // with the machine to itself. The prediction is corrected for the share of
     // the machine that was free at the time, so this ratio is the error that
@@ -1075,8 +1083,11 @@ export class EncodeCost {
     if (kind === "audio") {
       // What is left after the work that was already accounted for. `null` when
       // the subtraction leaves nothing positive, which means the reading says
-      // less than the noise in it.
-      const ownCostSec = 1 / quietSpeed - othersCostSec;
+      // less than the noise in it. The penalty the reading was taken under is
+      // taken off first: the budget multiplies the sum of the costs by it, so
+      // left in, a later prediction beside the same encoders would pay it twice
+      // (`#speedOnThisMachine`, torrent-tv/meta#257).
+      const ownCostSec = 1 / (quietSpeed * penalty) - othersCostSec;
       if (!(ownCostSec > 0) || !Number.isFinite(ownCostSec)) {
         return;
       }

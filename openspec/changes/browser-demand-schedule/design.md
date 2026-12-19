@@ -251,7 +251,13 @@ names none:
 4. A fragment the page names is pending whatever the held test says of it (it is
    on the link, with its remaining bytes), and a fragment of the stream with an
    index below it is held: the loader passed it, the stream asks in order
-   and holds one request, so the page has its bytes. Such a piece is no job, and
+   and holds one request, so the page has its bytes. The page's ranges must
+   agree: a passed piece whose served end lies after the position joins only
+   when the page's ranges hold part of it (a range overlaps its served range).
+   A passed piece after the position that the page holds none of contradicts the
+   loader: `request-release-unavailable`, detail `loader-ahead-of-page`, with the
+   `segment`, `pageSn` and `openIndex`; never held (review round 1 of proxy#111,
+   finding 1: `sn` 3 with the page holding 0-10 s read as ready). Such a piece is no job, and
    its served ranges join what the page holds at time 0, as a held piece's do, so
    the continuity test sees no hole where the page's range ends short of the
    piece's served end (the field case of §14 D2: 0.104 s short at segment 4). The

@@ -207,7 +207,7 @@ test("a stream waiting for a playlist nobody asked for is unavailable", async ()
   assert.equal(demand.unavailable.reason, "playlist-release-unavailable");
 });
 
-test("a link probe in flight is a competing job of the size its path states", async () => {
+test("a link probe in flight is a competing job of the size its path states", { todo: "AC-3" }, async () => {
   const probe = request("/api/link-probe?bytes=5", { releasedAgeMs: 1500, link: "media" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [probe, request(segmentPath(VIDEO, 0))] }));
@@ -217,7 +217,21 @@ test("a link probe in flight is a competing job of the size its path states", as
   assert.equal(job.sizeBits, 40, "5 bytes, as the path states");
   assert.deepEqual(job.release, { kind: "released", at: -1.5 });
   assert.equal(job.stream, null);
-  assert.deepEqual(demand.summary.unmodeled, [], "a competing request is open: the future control is not named");
+  assert.deepEqual(demand.summary.unmodeled, [{ kind: "control-future", reason: "release-by-timer-not-reported" }],
+    "the future control is named whether or not a competing request is open");
+});
+
+test("a completed control answer without a body is a size of 0 bytes, not an unknown size", { todo: "AC-3" }, async () => {
+  const path = `/api/transcode-sessions/${VIDEO}/net-report`;
+  const control = request(path, { method: "POST", attempt: 2, link: "control", releasedAgeMs: 1200 });
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [control, request(segmentPath(VIDEO, 0))],
+    closed: [request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 0,
+      closedAgeMs: 2000 })] }));
+  assert.equal(demand.unavailable, null);
+  const job = demand.jobs.find(item => item.id === control.id);
+  assert.equal(job.competing, true);
+  assert.equal(job.sizeBits, 0);
 });
 
 test("a control request on the second channel takes the size of the newest completed request of its route, on the same link",

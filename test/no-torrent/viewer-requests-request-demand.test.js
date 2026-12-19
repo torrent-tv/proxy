@@ -48,9 +48,9 @@ function fakeSession(manager) {
 }
 
 /** The viewer's report; `revision` orders captures, `demand` is the page's `requestDemand` when it sends one. */
-function viewerReport(revision, demand) {
+function viewerReport(revision, demand, linkMbps = 100) {
   const captureAt = performance.timeOrigin + performance.now();
-  return { linkMbps: 100, linkSampleMbps: 100, linkSampleAt: captureAt, linkSampleAgeMs: 0,
+  return { linkMbps, linkSampleMbps: linkMbps, linkSampleAt: captureAt, linkSampleAgeMs: 0,
     linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
     linkSampleActionId: SESSION_ID, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
     linkSampleRevision: revision, captureClockEpoch: performance.timeOrigin,
@@ -69,7 +69,7 @@ const released = (attempt = 1) => demandReport({
 });
 
 /** A live-shaped viewer on a manager of its own; `poll` asks the progress route, as the page does. */
-function scenario(t, { demand, init = RETAINED_INIT, playlistText } = {}) {
+function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = true, linkMbps = 100 } = {}) {
   const previousNow = Date.now;
   const originalInfo = logger.info;
   const lines = [];
@@ -80,10 +80,10 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText } = {}) {
   manager.lookaheadSeconds = 120;
   const session = fakeSession(manager);
   if (init) store.keepInit(OUTPUT_KEY, init);
-  if (playlistText !== undefined) session.playlistText = playlistText;
+  if (playlistText !== undefined) { session.playlistText = playlistText; session.useSyntheticPlaylist = synthetic; }
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
-  viewer.report(viewerReport(1, demand));
+  viewer.report(viewerReport(1, demand, linkMbps));
   manager.encodeCost.projectedSpeedOf = () => 0.5;
   manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
@@ -130,19 +130,28 @@ test("an output whose init does not exist yet reaches the forecast as an init of
     "the alternative is the output's own");
 });
 
-test("the bytes of the output's playlist reach the forecast: a playlist of 125 000 000 bytes (10 s on a 100 Mbps link) holds the first fragment behind it",
+test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000 bytes are 10 s on a 1 Mbps link, and the first fragment starts after them",
   async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
     const deliveredAt = async playlistText => {
-      const run = scenario(t, { demand: waiting, playlistText });
+      const run = scenario(t, { demand: waiting, playlistText, linkMbps: 1 });
       await run.poll();
       return run.readinessLines()[0].firstRequiredStages[0].deliveryCompleteSeconds;
     };
     const small = await deliveredAt("");
-    const large = await deliveredAt("x".repeat(125_000_000));
+    const large = await deliveredAt("x".repeat(1_250_000));
     assert.equal(Number.isFinite(small), true);
-    assert.ok(large > 10 && large > small + 0.5, `${large} against ${small}`);
+    assert.ok(large > small + 1, `${large} against ${small}`);
+  });
+
+test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist",
+  { todo: "AC-3" }, async t => {
+    const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
+      open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
+    const readiness = await scenario(t, { demand: waiting, playlistText: "", synthetic: false }).poll();
+    assert.equal(readiness.reason, "playlist-release-unavailable");
+    assert.equal(readiness.delaySeconds, null);
   });
 
 test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",

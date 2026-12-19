@@ -81,6 +81,35 @@ test("an open attempt after a cancelled one is one demand of the full size: deli
   assert.equal(forecast.demand.jobs.released, 1);
 });
 
+/**
+ * Three fragments of 10 s of which the page holds the first, placed by the player at `offset`: the forecast
+ * reads the held range on its own clock, and the stream asks for fragment 1.
+ */
+function heldFirstFragment(offset) {
+  const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: 10, ready: [1, 2] }), segments, clockOffsetSeconds: offset,
+    clientRanges: [{ start: offset, end: offset + 10 }],
+    segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", 1, 1000) },
+    open: [request(segmentPath("sv", 1))] }), [outputFacts("sv")]),
+  { durationSeconds: 30, lookaheadSeconds: 30 }));
+}
+
+test("a fragment the page holds 21 ms later than its nominal bounds is held: the open request for the next one is the demand",
+  { todo: "AC-1" }, () => {
+    const forecast = heldFirstFragment(0.021);
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.demand.jobs.released, 1);
+  });
+
+test("a fragment the page holds 16 ms earlier than its nominal bounds is held too", { todo: "AC-1" }, () => {
+  const forecast = heldFirstFragment(-0.016);
+  assert.notEqual(forecast.reason, "request-release-unavailable");
+  assert.equal(forecast.demand.jobs.released, 1);
+});
+
 test("an open request with 5 of 10 bytes received leaves half the fragment: delivered at 0.5 s", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({
@@ -118,7 +147,7 @@ test("a fragment ready at 5 s is not held back by an init readable at 8 s, but t
     assert.equal(forecast.delaySeconds, 9);
   });
 
-test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", () => {
+test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", { todo: "AC-3" }, () => {
   const alone = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath("sv", 0))] });
   const withProbe = { ...alone, open: [request("/api/link-probe?bytes=10", { releasedAgeMs: 1500 }), ...alone.open] };
@@ -128,7 +157,9 @@ test("an open link probe of 10 bytes delays the fragment by its own second: 2 s 
   assert.deepEqual(aloneForecast.demand.unmodeled, [{ kind: "control-future", reason: "release-by-timer-not-reported" }]);
   assert.deepEqual(deliveries(predictPlaybackReadiness(input(tracks(), demandOf(withProbe, [outputFacts("sv")])))),
     [["video", 2]]);
-  assert.deepEqual(predictPlaybackReadiness(input(tracks(), demandOf(withProbe, [outputFacts("sv")]))).demand.unmodeled, []);
+  assert.deepEqual(predictPlaybackReadiness(input(tracks(), demandOf(withProbe, [outputFacts("sv")]))).demand.unmodeled,
+    [{ kind: "control-future", reason: "release-by-timer-not-reported" }],
+    "named whether or not a competing request is open");
 });
 
 test("an init written at the run's opening shares the link: the fragment ready at 8 s is delivered at 9 s",

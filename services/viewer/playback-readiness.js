@@ -492,19 +492,38 @@ export function predictPlaybackReadiness(input = {}) {
   // The loader asks in order and holds one request: a fragment of its stream below the one it names is on the
   // page. It is no job, and its served ranges join what the page holds, as a held piece's do, so no hole stands
   // where the page's range ends short of the piece's served end (0.104 s at segment 4 in the field). A piece
-  // ending within the player's seek tolerance of the position is still priced, as hls.js asks for it.
-  const loaderNames = loaders.map(loader => loader.source === "page" ? loader.index : null);
-  const passed = trackState.map((state, trackIndex) => {
-    const indexes = new Set();
-    if (loaderNames[trackIndex] === null) return indexes;
-    state.clientRanges = state.clientRanges.map(range => ({ ...range }));
-    for (const piece of state.segments) {
-      if (piece.index >= loaderNames[trackIndex] || endsWithinPlayerSeekTolerance(piece.endSeconds, position)) continue;
-      indexes.add(piece.index);
-      for (const range of piece.ranges) addMediaRange(state.clientRanges, range);
+  // ending within the player's seek tolerance of the position is still priced, as hls.js asks for it. The page's
+  // ranges must agree with the loader: a passed piece still ahead of the position joins only when a range the
+  // page reported overlaps its served range, and the first one the page holds none of contradicts the loader,
+  // which is said and not read as held. A fragment the forecast does not place (behind the near window, or not
+  // in the playlist) is said too.
+  const loaded = trackState.map((state, trackIndex) => {
+    const loader = loaders[trackIndex];
+    const named = loader.source === "page" ? loader.index : null;
+    if (named === null) return { loader, named, passed: new Set() };
+    const said = { segment: named, state: loader.state, sn: loader.sn };
+    const placed = [...state.segments, ...(Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [])];
+    if (!placed.some(piece => piece.index === named)) {
+      return { loader: { unavailable: { detail: "loader-fragment-unknown", ...said } }, named: null, passed: new Set() };
     }
-    return indexes;
+    const pageRanges = reported[trackIndex] ?? state.clientRanges;
+    const passed = [];
+    for (const piece of state.segments) {
+      if (piece.index >= named || endsWithinPlayerSeekTolerance(piece.endSeconds, position)) continue;
+      const end = piece.ranges.length > 0 ? latest(...piece.ranges.map(range => range.end)) : null;
+      if (end !== null && compare(end, at) > 0 && !piece.ranges.some(range => pageRanges.some(held =>
+        compare(held.start, range.end) < 0 && compare(range.start, held.end) < 0))) {
+        return { loader: { unavailable: { detail: "loader-ahead-of-page", ...said, segment: piece.index,
+          pageSn: loader.sn, openIndex: loader.openIndex } }, named: null, passed: new Set() };
+      }
+      passed.push(piece);
+    }
+    state.clientRanges = state.clientRanges.map(range => ({ ...range }));
+    for (const piece of passed) for (const range of piece.ranges) addMediaRange(state.clientRanges, range);
+    return { loader, named, passed: new Set(passed.map(piece => piece.index)) };
   });
+  const loaderNames = loaded.map(({ named }) => named);
+  const passed = loaded.map(item => item.passed);
 
   for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
     const state = trackState[trackIndex];
@@ -781,7 +800,7 @@ export function predictPlaybackReadiness(input = {}) {
         // The pieces after the near window too: the stream's next request can be one of them.
         segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
         clientRanges: state.track.clientRanges ?? null,
-        loader: loaders[trackIndex], heldTestIndex: heldTestPieces[trackIndex]?.index ?? null,
+        loader: loaded[trackIndex].loader, heldTestIndex: heldTestPieces[trackIndex]?.index ?? null,
         bitsPerMediaSecond: state.bitsPerMediaSecond,
         forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
     })
@@ -794,7 +813,7 @@ export function predictPlaybackReadiness(input = {}) {
   // The fragment taken for each stream, who named it, and how far the page's range fell short of the one the held
   // test lacks: the measurement of why the two readings differ.
   const required = trackState.map((state, trackIndex) => {
-    const loader = loaders[trackIndex];
+    const loader = loaded[trackIndex].loader;
     const heldTestIndex = heldTestPieces[trackIndex]?.index ?? null;
     return { track: state.track.id ?? trackIndex, index: loader.index, source: loader.source, state: loader.state,
       sn: loader.sn, heldTestIndex,

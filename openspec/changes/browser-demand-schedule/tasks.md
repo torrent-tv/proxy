@@ -105,7 +105,7 @@ design §14 holds the facts and the rules. Order: the server amendment
 2. [ ] Implementer (fresh, from the test commit): `services/viewer/request-demand.js`
    (`requestDemandSnapshot` `cut`, `loaderFragmentOf`, `demandJobsOf` rules of §5,
    `summary.report`/`overlap`), `services/viewer/playback-readiness.js`
-   (the loop's skip below the page's fragment, `requiredIndex` from the page,
+   (the loop's skip below the page's fragment, the fragment taken from the page's loader (`loader`, `heldTestPieceOf`),
    `heldTestIndex`, `heldShortBySeconds`, `demand.required`/`report`/`overlap`),
    `services/viewer/Viewer.js` (edge memory, first report's closed records,
    `closedAgeMs`), `services/server/ViewerRequests.js` (the demand fingerprint),

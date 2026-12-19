@@ -182,8 +182,7 @@ test("a track with no reported ranges holds what its buffered seconds cover: 10 
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
   });
 
-test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the loader is ahead of a page that holds none of the first",
-  { todo: "AC-6" }, () => {
+test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the loader is ahead of a page that holds none of the first", () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]], held: null });
     assert.equal(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
@@ -734,7 +733,7 @@ function namedFragments({ count, ranges, state = "FRAG_LOADING", sn, open = null
   { durationSeconds: count * 10, lookaheadSeconds: count * 10, positionSeconds: position }));
 }
 
-test("a stream loading or having parsed fragment 3 while the page holds 0 to 10 s is a contradiction: unavailable, naming the first passed fragment the page holds none of", { todo: "AC-6" },
+test("a stream loading or having parsed fragment 3 while the page holds 0 to 10 s is a contradiction: unavailable, naming the first passed fragment the page holds none of",
   () => {
     for (const state of ["FRAG_LOADING", "PARSED"]) {
       const forecast = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], state, sn: 3 });
@@ -746,7 +745,7 @@ test("a stream loading or having parsed fragment 3 while the page holds 0 to 10 
     }
   });
 
-test("a stream loading fragment 3 while the page holds nothing names fragment 0, the first passed one", { todo: "AC-6" }, () => {
+test("a stream loading fragment 3 while the page holds nothing names fragment 0, the first passed one", () => {
   const forecast = namedFragments({ count: 4, ranges: [], sn: 3 });
   assert.equal(forecast.reason, "request-release-unavailable");
   assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
@@ -754,13 +753,13 @@ test("a stream loading fragment 3 while the page holds nothing names fragment 0,
   assert.equal(forecast.ready, false);
 });
 
-test("a contradiction of the page's loader and ranges names both the stream's sn and the held test's fragment", { todo: "AC-6" }, () => {
+test("a contradiction of the page's loader and ranges names both the stream's sn and the held test's fragment", () => {
   const { detail, pageSn, heldTestIndex } = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], sn: 3 })
     .unavailableDemand;
   assert.deepEqual({ detail, pageSn, heldTestIndex }, { detail: "loader-ahead-of-page", pageSn: 3, heldTestIndex: 1 });
 });
 
-test("a stream whose open request is for fragment 3 while the page holds 0 to 10 s is the same contradiction", { todo: "AC-6" }, () => {
+test("a stream whose open request is for fragment 3 while the page holds 0 to 10 s is the same contradiction", () => {
   const forecast = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], sn: 3, open: 3 });
   assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
   assert.equal(forecast.unavailableDemand.segment, 1);
@@ -783,7 +782,7 @@ test("a passed fragment the page holds part of joins, however short of the loade
     assert.equal(forecast.unavailableDemand, undefined);
   });
 
-test("a fragment ending within the seek tolerance of the position is no contradiction though the page holds none of it: the one after it is named", { todo: "AC-6" },
+test("a fragment ending within the seek tolerance of the position is no contradiction though the page holds none of it: the one after it is named",
   () => {
     const forecast = namedFragments({ count: 3, ranges: [], sn: 2, open: 2, position: 10.033 });
     assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
@@ -808,7 +807,7 @@ test("an sn the playlist does not list is unavailable and names it, the largest 
     }
   });
 
-test("an sn that names a piece behind the near window is unavailable as an unlisted fragment: nothing throws", { todo: "AC-6" },
+test("an sn that names a piece behind the near window is unavailable as an unlisted fragment: nothing throws",
   () => {
     const forecast = namedFragments({ count: 4, ranges: [], state: "FRAG_LOADING", sn: 0, position: 25 });
     assert.equal(forecast.reason, "request-release-unavailable");

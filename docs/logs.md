@@ -262,7 +262,9 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
 `unavailableDemand` of `request-release-unavailable` names `track`, `state`, `sn`, `segment`, `openIndex` and `heldTestIndex`;
 with detail `loader-disagrees` it names `pageSn` and `openIndex` and no segment (the open request and the stream's `sn`
 name different fragments); with detail `loader-fragment-unknown` it names the `segment` the page names that the playlist
-does not list. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
+does not list or the forecast does not place (behind the near window); with detail `loader-ahead-of-page` it names
+the first `segment` the loader has passed that is still ahead of the position and that none of the page's ranges
+overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
 written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes.
 
 ## Where a file's tracks start

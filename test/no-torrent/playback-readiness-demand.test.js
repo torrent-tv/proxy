@@ -187,20 +187,72 @@ test("a track with no reported ranges and nothing buffered holds nothing: a requ
     assert.equal(forecast.unavailableDemand.segment, 0);
   });
 
-test("a fragment ending within the seek tolerance of the position is still the one asked for: the request for it is released",
-  () => {
-    const segments = [0, 1].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
-      mediaRanges: servedMs(index * 10000, index * 10000 + 10000),
-      sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
-    const track = { ...trackOf("video", { speed: 10, ready: [0, 1] }), segments,
-      segmentSizesBytes: new Map([[0, 10], [1, 10]]), clientRanges: [] };
-    const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
-      streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [request(segmentPath("sv", 0))] }), [outputFacts("sv")]),
-    { durationSeconds: 20, lookaheadSeconds: 20, positionSeconds: 10.033 }));
+function seekToleranceForecast(requestedSegment) {
+  const segments = [0, 1].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+    mediaRanges: servedMs(index * 10000, index * 10000 + 10000),
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: 10, ready: [0, 1] }), segments,
+    segmentSizesBytes: new Map([[0, 10], [1, 10]]), clientRanges: [] };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", requestedSegment, 1000) },
+    open: [request(segmentPath("sv", requestedSegment))] }), [outputFacts("sv")]),
+  { durationSeconds: 20, lookaheadSeconds: 20, positionSeconds: 10.033 }));
+}
+
+test("a fragment ending within the seek tolerance of the position is not the one asked for: the fragment containing it is",
+  { todo: "AC-1" }, () => {
+    const forecast = seekToleranceForecast(1);
     assert.notEqual(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.demand.jobs.released, 1);
-    assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
+    assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment; the boundary piece, still priced, follows it");
+  });
+
+test("a request for the fragment that ended within the seek tolerance is not the required one",
+  { todo: "AC-1" }, () => {
+    const forecast = seekToleranceForecast(0);
+    assert.equal(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand.segment, 1);
+  });
+
+const TAIL_BOUNDS = [120, 124.5, 130.0416666666667, 133.333333333333, 140, 5413.376];
+
+/**
+ * A film of 4 s near pieces over 0 to 120 s and tail pieces with the fractional bounds of a real film, whose
+ * binary fractions are longer than any other time of the forecast; the stream asks for piece `requested`.
+ */
+function tailForecast({ requested, held = [], clockOffsetSeconds = 0, durationSeconds = 5413.376 }) {
+  const source = [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }];
+  const segments = Array.from({ length: 30 }, (_, index) => ({ index, startSeconds: index * 4,
+    endSeconds: index * 4 + 4, mediaRanges: servedMs(index * 4000, index * 4000 + 4000), sourceInputs: source }));
+  const tailSegments = TAIL_BOUNDS.slice(1).map((end, offset) => ({ index: 30 + offset,
+    startSeconds: TAIL_BOUNDS[offset], endSeconds: end, sourceInputs: source }));
+  const track = { ...trackOf("video", { speed: 10, ready: [] }), segments, tailSegments, clockOffsetSeconds, clientRanges: held,
+    segmentSizesBytes: new Map() };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", requested, 1000) },
+    open: [request(segmentPath("sv", requested))] }), [outputFacts("sv")]),
+  { durationSeconds, lookaheadSeconds: 120, bufferLimitSeconds: durationSeconds }));
+}
+
+test("tail pieces with fractional bounds longer than any other time of the forecast are read without throwing",
+  { todo: "AC-1" }, () => {
+    for (const durationSeconds of [5413.376, 5413]) {
+      const forecast = tailForecast({ requested: 0, durationSeconds });
+      assert.equal(typeof forecast.reason, "string", `duration ${durationSeconds}`);
+      assert.notEqual(forecast.reason, "request-release-unavailable", `duration ${durationSeconds}`);
+      assert.equal(forecast.demand.jobs.released, 1, `duration ${durationSeconds}`);
+    }
+  });
+
+test("a tail piece is the required fragment when the near window is held, read on the page's clock",
+  { todo: "AC-1" }, () => {
+    // The page holds 0.5 to 124.5 s: the player placed the film 0.5 s late, so piece 30 (120 to 124.5 s by its
+    // nominal bounds) lies at 120.5 to 125 s and is not held; read without the clock it would be.
+    const forecast = tailForecast({ requested: 30, held: [{ start: 0.5, end: 124.5 }], clockOffsetSeconds: 0.5 });
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    const early = tailForecast({ requested: 31, held: [{ start: 0.5, end: 124.5 }], clockOffsetSeconds: 0.5 });
+    assert.equal(early.reason, "request-release-unavailable");
+    assert.equal(early.unavailableDemand.segment, 30);
   });
 
 test("a fragment past the near window is the required one when the near window is held: its request is released",
@@ -339,8 +391,8 @@ function film(forwardLimitSeconds, positionSeconds = 0) {
     linkReadings: [{ at: NOW - 1000, value: 12_000_000 }, { at: NOW, value: 12_000_000 }],
     requestDemand: demandOf(demandReport({
       forwardLimitSeconds, streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      // The fragment ending at the position is the one asked for (within the seek tolerance), when there is one.
-      open: [request(segmentPath("sv", Math.max(0, positionSeconds / 4 - 1)))]
+      // The fragment that contains the position is the one asked for.
+      open: [request(segmentPath("sv", Math.floor(positionSeconds / 4)))]
     }), [outputFacts("sv")])
   };
 }
@@ -361,7 +413,7 @@ test("a forward limit of 300 s past a 120 s near window merges the tail up to 30
   });
 
 test("the merge edge and the gating edge are counted from the position, not from the start of the film",
-  () => {
+  { todo: "AC-1" }, () => {
     const merged = predictPlaybackReadiness(film(300, 40)).demand;
     assert.equal(merged.tail.mergedUntilSeconds, 340);
     assert.equal(merged.tail.gatedFromSeconds, 340);

@@ -242,7 +242,7 @@ test("an encoder's rate is its pieces over their time, and a swarm's its bytes o
   assert.ok(Math.abs(forecastRate(swarm, 20_000, 0, "time") - 28 / 12) < 1e-9);
 });
 
-test("a piece no live run was given starts a run of its own, and pays its open", { todo: "AC-2" }, () => {
+test("a piece no live run was given starts a run of its own, and pays its open", () => {
   const baseline = predictPlaybackReadiness(input()).delaySeconds;
   const opening = input();
   opening.tracks[0].openSeconds = 3;

@@ -85,13 +85,13 @@ async function withDeferredCopyRunning(rigged, from, to) {
   await until(() => rigged.gate.waiting.length > 0, "the stretch's read, asked for once the answer is given");
 }
 
-test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", { todo: "AC-3" }, () => {
+test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", () => {
   const { inputs } = rig();
   assert.deepEqual(inputs.admissionOf(picture), { path: null, headerBytes: null, singleRange: null,
     copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] });
 });
 
-test("reading the admission creates no request, prepares nothing, reserves nothing and logs nothing", { todo: "AC-3" }, async () => {
+test("reading the admission creates no request, prepares nothing, reserves nothing and logs nothing", async () => {
   const { inputs, lines, resolutions } = rig();
   inputs.admissionOf(picture);
   await pump();
@@ -101,7 +101,7 @@ test("reading the admission creates no request, prepares nothing, reserves nothi
   assert.deepEqual(lines, []);
 });
 
-test("a packet input is a packet path with no copy", { todo: "AC-3" }, async () => {
+test("a packet input is a packet path with no copy", async () => {
   const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
     packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
@@ -117,7 +117,7 @@ test("a packet input is a packet path with no copy", { todo: "AC-3" }, async () 
   inputs.forget(picture);
 });
 
-test("a copied input with several ranges names the bytes copied before the answer: all but the largest", { todo: "AC-3" }, async () => {
+test("a copied input with several ranges names the bytes copied before the answer: all but the largest", async () => {
   const rigged = rig();
   const input = await admitted(rigged.inputs, picture, 0, 0);
   const admission = rigged.inputs.admissionOf(picture);
@@ -127,7 +127,7 @@ test("a copied input with several ranges names the bytes copied before the answe
   input.release();
 });
 
-test("a copied input with one range per source has no deferral and no header", { todo: "AC-3" }, async () => {
+test("a copied input with one range per source has no deferral and no header", async () => {
   const rigged = rig({ singleRange: true });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   const admission = rigged.inputs.admissionOf(picture);
@@ -137,7 +137,7 @@ test("a copied input with one range per source has no deferral and no header", {
   input.release();
 });
 
-test("a copied input is not a single range while any of its sources has several", { todo: "AC-3" }, async () => {
+test("a copied input is not a single range while any of its sources has several", async () => {
   const rigged = rig({ twoSources: true });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   const admission = rigged.inputs.admissionOf(picture);
@@ -146,21 +146,21 @@ test("a copied input is not a single range while any of its sources has several"
   input.release();
 });
 
-test("a whole file opened from disk is a file path: nothing is copied", { todo: "AC-3" }, async () => {
+test("a whole file opened from disk is a file path: nothing is copied", async () => {
   const rigged = rig({ wholeFile: true });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   assert.equal(rigged.inputs.admissionOf(picture).path, "original-file");
   input.release();
 });
 
-test("the copy rate is the measured median in bytes per second, null until a copy is measured", { todo: "AC-3" }, async () => {
+test("the copy rate is the measured median in bytes per second, null until a copy is measured", async () => {
   const rigged = rig();
   assert.equal(rigged.inputs.admissionOf(picture).copyBytesPerSecond, null);
   await withMeasuredRate(rigged);
   assert.equal(rigged.inputs.admissionOf(picture).copyBytesPerSecond, 1000, "20 bytes in 20 ms");
 });
 
-test("the stretch bound is the target input bytes: the copy rate times the open, within memory capacity", { todo: "AC-3" }, async () => {
+test("the stretch bound is the target input bytes: the copy rate times the open, within memory capacity", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, null, "no copy rate yet");
   await withMeasuredRate(rigged);
@@ -168,13 +168,13 @@ test("the stretch bound is the target input bytes: the copy rate times the open,
   assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, 100, "1 byte/ms for 0.1 s");
 });
 
-test("the stretch bound never exceeds the memory encoder inputs may hold", { todo: "AC-3" }, async () => {
+test("the stretch bound never exceeds the memory encoder inputs may hold", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true }, capacity: () => 60 });
   await withMeasuredRate(rigged);
   assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, 60, "100 bytes by the copy, 60 by memory");
 });
 
-test("a stretch whose deferred copy is running lists what is left of its copy", { todo: "AC-2" }, async () => {
+test("a stretch whose deferred copy is running lists what is left of its copy", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   await withMeasuredRate(rigged);
   await withDeferredCopyRunning(rigged, 20, 40);
@@ -184,7 +184,7 @@ test("a stretch whose deferred copy is running lists what is left of its copy", 
   rigged.inputs.forget(picture);
 });
 
-test("a copy that has taken longer than its measured time has nothing left, not a negative time", { todo: "AC-2" }, async () => {
+test("a copy that has taken longer than its measured time has nothing left, not a negative time", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   await withMeasuredRate(rigged);
   await withDeferredCopyRunning(rigged, 20, 40);
@@ -195,7 +195,7 @@ test("a copy that has taken longer than its measured time has nothing left, not 
   rigged.inputs.forget(picture);
 });
 
-test("a settled copy has nothing left", { todo: "AC-2" }, async () => {
+test("a settled copy has nothing left", async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   await withMeasuredRate(rigged);
   await withDeferredCopyRunning(rigged, 20, 40);
@@ -205,7 +205,7 @@ test("a settled copy has nothing left", { todo: "AC-2" }, async () => {
   rigged.inputs.forget(picture);
 });
 
-test("a copy with no measured rate has an unknown time left, not zero", { todo: "AC-2" }, async () => {
+test("a copy with no measured rate has an unknown time left, not zero", async () => {
   const rigged = rig();
   await withDeferredCopyRunning(rigged, 0, 0);
   const [stretch] = rigged.inputs.admissionOf(picture).prepared;
@@ -214,7 +214,7 @@ test("a copy with no measured rate has an unknown time left, not zero", { todo: 
   rigged.inputs.forget(picture);
 });
 
-test("a stretch of another output is not listed", { todo: "AC-2" }, async () => {
+test("a stretch of another output is not listed", async () => {
   const rigged = rig();
   assert.equal(rigged.inputs.take(picture, 0, 0), null);
   await pump();
@@ -223,7 +223,7 @@ test("a stretch of another output is not listed", { todo: "AC-2" }, async () => 
   rigged.inputs.forget(picture);
 });
 
-test("a request refused for memory is listed as waiting, and leaves the list when memory comes", { todo: "AC-3" }, async () => {
+test("a request refused for memory is listed as waiting, and leaves the list when memory comes", async () => {
   let allowed = 5;
   const rigged = rig({ allowance: () => allowed });
   assert.equal(rigged.inputs.take(picture, 0, 3), null);
@@ -239,7 +239,7 @@ test("a request refused for memory is listed as waiting, and leaves the list whe
   rigged.inputs.take(picture, 0, 3)?.release();
 });
 
-test("the deferred copy begins when the answer is given and is settled when everything is copied", { todo: "AC-2" }, async () => {
+test("the deferred copy begins when the answer is given and is settled when everything is copied", async () => {
   const waiting = [];
   const sources = [{ sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0,
     input: { original: true, fileLength: FILE_LENGTH, ranges: [[0, 9], [100, 399]], selections: [] } }];
@@ -259,7 +259,7 @@ test("the deferred copy begins when the answer is given and is settled when ever
   input.release();
 });
 
-test("an input with no deferred range has no deferred start, and its copy is settled", { todo: "AC-2" }, async () => {
+test("an input with no deferred range has no deferred start, and its copy is settled", async () => {
   const sources = [{ sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0,
     input: { original: true, fileLength: FILE_LENGTH, ranges: [[0, 99]], selections: [] } }];
   const input = await admitOriginalInput({ sources, reserve: async () => () => {},

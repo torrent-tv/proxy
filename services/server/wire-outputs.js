@@ -626,7 +626,9 @@ export function wireOutputs({
     noteFirstFrame: (observation) => parts.localObservations?.noteFirstFrame(observation),
     audioDescriptionOf,
     openSecondsOf: (output) => runStartSecondsOf(output),
-    processingStartupSecondsOf: (output) => runStartSecondsOf(output),
+    // What this output's encoder input says of admission and copy, for the start forecast.
+    admissionOf: (output) => parts.encodeInputs.admissionOf(output),
+    runIsStopped: (run) => run.state === ENCODE_RUN_STATE.SUSPENDED,
     initialOutputBitsPerMediaSecondOf: (output) => {
       const description = audioDescriptionOf(output);
       const reference = audioReadingFor(audioCalibration, { codec: description?.codec, transcode: false });
@@ -1195,21 +1197,24 @@ export function wireOutputs({
    * What starting a run costs this output before its first piece is encoded:
    * its own measured open where it has one (`RunCosts.openOf`), else the
    * host's startup reading of spawn to first piece less that piece's encoding;
-   * for sound, its packaged startup reading.
+   * for sound, its packaged startup reading. Null where a term is not known:
+   * an open nobody measured is unknown, not 0.
    *
    * @param {object} output
-   * @returns {number}
+   * @returns {number | null}
    */
   function runStartSecondsOf(output) {
     if (output.spec.carries === "audio-only") {
       return audioReadingFor(audioCalibration, { ...audioDescriptionOf(output),
         codec: audioDescriptionOf(output)?.codec ?? output.file.media?.audioCodec,
-        transcode: output.spec.audio?.transcode })?.startupSeconds ?? 0;
+        transcode: output.spec.audio?.transcode })?.startupSeconds ?? null;
     }
     const open = parts.encodeOrchestrator?.openOf?.(output.outputKey ?? "");
     if (open?.measured) return open.seconds;
-    return Math.max(0, (startStopCost?.firstByteWaitSec ?? 0) - parts.segmentDurationSec /
-      parts.encodeCost.projectedSpeedOf(output));
+    const firstByteWaitSec = startStopCost?.firstByteWaitSec;
+    const speed = parts.encodeCost.projectedSpeedOf(output);
+    if (!Number.isFinite(firstByteWaitSec) || !(speed > 0)) return null;
+    return Math.max(0, firstByteWaitSec - parts.segmentDurationSec / speed);
   }
 
   // Realtime-budget monitor: only meaningful for the software encoder with a

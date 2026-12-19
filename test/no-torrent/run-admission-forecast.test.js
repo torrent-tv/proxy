@@ -64,7 +64,7 @@ const first = forecast => forecast.firstRequiredStages[0];
 const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-3, `${message ?? ""} ${actual} against ${expected}`);
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
-test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", { todo: "AC-1" }, async t => {
+test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
   const forecast = await pollForecast(t, { arrival: 2, open: 5 });
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(forecast.delaySeconds, 8, "the piece is made at 8 s: admitted at 2, opened by 7, worked until 8");
@@ -77,31 +77,31 @@ test("a run of a track that does not exist yet is admitted at its input and char
 });
 
 // AC-2: a run that exists charges only what remains of it.
-test("a producing run with half its piece done is charged neither an opening nor an admission", { todo: "AC-2" }, () => {
+test("a producing run with half its piece done is charged neither an opening nor an admission", () => {
   const stage = first(predictPlaybackReadiness(scene({ runs: [run({ state: "producing" })],
     processingRanges: [{ start: 0, end: 0.5 }] })));
   assert.deepEqual([stage.runAdmissionSeconds, stage.runOpenSeconds, stage.productionStartSeconds, stage.productionCompleteSeconds],
     [null, 0, 0, 0.5]);
 });
 
-test("a starting run is charged the opening that remains: 3 s of 5 s", { todo: "AC-2" }, () => {
+test("a starting run is charged the opening that remains: 3 s of 5 s", () => {
   const stage = first(predictPlaybackReadiness(scene({ runs: [run({ openingRemainingSeconds: 3 })] })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [3, 4]);
   assert.equal(stage.runAdmissionSeconds, null, "it was admitted before the forecast");
 });
 
-test("a starting run whose piece's input arrives after its opening ends starts when the input is here", { todo: "AC-2" }, () => {
+test("a starting run whose piece's input arrives after its opening ends starts when the input is here", () => {
   const stage = first(predictPlaybackReadiness(scene({ arrival: 6, runs: [run({ openingRemainingSeconds: 3 })] })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [6, 7]);
 });
 
-test("a live run whose copy outlasts its opening starts when the copy ends", { todo: "AC-2" }, () => {
+test("a live run whose copy outlasts its opening starts when the copy ends", () => {
   const stage = first(predictPlaybackReadiness(scene({ input: copied(),
     runs: [run({ openingRemainingSeconds: 3, copyRemainingSeconds: 6 })] })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [6, 7]);
 });
 
-test("a prepared stretch with its copy done is charged the opening once and no admission or copy", { todo: "AC-2" }, () => {
+test("a prepared stretch with its copy done is charged the opening once and no admission or copy", () => {
   const stage = first(predictPlaybackReadiness(scene({
     input: copied({ prepared: [{ start: 0, end: 1, copyRemainingSeconds: 0 }] }) })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [5, 6]);
@@ -109,7 +109,7 @@ test("a prepared stretch with its copy done is charged the opening once and no a
   assert.equal(stage.runState, "prepared");
 });
 
-test("a prepared stretch partly copied overlaps its remaining copy with the opening: 6 s of copy, 5 s of opening", { todo: "AC-2" }, () => {
+test("a prepared stretch partly copied overlaps its remaining copy with the opening: 6 s of copy, 5 s of opening", () => {
   const stage = first(predictPlaybackReadiness(scene({
     input: copied({ prepared: [{ start: 0, end: 1, copyRemainingSeconds: 6 }] }) })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [6, 7]);
@@ -121,7 +121,7 @@ test("a prepared stretch spawns when its piece's input is here, and opens from t
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [7, 8]);
 });
 
-test("a prepared stretch of two pieces is charged its opening and its copy once", { todo: "AC-2" }, () => {
+test("a prepared stretch of two pieces is charged its opening and its copy once", () => {
   const forecast = predictPlaybackReadiness(scene({ pieces: 2,
     input: copied({ prepared: [{ start: 0, end: 2, copyRemainingSeconds: 6 }] }) }));
   // Piece 0 starts at 6 s (copy) and is made at 7 s; piece 1 follows at 8 s, with 1 s of media before it.
@@ -136,7 +136,7 @@ test("a piece whose bytes come after the run was admitted is a new run, one whos
   near(together.delaySeconds, 6.5, "both held at admission: one run, one opening");
 });
 
-test("the piece after the end of a live run's span is a new run and pays its own opening", { todo: "AC-2" }, () => {
+test("the piece after the end of a live run's span is a new run and pays its own opening", () => {
   const forecast = predictPlaybackReadiness(scene({ pieces: 2, runs: [run({ openingRemainingSeconds: 2 })] }));
   // Piece 0 is made at 3 s by the live run; piece 1 starts a run at 3 s, opened by 8 s, made at 9 s,
   // with 1 s of media before it: the start waits 8 s.
@@ -145,19 +145,19 @@ test("the piece after the end of a live run's span is a new run and pays its own
 });
 
 // AC-3: where copy and opening overlap.
-test("a header copied, then an opening longer than the stretch's copy: answered at 3 s, started at 8 s", { todo: "AC-3" }, () => {
+test("a header copied, then an opening longer than the stretch's copy: answered at 3 s, started at 8 s", () => {
   const stage = first(predictPlaybackReadiness(scene({ arrival: 2, pieceBytes: 4 * MB, input: copied() })));
   assert.deepEqual([stage.runAdmissionSeconds, stage.runOpenSeconds, stage.productionStartSeconds, stage.productionCompleteSeconds],
     [2, 5, 8, 9]);
   assert.deepEqual([stage.runState, stage.runHeaderCopySeconds, stage.runStretchCopySeconds], ["new", 1, 4]);
 });
 
-test("a stretch copy longer than the opening decides the start: 8 MB, started at 11 s", { todo: "AC-3" }, () => {
+test("a stretch copy longer than the opening decides the start: 8 MB, started at 11 s", () => {
   const stage = first(predictPlaybackReadiness(scene({ arrival: 2, pieceBytes: 8 * MB, input: copied({ stretchBytes: 8 * MB }) })));
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [11, 12]);
 });
 
-test("one range per source is copied whole before the answer: answered at 6 s, started at 11 s", { todo: "AC-3" }, () => {
+test("one range per source is copied whole before the answer: answered at 6 s, started at 11 s", () => {
   const stage = first(predictPlaybackReadiness(scene({ arrival: 2, pieceBytes: 4 * MB,
     input: copied({ headerBytes: 0, singleRange: true }) })));
   assert.deepEqual([stage.runAdmissionSeconds, stage.runHeaderCopySeconds, stage.runStretchCopySeconds,
@@ -170,7 +170,7 @@ test("a whole file opened from disk has no copy: started at 7 s", () => {
   assert.deepEqual([stage.productionStartSeconds, stage.productionCompleteSeconds], [7, 8]);
 });
 
-test("a stretch bound of one piece starts a second run, admitted when the first piece is made", { todo: "AC-3" }, () => {
+test("a stretch bound of one piece starts a second run, admitted when the first piece is made", () => {
   const forecast = predictPlaybackReadiness(scene({ pieces: 2, pieceBytes: 4 * MB, input: copied() }));
   assert.deepEqual([first(forecast).productionStartSeconds, first(forecast).productionCompleteSeconds], [6, 7]);
   // Piece 1: admitted at 7 s, header copied by 8 s, opened by 13 s, made at 14 s.
@@ -178,14 +178,14 @@ test("a stretch bound of one piece starts a second run, admitted when the first 
   near(forecast.delaySeconds, 13, "made at 14 s with 1 s of media before it");
 });
 
-test("a stretch bound that holds both pieces keeps them in one run: one opening, one stretch copy", { todo: "AC-3" }, () => {
+test("a stretch bound that holds both pieces keeps them in one run: one opening, one stretch copy", () => {
   const forecast = predictPlaybackReadiness(scene({ pieces: 2, pieceBytes: 4 * MB, input: copied({ stretchBytes: 8 * MB }) }));
   // Header by 1 s, then max(5, 8 MB / 1 MB/s) = 8: piece 0 starts at 9 s, piece 1 follows it.
   assert.deepEqual([first(forecast).productionStartSeconds, first(forecast).productionCompleteSeconds], [9, 10]);
   near(forecast.delaySeconds, 10, "piece 1 is made at 11 s with 1 s of media before it; a second run would make the wait 13 s");
 });
 
-test("with no stretch bound a run holds one piece", { todo: "AC-3" }, () => {
+test("with no stretch bound a run holds one piece", () => {
   const forecast = predictPlaybackReadiness(scene({ pieces: 2, pieceBytes: 4 * MB, input: copied({ stretchBytes: null }) }));
   near(forecast.delaySeconds, 13, "two runs, as with a bound of one piece");
 });
@@ -202,32 +202,32 @@ function tailScene({ stretchBytes = 4 * MB, input, runs = [], pieceSeconds = 5, 
   return state;
 }
 
-test("the tail charges one opening per run: 16 MB at a 4 MB bound is 4 runs, 4 x 5 s + 4 s = 24 s", { todo: "AC-3" }, () => {
+test("the tail charges one opening per run: 16 MB at a 4 MB bound is 4 runs, 4 x 5 s + 4 s = 24 s", () => {
   const forecast = predictPlaybackReadiness(tailScene());
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(forecast.delaySeconds, 24);
 });
 
-test("with no stretch bound the tail has one run per piece: 8 x 5 s + 4 s", { todo: "AC-3" }, () => {
+test("with no stretch bound the tail has one run per piece: 8 x 5 s + 4 s", () => {
   near(predictPlaybackReadiness(tailScene({ stretchBytes: null })).delaySeconds, 44);
 });
 
-test("a packet tail that begins inside a live run is charged no opening", { todo: "AC-3" }, () => {
+test("a packet tail that begins inside a live run is charged no opening", () => {
   const state = tailScene({ input: packetRunFacts().input,
     runs: [run({ state: "producing", start: 0, end: Number.POSITIVE_INFINITY })] });
   near(predictPlaybackReadiness(state).delaySeconds, 4, "the 40 s of media at 10x");
 });
 
-test("a tail bound that does not divide the tail rounds the runs up: 16 MB at 5 MB is 4 runs", { todo: "AC-3" }, () => {
+test("a tail bound that does not divide the tail rounds the runs up: 16 MB at 5 MB is 4 runs", () => {
   near(predictPlaybackReadiness(tailScene({ stretchBytes: 5 * MB })).delaySeconds, 24);
 });
 
-test("the tail charges each run its header copy: 4 x (1 s + 5 s) + 4 s", { todo: "AC-3" }, () => {
+test("the tail charges each run its header copy: 4 x (1 s + 5 s) + 4 s", () => {
   const input = copied({ headerBytes: MB, stretchBytes: 4 * MB });
   near(predictPlaybackReadiness(tailScene({ input })).delaySeconds, 28);
 });
 
-test("the tail charges each run the longer of its opening and its stretch copy: 2 x 8 s + 4 s", { todo: "AC-3" }, () => {
+test("the tail charges each run the longer of its opening and its stretch copy: 2 x 8 s + 4 s", () => {
   near(predictPlaybackReadiness(tailScene({ stretchBytes: 8 * MB })).delaySeconds, 20);
 });
 
@@ -235,16 +235,16 @@ test("a packet tail outside every live run is charged one opening", () => {
   near(predictPlaybackReadiness(tailScene({ input: packetRunFacts().input })).delaySeconds, 9);
 });
 
-test("a tail with no resolved input path is unavailable, naming the track", { todo: "AC-3" }, () => {
+test("a tail with no resolved input path is unavailable, naming the track", () => {
   const forecast = unknown("encoder-input-path-unknown", tailScene({ input: copied({ path: null }) }));
   assert.equal(forecast.unavailableRun.trackId, TRACK);
 });
 
-test("a tail with no known open is unavailable", { todo: "AC-3" }, () => {
+test("a tail with no known open is unavailable", () => {
   unknown("run-open-unavailable", tailScene({ open: null }));
 });
 
-test("a tail on a copied input with no copy rate is unavailable", { todo: "AC-3" }, () => {
+test("a tail on a copied input with no copy rate is unavailable", () => {
   unknown("copy-service-unavailable", tailScene({ input: copied({ headerBytes: 0, copyBytesPerSecond: null }) }));
 });
 
@@ -257,106 +257,106 @@ const unknown = (reason, state, message) => {
   return forecast;
 };
 
-test("a stopped run holding the piece makes the forecast unavailable, naming the track and piece", { todo: "AC-3" }, () => {
+test("a stopped run holding the piece makes the forecast unavailable, naming the track and piece", () => {
   const forecast = unknown("encoder-run-stopped", scene({ runs: [run({ state: "stopped" })] }));
   assert.deepEqual(forecast.unavailableRun, { trackId: TRACK, segmentIndex: 0 });
 });
 
-test("a piece whose input waits for memory stays pending", { todo: "AC-3" }, () => {
+test("a piece whose input waits for memory stays pending", () => {
   const forecast = unknown("encoder-memory-admission-pending", scene({ input: copied({ pendingMemory: [{ start: 0, end: 1 }] }) }));
   assert.deepEqual(forecast.unavailableRun, { trackId: TRACK, segmentIndex: 0 });
 });
 
-test("a copied input with no measured copy rate has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a copied input with no measured copy rate has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ input: copied({ copyBytesPerSecond: null }) }));
 });
 
-test("a copied input whose ranges are not known has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a copied input whose ranges are not known has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ input: copied({ headerBytes: null, singleRange: null }) }));
 });
 
-test("a new run with no known open says so, and is not started without an opening", { todo: "AC-3" }, () => {
+test("a new run with no known open says so, and is not started without an opening", () => {
   unknown("run-open-unavailable", scene({ open: null }));
 });
 
-test("a prepared stretch with no known open says so", { todo: "AC-3" }, () => {
+test("a prepared stretch with no known open says so", () => {
   unknown("run-open-unavailable", scene({ open: null, input: copied({ prepared: [{ start: 0, end: 1, copyRemainingSeconds: 0 }] }) }));
 });
 
-test("a live run with no known remaining opening says so", { todo: "AC-3" }, () => {
+test("a live run with no known remaining opening says so", () => {
   unknown("run-open-unavailable", scene({ runs: [run({ openingRemainingSeconds: null })] }));
 });
 
-test("a live run with no known remaining copy has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a live run with no known remaining copy has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ runs: [run({ copyRemainingSeconds: null })] }));
 });
 
-test("an output whose input path is not resolved has an unknown input path", { todo: "AC-3" }, () => {
+test("an output whose input path is not resolved has an unknown input path", () => {
   unknown("encoder-input-path-unknown", scene({ input: copied({ path: null }) }));
 });
 
-test("a copied input with unknown header bytes has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a copied input with unknown header bytes has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ input: copied({ headerBytes: null }) }));
 });
 
-test("a copied input that does not say whether it has one range has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a copied input that does not say whether it has one range has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ input: copied({ headerBytes: 0, singleRange: null }) }));
 });
 
-test("a prepared stretch with no known remaining copy has an unavailable copy service", { todo: "AC-3" }, () => {
+test("a prepared stretch with no known remaining copy has an unavailable copy service", () => {
   unknown("copy-service-unavailable", scene({ input: copied({ prepared: [{ start: 0, end: 1, copyRemainingSeconds: null }] }) }));
 });
 
-test("the unavailable piece is named by its own index", { todo: "AC-3" }, () => {
+test("the unavailable piece is named by its own index", () => {
   const forecast = unknown("encoder-memory-admission-pending", scene({ pieces: 2, runs: [run()],
     input: copied({ pendingMemory: [{ start: 1, end: 2 }] }) }));
   assert.deepEqual(forecast.unavailableRun, { trackId: TRACK, segmentIndex: 1 });
 });
 
 // The manager's side: what the viewer's runs, clocks and input become for the forecast.
-test("a starting run stopped for 1 s of its 3 s has 3 s of opening left, not 2 s", { todo: "AC-2" }, async t => {
+test("a starting run stopped for 1 s of its 3 s has 3 s of opening left, not 2 s", async t => {
   const forecast = await pollForecast(t, { open: 5,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, stoppedMs: 1000 })] });
   near(forecast.delaySeconds, 4, "started at 3 s, made at 4 s");
 });
 
-test("a starting run whose reads waited 2 s for its copy has 3 s of opening left", { todo: "AC-2" }, async t => {
+test("a starting run whose reads waited 2 s for its copy has 3 s of opening left", async t => {
   const forecast = await pollForecast(t, { open: 5, arrival: 2,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 4000, waitedMs: 2000 })] });
   near(forecast.delaySeconds, 4, "opening ends at 3 s, input is here at 2 s: made at 4 s");
 });
 
-test("a prepared stretch's copy left, in milliseconds, is charged in seconds beside the opening", { todo: "AC-2" }, async t => {
+test("a prepared stretch's copy left, in milliseconds, is charged in seconds beside the opening", async t => {
   const forecast = await pollForecast(t, { open: 5, input: admission({ path: "original-copy", headerBytes: 0,
     singleRange: false, copyBytesPerSecond: MB, stretchBytes: 4 * MB, prepared: [{ from: 0, to: 0, copyRemainingMs: 6000 }] }) });
   near(forecast.delaySeconds, 7, "started at 6 s, made at 7 s");
 });
 
-test("a suspended run is a stopped run to the viewer's forecast", { todo: "AC-3" }, async t => {
+test("a suspended run is a stopped run to the viewer's forecast", async t => {
   const forecast = await pollForecast(t, { runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, state: "SUSPENDED" })] });
   assert.equal(forecast.reason, "encoder-run-stopped");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("a request refused for memory is a pending admission to the viewer's forecast", { todo: "AC-3" }, async t => {
+test("a request refused for memory is a pending admission to the viewer's forecast", async t => {
   const forecast = await pollForecast(t, { input: admission({ pendingMemory: [{ from: 0, to: 0 }] }) });
   assert.equal(forecast.reason, "encoder-memory-admission-pending");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("an open nobody measured and no startup reading is unknown, not 0 s", { todo: "AC-3" }, async t => {
+test("an open nobody measured and no startup reading is unknown, not 0 s", async t => {
   const forecast = await pollForecast(t, { open: null, startup: null });
   assert.equal(forecast.reason, "run-open-unavailable");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("a sound output with no packaged startup reading has an unknown open, not 0 s", { todo: "AC-3" }, async t => {
+test("a sound output with no packaged startup reading has an unknown open, not 0 s", async t => {
   const forecast = await pollForecast(t, { audioOnly: true, open: null });
   assert.equal(forecast.reason, "run-open-unavailable");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("an output with no resolved input is an unknown input path to the viewer's forecast", { todo: "AC-3" }, async t => {
+test("an output with no resolved input is an unknown input path to the viewer's forecast", async t => {
   const forecast = await pollForecast(t, { input: admission({ path: null }) });
   assert.equal(forecast.reason, "encoder-input-path-unknown");
 });
@@ -367,26 +367,26 @@ test("a producing run is charged no opening whatever its clock says", async t =>
   near(forecast.delaySeconds, 0.5, "the rest of its piece");
 });
 
-test("a starting run with no known open has an unknown remaining opening, not none", { todo: "AC-3" }, async t => {
+test("a starting run with no known open has an unknown remaining opening, not none", async t => {
   const forecast = await pollForecast(t, { open: null, runs: [liveRun({ from: 0, to: 0, startedAgoMs: 1000 })] });
   assert.equal(forecast.reason, "run-open-unavailable");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("a prepared stretch with no measured copy rate has an unknown copy left, not none", { todo: "AC-3" }, async t => {
+test("a prepared stretch with no measured copy rate has an unknown copy left, not none", async t => {
   const forecast = await pollForecast(t, { input: admission({ path: "original-copy", headerBytes: 0, singleRange: false,
     copyBytesPerSecond: null, prepared: [{ from: 0, to: 0, copyRemainingMs: null }] }) });
   assert.equal(forecast.reason, "copy-service-unavailable");
 });
 
-test("a run whose encoder capture is not valid is not used", { todo: "AC-2" }, async t => {
+test("a run whose encoder capture is not valid is not used", async t => {
   const forecast = await pollForecast(t, { open: 5, measured: false,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, captured: false })] });
   near(forecast.delaySeconds, 6, "as with no run: a new run, opened 5 s, 1 s of work");
 });
 
 // AC-L: what the log says.
-test("the holding line names the run's state, admission, header copy, opening and stretch copy", { todo: "AC-L" }, async t => {
+test("the holding line names the run's state, admission, header copy, opening and stretch copy", async t => {
   const lines = [];
   const forecast = await pollForecast(t, { lines, segments: 2, segmentBytes: 4 * MB, arrival: 2, open: 5,
     input: admission({ path: "original-copy", headerBytes: MB, singleRange: false, copyBytesPerSecond: MB, stretchBytes: 4 * MB }) });
@@ -403,7 +403,7 @@ test("the holding line is said for a production hold only", async t => {
   assert.ok(held && !held.includes("run new"), held);
 });
 
-test("an unavailable reason is logged once while it stands, with its track and piece", { todo: "AC-L" }, async t => {
+test("an unavailable reason is logged once while it stands, with its track and piece", async t => {
   const events = [];
   await pollForecast(t, { events, polls: 3, input: admission({ pendingMemory: [{ from: 0, to: 0 }] }) });
   const blocked = events.filter(([, , fields]) => fields.phase === "forecast-blocked");

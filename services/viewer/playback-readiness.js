@@ -546,6 +546,7 @@ export function predictPlaybackReadiness(input = {}) {
         unknownReason ??= "encode-rate-unavailable";
       }
       jobs.push({
+        copyBytes: produced || encodeWork === 0 ? 0 : sourceBytesOf(segment, estimatedSourceBytes),
         trackIndex,
         track,
         segment,
@@ -599,30 +600,33 @@ export function predictPlaybackReadiness(input = {}) {
       }
     }
   }
-  const trackFinish = trackState.map(({ track }) => finiteNonNegative(track.startupRemainingSeconds));
-  // WHERE A RUN STARTS, AND WHAT IT COSTS. A run is given the stretch whose
-  // bytes are held when its input is admitted, and the next one starts after
-  // it, when more bytes are held, and opens its input first — 6-10 s on an
-  // OpenDML AVI. Charged once at the first start only, a cold AVI made of runs
-  // of one to five pieces was forecast as one run (torrent-tv/meta#178). So a
-  // piece outside the live runs' stretches whose bytes arrive after the run
-  // the schedule last started was admitted begins a run of its own, admitted
-  // when the piece before it is made and its bytes are held, then opened.
-  // The first run's start is `startupRemainingSeconds`, charged once above; a
-  // stretch's bound by memory and by its copy time is not modelled.
-  const runStarts = trackState.map(({ track }) => ({
-    openSeconds: finiteNonNegative(track.openSeconds),
-    spans: (Array.isArray(track.runSpans) ? track.runSpans : [])
-      .filter(span => Number.isFinite(span?.start) && span.end > span.start),
-    admittedAt: finiteNonNegative(track.startupRemainingSeconds) > 0 ? 0 : null
-  }));
+  const trackFinish = trackState.map(() => 0);
+  // WHERE A RUN STARTS, AND WHAT IT COSTS. One schedule per actual run, the
+  // longest path of a small dependency graph: its admission, the copy before
+  // the answer, then the opening beside the copy of the rest of its stretch,
+  // then its first piece. Every term is a measured quantity or unknown, and an
+  // unknown is said (`unavailableRun`), never replaced by 0.
+  //
+  // A live run is charged what remains of its opening and its copy. A prepared
+  // stretch, admitted and not yet taken by a run, spawns when its piece's
+  // input is here: its opening overlaps the copy that remains. Any other piece
+  // begins a run of its own, admitted when the piece before it is made and its
+  // bytes are held, then copied and opened as the input's path says. Its
+  // stretch is the pieces after it whose bytes are held at its admission, as
+  // many as the stretch bound holds (`EncodeInputs.targetInputBytes`); the
+  // memory room left at that admission is shared allocation between outputs,
+  // which this does not model (audit 7.4), so the bound is the target within
+  // capacity. Charged once at the first start only, a cold AVI made of runs of
+  // one to five pieces was forecast as one run (torrent-tv/meta#178).
+  const runFacts = trackState.map(({ track }) => runFactsOf(track));
+  const runCursors = trackState.map(() => ({ prepared: null, terms: null }));
   const sourceByteCoverage = new Map([...sourceByteService].map(([id, ranges]) => [id, numericCoverage(ranges)]));
   const sourceArrivals = new Map([...sourceByteService].map(([id, ranges]) => [id, indexedArrivals(ranges)]));
-  const transferJobs = [];
-  const completions = [];
-  const productions = [];
+  // WHEN EACH PIECE'S SOURCE BYTES ARRIVE, for every piece before any run is
+  // scheduled: the stretch a run is given is the pieces whose bytes are held
+  // when it is admitted, so a run's admission reads the arrivals after it.
   for (const job of jobs) {
-    const { trackIndex, segment, sizeBits, encodeWork, sourceByteIntervals, estimatedSourceBytes } = job;
+    const { segment, sourceByteIntervals, estimatedSourceBytes } = job;
     let sourceArrivalAt = 0;
     const plan = { finish: 0 };
     for (const [sourceId, ranges] of sourceByteIntervals) {
@@ -685,31 +689,37 @@ export function predictPlaybackReadiness(input = {}) {
       service.finish = service.rate.finish(bytes, Math.max(service.finish, sourceArrivalAt));
       sourceArrivalAt = Math.max(sourceArrivalAt, service.finish);
     }
-    // Production accepts a complete held segment input. It cannot overlap its
-    // own source download; reused input retains its original arrival time.
+    job.sourceArrivalAt = sourceArrivalAt;
+    job.sourcePlanned = sourceArrivalAt > 0 && plan.finish >= sourceArrivalAt;
+  }
+  const transferJobs = [];
+  const completions = [];
+  const productions = [];
+  for (let position = 0; position < jobs.length; position += 1) {
+    const job = jobs[position];
+    const { track, trackIndex, segment, sizeBits, encodeWork, sourceArrivalAt } = job;
     const processing = trackState[trackIndex].curve;
-    let runAdmissionAt = null;
-    let runOpenSeconds = 0;
+    let terms = NO_RUN_TERMS;
     let productionStartAt = Math.max(trackFinish[trackIndex], sourceArrivalAt);
     if (!job.produced && encodeWork > 0) {
-      const run = runStarts[trackIndex];
-      const live = run.spans.some(span => segment.startSeconds >= span.start && segment.startSeconds < span.end);
-      if (!live && (run.admittedAt === null || sourceArrivalAt > run.admittedAt)) {
-        runAdmissionAt = productionStartAt;
-        run.admittedAt = runAdmissionAt;
-        runOpenSeconds = run.openSeconds;
-        productionStartAt += runOpenSeconds;
+      const scheduled = startOfRun({ jobs, position, facts: runFacts[trackIndex], cursor: runCursors[trackIndex],
+        trackFinish: trackFinish[trackIndex] });
+      if (scheduled.reason) {
+        return { ...result(false, null, buffered, reserve, null, scheduled.reason, preparedSegments),
+          unavailableRun: { trackId: track.id, segmentIndex: segment.index } };
       }
+      ({ productionStartAt, terms } = scheduled);
     }
     const producedAt = job.produced || encodeWork === 0 ? 0 : processing.finish(encodeWork, productionStartAt);
     trackFinish[trackIndex] = Math.max(trackFinish[trackIndex], producedAt);
-    const sourcePlanned = sourceArrivalAt > 0 && plan.finish >= sourceArrivalAt;
     productions.push({ at: producedAt, trackIndex, segment, requiresSource: sourceArrivalAt > 0, sourceArrivalAt,
-      sourcePlanned, runAdmissionAt, runOpenSeconds, productionStartAt, encodeWork });
+      sourcePlanned: job.sourcePlanned, runState: terms.state, runAdmissionAt: terms.admissionAt,
+      runHeaderCopySeconds: terms.headerCopySeconds, runOpenSeconds: terms.openSeconds,
+      runStretchCopySeconds: terms.stretchCopySeconds, productionStartAt, encodeWork });
     const browser = trackState[trackIndex].browser;
     const measured = Number.isFinite(browser.secondsPerByte);
-    transferJobs.push({ trackIndex, segment, sizeBits, readyAt: producedAt, sourceArrivalAt, sourcePlanned,
-      measured, browserSeconds: measured ? sizeBits / 8 * browser.secondsPerByte : 0 });
+    transferJobs.push({ trackIndex, segment, sizeBits, readyAt: producedAt, sourceArrivalAt,
+      sourcePlanned: job.sourcePlanned, measured, browserSeconds: measured ? sizeBits / 8 * browser.secondsPerByte : 0 });
   }
   // WHAT THE PAGE ASKED FOR, and when (torrent-tv/meta#259). A fragment is not link
   // work before the page released its request: the stream asks only once its
@@ -752,7 +762,7 @@ export function predictPlaybackReadiness(input = {}) {
   const { jobs: linkJobs, anchors, classes } = linkJobsOf(transferJobs, trackState, demand);
   // The tail joins the same schedule per stream where a release fact justifies it.
   const hasTail = trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds));
-  const tailWork = hasTail ? tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) : null;
+  const tailWork = hasTail ? tailWorkOf({ trackState, runFacts, sourceState, duration, trackFinish, position, buffered }) : null;
   const tailMerge = tailWork && !tailWork.reason ? tailMergeOf(tailWork, { classes, anchors, position,
     forwardLimitSeconds: input.requestDemand?.report?.forwardLimitSeconds ?? null }) : [];
   for (const row of tailMerge) {
@@ -862,7 +872,8 @@ export function predictPlaybackReadiness(input = {}) {
       cushionStock: tailCushionStock });
     if (stop?.reason) {
       return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
-        ...(stop.unavailableSource ? { unavailableSource: stop.unavailableSource } : {}) };
+        ...(stop.unavailableSource ? { unavailableSource: stop.unavailableSource } : {}),
+        ...(stop.unavailableRun ? { unavailableRun: stop.unavailableRun } : {}) };
     }
     tailUnmappedSources = stop?.unmappedSources ?? tailUnmappedSources;
     tailUnmappedTracks = stop?.unmappedTracks ?? tailUnmappedTracks;
@@ -940,8 +951,11 @@ export function predictPlaybackReadiness(input = {}) {
     const production = productions.find(item => item.trackIndex === trackIndex && item.segment.index === first.index);
     return { track: state.track.id ?? trackIndex, segment: first.index, alreadyBuffered: false,
       sourceArrivalSeconds: production?.sourceArrivalAt ?? 0,
+      runState: production?.runState ?? null,
       runAdmissionSeconds: production?.runAdmissionAt ?? null,
+      runHeaderCopySeconds: production?.runHeaderCopySeconds ?? null,
       runOpenSeconds: production?.runOpenSeconds ?? 0,
+      runStretchCopySeconds: production?.runStretchCopySeconds ?? null,
       productionStartSeconds: production?.productionStartAt ?? null,
       productionCompleteSeconds: production?.at ?? null,
       deliveryCompleteSeconds: completion.deliveryAt,
@@ -995,6 +1009,8 @@ export function predictPlaybackReadiness(input = {}) {
   const forecast = result(ready, Number.isFinite(delay) ? delay : null, buffered, reserve,
     Math.max(0, reserve - buffered), ready ? 'trajectory-safe-now' :
       Number.isFinite(delay) ? 'minimum-safe-delay' : 'service-not-advancing', preparedSegments);
+  const holdingProduction = holding?.kind === "production" ? productions.find(item =>
+    item.trackIndex === holding.trackIndex && item.segment.index === holding.segment) : undefined;
   return { ...forecast, measuredAt: now, predictedStartAt: Number.isFinite(delay) ? now + delay * 1000 : null,
     ...(cushionBytes === null ? {} : { cushionBytes }),
     // What the page's requests and the tail made of the link, said in the readiness line.
@@ -1006,6 +1022,10 @@ export function predictPlaybackReadiness(input = {}) {
     browserProcessing: trackState.map(({ track, browser }, trackIndex) => Number.isFinite(browser.secondsPerByte)
       ? { track: track.id ?? trackIndex, secondsPerByte: browser.secondsPerByte, fragments: browser.fragments }
       : { track: track.id ?? trackIndex, reason: browser.reason }),
+    // The run that makes the piece holding the start, and what it charged.
+    ...(holdingProduction?.runState ? { holdingRun: { state: holdingProduction.runState,
+      admissionSeconds: holdingProduction.runAdmissionAt, headerCopySeconds: holdingProduction.runHeaderCopySeconds,
+      openSeconds: holdingProduction.runOpenSeconds, stretchCopySeconds: holdingProduction.runStretchCopySeconds } } : {}),
     // What the rest of the film weighs per source, at what rate it comes and
     // when, or why a source has none: said in the readiness line.
     tail: tailStock,
@@ -1386,9 +1406,9 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
  * that the tail's merged part can join the same schedule.
  *
  * @returns {{ tailStart: number, rows: object[], latestTrackFinish: number, earliestTrackStart: number }
- *   | { reason: string } | null} Null when the tail starts nowhere.
+ *   | { reason: string, unavailableRun?: object } | null} Null when the tail starts nowhere.
  */
-function tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) {
+function tailWorkOf({ trackState, runFacts, sourceState, duration, trackFinish, position, buffered }) {
   const tailStart = Math.max(position, ...trackState.map(state => state.tailStartSeconds));
   if (!Number.isFinite(tailStart)) return null;
   const rows = [];
@@ -1408,11 +1428,12 @@ function tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) 
       .filter(range => range.end > range.start)).reduce((sum, range) => sum + range.end - range.start, 0));
     const processing = state.curve;
     if (work > 0 && !processing) return { reason: "encode-rate-unavailable" };
-    const run = runStarts[trackIndex];
-    const localStart = tailStart - state.clockSeconds;
-    const inRun = run.spans.some(span => localStart >= span.start && localStart < span.end);
-    const open = work > 0 && !inRun ? run.openSeconds : 0;
-    const productionStart = trackFinish[trackIndex] + open;
+    let productionStart = trackFinish[trackIndex];
+    if (work > 0) {
+      const cost = tailRunsCost({ state, facts: runFacts[trackIndex], sourceState, duration, tailStart, trackFinish: productionStart });
+      if (cost.reason) return { reason: cost.reason, unavailableRun: { trackId: track.id, segmentIndex: cost.segmentIndex } };
+      productionStart = cost.productionStartAt;
+    }
     const finishedAt = work > 0 ? processing.finish(work, productionStart) : trackFinish[trackIndex];
     if (work > 0) earliestTrackStart = Math.min(earliestTrackStart, productionStart);
     latestTrackFinish = Math.max(latestTrackFinish, finishedAt);
@@ -1430,7 +1451,7 @@ function tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) 
  * remain duration-level estimates. The schedule is conditional on measured
  * services continuing and does not claim exact frame timing.
  *
- * @returns {{ reason: string, unavailableSource?: object } | null} Why there is no answer, or null.
+ * @returns {{ reason: string, unavailableSource?: object, unavailableRun?: object } | null} Why there is no answer, or null.
  */
 function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge, tailDoneAt,
   link, position, reserve, transferFinish, pageFreeAt, constrain, duration, stock = null, cushionStock = null }) {
@@ -1505,7 +1526,7 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
       service.finish, ahead, true, service.finish, false);
   }
 
-  if (tailWork.reason) return { reason: tailWork.reason };
+  if (tailWork.reason) return { reason: tailWork.reason, ...(tailWork.unavailableRun ? { unavailableRun: tailWork.unavailableRun } : {}) };
   for (const { trackIndex, end, segmentIndex, finishedAt } of tailWork.rows) {
     const ahead = Math.max(0, end - position);
     constrain(finishedAt - Math.max(0, ahead - reserve), "production", trackIndex, segmentIndex,
@@ -1544,6 +1565,209 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
   }
   return { unmappedSources: exactSources?.unmappedSources ?? new Set(),
     unmappedTracks: exactSources?.unmappedTracks ?? new Set() };
+}
+
+/** The terms of a piece that starts no run: nothing was charged. */
+const NO_RUN_TERMS = Object.freeze({ state: null, admissionAt: null, headerCopySeconds: null, openSeconds: 0,
+  stretchCopySeconds: null });
+
+const INPUT_PATHS = new Set(["packets", "original-copy", "original-file"]);
+
+/**
+ * What a track states of its runs and of its output's input, checked where it
+ * enters: a term that is not a usable number is unknown (null), never 0.
+ *
+ * @param {object} track
+ * @returns {{ openSeconds: number | null, runs: object[], input: object }}
+ */
+function runFactsOf(track) {
+  const input = track.input ?? {};
+  const known = value => Number.isFinite(value) && value >= 0 ? value : null;
+  const positive = value => Number.isFinite(value) && value > 0 ? value : null;
+  const spans = list => (Array.isArray(list) ? list : []).filter(span => Number.isFinite(span?.start) && span.end > span.start);
+  return { openSeconds: known(track.openSeconds), runs: spans(track.runs),
+    input: { path: INPUT_PATHS.has(input.path) ? input.path : null, headerBytes: known(input.headerBytes),
+      singleRange: typeof input.singleRange === "boolean" ? input.singleRange : null,
+      copyBytesPerSecond: positive(input.copyBytesPerSecond), stretchBytes: positive(input.stretchBytes),
+      prepared: spans(input.prepared), pendingMemory: spans(input.pendingMemory) } };
+}
+
+/**
+ * The bytes of the original file a piece's run copies: the ranges its source
+ * inputs name, or the estimate where they are not mapped.
+ *
+ * @param {{ sourceInputs?: Array<{ ranges: Array<{ start: number, end: number }> }> }} segment
+ * @param {Map<string, number>} estimatedSourceBytes
+ * @returns {number}
+ */
+function sourceBytesOf(segment, estimatedSourceBytes) {
+  let bytes = 0;
+  if (Array.isArray(segment.sourceInputs)) {
+    for (const input of segment.sourceInputs) {
+      for (const range of Array.isArray(input?.ranges) ? input.ranges : []) {
+        if (Number.isFinite(range?.start) && Number.isFinite(range?.end)) bytes += Math.max(0, range.end - range.start);
+      }
+    }
+  } else {
+    for (const estimated of estimatedSourceBytes.values()) bytes += estimated;
+  }
+  return bytes;
+}
+
+/**
+ * When the run that makes a piece starts to produce it, and what that run
+ * charged: the answer for a piece of a live run, a prepared stretch, or a run
+ * to be admitted, or the reason it cannot be said.
+ *
+ * @param {object} params
+ * @param {object[]} params.jobs - Every piece still to make, in media order.
+ * @param {number} params.position - The piece's place in `jobs`.
+ * @param {ReturnType<typeof runFactsOf>} params.facts - Its track's runs and input.
+ * @param {{ prepared: object | null, terms: object | null }} params.cursor - The prepared stretch the track last used.
+ * @param {number} params.trackFinish - When the track's previous piece is made.
+ * @returns {{ productionStartAt: number, terms: object } | { reason: string }}
+ */
+function startOfRun({ jobs, position, facts, cursor, trackFinish }) {
+  const job = jobs[position];
+  const { input, openSeconds } = facts;
+  const at = job.segment.startSeconds;
+  const holds = span => at >= span.start && at < span.end;
+  const free = Math.max(trackFinish, job.sourceArrivalAt);
+  // A later piece of a run already scheduled: it pays nothing more.
+  if (job.stretch) return { productionStartAt: free, terms: job.stretch };
+  const live = facts.runs.find(holds);
+  if (live) {
+    if (live.state === "stopped") return { reason: "encoder-run-stopped" };
+    if (!Number.isFinite(live.openingRemainingSeconds)) return { reason: "run-open-unavailable" };
+    if (!Number.isFinite(live.copyRemainingSeconds)) return { reason: "copy-service-unavailable" };
+    return { productionStartAt: Math.max(free, live.openingRemainingSeconds, live.copyRemainingSeconds),
+      terms: { state: "live", admissionAt: null, headerCopySeconds: 0, openSeconds: live.openingRemainingSeconds,
+        stretchCopySeconds: live.copyRemainingSeconds } };
+  }
+  const prepared = input.prepared.find(holds);
+  if (prepared) {
+    if (cursor.prepared === prepared) return { productionStartAt: free, terms: cursor.terms };
+    if (openSeconds === null) return { reason: "run-open-unavailable" };
+    if (!Number.isFinite(prepared.copyRemainingSeconds)) return { reason: "copy-service-unavailable" };
+    const terms = { state: "prepared", admissionAt: null, headerCopySeconds: 0, openSeconds,
+      stretchCopySeconds: prepared.copyRemainingSeconds };
+    cursor.prepared = prepared;
+    cursor.terms = terms;
+    // The run spawns once its piece's input is here; the opening and the copy
+    // that remains run side by side.
+    return { productionStartAt: Math.max(free + openSeconds, prepared.copyRemainingSeconds), terms };
+  }
+  if (input.pendingMemory.some(holds)) return { reason: "encoder-memory-admission-pending" };
+  if (input.path === null) return { reason: "encoder-input-path-unknown" };
+  if (openSeconds === null) return { reason: "run-open-unavailable" };
+  const copied = input.path === "original-copy";
+  if (copied && (input.copyBytesPerSecond === null || input.headerBytes === null || input.singleRange === null)) {
+    return { reason: "copy-service-unavailable" };
+  }
+  // A new run, admitted when its piece's bytes are held and the track is free.
+  // Its stretch: the pieces after it whose bytes are held by then, within the
+  // stretch bound; a packet run has no end, and with no bound known the run
+  // holds one piece, as `EncodeInputs` gives it.
+  const admitAt = free;
+  const terms = { state: "new", admissionAt: admitAt, headerCopySeconds: 0, openSeconds, stretchCopySeconds: 0 };
+  const limit = input.path === "packets" ? Number.POSITIVE_INFINITY : input.stretchBytes;
+  let stretchBytes = job.copyBytes;
+  for (let next = position + 1; limit !== null && next < jobs.length; next += 1) {
+    const candidate = jobs[next];
+    if (candidate.trackIndex !== job.trackIndex || candidate.produced || candidate.encodeWork === 0) continue;
+    const start = candidate.segment.startSeconds;
+    const placed = span => start >= span.start && start < span.end;
+    if (candidate.sourceArrivalAt > admitAt || stretchBytes + candidate.copyBytes > limit ||
+      facts.runs.some(placed) || input.prepared.some(placed) || input.pendingMemory.some(placed)) break;
+    candidate.stretch = terms;
+    stretchBytes += candidate.copyBytes;
+  }
+  if (copied) {
+    const rate = input.copyBytesPerSecond;
+    // Every range but the largest is copied before the answer; the largest, the
+    // stretch of film, while the run opens. A source with one range is copied
+    // whole before the answer.
+    if (input.singleRange) terms.headerCopySeconds = stretchBytes / rate;
+    else {
+      terms.headerCopySeconds = input.headerBytes / rate;
+      terms.stretchCopySeconds = stretchBytes / rate;
+    }
+  }
+  return { productionStartAt: admitAt + terms.headerCopySeconds + Math.max(openSeconds, terms.stretchCopySeconds), terms };
+}
+
+/**
+ * When a track's tail is made ready to be encoded: after its previous
+ * production, each run the tail needs, one after another, is admitted, copies
+ * what is copied before its answer, and opens beside the copy of the rest of
+ * its stretch. The runs are those a run of the near window would be: a piece
+ * inside a live run is made by it, the others are cut into stretches by the
+ * stretch bound (one piece each where none is known; a packet run has no end).
+ *
+ * @param {object} params
+ * @param {object} params.state - The track's forecast state.
+ * @param {ReturnType<typeof runFactsOf>} params.facts
+ * @param {Map<string, { source: object }>} params.sourceState
+ * @param {number} params.duration
+ * @param {number} params.tailStart
+ * @param {number} params.trackFinish - When the track's previous piece is made.
+ * @returns {{ productionStartAt: number } | { reason: string, segmentIndex: number | null }}
+ */
+function tailRunsCost({ state, facts, sourceState, duration, tailStart, trackFinish }) {
+  const { input, openSeconds } = facts;
+  const pieces = (state.track.tailSegments ?? []).filter(piece => piece.startSeconds < state.tailEndSeconds &&
+    !state.ready.has(piece.index));
+  const holds = (span, at) => at >= span.start && at < span.end;
+  const first = pieces[0]?.startSeconds ?? tailStart - state.clockSeconds;
+  const segmentIndex = pieces[0]?.index ?? null;
+  const live = facts.runs.find(span => holds(span, first));
+  let startAt = trackFinish;
+  if (live) {
+    if (live.state === "stopped") return { reason: "encoder-run-stopped", segmentIndex };
+    if (!Number.isFinite(live.openingRemainingSeconds)) return { reason: "run-open-unavailable", segmentIndex };
+    if (!Number.isFinite(live.copyRemainingSeconds)) return { reason: "copy-service-unavailable", segmentIndex };
+    startAt = Math.max(startAt, live.openingRemainingSeconds, live.copyRemainingSeconds);
+  }
+  const outside = pieces.length > 0 ? pieces.filter(piece => !facts.runs.some(span => holds(span, piece.startSeconds)))
+    : live ? [] : [{ startSeconds: first, sourceInputs: null }];
+  if (outside.length === 0) return { productionStartAt: startAt };
+  if (input.path === null) return { reason: "encoder-input-path-unknown", segmentIndex };
+  if (openSeconds === null) return { reason: "run-open-unavailable", segmentIndex };
+  const copied = input.path === "original-copy";
+  if (copied && (input.copyBytesPerSecond === null || input.headerBytes === null || input.singleRange === null)) {
+    return { reason: "copy-service-unavailable", segmentIndex };
+  }
+  // Bytes each piece copies: those its source inputs name; where none are
+  // mapped, the file's density over the piece, shared by the pieces.
+  const mapped = outside.map(piece => sourceBytesOf(piece, NO_SOURCE_BYTES));
+  let bytes = mapped;
+  if (input.path !== "packets" && mapped.every(value => value === 0)) {
+    const seconds = Math.max(0, state.tailEndSeconds - tailStart) * state.tailWorkFraction;
+    const estimated = (state.track.sourceIds ?? []).reduce((sum, sourceId) => sum +
+      (sourceState.has(sourceId) ? estimateUnmappedSourceBytes(sourceState.get(sourceId).source, seconds, duration, []) ?? 0 : 0), 0);
+    bytes = outside.map(() => estimated / outside.length);
+  }
+  const limit = input.path === "packets" ? Number.POSITIVE_INFINITY : input.stretchBytes;
+  const runs = [];
+  outside.forEach((piece, place) => {
+    const current = runs.at(-1);
+    if (current && limit !== null && current.bytes + bytes[place] <= limit) current.bytes += bytes[place];
+    else runs.push({ bytes: bytes[place] });
+  });
+  for (const run of runs) {
+    let header = 0;
+    let stretch = 0;
+    if (copied) {
+      const rate = input.copyBytesPerSecond;
+      if (input.singleRange) header = run.bytes / rate;
+      else {
+        header = input.headerBytes / rate;
+        stretch = run.bytes / rate;
+      }
+    }
+    startAt += header + Math.max(openSeconds, stretch);
+  }
+  return { productionStartAt: startAt };
 }
 
 /**

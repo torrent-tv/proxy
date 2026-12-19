@@ -25,6 +25,10 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
   // before it: the figure a run's stretch is sized from, read where the copy is.
   let copyMs = 0;
   let diskBytes = 0;
+  // When the first stretch's copy was asked for, and whether the whole copy has
+  // settled: read by the start forecast to say what is left of the copy.
+  let deferredStartedAt = null;
+  let copySettled = false;
   // Per source, the range copied after the answer: its position in the
   // source's ranges, and the copy's promise once it has begun.
   const later = [];
@@ -71,21 +75,28 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
     // 16.3 s as one read beside another copy (torrent-tv/meta#178): each read
     // waits its turn on two busy threads, and the stretch paid that once per
     // piece. A release therefore discards the stretch when its read returns.
-    const copyLater = job => read(job.entry.source, [job.entry.source.input.ranges[job.position]]).then(buffers => {
-      if (buffers === null) { failed = true; return false; }
-      if (released) return false;
-      job.entry.buffers[job.position] = buffers[0];
-      return true;
-    }, () => { failed = true; return false; });
+    const copyLater = job => {
+      deferredStartedAt ??= now();
+      return read(job.entry.source, [job.entry.source.input.ranges[job.position]]).then(buffers => {
+        if (buffers === null) { failed = true; return false; }
+        if (released) return false;
+        job.entry.buffers[job.position] = buffers[0];
+        return true;
+      }, () => { failed = true; return false; });
+    };
     // The stretches, one source after another: they share one reader, and the
     // first source's stretch is the one FFmpeg reaches first.
     const whole = (async () => {
-      for (const job of later) {
-        if (released) return false;
-        job.copy = job.copy ?? copyLater(job);
-        if (!await job.copy) return false;
+      try {
+        for (const job of later) {
+          if (released) return false;
+          job.copy = job.copy ?? copyLater(job);
+          if (!await job.copy) return false;
+        }
+        return !released;
+      } finally {
+        copySettled = true;
       }
-      return !released;
     })();
     // A read of a stretch waits for its copy, which begins at once for the
     // stretch asked for even when another is still being copied before it.
@@ -148,6 +159,10 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
       get sharedBytes() { return storage ? storage.stats.sharedBytes : 0; },
       get diskBytes() { return diskBytes; },
       whole,
+      // When the first stretch's copy began, in `now()` milliseconds; null where
+      // no range was deferred. The copy settles once `whole` has.
+      get deferredStartedAt() { return deferredStartedAt; },
+      get copySettled() { return copySettled; },
       // Bytes of the stretches still to be copied when the answer was given.
       deferredBytes: later.reduce((sum, job) => {
         const [first, last] = job.entry.source.input.ranges[job.position];

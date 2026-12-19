@@ -151,9 +151,49 @@ aggregate resource finish against the media already ahead of the viewer. Slow
 service adds startup wait when prepared media cannot cover the estimated work.
 Missing distant addresses alone do not make the forecast noncomputable.
 
-The earlier audit's findings about run opening, service measurements and
-overlap between input, encoding and delivery remain evaluation questions for
-field measurements. They do not require scheduling every remaining segment.
+### The encoder run schedule
+
+Every piece to make is made by an actual run, and each run is one schedule, the
+longest path of a small dependency graph: its admission, the copy of its input
+before the admission answers, then its opening beside the copy of the rest of
+its stretch, then its first piece. Each term is a measured quantity with the
+definition its measurement uses (`run-open.js` for the open, `EncodeInputs` for
+the copy rate and the stretch bound) or it is unknown. The output's input says
+which path its runs take: `packets` (nothing is copied), `original-copy` or
+`original-file` (the whole file opened from disk, nothing copied).
+
+- A piece inside a live run's span starts no earlier than that run's remaining
+  opening (the open less the time since spawn, without stopped time and without
+  waits for its copy) and its remaining copy, and is charged no admission and
+  no opening.
+- A piece inside a prepared stretch (admitted, not yet taken by a run) spawns
+  when its input is here; its opening overlaps the copy that remains, and the
+  opening and the copy are charged once for the stretch.
+- Any other piece starts a run, admitted at the later of the track's previous
+  production and the arrival of its bytes. On `original-copy` with several
+  ranges, every range but the largest is copied before the answer and the
+  largest, the stretch of film, while the run opens: the start is the answer
+  plus the longer of the opening and the stretch copy. With one range per
+  source the whole stretch is copied before the answer. A stretch is the piece
+  and the pieces after it whose bytes are held at its admission, within the
+  stretch bound (`EncodeInputs.targetInputBytes`); with no bound known a run
+  holds one piece. The memory room left at a future admission is allocation
+  shared between outputs and is not modelled.
+- The suffix charges one such run for each stretch its source bytes need, one
+  after another on the track; a packet run has no end and is one run.
+
+A required term nobody measured is unknown and the forecast says which, with
+the track and the piece, and no unknown is replaced by 0: `encoder-run-stopped`
+(a suspended run holds the piece), `encoder-memory-admission-pending` (the
+input's request was refused for memory), `run-open-unavailable`,
+`encoder-input-path-unknown` and `copy-service-unavailable`. The held start
+says what its run charged: `run new admitted at 2.00s, header copy 1.00s, open
+5.00s, stretch copy 4.00s`, and the later `encode-run … opened in` and `encode
+input … stretch copied` lines give the measured terms to compare with.
+
+The audit's other findings about service measurements and delivery remain
+evaluation questions for field measurements. They do not require scheduling
+every remaining segment.
 
 Critical review: future rates can change, average byte density is an initial
 mapping rather than an exact packet index, initial audio sample-work scaling

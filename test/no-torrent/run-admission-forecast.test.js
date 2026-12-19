@@ -514,7 +514,7 @@ const readinessOf = lines => {
   return JSON.parse(line.slice(line.indexOf("{")));
 };
 
-test("two runs of one output alive are the picture's work, not background: both produce from 0 s, so the start waits 1.25 s, not 1.5 s", { todo: "AC-1 AC-2" }, async t => {
+test("two runs of one output alive are the picture's work, not background: both produce from 0 s, so the start waits 1.25 s, not 1.5 s", async t => {
   // Two pieces of 1 s of work at cost 0.5; run A over piece 0, run B over piece 1, both producing, nothing made; the penalty for one other job is 1.25.
   // Both run from 0 s at 1 / (1.25 x (0.5 + 0.5)) = 0.8x (design 4.6 item 1: Σc is the two chains' costs, background 0): piece 0 is made at 1.25 s
   // and so is piece 1 (1 s of work each). The start waits max(1.25 - 0, 1.25 - 1) = 1.25 s. With the second run as background (round 2), piece 0 is
@@ -531,7 +531,7 @@ test("two runs of one output alive are the picture's work, not background: both 
 });
 
 // AC-1: background is the running set's runs of outputs that are no forecast track's.
-test("background is only other outputs' runs: of [video, other, video, audio, other] the two `other` at 0.25 each, 0.5, with penalties up to 6 others", { todo: "AC-1" }, async t => {
+test("background is only other outputs' runs: of [video, other, video, audio, other] the two `other` at 0.25 each, 0.5, with penalties up to 6 others", async t => {
   const lines = [];
   const penaltyCalls = [];
   await pollForecast(t, { lines, penaltyCalls, segments: 1, open: 0, measured: false, projected: 2, audio: {},
@@ -657,7 +657,7 @@ test("a window hold is still said by its piece and its run, not as a tail: the s
 });
 
 // AC-L (round 3): the readiness line states what the processor model rests on (design 4.8 item 2).
-test("the readiness line states the background, each track's reading scope and its readings by scope, and the seconds each processor model served", { todo: "AC-L" }, async t => {
+test("the readiness line states the background, each track's reading scope and its readings by scope, and the seconds each processor model served", async t => {
   // Picture: 2x in {video}, 1.28x in {audio, video}, then two of 1.3x in no scope: the newest scoped reading names the scope {audio, video},
   // which one reading has, one has another and two have none. Soundtrack: one reading of 1.28x in {video, audio}, the same set in the other
   // order. One piece of 1 s of work each, both made at the measured 1.28x while both run: 1 / 1.28 = 0.78125 s, every interval effective.

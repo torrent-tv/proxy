@@ -420,7 +420,7 @@ test("a release date, a measured delay and a join add no work and no capacity", 
 });
 
 // AC-L (round 3, design 4.6 item 6): the summary tells how many seconds of the schedule each model served the processor.
-test("the seconds of the schedule are summed by the model that served the processor: 1 s effective, then 0.64 s intrinsic", { todo: "AC-L" }, async () => {
+test("the seconds of the schedule are summed by the model that served the processor: 1 s effective, then 0.64 s intrinsic", async () => {
   // The figures of "a rate measured with both running is used unchanged": 1.28 s of work each at the measured 1.28x take 1 s with both running; the picture's
   // other 1.28 s alone at 1 / 0.5 = 2x take 0.64 s (intrinsic: the measured set is not the picture alone).
   const video = chainOf("video", [["work", cpu(2.56)]]);
@@ -432,7 +432,7 @@ test("the seconds of the schedule are summed by the model that served the proces
   near(answer.summary.intrinsicSeconds, 0.64);
 });
 
-test("an interval with no processing stage adds to neither model: a copy of 1 s, then 1 s of work at 2x, is 0.5 s intrinsic", { todo: "AC-L" }, async () => {
+test("an interval with no processing stage adds to neither model: a copy of 1 s, then 1 s of work at 2x, is 0.5 s intrinsic", async () => {
   const video = chainOf("video", [["copy", copy(2 * MB)], ["work", cpu(1)]]);
   const answer = await run([video], { service: new Map([["video", intrinsic(0.5)]]), copyCapacity: new Map([[COPY, 2 * MB]]) });
   near(video.times.work, 1.5);
@@ -440,7 +440,7 @@ test("an interval with no processing stage adds to neither model: a copy of 1 s,
   near(answer.summary.intrinsicSeconds, 0.5);
 });
 
-test("the step to a completion that never comes adds nothing: a rate of 0 ends at infinity and leaves the seconds finite", { todo: "AC-L" }, async () => {
+test("the step to a completion that never comes adds nothing: a rate of 0 ends at infinity and leaves the seconds finite", async () => {
   const video = chainOf("video", [["work", cpu(1)]]);
   const answer = await run([video], { service: new Map([["video", { effective: 0, scopeKey: "video", cost: 0.5 }]]) });
   assert.equal(video.times.work, Infinity);

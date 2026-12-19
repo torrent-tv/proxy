@@ -178,11 +178,17 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
  * projection's capture when no reading had a scope, a live run's finished
  * work was charged again (review round 1 of torrent-tv/proxy#115).
  *
+ * `readingsByScope` counts the readings taken up to `now`: summarized (the
+ * chosen scope), of another scope, and of none; the readiness line says it,
+ * so the share of readings no rate can use is read in the field
+ * (torrent-tv/meta#257 round 3).
+ *
  * @param {object[]} readings - The output's speed readings, in measurement order.
  * @param {{ predicted: number | null | undefined, projected: number | null | undefined }} seed
  * @param {number} now
  * @param {{ rateSummaryOf: Function, RateTrend: Function }} playbackReadiness
- * @returns {{ summary: object | null, captures: object[], scope: { outputs: string[] } | null } | null}
+ * @returns {{ summary: object | null, captures: object[], scope: { outputs: string[] } | null,
+ *   readingsByScope: { summarized: number, otherScope: number, noScope: number } } | null}
  */
 export function trackRateReadings(readings, { predicted, projected }, now, playbackReadiness) {
   const taken = (readings ?? []).filter(reading => reading.at <= now);
@@ -192,19 +198,21 @@ export function trackRateReadings(readings, { predicted, projected }, now, playb
   const scopeKey = scoped ? runningSetKey(scoped.scopeOutputs) : null;
   const measured = scoped ? taken.filter(reading => Array.isArray(reading.scopeOutputs) &&
     runningSetKey(reading.scopeOutputs) === scopeKey) : [];
+  const noScope = taken.filter(reading => !Array.isArray(reading.scopeOutputs)).length;
+  const readingsByScope = { summarized: measured.length, otherScope: taken.length - measured.length - noScope, noScope };
   const summary = measured.length > 0 ? playbackReadiness.rateSummaryOf(measured) : null;
-  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures };
+  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures, readingsByScope };
   const rate = Number(predicted ?? projected);
   const seeded = Number.isFinite(rate) && rate > 0;
   const seed = seeded ? new playbackReadiness.RateTrend() : null;
   seed?.add(now, rate);
-  if (captures.length > 0) return { summary: seed?.snapshot() ?? null, captures, scope: null };
+  if (captures.length > 0) return { summary: seed?.snapshot() ?? null, captures, scope: null, readingsByScope };
   if (!seeded) return null;
   const source = predicted === null || predicted === undefined
     ? "current-cost-projection" : "stored-encode-prediction";
   return { summary: seed.snapshot(), captures: [{ owner: "proxy-encoder", clock: "performance",
     clockEpoch: null, startedAt: null, completedAt: null, revision: null, provenance: "projected", source,
-    validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null };
+    validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null, readingsByScope };
 }
 
 /**
@@ -988,10 +996,13 @@ export class ViewerRequests {
     const sourceForecasts = new Map();
     let primarySourceStats = null;
     const tracks = [];
+    // How each track's readings divide by scope, said in the readiness line.
+    const readingsByScope = new Map();
     for (const output of outputs) {
       if (!stillOwnsProgress() || !actionIsCurrent() || this.#host.outputs.get(output.id) !== output) return null;
       const trackProgress = output === session ? progress : this.#host.encodeRuns.progressOf(output);
       const trackRate = this.#trackRateReadings(output, now);
+      readingsByScope.set(output.outputKey, trackRate?.readingsByScope ?? { summarized: 0, otherScope: 0, noScope: 0 });
       const trackRates = trackRate?.summary ?? null;
       const trackName = output === session ? "video" : "audio";
       // The page states the offset its player applied to this track, and the
@@ -1335,8 +1346,16 @@ export class ViewerRequests {
           downloadRateBytesPerSecond: this.#host.playbackReadiness.forecastRate(downloadRateReadings, now, 0, "time"),
           downloadRateSummaries
         })),
-        tracks: tracks.map(({ id, processedSeconds, readings, segments, readySegmentIndices, appendService, fragmentService }) => ({
-          id, processedSeconds, readings, appendService: browserServiceSummary(appendService),
+        // The runs the schedule charged as other outputs' work: an output of a
+        // forecast track here is a defect (torrent-tv/meta#257 round 3).
+        background: input.resources?.processor?.background ?? null,
+        tracks: tracks.map(({ id, processedSeconds, readings, readingScope, segments, readySegmentIndices, appendService,
+          fragmentService }) => ({
+          id, processedSeconds, readings,
+          // The scope the rate was summarized in, and how the readings divide by scope.
+          readingScope: Array.isArray(readingScope?.outputs) ? [...readingScope.outputs].sort() : null,
+          readingsByScope: readingsByScope.get(id) ?? { summarized: 0, otherScope: 0, noScope: 0 },
+          appendService: browserServiceSummary(appendService),
           fragmentService: browserServiceSummary(fragmentService), segments: segments.length,
           prepared: readySegmentIndices.length
         }))

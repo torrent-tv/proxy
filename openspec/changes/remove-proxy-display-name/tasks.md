@@ -44,6 +44,47 @@ Lines are those of the checkout this change was written against (found with
 - [ ] 8. After the release of the server change: release the proxy (and the
       add-on that carries it).
 
+## Test plan
+
+Scope and risk:
+
+1. In scope, with the tests: `services/transport/tunnel-client.js` (handshake
+   headers; `test/no-torrent/tunnel-move.test.js`), `bin/cli.js` and
+   `README.md` (option removed; `test/no-torrent/proxy-has-no-display-name.test.js`).
+   `test/no-torrent/tunnel-identity.test.js` only loses its `name` argument.
+2. Out of scope: the legacy HTTP register route (meta#475); `CHANGELOG.md` and
+   `research/` history; the `proxy-identity` open change text (OpenSpec files,
+   not code); the changeset file (checked by `scripts/check.sh`).
+3. Depth: the handshake headers are the one risk area (tunnel); it gets the
+   positive case on both connections and a check that the other four headers
+   stay. The command line is low risk: one positive check per removed name.
+
+Types and levels (all `node:test`, no-torrent, one file each):
+
+1. Integration (real `createTunnelClient` against a local `ws` server):
+   AC-1. `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/tunnel-move.test.js`
+2. Static source read (`sourceOf`, as `proxy-no-http-registration.test.js` and
+   `state-dir-resolved-once.test.js` do): AC-2. The command line is never
+   started in `no-torrent` (guard `scripts/check-tests-start-no-torrent.mjs`
+   refuses naming `bin/cli.js`), so `--help` and the unknown-option error are
+   not run; the source read stands for them.
+   `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/proxy-has-no-display-name.test.js`
+
+Cases:
+
+1. AC-1, first connection: no `x-proxy-name` (an empty value fails too);
+   `x-proxy-id`, `x-proxy-token`, `x-proxy-base-url`, `x-proxy-follows-moves` stay.
+2. AC-1, connection after `server-moving`: no `x-proxy-name`; `x-proxy-id` stays.
+3. AC-2: `bin/cli.js` has no `--name`; `bin/cli.js` and `tunnel-client.js` have
+   no `clientName`; the `README.md` options table has no `--name`.
+4. Not covered: a proxy started with `--name` failing with the `commander`
+   error (needs the entry point started); a client given a `name` option (the
+   option is gone, an extra property is ignored by destructuring).
+
+Rules and exit: each new test is marked `todo` with its AC and fails before the
+code change (header present as `""`; `--name`, `clientName` and the README row
+present). Exit: `npm test`.
+
 ## Acceptance criteria
 
 1. AC-1: the tunnel connection sends no `x-proxy-name` header.

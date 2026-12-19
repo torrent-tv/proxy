@@ -70,9 +70,12 @@ keeps `{ speed: null, sustainable: false }`; an observation (`observedDecodeCost
 decode as today.
 
 `canSustainOutput` receives the missing names as a new optional parameter `missingDecode` (array of
-strings), passed by the callers that hold the source: `decideOutputFormat` (`output-format.js:178`,
-`:259`) from the `SourceFile` it is given, and `EncodeCost` (`#speedOnThisMachine`,
-`#benchmarkSpeedOf`) from `session.file`. With no names given, the reason ends at
+strings), passed by `decideOutputFormat` from `source.missingDecode`, which `OutputOpening` fills
+with `file.missingDecode` (a `SourceFile` getter over `missingDecodeInputs(this.media)`: the
+encoding component may not import `SourceFile.js`, `biome.json` `noRestrictedImports`).
+`EncodeCost.#speedOnThisMachine` and `#benchmarkSpeedOf` pass none: they read only `speed`, which is
+null in the unpriced case either way. `chooseEncodeBudget` takes `missingDecode` for the reason of
+the encode-choice line. With no names given, the reason ends at
 `the source's decoding cost is unknown`.
 
 `decideOutputFormat`: `machineCan` (`output-format.js:168-179`) keeps the `unpriced` reason of the

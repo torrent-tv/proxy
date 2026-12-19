@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.27
+
+### Patch Changes
+
+- The `--name` option is removed and the proxy sends no `x-proxy-name` header on its tunnel connection.
+
 ## 2.108.26
 
 ### Patch Changes

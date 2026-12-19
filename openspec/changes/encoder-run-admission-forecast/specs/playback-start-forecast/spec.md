@@ -205,3 +205,106 @@ unavailable reason above SHALL be logged once per change with track and segment.
 #### Scenario: Holding line (AC-L)
 - **GIVEN** the scenario "Header copied, then opening longer than the stretch copy" holds the start
 - **THEN** the line contains `run new admitted at 2.00s, header copy 1.00s, open 5.00s, stretch copy 4.00s`
+
+### Requirement: A copy run is charged the bytes it copies before its answer and no others
+
+For a copied original input the forecast SHALL ask `copySplitAt` for the run's
+own bytes as a set: every range its pieces read, as stated, several per source,
+and the ranges of the pieces its stretch passes over (made, or with no work,
+between the run's first and last piece). `copySplitAt` SHALL unite them with the
+container's common ranges, as the container builds the input it hands to the
+run (`unionInclusive` of the common ranges and the stretch's range), and split
+the union (`copySplitOf`). The forecast SHALL NOT replace a piece's ranges by
+their hull: the ranges registered for a piece include the container's common
+ranges (the file's head, its index and its last 1 MiB), so their hull is the
+whole file and every run would be charged the whole file before its answer. A
+run SHALL be charged before its answer the bytes of the union's ranges but the
+largest, and no others. The figures below are those of the field log
+`meta-259-field-20261219T173756Z-v2.108.20/proxy-window.log` (The Cat Returns,
+copied hevc video, file 4 082 865 596 bytes, 615 pieces).
+
+#### Scenario: A piece that registers both file edges is charged its own copy (AC-5)
+- **GIVEN** `EncodeInputs` as in "New run's header bytes at its own start"
+  (file of 6 000 000 bytes, `commonRanges` `[[0, 999999], [5500000, 5999999]]`,
+  resolved once), and `scene` of `test/no-torrent/run-admission-forecast.test.js`
+  with `pieces: 2`, `pieceBytes: 3 * MB`, the viewer at 1 s with the page
+  holding piece 0 (`clientRanges` 0 to 1 s), open 5 s, copy rate 1 MB/s, stretch
+  bound 3 MB, whose piece 1 registers, as `{ start, end }` with `end` exclusive,
+  `[0, 1000000]`, `[2000000, 4000000]` and `[5500000, 6000000]` (the common
+  ranges and its own bytes), and `copySplitAt` of that `EncodeInputs` through
+  `admissionOf`
+- **THEN** `copySplitAt` was called with
+  `[{ sourceId: "film:0", first: 0, last: 999999 }, { sourceId: "film:0", first: 2000000, last: 3999999 }, { sourceId: "film:0", first: 5500000, last: 5999999 }]`
+  and answered
+  `{ headerBytes: 1500000, deferredBytes: 2000000, singleRange: false }`; the first
+  required stage has admission 0 s, header copy 1.5 s, open 5 s, stretch copy 2 s,
+  production start 6.5 s, complete 7.5 s: the terms of "The forecast asks for
+  the split at the run's own start", where the piece registers only its own bytes
+- **AND** (the defect) the hull `[0, 5999999]` gives `{ headerBytes: 6000000,
+  deferredBytes: 0, singleRange: true }`: header copy 6 s, production start 11 s
+
+#### Scenario: Several ranges of one source are united with the common ranges (AC-5)
+- **GIVEN** `EncodeInputs` as above and the stretch entries
+  `{ sourceId: "film:0", first: 2000000, last: 2999999 }` and
+  `{ sourceId: "film:0", first: 3000000, last: 3999999 }`
+- **WHEN** `copySplitAt(output, entries)` is asked
+- **THEN** it returns `{ headerBytes: 1500000, deferredBytes: 2000000, singleRange: false }`,
+  as for the one entry `first: 2000000, last: 3999999`
+- **AND WHEN** the entries are a common range itself, `first: 0, last: 999999`,
+  and `first: 2000000, last: 3999999`
+- **THEN** it returns the same answer
+- **AND GIVEN** an entry naming a source that has no common ranges
+- **THEN** it returns null
+
+#### Scenario: Field-shaped scene, 614 runs each charged the common bytes (AC-6)
+- **GIVEN** a source of `fileLength` 4 082 865 596 bytes and a `EncodeInputs`
+  (fake `resolve`, as above) whose `commonRanges` are the head `[0, 1999999]`,
+  the index `[4072000000, 4072695613]` and the last 1 MiB
+  `[4081817020, 4082865595]` (3 744 190 bytes together); 615 pieces of
+  4 505.2 s of media; piece `k` registers the common ranges and its own bytes
+  `[8000000 + k * 6600000, 8000000 + (k + 1) * 6600000 - 1]` (every gap between
+  two registered ranges is longer than the source's `pieceLength` of 4 MiB, so
+  no joined gap is added); the page holds piece 0; open 0.67 s; copy track at
+  14.57x; copy rate 40 MB/s; stretch bound 4 000 000 bytes, so each piece is a
+  run of its own; every byte held
+- **WHEN** the forecast runs with the real `copySplitAt` of that `EncodeInputs`
+- **THEN** every one of the 614 runs asks for its split and is answered
+  `{ headerBytes: 3744190, deferredBytes: 6600000, singleRange: false }`
+- **AND** `delaySeconds` equals that of the same scene whose `copySplitAt`
+  answers `{ headerBytes: 3744190, deferredBytes: 6600000, singleRange: false }`
+  to every run; no figure depends on the file length
+- **AND** (replay, informative) with the hull the same scene gave 63 392.07 s,
+  each run being charged `4 082 865 596 / 40 000 000 = 102.07 s` before its
+  answer; the figures of the scene are 777.56 s after (614 runs of 0.0936 s
+  header copy and the longer of 0.67 s and 0.165 s, plus the media work)
+
+#### Scenario: A made piece between two pieces of a run lies in its stretch (AC-8)
+- **GIVEN** `EncodeInputs` as in the first scenario of this requirement; three
+  pieces of 1 s whose registered ranges are the common ranges and their own
+  `[2000000, 3000000]`, `[3000000, 4000000]` and `[4000000, 5000000]`
+  (`end` exclusive); piece 1 made (the page holds it), pieces 0 and 2 to make,
+  the viewer at 0 s, stretch bound 6 MB, open 5 s, copy rate 1 MB/s
+- **THEN** pieces 0 and 2 are one run; `copySplitAt` is asked for the ranges of
+  pieces 0, 1 and 2 and answers
+  `{ headerBytes: 1500000, deferredBytes: 3000000, singleRange: false }` (the
+  stretch `[2000000, 4999999]` is one range, the head and the tail before the
+  answer); without piece 1 it would answer `{ headerBytes: 2500000,
+  deferredBytes: 1000000, singleRange: false }`, one piece's bytes charged
+  before the answer that the run copies while it opens
+- **AND** a tail run over pieces with a made piece between them is asked for
+  the ranges of the tail's pieces between its first and last in the same way
+
+#### Scenario: The holding line states the run's own header copy (AC-7)
+- **GIVEN** the scene of the field-shaped scenario with the viewer at the start
+  of piece 300 and nothing made by the page, so that the production of piece 300
+  holds the start
+- **THEN** the holding line that `ViewerRequests.#sayHolding` writes contains
+  `run new admitted at` and then `header copy 0.09s, open 0.67s, stretch copy 0.17s`
+  (3 744 190 / 40 000 000 s = 0.0936 s), not a header copy of the file length
+  over the copy rate (`header copy 102.07s`)
+- **AND** in the field the same run's `encode input #300..#614 of <output>:
+  ready #300..#300, <bytes> bytes, opening part copied in <n>ms, <deferred> bytes
+  of the stretch copied while the run opens` line (`EncodeInputs.#prepare`)
+  names `<bytes> - <deferred>` as the bytes the run copied before its answer; the
+  `header copy` of the holding line times the copy rate agrees with it up to the
+  bytes a joined gap adds (design section 7)

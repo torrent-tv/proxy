@@ -47,6 +47,10 @@ CI runs the full no-torrent suite.
 | AC-L | Holding line and reason lines as the spec says. | `run-admission-forecast.test.js` or `viewer-requests-wait-estimate.test.js` with a recording logger. |
 | AC-4 | Targeted guarded cases pass and the change is published. | Pass/fail command above exits 0; CI `Required checks` green; released by the release App (meta `AGENTS.md` Process rule 10). |
 | AC-D | `docs/playback-start-forecast.md` and the comments at `playback-readiness.js:589–598` describe the run schedule; a `patch` changeset; no use of `startupRemainingSeconds`, `runSpans` or `processingStartupSecondsOf` remains in any repository. | Review; `grep -rn` across the repositories beside meta. |
+| AC-5 | A piece whose registered ranges include both file edges is charged only the bytes its run copies before its answer; several ranges of one source are united with the common ranges (design §7). | Spec scenarios "A piece that registers both file edges is charged its own copy" (`run-copy-split-forecast.test.js`, a real `EncodeInputs.copySplitAt`) and "Several ranges of one source are united with the common ranges" (`encode-inputs-admission-of.test.js`). |
+| AC-6 | The field-shaped scene (4 082 865 596-byte file, 3 744 190 common bytes, 615 pieces): each of 614 runs is charged `{ headerBytes: 3744190, deferredBytes: 6600000 }`; the delay equals that of the scene with the constant answer; no figure depends on the file length. | Spec scenario "Field-shaped scene, 614 runs each charged the common bytes" (`run-copy-split-forecast.test.js`); no timing threshold: the two delays are compared, and every `copySplitAt` answer is asserted. |
+| AC-7 | The holding line states the run's own header copy: `header copy 0.09s` for the scene of AC-6, not the file length over the copy rate. | Spec scenario "The holding line states the run's own header copy" (`run-copy-split-forecast.test.js` through `ViewerRequests.#sayHolding`, a recording logger as AC-L); in the field, `header copy` times the copy rate against `<bytes> - <deferred>` of the `EncodeInputs.#prepare` line `opening part copied in <n>ms` of the same run (design §7.6). |
+| AC-8 | A piece between two pieces of one run, made or with no work, is part of the run's stretch; near window and tail. | Spec scenario "A made piece between two pieces of a run lies in its stretch" (`run-copy-split-forecast.test.js`); separable from AC-5 to AC-7. |
 
 ## Tasks
 
@@ -77,6 +81,43 @@ CI runs the full no-torrent suite.
 4. [ ] Reviewer: one reviewer, every lens; design §3 against the diff; no new
    dependency expected (A03).
 5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), result on the issue.
+6. [x] Planner (torrent-tv/meta#259, 2026-12-19): design §7, the requirement
+   "A copy run is charged the bytes it copies before its answer and no others"
+   of the spec, AC-5 to AC-8. Commit
+   `docs(forecast): charge a copy run only the bytes it copies before its answer #ttv-259`.
+7. [ ] Test writer (skill `writing-tests`): `test/no-torrent/run-copy-split-forecast.test.js`
+   (new; AC-5 to AC-8 on plain values and through the manager) and the scenario
+   "Several ranges of one source ..." in `encode-inputs-admission-of.test.js`;
+   new tests marked `{ todo: '<AC id>' }` and shown to fail for the AC's reason
+   on `origin/main` 1fa52423 (AC-5: header copy 6 s, not 1.5 s; AC-6: 63 392.07 s
+   and `headerBytes` 4 082 865 596 for every run). Existing tests that assert the
+   one-entry argument of `copySplitAt` stay (a piece that registers one range
+   still gives one entry). Commit
+   `test(forecast): AC-5 AC-6 AC-7 AC-8 charge a copy run its own bytes #ttv-259`.
+8. [ ] Implementer, worktree from the test commit: design §7.2. In
+   `services/viewer/playback-readiness.js`: `pieceSourceRanges` keeps every
+   range of a piece per source (no hull); `splitOfRun` gathers the ranges of the
+   run's pieces and of the pieces its stretch passes over (`startOfRun` keeps the
+   skipped pieces of the track and adds them when a later one is taken in;
+   `tailRunsCost` takes the pieces of `state.track.tailSegments` between the run's
+   first and last) and passes one entry per range. In
+   `services/encode/EncodeInputs.js`: `copySplitAt` groups the entries by
+   `sourceId`, unites each group with the source's common ranges, and its doc
+   comment says several entries per source are allowed. No union in the forecast:
+   the viewer layer imports nothing above itself (`biome.json`), `EncodeInputs`
+   owns `unionInclusive`. In the same commit: `docs/playback-start-forecast.md`
+   ("only to tell which of the container's common ranges the run's copy touches"
+   and "the run's own byte range are joined") says the run's registered ranges are
+   united with the common ranges; a `patch` changeset. One commit
+   `fix(forecast): charge a copy run only the bytes it copies before its answer #ttv-259`.
+9. [ ] Home Assistant host, after the release (skill `ha-field-check`): the
+   `playback held` line of a copied film shows `header copy` about the
+   `<bytes> - <deferred>` of that run's `opening part copied` line
+   (3 744 190 bytes for The Cat Returns), not 482.17 s. Result on the issue.
+
+Pass/fail command of task 7 and 8: the command above with
+`test/no-torrent/run-copy-split-forecast.test.js` added, run under `timeout`;
+never the whole suite.
 
 ## Test plan
 

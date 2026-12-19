@@ -162,10 +162,13 @@ Amended 2026-12-19 after review round 1 of PR #108 (§4). `headerBytes` and
 4. `services/viewer/playback-readiness.js`, `runFactsOf`:
    `copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null`.
    A new run of an `original-copy` input (near window §3.5 step 4 and tail
-   §3.6) passes, per source id, `first` = the smallest `range.start` and
-   `last` = the largest `range.end − 1` over the source inputs of the run's
-   pieces (`segment.sourceInputs[].ranges`, whose `end` is exclusive,
-   `sourceBytesOf` `:1428–1440`). `preCopy = headerBytes / copy`,
+   §3.6) passes, per source id, one entry for each range `range.start` to
+   `range.end − 1` of the source inputs of the run's pieces
+   (`segment.sourceInputs[].ranges`, whose `end` is exclusive,
+   `sourceBytesOf` `:1428–1440`). Amended 2026-12-19 (§7): this text said the
+   smallest `range.start` and the largest `range.end − 1`, one hull; the ranges
+   registered for a piece include the container's common ranges, so the hull
+   spanned the file. `preCopy = headerBytes / copy`,
    `deferred = deferredBytes / copy`; the deferred range can be a common range
    larger than the stretch, as `admitOriginalInput` would defer it.
    A tail run whose pieces have no mapped source input takes its range from
@@ -385,3 +388,135 @@ comment of §3.5.
 `OutputOpening.js` (output allocation, P6), `OutputTimes.js`,
 `ProcessorBudget.js`, `EncodeAdmission.js` (processor admission) and
 `RunClock.js` are read, not changed.
+
+## 7. The ranges a run copies before its answer, a union and not a hull (torrent-tv/meta#259, 2026-12-19)
+
+Decision of 2026-12-19, made by the planner for meta#259 from the field log
+`meta-259-field-20261219T173756Z-v2.108.20/proxy-window.log` and the code at
+proxy `origin/main` 1fa52423. It amends §3.2.1 item 4 and §3.6.1.
+
+### 7.1 Facts
+
+1. The forecast held the start of The Cat Returns (copied hevc video, file
+   4 082 865 596 bytes, 615 pieces) for 292 277 s in its first `playback held`
+   line of the log; `header copy` of the 84 `playback held` lines reaches 482.17 s
+   (`grep -o "header copy [0-9.]*s"` of the log). A replay of `origin/main`
+   1fa52423 on the field's figures (copy rate 8.47 MB/s, open 0.67 s, copy track
+   14.57x, 615 pieces, one run each) gives 296 772.47 s; at 44.89 MB/s, 56 569.53 s
+   (the two header copies of 482.17 s and 90.96 s the log states).
+2. What the run really copies before its answer: `admitOriginalInput`
+   (`OriginalInput.js`) copies every range of `source.input.ranges` but the
+   largest before it answers; `copySplitOf` is the one rule for it. In the log,
+   `EncodeInputs.#prepare` states per run `ready … <bytes> bytes, opening part
+   copied in <n>ms, <deferred> bytes of the stretch copied while the run opens`:
+   of 186 such lines, `<bytes> − <deferred>` is 3 744 190 in 181 and 1 048 576 in
+   5 (the runs at the film's start, whose head merges into the stretch), and `<n>`
+   has the median 0 and the maximum 24.
+3. The input a run is handed is `unionInclusive([...commonRanges,
+   ...intervalRanges])` (`MatroskaContainer.readSourceRanges`); `commonRanges`
+   hold the file's head, its index and its last 1 MiB (`fileSize − 1 MiB` to the
+   end), `intervalRanges` the stretch's own range.
+4. The ranges registered for a piece, and handed to the forecast as
+   `segment.sourceInputs[].ranges`, are that union joined within torrent pieces
+   (`PlaybackResolution` records `joinedWithinPieces(ranges, pieceLength)` into
+   `SegmentInputTable`): they include the common ranges.
+5. `pieceSourceRanges` and `splitOfRun` (`playback-readiness.js`) reduced every
+   range of a piece to one hull `[min start, max end]` per source and merged
+   the pieces of a run into one hull. For a piece that registers the head and the
+   last 1 MiB the hull is `[0, fileLength − 1]`. `EncodeInputs.copySplitAt` then
+   united the common ranges with it, got one range and answered `headerBytes` =
+   the file length, `singleRange` true. Introduced by 91674a5b (#ttv-256, first
+   in v2.108.17); v2.108.16 charged one global `headerBytes`.
+
+### 7.2 Decision
+
+The forecast gives `copySplitAt` the run's bytes as a set: one entry per
+registered range, several per source, and `EncodeInputs.copySplitAt` groups the
+entries by source, unites them with that source's common ranges
+(`unionInclusive`) and splits the union with `copySplitOf`. Nothing else
+changes in the split.
+
+Principle: one owner of the fact, and the same set operation the run's input is
+made with. The common ranges and the copy rule belong to `EncodeInputs` and
+`OriginalInput.copySplitOf`; the forecast holds no copy of them and asks with the
+run's bytes. A union of byte sets is not their convex hull: the hull of ranges
+that include both ends of the file is the file. The forecast mirrors
+`unionInclusive([...commonRanges, ...intervalRanges])` by uniting the run's
+registered ranges with the same common ranges, so bytes both name are counted
+once and the largest range is the stretch of film as `admitOriginalInput` takes
+it.
+
+A stretch is one range, from its first piece's first own byte to its last
+piece's last (`#admitStretch` resolves `from` to `to` as one interval). The
+pieces a run's stretch passes over, made or with no work, between its first and
+last piece (`startOfRun`'s loop skips them, `tailRunsCost` filters them out)
+therefore enter the entries too: left out, a made piece between two pieces of
+one run splits the stretch into two ranges and the smaller is charged before
+the answer (AC-8). Near window: the loop of `startOfRun` keeps the skipped
+pieces of the same track and adds them when a later piece is taken in. Tail:
+the pieces of `state.track.tailSegments` between the run's first and last.
+
+### 7.3 Alternative not taken
+
+Subtract the common ranges from a piece's ranges and take the hull of the rest.
+It needs the common ranges in the forecast (a second copy of a fact
+`EncodeInputs` owns) and it breaks on the join within pieces: where two common
+ranges are closer than a piece (the index near the head), the registered range
+holds the gap between them, the gap is not common, and the hull of the rest runs
+from the gap to the piece's own bytes: the same defect at a smaller scale. The
+union has no such case.
+
+### 7.4 Replay
+
+`replay.mjs` of the planner (a real `EncodeInputs` over a fake `resolve`, the
+forecast of `playback-readiness.js`, `refuse-torrent.cjs` loaded, nothing reaches
+a torrent), on the field's figures:
+
+| scene | before | after | v2.108.16 code |
+|---|---|---|---|
+| copy 44.89 MB/s | 56 569.53 s | 786.58 s | 734.43 s |
+| copy 8.47 MB/s | 296 772.47 s | 1 142.33 s | 1 218.36 s |
+| the AC-6 scene (copy 40 MB/s) | 63 392.07 s | 777.56 s | 736.18 s |
+
+The remainder after the fix is the cost #256 intends: 615 runs each charged
+one opening of 0.67 s (412 s) and their header copy, plus the 309 s of media work
+at 14.57x. The coordinator's brief gave 7.6 s for v2.108.16 from its own replay; this
+scene through the v2.108.16 code gives the third column (734 to 1 218 s), so 7.6 s
+is not reproduced here and its scene is unknown to the planner. The fix brings
+the forecast to the scale of v2.108.16 on this scene, not to 7.6 s.
+
+The behaviours of #256 stay (replay of the scenarios, before and after the
+change): "New run's header bytes at its own start" (1 500 000 / 2 000 000, and
+500 000 / 2 500 000 for the stretch that touches the first common range),
+"The forecast asks for the split at the run's own start" (the argument
+`[{ first: 2000000, last: 3999999 }]`, terms 0 / 1.5 / 5 / 2 / 6.5 / 7.5 s) and
+the cold-start run "Input at 2 s, one 5 s opening, 1 s of work" (admission 2 s,
+production start 7 s, complete 8 s) give the same figures.
+
+### 7.5 Recorded limits
+
+1. The registered ranges are joined within torrent pieces
+   (`joinedWithinPieces`), so a gap shorter than `pieceLength` between two of a
+   piece's ranges is counted as copied. Where the gap lies between two of the
+   container's common ranges it is charged before the answer though the run does
+   not copy it: at most `pieceLength − 1` bytes for each such gap. Unknown for
+   this file: its `pieceLength` and the gaps. The next measurement: the log's
+   `<bytes> − <deferred>` of a mid-film run against the `headerBytes` the forecast
+   asks for it (3 744 190 in the log). An exact table of ranges instead of the
+   joined one costs memory for formats with one range per packet
+   (`joinedWithinPieces`, "the soundtrack of an AVI") and is not made here.
+2. The opening is charged once per run: 615 runs at 0.67 s are 412 s of the
+   remainder. Whether the viewer is held for that is the product of #256, not of
+   this decision.
+
+### 7.6 The line that shows it in the field
+
+`#sayHolding` in `services/server/ViewerRequests.js` writes
+`run <state> admitted at <s>s, header copy <s>s, open <s>s, stretch copy <s>s`
+of the holding run; `header copy` times the copy rate is the bytes the forecast
+charges before the answer. `EncodeInputs.#prepare` writes the run's real figure
+in its `opening part copied in <n>ms, <deferred> bytes …` line, with
+`ready … <bytes> bytes`: `<bytes> − <deferred>`. After this change the first is
+about the second (3 744 190 bytes) and no longer the file length over the copy
+rate.
+

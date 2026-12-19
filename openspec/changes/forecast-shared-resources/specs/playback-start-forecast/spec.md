@@ -75,6 +75,15 @@ scheduled the same way.
   starts producing at 2 s and completes at 2.5 s; `holdingRun.memoryWaitSeconds`
   for the picture's first piece is 1 when it holds the start
 
+#### Scenario: A packets run holds the input ahead (AC-2)
+- **GIVEN** allowance 10 MB; the picture's live `packets` run over pieces 0, 1
+  and 2, each 4 MB of input and 1 s of work at cost 0.5, sources arrived; the
+  soundtrack's new run on the `original-copy` path needing 3 MB (header 0,
+  deferred 3 MB); penalty 1 for every count, capacity share 1
+- **THEN** the picture holds pieces 0 and 1 from 0 s and pieces 1 and 2 from
+  0.5 s (8 MB, 2 MB free), and piece 2 alone from 1 s; the soundtrack is
+  admitted at 1 s, not at 0 s as a hold of one piece would give
+
 #### Scenario: Memory only a foreign output could free (AC-2, AC-4)
 - **GIVEN** allowance 10 MB, 6 MB held by output `other`, which is not a
   forecast track, and the picture's new run needing 5 MB

@@ -222,6 +222,9 @@ export class Viewer {
   /** Where the viewer writes what it sees of the page's requests; passed in, as this layer imports nothing above itself. */
   #log;
 
+  /** Why the last report's request demand was not used (`invalid`, `epoch-mismatch`), or null; for the edge line. */
+  #droppedReason = null;
+
   /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
@@ -718,8 +721,10 @@ export class Viewer {
     const useCapture = !stale && !staleCapture && newerCapture && browserCapture.validity === "valid";
     // The page's ages and counts mean something only with the capture they came with: the same epoch.
     const incomingRequestDemand = requestDemandReading === null ? null : requestDemandSnapshot(requestDemandReading);
-    const requestDemand = incomingRequestDemand?.available === true && incomingRequestDemand.epoch !== browserCapture.epoch
-      ? null : incomingRequestDemand;
+    const epochMismatch = incomingRequestDemand?.available === true && incomingRequestDemand.epoch !== browserCapture.epoch;
+    const requestDemand = epochMismatch ? null : incomingRequestDemand;
+    const droppedReason = requestDemandReading === null ? null
+      : incomingRequestDemand === null ? "invalid" : epochMismatch ? "epoch-mismatch" : null;
     this.netReport = {
       linkMbps: lastLinkMbps,
       linkMeasuredAt,
@@ -763,6 +768,12 @@ export class Viewer {
     };
     if (useCapture && requestDemand?.available === true) {
       sayRequestDemandEdges(this.#log, appendSessionId, this.id, previous?.requestDemand, requestDemand);
+    }
+    // A report the proxy does not use is said once when it turns from used to dropped or its reason changes,
+    // so a forecast without demand is not left to read as a page that sent none.
+    if (useCapture && droppedReason !== this.#droppedReason) {
+      this.#droppedReason = droppedReason;
+      if (droppedReason !== null) this.#log(`request demand ${appendSessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
     }
     // Where the picture is now. A report states a place the viewer has played
     // to, not a place they moved to: their buffer's history stands.

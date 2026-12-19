@@ -117,12 +117,16 @@ whichever channel they left on: the stream's init (readable when the proxy
 keeps it, when the run opens or when its first piece is made, and shared with
 its fragment rather than before it), the playlist a stream waits for, an open
 link probe, control request or other request (sized by its path or by the
-newest completed request of its route). The tail up to
+newest completed request of its route, 0 bytes included). The tail up to
 `position + forwardLimitSeconds` is chained per stream after that stream's last
 near fragment on the same schedule; the tail beyond it, a stream idle at the
-limit and a stream with no release fact are not scheduled as released: they are
-priced after the schedule's last delivery and named in `demand.futureDemand`,
-and the future control traffic in `demand.unmodeled`. What the page did not
+limit are not scheduled as released: they are priced after the schedule's last
+delivery and named in `demand.futureDemand`, and the future control traffic is
+always named in `demand.unmodeled`. A stream whose next fragment the page
+reported no release for is not priced at all: the forecast is unavailable. Which
+fragment a stream asks for next is the forecast's own reading of what the page
+holds, not the page's raw ranges against the nominal fragment bounds. What the
+page did not
 report is never zero: no `requestDemand` or one the page says it lacks makes the
 forecast unavailable (`request-demand-unavailable`), as do a contradictory
 capture (`request-demand-invalid`), more bytes received than the fragment holds
@@ -130,7 +134,8 @@ capture (`request-demand-invalid`), more bytes received than the fragment holds
 (`request-release-unavailable`, naming the track, state and segment), an init or
 a competing request of unknown size (`init-size-unavailable`,
 `competing-demand-size-unavailable`) and a stream waiting for a playlist nobody
-asked for (`playlist-release-unavailable`). The result's `demand` says what it
+asked for or whose size is unknown because ffmpeg serves its own playlist file
+(`playlist-release-unavailable`). The result's `demand` says what it
 used and the readiness line carries it, rewritten when the demand changes.
 
 Readiness is held by the greatest lateness from the exact near schedule or the

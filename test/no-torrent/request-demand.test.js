@@ -207,7 +207,7 @@ test("a stream waiting for a playlist nobody asked for is unavailable", async ()
   assert.equal(demand.unavailable.reason, "playlist-release-unavailable");
 });
 
-test("a link probe in flight is a competing job of the size its path states", { todo: "AC-3" }, async () => {
+test("a link probe in flight is a competing job of the size its path states", async () => {
   const probe = request("/api/link-probe?bytes=5", { releasedAgeMs: 1500, link: "media" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [probe, request(segmentPath(VIDEO, 0))] }));
@@ -221,7 +221,7 @@ test("a link probe in flight is a competing job of the size its path states", { 
     "the future control is named whether or not a competing request is open");
 });
 
-test("a completed control answer without a body is a size of 0 bytes, not an unknown size", { todo: "AC-3" }, async () => {
+test("a completed control answer without a body is a size of 0 bytes, not an unknown size", async () => {
   const path = `/api/transcode-sessions/${VIDEO}/net-report`;
   const control = request(path, { method: "POST", attempt: 2, link: "control", releasedAgeMs: 1200 });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },

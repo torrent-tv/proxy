@@ -247,13 +247,30 @@ input … stretch copied` lines give the measured terms to compare with.
 The tracks' runs share three resources of the proxy (torrent-tv/meta#257):
 the processor, the copy service the inputs of original files are copied on,
 and the memory encoder inputs may hold. Each track's pieces, in media order,
-and then its tail are one chain of work, and the chains are scheduled
+and then its tail are a chain of work (with a chain of its own for each live
+run that makes a piece of the near window, below), and the chains are scheduled
 together (`services/viewer/resource-schedule.js`) as a fluid schedule
 dispatched by events: between two events the stages that are active share each
 resource, and when a stage ends (a piece is made, a copy is done, memory comes
 back) the shares are worked out again, so a track that ends hands its part of
 the machine to the one still encoding. Stages on different resources overlap:
 a piece is encoded while another run's input is copied.
+
+Every run of a track's output is that track's work. Each live run that makes
+a piece of the near window is a chain of its own, beside the track's main
+chain, so two runs of one output alive at once both produce from the snapshot
+and the running set holds the output twice while both do; a run's chain gives
+its run's hold back after its last piece when the run ends in the window. The
+main chain makes every other piece: it waits for a run's chain before the
+first piece after that run, so a new run there is still admitted when the
+piece before it is made, and for every run's chain before its tail; what
+comes back at the end (a run reaching past the window, an input whose piece
+is not in it) comes back at the end of the main chain, after the tail. A run's
+chain is placed before its track's main chain, so when both ask for memory at
+the same instant, the run's chain is asked first. A live run that makes only
+tail pieces is part of the tail's one processing stage, one entry of the
+running set (a recorded limit: two such runs handing over inside the tail are
+charged less contention for the overlap, never more).
 
 The processor serves an interval in one of two ways, never both:
 
@@ -271,12 +288,15 @@ The processor serves an interval in one of two ways, never both:
    encoders, so none of them is applied to it.
 2. Intrinsic: otherwise every track encoding and every other encoder
    running progresses at `C / (p × (Σc + B))` film seconds per second, with
-   `C` the share of the machine encoders get (`ProcessorBudget.left()`), `p`
-   the measured penalty for the other running jobs (`penaltyFor`), `c` each
-   track's price on a quiet machine (`EncodeCost.loadOfOutput`) and `B` the
-   other encoders' price. The other encoders are the running set less one run
-   per track, as a multiset: a second run of a track's output is one of them.
-   The machine's use is then `C`, never more. A
+   `C` the share of the machine encoders get (`ProcessorBudget.leftKnown()`),
+   `p` the measured penalty for the other running jobs (`penaltyFor`), `c`
+   each track's price on a quiet machine (`EncodeCost.loadOfOutput`) and `B`
+   the background's price. The background is the running set's runs of
+   outputs that are no forecast track's, as a multiset; a run of a track's
+   output is never background. The machine's use is then `C`, never more.
+   Where the host's load is not known, `C` is unknown and an intrinsic
+   interval names it (`processor-allocation-unavailable`, term `capacity`); an
+   effective interval needs no `C`. A
    soundtrack's price learned beside the picture has the penalty of its
    reading taken off, and a reading taken beside another encoder is not kept
    as a speed alone, so the penalty is not charged twice.
@@ -323,8 +343,9 @@ A term the schedule needs and is not given is named in `unavailableResource`
 with the resource, the term and the track, and never taken as 0:
 `processor-cost-unavailable` (term `intrinsic-cost` for a track with neither a
 rate in scope nor a price, `background-cost` with the other encoders'
-`outputs`), `processor-allocation-unavailable` (no processor facts, or no
-penalty for a count of jobs), `copy-resource-unavailable` (term
+`outputs`), `processor-allocation-unavailable` (no processor facts, an unknown
+share of the machine, term `capacity`, or no penalty for a count of jobs),
+`copy-resource-unavailable` (term
 `resource-identity`: two copies at once, one of no copy service),
 `copy-service-unavailable` (a copy service with no capacity),
 `encoder-memory-unavailable` (no memory ledger stated, also after a release),
@@ -332,10 +353,20 @@ penalty for a count of jobs), `copy-resource-unavailable` (term
 term: `common-ranges`, `pcm-normalization` or `input-path`) and
 `encoder-memory-release-unknown`; `resource-facts-unavailable` when the
 forecast is given no resource facts at all. The result says
-`resourceAllocation` (intervals of each kind and the machine's largest use),
-`capacityShare`, `capacityKnown` and `penaltyMeasured`, and the held start
-says how the processor made its piece and how long its run waited for memory:
-`; processor intrinsic 2.00x with 2 running; memory admission waited 1.00s`.
+`resourceAllocation` (intervals of each kind, the seconds each processor model
+served, `effectiveSeconds` and `intrinsicSeconds`, and the machine's largest
+use), `capacityShare`, `capacityKnown` and `penaltyMeasured`; the readiness
+line also says the `background` and, for each track, the scope its rate was
+summarized in (`readingScope`) and how its readings divide by scope
+(`readingsByScope`: summarized, another scope, none). A held start by a piece
+of the window says how the processor made its piece and how long its run
+waited for memory: `; processor intrinsic 2.00x with 2 running; memory
+admission waited 1.00s`. A hold says its `stage`, `window` or `tail`; a hold
+by the tail names the tail's first piece not made and is said as the tail's,
+with its processing stage and no run:
+`by the production of the tail of <track> from #2 in 1440.00s against 840.00s
+of media before it; tail work 720.00s from 0.00s to 1440.00s; processor
+intrinsic 0.50x with 1 running; background none` (`holdingTail`).
 
 Recorded limits: a run that is opening or waiting for input is in a reading's
 running set but holds no processor in the schedule, and a set that changes and

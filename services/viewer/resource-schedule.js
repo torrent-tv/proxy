@@ -1,0 +1,330 @@
+/**
+ * @file The processor, the copy services and the memory of encoder inputs,
+ * shared between the start forecast's chains of work (torrent-tv/meta#257).
+ *
+ * A chain is the ordered work of one forecast track: its runs' admission,
+ * copies, opening and pieces, then its tail. This is a fluid
+ * (processor-sharing) schedule of resource-constrained chains, dispatched by
+ * events: between two events the set of active stages is fixed and each
+ * resource's capacity is divided between its active stages; at each event (a
+ * stage completes, a release date passes, memory is released) the division is
+ * computed again, so a job that ends hands its capacity to the jobs still
+ * running. Memory is a renewable resource used for admission only, as in
+ * resource-constrained project scheduling: an admission starts when the room
+ * holds it, and the room is restored by the release of the run that held it.
+ *
+ * The processor serves an interval in one of two ways, never both:
+ *
+ * 1. Effective: the rate a chain's readings measured in the running set of
+ *    the interval (its outputs and the background runs, as a multiset). Used
+ *    unchanged: it already contains the penalty, the machine's share and the
+ *    other jobs.
+ * 2. Intrinsic: every active job and background run progresses at
+ *    `C / (p × (Σc + B))` film seconds per second, with `C` the share of the
+ *    machine encoders get, `p` the measured penalty for the other running
+ *    jobs, `c` each job's price in seconds of the whole machine per second of
+ *    film on a quiet host and `B` the background runs' price. The machine's
+ *    use, `s × p × (Σc + B)`, is then `C` and never more. The same arithmetic
+ *    as `EncodeCost`'s prediction for jobs running together.
+ *
+ * Copies on one copy resource share its capacity equally; stages on
+ * different resources overlap. A point or a join adds no work. A cost, a
+ * capacity, a copy resource or a release the schedule needs and is not given
+ * is named, never taken as 0. Pure: chains and facts in, the schedule out; no
+ * clock and no log.
+ */
+
+/**
+ * @typedef {{ kind: "until", at: number }
+ *   | { kind: "delay", seconds: number }
+ *   | { kind: "admit", choose: (roomBytes: number, at: number) => ({ bytes: number, value: any } | null) }
+ *   | { kind: "release", bytes: number }
+ *   | { kind: "work", resource: "processor" | "copy", key?: string, amount: number }
+ *   | { kind: "all", stages: Stage[] }
+ *   | { kind: "after", chain: string }} Stage
+ * `until` completes at a release date; `delay` after a measured time on no
+ * shared resource; `admit` when `choose`, asked with the room left at once and
+ * again after every release, grants an admission; `release` gives bytes back
+ * at once; `work` is film seconds on the processor or bytes on copy resource
+ * `key`; `all` completes when each of its branches has; `after` when chain
+ * `chain` has finished.
+ */
+
+/**
+ * @typedef {object} StageResult - What a chain is told of the stage it yielded last.
+ * @property {number} at - When the stage completed, in seconds from the snapshot; Infinity for never.
+ * @property {any} [granted] - What an admission was granted.
+ * @property {"effective" | "intrinsic" | "both" | null} [model] - How the processor served a processor stage.
+ * @property {number | null} [running] - How many entries the running set had in the stage's last interval.
+ */
+
+/** Relative tolerance for a work stage completing at an event computed from another. */
+const SAME_TIME = 1e-12;
+
+/**
+ * One name for a set of running outputs, the same for the same outputs the
+ * same number of times in any order: the entries sorted and joined by a line
+ * break, which no output key holds. `ViewerRequests` names a reading's scope
+ * the same way.
+ *
+ * @param {string[]} outputs
+ * @returns {string}
+ */
+export function runningSetKey(outputs) {
+  return outputs.map(String).sort().join("\n");
+}
+
+/**
+ * Schedule the chains on the shared resources.
+ *
+ * @param {object} params
+ * @param {Array<{ id: string, output: string, stages: Generator<Stage, void, StageResult> }>} params.chains
+ * @param {{ capacityShare: number, penalties: Array<{ others: number, penalty: number, measured: boolean }>,
+ *   background: { outputs: string[], costSecondsPerSecond: number | null } } | null} params.processor
+ * @param {Map<string, { effective: number | null, scopeKey: string | null, cost: number | null }>} params.service
+ *   Per chain id: its effective work rate, the key of that rate's scope ({@link runningSetKey}), its intrinsic cost.
+ * @param {{ roomBytes: number | null }} params.memory - The allowance less what is held, at the snapshot.
+ * @param {Map<string, number>} params.copyCapacity - Bytes per second of each copy resource.
+ * @returns {{ unavailable: { reason: string, resource: string, term: string, chainId?: string, outputs?: string[] } | null,
+ *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, maxMachineShare: number | null },
+ *   penaltyMeasured: boolean }} `penaltyMeasured`: every penalty an interval used was measured.
+ */
+export function scheduleResources({ chains, processor, service, memory, copyCapacity }) {
+  const states = chains.map((chain, order) => ({ ...chain, order, node: null, done: false, finishedAt: null }));
+  const byId = new Map(states.map(state => [state.id, state]));
+  const summary = { intervals: 0, effectiveIntervals: 0, intrinsicIntervals: 0, maxMachineShare: null };
+  let penaltyMeasured = true;
+  let room = memory?.roomBytes ?? null;
+  /** Admissions waiting for room, in the order they asked. */
+  const waiting = [];
+  let unavailable = null;
+  let t = 0;
+  const name = (reason, resource, term, fields = {}) => {
+    unavailable ??= { reason, resource, term, ...fields };
+  };
+
+  const activate = (stage, chain) => {
+    switch (stage?.kind) {
+      case "until": return { kind: "until", at: stage.at };
+      case "delay": return { kind: "delay", end: t + stage.seconds };
+      case "work": return { kind: "work", chain, resource: stage.resource, key: stage.key,
+        remaining: Math.max(0, stage.amount), models: new Set(), running: null };
+      case "admit": {
+        const node = { kind: "admit", choose: stage.choose, chain, askedAt: t, granted: false, value: undefined };
+        if (room === null) name("encoder-memory-unavailable", "memory", "capacity", { chainId: chain.id });
+        else if (!admit(node)) waiting.push(node);
+        return node;
+      }
+      case "release":
+        room += stage.bytes;
+        retryAdmissions();
+        return { kind: "release" };
+      case "after":
+        if (!byId.has(stage.chain)) throw new Error(`resource schedule: chain ${chain.id} waits for ${stage.chain}, which is not a chain`);
+        return { kind: "after", chain: stage.chain };
+      case "all": return { kind: "all", children: stage.stages.map(branch => activate(branch, chain)) };
+      default: throw new Error(`resource schedule: chain ${chain.id} yielded a stage of no kind`);
+    }
+  };
+  const admit = node => {
+    const choice = node.choose(room, t);
+    if (!choice) return false;
+    room -= choice.bytes;
+    node.granted = true;
+    node.value = choice.value;
+    return true;
+  };
+  // Each release lets the admissions waiting ask again, in the order they asked.
+  let retrying = false;
+  const retryAdmissions = () => {
+    if (retrying) return;
+    retrying = true;
+    for (let index = 0; index < waiting.length;) {
+      if (admit(waiting[index])) waiting.splice(index, 1);
+      else index += 1;
+    }
+    retrying = false;
+  };
+  const complete = node => {
+    switch (node.kind) {
+      case "until": return node.at <= t;
+      case "delay": return node.end <= t;
+      case "work": return node.remaining <= 0 || t === Number.POSITIVE_INFINITY;
+      case "admit": return node.granted;
+      case "release": return true;
+      case "after": return byId.get(node.chain).done;
+      case "all": return node.children.every(complete);
+      default: return false;
+    }
+  };
+  const resultOf = node => {
+    const work = node.kind === "work" ? node : null;
+    return { at: t, ...(node.kind === "admit" ? { granted: node.value } : {}),
+      ...(work && work.resource === "processor" ? { model: modelOf(work.models), running: work.running } : {}) };
+  };
+  // Run every chain to the stage it waits on at time `t`.
+  const settle = () => {
+    for (let moved = true; moved && unavailable === null;) {
+      moved = false;
+      for (const chain of states) {
+        while (!chain.done && unavailable === null && (chain.node === null || complete(chain.node))) {
+          const step = chain.node === null && !chain.started ? chain.stages.next() : chain.stages.next(resultOf(chain.node));
+          chain.started = true;
+          moved = true;
+          if (step.done) {
+            chain.done = true;
+            chain.finishedAt = t;
+            chain.node = null;
+          } else chain.node = activate(step.value, chain);
+        }
+      }
+    }
+  };
+
+  for (;;) {
+    settle();
+    if (unavailable !== null) break;
+    if (states.every(chain => chain.done)) break;
+    const leaves = [];
+    const collect = node => {
+      if (node.kind === "all") for (const child of node.children) collect(child);
+      else if (!complete(node)) leaves.push(node);
+    };
+    for (const chain of states) if (chain.node) collect(chain.node);
+    const work = leaves.filter(node => node.kind === "work");
+    const rates = ratesOf(work);
+    if (unavailable !== null) break;
+    let next = Number.POSITIVE_INFINITY;
+    for (const node of leaves) {
+      if (node.kind === "until") next = Math.min(next, node.at);
+      else if (node.kind === "delay") next = Math.min(next, node.end);
+      else if (node.kind === "work") {
+        const rate = rates.get(node);
+        node.finishAt = rate > 0 ? t + node.remaining / rate : Number.POSITIVE_INFINITY;
+        next = Math.min(next, node.finishAt);
+      }
+    }
+    if (next === Number.POSITIVE_INFINITY) {
+      // Nothing completes in finite time: a stage at a zero rate, a date never
+      // reached, and the rest of their chains, complete at infinity. An
+      // admission that only a release could answer, with none to come, is named.
+      if (t < Number.POSITIVE_INFINITY && leaves.some(node => node.kind === "work" || node.kind === "until" ||
+        node.kind === "delay")) {
+        t = Number.POSITIVE_INFINITY;
+        continue;
+      }
+      const stuck = waiting[0];
+      if (stuck) name("encoder-memory-release-unknown", "memory", "release", { chainId: stuck.chain.id });
+      else throw new Error("resource schedule: chains wait on each other");
+      break;
+    }
+    const span = next - t;
+    if (span > 0) {
+      summary.intervals += 1;
+      if (rates.model === "effective") summary.effectiveIntervals += 1;
+      else if (rates.model === "intrinsic") {
+        summary.intrinsicIntervals += 1;
+        summary.maxMachineShare = Math.max(summary.maxMachineShare ?? 0, rates.machineShare);
+      }
+    }
+    for (const node of work) {
+      const rate = rates.get(node);
+      if (node.finishAt <= next + SAME_TIME * Math.max(1, next)) node.remaining = 0;
+      else node.remaining = Math.max(0, node.remaining - rate * span);
+    }
+    t = next;
+  }
+  return { unavailable, summary, penaltyMeasured };
+
+  /**
+   * The rate of each active work stage in the interval from `t`, with how the
+   * processor served it and the machine's use. Names a missing fact.
+   *
+   * @param {object[]} work
+   * @returns {Map<object, number> & { model?: "effective" | "intrinsic" | null, machineShare?: number }}
+   */
+  function ratesOf(work) {
+    const rates = new Map();
+    rates.model = null;
+    const copies = work.filter(node => node.resource === "copy");
+    if (copies.length > 1) {
+      const nameless = copies.find(node => node.key === undefined || node.key === null);
+      if (nameless) {
+        name("copy-resource-unavailable", "copy", "resource-identity", { chainId: nameless.chain.id });
+        return rates;
+      }
+    }
+    const onKey = new Map();
+    for (const node of copies) onKey.set(node.key, (onKey.get(node.key) ?? 0) + 1);
+    for (const node of copies) {
+      const capacity = copyCapacity?.get(node.key);
+      if (!Number.isFinite(capacity) || capacity < 0) {
+        name("copy-service-unavailable", "copy", "capacity", { chainId: node.chain.id });
+        return rates;
+      }
+      rates.set(node, capacity / onKey.get(node.key));
+    }
+    const computing = work.filter(node => node.resource === "processor");
+    if (computing.length === 0) return rates;
+    if (!processor) {
+      name("processor-allocation-unavailable", "processor", "capacity", { chainId: computing[0].chain.id });
+      return rates;
+    }
+    const active = [...new Set(computing.map(node => node.chain))];
+    const background = processor.background ?? { outputs: [], costSecondsPerSecond: 0 };
+    const outputs = Array.isArray(background.outputs) ? background.outputs : [];
+    const key = runningSetKey([...outputs, ...active.map(chain => chain.output)]);
+    const running = outputs.length + active.length;
+    for (const node of computing) node.running = running;
+    // EFFECTIVE: measured in exactly this set, so it is used as it was measured.
+    if (active.every(chain => { const own = service?.get(chain.id);
+      return own?.scopeKey === key && Number.isFinite(own.effective) && own.effective >= 0; })) {
+      for (const node of computing) {
+        rates.set(node, service.get(node.chain.id).effective);
+        node.models.add("effective");
+      }
+      rates.model = "effective";
+      return rates;
+    }
+    // INTRINSIC: the prices shared under the capacity and the penalty.
+    let costs = 0;
+    for (const chain of active) {
+      const cost = service?.get(chain.id)?.cost;
+      if (!(Number.isFinite(cost) && cost > 0)) {
+        name("processor-cost-unavailable", "processor", "intrinsic-cost", { chainId: chain.id });
+        return rates;
+      }
+      costs += cost;
+    }
+    const backgroundCost = outputs.length === 0 ? 0 : background.costSecondsPerSecond;
+    if (!(Number.isFinite(backgroundCost) && backgroundCost >= 0)) {
+      name("processor-cost-unavailable", "processor", "background-cost", { chainId: active[0].id, outputs: [...outputs] });
+      return rates;
+    }
+    const capacity = processor.capacityShare;
+    const penalty = (processor.penalties ?? []).find(entry => entry.others === running - 1);
+    if (!(Number.isFinite(capacity) && capacity >= 0)) {
+      name("processor-allocation-unavailable", "processor", "capacity", { chainId: active[0].id });
+      return rates;
+    }
+    if (!(Number.isFinite(penalty?.penalty) && penalty.penalty > 0)) {
+      name("processor-allocation-unavailable", "processor", "penalty", { chainId: active[0].id });
+      return rates;
+    }
+    penaltyMeasured &&= penalty.measured === true;
+    const speed = capacity / (penalty.penalty * (costs + backgroundCost));
+    for (const node of computing) {
+      rates.set(node, speed);
+      node.models.add("intrinsic");
+    }
+    rates.model = "intrinsic";
+    rates.machineShare = speed * penalty.penalty * (costs + backgroundCost);
+    return rates;
+  }
+}
+
+/** How the processor served a stage over its intervals. */
+function modelOf(models) {
+  if (models.size === 0) return null;
+  return models.size > 1 ? "both" : [...models][0];
+}

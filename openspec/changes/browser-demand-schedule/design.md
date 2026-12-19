@@ -936,9 +936,9 @@ the page's loader names the fragment), a `patch` changeset.
    (`[...arrivals, arrival]`) stop building it. `withArrival`, `indexedArrivals`
    and `latestArrival` are exported so a test reaches them. The forecast's verdict, times and log fields
    are identical for every input; the cost is read in the field in the line
-   `readiness parts … start forecast <n>ms` (`ViewerRequests.js` 1173) and the
-   minute line of `ForecastDiagnostics.note` (`ForecastDiagnostics.js` 18).
-7. **Not changed.** `numericCoverage(residence)` at `playback-readiness.js` 1423
+   `readiness parts … start forecast <n>ms` (`services/server/ViewerRequests.js`, the `readiness parts` line) and the
+   minute line of `ForecastDiagnostics.note`.
+7. **Not changed.** `numericCoverage(residence)` in `scheduleTailSourceRanges` (`playback-readiness.js`)
    sorts the source's residence once per tail piece; it is a separate cost, not
    measured here. `test/no-torrent/support/whole-film-forecast.js` keeps its own copy
    of the near-window functions as a reference and is not changed.
@@ -948,7 +948,7 @@ the page's loader names the fragment), a `patch` changeset.
 **Scope and risk.** In scope: `withArrival`, `indexedArrivals`, `latestArrival` and the
 two callers of `withArrival` in `predictPlaybackReadiness` (`playback-readiness.js`;
 high risk: every number of the forecast reads the lists), the cost in the line of
-`ViewerRequests.js` 1173 and in `ForecastDiagnostics.note` (low risk: one positive
+`services/server/ViewerRequests.js` (the `readiness parts` line) and in `ForecastDiagnostics.note` (low risk: one positive
 case each, with the boundary of the minute and the reset). Out of scope: the
 `numericCoverage(residence)` sort per tail piece (§15.7; its entries have no `finish`,
 so the sort counter does not see it), `support/whole-film-forecast.js` (its own copy),

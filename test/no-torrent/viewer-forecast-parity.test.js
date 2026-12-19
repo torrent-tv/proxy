@@ -41,10 +41,12 @@ function fakeSession(manager, { id = SESSION_ID, outputKey = "parity:fmt=fmp4:gr
 async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = null, capture = null } = {}) {
   const previousNow = Date.now;
   Date.now = () => 1_800_000_000_000;
-  const { manager, cleanup } = managerWithOwnStore();
+  const { manager, store, cleanup } = managerWithOwnStore();
   t.after(() => { Date.now = previousNow; cleanup(); });
   manager.lookaheadSeconds = lookaheadSeconds;
   const session = fakeSession(manager);
+  // The output's init is retained with its size, as the forecast needs it (torrent-tv/meta#259).
+  store.keepInit(session.outputKey, Buffer.alloc(100, 1));
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
   const captureAt = performance.timeOrigin + performance.now();
@@ -55,7 +57,14 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
     captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
     captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
     appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
-    waiting: true, playing: false });
+    waiting: true, playing: false,
+    // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
+    appendEpoch: String(performance.timeOrigin),
+    requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
+      forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
+      open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
+        path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
+        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], truncated: false } });
   manager.encodeCost.projectedSpeedOf = () => 0.5;
   manager.sourceInputsFor = (_output, index) => index === missingMapAt ? null : [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];

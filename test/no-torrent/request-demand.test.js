@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CAPTURE, demandReport, initPath, playlistPath, request, segmentPath, stream }
+import { CAPTURE, demandReport, initPath, nextRequiredIndex, playlistPath, request, segmentPath, stream }
   from "./support/request-demand.js";
 
 /** Loaded when a test runs, so that each test, not the file, reports a module that is not there. */
@@ -37,6 +37,23 @@ async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation
   const { demandJobsOf } = await loadDemand();
   return demandJobsOf({ report, capture: { ...CAPTURE, generation }, tracks, positionSeconds, generation,
     now: 0, receivedAtAgeMs: 0 });
+}
+
+/**
+ * As `demandOf`, with each stream's next fragment read by the one function the forecast uses for it
+ * (design 5, "Who owns k"), from the held test's reading of each track: `heldTestIndex` of the track, else the
+ * first fragment its ranges do not hold. `loaders` are what that function returned, one per track.
+ */
+async function demandWithLoader(report, { tracks = [trackOf("video", VIDEO)], generation = 0, positionSeconds = 0,
+  forwardSeconds } = {}) {
+  const { demandJobsOf, loaderFragmentOf } = await loadDemand();
+  const read = tracks.map(track => ({ ...track, ...(forwardSeconds === undefined ? {} : { forwardSeconds }),
+    heldTestIndex: track.heldTestIndex ?? nextRequiredIndex(track, positionSeconds, 0) }));
+  const loaders = loaderFragmentOf({ report, tracks: read, generation });
+  const demand = demandJobsOf({ report, capture: { ...CAPTURE, generation },
+    tracks: read.map((track, index) => ({ ...track, loader: loaders[index] })), positionSeconds, generation,
+    now: 0, receivedAtAgeMs: 0 });
+  return { loaders, demand };
 }
 
 const mediaJobs = (demand, stream = "video") => demand.jobs.filter(item => item.kind === "media" && item.stream === stream);
@@ -107,16 +124,107 @@ test("an id that is both open and closed makes the capture invalid", async () =>
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
-test("two open requests of one method and path make the capture invalid", async () => {
+test("two open media requests of one method and path make the capture invalid", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { attempt: 1 }), request(segmentPath(VIDEO, 0), { attempt: 2 })] }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
+  assert.equal(demand.unavailable.detail, "open-route-twice");
 });
 
-test("a capture the page cut at its entry cap is invalid for scheduling", async () => {
+test("two open init requests, or two open playlist requests, of one method and path make the capture invalid",
+  async () => {
+    for (const path of [initPath(VIDEO), playlistPath(VIDEO)]) {
+      const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        open: [request(segmentPath(VIDEO, 0)), request(path, { attempt: 1 }), request(path, { attempt: 2 })] }));
+      assert.equal(demand.unavailable.reason, "request-demand-invalid", path);
+      assert.equal(demand.unavailable.detail, "open-route-twice", path);
+    }
+  });
+
+/** The page's open list at its entry cap: the stream's fragment and probes of distinct sizes. */
+const fullOpenList = () => [request(segmentPath(VIDEO, 0)),
+  ...Array.from({ length: 63 }, (_, index) => request(`/api/link-probe?bytes=${index + 1}`, { link: "media" }))];
+
+test("an open list the page cut makes the capture invalid and names the list, its length and what was cut", { todo: "AC-5" },
+  async () => {
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: fullOpenList(), cut: { open: 1, closed: 0, identity: false } }));
+    assert.equal(demand.unavailable.reason, "request-demand-invalid");
+    assert.equal(demand.unavailable.detail, "open-cut");
+    assert.equal(demand.unavailable.entries, 64);
+    assert.equal(demand.unavailable.cut, 1);
+  });
+
+test("a full open list with nothing cut from it is a valid capture", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(segmentPath(VIDEO, 0))], truncated: true }));
+    open: fullOpenList() }));
+  assert.equal(demand.unavailable, null);
+});
+
+test("an id the page could not keep apart makes the capture invalid as an identity cut", { todo: "AC-5" }, async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0, identity: true } }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
+  assert.equal(demand.unavailable.detail, "identity-cut");
+});
+
+test("a cut of the closed list is not an invalidity, and is counted with the sizes of the lists", { todo: "AC-5" }, async () => {
+  for (const closedCut of [1, 26]) {
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(VIDEO, 0))],
+      closed: [request(segmentPath(VIDEO, 1), { outcome: "cancelled", receivedBytes: 5 })],
+      cut: { open: 0, closed: closedCut, identity: false } }));
+    assert.equal(demand.unavailable, null, `cut ${closedCut}`);
+    assert.deepEqual(demand.summary.report, { open: 1, closed: 1, cut: { open: 0, closed: closedCut, identity: false } },
+      `cut ${closedCut}`);
+  }
+});
+
+test("a closed list at its entry cap is not an invalidity, cut or not", { todo: "AC-5" }, async () => {
+  const closed = Array.from({ length: 64 }, (_, index) => request(segmentPath(VIDEO, 1), { attempt: index + 1,
+    outcome: "cancelled", receivedBytes: 1, closedAgeMs: index }));
+  for (const closedCut of [0, 26]) {
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(VIDEO, 0))], closed, cut: { open: 0, closed: closedCut, identity: false } }));
+    assert.equal(demand.unavailable, null, `cut ${closedCut}`);
+    assert.equal(demand.summary.report.closed, 64, `cut ${closedCut}`);
+  }
+});
+
+test("a report with nothing cut says so with the sizes of its lists", { todo: "AC-5" }, async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(segmentPath(VIDEO, 0))] }));
+  assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+});
+
+test("an open control request whose route's size was cut from the closed list is unavailable and names the cut", { todo: "AC-5" },
+  async () => {
+    const control = request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" });
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [control, request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 26, identity: false } }));
+    assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
+    assert.equal(demand.unavailable.closedCut, 26);
+    assert.equal(demand.unavailable.id, control.id);
+  });
+
+test("an open control request with no size and nothing cut from the closed list names no cut", async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" }),
+      request(segmentPath(VIDEO, 0))] }));
+  assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
+  assert.equal(demand.unavailable.closedCut, undefined);
+});
+
+test("a cut of the closed list leaves a control request the size its route's remaining record states", async () => {
+  const path = `/api/transcode-sessions/${VIDEO}/net-report`;
+  const control = request(path, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [control, request(segmentPath(VIDEO, 0))],
+    closed: [request(path, { method: "POST", attempt: 4, link: "control", outcome: "completed", receivedBytes: 10,
+      closedAgeMs: 2000 })],
+    cut: { open: 0, closed: 26, identity: false } }));
+  assert.equal(demand.unavailable, null);
+  assert.equal(demand.jobs.find(item => item.id === control.id).sizeBits, 80);
 });
 
 test("an open request that has received more bytes than the fragment is inconsistent", async () => {
@@ -291,7 +399,7 @@ test("a stopped loader with no open request makes the demand unavailable and nam
     assert.equal(demand.unavailable.reason, "request-release-unavailable");
   });
 
-test("every state with no release fact is unavailable: error, ended, other, no limit, a mismatching open request",
+test("every state with no release fact is unavailable: error, ended, other, no limit",
   async () => {
     const reasonOf = async (report) => (await demandOf(report)).unavailable.reason;
     for (const state of ["ERROR", "ENDED", "OTHER"]) {
@@ -300,9 +408,6 @@ test("every state with no release fact is unavailable: error, ended, other, no l
     }
     assert.equal(await reasonOf(demandReport({ streams: { video: stream("IDLE") }, forwardLimitSeconds: null })),
       "request-release-unavailable", "no forward limit: no release for an idle stream");
-    assert.equal(await reasonOf(demandReport({ streams: { video: stream("FRAG_LOADING", 2, 1000) },
-      open: [request(segmentPath(VIDEO, 2))] })), "request-release-unavailable",
-    "an open request for fragment 2 is not the required fragment 0");
   });
 
 test("no report and a page that says it has none are unavailable as request-demand-unavailable", async () => {
@@ -311,7 +416,7 @@ test("no report and a page that says it has none are unavailable as request-dema
     "request-demand-unavailable");
 });
 
-test("a report the page sent is kept: types, ranges and the entry caps decide, an unknown state is OTHER",
+test("a report the page sent is kept: types, ranges and the entry caps decide, an unknown state is OTHER", { todo: "AC-5" },
   async () => {
     const { requestDemandSnapshot } = await loadDemand();
     const report = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000), audio: stream("HOVERING") },
@@ -320,6 +425,7 @@ test("a report the page sent is kept: types, ranges and the entry caps decide, a
     assert.equal(snapshot.available, true);
     assert.equal(snapshot.open.length, 1);
     assert.equal(snapshot.streams.audio.state, "OTHER");
+    assert.deepEqual(snapshot.cut, { open: 0, closed: 0, identity: false }, "what the page cut is kept for the forecast");
     assert.deepEqual(requestDemandSnapshot({ available: false, reason: "http-transport" }),
       { available: false, reason: "http-transport" });
     assert.equal(requestDemandSnapshot({ available: false, reason: "made-up" }), null);
@@ -339,7 +445,7 @@ test("a malformed report is null: not an object, a bad type, a negative size, a 
   }
 });
 
-test("the entry cap and the path cap are exact: 64 entries and 200 characters pass, one more does not",
+test("the entry cap and the path cap are exact: 64 entries and 200 characters pass, one more does not", { todo: "AC-5" },
   async () => {
     const { requestDemandSnapshot } = await loadDemand();
     const many = count => demandReport({ open: Array.from({ length: count }, (_, index) =>
@@ -350,3 +456,269 @@ test("the entry cap and the path cap are exact: 64 entries and 200 characters pa
     assert.notEqual(requestDemandSnapshot(demandReport({ open: [request(pathOf(200))] })), null);
     assert.equal(requestDemandSnapshot(demandReport({ open: [request(pathOf(201))] })), null);
   });
+
+test("a report states what it cut or is malformed: absent, the earlier flag alone, a list that is not a count, an identity that is not a boolean", { todo: "AC-5" },
+  async () => {
+    const { requestDemandSnapshot } = await loadDemand();
+    const { cut: _cut, ...withoutCut } = demandReport();
+    const bad = [
+      ["no cut", withoutCut],
+      ["the earlier flag alone", { ...withoutCut, truncated: false }],
+      ["the earlier flag set", { ...withoutCut, truncated: true }],
+      ["cut null", { ...demandReport(), cut: null }],
+      ["cut a list", { ...demandReport(), cut: [] }],
+      ["no identity", { ...demandReport(), cut: { open: 0, closed: 0 } }],
+      ["no open count", { ...demandReport(), cut: { closed: 0, identity: false } }],
+      ["no closed count", { ...demandReport(), cut: { open: 0, identity: false } }],
+      ["a negative open count", demandReport({ cut: { open: -1, closed: 0, identity: false } })],
+      ["a negative closed count", demandReport({ cut: { open: 0, closed: -1, identity: false } })],
+      ["a fractional open count", demandReport({ cut: { open: 0.5, closed: 0, identity: false } })],
+      ["a count as text", demandReport({ cut: { open: 0, closed: "26", identity: false } })],
+      ["an unsafe count", demandReport({ cut: { open: 0, closed: 2 ** 53, identity: false } })],
+      ["identity as a number", demandReport({ cut: { open: 0, closed: 0, identity: 0 } })]
+    ];
+    for (const [label, value] of bad) assert.equal(requestDemandSnapshot(value), null, label);
+  });
+
+test("a report is kept with its cut whatever the lists' cut: a count of 0 or more, identity either way", { todo: "AC-5" },
+  async () => {
+    const { requestDemandSnapshot } = await loadDemand();
+    for (const cut of [{ open: 0, closed: 0, identity: false }, { open: 1, closed: 26, identity: true },
+      { open: 0, closed: Number.MAX_SAFE_INTEGER, identity: false }]) {
+      assert.deepEqual(requestDemandSnapshot(demandReport({ cut }))?.cut, cut, JSON.stringify(cut));
+    }
+  });
+
+/** Three open progress polls of one path are the page's loops; a completed one of the route gives their size. */
+const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress?generation=1`;
+const progressDone = request(PROGRESS, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10,
+  closedAgeMs: 3000 });
+
+test("two open requests of one control route are two competing jobs, each of the route's size less its own bytes, with its own release", { todo: "AC-7" },
+  async () => {
+    const first = request(PROGRESS, { attempt: 2, link: "control", releasedAgeMs: 1200 });
+    const second = request(PROGRESS, { attempt: 3, link: "control", releasedAgeMs: 700, receivedBytes: 4 });
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [first, second, request(segmentPath(VIDEO, 0))], closed: [progressDone] }));
+    assert.equal(demand.unavailable, null);
+    const polls = demand.jobs.filter(item => item.kind === "control");
+    assert.deepEqual(polls.map(({ id, sizeBits, competing, release }) => ({ id, sizeBits, competing, release })), [
+      { id: first.id, sizeBits: 80, competing: true, release: { kind: "released", at: -1.2 } },
+      { id: second.id, sizeBits: 48, competing: true, release: { kind: "released", at: -0.7 } }]);
+  });
+
+test("identical open requests are named with their kind, their route and how many are open", { todo: "AC-7" }, async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(PROGRESS, { attempt: 2, link: "control" }), request(PROGRESS, { attempt: 3, link: "control" }),
+      request(PROGRESS, { attempt: 4, link: "control" }), request(segmentPath(VIDEO, 0))], closed: [progressDone] }));
+  assert.deepEqual(demand.summary.overlap, [{ kind: "control", route: `GET ${PROGRESS}`, open: 3 }]);
+});
+
+test("an open GET and an open POST of one control path are two routes, not an overlap", { todo: "AC-7" }, async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(PROGRESS, { method: "GET", attempt: 2, link: "control" }),
+      request(PROGRESS, { method: "POST", attempt: 3, link: "control" }), request(segmentPath(VIDEO, 0))],
+    closed: [progressDone, request(PROGRESS, { method: "POST", attempt: 1, link: "control", outcome: "completed",
+      receivedBytes: 10 })] }));
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(demand.summary.overlap, []);
+});
+
+test("requests of one route with nothing open twice name no overlap", { todo: "AC-7" }, async () => {
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(PROGRESS, { attempt: 2, link: "control" }), request(segmentPath(VIDEO, 0))],
+    closed: [progressDone] }));
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(demand.summary.overlap, []);
+});
+
+test("two open probes, and two open requests of an unclassified route, are two competing jobs each", { todo: "AC-7" },
+  async () => {
+    const probe = "/api/link-probe?bytes=5";
+    const other = "/api/client-log";
+    const done = request(other, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 3 });
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(probe, { attempt: 1 }), request(probe, { attempt: 2 }),
+        request(other, { method: "POST", attempt: 2, link: "control" }),
+        request(other, { method: "POST", attempt: 3, link: "control" }), request(segmentPath(VIDEO, 0))],
+      closed: [done] }));
+    assert.equal(demand.unavailable, null);
+    assert.deepEqual(demand.jobs.filter(item => item.kind === "probe").map(item => item.sizeBits), [40, 40]);
+    assert.deepEqual(demand.jobs.filter(item => item.kind === "other").map(item => item.sizeBits), [24, 24]);
+    assert.deepEqual([...demand.summary.overlap].sort((left, right) => left.kind.localeCompare(right.kind)),
+      [{ kind: "other", route: `POST ${other}`, open: 2 }, { kind: "probe", route: `GET ${probe}`, open: 2 }]);
+  });
+
+test("the page's loader is one fragment ahead of the held test: the loader's is the fragment", { todo: "AC-6" }, async () => {
+  const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 1, 500) },
+    open: [request(segmentPath(VIDEO, 1), { releasedAgeMs: 500 })] }));
+  assert.deepEqual(loaders.map(({ index, source, state, sn, openIndex }) => ({ index, source, state, sn, openIndex })),
+    [{ index: 1, source: "page", state: "FRAG_LOADING", sn: 1, openIndex: 1 }]);
+});
+
+test("an open media request names the fragment when the stream reports no sn", { todo: "AC-6" }, async () => {
+  const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", null, 500) },
+    open: [request(segmentPath(VIDEO, 2), { releasedAgeMs: 500 })] }));
+  assert.equal(loaders[0].index, 2);
+  assert.equal(loaders[0].source, "page");
+  assert.equal(loaders[0].sn, null);
+  assert.equal(loaders[0].openIndex, 2);
+});
+
+test("a stream that is loading with no open request names its sn, and sn 0 is a fragment", { todo: "AC-6" }, async () => {
+  for (const sn of [0, 1]) {
+    const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", sn, 500) } }));
+    assert.equal(loaders[0].index, sn, `sn ${sn}`);
+    assert.equal(loaders[0].source, "page", `sn ${sn}`);
+    assert.equal(loaders[0].openIndex ?? null, null, `sn ${sn}`);
+  }
+});
+
+test("a stream that is parsing or has parsed a fragment names its sn", { todo: "AC-6" }, async () => {
+  for (const state of ["PARSING", "PARSED"]) {
+    const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream(state, 1) } }));
+    assert.equal(loaders[0].index, 1, state);
+    assert.equal(loaders[0].source, "page", state);
+    assert.equal(loaders[0].state, state);
+  }
+});
+
+test("a stream the page names no fragment for takes the held test's reading and says so, whatever sn it reports", { todo: "AC-6" },
+  async () => {
+    const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
+    for (const state of ["IDLE", "WAITING_LEVEL", "STOPPED", "ERROR", "ENDED", "OTHER"]) {
+      for (const sn of [null, 3]) {
+        const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream(state, sn) } }),
+          { tracks: [track] });
+        assert.equal(loaders[0].index, 1, `${state} sn ${sn}`);
+        assert.equal(loaders[0].source, "held-test", `${state} sn ${sn}`);
+        assert.equal(loaders[0].state, state);
+      }
+    }
+  });
+
+test("a track whose stream the page did not report takes the held test's reading", { todo: "AC-6" }, async () => {
+  const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
+  const { loaders } = await demandWithLoader(demandReport(), { tracks: [track] });
+  assert.equal(loaders[0].index, 1);
+  assert.equal(loaders[0].source, "held-test");
+  assert.equal(loaders[0].state, null);
+});
+
+test("each track has its own loader: one named by the page, the other by the held test", { todo: "AC-6" }, async () => {
+  const video = trackOf("video", VIDEO, { heldTestIndex: 0 });
+  const audio = trackOf("audio", AUDIO, { heldTestIndex: 2 });
+  const { loaders } = await demandWithLoader(demandReport({
+    streams: { video: stream("FRAG_LOADING", 3, 500), audio: stream("IDLE") },
+    open: [request(segmentPath(VIDEO, 3), { releasedAgeMs: 500 })] }), { tracks: [video, audio] });
+  assert.deepEqual(loaders.map(({ index, source }) => ({ index, source })),
+    [{ index: 3, source: "page" }, { index: 2, source: "held-test" }]);
+});
+
+test("an open media request of an earlier viewing names no fragment of the stream", { todo: "AC-6" }, async () => {
+  const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
+  const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("IDLE") },
+    open: [request(segmentPath(VIDEO, 3, "?generation=1"), { releasedAgeMs: 500 })] }),
+  { tracks: [track], generation: 2 });
+  assert.equal(loaders[0].index, 1);
+  assert.equal(loaders[0].source, "held-test");
+});
+
+test("an open request for one fragment and an sn naming another is the page contradicting itself: neither is chosen", { todo: "AC-6" },
+  async () => {
+    const { loaders, demand } = await demandWithLoader(demandReport({
+      streams: { video: stream("FRAG_LOADING", 2, 500) }, open: [request(segmentPath(VIDEO, 1), { releasedAgeMs: 500 })] }));
+    assert.equal(loaders[0].unavailable.detail, "loader-disagrees");
+    assert.equal(loaders[0].unavailable.pageSn, 2);
+    assert.equal(loaders[0].unavailable.openIndex, 1);
+    assert.equal(loaders[0].index, undefined);
+    assert.equal(demand.unavailable.reason, "request-release-unavailable");
+    assert.equal(demand.unavailable.detail, "loader-disagrees");
+    assert.equal(demand.unavailable.pageSn, 2);
+    assert.equal(demand.unavailable.openIndex, 1);
+    assert.deepEqual(demand.jobs, []);
+  });
+
+test("an open request for one fragment and an sn naming a lower one is the page contradicting itself too", { todo: "AC-6" }, async () => {
+  const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 1, 500) },
+    open: [request(segmentPath(VIDEO, 2), { releasedAgeMs: 500 })] }));
+  assert.equal(loaders[0].unavailable.detail, "loader-disagrees");
+  assert.equal(loaders[0].unavailable.pageSn, 1);
+  assert.equal(loaders[0].unavailable.openIndex, 2);
+});
+
+test("the next request is open while the stream reports the previous fragment parsed: the open request names it", { todo: "AC-6" },
+  async () => {
+    for (const state of ["PARSING", "PARSED"]) {
+      const { loaders, demand } = await demandWithLoader(demandReport({ streams: { video: stream(state, 1) },
+        open: [request(segmentPath(VIDEO, 2), { releasedAgeMs: 500 })] }));
+      assert.equal(loaders[0].index, 2, state);
+      assert.equal(loaders[0].source, "page", state);
+      assert.equal(demand.unavailable, null, state);
+      assert.deepEqual(mediaJobs(demand).map(item => item.segment), [2], state);
+    }
+  });
+
+test("a stream that is loading with no sn and no open request names no fragment: the held test's reading stands", { todo: "AC-6" },
+  async () => {
+    const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
+    const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", null, 500) } }),
+      { tracks: [track] });
+    assert.equal(loaders[0].index, 1);
+    assert.equal(loaders[0].source, "held-test");
+  });
+
+test("a loader one fragment ahead of the held test is the required fragment: released 0.5 s ago, nothing below it scheduled", { todo: "AC-6" },
+  async () => {
+    const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 1, 500) },
+      open: [request(segmentPath(VIDEO, 1), { releasedAgeMs: 500 })] }));
+    assert.equal(demand.unavailable, null);
+    const jobs = mediaJobs(demand);
+    assert.deepEqual(jobs.map(item => item.segment), [1]);
+    assert.equal(jobs[0].sizeBits, 80);
+    assert.deepEqual(jobs[0].release, { kind: "released", at: -0.5 });
+  });
+
+test("a fragment the page names is pending though the held test counts it held: the 5 bytes received leave 40 bits", { todo: "AC-6" },
+  async () => {
+    const track = trackOf("video", VIDEO, { clientRanges: [{ start: 0, end: 20 }] });
+    const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 1, 500) },
+      open: [request(segmentPath(VIDEO, 1), { releasedAgeMs: 500, receivedBytes: 5 })] }), { tracks: [track] });
+    assert.equal(demand.unavailable, null);
+    assert.deepEqual(mediaJobs(demand).map(item => [item.segment, item.sizeBits]), [[1, 40]]);
+  });
+
+test("a stream that has parsed fragment 1 has no link work for it", { todo: "AC-6" }, async () => {
+  const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("PARSED", 1) } }));
+  assert.equal(demand.unavailable, null);
+  const jobs = mediaJobs(demand);
+  assert.deepEqual(jobs.map(item => [item.segment, item.sizeBits, item.delivered]), [[1, 0, true]]);
+  assert.equal(demand.summary.jobs.completed, 1);
+});
+
+test("a stream loading fragment 1 with no open request has it released at its own age: 0.5 s ago", { todo: "AC-6" }, async () => {
+  const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 1, 500) } }));
+  assert.equal(demand.unavailable, null);
+  const jobs = mediaJobs(demand);
+  assert.deepEqual(jobs.map(item => item.segment), [1]);
+  assert.equal(jobs[0].sizeBits, 80);
+  assert.deepEqual(jobs[0].release, { kind: "released", at: -0.5 });
+});
+
+test("an open request for fragment 2 is the required fragment when the stream loads 2, whatever the held test says", { todo: "AC-6" },
+  async () => {
+    const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("FRAG_LOADING", 2, 1000) },
+      open: [request(segmentPath(VIDEO, 2))] }));
+    assert.equal(demand.unavailable, null);
+    assert.deepEqual(mediaJobs(demand).map(item => item.segment), [2], "fragments 0 and 1 are not pending");
+  });
+
+test("an idle stream below the forward limit asks for the held test's fragment at once", { todo: "AC-6" }, async () => {
+  const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
+  const { demand } = await demandWithLoader(demandReport({ streams: { video: stream("IDLE") } }),
+    { tracks: [track], forwardSeconds: 0 });
+  assert.equal(demand.unavailable, null);
+  const jobs = mediaJobs(demand);
+  assert.deepEqual(jobs.map(item => item.segment), [1]);
+  assert.equal(jobs[0].release.kind, "now");
+});

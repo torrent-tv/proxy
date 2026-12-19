@@ -130,7 +130,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
       forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
       open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
         path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
-        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], truncated: false } });
+        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.lookaheadSeconds = 120;
   manager.encodeCost.projectedSpeedOf = () => 1;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };

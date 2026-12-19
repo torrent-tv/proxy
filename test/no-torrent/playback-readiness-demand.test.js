@@ -182,11 +182,11 @@ test("a track with no reported ranges holds what its buffered seconds cover: 10 
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
   });
 
-test("a track with no reported ranges and nothing buffered holds nothing: a request for the second fragment is not the first's",
+test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the page's loader decides, not the first fragment", { todo: "AC-6" },
   () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]], held: null });
-    assert.equal(forecast.reason, "request-release-unavailable");
-    assert.equal(forecast.unavailableDemand.segment, 0);
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand, undefined);
   });
 
 function seekToleranceForecast(requestedSegment) {
@@ -209,11 +209,13 @@ test("a fragment ending within the seek tolerance of the position is not the one
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment; the boundary piece, still priced, follows it");
   });
 
-test("a request for the fragment that ended within the seek tolerance is not the required one",
+test("a stream that loads the fragment that ended within the seek tolerance is the page's fragment: the held test's reading is only shown", { todo: "AC-6" },
   () => {
     const forecast = seekToleranceForecast(0);
-    assert.equal(forecast.reason, "request-release-unavailable");
-    assert.equal(forecast.unavailableDemand.segment, 1);
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.deepEqual(forecast.demand.required.map(({ track, index, source, heldTestIndex, heldShortBySeconds }) =>
+      ({ track, index, source, heldTestIndex, heldShortBySeconds })),
+    [{ track: "video", index: 0, source: "page", heldTestIndex: 1, heldShortBySeconds: null }]);
   });
 
 const TAIL_BOUNDS = [120, 124.5, 130.0416666666667, 133.333333333333, 140, 5413.376];
@@ -246,15 +248,14 @@ test("tail pieces with fractional bounds longer than any other time of the forec
     }
   });
 
-test("a tail piece is the required fragment when the near window is held, read on the page's clock",
+test("a tail piece is the held test's reading when the near window is held, read on the page's clock; a stream loading the next one decides for itself", { todo: "AC-6" },
   () => {
     // The page holds 0.5 to 124.5 s: the player placed the film 0.5 s late, so piece 30 (120 to 124.5 s by its
     // nominal bounds) lies at 120.5 to 125 s and is not held; read without the clock it would be.
     const forecast = tailForecast({ requested: 30, held: [{ start: 0.5, end: 124.5 }], clockOffsetSeconds: 0.5 });
     assert.notEqual(forecast.reason, "request-release-unavailable");
     const early = tailForecast({ requested: 31, held: [{ start: 0.5, end: 124.5 }], clockOffsetSeconds: 0.5 });
-    assert.equal(early.reason, "request-release-unavailable");
-    assert.equal(early.unavailableDemand.segment, 30);
+    assert.notEqual(early.reason, "request-release-unavailable", "the stream loads 31: the page's loader decides");
   });
 
 test("a fragment past the near window is the required one when the near window is held: its request is released",
@@ -393,7 +394,7 @@ function film(forwardLimitSeconds, positionSeconds = 0) {
     }],
     linkReadings: [{ at: NOW - 1000, value: 12_000_000 }, { at: NOW, value: 12_000_000 }],
     requestDemand: demandOf(demandReport({
-      forwardLimitSeconds, streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      forwardLimitSeconds, streams: { video: stream("FRAG_LOADING", Math.floor(positionSeconds / 4), 1000) },
       // The fragment that contains the position is the one asked for.
       open: [request(segmentPath("sv", Math.floor(positionSeconds / 4)))]
     }), [outputFacts("sv")])
@@ -448,4 +449,218 @@ test("the readiness result counts its jobs per release class", () => {
   assert.equal(forecast.demand.jobs.released, 1);
   assert.equal(forecast.demand.jobs.gated, 0);
   assert.equal(forecast.demand.linkId, "viewer-path");
+});
+
+/** The `demand.required` row of a track, its numbers and who named the fragment. */
+const requiredOf = (forecast, track = "video") => forecast.demand.required.find(row => row.track === track);
+
+/**
+ * One video track of three 10 s fragments of 10 bytes, all produced, whose served ranges overlap by 0.1 s:
+ * fragment 0 is served to 10.1 s while the page holds 0 to 10 s, so the forecast counts it as not held, and the
+ * stream is loading fragment 1 with its request released 0.5 s ago.
+ */
+function loaderAheadOfHeldTest(overrides = {}) {
+  const served = [[0, 10100], [10000, 20100], [20000, 30100]];
+  const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+    mediaRanges: servedMs(...served[index]), sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments, clientRanges: [{ start: 0, end: 10 }],
+    segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", 1, 500) },
+    open: [request(segmentPath("sv", 1), { releasedAgeMs: 500 })], ...overrides }), [outputFacts("sv")]),
+  { durationSeconds: 30, lookaheadSeconds: 30 }));
+}
+
+test("a stream loading the fragment after the one the held test lacks: its fragment and the one after it are the demand, the lower one is none", { todo: "AC-6" },
+  () => {
+    const forecast = loaderAheadOfHeldTest();
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand, undefined);
+    assert.equal(Number.isFinite(forecast.delaySeconds), true);
+    assert.equal(forecast.demand.jobs.released, 1, "fragment 1, the page's request");
+    assert.equal(forecast.demand.jobs.chained, 1, "fragment 2, after it; fragment 0 is no job");
+  });
+
+test("the readiness result names the fragment the page's loader named, the held test's reading and how short the page's range fell", { todo: "AC-6" },
+  () => {
+    const row = requiredOf(loaderAheadOfHeldTest());
+    assert.deepEqual({ ...row, heldShortBySeconds: undefined }, { track: "video", index: 1, source: "page",
+      state: "FRAG_LOADING", sn: 1, heldTestIndex: 0, heldShortBySeconds: undefined });
+    assert.ok(Math.abs(row.heldShortBySeconds - 0.1) < 1e-9, `${row.heldShortBySeconds}`);
+  });
+
+test("a page range that falls short of the fragment the stream loads, where the held test agrees with the page, reports no shortfall", { todo: "AC-6" },
+  () => {
+    const served = [[0, 10000], [10000, 20100], [20000, 30100]];
+    const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+      mediaRanges: servedMs(...served[index]), sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+    const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments, clientRanges: [{ start: 0, end: 20 }],
+      segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+    const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 1, 500) },
+      open: [request(segmentPath("sv", 1), { releasedAgeMs: 500 })] }), [outputFacts("sv")]),
+    { durationSeconds: 30, lookaheadSeconds: 30 }));
+    assert.equal(requiredOf(forecast).index, 1);
+    assert.equal(requiredOf(forecast).heldTestIndex, 1, "the page's range ends 0.1 s short of fragment 1, as the held test reads it too");
+    assert.equal(requiredOf(forecast).heldShortBySeconds, null);
+  });
+
+test("no page range contains the start of the held test's fragment: the shortfall is not stated", { todo: "AC-6" },
+  () => {
+    const served = [[0, 10100], [10000, 20100], [20000, 30100]];
+    const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+      mediaRanges: servedMs(...served[index]), sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+    const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments, clientRanges: [{ start: 5, end: 10 }],
+      segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+    const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 1, 500) },
+      open: [request(segmentPath("sv", 1), { releasedAgeMs: 500 })] }), [outputFacts("sv")]),
+    { durationSeconds: 30, lookaheadSeconds: 30, positionSeconds: 5 }));
+    assert.equal(requiredOf(forecast).index, 1);
+    assert.equal(requiredOf(forecast).heldTestIndex, 0);
+    assert.equal(requiredOf(forecast).heldShortBySeconds, null);
+  });
+
+test("the page's range reaching the served end of the held test's fragment leaves no shortfall to report", { todo: "AC-6" },
+  () => {
+    const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]],
+      held: [{ start: 0, end: 10 }] });
+    assert.equal(requiredOf(forecast).source, "page");
+    assert.equal(requiredOf(forecast).heldTestIndex, 1, "the held test agrees with the page");
+    assert.equal(requiredOf(forecast).heldShortBySeconds, null);
+  });
+
+test("a fragment the page names is pending though the page's ranges hold it: released, with the fragment after it chained", { todo: "AC-6" },
+  () => {
+    const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+      sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+    const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments,
+      clientRanges: [{ start: 0, end: 20 }], segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+    const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 1, 500) },
+      open: [request(segmentPath("sv", 1), { releasedAgeMs: 500, receivedBytes: 5 })] }), [outputFacts("sv")]),
+    { durationSeconds: 30, lookaheadSeconds: 30 }));
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.demand.jobs.released, 1);
+    assert.equal(forecast.demand.jobs.chained, 1);
+    assert.equal(requiredOf(forecast).index, 1);
+    assert.equal(requiredOf(forecast).heldTestIndex, 2, "the held test counts fragments 0 and 1 held");
+  });
+
+test("a stream that has parsed fragment 1 has it as no link work, and fragment 2 follows", { todo: "AC-6" }, () => {
+  const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments,
+    clientRanges: [{ start: 0, end: 10 }], segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+  const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("PARSED", 1) } }), [outputFacts("sv")]),
+  { durationSeconds: 30, lookaheadSeconds: 30 }));
+  assert.notEqual(forecast.reason, "request-release-unavailable");
+  assert.equal(forecast.demand.jobs.completed, 1, "fragment 1 has no link work");
+  assert.equal(forecast.demand.jobs.chained, 1, "fragment 2 follows it");
+  assert.equal(requiredOf(forecast).index, 1);
+  assert.equal(requiredOf(forecast).source, "page");
+});
+
+test("a stream that is idle below the forward limit has the held test's fragment as its demand, and the line says so", { todo: "AC-6" },
+  () => {
+    const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
+      sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+    const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments,
+      clientRanges: [{ start: 0, end: 10 }], segmentSizesBytes: new Map([[0, 10], [1, 10], [2, 10]]) };
+    const forecast = predictPlaybackReadiness(input([track], demandOf(demandReport({
+      streams: { video: stream("IDLE") } }), [outputFacts("sv")]),
+    { durationSeconds: 30, lookaheadSeconds: 30 }));
+    assert.equal(forecast.demand.jobs.now, 1, "fragment 1 at once");
+    assert.deepEqual(requiredOf(forecast), { track: "video", index: 1, source: "held-test", state: "IDLE", sn: null,
+      heldTestIndex: 1, heldShortBySeconds: null });
+  });
+
+test("a page that contradicts itself about its loader gives no delay, and the line names both fragments and the held test's", { todo: "AC-6" },
+  () => {
+    const forecast = loaderAheadOfHeldTest({ streams: { video: stream("FRAG_LOADING", 2, 500) } });
+    assert.equal(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.delaySeconds, null);
+    const { detail, pageSn, openIndex, state, sn, heldTestIndex } = forecast.unavailableDemand;
+    assert.deepEqual({ detail, pageSn, openIndex, state, sn, heldTestIndex },
+      { detail: "loader-disagrees", pageSn: 2, openIndex: 1, state: "FRAG_LOADING", sn: 2, heldTestIndex: 0 });
+  });
+
+test("a stopped loader says the held test's fragment beside its state", { todo: "AC-6" }, () => {
+  const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
+    demandOf(demandReport({ streams: { video: stream("STOPPED") } }), [outputFacts("sv")])));
+  assert.equal(forecast.unavailableDemand.heldTestIndex, 0);
+});
+
+/** The all-released audio and video fragments of the first scenario, over a page report that cut some of its lists. */
+function cutForecast(cut, extra = {}) {
+  return predictPlaybackReadiness(input(
+    [trackOf("video", { speed: 1 }), trackOf("audio", { speed: 10 })],
+    demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 0, 2000), audio: stream("FRAG_LOADING", 0, 2000) },
+      open: [request(segmentPath("sv", 0), { releasedAgeMs: 2000 }), request(segmentPath("sa", 0), { releasedAgeMs: 2000 }),
+        ...(extra.open ?? [])],
+      cut, closed: extra.closed ?? [] }), [outputFacts("sv"), outputFacts("sa")])));
+}
+
+test("a cut of the page's closed list leaves the audio delivered at 2 s and the video at 11 s, and the line counts the cut", { todo: "AC-5" },
+  () => {
+    const forecast = cutForecast({ open: 0, closed: 26, identity: false });
+    assert.deepEqual(deliveries(forecast), [["video", 11], ["audio", 2]]);
+    assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 26, identity: false } });
+  });
+
+test("with nothing cut the line says so with the sizes of the lists", { todo: "AC-5" }, () => {
+  const forecast = cutForecast({ open: 0, closed: 0, identity: false });
+  assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+  assert.deepEqual(forecast.demand.overlap, []);
+});
+
+test("a cut of the page's open list is unavailable as request-demand-invalid and names the list's length and the cut", { todo: "AC-5" },
+  () => {
+    const forecast = cutForecast({ open: 1, closed: 0, identity: false });
+    assert.equal(forecast.reason, "request-demand-invalid");
+    assert.equal(forecast.delaySeconds, null);
+    const { detail, entries, cut } = forecast.unavailableDemand;
+    assert.deepEqual({ detail, entries, cut }, { detail: "open-cut", entries: 2, cut: 1 });
+  });
+
+test("a cut of the page's identity map is unavailable as request-demand-invalid", { todo: "AC-5" }, () => {
+  const forecast = cutForecast({ open: 0, closed: 0, identity: true });
+  assert.equal(forecast.reason, "request-demand-invalid");
+  assert.equal(forecast.unavailableDemand.detail, "identity-cut");
+});
+
+test("an open control request whose size the cut closed list lost is unavailable and the line names the cut", { todo: "AC-5" }, () => {
+  const control = request("/api/transcode-sessions/sv/net-report", { method: "POST", link: "control" });
+  const forecast = cutForecast({ open: 0, closed: 26, identity: false }, { open: [control] });
+  assert.equal(forecast.reason, "competing-demand-size-unavailable");
+  assert.equal(forecast.unavailableDemand.closedCut, 26);
+});
+
+test("two progress polls in flight are two competing jobs: the fragment, released between them, is delivered at 2 s", { todo: "AC-7" },
+  () => {
+    const path = "/api/transcode-sessions/sv/progress?generation=1";
+    const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
+      demandOf(demandReport({
+        streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        open: [request(path, { attempt: 2, link: "control", releasedAgeMs: 1200 }),
+          request(path, { attempt: 3, link: "control", releasedAgeMs: 700 }),
+          request(segmentPath("sv", 0), { releasedAgeMs: 1000 })],
+        closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 3000 })]
+      }), [outputFacts("sv")])));
+    assert.notEqual(forecast.reason, "request-demand-invalid");
+    assert.deepEqual(deliveries(forecast), [["video", 2]], "poll 1 s, fragment 2 s (poll 3 s)");
+    assert.equal(forecast.demand.jobs.released, 3);
+    assert.deepEqual(forecast.demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
+  });
+
+test("two open requests of one segment path stay an invalid capture", () => {
+  const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
+    demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath("sv", 0), { attempt: 1 }), request(segmentPath("sv", 0), { attempt: 2 })]
+    }), [outputFacts("sv")])));
+  assert.equal(forecast.reason, "request-demand-invalid");
+  assert.equal(forecast.unavailableDemand.detail, "open-route-twice");
 });

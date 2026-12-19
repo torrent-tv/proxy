@@ -453,7 +453,9 @@ last piece (`startOfRun`'s loop skips them, `tailRunsCost` filters them out)
 therefore enter the entries too: left out, a made piece between two pieces of
 one run splits the stretch into two ranges and the smaller is charged before
 the answer (AC-8). Near window: the loop of `startOfRun` keeps the skipped
-pieces of the same track and adds them when a later piece is taken in. Tail:
+pieces of the same track and adds them when a later piece is taken in; a piece
+the page holds has no entry in `jobs`, so these pieces are read from the
+track's own pieces (its `segments`), not from `jobs`. Tail:
 the pieces of `state.track.tailSegments` between the run's first and last.
 
 ### 7.3 Alternative not taken

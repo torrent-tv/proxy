@@ -91,8 +91,10 @@ CI runs the full no-torrent suite.
    new tests marked `{ todo: '<AC id>' }` and shown to fail for the AC's reason
    on `origin/main` 1fa52423 (AC-5: header copy 6 s, not 1.5 s; AC-6: 63 392.07 s
    and `headerBytes` 4 082 865 596 for every run). Existing tests that assert the
-   one-entry argument of `copySplitAt` stay (a piece that registers one range
-   still gives one entry). Commit
+   one-entry argument of `copySplitAt` for a run of one piece stay (a piece that
+   registers one range still gives one entry); a test that asserted one merged
+   entry for a run of several pieces asserts the bytes asked for as a set
+   (`unionInclusive` of the entries), since §7.2 sends one entry per piece. Commit
    `test(forecast): AC-5 AC-6 AC-7 AC-8 charge a copy run its own bytes #ttv-259`.
 8. [ ] Implementer, worktree from the test commit: design §7.2. In
    `services/viewer/playback-readiness.js`: `pieceSourceRanges` keeps every

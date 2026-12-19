@@ -15,7 +15,8 @@ by the holds named, and its file is owned by the tracks reading it. A new
 the larger; "header 0, deferred N MB" is such a run whose common range is
 already held by a part of its file (charged 0 bytes, read before the answer
 0) and whose media range is N MB, read after the answer (design §4.2.3,
-`copySplitOf` on two ranges). Byte figures in the ledger scenarios are
+`copySplitOf` on two ranges). That part's bytes are added to the stated
+allowance, so every stated held and free figure is unchanged. Byte figures in the ledger scenarios are
 inclusive ranges.
 
 ## ADDED Requirements

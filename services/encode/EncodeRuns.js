@@ -1445,10 +1445,14 @@ export class EncodeRuns {
         !this.liveRunsOf(session).some(other => other !== run && index >= other.from && index <= other.to) &&
         !this.#host.producedNumbers(session).includes(index);
       // Only an input already prepared is appended, and the one after it is
-      // begun at once (`next-packet-input.js`).
-      const following = nextPacketInputs({ take: index => this.#host.encodeInputs.take(session, index, index),
+      // begun at once (`next-packet-input.js`). The inputs it holds, the one
+      // being written and the one ahead, are what the start forecast reads as
+      // its memory, each by its piece (torrent-tv/meta#257).
+      const held = new Map();
+      run.heldInputs = () => [...held].map(([input, piece]) => ({ piece, bytes: input.bytes }));
+      const following = nextPacketInputs({ take: index => heldBy(held, this.#host.encodeInputs.take(session, index, index), index),
         canAppend, first: nextIndex, last: ordered?.to ?? startIndex });
-      void writeAdmittedInput(admittedInput, run.process.stdin, {
+      void writeAdmittedInput(heldBy(held, admittedInput, startIndex), run.process.stdin, {
         onFirstInputBytes: bytes => this.noteFirstInputBytes(inputToken, session.file.fileIndex, bytes),
         next: async () => {
           const next = following.next(index => { run.to = index; });
@@ -2007,6 +2011,25 @@ function describeTaken(answers, startedAt, firstNamedMs) {
     `largest jump back ${answers.largestBackBytes} bytes, ${answers.rewritten} bytes taken twice` +
     (opened ? `; before the first piece was named ${opened.length} answer(s), ` +
       `${opened.reduce((sum, answer) => sum + answer.written, 0)} bytes` : "");
+}
+
+/**
+ * Count `input`, the input of piece `piece`, among the inputs a run holds until it is released.
+ *
+ * @param {Map<object, number>} held - Each input the run holds, with its piece.
+ * @param {object | null} input
+ * @param {number} piece
+ * @returns {object | null} `input`.
+ */
+function heldBy(held, input, piece) {
+  if (!input) return input;
+  held.set(input, piece);
+  const release = input.release;
+  input.release = () => {
+    held.delete(input);
+    return release();
+  };
+  return input;
 }
 
 /**

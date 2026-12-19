@@ -146,7 +146,7 @@ test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000
   });
 
 test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist",
-  { todo: "AC-3" }, async t => {
+  async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
     const readiness = await scenario(t, { demand: waiting, playlistText: "", synthetic: false }).poll();

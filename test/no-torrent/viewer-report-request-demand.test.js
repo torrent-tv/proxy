@@ -88,7 +88,7 @@ const malformed = () => ({ ...opened(), open: "none" });
 const droppedLines = lines => lines.filter(line => line.includes(": dropped reason="));
 
 test("a malformed report after a valid one is logged once as dropped, and the next malformed one adds nothing",
-  { todo: "AC-2" }, () => withLogLines((lines, log) => {
+  () => withLogLines((lines, log) => {
     const viewer = new Viewer("one", AT, { log });
     viewer.report(report({ revision: 1, demand: opened() }), AT);
     viewer.report(report({ revision: 2, demand: malformed() }), AT + 100);
@@ -98,7 +98,7 @@ test("a malformed report after a valid one is logged once as dropped, and the ne
   }));
 
 test("a report whose epoch differs from the capture's is logged as dropped with that reason, once, and a change of reason is a new line",
-  { todo: "AC-2" }, () => withLogLines((lines, log) => {
+  () => withLogLines((lines, log) => {
     const viewer = new Viewer("one", AT, { log });
     viewer.report(report({ revision: 1, demand: opened() }), AT);
     const foreign = demandReport({ epoch: "another-page", streams: { video: stream("FRAG_LOADING", 0, 1000) },

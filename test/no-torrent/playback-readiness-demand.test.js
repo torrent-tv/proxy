@@ -98,13 +98,13 @@ function heldFirstFragment(offset) {
 }
 
 test("a fragment the page holds 21 ms later than its nominal bounds is held: the open request for the next one is the demand",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = heldFirstFragment(0.021);
     assert.notEqual(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.demand.jobs.released, 1);
   });
 
-test("a fragment the page holds 16 ms earlier than its nominal bounds is held too", { todo: "AC-1" }, () => {
+test("a fragment the page holds 16 ms earlier than its nominal bounds is held too", () => {
   const forecast = heldFirstFragment(-0.016);
   assert.notEqual(forecast.reason, "request-release-unavailable");
   assert.equal(forecast.demand.jobs.released, 1);
@@ -147,7 +147,7 @@ test("a fragment ready at 5 s is not held back by an init readable at 8 s, but t
     assert.equal(forecast.delaySeconds, 9);
   });
 
-test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", { todo: "AC-3" }, () => {
+test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", () => {
   const alone = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath("sv", 0))] });
   const withProbe = { ...alone, open: [request("/api/link-probe?bytes=10", { releasedAgeMs: 1500 }), ...alone.open] };

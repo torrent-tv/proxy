@@ -1150,7 +1150,8 @@ export class ViewerRequests {
           audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
           segmentFormat: output.segmentFormat,
           initFacts: this.#initFactsOf(output),
-          playlistBytes: Buffer.byteLength(output.playlistText ?? "")
+          // An output serving ffmpeg's own playlist file has a playlist of unknown size, never 0.
+          playlistBytes: output.useSyntheticPlaylist === true ? Buffer.byteLength(output.playlistText ?? "") : null
         }))
       },
       sources: [...sourceMeasurements.values()],

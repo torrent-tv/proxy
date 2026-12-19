@@ -733,8 +733,8 @@ export function predictPlaybackReadiness(input = {}) {
     capture: input.requestDemand?.capture,
     receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
     generation: input.requestDemand?.capture?.generation ?? null,
-    // The page's own position and ranges: the demand reads what the page holds in seconds, as the
-    // page reports it, and the forecast's exact reading decides which fragments are still work.
+    // Which fragment each stream asks for next is the forecast's own reading of what the page holds
+    // (`requiredIndex`); the page's position is the one it reported.
     positionSeconds: finiteNonNegative(input.positionSeconds),
     tracks: trackState.map((state, trackIndex) => {
       const output = outputs[trackIndex] ?? {};
@@ -746,10 +746,11 @@ export function predictPlaybackReadiness(input = {}) {
         // made: said by production when the proxy did not say.
         initFacts: facts && first && !Number.isFinite(facts.readyAtSeconds)
           ? { ...facts, readyAtSeconds: facts.alternative === "run-open" ? first.productionStartAt : first.at } : facts,
-        playlistBytes: output.playlistBytes ?? 0, segmentSizesBytes: state.track.segmentSizesBytes,
+        playlistBytes: output.playlistBytes ?? null, segmentSizesBytes: state.track.segmentSizesBytes,
         // The pieces after the near window too: the stream's next request can be one of them.
         segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
         clientRanges: state.track.clientRanges ?? null,
+        requiredIndex: requiredIndexOf(state, position),
         bitsPerMediaSecond: state.bitsPerMediaSecond,
         forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
     })
@@ -1150,6 +1151,34 @@ function demandSummaryOf(demand, linkJobs, tailMerge) {
     tail: { mergedUntilSeconds: merged.length > 0 ? Math.max(...merged) : null,
       gatedFromSeconds: gated.length > 0 ? Math.min(...gated) : null }
   };
+}
+
+/**
+ * The fragment a track's stream asks for next: the first fragment, near the
+ * viewer or past the near window, that ends after the position and that the
+ * page's reported ranges do not contain once the fragment is placed by the
+ * offset the player applied to the track (`clockOffsetSeconds`; its start cut at
+ * zero, as the player cuts it). A fragment's timestamps run past its nominal
+ * boundary, so the page's ranges are never compared with the nominal boundaries
+ * of a track the player placed elsewhere. A page that reported no ranges holds
+ * nothing. Null when the page holds the rest.
+ *
+ * @param {{ track: object, segments: object[], clockSeconds: number }} state
+ * @param {number} position - Seconds.
+ * @returns {number | null}
+ */
+function requiredIndexOf(state, position) {
+  const reported = Array.isArray(state.track.clientRanges) ? state.track.clientRanges : [];
+  const held = segment => {
+    const start = Math.max(0, segment.startSeconds + state.clockSeconds);
+    const end = segment.endSeconds + state.clockSeconds;
+    return reported.some(range => range.start <= start && range.end >= end);
+  };
+  const tail = Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [];
+  return [...state.segments, ...tail]
+    .filter(segment => Number.isFinite(segment.startSeconds) && Number.isFinite(segment.endSeconds))
+    .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index)
+    .find(segment => segment.endSeconds + state.clockSeconds > position && !held(segment))?.index ?? null;
 }
 
 /**

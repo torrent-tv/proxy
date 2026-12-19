@@ -107,7 +107,7 @@ export function requestDemandSnapshot(value) {
     truncated: value.truncated };
 }
 
-/** The segment names of an output that states none of its own: the proxy's two formats' common grammar. */
+/** The segment names of an output that states none of its own (production passes `output.segmentFormat`; the grammar's owner is the format). */
 const DEFAULT_FORMAT = Object.freeze({
   initFileName: FMP4_INIT_FILE_NAME,
   isSegmentFileName: name => SEGMENT_FILE_PATTERN.test(name),
@@ -194,13 +194,19 @@ function contiguousForward(ranges, position) {
 const held = (ranges, segment) => ranges.some(range => range.start <= segment.startSeconds && range.end >= segment.endSeconds);
 
 /**
- * The next fragment the track's stream asks for: the first one that ends after
- * the position and that the page does not hold.
+ * The next fragment the track's stream asks for. The forecast states it as `requiredIndex` from its own
+ * reading of what the page holds (pieces placed by the offset the player applied, and the report's error),
+ * because a fragment's timestamps run past its nominal boundary and the page's raw ranges do not then
+ * contain it. A caller that states none gets the first fragment that ends after the position and that the
+ * page's ranges contain exactly, in the playlist's own seconds.
  */
 function requiredOf(track, positionSeconds) {
+  const segments = Array.isArray(track.segments) ? track.segments : [];
+  if (track.requiredIndex !== undefined) {
+    return track.requiredIndex === null ? null : segments.find(segment => segment.index === track.requiredIndex) ?? null;
+  }
   const ranges = Array.isArray(track.clientRanges) ? track.clientRanges : [];
-  return (Array.isArray(track.segments) ? track.segments : []).find(segment =>
-    segment.endSeconds > positionSeconds && !held(ranges, segment)) ?? null;
+  return segments.find(segment => segment.endSeconds > positionSeconds && !held(ranges, segment)) ?? null;
 }
 
 /** A fragment's size in bits and whether it is the file's own figure; null when neither it nor a rate is known. */
@@ -212,7 +218,7 @@ function fragmentBitsOf(track, segment) {
 }
 
 const positiveBytes = value => Number.isFinite(value) && value > 0 ? value : null;
-// A playlist the proxy holds as empty text has a size of zero bytes: a known size, not a missing one.
+// A playlist the proxy synthesises as empty text has a size of zero bytes: a known size, not a missing one.
 const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
 
 /**
@@ -232,11 +238,13 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  * @param {{ epoch?: string }} [input.capture] - The buffer capture the report came with.
  * @param {Array<{ id: string, outputIndex?: number, sessionId: string, audioTrackIndex?: number | null,
  *   segmentFormat?: object, initFacts: { alternative: string, bytes: number | null, readyAtSeconds: number | null } | null,
- *   playlistBytes: number, segmentSizesBytes: Map<number, number> | object,
+ *   playlistBytes: number | null, segmentSizesBytes: Map<number, number> | object,
  *   segments: Array<{ index: number, startSeconds: number, endSeconds: number }>,
  *   clientRanges?: Array<{ start: number, end: number }> | null, bitsPerMediaSecond?: number,
- *   forwardSeconds?: number }>} input.tracks - `forwardSeconds` is what the page holds ahead without a gap,
- *   when the caller reads it in exact time; else it is read from `clientRanges`. `outputIndex` 0 is the
+ *   requiredIndex?: number | null, forwardSeconds?: number }>} input.tracks - `requiredIndex` is the index of the
+ *   fragment the stream asks for next (null: none) in the forecast's own reading; `forwardSeconds` is what the
+ *   page holds ahead without a gap, when the caller reads it in exact time. Without them both are read from
+ *   `clientRanges`. `outputIndex` 0 is the
  *   picture's stream, 1 the soundtrack's; absent, the track's position.
  * @param {number} input.positionSeconds
  * @param {number | null} [input.generation] - The viewer's current viewing.
@@ -409,7 +417,8 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       const newest = closed.filter(item => item.outcome === "completed" &&
         `${item.method} ${item.path.split("?")[0]}` === route && demandOfPath(item.path, outputs)?.kind === kind)
         .reduce((best, item) => !best || item.closedAgeMs < best.closedAgeMs ? item : best, null);
-      bits = newest && newest.receivedBytes > 0 ? newest.receivedBytes * 8 : null;
+      // 0 bytes is a measured size: net-report, seek and release answer 204.
+      bits = newest ? newest.receivedBytes * 8 : null;
       exact = false;
     }
     const named = { id: request.id, kind, track: track?.id ?? null };
@@ -421,8 +430,6 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       ...(remaining === 0 ? { delivered: true } : {}), competing: true, linkId: LINK_ID, link: request.link });
   }
 
-  // Future competing demand has no release fact; it is named only when no competing request is open.
-  if (competing.length > 0) unmodeled.length = 0;
   jobs.push(...competing, ...trackJobs);
   jobs.forEach((job, order) => { job.order = order; });
   summary.jobs = jobCountsOf(jobs, open.length);

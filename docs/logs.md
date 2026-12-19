@@ -228,8 +228,14 @@ Written by `Viewer` when the page's net report carries `requestDemand`
 is in the report's `open` list, and `request demand <session> consumer=<id>: closed <method> <path> #<attempt>
 outcome=<completed|cancelled|failed|replaced> bytes=<n>` the first time it is in `closed` after the proxy has
 seen an earlier report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
-that path and to the page's `FRAG_LOADING` of a `?waitTrace=1` session. A report that is malformed (a path with
-a control character, more than 64 entries) is dropped and writes none.
+that path and to the page's `FRAG_LOADING` of a `?waitTrace=1` session.
+
+A report whose `requestDemand` the proxy does not use is dropped, and `Viewer` says so once, on the edge when the
+state turns from used to dropped or the reason changes (a report after it that is dropped for the same reason
+writes nothing): `request demand <session> consumer=<id>: dropped reason=<invalid|epoch-mismatch>`. `invalid` is a
+report that is malformed (a path with a control character, more than 64 entries); `epoch-mismatch` is one whose
+`epoch` is not the epoch of the capture it came with. The forecast then reads `request-demand-unavailable`
+(`no-report`) until a valid report arrives.
 
 ## Where a file's tracks start
 

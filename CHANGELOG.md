@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.19
+
+### Patch Changes
+
+- The start forecast refuses a fragment the page loader passed when the page holds none of it, and names a fragment the forecast does not place.
+
 ## 2.108.18
 
 ### Patch Changes

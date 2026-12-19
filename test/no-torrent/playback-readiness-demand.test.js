@@ -182,11 +182,12 @@ test("a track with no reported ranges holds what its buffered seconds cover: 10 
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
   });
 
-test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the page's loader decides, not the first fragment",
-  () => {
+test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the loader is ahead of a page that holds none of the first",
+  { todo: "AC-6" }, () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]], held: null });
-    assert.notEqual(forecast.reason, "request-release-unavailable");
-    assert.equal(forecast.unavailableDemand, undefined);
+    assert.equal(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
+    assert.equal(forecast.unavailableDemand.segment, 0);
   });
 
 function seekToleranceForecast(requestedSegment) {
@@ -555,8 +556,8 @@ test("a page range 0.104 s short of the fragment the loader passed prices the st
     assert.ok(Math.abs(short.delaySeconds - whole.delaySeconds) < 1e-4, `${short.delaySeconds} against ${whole.delaySeconds}`);
   });
 
-test("the served ranges of every fragment the loader passed join what the page holds: two passed fragments leave no hole before the third", () => {
-    const forecast = passedFragments({ count: 3, ranges: [{ start: 0, end: 9.896 }], requested: 2 });
+test("the served ranges of every fragment the loader passed join what the page holds: the page holds half of fragment 1, and the passed fragment 1 leaves no hole before the third", () => {
+    const forecast = passedFragments({ count: 3, ranges: [{ start: 0, end: 15 }], requested: 2 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.demand.jobs.released, 1, "fragment 2");
@@ -564,7 +565,7 @@ test("the served ranges of every fragment the loader passed join what the page h
   });
 
 test("a fragment ending within the seek tolerance of the position is still priced when the loader is past it: the passed fragment after it is held", () => {
-    const forecast = passedFragments({ count: 3, ranges: [], requested: 2, position: 10.033 });
+    const forecast = passedFragments({ count: 3, ranges: [{ start: 10, end: 12 }], requested: 2, position: 10.033 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.demand.jobs.released + forecast.demand.jobs.chained, 2,
@@ -716,3 +717,101 @@ test("two open requests of one segment path stay an invalid capture", () => {
   assert.equal(forecast.reason, "request-demand-invalid");
   assert.equal(forecast.unavailableDemand.detail, "open-route-twice");
 });
+
+/**
+ * Pieces of 10 s of 10 bytes, produced, served on their nominal bounds; the page holds `ranges`, and its stream
+ * is in `state` with `sn`, with a request open for `open` (an index) or none.
+ */
+function namedFragments({ count, ranges, state = "FRAG_LOADING", sn, open = null, position = 0 }) {
+  const segments = Array.from({ length: count }, (_, index) => ({ index, startSeconds: index * 10,
+    endSeconds: index * 10 + 10, mediaRanges: servedMs(index * 10000, index * 10000 + 10000),
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: 10, ready: segments.map(segment => segment.index) }), segments,
+    clientRanges: ranges, segmentSizesBytes: new Map(segments.map(segment => [segment.index, 10])) };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream(state, sn, 500) },
+    open: open === null ? [] : [request(segmentPath("sv", open), { releasedAgeMs: 500 })] }), [outputFacts("sv")]),
+  { durationSeconds: count * 10, lookaheadSeconds: count * 10, positionSeconds: position }));
+}
+
+test("a stream loading or having parsed fragment 3 while the page holds 0 to 10 s is a contradiction: unavailable, naming the first passed fragment the page holds none of", { todo: "AC-6" },
+  () => {
+    for (const state of ["FRAG_LOADING", "PARSED"]) {
+      const forecast = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], state, sn: 3 });
+      assert.equal(forecast.reason, "request-release-unavailable", state);
+      assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page", state);
+      assert.equal(forecast.unavailableDemand.segment, 1, state);
+      assert.equal(forecast.ready, false, state);
+      assert.equal(forecast.delaySeconds, null, state);
+    }
+  });
+
+test("a stream loading fragment 3 while the page holds nothing names fragment 0, the first passed one", { todo: "AC-6" }, () => {
+  const forecast = namedFragments({ count: 4, ranges: [], sn: 3 });
+  assert.equal(forecast.reason, "request-release-unavailable");
+  assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
+  assert.equal(forecast.unavailableDemand.segment, 0);
+  assert.equal(forecast.ready, false);
+});
+
+test("a contradiction of the page's loader and ranges names both the stream's sn and the held test's fragment", { todo: "AC-6" }, () => {
+  const { detail, pageSn, heldTestIndex } = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], sn: 3 })
+    .unavailableDemand;
+  assert.deepEqual({ detail, pageSn, heldTestIndex }, { detail: "loader-ahead-of-page", pageSn: 3, heldTestIndex: 1 });
+});
+
+test("a stream whose open request is for fragment 3 while the page holds 0 to 10 s is the same contradiction", { todo: "AC-6" }, () => {
+  const forecast = namedFragments({ count: 4, ranges: [{ start: 0, end: 10 }], sn: 3, open: 3 });
+  assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
+  assert.equal(forecast.unavailableDemand.segment, 1);
+});
+
+test("a page range 0.104 s short of the passed fragment overlaps it: a stream loading or having parsed fragment 1 still joins it",
+  () => {
+    for (const state of ["FRAG_LOADING", "PARSED"]) {
+      const forecast = namedFragments({ count: 2, ranges: [{ start: 0, end: 9.896 }], state, sn: 1 });
+      assert.notEqual(forecast.reason, "request-release-unavailable", state);
+      assert.notEqual(forecast.reason, "media-continuity-unavailable", state);
+      assert.equal(Number.isFinite(forecast.delaySeconds), true, state);
+    }
+  });
+
+test("a passed fragment the page holds part of joins, however short of the loader's the page's range ends: fragment 2 after a range that overlaps fragment 1 only",
+  () => {
+    const forecast = namedFragments({ count: 4, ranges: [{ start: 0, end: 12 }], sn: 2, open: 2 });
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand, undefined);
+  });
+
+test("a fragment ending within the seek tolerance of the position is no contradiction though the page holds none of it: the one after it is named", { todo: "AC-6" },
+  () => {
+    const forecast = namedFragments({ count: 3, ranges: [], sn: 2, open: 2, position: 10.033 });
+    assert.equal(forecast.unavailableDemand.detail, "loader-ahead-of-page");
+    assert.equal(forecast.unavailableDemand.segment, 1);
+  });
+
+test("an open request for a segment the playlist does not list is unavailable and names the segment: nothing throws",
+  () => {
+    const forecast = namedFragments({ count: 2, ranges: [], state: "FRAG_LOADING", sn: 7, open: 7 });
+    assert.equal(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand.detail, "loader-fragment-unknown");
+    assert.equal(forecast.unavailableDemand.segment, 7);
+  });
+
+test("an sn the playlist does not list is unavailable and names it, the largest safe integer included: nothing throws",
+  () => {
+    for (const sn of [2, 9007199254740991]) {
+      const forecast = namedFragments({ count: 2, ranges: [], state: "FRAG_LOADING", sn });
+      assert.equal(forecast.reason, "request-release-unavailable", `sn ${sn}`);
+      assert.equal(forecast.unavailableDemand.detail, "loader-fragment-unknown", `sn ${sn}`);
+      assert.equal(forecast.unavailableDemand.segment, sn, `sn ${sn}`);
+    }
+  });
+
+test("an sn that names a piece behind the near window is unavailable as an unlisted fragment: nothing throws", { todo: "AC-6" },
+  () => {
+    const forecast = namedFragments({ count: 4, ranges: [], state: "FRAG_LOADING", sn: 0, position: 25 });
+    assert.equal(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand.detail, "loader-fragment-unknown");
+    assert.equal(forecast.unavailableDemand.segment, 0);
+  });

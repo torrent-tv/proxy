@@ -722,3 +722,36 @@ test("an idle stream below the forward limit asks for the held test's fragment a
   assert.deepEqual(jobs.map(item => item.segment), [1]);
   assert.equal(jobs[0].release.kind, "now");
 });
+
+/** A job of `demandJobsOf`'s shape for the ordering: 1 s of link work, ready at once. */
+const linkJob = (id, release, over = {}) => ({ id, kind: "media", stream: "video", track: "video", order: 0,
+  sizeBits: 80, readyAt: 0, release, measured: false, browserSeconds: 0, ...over });
+
+test("a stream's jobs keep their index order when the jobs are put in release order beside a competing job released between them",
+  async () => {
+    const { inReleaseOrder } = await loadDemand();
+    const { scheduleLink } = await import("../../services/viewer/link-schedule.js");
+    const jobs = [
+      linkJob("media 0", { kind: "released", at: -1 }, { segment: 0 }),
+      linkJob("media 1", { kind: "chained", after: "media 0" }, { segment: 1 }),
+      linkJob("poll", { kind: "released", at: -0.5 }, { stream: null, kind: "control", competing: true }),
+      linkJob("media 2", { kind: "chained", after: "media 1" }, { segment: 2 })];
+    const ordered = inReleaseOrder(jobs);
+    assert.deepEqual(ordered.map(job => job.id), ["media 0", "poll", "media 1", "media 2"],
+      "released jobs by release time, then the rest in the order given");
+    assert.deepEqual(ordered.map(job => job.order), [0, 1, 2, 3]);
+    const { transfers } = scheduleLink(ordered, { finish: (bits, startAt) => startAt + bits / 80 });
+    const at = Object.fromEntries(transfers.map(transfer => [transfer.id, transfer.deliveryAt]));
+    assert.ok(at["media 0"] < at["media 1"] && at["media 1"] < at["media 2"], JSON.stringify(at));
+    assert.equal(at.poll, 2, "the poll, released after the first fragment, is served when the link is free");
+  });
+
+test("jobs released at the same time keep the order they are given, and a job with no reported release comes after every released one",
+  async () => {
+    const { inReleaseOrder } = await loadDemand();
+    const ordered = inReleaseOrder([
+      linkJob("now", { kind: "now" }), linkJob("b", { kind: "released", at: -1 }),
+      linkJob("a", { kind: "released", at: -1 }), linkJob("early", { kind: "released", at: -2 }),
+      linkJob("gated", { kind: "gated" }), linkJob("late", { kind: "released", at: 0.5 })]);
+    assert.deepEqual(ordered.map(job => job.id), ["early", "b", "a", "late", "now", "gated"]);
+  });

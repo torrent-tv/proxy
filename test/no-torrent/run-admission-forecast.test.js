@@ -620,6 +620,23 @@ test("a handoff of the picture does not hold the soundtrack's tail: both tails o
   assert.ok(!lines.some(line => line.startsWith("playback held ") && line.includes("the tail of")), lines.join("\n"));
 });
 
+// AC-L (review round 1 of round 3, design 4.12): the wait the encode orchestrator is told, and the page's answer.
+test("a tail hold is the wait the encode orchestrator is told: the soundtrack's tail piece 2, not the window's last piece 1 that is made", async t => {
+  // Rule 4.12 and 4.7.9: `holdingBy.segment` of a hold by production is the tail's first piece not made, 2; at fa8e6a4d the window's last piece, 1, which
+  // no live run covers.
+  const waits = [];
+  await pollForecast(t, { ...TAIL_FILM, waits });
+  assert.deepEqual(waits, [{ address: AUDIO_KEY, index: 2 }]);
+});
+
+test("the page's answer keeps its fields: no `holdingTail` and no `holdingRun`", { todo: "AC-L" }, async t => {
+  // Proposal, "Impact": no contract with the browser changes. The forecast gives both for the readiness line; `ViewerRequests` deletes them from the answer.
+  const forecast = await pollForecast(t, TAIL_FILM);
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assert.equal(Object.hasOwn(forecast, "holdingTail"), false);
+  assert.equal(Object.hasOwn(forecast, "holdingRun"), false);
+});
+
 // AC-L (round 3): what the holding line says of a hold by the tail (design 4.7.9, 4.8 item 1).
 // The near window is the output geometry's own 120 s, so the film of the scenario "A tail hold names the tail" is stated with pieces of
 // 60 s: every figure of the scenario times 60 (the processing rate and the shares are not times, the reserve is one piece). Pieces 0 and 1 are

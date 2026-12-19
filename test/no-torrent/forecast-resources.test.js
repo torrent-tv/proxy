@@ -723,3 +723,31 @@ test("one live run alone gives the times of one chain: three pieces of 1 s of wo
   near(stageOf(forecast, "video").productionCompleteSeconds, 0.5);
   assert.equal(forecast.holdingBy.segment, 0);
 });
+
+// AC-1 (review round 1 of round 3, design 4.7.8 item 5): a suspended run of a track's output is named, not scheduled.
+// Rule: a run chain stops at its first piece to make with `encoder-run-stopped` when its run's state is "stopped", before any stage on the processor or the
+// copy service, so it never takes an entry of the penalty table. The table is `running + tracks - 1` others: running set `[video]` and one track is 0 and 1
+// others, two entries, whatever the chains the forecast builds.
+const stopped = (start, end) => ({ ...producing(start, end), state: "stopped" });
+const SUSPENDED = { count: 2, by: { 1: { penalty: 1.25, measured: true } } };
+const suspendedPicture = (pieces, runs) => forecastOf(scene([picture({ pieces, cost: 0.5, runs })], { resources: SUSPENDED }));
+
+test("a suspended run of the picture is named with its first piece, not scheduled: video #1, not a penalty for 2 others", () => {
+  // Run A (piece 0) is producing, run B (piece 1) suspended. A runs alone on the processor: the table of 2 entries covers it. B stops at piece 1.
+  const forecast = suspendedPicture([1, 2], [producing(0, 1), stopped(1, 3)]);
+  assert.equal(forecast.reason, "encoder-run-stopped");
+  assert.equal(forecast.delaySeconds, null);
+  assert.deepEqual(forecast.unavailableRun, { trackId: "video", segmentIndex: 1 });
+});
+
+test("a third piece after the suspended run's stretch gives the same answer", () => {
+  const forecast = suspendedPicture([1, 2, 1], [producing(0, 1), stopped(1, 3)]);
+  assert.equal(forecast.reason, "encoder-run-stopped");
+  assert.deepEqual(forecast.unavailableRun, { trackId: "video", segmentIndex: 1 });
+});
+
+test("run A suspended and run B producing: the answer names piece 0", () => {
+  const forecast = suspendedPicture([1, 2], [stopped(0, 1), producing(1, 3)]);
+  assert.equal(forecast.reason, "encoder-run-stopped");
+  assert.deepEqual(forecast.unavailableRun, { trackId: "video", segmentIndex: 0 });
+});

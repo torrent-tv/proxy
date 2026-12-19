@@ -94,8 +94,7 @@ nothing, reserves nothing, logs nothing. Returns
 ```js
 {
   path: "packets" | "original-copy" | "original-file" | null,
-  headerBytes: number | null,   // bytes of every range but the largest of the last resolved original input
-  singleRange: boolean | null,  // the last resolved original input had one range per source (no deferral)
+  copySplitAt: (stretch) => this.copySplitAt(output, stretch), // §3.2.1; replaces headerBytes and singleRange
   copyBytesPerSecond: number | null, // medianOf(this.#copyRates) × 1000, null while none
   stretchBytes: number | null,  // this.targetInputBytes(output)
   prepared: [{ from, to, copyRemainingMs }], // held results of this output, piece indices; to is null on the packets path
@@ -115,6 +114,64 @@ before any input was resolved. `copyRemainingMs` of a held result:
 0 when `copySettled`; otherwise
 `max(0, deferredBytes / rate − (now − deferredStartedAt))` with `rate` the
 median copy rate in bytes/ms; null when the rate is null.
+
+#### 3.2.1 Per-start header bytes: `EncodeInputs.copySplitAt(output, stretch)`
+
+Amended 2026-12-19 after review round 1 of PR #108 (§4). `headerBytes` and
+`singleRange` of the last resolved input are removed from `#terms`,
+`admissionOf`, `originalTermsOf`, `ViewerRequests.#runFactsOf` and
+`runFactsOf`; the forecast asks for the split of each new run instead.
+
+1. `services/encode/OriginalInput.js`: export
+   `copySplitOf(ranges) → { beforeAnswerBytes: number, deferredBytes: number }`
+   for one source's inclusive, disjoint `[first, last]` ranges. With more than
+   one range the largest (the first of equal ones, the `reduce` at `:46–47`) is
+   deferred and the rest is copied before the answer; with one range all of it
+   is copied before the answer and `deferredBytes` is 0. `admitOriginalInput`
+   takes its `largest`/`deferred` from the same helper, so the rule has one
+   owner.
+2. `services/encode/EncodeInputs.js`: where `#terms` is set (`:536`), keep
+   per source of the resolved original input its `input.commonRanges`, keyed
+   by `${sourceKey}:${fileIndex}` (the forecast's source id,
+   `ViewerRequests.js:949`): `commonRanges: Map<string, Array<[number, number]>> | null`,
+   null when any source has no `commonRanges` array. These ranges are built by
+   the container's `readSourceRanges` from its layout alone
+   (`MatroskaContainer.js:769–779`, `AviContainer.js:286`) and handed through
+   `EncodeInputResolution` in `source.input`; they are the same for every
+   start, so no container method is called at forecast time. The packets path
+   sets `commonRanges: null`.
+3. `EncodeInputs.copySplitAt(output, stretch)`, beside `admissionOf`, read-only
+   like it:
+
+   ```js
+   /**
+    * @param {object} output
+    * @param {Array<{ sourceId: string, first: number, last: number }>} stretch -
+    *   The run's own byte range in each source it reads, inclusive.
+    * @returns {{ headerBytes: number, deferredBytes: number, singleRange: boolean } | null}
+    */
+   ```
+
+   For each entry: `ranges = unionInclusive([...commonRanges.get(sourceId), [first, last]])`
+   (`utils/byte-ranges.js`), then `copySplitOf(ranges)`; `headerBytes` and
+   `deferredBytes` are the sums of `beforeAnswerBytes` and `deferredBytes`;
+   `singleRange` is true when every union is one range. It returns null — the
+   container layout is not known — when the path is not `original-copy`, no
+   original input has been resolved for the output, `commonRanges` is null, or
+   an entry names a source absent from it.
+4. `services/viewer/playback-readiness.js`, `runFactsOf`:
+   `copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null`.
+   A new run of an `original-copy` input (near window §3.5 step 4 and tail
+   §3.6) passes, per source id, `first` = the smallest `range.start` and
+   `last` = the largest `range.end − 1` over the source inputs of the run's
+   pieces (`segment.sourceInputs[].ranges`, whose `end` is exclusive,
+   `sourceBytesOf` `:1428–1440`). `preCopy = headerBytes / copy`,
+   `deferred = deferredBytes / copy`; the deferred range can be a common range
+   larger than the stretch, as `admitOriginalInput` would defer it.
+   `copySplitAt` null, null result, or a piece of the run with no mapped source
+   input (no address to name) → `"copy-service-unavailable"` with
+   `unavailableRun: { trackId, segmentIndex, term: "header-bytes" }`.
+   `copyBytesPerSecond` null keeps `"copy-service-unavailable"` without a term.
 
 ### 3.3 `services/server/wire-outputs.js`
 
@@ -271,6 +328,7 @@ run's start from the layout the container already holds. When the container
 layout is not known yet, a new run returns `"copy-service-unavailable"` with
 `unavailableRun.term = "header-bytes"`. A figure from another start is never
 used.
+The seam is §3.2.1.
 
 ## 5. Recorded limit
 

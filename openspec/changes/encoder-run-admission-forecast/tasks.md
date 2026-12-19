@@ -304,7 +304,9 @@ All `node:test`, under `refuse-torrent.cjs`, each run under `timeout`.
    ranges and bytes 2 000 000 to 4 999 999 and nothing else, and the answer is
    1 500 000 / 3 000 000; boundary: a made piece before the run's first piece
    and after its last is not in its stretch (near window and tail); the tail run
-   over pieces with a made piece between them (1 500 000 / 4 000 000). The made
+   over pieces with a made piece between them (1 500 000 / 4 000 000), and over
+   pieces with a piece held by a live run between them (the same entries and
+   answer: the stretch passes over the live run's piece). The made
    piece's own bytes are what separate 1 500 000 / 3 000 000 from the 2 500 000 /
    1 000 000 of the scenario without it.
 5. `copySplitOf`: no range, one range, several ranges (the largest deferred).

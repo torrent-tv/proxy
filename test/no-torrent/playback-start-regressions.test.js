@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { EncodeRun } from "../../services/encode/EncodeRun.js";
 import { SoftwareEncoder } from "../../services/encode/SoftwareEncoder.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
+import { packetRunFacts } from "./support/run-facts.js";
 
 function encode() {
   const child = new EventEmitter();
@@ -66,7 +67,7 @@ function state(clientRanges) {
     bufferedAheadSeconds: 8, bufferLimitSeconds: 8, reserveSeconds: 0, lookaheadSeconds: 8,
     sources: [{ id: "source", complete: true }],
     linkReadings: [{ at: 10_000, value: 80 }],
-    tracks: [{ id: "video", sourceIds: ["source"], processedSeconds: 8,
+    tracks: [{ id: "video", sourceIds: ["source"], processedSeconds: 8, ...packetRunFacts(),
       bitsPerMediaSecond: 80, readings: [{ at: 10_000, value: 2 }],
       readySegmentIndices: [0, 1], segmentSizesBytes: new Map([[0, 40], [1, 40]]),
       clientRanges, segments: [{ index: 0, startSeconds: 0, endSeconds: 4 },

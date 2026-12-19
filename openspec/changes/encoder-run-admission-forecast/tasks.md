@@ -20,6 +20,8 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/playback-readiness.test.js \
   test/no-torrent/forecast-tail.test.js \
   test/no-torrent/speed-readings.test.js \
+  test/no-torrent/playback-start-regressions.test.js \
+  test/no-torrent/source-service.test.js \
   test/no-torrent/viewer-requests-wait-estimate.test.js \
   test/no-torrent/viewer-requests-admission.test.js \
   test/no-torrent/viewer-forecast-parity.test.js \
@@ -31,7 +33,9 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
 ```
 
 The first two files are new; the rest are the existing tests of the touched
-modules. CI runs the full no-torrent suite.
+modules, among them every existing file whose fixture the change moves
+(`playback-start-regressions`, `source-service`, `viewer-forecast-parity`).
+CI runs the full no-torrent suite.
 
 ## Acceptance criteria
 
@@ -65,4 +69,78 @@ modules. CI runs the full no-torrent suite.
 
 ## Test plan
 
-Written by the test writer.
+Written by the test writer (skill `writing-tests`).
+
+### 1. Scope and risk
+
+1. In scope, with their tests:
+   1. `services/viewer/playback-readiness.js` (near-window schedule, tail, stage
+      fields, reasons): `run-admission-forecast.test.js` (plain values),
+      migrated `playback-readiness.test.js`, `forecast-tail.test.js`.
+   2. `services/server/ViewerRequests.js`, `services/server/wire-outputs.js`
+      (track fields, unknown open, holding line, blocker event):
+      `run-admission-forecast.test.js` through the manager
+      (`support/viewer-forecast.js`: real manager and forecast, runs, input,
+      source and readings stated by the test).
+   3. `services/encode/EncodeInputs.js` (`admissionOf`) and
+      `services/encode/OriginalInput.js` (`deferredStartedAt`, `copySettled`):
+      `encode-inputs-admission-of.test.js`.
+2. Out of scope: `OutputOpening.js`, `OutputTimes.js`, `ProcessorBudget.js`,
+   `EncodeAdmission.js`, `RunClock.js` (read, not changed, design section 6);
+   shared processor and disk allocation between outputs (audit 7.4). The
+   reference `support/whole-film-forecast.js` is imported by no test; it prices
+   the packet path only and carries no copy.
+3. Depth: the forecast's run schedule is high risk (every case below); the
+   `EncodeInputs` and `ViewerRequests` mappings are medium (each fact once,
+   boundaries of the arithmetic); wire-outputs is low (the unknown open, one
+   positive and one negative). Nothing here touches torrent startup: every
+   boundary is a fake.
+
+### 2. Types and levels
+
+All `node:test`, under `refuse-torrent.cjs`.
+
+1. Unit: `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/encode-inputs-admission-of.test.js`
+   (`EncodeInputs` over a fake file and clock) and the plain-value tests of
+   `test/no-torrent/run-admission-forecast.test.js` (`predictPlaybackReadiness`).
+2. Integration: the manager tests of `run-admission-forecast.test.js` (same
+   command): the AC-1 double opening exists only where `ViewerRequests` turns
+   runs and clocks into track fields, so it is checked here and not on plain
+   values (which give 7 s and 8 s on the current code too).
+3. No end-to-end level: the field line of design 3.7 is checked on the Home
+   Assistant host after the release.
+
+### 3. Case coverage
+
+1. AC-1: the 2 s / 5 s / 1 s example through the manager (11 s now, 8 s wanted).
+2. AC-2: producing, starting, starting with a longer copy, starting waiting for
+   its input, prepared with copy done, prepared partly copied, prepared with a
+   later input, prepared stretch of two pieces (once), the piece after a live
+   run's end (boundary), run clock arithmetic (stopped time, waited time,
+   producing, invalid capture), `admissionOf` copy left (running, exactly done,
+   past, settled, no rate), other output's stretch, `OriginalInput` getters
+   (with and without a deferred range).
+3. AC-3: header-then-opening, stretch copy longer, one range, whole file,
+   bound of one piece, bound holding both pieces (boundary), no bound; the tail
+   (4 runs, rounding up, per-run header copy, longer-of opening and copy, no
+   bound, inside a live run); every reason (stopped, memory pending, copy
+   service with each unknown term, open for a new, prepared and live run and
+   for sound, input path, tail variants); `admissionOf` path (packets, copy,
+   file), header bytes, single range (any source with several), copy rate,
+   stretch bound within memory, pending memory and its leaving.
+4. AC-L: the holding line with a production hold, no run text for a delivery
+   hold, the blocker event once over three polls.
+5. Not covered: the `?` form of a null term in the holding line (the spec does
+   not say which term prints `?`); a packet tail outside a live run and the
+   late-bytes new run are guards that pass on the current code (kept without
+   `todo`).
+
+### 4. Rules and exit
+
+1. Every new test marked `{ todo: '<AC id>' }` fails on the planner's commit
+   `3268a493` for its reason; the command above lists them under "failing
+   tests" with their AC. Tests that already pass there by the old formula are
+   unmarked guards.
+2. No timers: the clock of `EncodeInputs` and `RunClock` is the test's own;
+   `Date.now` is fixed in the manager tests.
+3. Exit: the pass/fail command above.

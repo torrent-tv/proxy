@@ -1,0 +1,159 @@
+/**
+ * @file The start forecast as a waiting viewer gets it: the real manager asks
+ * the real forecast, with the encoder runs, the output's input, the source's
+ * bytes and the encoder's readings stated by the check. Nothing here reaches a
+ * torrent: the source, the runs and the input are plain values.
+ */
+
+import { performance } from "node:perf_hooks";
+import os from "node:os";
+import path from "node:path";
+import { SourceFile } from "../../../services/media/SourceFile.js";
+import { Timeline } from "../../../services/encode/output/Timeline.js";
+import { fmp4Format } from "../../../services/encode/segment-formats/fmp4.js";
+import { Output } from "../../../services/encode/output/Output.js";
+import { RunClock } from "../../../services/encode/RunClock.js";
+import { logger } from "../../../utils/logger.js";
+import { outputSpec } from "../helpers/output-spec.js";
+import { managerWithOwnStore } from "../helpers/manager.js";
+import { outputOn } from "../helpers/output.js";
+import { packetRunFacts } from "./run-facts.js";
+
+/** The wall clock of every forecast made here, in milliseconds. */
+export const NOW = 1_800_000_000_000;
+const SESSION_ID = "aaaaaaaabbbbcccc";
+const OUTPUT_KEY = "forecast:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
+
+/**
+ * A live run of the output, as `EncodeRuns.liveRunsOf` lists it.
+ *
+ * @param {object} params
+ * @param {number} params.from - First segment.
+ * @param {number} params.to - Last segment.
+ * @param {number} [params.startedAgoMs] - How long ago the process was spawned.
+ * @param {number} [params.stoppedMs] - Of that, how long it was stopped (and is not now).
+ * @param {number} [params.waitedMs] - Of that, how long its reads waited for the stretch being copied.
+ * @param {number} [params.processedSeconds] - Media made, on the output's clock.
+ * @param {number} [params.startPositionSeconds]
+ * @param {string} [params.state] - `STARTING`, `PRODUCING` or `SUSPENDED`.
+ * @param {boolean} [params.captured] - Whether its progress carries a valid capture.
+ * @returns {object}
+ */
+export function liveRun({ from, to, startedAgoMs = 0, stoppedMs = 0, waitedMs = 0, processedSeconds = 0,
+  startPositionSeconds = 0, state = "STARTING", captured = true }) {
+  let at = NOW - startedAgoMs;
+  const clock = new RunClock({ now: () => at });
+  if (stoppedMs > 0) {
+    at += 1;
+    clock.stopped();
+    at += stoppedMs;
+    clock.continued();
+  }
+  at = NOW;
+  return { from, to, state, isAlive: true, startedAt: NOW - startedAgoMs, clock,
+    originalInput: { waitedBefore: () => waitedMs },
+    progress: { processedSeconds, startPositionSeconds, clockEpoch: captured ? performance.timeOrigin : null, updatedAtMonotonic: captured ? 1 : null } };
+}
+
+/**
+ * What `admissionOf` answers for an output whose film is made from the packets
+ * of its file, or from a copy; the fields a check does not name are unknown.
+ *
+ * @param {object} [fields]
+ * @returns {object}
+ */
+export function admission(fields = {}) {
+  return { ...packetRunFacts().input, ...fields };
+}
+
+/**
+ * One poll of a waiting viewer.
+ *
+ * @param {object} t - The test context.
+ * @param {object} [facts]
+ * @param {number} [facts.segments] - Pieces of the film, one second of media each.
+ * @param {number | null} [facts.open] - Measured open in seconds; null is none measured.
+ * @param {number | null} [facts.startup] - The host's first-byte wait, the open's fallback.
+ * @param {number} [facts.segmentBytes] - Bytes each piece reads from the source.
+ * @param {number} [facts.arrival] - Seconds from now at which each piece's source bytes arrive; 0 is held now.
+ * @param {object[]} [facts.runs] - Live runs of the output.
+ * @param {object} [facts.input] - What `admissionOf` answers.
+ * @param {boolean} [facts.measured] - Whether the encoder has a measured reading (1x).
+ * @param {object[]} [facts.events] - Receives each `observeWait` call.
+ * @param {string[]} [facts.lines] - Receives each log line.
+ * @param {number} [facts.polls] - How many times the viewer asks.
+ * @returns {Promise<object>} The forecast of the last poll.
+ */
+export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
+  input = admission(), measured = true, events = [], lines = [], polls = 1 } = {}) {
+  const previousNow = Date.now;
+  const previousInfo = logger.info;
+  Date.now = () => NOW;
+  logger.info = message => lines.push(message);
+  const { manager, store, cleanup } = managerWithOwnStore({ planless: true, startStopCost: startup === null ? null : { firstByteWaitSec: startup },
+    observeWait: (...values) => events.push(values) });
+  t.after(() => { Date.now = previousNow; logger.info = previousInfo; cleanup(); });
+  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: segments * segmentBytes })
+    .learn({ width: 1920, height: 1080, durationSeconds: segments, bitrateKbps: 20_000 });
+  const session = outputOn(manager, {
+    id: SESSION_ID,
+    key: OUTPUT_KEY,
+    spec: outputSpec({ cutGrid: "keyframe", audioSeparate: false, audioOnly }),
+    dirPath: path.join(os.tmpdir(), "run-admission-forecast-unused"),
+    file,
+    timeline: new Timeline({ boundaries: Array.from({ length: segments + 1 }, (_, index) => index), cutGrid: "keyframe" }),
+    segmentFormat: fmp4Format,
+    output: new Output({ encodeWidth: 0, encodeHeight: 0, outputFps: 24, softwarePreset: null, applyTonemap: false }),
+    transcodeVideo: false,
+    transcodeAudio: true,
+    audioTrackIndex: 0,
+    audioSourceTrackIndex: 0,
+    segmentCount: segments,
+    progress: { state: "running", processedSeconds: 0, startPositionSeconds: 0 }
+  });
+  // The output's init is retained with its size, as the forecast needs it (torrent-tv/meta#259).
+  store.keepInit(session.outputKey, Buffer.alloc(100, 1));
+  const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
+  manager.viewers.of(session, "viewer");
+  const captureAt = performance.timeOrigin + performance.now();
+  viewer.report({ linkMbps: 1_000_000, linkSampleMbps: 1_000_000, linkSampleAt: captureAt,
+    linkSampleAgeMs: 0, linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
+    linkSampleActionId: session.id, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
+    linkSampleRevision: 1, captureClockEpoch: performance.timeOrigin, captureEpoch: String(performance.timeOrigin),
+    captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
+    captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
+    appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
+    waiting: true, playing: false,
+    // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
+    appendEpoch: String(performance.timeOrigin),
+    requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
+      forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
+      open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
+        path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
+        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], truncated: false } });
+  manager.lookaheadSeconds = 120;
+  manager.encodeCost.projectedSpeedOf = () => 1;
+  manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
+  manager.encodeInputs.admissionOf = () => input;
+  manager.encodeRuns.liveRunsOf = () => runs;
+  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: 1, at,
+    captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
+    captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 })) : [];
+  manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
+    ranges: [{ start: index * segmentBytes, end: (index + 1) * segmentBytes }] }];
+  manager.getSourceStats = async () => {
+    const startedAt = performance.now();
+    const capture = { owner: "torrent-worker", clock: "performance", clockEpoch: performance.timeOrigin,
+      startedAt, completedAt: performance.now(), revision: 1, validity: "valid", unknownReason: null };
+    return { fileAvailable: false, downloadSpeed: 50_000_000, fileOffset: 0, fileLength: segments * segmentBytes,
+      pieceLength: segmentBytes, sourceCapture: capture,
+      residence: arrival > 0 ? [] : [{ start: 0, end: segments * segmentBytes, location: "memory" }],
+      downloadForecast: { measuredAt: NOW, ranges: arrival > 0
+        ? [{ start: 0, end: segments * segmentBytes, availableAt: NOW + arrival * 1000 }] : [], capture } };
+  };
+  let progress;
+  for (let poll = 0; poll < polls; poll++) {
+    await manager.viewerRequests.getSessionProgress(session.id, "viewer").then(value => { progress = value; });
+  }
+  return progress.playbackReadiness;
+}

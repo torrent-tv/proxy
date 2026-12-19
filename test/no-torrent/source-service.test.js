@@ -3,6 +3,7 @@ import test from "node:test";
 import { sourceService } from "../../services/viewer/ViewerPlaybackState.js";
 import { forecastRate, RateTrend } from "../../services/viewer/playback-readiness.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
+import { packetRunFacts } from "./support/run-facts.js";
 
 /** A source's rate summary from readings `[at, bytes per second]`, as the trend keeps it. */
 function summaryOf(...readings) {
@@ -52,6 +53,7 @@ test("a source's service is chosen by the rate the forecast reads from it", () =
     tracks: [{
       id: "video",
       sourceIds: ["source"],
+      ...packetRunFacts(),
       processedSeconds: 0,
       bitsPerMediaSecond: 80,
       readings: [{ at: 60_000, value: 2 }, { at: 61_000, value: 2 }],

@@ -39,7 +39,7 @@ import {
 } from "./media-time.js";
 import { browserProcessingOf } from "./browser-processing.js";
 import { scheduleLink } from "./link-schedule.js";
-import { demandJobsOf, jobCountsOf, LINK_ID, sizeOf } from "./request-demand.js";
+import { demandJobsOf, inReleaseOrder, jobCountsOf, LINK_ID, loaderFragmentOf, sizeOf } from "./request-demand.js";
 
 // Match the media element's allowance around a seek target. A fragment's
 // timestamps can extend slightly beyond its nominal playlist boundary.
@@ -475,6 +475,37 @@ export function predictPlaybackReadiness(input = {}) {
   let preparedSegments = trackState.reduce((sum, { ready }) => sum + ready.size, 0);
   const jobs = [];
 
+  // WHICH FRAGMENT EACH STREAM LOADS is the page's fact (torrent-tv/meta#259, design section 5): the loader of the
+  // page's player owns it whenever the page names one, and the forecast's own test of what the page holds
+  // ({@link pieceHeld}), a second reading of it on another clock, names it only for a stream the page names none
+  // for. The held test's reading is always made, to be said beside the loader's.
+  const outputs = Array.isArray(input.requestDemand?.outputs) ? input.requestDemand.outputs : [];
+  const heldTestPieces = trackState.map(state => heldTestPieceOf(state, at, position));
+  const heldTestShortBy = trackState.map((state, trackIndex) => shortByOf(heldTestPieces[trackIndex], reported[trackIndex]));
+  const loaders = loaderFragmentOf({
+    report: input.requestDemand?.report,
+    generation: input.requestDemand?.capture?.generation ?? null,
+    tracks: trackState.map((state, trackIndex) => ({ outputIndex: trackIndex, sessionId: outputs[trackIndex]?.sessionId,
+      audioTrackIndex: outputs[trackIndex]?.audioTrackIndex ?? null, segmentFormat: outputs[trackIndex]?.segmentFormat,
+      heldTestIndex: heldTestPieces[trackIndex]?.index ?? null }))
+  });
+  // The loader asks in order and holds one request: a fragment of its stream below the one it names is on the
+  // page. It is no job, and its served ranges join what the page holds, as a held piece's do, so no hole stands
+  // where the page's range ends short of the piece's served end (0.104 s at segment 4 in the field). A piece
+  // ending within the player's seek tolerance of the position is still priced, as hls.js asks for it.
+  const loaderNames = loaders.map(loader => loader.source === "page" ? loader.index : null);
+  const passed = trackState.map((state, trackIndex) => {
+    const indexes = new Set();
+    if (loaderNames[trackIndex] === null) return indexes;
+    state.clientRanges = state.clientRanges.map(range => ({ ...range }));
+    for (const piece of state.segments) {
+      if (piece.index >= loaderNames[trackIndex] || endsWithinPlayerSeekTolerance(piece.endSeconds, position)) continue;
+      indexes.add(piece.index);
+      for (const range of piece.ranges) addMediaRange(state.clientRanges, range);
+    }
+    return indexes;
+  });
+
   for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
     const state = trackState[trackIndex];
     const { track, segments } = state;
@@ -483,8 +514,10 @@ export function predictPlaybackReadiness(input = {}) {
     const measuredBitsPerMediaSecond = state.bitsPerMediaSecond;
     const trackSources = Array.isArray(track.sourceIds) ? track.sourceIds : [];
     for (const segment of segments) {
-      // Media the page already holds is not transferred again.
-      if (pieceHeld(segment, state.clientRanges, at, position)) {
+      // Media the page already holds is not transferred again; the fragment its loader names is, whatever the
+      // held test says of it.
+      if (passed[trackIndex].has(segment.index) ||
+          pieceHeld(segment, state.clientRanges, at, position) && segment.index !== loaderNames[trackIndex]) {
         continue;
       }
       const exactBytes = sizeOf(track.segmentSizesBytes, segment.index);
@@ -728,14 +761,11 @@ export function predictPlaybackReadiness(input = {}) {
   // previous fragment is buffered and only below the forward limit. Production
   // being ready is not a release, so a release the page did not report, or a
   // size the proxy does not know, is said and never taken as zero.
-  const outputs = Array.isArray(input.requestDemand?.outputs) ? input.requestDemand.outputs : [];
   const demand = demandJobsOf({
     report: input.requestDemand?.report,
     capture: input.requestDemand?.capture,
     receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
     generation: input.requestDemand?.capture?.generation ?? null,
-    // Which fragment each stream asks for next is the forecast's own reading of what the page holds
-    // (`requiredIndex`); the page's position is the one it reported.
     positionSeconds: finiteNonNegative(input.positionSeconds),
     tracks: trackState.map((state, trackIndex) => {
       const output = outputs[trackIndex] ?? {};
@@ -751,7 +781,7 @@ export function predictPlaybackReadiness(input = {}) {
         // The pieces after the near window too: the stream's next request can be one of them.
         segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
         clientRanges: state.track.clientRanges ?? null,
-        requiredIndex: requiredIndexOf(state, at, position),
+        loader: loaders[trackIndex], heldTestIndex: heldTestPieces[trackIndex]?.index ?? null,
         bitsPerMediaSecond: state.bitsPerMediaSecond,
         forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
     })
@@ -761,6 +791,16 @@ export function predictPlaybackReadiness(input = {}) {
     return { ...result(false, null, buffered, reserve, null, reason, preparedSegments),
       ...(Object.keys(named).length > 0 ? { unavailableDemand: named } : {}) };
   }
+  // The fragment taken for each stream, who named it, and how far the page's range fell short of the one the held
+  // test lacks: the measurement of why the two readings differ.
+  const required = trackState.map((state, trackIndex) => {
+    const loader = loaders[trackIndex];
+    const heldTestIndex = heldTestPieces[trackIndex]?.index ?? null;
+    return { track: state.track.id ?? trackIndex, index: loader.index, source: loader.source, state: loader.state,
+      sn: loader.sn, heldTestIndex,
+      heldShortBySeconds: loader.source === "page" && heldTestIndex !== null && heldTestIndex < loader.index
+        ? heldTestShortBy[trackIndex] : null };
+  });
   const { jobs: linkJobs, anchors, classes } = linkJobsOf(transferJobs, trackState, demand);
   // The tail joins the same schedule per stream where a release fact justifies it.
   const hasTail = trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds));
@@ -1016,7 +1056,7 @@ export function predictPlaybackReadiness(input = {}) {
   return { ...forecast, measuredAt: now, predictedStartAt: Number.isFinite(delay) ? now + delay * 1000 : null,
     ...(cushionBytes === null ? {} : { cushionBytes }),
     // What the page's requests and the tail made of the link, said in the readiness line.
-    demand: demandSummaryOf(demand, linkJobs, tailMerge),
+    demand: demandSummaryOf(demand, linkJobs, tailMerge, required),
     firstRequiredSegmentsSeconds,
     firstRequiredStages,
     // Each track's measured processing rate and the fragments it rests on, or
@@ -1062,12 +1102,11 @@ export function predictPlaybackReadiness(input = {}) {
  * asked for until playback advances: its fragments are priced after every job
  * that is not.
  *
- * The page's report and the forecast read what the page holds twice (seconds as
- * the page reports them, exact media time): the forecast's reading decides
- * which fragments are work, and the request the page reported is matched by its
- * own reading. Where the two name different fragments the stream's evidence
- * still releases the first one the forecast needs, and only the fragment the
- * request is for takes the request's remaining size.
+ * The fragment the page's loader names is the stream's first job and takes the
+ * request's remaining size (`loaderFragmentOf` of `request-demand.js`); the
+ * fragments below it are not work, and the forecast's own test of what the page
+ * holds decides the others. The jobs are numbered in the order the page released
+ * them, ties by the order given ({@link inReleaseOrder}).
  *
  * @param {object[]} transferJobs - The near window's fragments the page lacks, in schedule order.
  * @param {object[]} trackState
@@ -1106,7 +1145,7 @@ function linkJobsOf(transferJobs, trackState, demand) {
       anchors.set(trackIndex, { release: asked.release, after: asked.after, completeAfter: asked.completeAfter });
     }
   });
-  return { jobs: [...others, ...media], anchors, classes };
+  return { jobs: inReleaseOrder([...others, ...media]), anchors, classes };
 }
 
 /** The classes of release that put a stream's tail on the schedule: the page has asked, or asks at once. */
@@ -1147,7 +1186,7 @@ function tailMergeOf(work, { classes, anchors, position, forwardLimitSeconds }) 
  * alternative and size per track, the demand not yet asked for (named, with its
  * media second), what is not modelled, and where the tail joins the schedule.
  */
-function demandSummaryOf(demand, linkJobs, tailMerge) {
+function demandSummaryOf(demand, linkJobs, tailMerge, required) {
   const named = new Set(demand.summary.futureDemand.map(({ track }) => track));
   const merged = tailMerge.map(row => row.mergedUntil).filter(Number.isFinite);
   const gated = tailMerge.map(row => row.gatedFrom).filter(Number.isFinite);
@@ -1160,7 +1199,10 @@ function demandSummaryOf(demand, linkJobs, tailMerge) {
       track: row.state.track.id ?? row.trackIndex, fromSeconds: row.gatedFrom }))],
     unmodeled: demand.summary.unmodeled,
     tail: { mergedUntilSeconds: merged.length > 0 ? Math.max(...merged) : null,
-      gatedFromSeconds: gated.length > 0 ? Math.min(...gated) : null }
+      gatedFromSeconds: gated.length > 0 ? Math.min(...gated) : null },
+    report: demand.summary.report,
+    required,
+    overlap: demand.summary.overlap
   };
 }
 
@@ -1190,9 +1232,10 @@ function pieceHeld(piece, clientRanges, at, position) {
 }
 
 /**
- * The fragment a track's stream asks for next: the first piece, near the viewer
- * or past the near window, that the forecast's own test ({@link pieceHeld}) does
- * not count as held and that hls.js can ask for. hls.js takes the fragment that
+ * The fragment the forecast's own test names for a track's stream: the first piece, near the viewer
+ * or past the near window, that its test ({@link pieceHeld}) does not count as held and that hls.js can ask for.
+ * It is the stream's next fragment only where the page names none (`loaderFragmentOf` of `request-demand.js`);
+ * it is always made, to be said beside the page's. hls.js takes the fragment that
  * contains the position and skips one that ends at or before it, so a piece
  * ending within the seek tolerance of the position is skipped here, while the
  * schedule still prices it (`fragment-finders.ts` of hls.js 1.7.5). A piece past
@@ -1207,9 +1250,9 @@ function pieceHeld(piece, clientRanges, at, position) {
  * @param {{ track: object, segments: object[], clientRanges: object[], clockSeconds: number }} state
  * @param {import("./media-time.js").MediaTime} at
  * @param {number} position - Seconds.
- * @returns {number | null}
+ * @returns {object | null} The piece, with the ranges it is read by.
  */
-function requiredIndexOf(state, at, position) {
+function heldTestPieceOf(state, at, position) {
   const placed = seconds => fromSeconds(Math.max(0, seconds + state.clockSeconds));
   const zero = mediaTime(0n, 1n);
   const tail = (Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [])
@@ -1218,7 +1261,25 @@ function requiredIndexOf(state, at, position) {
     .map(segment => ({ ...segment, ranges: [{ start: placed(segment.startSeconds), end: placed(segment.endSeconds),
       frame: zero }] }));
   return [...state.segments, ...tail].find(piece => !endsWithinPlayerSeekTolerance(piece.endSeconds, position) &&
-    !pieceHeld(piece, state.clientRanges, at, position))?.index ?? null;
+    !pieceHeld(piece, state.clientRanges, at, position)) ?? null;
+}
+
+/**
+ * How far the page's range that contains the start of a piece ends short of the piece's served end, in seconds:
+ * the measurement of why the held test counts as missing a fragment the page's loader has passed. The ranges are
+ * the ones the page reported, without the report's error. Null when the page reports none or no range contains
+ * the piece's start.
+ *
+ * @param {{ ranges: import("./media-time.js").MediaRange[] } | null} piece
+ * @param {Array<{ start: object, end: object }> | null} reportedRanges
+ * @returns {number | null}
+ */
+function shortByOf(piece, reportedRanges) {
+  if (!piece || !Array.isArray(reportedRanges) || piece.ranges.length === 0) return null;
+  const start = earliest(...piece.ranges.map(range => range.start));
+  const end = latest(...piece.ranges.map(range => range.end));
+  const range = reportedRanges.find(item => compare(item.start, start) <= 0 && compare(start, item.end) <= 0);
+  return range ? Math.max(0, toSeconds(subtract(end, range.end))) : null;
 }
 
 /**

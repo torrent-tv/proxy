@@ -113,7 +113,7 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
   };
 }
 
-test("forecast and HTTP progress fields match the recorded pre-refactor result", { todo: "AC-5" }, async t => {
+test("forecast and HTTP progress fields match the recorded pre-refactor result", async t => {
   const projection = await forecastProjection(t);
   assert.deepEqual(projection, {
     // Captured by running origin/main 08dc188 (before this refactor) against
@@ -169,7 +169,7 @@ test("no wait estimate is assigned anywhere in ViewerRequests", () => {
   assert.equal(/waitEstimate/.test(source), false);
 });
 
-test("the live ViewerRequests forecast withholds ETA when a tail source map is missing", { todo: "AC-5" }, async t => {
+test("the live ViewerRequests forecast withholds ETA when a tail source map is missing", async t => {
   const projection = await forecastProjection(t, { lookaheadSeconds: 8, missingMapAt: 4 });
   assert.equal(projection.playbackReadiness.reason, "tail-source-addresses-unavailable");
   assert.equal(projection.playbackReadiness.delaySeconds, null);

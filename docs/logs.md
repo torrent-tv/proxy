@@ -226,17 +226,44 @@ Written by `Viewer` when the page's net report carries `requestDemand`
 (torrent-tv/meta#259, `browser-proxy-contract.md`), once per request:
 `request demand <session> consumer=<id>: opened <method> <path> #<attempt> releasedAgeMs=<n>` the first time a request
 is in the report's `open` list, and `request demand <session> consumer=<id>: closed <method> <path> #<attempt>
-outcome=<completed|cancelled|failed|replaced> bytes=<n>` the first time it is in `closed` after the proxy has
-seen an earlier report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
+outcome=<completed|cancelled|failed|replaced> bytes=<n> closedAgeMs=<n>` the first time it is in `closed`, how long
+before the report it ended in `closedAgeMs`. The first used report of an epoch writes its `closed` records too: the
+requests that opened and ended before it (the session create, the playlists, the first link probes) are in no
+`opened` line. `Viewer` keeps the ids of the last used report and its epoch, apart from the stored report, so a
+report with no `requestDemand` or a dropped one does not make the next report write its records again; a report of
+a new epoch is a first report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
 that path and to the page's `FRAG_LOADING` of a `?waitTrace=1` session.
 
 A report whose `requestDemand` the proxy does not use is dropped, and `Viewer` says so once, with a capture the
 proxy uses (under a stale or invalid capture nothing is written), on the edge when the
 state turns from used to dropped or the reason changes (a report after it that is dropped for the same reason
 writes nothing): `request demand <session> consumer=<id>: dropped reason=<invalid|epoch-mismatch>`. `invalid` is a
-report that is malformed (a path with a control character, more than 64 entries); `epoch-mismatch` is one whose
+report that is malformed (a path with a control character, more than 64 entries, no `cut`, or the earlier
+`truncated` flag alone); `epoch-mismatch` is one whose
 `epoch` is not the epoch of the capture it came with. The forecast then reads `request-demand-unavailable`
 (`no-report`) until a valid report arrives.
+
+The `playback readiness` line carries the forecast's `demand`: `jobs` (per release class), `init`, `futureDemand`,
+`unmodeled`, `tail`, and
+- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists the forecast used and
+  what the page cut from them. A cut of `closed` leaves the forecast valid; a cut of `open` or of the identity map
+  makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries` and `cut`, or
+  `identity-cut`).
+- `required`: one row per track, `{ track, index, source, state, sn, heldTestIndex, heldShortBySeconds }`. `index` is the
+  fragment taken as the stream's next (null when the page holds the rest); `source` is `page` when the page's loader
+  named it (the open media request's index, else the `sn` of a `FRAG_LOADING`, `PARSING` or `PARSED` stream) and
+  `held-test` when the forecast's own test did because the page named none; `state` and `sn` are the page's stream as
+  reported; `heldTestIndex` is the held test's reading, always computed; `heldShortBySeconds` is, when `source` is
+  `page` and `heldTestIndex` is below `index`, how far the page's range that contains the start of the held test's
+  fragment ends short of that fragment's served end (null when no range contains the start or the two agree).
+- `overlap`: `[{ kind, route, open }]`, one row per `<method> <path with query>` of kind `control`, `probe` or `other`
+  that the page has open more than once, with how many are open.
+
+`unavailableDemand` of `request-release-unavailable` names `track`, `state`, `sn`, `segment`, `openIndex` and `heldTestIndex`;
+with detail `loader-disagrees` it names `pageSn` and `openIndex` and no segment (the open request and the stream's `sn`
+name different fragments); with detail `loader-fragment-unknown` it names the `segment` the page names that the playlist
+does not list. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
+written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes.
 
 ## Where a file's tracks start
 

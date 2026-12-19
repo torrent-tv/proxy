@@ -182,7 +182,7 @@ test("a track with no reported ranges holds what its buffered seconds cover: 10 
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
   });
 
-test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the page's loader decides, not the first fragment", { todo: "AC-6" },
+test("a track with no reported ranges and nothing buffered, whose stream loads the second fragment: the page's loader decides, not the first fragment",
   () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]], held: null });
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -209,7 +209,7 @@ test("a fragment ending within the seek tolerance of the position is not the one
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment; the boundary piece, still priced, follows it");
   });
 
-test("a stream that loads the fragment that ended within the seek tolerance is the page's fragment: the held test's reading is only shown", { todo: "AC-6" },
+test("a stream that loads the fragment that ended within the seek tolerance is the page's fragment: the held test's reading is only shown",
   () => {
     const forecast = seekToleranceForecast(0);
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -248,7 +248,7 @@ test("tail pieces with fractional bounds longer than any other time of the forec
     }
   });
 
-test("a tail piece is the held test's reading when the near window is held, read on the page's clock; a stream loading the next one decides for itself", { todo: "AC-6" },
+test("a tail piece is the held test's reading when the near window is held, read on the page's clock; a stream loading the next one decides for itself",
   () => {
     // The page holds 0.5 to 124.5 s: the player placed the film 0.5 s late, so piece 30 (120 to 124.5 s by its
     // nominal bounds) lies at 120.5 to 125 s and is not held; read without the clock it would be.
@@ -471,7 +471,7 @@ function loaderAheadOfHeldTest(overrides = {}) {
   { durationSeconds: 30, lookaheadSeconds: 30 }));
 }
 
-test("a stream loading the fragment after the one the held test lacks: its fragment and the one after it are the demand, the lower one is none", { todo: "AC-6" },
+test("a stream loading the fragment after the one the held test lacks: its fragment and the one after it are the demand, the lower one is none",
   () => {
     const forecast = loaderAheadOfHeldTest();
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -481,7 +481,7 @@ test("a stream loading the fragment after the one the held test lacks: its fragm
     assert.equal(forecast.demand.jobs.chained, 1, "fragment 2, after it; fragment 0 is no job");
   });
 
-test("the readiness result names the fragment the page's loader named, the held test's reading and how short the page's range fell", { todo: "AC-6" },
+test("the readiness result names the fragment the page's loader named, the held test's reading and how short the page's range fell",
   () => {
     const row = requiredOf(loaderAheadOfHeldTest());
     assert.deepEqual({ ...row, heldShortBySeconds: undefined }, { track: "video", index: 1, source: "page",
@@ -489,7 +489,7 @@ test("the readiness result names the fragment the page's loader named, the held 
     assert.ok(Math.abs(row.heldShortBySeconds - 0.1) < 1e-9, `${row.heldShortBySeconds}`);
   });
 
-test("a page range that falls short of the fragment the stream loads, where the held test agrees with the page, reports no shortfall", { todo: "AC-6" },
+test("a page range that falls short of the fragment the stream loads, where the held test agrees with the page, reports no shortfall",
   () => {
     const served = [[0, 10000], [10000, 20100], [20000, 30100]];
     const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
@@ -505,7 +505,7 @@ test("a page range that falls short of the fragment the stream loads, where the 
     assert.equal(requiredOf(forecast).heldShortBySeconds, null);
   });
 
-test("no page range contains the start of the held test's fragment: the shortfall is not stated", { todo: "AC-6" },
+test("no page range contains the start of the held test's fragment: the shortfall is not stated",
   () => {
     const served = [[0, 10100], [10000, 20100], [20000, 30100]];
     const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
@@ -537,8 +537,7 @@ function passedFragments({ count, ranges, requested, position = 0, produced = tr
     ...(produced ? {} : { linkReadings: [{ at: NOW, value: 8000 }] }) }));
 }
 
-test("a page range 0.104 s short of the fragment the loader passed is no hole: the loader's fragment is the one job and the start is priced",
-  { todo: "AC-6" }, () => {
+test("a page range 0.104 s short of the fragment the loader passed is no hole: the loader's fragment is the one job and the start is priced", () => {
     const forecast = passedFragments({ count: 2, ranges: [{ start: 0, end: 9.896 }], requested: 1 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -548,8 +547,7 @@ test("a page range 0.104 s short of the fragment the loader passed is no hole: t
     assert.equal(forecast.demand.jobs.chained, 0, "fragment 0 is no job");
   });
 
-test("a page range 0.104 s short of the fragment the loader passed prices the start as a page that holds that fragment whole does",
-  { todo: "AC-6" }, () => {
+test("a page range 0.104 s short of the fragment the loader passed prices the start as a page that holds that fragment whole does", () => {
     const short = passedFragments({ count: 2, ranges: [{ start: 0, end: 9.896 }], requested: 1, produced: false });
     const whole = passedFragments({ count: 2, ranges: [{ start: 0, end: 10 }], requested: 1, produced: false });
     assert.equal(whole.delaySeconds > 0, true, "the unproduced fragment 1 holds the start");
@@ -557,8 +555,7 @@ test("a page range 0.104 s short of the fragment the loader passed prices the st
     assert.ok(Math.abs(short.delaySeconds - whole.delaySeconds) < 1e-4, `${short.delaySeconds} against ${whole.delaySeconds}`);
   });
 
-test("the served ranges of every fragment the loader passed join what the page holds: two passed fragments leave no hole before the third",
-  { todo: "AC-6" }, () => {
+test("the served ranges of every fragment the loader passed join what the page holds: two passed fragments leave no hole before the third", () => {
     const forecast = passedFragments({ count: 3, ranges: [{ start: 0, end: 9.896 }], requested: 2 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -566,8 +563,7 @@ test("the served ranges of every fragment the loader passed join what the page h
     assert.equal(forecast.demand.jobs.chained, 0, "fragments 0 and 1 are no jobs");
   });
 
-test("a fragment ending within the seek tolerance of the position is still priced when the loader is past it: the passed fragment after it is held",
-  { todo: "AC-6" }, () => {
+test("a fragment ending within the seek tolerance of the position is still priced when the loader is past it: the passed fragment after it is held", () => {
     const forecast = passedFragments({ count: 3, ranges: [], requested: 2, position: 10.033 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -575,7 +571,7 @@ test("a fragment ending within the seek tolerance of the position is still price
       "the boundary fragment 0 and the loader's fragment 2; fragment 1, passed, is no job");
   });
 
-test("the page's range reaching the served end of the held test's fragment leaves no shortfall to report", { todo: "AC-6" },
+test("the page's range reaching the served end of the held test's fragment leaves no shortfall to report",
   () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]],
       held: [{ start: 0, end: 10 }] });
@@ -584,7 +580,7 @@ test("the page's range reaching the served end of the held test's fragment leave
     assert.equal(requiredOf(forecast).heldShortBySeconds, null);
   });
 
-test("a fragment the page names is pending though the page's ranges hold it: released, with the fragment after it chained", { todo: "AC-6" },
+test("a fragment the page names is pending though the page's ranges hold it: released, with the fragment after it chained",
   () => {
     const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
       sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
@@ -601,7 +597,7 @@ test("a fragment the page names is pending though the page's ranges hold it: rel
     assert.equal(requiredOf(forecast).heldTestIndex, 2, "the held test counts fragments 0 and 1 held");
   });
 
-test("a stream that has parsed fragment 1 has it as no link work, and fragment 2 follows", { todo: "AC-6" }, () => {
+test("a stream that has parsed fragment 1 has it as no link work, and fragment 2 follows", () => {
   const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
     sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
   const track = { ...trackOf("video", { speed: 10, ready: [0, 1, 2] }), segments,
@@ -616,7 +612,7 @@ test("a stream that has parsed fragment 1 has it as no link work, and fragment 2
   assert.equal(requiredOf(forecast).source, "page");
 });
 
-test("a stream that is idle below the forward limit has the held test's fragment as its demand, and the line says so", { todo: "AC-6" },
+test("a stream that is idle below the forward limit has the held test's fragment as its demand, and the line says so",
   () => {
     const segments = [0, 1, 2].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
       sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
@@ -630,7 +626,7 @@ test("a stream that is idle below the forward limit has the held test's fragment
       heldTestIndex: 1, heldShortBySeconds: null });
   });
 
-test("a page that contradicts itself about its loader gives no delay, and the line names both fragments and the held test's", { todo: "AC-6" },
+test("a page that contradicts itself about its loader gives no delay, and the line names both fragments and the held test's",
   () => {
     const forecast = loaderAheadOfHeldTest({ streams: { video: stream("FRAG_LOADING", 2, 500) } });
     assert.equal(forecast.reason, "request-release-unavailable");
@@ -640,7 +636,7 @@ test("a page that contradicts itself about its loader gives no delay, and the li
       { detail: "loader-disagrees", pageSn: 2, openIndex: 1, state: "FRAG_LOADING", sn: 2, heldTestIndex: 0 });
   });
 
-test("a stopped loader says the held test's fragment beside its state", { todo: "AC-6" }, () => {
+test("a stopped loader says the held test's fragment beside its state", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({ streams: { video: stream("STOPPED") } }), [outputFacts("sv")])));
   assert.equal(forecast.unavailableDemand.heldTestIndex, 0);
@@ -657,20 +653,20 @@ function cutForecast(cut, extra = {}) {
       cut, closed: extra.closed ?? [] }), [outputFacts("sv"), outputFacts("sa")])));
 }
 
-test("a cut of the page's closed list leaves the audio delivered at 2 s and the video at 11 s, and the line counts the cut", { todo: "AC-5" },
+test("a cut of the page's closed list leaves the audio delivered at 2 s and the video at 11 s, and the line counts the cut",
   () => {
     const forecast = cutForecast({ open: 0, closed: 26, identity: false });
     assert.deepEqual(deliveries(forecast), [["video", 11], ["audio", 2]]);
     assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 26, identity: false } });
   });
 
-test("with nothing cut the line says so with the sizes of the lists", { todo: "AC-5" }, () => {
+test("with nothing cut the line says so with the sizes of the lists", () => {
   const forecast = cutForecast({ open: 0, closed: 0, identity: false });
   assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 0, identity: false } });
   assert.deepEqual(forecast.demand.overlap, []);
 });
 
-test("a cut of the page's open list is unavailable as request-demand-invalid and names the list's length and the cut", { todo: "AC-5" },
+test("a cut of the page's open list is unavailable as request-demand-invalid and names the list's length and the cut",
   () => {
     const forecast = cutForecast({ open: 1, closed: 0, identity: false });
     assert.equal(forecast.reason, "request-demand-invalid");
@@ -679,20 +675,20 @@ test("a cut of the page's open list is unavailable as request-demand-invalid and
     assert.deepEqual({ detail, entries, cut }, { detail: "open-cut", entries: 2, cut: 1 });
   });
 
-test("a cut of the page's identity map is unavailable as request-demand-invalid", { todo: "AC-5" }, () => {
+test("a cut of the page's identity map is unavailable as request-demand-invalid", () => {
   const forecast = cutForecast({ open: 0, closed: 0, identity: true });
   assert.equal(forecast.reason, "request-demand-invalid");
   assert.equal(forecast.unavailableDemand.detail, "identity-cut");
 });
 
-test("an open control request whose size the cut closed list lost is unavailable and the line names the cut", { todo: "AC-5" }, () => {
+test("an open control request whose size the cut closed list lost is unavailable and the line names the cut", () => {
   const control = request("/api/transcode-sessions/sv/net-report", { method: "POST", link: "control" });
   const forecast = cutForecast({ open: 0, closed: 26, identity: false }, { open: [control] });
   assert.equal(forecast.reason, "competing-demand-size-unavailable");
   assert.equal(forecast.unavailableDemand.closedCut, 26);
 });
 
-test("two progress polls in flight are two competing jobs started by release time: poll 1 s, video fragment 2 s, poll 3 s, then the audio fragment released after them at 4 s", { todo: "AC-7" },
+test("two progress polls in flight are two competing jobs started by release time: poll 1 s, video fragment 2 s, poll 3 s, then the audio fragment released after them at 4 s",
   () => {
     const path = "/api/transcode-sessions/sv/progress?generation=1";
     const forecast = predictPlaybackReadiness(input(

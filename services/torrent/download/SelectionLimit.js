@@ -28,8 +28,8 @@
  */
 
 import { piecesOf } from "../demand/pieces.js";
+import { BLOCK_BYTES, wireRequestCount } from "../worker/WebTorrentTailRepeatAdapter.js";
 
-const BLOCK_BYTES = 16 * 1024;
 /** WebTorrent 2.8.5 `PIPELINE_MIN_DURATION`: the queue is refilled below this many seconds of speed. */
 const PIPELINE_MIN_SECONDS = 0.5;
 
@@ -43,7 +43,7 @@ export function queueIsShort(wire) {
   let length = 2 + Math.ceil(PIPELINE_MIN_SECONDS * (Number(wire.downloadSpeed?.()) || 0) / BLOCK_BYTES);
   const reqq = wire.peerExtendedHandshake?.reqq;
   if (typeof reqq === "number" && reqq > 0) length = Math.min(length, reqq);
-  return (wire.requests?.length ?? 0) < length;
+  return wireRequestCount(wire) < length;
 }
 
 export class SelectionLimit {

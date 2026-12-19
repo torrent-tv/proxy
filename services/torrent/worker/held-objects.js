@@ -16,6 +16,8 @@
 import { createRequire } from "node:module";
 import { connectionLimitOf, countDialsInProgress } from "../dials.js";
 
+import { connectedPeerCount, dialQueue, pendingConnections, torrentPeers, utpConnectionHasEnded, utpConnectionIsConnected } from "./WebTorrentTailRepeatAdapter.js";
+
 const require = createRequire(import.meta.url);
 
 /**
@@ -77,8 +79,8 @@ export function describePeerCensus(torrents, nowMs, firstSeen) {
   let queued = 0;
   let queuedDestroyed = 0;
   for (const torrent of torrents) {
-    numConns += torrent._numConns ?? 0;
-    for (const peer of torrent._peers?.values() ?? []) {
+    numConns += connectedPeerCount(torrent) ?? 0;
+    for (const peer of torrentPeers(torrent)) {
       peers += 1;
       transport[TRANSPORTS[peer.type] ?? 4] += 1;
       if (peer.destroyed) {
@@ -100,7 +102,7 @@ export function describePeerCensus(torrents, nowMs, firstSeen) {
         noConn += 1;
       }
     }
-    for (const peer of torrent._queue ?? []) {
+    for (const peer of dialQueue(torrent) ?? []) {
       queued += 1;
       if (peer.destroyed) {
         queuedDestroyed += 1;
@@ -152,7 +154,7 @@ export function describeDials(torrents) {
   let busiest = null;
   for (const torrent of torrents ?? []) {
     const dialling = countDialsInProgress(torrent);
-    const connected = Number(torrent?._numConns) || 0;
+    const connected = Number(connectedPeerCount(torrent)) || 0;
     total += dialling;
     if (!busiest || connected + dialling > busiest.connected + busiest.dialling) {
       busiest = { connected, dialling, limit: connectionLimitOf(torrent) };
@@ -210,8 +212,7 @@ export function trackDialledUtp() {
 /**
  * The uTP connections no peer owns, split by how they came and what state they
  * are in (torrent-tv/meta#488). A connection is live when not `destroyed`, and
- * unowned when live and not in `owned`. Reads `destroyed`, `_connected` and
- * `_readableState.ended` only; calls no method of a connection.
+ * unowned when live and not in `owned`. Reads the destroyed, connected and ended flags without calling a connection method.
  *
  * @param {object} held
  * @param {Iterable<object>} held.dialled - Connections this process dialled.
@@ -226,8 +227,8 @@ export function describeUnownedUtp({ dialled, accepted, owned, dialledForDestroy
     for (const conn of conns) {
       if (conn.destroyed || owned.has(conn)) continue;
       t.total += 1;
-      if (conn._connected) t.connected += 1;
-      if (conn._readableState?.ended) t.ended += 1;
+      if (utpConnectionIsConnected(conn)) t.connected += 1;
+      if (utpConnectionHasEnded(conn)) t.ended += 1;
       if (forDestroyedSet?.has(conn)) t.forDestroyed += 1;
     }
     return t;
@@ -250,10 +251,10 @@ export function describeUnownedUtp({ dialled, accepted, owned, dialledForDestroy
 export function collectOwnedConnections(client) {
   const owned = new Set();
   for (const torrent of client?.torrents ?? []) {
-    for (const peer of torrent._peers?.values() ?? []) {
+    for (const peer of torrentPeers(torrent)) {
       if (peer.conn) owned.add(peer.conn);
     }
   }
-  for (const conn of client?._connPool?._pendingConns ?? []) owned.add(conn);
+  for (const conn of pendingConnections(client)) owned.add(conn);
   return owned;
 }

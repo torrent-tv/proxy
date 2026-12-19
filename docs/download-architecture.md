@@ -106,13 +106,12 @@ missing block their byte range covers, including a webseed range. The ordinary
 picker may still use webseeds.
 
 `worker/WebTorrentTailRepeatAdapter` is the only live code allowed to inspect
-WebTorrent's private piece buffer and wire requests or call `Piece.cancel()`,
-`Piece.reserve()` and `Torrent._request()` for this exception. These assumptions
-are pinned to WebTorrent 2.8.5 / `torrent-piece` 3.0.2. Update the adapter and
-its fake-torrent tests before changing that pinned pair. The adapter observes
-tails and attempts one requested block; the download layer owns urgency, age,
-tail-length and copy-count policy. This change preserves the existing policy
-and makes no performance claim.
+private WebTorrent state and wire request queues. The adapter observes tails
+and attempts one requested block. The download layer owns urgency, age,
+tail-length and copy-count policy. Tail repeat and the download forecast use
+the same definition of a received block. Its length must match the requestable
+block length, including a short final block. Wire requests are timestamped
+when accepted into the queue.
 
 FutureDownload observes outstanding peer queues and measured peer rates. A
 piece whose every missing block is asked for arrives when its queues say: a

@@ -1,5 +1,12 @@
 # @torrent-tv/proxy
 
+## 2.108.28
+
+### Patch Changes
+
+- Tail repeat counts a block as received only when it has the complete expected
+  length, including the short last block. The download forecast uses the same check.
+
 ## 2.108.27
 
 ### Patch Changes

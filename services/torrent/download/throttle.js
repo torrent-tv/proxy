@@ -18,8 +18,7 @@
  * never falls below what the watched films play.
  */
 
-/** The length of one request in the BitTorrent wire protocol (BEP 3). */
-const BLOCK_BYTES = 16 * 1024;
+import { BLOCK_BYTES } from "../worker/WebTorrentTailRepeatAdapter.js";
 
 /**
  * @param {{ throttleDownload: (rate: number) => unknown, throttleGroups?: { down?: { setChunksize: (bytes: number) => void } } }} client

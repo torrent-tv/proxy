@@ -55,6 +55,11 @@ back; do not assume Linux (a POSIX-only signal must degrade elsewhere).
   needs from another layer is a constructor port, composed in `server.js` or
   `wire-outputs.js`. A controller reaches every layer below it through its
   orchestrator.
+- **WebTorrent internals have one owner.** Only
+  `services/torrent/worker/WebTorrentTailRepeatAdapter.js` reads or changes
+  private WebTorrent state or accesses wire request queues. It defines the
+  block size and what counts as a received block. Download and dial policies
+  stay with their callers.
 - **One owner per fact.** One container per file (`ContainerOrchestrator`), one
   keyframe table per file (`KeyframeTables`), one budget for the machine
   (`MachineBudget`), one place that tells the swarm what to fetch

@@ -190,6 +190,27 @@ test("with no stretch bound a run holds one piece", () => {
   near(forecast.delaySeconds, 13, "two runs, as with a bound of one piece");
 });
 
+test("a prepared packets input covers every later piece: one run, one opening", () => {
+  const stretch = end => scene({ pieces: 2, input: packetRunFacts().input &&
+    { ...packetRunFacts().input, prepared: [{ start: 0, end, copyRemainingSeconds: 0 }] } });
+  const forecast = predictPlaybackReadiness(stretch(Number.POSITIVE_INFINITY));
+  const stage = first(forecast);
+  assert.deepEqual([stage.runState, stage.productionStartSeconds, stage.productionCompleteSeconds], ["prepared", 5, 6]);
+  near(forecast.delaySeconds, 6, "piece 1 follows piece 0 in the same run: made at 7 s with 1 s of media before it");
+  const bounded = predictPlaybackReadiness(stretch(1));
+  near(bounded.delaySeconds, 11, "a stretch that ended at piece 0 would start a second run, opened 5 s more");
+  assert.equal(forecast.delaySeconds < bounded.delaySeconds, true);
+});
+
+test("a prepared packets input the host states with no end is forecast as the same input over every piece", async t => {
+  const stated = await pollForecast(t, { segments: 2, open: 5,
+    input: admission({ prepared: [{ from: 0, to: null, copyRemainingMs: 0 }] }) });
+  const over = await pollForecast(t, { segments: 2, open: 5,
+    input: admission({ prepared: [{ from: 0, to: 1, copyRemainingMs: 0 }] }) });
+  near(stated.delaySeconds, over.delaySeconds, "the forecast equals the one for a stretch prepared over pieces 0 and 1");
+  near(stated.delaySeconds, 6, "one opening: piece 1 is made at 7 s with 1 s of media before it");
+});
+
 // AC-3: the tail. 40 s of media at 10x after the near window, 2 MB a piece.
 function tailScene({ stretchBytes = 4 * MB, input, runs = [], pieceSeconds = 5, open = 5 } = {}) {
   const pieces = 9;
@@ -379,10 +400,16 @@ test("a prepared stretch with no measured copy rate has an unknown copy left, no
   assert.equal(forecast.reason, "copy-service-unavailable");
 });
 
-test("a run whose encoder capture is not valid is not used", async t => {
+test("a starting run with no rate reading yet is charged what remains of its opening", { todo: "AC-2" }, async t => {
   const forecast = await pollForecast(t, { open: 5, measured: false,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, captured: false })] });
-  near(forecast.delaySeconds, 6, "as with no run: a new run, opened 5 s, 1 s of work");
+  near(forecast.delaySeconds, 3, "the run opens at 2 s (5 s less the 3 s it has had), then 1 s of work; a new run would make it 6 s");
+});
+
+test("a starting run with a reading is charged the same remaining opening", async t => {
+  const forecast = await pollForecast(t, { open: 5, measured: true,
+    runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, captured: true })] });
+  near(forecast.delaySeconds, 3, "the capture of the rate does not change what remains of the opening");
 });
 
 // AC-L: what the log says.

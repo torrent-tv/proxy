@@ -117,6 +117,23 @@ test("a packet input is a packet path with no copy", async () => {
   inputs.forget(picture);
 });
 
+test("a prepared packets input has no end: the run that takes it reads packets on from its first piece", { todo: "AC-2" }, async () => {
+  const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
+    track: { type: "video", codecId: "vp8", width: 64, height: 64 },
+    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  }] } };
+  const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    changed: () => {}, failed: (_output, error) => { throw error; } });
+  inputs.take(picture, 3, 3);
+  await pump();
+  const { prepared } = inputs.admissionOf(picture);
+  assert.equal(prepared.length, 1, "the stretch asked for is held, not yet taken");
+  assert.equal(prepared[0].from, 3);
+  assert.equal(prepared[0].to, null, "its run reads on: no last piece is stated");
+  inputs.forget(picture);
+});
+
 test("a copied input with several ranges names the bytes copied before the answer: all but the largest", async () => {
   const rigged = rig();
   const input = await admitted(rigged.inputs, picture, 0, 0);

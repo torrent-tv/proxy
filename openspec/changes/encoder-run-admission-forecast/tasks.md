@@ -117,7 +117,11 @@ All `node:test`, under `refuse-torrent.cjs`.
    its input, prepared with copy done, prepared partly copied, prepared with a
    later input, prepared stretch of two pieces (once), the piece after a live
    run's end (boundary), run clock arithmetic (stopped time, waited time,
-   producing, invalid capture), `admissionOf` copy left (running, exactly done,
+   producing), a starting run before its first rate reading (the capture is
+   not valid; `runs` is built whatever the capture, design 3.4), a prepared
+   packets input has no end (`admissionOf` `to` null) and covers every later
+   piece (one run, one opening, equal to a stretch prepared over both pieces),
+   `admissionOf` copy left (running, exactly done,
    past, settled, no rate), other output's stretch, `OriginalInput` getters
    (with and without a deferred range).
 3. AC-3: header-then-opening, stretch copy longer, one range, whole file,
@@ -130,16 +134,23 @@ All `node:test`, under `refuse-torrent.cjs`.
    stretch bound within memory, pending memory and its leaving.
 4. AC-L: the holding line with a production hold, no run text for a delivery
    hold, the blocker event once over three polls.
-5. Not covered: the `?` form of a null term in the holding line (the spec does
-   not say which term prints `?`); a packet tail outside a live run and the
-   late-bytes new run are guards that pass on the current code (kept without
-   `todo`).
+5. Not covered: the header bytes of a new run at its own start (spec scenario
+   "New run's header bytes at its own start", both branches). The amended
+   design 4 names no function or track field through which the forecast gets
+   the container's common ranges for a run's start, so no contract can be
+   pinned yet; reported to the coordinator. Also not covered: the `?` form of a
+   null term in the holding line (the spec does not say which term prints `?`).
+6. Guards, kept without `todo`: a packet tail outside a live run and the
+   late-bytes new run pass on the planner's commit; the starting run with a valid
+   capture and the prepared packets input with no end (through the manager and on
+   plain values) pass on `82f2d259`, which already maps a null `to` to an
+   unbounded stretch.
 
 ### 4. Rules and exit
 
 1. Every new test marked `{ todo: '<AC id>' }` fails on the planner's commit
-   `3268a493` for its reason; the command above lists them under "failing
-   tests" with their AC. Tests that already pass there by the old formula are
+   `3268a493` for its reason (the two amendment tests, on
+   `82f2d259`); the command above lists them under "failing tests" with their AC. Tests that already pass there by the old formula are
    unmarked guards.
 2. No timers: the clock of `EncodeInputs` and `RunClock` is the test's own;
    `Date.now` is fixed in the manager tests.

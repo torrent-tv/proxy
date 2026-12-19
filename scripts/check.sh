@@ -180,9 +180,10 @@ changeset_files() {
 
 changeset_problem() {
   # Reads one changeset file on stdin and prints what is wrong with it, or nothing. A changeset is
-  # the front matter naming the package, then one plain sentence in one paragraph: no list marker,
-  # heading, bold label, quote or code block. An empty one (`changeset add --empty`: no package, no
-  # text) is allowed only where CHANGESET_EMPTY_ALLOWED is yes.
+  # the front matter naming the package, then a plain description in one paragraph: no list marker,
+  # heading, bold label, quote or code block. How simple and short it is, no script can judge: the
+  # reviewer does. An empty one (`changeset add --empty`: no package, no text) is allowed only where
+  # CHANGESET_EMPTY_ALLOWED is yes.
   awk -v empty_allowed="$CHANGESET_EMPTY_ALLOWED" '
     { sub(/\r$/, "") }
     state == 0 {
@@ -197,22 +198,22 @@ changeset_problem() {
     $0 !~ /[^[:space:]]/ { if (lines > 0) gap = 1; next }
     gap { print "the text has more than one paragraph"; bad = 1; exit }
     $0 ~ /^[[:space:]]*([-*+>|]|#+|[0-9]+[.)])([[:space:]]|$)/ || $0 ~ /^[[:space:]]*(\*\*|__|```|~~~)/ || $0 ~ /^[[:space:]]*[*_]+[A-Za-z]+[*_]+:/ || $0 ~ /^(    |\t)/ {
-      print "the text is not one plain sentence; this line starts like a list, heading, bold label, quote or code: " $0
+      print "the text is not plain; this line starts like a list, heading, bold label, quote or code: " $0
       bad = 1; exit
     }
     { lines++ }
     END {
       if (bad) exit
       if (state < 2) print "the front matter is not closed"
-      else if (lines == 0 && packages > 0) print "it names a package but has no sentence"
-      else if (lines == 0 && empty_allowed != "yes") print "it is empty; a pull request adds one plain sentence"
+      else if (lines == 0 && packages > 0) print "it names a package but has no text"
+      else if (lines == 0 && empty_allowed != "yes") print "it is empty; a pull request adds a description of the change"
       else if (lines > 0 && packages == 0) print "it has text but names no package, so it releases nothing"
     }'
 }
 
 changeset_format() {
-  # changeset_format <base> <head>: every changeset a commit of <base>..<head> adds is one plain
-  # sentence (changeset_problem). The label format `- **Fix**: ...` of the old changelogs reached
+  # changeset_format <base> <head>: every changeset a commit of <base>..<head> adds is plain text
+  # (changeset_problem). The label format `- **Fix**: ...` of the old changelogs reached
   # a release as `- - **Fix**: ...` (proxy 2.107.85).
   local base=$1 head=$2 status=0 commit file problem
   while read -r commit; do
@@ -226,9 +227,9 @@ changeset_format() {
     done < <(changeset_files "$commit")
   done < <(git log --reverse --format=%H "$base..$head")
   if [ "$status" -ne 0 ]; then
-    echo "A changeset is the front matter naming the package with patch or minor, then one plain sentence a viewer understands."
+    echo "A changeset is the front matter naming the package with patch or minor, then a plain description a viewer understands: simple and as short as possible."
   else
-    echo "every changeset of the pull request is one plain sentence"
+    echo "every changeset of the pull request is plain text in one paragraph"
   fi
   return "$status"
 }
@@ -311,8 +312,9 @@ changesets_selftest() (
 
   # The format of what a pull request adds.
   local front='---\n"selftest": patch\n---\n\n'
-  expect pass "one plain sentence" accepts "${front}A film opens faster.\n"
-  expect pass "one sentence wrapped over two lines" accepts "${front}A film that the proxy\ncopies opens faster.\n"
+  expect pass "plain text" accepts "${front}A film opens faster.\n"
+  expect pass "two sentences in one paragraph" accepts "${front}A film opens faster. It also starts sooner.\n"
+  expect pass "text wrapped over two lines" accepts "${front}A film that the proxy\ncopies opens faster.\n"
   expect pass "a minor changeset" accepts '---\n"selftest": minor\n---\n\nA film opens faster.\n'
   expect fail "a label and a bullet" accepts "${front}- **Fix**: A film opens faster.\n"
   expect fail "a bullet" accepts "${front}- A film opens faster.\n"
@@ -327,7 +329,7 @@ changesets_selftest() (
   expect fail "an underscore label" accepts "${front}_Fix_: A film opens faster.\n"
   expect pass "a sentence that starts with a number and a unit" accepts "${front}2 films now open faster.\n"
   expect fail "two paragraphs" accepts "${front}A film opens faster.\n\nA film starts sooner.\n"
-  expect fail "a package and no sentence" accepts "${front}"
+  expect fail "a package and no text" accepts "${front}"
   expect fail "no front matter" accepts "A film opens faster.\n"
   expect fail "a front matter that is not closed" accepts '---\n"selftest": patch\n'
   expect fail "a sentence and no package" accepts '---\n---\n\nA film opens faster.\n'
@@ -341,9 +343,9 @@ changesets_selftest() (
   commit 2026-11-10T21:40:00+00:00 "fix(open): an old label #ttv-3"
   expect fail "the changeset check on a pull request with the old label" changeset_format origin/main HEAD
   git checkout -q -b good-format origin/main
-  note one-sentence "A film opens faster."
-  commit 2026-11-10T21:41:00+00:00 "fix(open): one sentence #ttv-3"
-  expect pass "the changeset check on a pull request with one sentence" changeset_format origin/main HEAD
+  note plain-text "A film opens faster."
+  commit 2026-11-10T21:41:00+00:00 "fix(open): plain text #ttv-3"
+  expect pass "the changeset check on a pull request with plain text" changeset_format origin/main HEAD
 
   # The self-test writes nothing into a repository that the environment points git at.
   git init -q "$scratch/foreign"

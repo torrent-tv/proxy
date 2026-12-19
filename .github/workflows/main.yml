@@ -353,7 +353,7 @@ jobs:
         # request is compared with the whole history of main.
         if: github.event_name == 'pull_request' && matrix.head
         run: bash scripts/check.sh copies origin/main "$HEAD_SHA"
-      - name: Changesets of the pull request are one plain sentence
+      - name: Changesets of the pull request are plain text without markers
         if: github.event_name == 'pull_request' && matrix.head
         run: bash scripts/check.sh changeset-format origin/main "$HEAD_SHA"
       - name: Commits do not change an existing changeset

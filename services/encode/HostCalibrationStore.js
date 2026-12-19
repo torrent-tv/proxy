@@ -9,18 +9,24 @@
  * one tarball) and every fingerprint part of its section equals the host's now
  * (`fingerprint.js`). A different build measures again, whatever the parts say,
  * and appends a record beside the earlier ones, so a person reads what an update
- * changed from two records.
+ * changed from two records. The premise holds for a published version only: a
+ * working tree with edits to calibration code reports the version of the last
+ * release and reuses a record an earlier build of that version made.
  *
  * WHAT IS KEPT: only a measurement that is a figure about the host and not about
  * the load of the moment it was read in, and only when it is complete. Contention,
- * copy speed, audio and start and stop are raw readings that moved 43-207 %
- * between two starts of one add-on host (2026-12-16 and 2026-12-19), and
- * tone-mapping support is a list the installed ffmpeg gives with no waiting:
- * they run on each start.
+ * copy speed, audio and start and stop are raw readings, not divided by the free
+ * share of the machine (design.md fact 6): between two starts of one add-on host
+ * (2026-12-16 and 2026-12-19) contention rose 69 %, copy speed 207 % and the audio
+ * total fell 43 %, while the figures that are divided moved 16 % to 26 % (design.md
+ * fact 7). They run on each start.
+ * Tone-mapping support is a list the installed ffmpeg gives with no waiting: it
+ * runs on each start as well.
  *
  * A file that cannot be trusted, or a record that fails its checks, is never
- * used: the start measures, and the log says what was wrong. Starting never
- * depends on this file. Nothing here locks or waits: a save reads the file
+ * used: the start measures, and the log says what was wrong. Text that comes from
+ * the file reaches a log line only as its logged form (`LOGGED_VALUE_MAX`).
+ * Starting never depends on this file. Nothing here locks or waits: a save reads the file
  * again, appends and renames a whole new file over it, so two starts at once
  * can lose one append and never produce a half file or a wrong figure.
  */
@@ -36,13 +42,58 @@ import { CALIBRATED_FAMILIES } from "./hwaccel.js";
  */
 export const RECORDS_KEPT = 20;
 
+/**
+ * The most characters one value of the file takes in a log line. Marked as
+ * chosen: the owner set no limit. It must hold whole every value a real host
+ * writes (the longest of the test fixture host, its x264 version text and its
+ * machine model, are 24 characters each in their logged form) and stop a value
+ * as long as the file from making a line as long as the file; the log is bounded
+ * only by its own rotation.
+ */
+export const LOGGED_VALUE_MAX = 128;
+
+/**
+ * The last millisecond a `Date` holds (ECMA-262, "Time Values and Time Range"):
+ * a record's time beyond it makes `new Date(measuredAt).toISOString()` throw.
+ */
+const LAST_DATE_MS = 8.64e15;
+
 const MILLISECONDS = Object.freeze({ day: 86_400_000, hour: 3_600_000, minute: 60_000, second: 1000 });
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isFigure = (value) => Number.isFinite(value) && value >= 0;
-const textOf = (value) => (value === undefined ? "absent" : String(value));
+// A part that changed: what the record says (file text, so its logged form) and
+// what the host says (its own text, as it is); either may be absent.
+const recordText = (value) => (value === undefined ? "absent" : logged(value));
+const hostText = (value) => (value === undefined ? "absent" : String(value));
 const figure = (value, digits) => (Number.isFinite(value) ? value.toFixed(digits) : "none");
 const change = (before, after) => `${before}->${after}`;
+
+/**
+ * A value that comes from the file, as a log line may carry it: its JSON text
+ * when that has at most `LOGGED_VALUE_MAX` characters, else the JSON text of the
+ * longest prefix of the value (of its JSON text, for a value that is not a
+ * string) with `...` after it that fits. Quotes escape a line break and a control
+ * character. A value JSON cannot write (`undefined`) is `missing`.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function logged(value) {
+  const whole = JSON.stringify(value);
+  if (whole === undefined) {
+    return "missing";
+  }
+  if (whole.length <= LOGGED_VALUE_MAX) {
+    return whole;
+  }
+  const text = typeof value === "string" ? value : whole;
+  let kept = Math.min(text.length, LOGGED_VALUE_MAX);
+  while (kept > 0 && JSON.stringify(`${text.slice(0, kept)}...`).length > LOGGED_VALUE_MAX) {
+    kept -= 1;
+  }
+  return JSON.stringify(`${text.slice(0, kept)}...`);
+}
 
 /**
  * What is wrong with a decode model's families, or null.
@@ -60,7 +111,7 @@ function decodeCostProblem(families) {
     }
     for (const term of ["pixelTerm", "bitrateTerm", "constantTerm"]) {
       if (!isFigure(families[family][term])) {
-        return `the ${term} of ${family} is ${JSON.stringify(families[family][term]) ?? "missing"}, not a number of at least 0`;
+        return `the ${term} of ${family} is ${logged(families[family][term])}, not a number of at least 0`;
       }
     }
   }
@@ -84,9 +135,9 @@ function calibrationProblem(modes) {
     if (!isObject(mode) || typeof mode.preset !== "string") {
       return "a mode has no preset";
     }
-    const name = `mode ${mode.preset}`;
+    const name = `mode ${logged(mode.preset)}`;
     if (!isFigure(mode.pixelsPerSec)) {
-      return `the speed of ${name} is ${JSON.stringify(mode.pixelsPerSec) ?? "missing"}, not a number of at least 0`;
+      return `the speed of ${name} is ${logged(mode.pixelsPerSec)}, not a number of at least 0`;
     }
     if (!Array.isArray(mode.bySize) || mode.bySize.length === 0) {
       return `${name} has no sizes`;
@@ -97,7 +148,7 @@ function calibrationProblem(modes) {
       }
     }
     if (mode.interpolationError !== null && !isFigure(mode.interpolationError)) {
-      return `the interpolation error of ${name} is ${JSON.stringify(mode.interpolationError) ?? "missing"}`;
+      return `the interpolation error of ${name} is ${logged(mode.interpolationError)}`;
     }
     const kbps = mode.segmentKbps;
     if (kbps !== null && !(isObject(kbps) && isFigure(kbps.averageKbps) && isFigure(kbps.peakKbps))) {
@@ -119,7 +170,7 @@ function decodeCostFigures(before, after) {
   const families = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   return families.map((family) => {
     const terms = (name, digits) => change(figure(before[family]?.[name], digits), figure(after[family]?.[name], digits));
-    return `${family} pixel ${terms("pixelTerm", 6)} bitrate ${terms("bitrateTerm", 6)} constant ${terms("constantTerm", 4)}`;
+    return `${logged(family)} pixel ${terms("pixelTerm", 6)} bitrate ${terms("bitrateTerm", 6)} constant ${terms("constantTerm", 4)}`;
   }).join("; ");
 }
 
@@ -140,7 +191,7 @@ function calibrationFigures(before, after) {
     const [was, now] = [sizeOf(earlier.get(preset)), sizeOf(later.get(preset))];
     const sizes = [...new Set([...now.keys(), ...was.keys()])];
     const percent = (mode) => (Number.isFinite(mode?.interpolationError) ? `${figure(mode.interpolationError * 100, 1)}%` : "none");
-    return `${preset} ${sizes.map((size) => `${size}=${change(figure(was.get(size), 1), figure(now.get(size), 1))}Mpx/s`).join(" ")} ` +
+    return `${logged(preset)} ${sizes.map((size) => `${size}=${change(figure(was.get(size), 1), figure(now.get(size), 1))}Mpx/s`).join(" ")} ` +
       `interpolation error ${change(percent(earlier.get(preset)), percent(later.get(preset)))}`;
   }).join("; ");
 }
@@ -194,8 +245,8 @@ function recordProblem(kind, record) {
   if (typeof record.proxyVersion !== "string" || record.proxyVersion === "") {
     return "has no proxy version";
   }
-  if (!(Number.isFinite(record.measuredAt) && record.measuredAt > 0)) {
-    return "has a time that is not a number above 0";
+  if (!(Number.isFinite(record.measuredAt) && record.measuredAt > 0 && record.measuredAt <= LAST_DATE_MS)) {
+    return `has a time that is not a number from 1 to ${LAST_DATE_MS}, the last millisecond a Date holds`;
   }
   if (!isFigure(record.measuredSeconds)) {
     return "has a duration that is not a number of at least 0";
@@ -226,6 +277,7 @@ function withoutBadRecords(sections) {
   }));
 }
 
+// The parts of a restored record equal the host's (`sameParts`), so this is the host's own text.
 const partsText = (parts) => Object.entries(parts).map(([name, value]) => `${name}=${value}`).join(" ");
 
 /**
@@ -350,7 +402,7 @@ export class HostCalibrationStore {
     );
     if (compared) {
       this.#logger.info(
-        `host calibration: ${label} compared with proxy v${compared.proxyVersion} of ${new Date(compared.measuredAt).toISOString()}: ` +
+        `host calibration: ${label} compared with proxy ${logged(compared.proxyVersion)} of ${new Date(compared.measuredAt).toISOString()}: ` +
         kind.figures(compared.results, results)
       );
     } else {
@@ -392,12 +444,12 @@ export class HostCalibrationStore {
       return firstBad >= 0 ? reasons : ["the file has no record for it"];
     }
     if (newest.proxyVersion !== this.#version) {
-      reasons.push(`the proxy version changed from ${newest.proxyVersion} to ${this.#version}`);
+      reasons.push(`the proxy version changed from ${logged(newest.proxyVersion)} to ${this.#version}`);
     }
     const names = [...new Set([...Object.keys(newest.parts), ...Object.keys(parts)])];
     const differing = names.filter((name) => newest.parts[name] !== parts[name]);
     if (differing.length > 0) {
-      reasons.push(`the host changed: ${differing.map((name) => `${name} (was ${textOf(newest.parts[name])}, now ${textOf(parts[name])})`).join(", ")}`);
+      reasons.push(`the host changed: ${differing.map((name) => `${logged(name)} (was ${recordText(newest.parts[name])}, now ${hostText(parts[name])})`).join(", ")}`);
     }
     return reasons;
   }
@@ -419,7 +471,7 @@ export class HostCalibrationStore {
     try {
       parsed = JSON.parse(text);
     } catch (error) {
-      return { invalid: `it does not parse (${error.message})` };
+      return { invalid: `it does not parse (${logged(error.message)})` };
     }
     if (!isObject(parsed)) {
       return { invalid: "it is not an object" };
@@ -429,7 +481,7 @@ export class HostCalibrationStore {
     }
     for (const [name, list] of Object.entries(parsed.sections)) {
       if (!Array.isArray(list)) {
-        return { invalid: `the section ${name} is not a list` };
+        return { invalid: `the section ${logged(name)} is not a list` };
       }
     }
     return { sections: parsed.sections };

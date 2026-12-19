@@ -923,8 +923,9 @@ run leaves every other run's work alone.
 
 ## Per-machine calibration and admission (roadmap item 97, step 14)
 
-At startup, `encode/calibration.js` qualifies every mode the proxy may select,
-including the software encoder kept for runtime fallback. Each mode uses the
+When a start measures it (below says when it does not), `encode/calibration.js`
+qualifies every mode the proxy may select, including the software encoder kept for
+runtime fallback. Each mode uses the
 production arguments on a generated test clip, and every segment must decode
 independently. `encode/fingerprint.js` keys the results to the FFmpeg and x264
 versions, CPU model and thread count for software, or FFmpeg version, device
@@ -934,8 +935,9 @@ the previous configuration.
 `encode/HostCalibrationStore.js` keeps the decode cost model and the calibration
 of each encoder kind between starts, in `host-calibration.json` of the state
 directory (nothing is read or written when the state directory is empty).
-`encode/measure-host.js` reads the fingerprint first and asks the store before it
-measures. A record is used when it was made by the same proxy version, byte for
+`encode/measure-host.js` reads the fingerprint after the encoder is detected and
+before the decode benchmark, and asks the store before it measures each of the two.
+A record is used when it was made by the same proxy version, byte for
 byte, and every fingerprint part of its section equals the host's now: for the
 decode cost `ffmpeg`, `cpu`, `machine` (the board's model from
 `/proc/device-tree/model`), `platform`, `threads` and, where fewer cores than the
@@ -950,8 +952,14 @@ from two records. A result is kept only when it is complete: a decode model that
 lacks a family, a calibration that is not assessed, has a refused mode or has no
 mode, an aborted measurement and a write that fails keep nothing and leave the
 file as it was. A file that does not parse, or a record that fails its checks, is
-not used. Contention, copy speed, audio, start and stop cost and tone-mapping
-support are raw readings of the moment and are measured on each start.
+not used. Contention, copy speed, audio and start and stop cost are raw readings of
+the moment, and tone-mapping support is a list ffmpeg gives with no waiting; all of
+them, and encoder detection, run on each start.
+
+A record is reused on the premise that one published proxy version is one commit
+and one tarball. A working tree with edits to calibration code reports the version
+of the last release, so it reuses a record that an earlier build of that version
+made; delete `host-calibration.json` to measure again.
 
 The log says what each kept section did: `host calibration: <label> restored from
 <file>: measured <time> by proxy v<version>, <age> ago, took <s>s then and is not
@@ -959,8 +967,11 @@ run now; <parts>`, or `will be measured because <reasons>` (no file, no record f
 the section, the file is invalid, no state directory, the proxy version changed,
 the host changed with each part named). After a measurement, `kept in <file> as
 record <n> of <m>` or `not kept because <reason>`, and `compared with proxy
-v<version> of <time>: <figures>` against the newest earlier record with the same
-parts, or that there is none.
+"<version>" of <time>: <figures>` against the newest earlier record with the same
+parts, or that there is none. Text that comes from the file (a record's version,
+part names and values, a parse error, a preset) is written in a line as its JSON
+text and cut after `LOGGED_VALUE_MAX` characters, so a value cannot start a line
+of its own or make one as long as the file.
 
 `encode/throughput.js` measures qualified modes at five frame sizes from
 256×144 through 3840×2160. Between measured sizes it interpolates and subtracts

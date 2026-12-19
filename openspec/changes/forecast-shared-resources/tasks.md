@@ -35,7 +35,11 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/viewer-requests-wait-estimate.test.js \
   test/no-torrent/viewer-requests-request-demand.test.js \
   test/no-torrent/viewer-forecast-parity.test.js \
-  test/no-torrent/composition-root-states-no-facts.test.js
+  test/no-torrent/composition-root-states-no-facts.test.js \
+  test/no-torrent/speed-reading-scope.test.js \
+  test/no-torrent/manager-surface.test.js \
+  test/no-torrent/readiness-browser-processing.test.js \
+  test/no-torrent/speculative-hold.test.js
 ```
 
 The first two files are new; the rest are the existing tests of the touched
@@ -149,6 +153,7 @@ Figures are the spec's; every expected number is hand-calculated in the test's c
 | AC-2 | The soundtrack ends first (1 s, 2 s) | scheduler and forecast; a job started later is handed the capacity |
 | AC-2 | Admission waits for a release (admitted 1 s, starts 2 s, ends 2.5 s) | scheduler (the room at each call), forecast with the soundtrack's live run, and with the same bytes as a prepared stretch; the figures that make the held piece's production hold the start (source arrival 0.5 s, reserve 1 s) give `holdingRun.memoryWaitSeconds` 0.5 (the spec's 1 s needs the picture's only piece to hold by its production, which a delivery of the same instant wins; see report) |
 | AC-2 | Memory only a foreign output could free | scheduler and forecast: `encoder-memory-release-unknown` with `{resource, term, trackId}`; `run-admission-forecast.test.js` through `ViewerRequests` |
+| AC-2 | A packets run holds the input ahead (pieces 0 and 1 from 0 s, 1 and 2 from 0.5 s, 2 from 1 s; soundtrack admitted at 1 s) | forecast: live packets run of three 4 MB pieces, soundtrack run of 3 MB, allowance 10 MB, nothing else held; a hold of one piece would give 0 s |
 | AC-2 | boundaries | room exactly the first piece admits at once, one byte less does not; the stretch is the pieces that fit; a request with a stated minimum; room unknown is `encoder-memory-unavailable`; a reservation is not given twice |
 | AC-2 | facts | `admissionOf` says `copyResource`, `heldBytes`, `minimumBytes`; `memoryOf()` says allowance and holdings and changes nothing; a live run's `heldBytes` is its own |
 | AC-3 | Measured together, used together, then alone (1 s, 1.64 s) | scheduler and forecast, scope order irrelevant, scope of another set not used, scope with a background run, rate 0 is infinity |

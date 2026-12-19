@@ -126,7 +126,7 @@ function heldServedFirstFragment({ served, held, bufferedAheadSeconds = 0, looka
 }
 
 test("a fragment served 16 ms earlier than its nominal bounds and held so by the page is held too",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = heldServedFirstFragment({ served: [[-16, 9984], [9984, 19984], [19984, 29984]],
       held: [{ start: 0, end: 9.984 }] });
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -135,7 +135,7 @@ test("a fragment served 16 ms earlier than its nominal bounds and held so by the
   });
 
 test("a fragment served 21 ms past its nominal bounds and held so by the page is held: the request for the next is the demand",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = heldServedFirstFragment({ served: [[21, 10021], [10021, 20021], [20021, 30021]],
       held: [{ start: 0.021, end: 10.021 }] });
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -143,7 +143,7 @@ test("a fragment served 21 ms past its nominal bounds and held so by the page is
     assert.equal(forecast.demand.jobs.chained, 1, "the released job is the required fragment, the rest of the stream chained after it");
   });
 
-test("a fragment served 16 ms short of its nominal end and held so by the page is held", { todo: "AC-1" }, () => {
+test("a fragment served 16 ms short of its nominal end and held so by the page is held", () => {
   const forecast = heldServedFirstFragment({ served: [[0, 9984], [9984, 19984], [19984, 29984]],
     held: [{ start: 0, end: 9.984 }] });
   assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -152,7 +152,7 @@ test("a fragment served 16 ms short of its nominal end and held so by the page i
 });
 
 test("a page range one float ulp short of the served end is still a held fragment, as for the continuity check",
-  { todo: "AC-1" }, () => {
+  () => {
     const piece = (start, end) => ({ timescale: 16000n, ranges: [{ start, end, frame: 672n }] });
     const track = { ...trackOf("video", { speed: 10, ready: [0, 1] }),
       clientRanges: [{ start: 0, end: 88.67299999999999 }],
@@ -172,7 +172,7 @@ test("a page range one float ulp short of the served end is still a held fragmen
   });
 
 test("a track with no reported ranges holds what its buffered seconds cover: 10 s buffered is the first fragment held",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]],
       held: null, bufferedAheadSeconds: 10 });
     assert.notEqual(forecast.reason, "request-release-unavailable");
@@ -188,7 +188,7 @@ test("a track with no reported ranges and nothing buffered holds nothing: a requ
   });
 
 test("a fragment ending within the seek tolerance of the position is still the one asked for: the request for it is released",
-  { todo: "AC-1" }, () => {
+  () => {
     const segments = [0, 1].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
       mediaRanges: servedMs(index * 10000, index * 10000 + 10000),
       sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
@@ -361,7 +361,7 @@ test("a forward limit of 300 s past a 120 s near window merges the tail up to 30
   });
 
 test("the merge edge and the gating edge are counted from the position, not from the start of the film",
-  { todo: "AC-4" }, () => {
+  () => {
     const merged = predictPlaybackReadiness(film(300, 40)).demand;
     assert.equal(merged.tail.mergedUntilSeconds, 340);
     assert.equal(merged.tail.gatedFromSeconds, 340);

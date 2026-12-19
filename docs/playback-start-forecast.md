@@ -124,10 +124,13 @@ limit are not scheduled as released: they are priced after the schedule's last
 delivery and named in `demand.futureDemand`, and the future control traffic is
 always named in `demand.unmodeled`. A stream whose next fragment the page
 reported no release for is not priced at all: the forecast is unavailable. Which
-fragment a stream asks for next is the forecast's own reading of what the page
-holds, not the page's raw ranges against the nominal fragment bounds. What the
-page did not
-report is never zero: no `requestDemand` or one the page says it lacks makes the
+fragment a stream asks for next is the first piece the forecast's own test does
+not count as held, the one test the schedule uses for the media the page already
+has: the piece's served ranges against the page's ranges read with the report's
+error and the seek tolerance (a track that reported no ranges holds what its
+buffered seconds cover). A piece past the near window has no served ranges
+placed and is read by its nominal bounds on the page's clock. What the page did
+not report is never zero: no `requestDemand` or one the page says it lacks makes the
 forecast unavailable (`request-demand-unavailable`), as do a contradictory
 capture (`request-demand-invalid`), more bytes received than the fragment holds
 (`request-demand-inconsistent`), a stream with no release fact

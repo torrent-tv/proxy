@@ -99,7 +99,7 @@ function film(random, { lookaheadSeconds = 120, tracks: trackCount = 1 + Math.fl
   };
 }
 
-test("a piece far ahead with no planned arrival is supplied at the measured rate, not left unknown", { todo: "AC-1" }, () => {
+test("a piece far ahead with no planned arrival is supplied at the measured rate, not left unknown", () => {
   const { input } = film(randomFrom(7), { tracks: 1 });
   input.sources[0].residence = [];
   const answer = predictPlaybackReadiness(input);

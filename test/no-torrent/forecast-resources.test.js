@@ -371,10 +371,9 @@ test("a file two outputs own frees only the range no other hold pins: the pictur
     { file: "f", first: 2 * MB, last: 6 * MB - 1, common: false, loading: false, pins: ["L1", "L2"] }] }) } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").productionCompleteSeconds, 2);
-  const video = stageOf(forecast, "video");
-  near(video.runAdmissionSeconds, 2, "asked at 1 s, admitted when `L2` frees S");
-  near(video.productionStartSeconds, 3);
-  near(video.productionCompleteSeconds, 3.5);
+  // The first required stage is piece 0, made by `L1` at 1 s; piece 1 is the new run's and holds the start.
+  assert.equal(forecast.holdingBy.segment, 1);
+  near(forecast.holdingBy.atSeconds, 3.5, "piece 1: asked at 1 s, admitted at 2 s when `L2` frees S, copied by 3 s, made at 3.5 s; admitted at 1 s it would be made at 2.5 s");
 });
 
 test("a prepared packets input is given back with its piece, not at the chain's end: the soundtrack is admitted at 0.5 s and made at 2 s, the picture's piece 1 at 3.5 s", { todo: "AC-2" }, async () => {
@@ -390,7 +389,9 @@ test("a prepared packets input is given back with its piece, not at the chain's 
   { filmSeconds: 2, pieceArrivals: { video: [0, 3] },
     resources: { memory: await memoryWithHeld(["source-audio"], { allowedBytes: 10 * MB, wholes: [{ hold: "p0", bytes: 4 * MB }] }) } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
-  near(stageOf(forecast, "video").productionCompleteSeconds, 3.5);
+  // The first required stage is piece 0, made at 0.5 s; piece 1 holds the start.
+  assert.equal(forecast.holdingBy.segment, 1);
+  near(forecast.holdingBy.atSeconds, 3.5, "piece 1: its source arrives at 3 s, made at 3.5 s");
   const audio = stageOf(forecast, "audio");
   near(audio.runAdmissionSeconds, 0.5);
   near(audio.productionCompleteSeconds, 2);

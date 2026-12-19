@@ -1832,18 +1832,13 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf, trac
       facts.runs.some(placed) || input.prepared.some(placed) || input.pendingMemory.some(placed)) break;
     candidate.stretch = terms;
     stretchBytes += candidate.copyBytes;
-    // The stretch is one range: the pieces it passes over, held by the page,
-    // made or with no work, are in it though they are no job of this run.
-    for (const passed of trackPieces) {
-      if (passed.startSeconds > pieces.at(-1).startSeconds && passed.startSeconds < start) pieces.push(passed);
-    }
     pieces.push(candidate.segment);
   }
   if (copied) {
     // Every range but the largest is copied before the answer; the largest, the
     // stretch of film, while the run opens: split for this run's own bytes,
     // which the container's common ranges can touch or leave out.
-    const split = splitOfRun(input, pieces, rangesOf);
+    const split = splitOfRun(input, [...pieces, ...passedOver(pieces, trackPieces)], rangesOf);
     if (!split) return NO_COPY_SPLIT;
     terms.headerCopySeconds = split.headerBytes / input.copyBytesPerSecond;
     terms.stretchCopySeconds = split.deferredBytes / input.copyBytesPerSecond;
@@ -1853,17 +1848,33 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf, trac
 
 /**
  * The pieces a run's stretch passes over: those of `candidates` between the
- * run's first piece and its last that the run does not hold itself, made or
- * with no work. The stretch is one range, so their bytes are the run's.
+ * run's first piece and its last that the run does not hold itself. In the
+ * tail they are pieces made, with no work, or held by a live run; the near
+ * window's run stops at a live piece, so there they are only made or with no
+ * work. The stretch is one range, so their bytes are the run's. `candidates`
+ * is sorted by start, so only the range between the run's first and last
+ * piece is scanned.
  *
  * @param {object[]} pieces - The run's pieces, in media order.
- * @param {object[] | undefined} candidates - The track's pieces.
+ * @param {object[] | undefined} candidates - The track's pieces, in media order.
  * @returns {object[]}
  */
 function passedOver(pieces, candidates) {
+  if (pieces.length < 2 || !candidates) return [];
   const from = pieces[0].startSeconds;
   const to = pieces.at(-1).startSeconds;
-  return (candidates ?? []).filter(piece => piece.startSeconds > from && piece.startSeconds < to && !pieces.includes(piece));
+  let low = 0;
+  let high = candidates.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (candidates[middle].startSeconds > from) high = middle;
+    else low = middle + 1;
+  }
+  const passed = [];
+  for (let at = low; at < candidates.length && candidates[at].startSeconds < to; at += 1) {
+    if (!pieces.includes(candidates[at])) passed.push(candidates[at]);
+  }
+  return passed;
 }
 
 /**

@@ -104,13 +104,17 @@ export function runningSetKey(outputs) {
  *   ledger at the snapshot and its rule (`services/encode/memory-ledger.js`); null where nobody states it.
  * @param {Map<string, number>} params.copyCapacity - Bytes per second of each copy resource.
  * @returns {{ unavailable: { reason: string, resource: string, term: string, chainId?: string, outputs?: string[] } | null,
- *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, maxMachineShare: number | null },
+ *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, effectiveSeconds: number,
+ *     intrinsicSeconds: number, maxMachineShare: number | null },
  *   penaltyMeasured: boolean }} `penaltyMeasured`: every penalty an interval used was measured.
  */
 export function scheduleResources({ chains, processor, service, memory, copyCapacity }) {
   const states = chains.map((chain, order) => ({ ...chain, order, node: null, done: false, finishedAt: null }));
   const byId = new Map(states.map(state => [state.id, state]));
-  const summary = { intervals: 0, effectiveIntervals: 0, intrinsicIntervals: 0, maxMachineShare: null };
+  // Intervals of each model, and how long each served: a count says how many
+  // events there were, not for how long a model served the processor.
+  const summary = { intervals: 0, effectiveIntervals: 0, intrinsicIntervals: 0, effectiveSeconds: 0, intrinsicSeconds: 0,
+    maxMachineShare: null };
   let penaltyMeasured = true;
   /** The memory's ledger now: the snapshot's, as each admission and release the rule answered left it. */
   let ledger = memory?.ledger ?? null;
@@ -272,9 +276,12 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     const span = next - t;
     if (span > 0) {
       summary.intervals += 1;
-      if (rates.model === "effective") summary.effectiveIntervals += 1;
-      else if (rates.model === "intrinsic") {
+      if (rates.model === "effective") {
+        summary.effectiveIntervals += 1;
+        summary.effectiveSeconds += span;
+      } else if (rates.model === "intrinsic") {
         summary.intrinsicIntervals += 1;
+        summary.intrinsicSeconds += span;
         summary.maxMachineShare = Math.max(summary.maxMachineShare ?? 0, rates.machineShare);
       }
     }

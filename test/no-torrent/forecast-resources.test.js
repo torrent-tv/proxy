@@ -558,7 +558,7 @@ test("a forecast input with no resource facts is unavailable, not a free machine
 // AC-1, AC-2: design 4.7.8 items 1-2 and 4.6 item 1. Two live runs of the picture are two chains of its output, both started at the snapshot.
 const RUNS_ALIVE = { count: 3, by: { 1: { penalty: 1.25, measured: true } } };
 
-test("two runs of one output alive both produce from 0 s: 1 s and 2 s of work at 0.8x then alone at 2x end at 1.25 s and 1.75 s, not 1.25 s and 3.75 s", { todo: "AC-1 AC-2" }, () => {
+test("two runs of one output alive both produce from 0 s: 1 s and 2 s of work at 0.8x then alone at 2x end at 1.25 s and 1.75 s, not 1.25 s and 3.75 s", () => {
   // Rule 4.6 item 1: speed = 1 / (p x (Σc + B)) with the chains active. Run A (piece 0) and run B (piece 1) are active from 0 s, cost 0.5 each, penalty
   // 1.25 for one other job, no background: 1 / (1.25 x 1) = 0.8x. A's 1 s of work ends at 1 / 0.8 = 1.25 s, with 2 running. B has done 1.25 x 0.8 = 1 s of
   // its 2 s; alone its cost is 0.5: 1 s at 1 / 0.5 = 2x is 0.5 s, so B ends at 1.75 s, with 1 running. The start waits for
@@ -643,7 +643,7 @@ test("a hold by a piece of the window says it is the window's, with its run and 
 });
 
 // AC-L: design 4.6 item 6. Seconds of the schedule by the model that served the processor.
-test("the processor's seconds are told by model: 1 s effective, then 0.64 s intrinsic", { todo: "AC-L" }, () => {
+test("the processor's seconds are told by model: 1 s effective, then 0.64 s intrinsic", () => {
   // The figures of "a rate measured with both running is used unchanged": 1.28 s of work each at the measured 1.28x take 1 s (effective); the picture's
   // other 1.28 s alone at 1 / 0.5 = 2x take 0.64 s (intrinsic).
   const forecast = forecastOf(measuredScene({ scope: ["audio", "video"] }));

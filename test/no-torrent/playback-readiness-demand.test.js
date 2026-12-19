@@ -521,6 +521,60 @@ test("no page range contains the start of the held test's fragment: the shortfal
     assert.equal(requiredOf(forecast).heldShortBySeconds, null);
   });
 
+/** Fragments of 10 s of 10 bytes, produced, served on their nominal bounds; the page holds `ranges`. */
+function passedFragments({ count, ranges, requested, position = 0, produced = true }) {
+  const segments = Array.from({ length: count }, (_, index) => ({ index, startSeconds: index * 10,
+    endSeconds: index * 10 + 10, mediaRanges: servedMs(index * 10000, index * 10000 + 10000),
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] }));
+  const track = { ...trackOf("video", { speed: produced ? 10 : 1, ready: produced ? segments.map(segment => segment.index) : [] }),
+    segments, clientRanges: ranges, segmentSizesBytes: new Map(segments.map(segment => [segment.index, 10])) };
+  return predictPlaybackReadiness(input([track], demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", requested, 500) },
+    open: [request(segmentPath("sv", requested), { releasedAgeMs: 500 })] }), [outputFacts("sv")]),
+  // An unproduced fragment is the case where the start waits for production: on a fast link (8 000 bit/s, 10 ms
+  // for a fragment) the delivery follows it so closely that the production's own distance from the page's end counts.
+  { durationSeconds: count * 10, lookaheadSeconds: count * 10, positionSeconds: position,
+    ...(produced ? {} : { linkReadings: [{ at: NOW, value: 8000 }] }) }));
+}
+
+test("a page range 0.104 s short of the fragment the loader passed is no hole: the loader's fragment is the one job and the start is priced",
+  { todo: "AC-6" }, () => {
+    const forecast = passedFragments({ count: 2, ranges: [{ start: 0, end: 9.896 }], requested: 1 });
+    assert.notEqual(forecast.reason, "media-continuity-unavailable");
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.unavailableDemand, undefined);
+    assert.equal(Number.isFinite(forecast.delaySeconds), true, "the start is priced");
+    assert.equal(forecast.demand.jobs.released, 1, "fragment 1");
+    assert.equal(forecast.demand.jobs.chained, 0, "fragment 0 is no job");
+  });
+
+test("a page range 0.104 s short of the fragment the loader passed prices the start as a page that holds that fragment whole does",
+  { todo: "AC-6" }, () => {
+    const short = passedFragments({ count: 2, ranges: [{ start: 0, end: 9.896 }], requested: 1, produced: false });
+    const whole = passedFragments({ count: 2, ranges: [{ start: 0, end: 10 }], requested: 1, produced: false });
+    assert.equal(whole.delaySeconds > 0, true, "the unproduced fragment 1 holds the start");
+    // The page's ranges are read with the report's 3 µs error, so the two agree to far less than the 0.104 s gap.
+    assert.ok(Math.abs(short.delaySeconds - whole.delaySeconds) < 1e-4, `${short.delaySeconds} against ${whole.delaySeconds}`);
+  });
+
+test("the served ranges of every fragment the loader passed join what the page holds: two passed fragments leave no hole before the third",
+  { todo: "AC-6" }, () => {
+    const forecast = passedFragments({ count: 3, ranges: [{ start: 0, end: 9.896 }], requested: 2 });
+    assert.notEqual(forecast.reason, "media-continuity-unavailable");
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.demand.jobs.released, 1, "fragment 2");
+    assert.equal(forecast.demand.jobs.chained, 0, "fragments 0 and 1 are no jobs");
+  });
+
+test("a fragment ending within the seek tolerance of the position is still priced when the loader is past it: the passed fragment after it is held",
+  { todo: "AC-6" }, () => {
+    const forecast = passedFragments({ count: 3, ranges: [], requested: 2, position: 10.033 });
+    assert.notEqual(forecast.reason, "media-continuity-unavailable");
+    assert.notEqual(forecast.reason, "request-release-unavailable");
+    assert.equal(forecast.demand.jobs.released + forecast.demand.jobs.chained, 2,
+      "the boundary fragment 0 and the loader's fragment 2; fragment 1, passed, is no job");
+  });
+
 test("the page's range reaching the served end of the held test's fragment leaves no shortfall to report", { todo: "AC-6" },
   () => {
     const forecast = heldServedFirstFragment({ served: [[0, 10000], [10000, 20000], [20000, 30000]],
@@ -638,20 +692,22 @@ test("an open control request whose size the cut closed list lost is unavailable
   assert.equal(forecast.unavailableDemand.closedCut, 26);
 });
 
-test("two progress polls in flight are two competing jobs: the fragment, released between them, is delivered at 2 s", { todo: "AC-7" },
+test("two progress polls in flight are two competing jobs started by release time: poll 1 s, video fragment 2 s, poll 3 s, then the audio fragment released after them at 4 s", { todo: "AC-7" },
   () => {
     const path = "/api/transcode-sessions/sv/progress?generation=1";
-    const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
+    const forecast = predictPlaybackReadiness(input(
+      [trackOf("video", { speed: 1, ready: [0] }), trackOf("audio", { speed: 10, ready: [0] })],
       demandOf(demandReport({
-        streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        streams: { video: stream("FRAG_LOADING", 0, 1000), audio: stream("FRAG_LOADING", 0, 300) },
         open: [request(path, { attempt: 2, link: "control", releasedAgeMs: 1200 }),
           request(path, { attempt: 3, link: "control", releasedAgeMs: 700 }),
-          request(segmentPath("sv", 0), { releasedAgeMs: 1000 })],
+          request(segmentPath("sv", 0), { releasedAgeMs: 1000 }), request(segmentPath("sa", 0), { releasedAgeMs: 300 })],
         closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 3000 })]
-      }), [outputFacts("sv")])));
+      }), [outputFacts("sv"), outputFacts("sa")])));
     assert.notEqual(forecast.reason, "request-demand-invalid");
-    assert.deepEqual(deliveries(forecast), [["video", 2]], "poll 1 s, fragment 2 s (poll 3 s)");
-    assert.equal(forecast.demand.jobs.released, 3);
+    assert.deepEqual(deliveries(forecast), [["video", 2], ["audio", 4]],
+      "poll 1 s, video 2 s, poll 3 s: the audio fragment, released last, waits for both polls");
+    assert.equal(forecast.demand.jobs.released, 4);
     assert.deepEqual(forecast.demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
   });
 

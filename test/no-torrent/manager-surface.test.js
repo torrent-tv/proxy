@@ -41,6 +41,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { Output } from "../../services/encode/output/Output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
+import { priceByProjection } from "./support/viewer-forecast.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROXY = path.join(HERE, "..", "..");
@@ -175,6 +176,7 @@ test("a projected encoder rate remains numeric while progress marks its capture 
   fakeSession(manager);
   manager.encodeRuns.speedReadingsOf = () => [];
   manager.encodeCost.projectedSpeedOf = () => 1.75;
+  priceByProjection(manager);
 
   const progress = await manager.viewerRequests.getSessionProgress(SESSION_ID, "viewer-one");
   const capture = progress.playbackReadiness.inputCaptures.encoder[0].capture;

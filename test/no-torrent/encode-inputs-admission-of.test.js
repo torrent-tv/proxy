@@ -88,10 +88,11 @@ async function withDeferredCopyRunning(rigged, from, to) {
   await until(() => rigged.gate.waiting.length > 0, "the stretch's read, asked for once the answer is given");
 }
 
-test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", () => {
+test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", { todo: "AC-2" }, () => {
   const { inputs } = rig();
   const { copySplitAt, ...stated } = inputs.admissionOf(picture);
-  assert.deepEqual(stated, { path: null, copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] });
+  assert.deepEqual(stated, { path: null, copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [],
+    copyResource: "torrent-thread-reads" });
   assert.equal(typeof copySplitAt, "function", "the split is asked for, run by run");
 });
 
@@ -193,13 +194,13 @@ test("the stretch bound never exceeds the memory encoder inputs may hold", async
   assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, 60, "100 bytes by the copy, 60 by memory");
 });
 
-test("a stretch whose deferred copy is running lists what is left of its copy", async () => {
+test("a stretch whose deferred copy is running lists what is left of its copy and the bytes it holds", { todo: "AC-2" }, async () => {
   const rigged = rig({ open: { seconds: 0.1, measured: true } });
   await withMeasuredRate(rigged);
   await withDeferredCopyRunning(rigged, 20, 40);
   rigged.clock.at += 30;
-  assert.deepEqual(rigged.inputs.admissionOf(picture).prepared, [{ from: 20, to: 28, copyRemainingMs: 60 }],
-    "90 bytes of stretch at 1 byte/ms, 30 ms ago begun");
+  assert.deepEqual(rigged.inputs.admissionOf(picture).prepared, [{ from: 20, to: 28, copyRemainingMs: 60, heldBytes: 100 }],
+    "90 bytes of stretch at 1 byte/ms, 30 ms ago begun; with the header of 10 bytes the input holds 100");
   rigged.inputs.forget(picture);
 });
 
@@ -242,12 +243,13 @@ test("a stretch of another output is not listed", async () => {
   rigged.inputs.forget(picture);
 });
 
-test("a request refused for memory is listed as waiting, and leaves the list when memory comes", async () => {
+test("a request refused for memory is listed as waiting with the least it could run on, and leaves the list when memory comes", { todo: "AC-2" }, async () => {
   let allowed = 5;
   const rigged = rig({ allowance: () => allowed });
   assert.equal(rigged.inputs.take(picture, 0, 3), null);
   await pump();
-  assert.deepEqual(rigged.inputs.admissionOf(picture).pendingMemory, [{ from: 0, to: 3 }]);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).pendingMemory, [{ from: 0, to: 3, minimumBytes: 20 }],
+    "one piece of 10 bytes and the header of 10");
   assert.deepEqual(rigged.inputs.admissionOf(picture).prepared, [], "it is not a prepared stretch");
   allowed = 10_000;
   rigged.inputs.allow(allowed);
@@ -369,4 +371,35 @@ test("a whole file opened from disk has no split: nothing is copied", async () =
   assert.equal(rigged.inputs.admissionOf(picture).path, "original-file");
   assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 0, last: 9 }]), null);
   input.release();
+});
+
+test("every copy reads through the torrent thread, which is the one copy resource the forecast shares", { todo: "AC-2" }, async () => {
+  const rigged = rig();
+  assert.equal(rigged.inputs.admissionOf(picture).copyResource, "torrent-thread-reads", "before any input");
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).copyResource, "torrent-thread-reads", "with a copied input");
+  assert.equal(rigged.inputs.admissionOf({ outputKey: "other" }).copyResource, "torrent-thread-reads", "for any output");
+  input.release();
+});
+
+test("the allowance and what is held are read as they are: held bytes appear while an input is held and leave when it is released", { todo: "AC-2" }, async () => {
+  const rigged = rig({ allowance: () => 10_000 });
+  assert.equal(typeof rigged.inputs.memoryOf, "function", "the inputs cannot say what memory they hold");
+  assert.deepEqual(rigged.inputs.memoryOf(), { allowedBytes: 0, heldBytes: 0 }, "no allowance has been given yet");
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.memoryOf(), { allowedBytes: 10_000, heldBytes: 20 }, "header 10 and piece 10");
+  assert.equal(rigged.inputs.memoryOf().heldBytes, rigged.inputs.held());
+  input.release();
+  assert.equal(rigged.inputs.memoryOf().heldBytes, 0);
+});
+
+test("reading the memory creates no request, prepares nothing, reserves nothing and logs nothing", { todo: "AC-2" }, async () => {
+  const { inputs, lines, resolutions } = rig();
+  assert.equal(typeof inputs.memoryOf, "function", "the inputs cannot say what memory they hold");
+  inputs.memoryOf();
+  await pump();
+  assert.equal(resolutions(), 0);
+  assert.equal(inputs.held(), 0);
+  assert.equal(inputs.wanted(), 0);
+  assert.deepEqual(lines, []);
 });

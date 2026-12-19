@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { predictPlaybackReadiness } from "../../services/viewer/playback-readiness.js";
-import { CAPTURE, demandReport, initPath, outputFacts, playlistPath, request, segmentPath, stream }
+import { CAPTURE, demandReport, initPath, outputFacts, playlistPath, request, segmentPath, stream, withResourceFacts }
   from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
 
@@ -35,7 +35,7 @@ function trackOf(id, { speed, ready = [] } = {}) {
 
 /** The forecast input of the stated scenarios: one or two tracks over the 80 bit/s link. */
 function input(tracks, demand, overrides = {}) {
-  return {
+  return withResourceFacts({
     now: NOW,
     positionSeconds: 0,
     durationSeconds: 10,
@@ -49,7 +49,7 @@ function input(tracks, demand, overrides = {}) {
     linkReadings: [{ at: NOW, value: 80 }],
     ...(demand === undefined ? {} : { requestDemand: demand }),
     ...overrides
-  };
+  });
 }
 
 /** The forecast's `requestDemand`: the page's report and the proxy's facts per track, in track order. */

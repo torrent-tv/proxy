@@ -280,7 +280,8 @@ Written by the proxy while a viewer's session opens (torrent-tv/meta#520).
   decode model priced the source; `<s> s per second, measured on this file` means an observation of this file did;
   `unpriced: <reason>` means nothing did, and every size reads `=unpriced`.
 - `transcode "<file>": no output suits this viewer — <reason>`: for a host that is calibrated and cannot price the decode,
-  the reason is `this machine has no measurement of decoding` (the host has no decode model for the codec) or
+  the reason is `this machine has no measurement of decoding` (the host has no decode model: its H.264 calibration clips did not fit,
+every other codec being priced as H.264, or it was started without transcoding) or
   `the source's decoding cost is unknown: it states no <size, frame rate, bitrate>` (the file lacks the figure the model is
   priced on). The viewer is then sent to another proxy (`no-capacity`).
 

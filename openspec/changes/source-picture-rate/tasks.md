@@ -66,8 +66,8 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
       `container-media-info`, `track-start-record-mp4`, `mp4-fragmented-local`, `concurrent-cost`,
       `local-encoding-data`, `output-speed`, `encode-plan-road`, `playback-declarations`,
       `encode-cost`, `quality-offer`, `quality-variants`, `prediction-per-mode`, `effective-speed`.
-   3. Out of scope, with the reason: `OutputOpening.js` (it only hands `missingDecodeInputs` of the
-      file to `decideOutputFormat`; the refusal it turns into 409 `no-capacity` is covered by
+   3. Out of scope, with the reason: `OutputOpening.js` (it only hands `file.missingDecode` to
+      `decideOutputFormat`; the refusal it turns into 409 `no-capacity` is covered by
       `viewer-requests-admission` and is unchanged); the MPEG-PS, MPEG-TS, AVI, ASF and ffprobe
       readers (no change); the browser and the server (no change); a source with no rate anywhere
       read from block time stamps (out of scope of the change).
@@ -120,7 +120,7 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
       `sourceDecodeCharacteristics`). Boundary: `benchmark` null stays `sustainable: true`;
       `benchmark` `[]` stays `sustainable: false` with no reason. (a) `decideOutputFormat` reads the
       missing names from `source.missingDecode`, beside `source.decode`; `OutputOpening` fills it
-      with `missingDecodeInputs(file.media)`. (a) `missingDecodeInputs` is exported by `SourceFile.js`.
+      with `file.missingDecode`, a `SourceFile` getter over `missingDecodeInputs(this.media)`. (a) `missingDecodeInputs` is exported by `SourceFile.js`.
    6. AC-7 positive: the plan line ends ` mpeg2video/ac3 picture 720x480 at 23.976 fps`; the
       encode-choice line says `decoding priced from the startup model at 8.29 Mpx/s and 7.60 Mbit/s`.
       Negative: ` picture 720x480, frame rate not stated`; no `picture` with no video track; `decoding
@@ -148,21 +148,22 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
 
 ## 2. Code (implementer)
 
-- [ ] 2.1 `services/media/container/MatroskaContainer.js`: one function `pictureRateOf(track,
+- [x] 2.1 `services/media/container/MatroskaContainer.js`: one function `pictureRateOf(track,
   fields)` beside `trackFrom` (design, "Matroska"), called in `readTracks` for video tracks after
   the H.264/HEVC branch (`:658-666`).
-- [ ] 2.2 `services/media/container/Mp4Container.js`: one `trex` reading used by `readTracks`
+- [x] 2.2 `services/media/container/Mp4Container.js`: one `trex` reading used by `readTracks`
   (`:847-868`) and `fragmentTracks` (`:1027-1032`); the rate of design, "Fragmented MP4".
-- [ ] 2.3 `services/media/SourceFile.js`: `missingDecodeInputs`; `sourceDecodeCharacteristics`
+- [x] 2.3 `services/media/SourceFile.js`: `missingDecodeInputs`; `sourceDecodeCharacteristics`
   uses it.
-- [ ] 2.4 `services/encode/hwaccel.js` `canSustainOutput` (`:1298-1335`): the `unpriced` answer and
+- [x] 2.4 `services/encode/hwaccel.js` `canSustainOutput` (`:1298-1335`): the `unpriced` answer and
   the `missingDecode` parameter; its JSDoc.
-- [ ] 2.5 `services/encode/quality/output-format.js` (`:168-179`, `:259`, `:312-319`) and
-  `services/encode/quality/EncodeCost.js` (`#speedOnThisMachine` `:219`, `#benchmarkSpeedOf`
-  `:411`, the encode-choice line `:1302-1305`): pass `missingDecode`, keep the reason, the log
-  text.
-- [ ] 2.6 `services/media/playback-planner.js` (`:661-669`): the plan line after `videoFacts`.
-- [ ] 2.7 `docs/container-architecture.md` ("Source declarations and indexing": a paragraph on
+- [x] 2.5 `services/encode/quality/output-format.js` (`:168-179`, `:259`, `:312-319`) and
+  `services/encode/quality/EncodeCost.js` (`chooseEncodeBudget` and the encode-choice line): pass
+  `missingDecode`, keep the reason, the log text; `#speedOnThisMachine` and `#benchmarkSpeedOf`
+  read only `speed` and pass none. `services/encode/OutputOpening.js`: `missingDecode:
+  file.missingDecode`.
+- [x] 2.6 `services/media/playback-planner.js` (`:661-669`): the plan line after `videoFacts`.
+- [x] 2.7 `docs/container-architecture.md` ("Source declarations and indexing": a paragraph on
   the picture rate per reader, the table of design), `docs/logs.md` (the two lines and the refusal
   reasons), `.changeset/fix-ttv-520-source-picture-rate.md` (patch, plain short description).
 

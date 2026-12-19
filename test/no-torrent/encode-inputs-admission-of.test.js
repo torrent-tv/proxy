@@ -29,22 +29,25 @@ const picture = { outputKey: "picture" };
  * gated moves it one millisecond per byte, so the measured copy rate is 1
  * byte/ms; a gated read waits until the test lets it go.
  */
-function rig({ singleRange = false, twoSources = false, allowance = () => 10_000, open = null, wholeFile = false, capacity = () => null } = {}) {
+function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, ranges = null, twoSources = false, allowance = () => 10_000, open = null,
+  wholeFile = false, capacity = () => null } = {}) {
   const clock = { at: 0 };
   const gate = { on: false, waiting: [] };
   const lines = [];
   let resolved = 0;
-  const rangesOf = (from, to) => singleRange ? [[from * 10, to * 10 + 9]] : [[from * 10, to * 10 + 9], HEADER];
-  const sourceOf = (fileIndex, ranges, from) => ({ sourceKey: "film", fileIndex, timeShiftSeconds: 0,
-    input: { original: true, from, fileLength: FILE_LENGTH, ranges, selections: [{ track: { type: "video" }, index: 0 }] } });
+  const rangesOf = (from, to) => ranges ?? [[from * 10, to * 10 + 9], HEADER];
+  // `common`: the ranges the container states of the layout, for the first source; a second source states `secondCommon`, or none when null.
+  const sourceOf = (fileIndex, sourceRanges, from) => ({ sourceKey: "film", fileIndex, timeShiftSeconds: 0,
+    input: { original: true, from, fileLength, ranges: sourceRanges, selections: [{ track: { type: "video" }, index: 0 }],
+      ...(common && (fileIndex === 0 || secondCommon) ? { commonRanges: fileIndex === 0 ? common : secondCommon } : {}) } });
   const inputs = new EncodeInputs({ matroskaIdOf,
     resolve: async (_output, from, to) => {
       resolved += 1;
       return { kind: "result", sources: [sourceOf(0, rangesOf(from, to), from),
         ...(twoSources ? [sourceOf(1, [[1100, 1199]], from)] : [])] };
     },
-    heldRanges: async () => [[0, FILE_LENGTH - 1]],
-    openWholeFile: wholeFile ? async () => ({ length: FILE_LENGTH, release: async () => {}, stream: () => null }) : null,
+    heldRanges: async () => [[0, fileLength - 1]],
+    openWholeFile: wholeFile ? async () => ({ length: fileLength, release: async () => {}, stream: () => null }) : null,
     readRanges: (_source, ranges) => {
       const buffers = ranges.map(([start, end]) => Buffer.alloc(end - start + 1));
       if (!gate.on) {
@@ -85,10 +88,11 @@ async function withDeferredCopyRunning(rigged, from, to) {
   await until(() => rigged.gate.waiting.length > 0, "the stretch's read, asked for once the answer is given");
 }
 
-test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", () => {
+test("an output with no resolved input reports no path, no figure and no stretch, and lists nothing", { todo: "AC-3" }, () => {
   const { inputs } = rig();
-  assert.deepEqual(inputs.admissionOf(picture), { path: null, headerBytes: null, singleRange: null,
-    copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] });
+  const { copySplitAt, ...stated } = inputs.admissionOf(picture);
+  assert.deepEqual(stated, { path: null, copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] });
+  assert.equal(typeof copySplitAt, "function", "the split is asked for, run by run");
 });
 
 test("reading the admission creates no request, prepares nothing, reserves nothing and logs nothing", async () => {
@@ -134,32 +138,30 @@ test("a prepared packets input has no end: the run that takes it reads packets o
   inputs.forget(picture);
 });
 
-test("a copied input with several ranges names the bytes copied before the answer: all but the largest", async () => {
-  const rigged = rig();
+test("a copied input's split names the bytes copied before the answer: all its ranges but the largest", { todo: "AC-3" }, async () => {
+  const rigged = rig({ common: [HEADER] });
   const input = await admitted(rigged.inputs, picture, 0, 0);
   const admission = rigged.inputs.admissionOf(picture);
   assert.equal(admission.path, "original-copy");
-  assert.equal(admission.singleRange, false);
-  assert.equal(admission.headerBytes, 10, "the header range of ten bytes; the stretch of film is copied after the answer");
+  assert.deepEqual(admission.copySplitAt([{ sourceId: "film:0", first: 0, last: 9 }]),
+    { headerBytes: 10, deferredBytes: 10, singleRange: false }, "the header range of ten bytes; the stretch of film is copied after the answer");
   input.release();
 });
 
-test("a copied input with one range per source has no deferral and no header", async () => {
-  const rigged = rig({ singleRange: true });
+test("a stretch the common range touches is one range: all of it is copied before the answer", { todo: "AC-3" }, async () => {
+  const rigged = rig({ common: [HEADER] });
   const input = await admitted(rigged.inputs, picture, 0, 0);
-  const admission = rigged.inputs.admissionOf(picture);
-  assert.equal(admission.path, "original-copy");
-  assert.equal(admission.singleRange, true);
-  assert.equal(admission.headerBytes, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 995, last: 1009 }]),
+    { headerBytes: 15, deferredBytes: 0, singleRange: true });
   input.release();
 });
 
-test("a copied input is not a single range while any of its sources has several", async () => {
-  const rigged = rig({ twoSources: true });
+test("a split is not a single range while any of its sources has several", { todo: "AC-3" }, async () => {
+  const rigged = rig({ common: [HEADER], twoSources: true });
   const input = await admitted(rigged.inputs, picture, 0, 0);
-  const admission = rigged.inputs.admissionOf(picture);
-  assert.equal(admission.singleRange, false);
-  assert.equal(admission.headerBytes, 10, "the header of the first source; the second has one range, its stretch");
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt([
+    { sourceId: "film:0", first: 0, last: 9 }, { sourceId: "film:1", first: 1100, last: 1199 }]),
+  { headerBytes: 110, deferredBytes: 10, singleRange: false }, "the first source's header, the second's whole stretch");
   input.release();
 });
 
@@ -284,5 +286,87 @@ test("an input with no deferred range has no deferred start, and its copy is set
   assert.equal(input.deferredStartedAt, null);
   await input.whole;
   assert.equal(input.copySettled, true);
+  input.release();
+});
+
+// The container's common ranges are the same for every start; the split of a
+// run is its own stretch against them (design 3.2.1). A film of 6 000 000 bytes
+// whose header and index are the first 1 000 000 and whose tail is 500 000.
+const LAYOUT = [[0, 999_999], [5_500_000, 5_999_999]];
+const layoutRig = (options = {}) => rig({ common: LAYOUT, fileLength: 6_000_000, allowance: () => 10_000_000,
+  ranges: [[0, 999_999], [2_000_000, 3_999_999], [5_500_000, 5_999_999]], ...options });
+const own = (first, last) => [{ sourceId: "film:0", first, last }];
+
+test("the split of a run in the middle of the film: the common ranges outside its stretch before the answer, the stretch after", { todo: "AC-3" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(own(2_000_000, 3_999_999)),
+    { headerBytes: 1_500_000, deferredBytes: 2_000_000, singleRange: false });
+  input.release();
+});
+
+test("the split of a run at the film's start merges the header into its stretch, which then is the largest", { todo: "AC-3" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.deepEqual(rigged.inputs.admissionOf(picture).copySplitAt(own(500_000, 2_499_999)),
+    { headerBytes: 500_000, deferredBytes: 2_500_000, singleRange: false });
+  input.release();
+});
+
+test("with no input resolved for the output, there is no split", { todo: "AC-3" }, () => {
+  const { inputs } = layoutRig();
+  assert.equal(inputs.admissionOf(picture).copySplitAt(own(2_000_000, 3_999_999)), null);
+});
+
+test("an input whose sources state no common ranges has no split: the layout is not known", { todo: "AC-3" }, async () => {
+  const rigged = rig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 0, last: 9 }]), null);
+  input.release();
+});
+
+test("a stretch naming a source the input does not read has no split", { todo: "AC-3" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:9", first: 0, last: 9 }]), null);
+  input.release();
+});
+
+test("a packet input has no split: nothing is copied", { todo: "AC-3" }, async () => {
+  const packetSource = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
+    track: { type: "video", codecId: "vp8", width: 64, height: 64 },
+    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  }] } };
+  const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    changed: () => {}, failed: (_output, error) => { throw error; } });
+  inputs.take(picture, 3, 3);
+  await pump();
+  assert.equal(inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 0, last: 1 }]), null);
+  inputs.forget(picture);
+});
+
+test("asking for a split creates no request, reserves nothing and logs nothing", { todo: "AC-3" }, async () => {
+  const rigged = layoutRig();
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  const before = [rigged.inputs.held(), rigged.inputs.wanted(), rigged.resolutions(), rigged.lines.length];
+  rigged.inputs.admissionOf(picture).copySplitAt(own(2_000_000, 3_999_999));
+  await pump();
+  assert.deepEqual([rigged.inputs.held(), rigged.inputs.wanted(), rigged.resolutions(), rigged.lines.length], before);
+  input.release();
+});
+
+test("an input any of whose sources states no common ranges has no split, for the others too", { todo: "AC-3" }, async () => {
+  const rigged = rig({ common: [HEADER], secondCommon: null, twoSources: true });
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 0, last: 9 }]), null);
+  input.release();
+});
+
+test("a whole file opened from disk has no split: nothing is copied", { todo: "AC-3" }, async () => {
+  const rigged = rig({ common: [HEADER], wholeFile: true });
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).path, "original-file");
+  assert.equal(rigged.inputs.admissionOf(picture).copySplitAt([{ sourceId: "film:0", first: 0, last: 9 }]), null);
   input.release();
 });

@@ -12,7 +12,7 @@ export function packetRunFacts(overrides = {}) {
   return {
     openSeconds: 0,
     runs: [],
-    input: { path: "packets", headerBytes: null, singleRange: null, copyBytesPerSecond: null,
+    input: { path: "packets", copySplitAt: null, copyBytesPerSecond: null,
       stretchBytes: null, prepared: [], pendingMemory: [] },
     ...overrides
   };

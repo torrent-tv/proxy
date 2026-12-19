@@ -1484,7 +1484,7 @@ export class ViewerRequests {
       measurement.held = null;
       return;
     }
-    const key = `${holding.kind}:${holding.track}:${holding.segment}`;
+    const key = `${holding.stage}:${holding.kind}:${holding.track}:${holding.segment}`;
     const delay = Number.isFinite(forecast.delaySeconds) ? forecast.delaySeconds : null;
     const said = measurement.held;
     if (said && said.key === key && (delay === null || said.delay === null || Math.abs(delay - said.delay) < 1 ||
@@ -1499,10 +1499,18 @@ export class ViewerRequests {
     });
     logger.info(`playback held ${session.id} consumer=${consumerId}: delay ${seconds(delay)}s by ` +
       (holding.kind === "position-not-held" ? "the position, which nothing buffered covers" :
-        `the ${holding.kind} of ${holding.track} #${holding.segment} in ${seconds(holding.atSeconds)}s against ` +
+        // A hold by the tail is said as the tail's, from its first piece not
+        // made, never as a piece of the window (torrent-tv/meta#257 round 3).
+        (holding.stage === "tail"
+          ? `the ${holding.kind} of the tail of ${holding.track}${holding.segment === null ? "" : ` from #${holding.segment}`}`
+          : `the ${holding.kind} of ${holding.track} #${holding.segment}`) + ` in ${seconds(holding.atSeconds)}s against ` +
         `${seconds(holding.aheadSeconds)}s of media before it${holding.requiresSource ? ", its input still downloading" : ""}` +
         (Number.isFinite(holding.sourceArrivalSeconds) ? ` until ${seconds(holding.sourceArrivalSeconds)}s by ` +
           (holding.sourcePlanned ? "the torrent's queues" : "the measured download rate") : "")) +
+      (holding.kind === "production" && forecast.holdingTail ? `; tail work ${seconds(forecast.holdingTail.work)}s from ` +
+        `${seconds(forecast.holdingTail.productionStart)}s to ${seconds(forecast.holdingTail.finishedAt)}s; processor ` +
+        `${forecast.holdingTail.processorModel} ${seconds(forecast.holdingTail.processorSpeed)}x with ` +
+        `${forecast.holdingTail.runningOutputs ?? "?"} running; background ${forecast.holdingTail.background.join(", ") || "none"}` : "") +
       (holding.kind === "production" && forecast.holdingRun ? `; run ${forecast.holdingRun.state} admitted at ` +
         `${seconds(forecast.holdingRun.admissionSeconds)}s, header copy ${seconds(forecast.holdingRun.headerCopySeconds)}s, ` +
         `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` +

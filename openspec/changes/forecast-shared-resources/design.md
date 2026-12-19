@@ -269,10 +269,13 @@ subtracts bytes itself.
       min(capacityBytes ?? Infinity, allowedBytes − held)`, with no trim. On
       admission the missing ranges become parts cut at the claim's common
       ranges, every part overlapping the claim's ranges gains the pin `hold`,
-      and the claim's files join `ownedFiles`. `copy.headerBytes` is the
-      missing bytes outside each file's largest range and
-      `copy.deferredBytes` those inside it, the split `copySplitOf` makes
-      (`OriginalInput.js:257–262`) of what the copy reads (fact 5).
+      and the claim's files join `ownedFiles`. `copySplitOf`
+      (`OriginalInput.js:257–262`) applied to each file's claim ranges (not to
+      the missing ranges alone) decides which bytes are read before the answer:
+      `copy.deferredBytes` is the missing bytes inside the largest claim range
+      when the file's claim has two or more ranges, `copy.headerBytes` every
+      other missing byte; a file's claim of one range defers nothing, as
+      `copySplitOf` gives (fact 5).
    3. `releaseHold`: removes `hold` from `wholes` (its bytes freed) and from
       every part's pins; a part left with no pin and not loading is discarded,
       its bytes freed, unless it is common and its file is in `ownedFiles`
@@ -412,7 +415,10 @@ it yielded last):
    instant, with no other admission between (the packets exchange of
    §4.7.4.5). Then, and again after every release, the scheduler calls
    `choose` with `fits(hold, claim)`: the `chargedBytes` (and `copy`) that
-   `memory.admit` answers on the current ledger, or null, committing nothing.
+   `memory.admit` answers on the current ledger, or null, committing nothing
+   except one thing: a `whole` claim it refuses keeps its trim, so the
+   scheduler keeps the trimmed ledger of a `{ ledger, refused: true }` answer,
+   as `#hold` trims before it refuses (`EncodeInputs.js:703–704`).
    A non-null answer is granted (`granted = value`); when it names a `claim`,
    the scheduler commits `memory.admit(ledger, hold, claim)` and keeps the new
    ledger. An answer without a claim takes no memory.

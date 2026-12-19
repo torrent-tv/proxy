@@ -75,7 +75,8 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   const lines = [];
   Date.now = () => 1_800_000_000_000;
   logger.info = message => lines.push(String(message));
-  const { manager, store, cleanup } = managerWithOwnStore();
+  // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
+  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 } });
   t.after(() => { Date.now = previousNow; logger.info = originalInfo; cleanup(); });
   manager.lookaheadSeconds = 120;
   const session = fakeSession(manager);

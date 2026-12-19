@@ -27,7 +27,8 @@ const EMPTY = { bytes: 0, elapsedMs: 0, operations: 0, samples: [] };
 
 /** A manager whose one video output stands at the start of a file held whole. */
 function wired(t, id) {
-  const built = managerWithOwnStore();
+  // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
+  const built = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 } });
   t.after(built.cleanup);
   const parts = built.manager;
   t.after(() => clearInterval(parts.cleanupTimer));

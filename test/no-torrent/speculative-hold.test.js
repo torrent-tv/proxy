@@ -28,7 +28,9 @@ function wired(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), "speculative-hold-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const told = [];
+  // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
   const parts = managerWithOwnStore({
+    startStopCost: { firstByteWaitSec: 0 },
     segmentStore: new SegmentStore({ root }),
     setSpeculativeHold: (held, because) => { told.push({ held, because }); }
   }).manager;

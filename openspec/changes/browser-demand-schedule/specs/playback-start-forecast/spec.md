@@ -85,7 +85,7 @@ request SHALL be its size less its `receivedBytes`.
 
 #### Scenario: Contradictory captures (AC-2)
 - **GIVEN** two open entries with one `id`, or an `id` both open and closed, or
-  two open requests of one method and path
+  two open media, init or playlist requests of one method and path
 - **THEN** the forecast is unavailable with reason `request-demand-invalid`
 - **GIVEN** an open request whose `receivedBytes` exceeds the fragment's size
 - **THEN** it is unavailable with reason `request-demand-inconsistent`
@@ -253,9 +253,12 @@ With no `forwardLimitSeconds` the whole tail SHALL be named and not merged.
 
 The forecast result SHALL carry `demand`: the number of jobs per release class,
 the init alternative and size per track, the playback-gated future demand with
-its media second, what is unmodeled and why, and the tail merge edge. The
-readiness log line SHALL carry it and SHALL be rewritten when the demand changes.
-`Viewer` SHALL log each request's first appearance and its outcome once.
+its media second, what is unmodeled and why, the tail merge edge, the sizes of
+the page's lists and what the page cut, for each track the fragment taken as the
+stream's next with who named it and the held test's reading, and the identical
+open requests. The readiness log line SHALL carry it and SHALL be rewritten when
+the demand changes. `Viewer` SHALL log each request's first appearance and its
+outcome once, and the closed records of the first used report of an epoch.
 
 #### Scenario: Demand in the readiness line (AC-4)
 - **GIVEN** a forecast with one released and one gated job
@@ -265,3 +268,122 @@ readiness log line SHALL carry it and SHALL be rewritten when the demand changes
 - **GIVEN** two reports with the same open request
 - **THEN** one `opened` line; the next report with the request in `closed`
   `cancelled` gives one `closed` line
+
+### Requirement: The page's loader names the fragment a stream loads
+
+The fragment a stream is loading SHALL be the one the page names: the index of
+its open media request of the current viewing, else the `sn` of a stream that is
+`FRAG_LOADING`, `PARSING` or `PARSED`. The forecast's held test SHALL name the
+fragment only for a stream the page names none for. A fragment the page names
+SHALL be pending whatever the held test says, and the stream's fragments below it
+SHALL NOT be pending. When the open request and the stream's `sn` name different
+fragments the forecast SHALL be unavailable with `request-release-unavailable`,
+detail `loader-disagrees`, naming both.
+
+#### Scenario: The loader is one fragment ahead of the held test (AC-6)
+- **GIVEN** one required video track with fragments 0, 1 and 2, each 10 bytes and
+  produced; the held test counts fragment 0 as not held (the page's range ends 0.1 s
+  short of its served end); the stream is `FRAG_LOADING` with `sn` 1 and has an
+  open request for fragment 1 released at −0.5 s with 0 bytes received
+- **THEN** fragment 1 is the required fragment, named by the page; fragment 0 is not
+  scheduled; fragment 1 is delivered at 1 s and fragment 2, chained after it, at 2 s
+  (not `request-release-unavailable` for fragment 0); `demand.required` has `index` 1,
+  `source` `page`, `heldTestIndex` 0 and `heldShortBySeconds` 0.1
+
+#### Scenario: A named fragment is pending though the held test says held (AC-6)
+- **GIVEN** fragment 1 lies inside the page's ranges, the stream is `FRAG_LOADING`
+  with `sn` 1 and an open request for it with 5 bytes received
+- **THEN** the job is 40 bits and is delivered at 0.5 s (it is not dropped as held)
+
+#### Scenario: The loader has received the fragment (AC-6)
+- **GIVEN** the stream is `PARSED` with `sn` 1 and no open request
+- **THEN** fragment 1 has no link work (`completed`) and fragment 2 is delivered at 1 s
+
+#### Scenario: Loading with no open request (AC-6)
+- **GIVEN** the stream is `FRAG_LOADING` with `sn` 1, `releasedAgeMs` 500 and no open
+  media request
+- **THEN** fragment 1 is released at −0.5 s and is delivered at 1 s
+
+#### Scenario: The page contradicts itself (AC-6)
+- **GIVEN** the stream is `FRAG_LOADING` with `sn` 2 and the open media request is
+  for fragment 1
+- **THEN** the forecast is unavailable with `request-release-unavailable`, detail
+  `loader-disagrees`, `pageSn` 2 and `openIndex` 1; neither is chosen
+
+#### Scenario: A stream the page names nothing for (AC-6)
+- **GIVEN** the stream is `IDLE`, the page holds 0 s ahead (below the 30 s limit) and
+  the held test names fragment 1
+- **THEN** fragment 1 is released at 0 s and delivered at 1 s, and `demand.required`
+  says `source` `held-test`
+
+### Requirement: A cut of the page's history is not an invalidity
+
+The page SHALL state what it left out per list (`cut.open`, `cut.closed`,
+`cut.identity`). A cut of `open` or of the identity map SHALL make the forecast
+unavailable with `request-demand-invalid`, detail `open-cut` or `identity-cut`.
+A cut of `closed` SHALL NOT; it SHALL be named in `demand.report` and, where a
+size was to come from a `closed` record that is missing, in the reason that names
+the size. A report with no `cut` SHALL be dropped as malformed.
+
+#### Scenario: A closed cut is not an invalidity (AC-5)
+- **GIVEN** the audio-at-1 s, video-at-10 s case of AC-1 and `cut` of
+  `{ open: 0, closed: 26, identity: false }`
+- **THEN** the audio is delivered at 2 s and the video at 11 s, and `demand.report.cut.closed`
+  is 26
+
+#### Scenario: An open cut is invalid (AC-5)
+- **GIVEN** `cut.open` 1 with 64 entries in `open`
+- **THEN** the forecast is unavailable with `request-demand-invalid`, detail `open-cut`,
+  `entries` 64 and `cut` 1
+
+#### Scenario: An identity cut is invalid (AC-5)
+- **GIVEN** `cut.identity` true
+- **THEN** the forecast is unavailable with `request-demand-invalid`, detail `identity-cut`
+
+#### Scenario: A size lost to the cut is named (AC-5)
+- **GIVEN** an open control request, no completed request of its route in `closed`,
+  and `cut.closed` 26
+- **THEN** the forecast is unavailable with `competing-demand-size-unavailable`,
+  naming `closedCut` 26
+
+#### Scenario: A report with the earlier flag only (AC-5)
+- **GIVEN** a report with `truncated` and no `cut`
+- **THEN** `Viewer` drops it and logs `dropped reason=invalid` once
+
+### Requirement: Identical control requests in flight together are two requests
+
+Two open requests of one method and path of kind control, probe or other SHALL
+each be a competing job with its own release and received bytes, each of the size
+of the newest completed request of the route, and SHALL be named in the result.
+Two open media, init or playlist requests of one method and path SHALL remain
+invalid.
+
+#### Scenario: Two progress polls in flight (AC-7)
+- **GIVEN** a fragment ready at 0 s released at −1 s, and two open
+  `GET …/progress?generation=1` of 10 bytes each (the newest completed size of the
+  route), `#1` released at −1.2 s and `#2` at −0.7 s
+- **THEN** the capture is valid; poll `#1` is delivered at 1 s, the fragment at 2 s
+  and poll `#2` at 3 s; `demand.overlap` names the route with 2 open
+
+#### Scenario: Two media requests of one path (AC-7)
+- **GIVEN** two open `GET` requests of one segment path
+- **THEN** the forecast is unavailable with `request-demand-invalid`, detail `open-route-twice`
+
+### Requirement: The first report's closed records are logged
+
+`Viewer` SHALL log each `closed` record of the first used report of an epoch once,
+each line ending with `closedAgeMs`, from a memory of logged ids that clearing the
+stored report does not reset; later reports log only ids new to the memory.
+
+#### Scenario: First report of an epoch (AC-8)
+- **GIVEN** the first used report of an epoch with 3 closed records
+- **THEN** 3 `closed` lines, each with `outcome`, `bytes` and `closedAgeMs`; the next
+  report that repeats them logs none
+
+#### Scenario: Dropped and resumed (AC-8)
+- **GIVEN** a report dropped as malformed between two used reports of one epoch
+- **THEN** the second logs only the ids the first did not
+
+#### Scenario: A new epoch (AC-8)
+- **GIVEN** a report of a new epoch
+- **THEN** its closed records are logged as a first report's

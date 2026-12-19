@@ -111,9 +111,12 @@ requestDemand: {
   snapshotAt: number,               // = appendSnapshotAt: ages below are at this moment, page clock
   forwardLimitSeconds: number|null, // Hls#maxBufferLength, the figure both stream controllers gate on
   streams: { video: Stream|null, audio: Stream|null },   // from Hls#inFlightFragments (main, audio)
-  open:   Request[],                // requests with no outcome yet, at most MAX_ENTRIES
+  open:   Request[],                // requests with no outcome yet, at most MAX_ENTRIES (the first opened)
   closed: Request[],                // outcomes in the last 30 s (SAMPLE_WINDOW_MS), at most MAX_ENTRIES
-  truncated: boolean                // MAX_ENTRIES cut something: the capture is invalid for scheduling
+                                    // (the ones closed most recently), in the order opened
+  cut: { open: integer, closed: integer, identity: boolean }
+                                    // what the page left out for want of room (§14 D1): entries dropped from
+                                    // `open`, from `closed`, and whether an `id` could repeat
 }
 | { available: false, reason: "http-transport" | "no-player" }
 
@@ -135,22 +138,27 @@ Request = { id: string,            // `${method} ${path without consumer} #${att
 Caps (`MAX_ENTRIES` 64, path 200 characters, `id` 240 characters) are chosen
 validation bounds with no measured basis, named constants in both repositories
 (`server` `request-demand.js`, proxy `request-demand.js`) and marked chosen;
-they change together. `SAMPLE_WINDOW_MS` (30 000 ms) is the page's existing
+they change together. A cap decides only how much is sent, never whether the
+report is valid: what a cut means to the schedule is §5 ("What a cut means"). `SAMPLE_WINDOW_MS` (30 000 ms) is the page's existing
 sample window (`append-service.js`, `fragment-service.js`).
 
 Rules (identity and cancellation):
 
 1. `id` is unique within a report. A repeat of a request (same method and
-   path) is a new `attempt` and a new `id`; the earlier attempt is in `closed`
-   with its outcome. Two entries with the same `id`, an `open` entry that is
-   also in `closed`, or two open entries of one method+path make the capture
-   invalid (`request-demand-invalid`).
+   path) is a new `attempt` and a new `id`; a repeat of a media, init or playlist
+   request is made after the earlier attempt ended and it is in `closed` with its
+   outcome. Two entries with the same `id`, an `open` entry that is also in
+   `closed`, or two open media, init or playlist entries of one method+path make
+   the capture invalid (`request-demand-invalid`). Two open entries of one
+   method+path of any other kind (control, probe, other) are two requests the
+   page's independent loops made at once, each its own job (§14 D3).
 2. A request replaced on a new connection (`TransportReplacedError`, loader
    `load()` again) closes the old attempt as `replaced` and opens the next.
    An abort closes it as `cancelled` at the abort, before any later request.
 3. The snapshot replaces the previous one; it is not cumulative. `closed` is
    the page's evidence that a request ended; its sizes are the measured size
-   source for control requests (§7).
+   source for control requests (§7). It is history: a cut of it is counted in
+   `cut.closed` and does not invalidate the capture (§14 D1).
 4. Ages are on the page clock and are interpreted only with the capture they
    come with (same `epoch`, newer `captureRevision`), exactly as the buffered
    ranges (`bufferCapture.validity`); nothing subtracts two hosts' clocks.
@@ -162,15 +170,22 @@ Rules (identity and cancellation):
    object or `undefined`.
 2. `Viewer.js`: new `requestDemandSnapshot(value)` beside
    `appendServiceSnapshot` (L84) validating every field of §3 (types, ranges,
-   caps, rule 1) and returning `{ available: true, … }`,
+   caps, rule 1; `cut.open` and `cut.closed` are safe integers of at least 0 and
+   `cut.identity` a boolean; a report without `cut`, one that carries only the
+   earlier `truncated`, is malformed: no compatibility with the earlier contract)
+   and returning `{ available: true, … }`,
    `{ available: false, reason }` (page said so) or `null` (malformed); stored
    in `netReport.requestDemand` and `netReport.requestDemandReceivedAt` **only
    when `useCapture`** holds, preserved when `stale || staleCapture`, else
    cleared — the same three-way rule as `bufferedRanges` (L709). It is not
    cumulative, so no monotonicity check. `Viewer.js` logs the edges of the set:
    `request demand <session> consumer=<id>: opened <id> releasedAgeMs=<n>` for
-   an `id` new since the previous capture, `closed <id> outcome=<o>
-   bytes=<n>` for one that left `open` (from `closed`), once each.
+   an `id` new since the previous used report, `closed <id> outcome=<o>
+   bytes=<n> closedAgeMs=<n>` for one new in `closed`, once each. The memory of
+   what was logged is the ids of the last used report and its `epoch`, kept
+   apart from the stored report so that clearing the stored report does not
+   make the next one log its closed records again; the first used report of an
+   epoch logs its `closed` records too (§14 L).
 3. `ViewerRequests.#forecast` (the `tracks.push` at L1034 and the `input` at
    L1113): add `input.requestDemand = { capture, report, receivedAtAgeMs,
    outputs }` where `capture` is the `bufferCapture` record used for the
@@ -207,9 +222,38 @@ export function demandOfPath(path, outputs)       // { kind, trackIndex, index, 
 net-report,release,fragment-far}`; the URL grammar has one owner (the proxy).
 Kinds: `media`, `init`, `playlist`, `probe`, `control`, `other`.
 
-**Release classes** of a media job of stream `s`, segment `k` (the next
-required fragment of the stream not held by the page). `k` per track is the
-first segment, other than one ending within the player's seek tolerance of the
+**Release classes** of a media job of stream `s`, segment `k` (the next fragment
+the stream loads).
+
+*Who owns `k` (field amendment 2026-12-19, §14 D2).* The fragment a stream is
+loading is the page's fact: the hls.js stream controller decides it from its own
+buffer, and the page reports it (`streams[s].state` and `sn`, and the open media
+request of the current viewing). The forecast's held test (below) is a second
+reading of the same fact, made on another clock from ranges and tolerances that
+copy hls.js's finder; the field shows the two disagree (§14 D2). So `k` is read
+from the page when the page names a fragment, and from the held test only when it
+names none:
+
+1. An open media request of the stream at the current generation names `k` (its
+   index). When `streams[s].state` is `FRAG_LOADING` with an `sn` that is not that
+   index, the page contradicts itself: `request-release-unavailable`, detail
+   `loader-disagrees` with `pageSn` and `openIndex`; neither is chosen.
+2. With no such request, `FRAG_LOADING` with an `sn` names `k = sn`
+   (released at the stream's `releasedAgeMs`), and `PARSING` or `PARSED` with an
+   `sn` names `k = sn`, received in full (`delivered`).
+3. Any other state names no fragment (`IDLE`, `WAITING_LEVEL`, `STOPPED`, ...):
+   `k` is the forecast's held-test reading, below, and the result says so
+   (`source: "held-test"`, §8).
+4. A fragment the page names is pending whatever the held test says of it (it is
+   on the link, with its remaining bytes), and a fragment of the stream with an
+   index below it is not pending: the loader passed it, the stream asks in order
+   and holds one request. The schedule loop skips such pieces as it skips held
+   ones, and `predictPlaybackReadiness` takes the page's `k` before the loop,
+   from one pure function of `request-demand.js` that `demandJobsOf` also uses,
+   so the two never read the report twice.
+
+*The held-test reading* (used when the page names none, and always computed so the
+log can show both). `k` per track is the first segment, other than one ending within the player's seek tolerance of the
 position, that the forecast's own held test does not count as held: the one
 predicate the schedule loop uses (`playback-readiness.js`, placed
 `segment.ranges` from `mediaRanges` against the widened `heldRanges`, with
@@ -230,16 +274,18 @@ position, while the schedule loop still prices that piece. Tail pieces are read
 in seconds on the page's clock (`fromSeconds`), as the schedule loop keeps them,
 never rescaled to the forecast's unit (coordinator amendments 2026-12-19, review
 rounds 1-3 of proxy#109; round 3 corrected the coordinator's round-2 reading of
-the boundary piece):
+the boundary piece). Whether the held-test reading agrees with the fragment hls.js
+asks for after an `IDLE` stream is not measured: assumption A8, with its line
+(§8 `demand.required`).
 
 | Class | Condition (page fact → proxy reading) | Release time |
 |---|---|---|
-| `released` | an `open` request for (`s`, `k`) at the current generation | `−releasedAge` (report receipt basis, §11 A3), start no earlier than 0 |
-| `chained` | `streams[s].state` ∈ {`FRAG_LOADING` of an earlier fragment, `PARSING`, `PARSED`}: the stream's previous request is not buffered | the previous job's `completionAt` (#260's processing end), as `trackFreeAt` does today |
+| `released` | an `open` request for (`s`, `k`) at the current generation, or `FRAG_LOADING` with `sn` = `k` (rule 2 above) | `−releasedAge` (report receipt basis, §11 A3), start no earlier than 0 |
+| `chained` | every job of the stream after its first: the stream's previous request is not yet buffered (the first job is never `chained`: the page names it, rules 1-3 above) | the previous job's `completionAt` (#260's processing end), as `trackFreeAt` does today |
 | `now` | `IDLE` and `forwardSeconds(s) < forwardLimitSeconds` | 0 (the stream asks as soon as the report is read) |
 | `gated` | `IDLE` and `forwardSeconds(s) ≥ forwardLimitSeconds` | none: it waits for playback; **named** `playback-gated-release`, not in the queue |
 | `dependency` | `WAITING_LEVEL`: an open `playlist` request of the output exists | after that request's completion |
-| `unknown` | `STOPPED`, `ERROR`, `ENDED`, `OTHER`, `WAITING_LEVEL` with no open playlist, no `forwardLimitSeconds`, no report, or an `open` entry of `s` that does not match `k` | none; reason named |
+| `unknown` | `STOPPED`, `ERROR`, `ENDED`, `OTHER`, `WAITING_LEVEL` with no open playlist, no `forwardLimitSeconds`, no report, or `loader-disagrees` (rule 1 above) | none; reason named |
 
 `forwardSeconds(s)` = `contiguousEnd(clientRanges(s), at) − position` (the
 proxy's exact media time, `media-time.js`); hls.js's `maxBufferHole` tolerance
@@ -272,6 +318,26 @@ reason and `unavailableDemand: { id, kind, track }`. Future competing demand
 scheduled and it is always named, whether or not a competing request is open,
 `summary.unmodeled: [{ kind: "control-future",
 reason: "release-by-timer-not-reported" }]`.
+
+**What a cut means (field amendment 2026-12-19, §14 D1).** The page says what it
+left out per list (`cut`, §3). The capture is invalid only for a cut of what the
+schedule needs: `cut.open > 0` (an open request may be missing) is
+`request-demand-invalid` with detail `open-cut`, `entries` (the length of `open`)
+and `cut`; `cut.identity` (an `id` may repeat) is `request-demand-invalid` with
+detail `identity-cut`. `cut.closed > 0` is history trimmed: the proxy reads
+`closed` only to check that ids are unique, which a cut cannot break, and to take
+the newest completed size of a control route (below), which a cut can only
+remove, so the capture stays valid and `summary.report.cut` says it (§8). A
+competing request whose size would come from a `closed` record that is not
+there is `competing-demand-size-unavailable`, named with `closedCut` when
+`cut.closed > 0`, so the field reading says why.
+
+**Identical open requests (§14 D3).** Two open entries of one method+path of kind
+`control`, `probe` or `other` are two requests, each its own competing job with
+its own release and `receivedBytes`, and each of the size of the newest completed
+request of the route. They are named in `summary.overlap`. Two open media, init
+or playlist entries of one method+path remain invalid (§3 rule 1); two open media
+requests of one stream remain `two-media-open-on-stream` (A1).
 
 **A report that is not used.** When `Viewer` drops a report's `requestDemand`
 (malformed, or its epoch differs from the capture's), it logs one line on the
@@ -371,10 +437,28 @@ demand: {
   init: [{ track, alternative, bytes, readyAtSeconds }],
   futureDemand: [{ kind: "playback-gated-release", track, fromSeconds }],
   unmodeled: [{ kind, reason, track? }],
-  tail: { mergedUntilSeconds, gatedFromSeconds }
+  tail: { mergedUntilSeconds, gatedFromSeconds },
+  // field amendment 2026-12-19 (§14):
+  report: { open, closed, cut: { open, closed, identity } },   // sizes of the lists used, and what the page cut
+  required: [{ track, index, source: "page" | "held-test", state, sn, heldTestIndex, heldShortBySeconds }],
+  overlap: [{ kind, route, open }]     // identical open requests of one route: kind and `method path`, how many
 }
-unavailableDemand?: { id?, kind, track, state?, segment? }
+unavailableDemand?: { id?, kind, track, state?, segment?, sn?, openIndex?, heldTestIndex?, detail?, entries?, cut?,
+                      closedCut? }
 ```
+
+`required` has one row per track the viewer needs: `index` is the fragment the
+schedule treats as the stream's next (null when the page holds the rest),
+`source` says who named it (§5), `state` and `sn` are the page's stream as
+reported (null when it reported none), `heldTestIndex` is the held-test reading,
+always computed, and `heldShortBySeconds` is, when `source` is `page` and
+`heldTestIndex` is below `index`, how far the page's range that contains the
+start of the held-test piece ends short of that piece's served end, in seconds
+(null when no range contains the start, or when the two agree). It is the
+measurement D2 lacked: the held test said "not held" for a fragment the loader had
+already passed, and the line now gives the gap. `request-release-unavailable`
+names `state`, `sn`, `openIndex` and `heldTestIndex` besides `segment`, so the
+line says at once which of the page's and the held test's readings it stopped on.
 
 New reasons: `request-demand-unavailable` (no report / page says
 `available:false`), `request-demand-invalid`, `request-demand-inconsistent`,
@@ -383,7 +467,9 @@ New reasons: `request-demand-unavailable` (no report / page says
 
 Log: the existing `playback readiness` line (`ViewerRequests` L1225) carries
 `demand` (jobs per class, init alternative per track, unmodeled, tail merge
-edge); it is rewritten on a demand fingerprint change. `Viewer.js` logs the
+edge, and since the field amendment `report`, `required` and `overlap`); it is
+rewritten on a demand fingerprint change, and the fingerprint includes `cut`, each
+`required` row's `index` and `source`, and `overlap`. `Viewer.js` logs the
 open/closed edges (§4.2). A field reading therefore joins page release
 (`FRAG_LOADING` of `?waitTrace=1`, `id` = method + path + attempt) to the
 proxy's `http-start`/response lines by path and attempt, and shows per forecast
@@ -425,6 +511,15 @@ of these classes; the `test` plan stage runs none (this stage ran none).
 | 4 | `playback-readiness-demand.test.js` | merge when the limit justifies it, `gated` named, `unknown` → `request-release-unavailable`, near/tail order | local + CI |
 | 4 | existing files above | migrated fixtures (a shared `support/request-demand.js` helper builds an all-`released` demand for existing inputs); results unchanged | local + CI |
 | 4 | CI | `Required checks` green on the proxy PR; published by the release App | CI only |
+| 5 | `request-demand.test.js` | `requestDemandSnapshot`: `cut` required (absent, or `truncated` alone, gives null), counts safe integers of at least 0, `identity` boolean; `demandJobsOf`: `cut.closed` 26 with a whole `open` is not invalid and `summary.report.cut.closed` is 26; `cut.open` 1 gives `request-demand-invalid` detail `open-cut` with `entries` and `cut`; `cut.identity` gives detail `identity-cut`; an open control request with no completed record of its route and `cut.closed` 26 gives `competing-demand-size-unavailable` naming `closedCut`; the existing test at L118 (`truncated: true`) migrated | local + CI |
+| 5 | `viewer-report-request-demand.test.js` | `Viewer` keeps a report with a `closed` cut and drops one without `cut` (`dropped reason=invalid`) | local + CI |
+| 5 | `playback-readiness-demand.test.js` | AC-1's deliveries (audio 2 s, video 11 s) with `cut.closed` 26 | local + CI |
+| 6 | `request-demand.test.js` | the loader's fragment (rules 1-3 of §5): `FRAG_LOADING` with `sn` and an open request; `PARSING`/`PARSED` with `sn` (delivered); `FRAG_LOADING` with `sn` and no open request; `sn` null with an open request; an open request and a different `sn` gives `request-release-unavailable` detail `loader-disagrees` with `pageSn` and `openIndex`; `IDLE` names none (`source: "held-test"`); the migrated cases that expected `request-release-unavailable` for an open request one ahead of `k` | local + CI |
+| 6 | `playback-readiness-demand.test.js` | spec scenarios "The loader is one fragment ahead of the held test" (segment 1 delivered at 1 s, segment 2 at 2 s, no job for segment 0), "A named fragment is pending though the held test says held", "The loader has received the fragment", "Fragments below the loader's are not pending"; `IDLE` below the limit unchanged; `demand.required` rows and `unavailableDemand` fields of §8 | local + CI |
+| 7 | `request-demand.test.js` | two open `GET progress` of one path: valid, two competing jobs with their own release and bytes, `summary.overlap` names route and count 2; two open probes valid; two open media or init or playlist of one path still `open-route-twice`; the existing test at L110 narrowed to media | local + CI |
+| 7 | `playback-readiness-demand.test.js` | spec scenario "Two progress polls in flight": poll 1 s, fragment 2 s, second poll 3 s | local + CI |
+| 8 | `viewer-report-request-demand.test.js` | the first used report of an epoch logs each `closed` record once (at most `MAX_ENTRIES` lines), the next report logs only ids new to the memory, a report dropped and resumed in one epoch repeats no id, a new epoch logs its first closed records again; every `closed` line ends `closedAgeMs=<n>` | local + CI |
+| 8 | `viewer-requests-request-demand.test.js` | the readiness line's `demand` has `report`, `required` and `overlap`; the line is rewritten when `cut`, a `required` row's `index` or `source`, or `overlap` changes and not otherwise | local + CI |
 
 Existing tests: absence of `input.requestDemand` is the state "no demand
 facts" and yields `request-demand-unavailable`, so fixtures that call the
@@ -515,6 +610,29 @@ them, a change is a change of the tests):
 9. The validator `requestDemandSnapshot` returns `null` for a report over the
    entry cap (64) or a path over 200 characters; a duplicate id is not its
    concern (`demandJobsOf` reports `request-demand-invalid`).
+10. (Field amendment.) A report is `{ available: true, epoch, snapshotAt,
+   forwardLimitSeconds, streams, open, closed, cut: { open, closed, identity } }`;
+   the helper's `report()` defaults `cut` to `{ open: 0, closed: 0, identity: false }`
+   and takes it as an option, and the literal reports of `support/viewer-forecast.js`
+   and `viewer-forecast-parity.test.js` carry `cut`, not `truncated`.
+11. The loader's fragment is read by one exported pure function of
+    `request-demand.js`, `loaderFragmentOf({ report, tracks, generation })`,
+    returning per track `{ index, source: "page" | "held-test", state, sn,
+    openIndex } | { unavailable }`; `demandJobsOf` takes the same result in
+    `tracks[i].loader` and `tracks[i].heldTestIndex`. (The name is the tests' to
+    fix; a change is a change of the tests.)
+12. `summary` of `demandJobsOf` gains `report` (`{ open, closed, cut }`) and
+    `overlap` (`[{ kind, route, open }]`, empty when none).
+
+**Field amendment cases (2026-12-19, AC-5 to AC-8).** Positive: the numbers of the
+spec scenarios "A closed cut is not an invalidity", "The loader is one fragment
+ahead of the held test" (1 s, 2 s), "Two progress polls in flight" (1 s, 2 s, 3 s).
+Negative: `cut.open` 1, `cut.identity`, `loader-disagrees`, a report without `cut`,
+two open media of one path. Boundary: `cut.closed` 0, 1 and 26; `cut.open` 0 and 1;
+`sn` 0 (a valid index) and null; `heldShortBySeconds` of exactly 0 (agree, null)
+and 0.1. Not covered: which loops of the page overlap (the page's code, the
+server change), the share of `IDLE` readings where the held test agrees with the
+next loader fragment (a field measurement, A8).
 
 **Fixtures.** `test/no-torrent/support/request-demand.js` builds reports, the
 80 bit/s link and `predictWithReleasedDemand`: the forecast fixtures written
@@ -538,6 +656,8 @@ reason is `minimum-safe-delay` where the spec names a new reason.
 | #256 (`feat/ttv-256-encoder-forecast`, local 469b8a22, not pushed) | impl running | `runStarts`/`productions`/`trackFinish` (L611–716), `startupRemainingSeconds`/`runSpans` removal in `ViewerRequests` (L1058), 11 test files | merges before this change's tests start; `readyAt = producedAt` stays the single hand-off; init `run-open` readiness reads #256's opening completion |
 | This change | – | `transferJobs.push` (L720) and `scheduleTail` delivery block (L1335–1360) only | both repositories on branches `feat/ttv-259-browser-demand`; proxy merges and releases first (add-on carries it), then server |
 
+| Field amendment 2026-12-19 | server `request-demand-report` design §7 (`cut` replaces `truncated`) | `requestDemandSnapshot`, `demandJobsOf`, `Viewer.js` edges, `predictPlaybackReadiness` loop and `requiredIndexOf`, logs | the server amendment merges and releases first (a report with `truncated` and no `cut` is malformed to this amendment); then this one |
+
 The OpenSpec change itself adds only new files (this folder) and conflicts with
 nothing. Implementation tasks start after #255 and #256 are on `main`; the
 implementer's worktree is created from that tip.
@@ -546,13 +666,15 @@ implementer's worktree is created from that tip.
 
 | # | Assumption | Settled by |
 |---|---|---|
-| A1 | Each stream has at most one media request open (§1.3, read from source) | the `open` list in logged reports on the Home Assistant host never shows two media entries of one stream; a violation makes the capture invalid (`request-demand-invalid`) and is logged |
+| A1 | Each stream has at most one media request open (§1.3, read from source) | the `open` list in logged reports on the Home Assistant host never shows two media entries of one stream; a violation makes the capture invalid (`request-demand-invalid`) and is logged. The `request demand` lines of the field check of 2026-12-19 do not settle it: within one report the `opened` lines are written before the `closed` lines, so a stream's next request and its previous one appear open together; `demand.report.open` and `demand.jobs` (§8) give the count per report |
 | A2 | Media and control share one capacity (`linkId`) | on the HA host, link-probe rate alone and with a concurrent control stream, same viewer path, both associations (not run here) |
 | A3 | A release age is read from the report's receipt (uplink transit of the report is not subtracted) | the page's report round trip is an upper bound of that transit; a paired page-release age against the proxy's route-entry time of the same path+attempt in the logs |
 | A4 | `remaining = size − receivedBytes@snapshot` is an upper bound | `receivedBytes` of a request in two consecutive reports against `now` between them |
 | A5 | Init size is unknown until the init exists | proxy log of `initOf` length at first serve; if stable per output, a later change may add a measured size |
 | A6 | hls.js's `maxBufferHole` tolerance and `Hls#maxBufferLength` are not different from the proxy's exact `contiguousEnd` reading at the gate | the page logs `forwardLimitSeconds` and `bufferInfo.len` at the first `IDLE` gate in a field run |
 | A7 | `State` names are stable at hls.js 1.7.5 | `OTHER` maps any other name to `unknown` release; a version bump re-reads `base-stream-controller.ts` `State` (a test lists the names) |
+| A8 | After a stream that names no fragment (`IDLE`), the held-test reading is the fragment hls.js asks for next | the `demand.required` rows (§8): the `heldTestIndex` of the last line with `source: "held-test"` for a stream against the `sn` of the first following line with `source: "page"` for it; disagreements and their `heldShortBySeconds` are the measurement. Until measured, an `IDLE` stream's `k` is the held test's, as before this amendment |
+| A9 | The page's `sn` is the index in the segment file name the proxy classifies (`segmentIndexFromName`) | field: `segment-00205.mp4` requested while `frag-buffered track=main sn=205` and `track=audio sn=205` for the audio file `a/0/segment-00205.mp4` (`page-console.log` msgid 430-443, `proxy-window.log`); a mismatch is `loader-disagrees`, named, never chosen between |
 
 Unknown inputs are not guessed: each is named in the result when it applies.
 
@@ -600,3 +722,147 @@ Committed P80 (skill rule: the P80 of `class` when it is not thin):
    the gated part, named.
 4. **Independent links for control and media.** No measurement supports it
    (A2); the shared path is the rule until one does.
+
+## 14. Field amendment, 2026-12-19 (defects D1, D2, D3 and the log gaps L)
+
+Field check: visible tab, 13:00-13:04 UTC, `logs/meta-259-field-20261219T130022Z-visible/`
+(`proxy-window.log`, `page-console.log`), proxy 2.108.17 with the released server.
+The viewer waited 88.6 s for the first frame (`page-console.log` L341, `[first-frame]
+wait=3 elapsedMs=88633`; `prebuffer=77105ms`, L323) and 59.7 s after a seek to 1500 s
+(L604, `wait=4 elapsedMs=59674`), with 93-128 s buffered. The forecast was
+unavailable for `request-demand-invalid` 61 s (13:00:59.8 to 13:02:01) and 46 s
+(13:02:42 to 13:03:28), and for `request-release-unavailable` from 13:00:45.2
+(`proxy-window.log`, `playback readiness` lines). Each fact below names its anchor;
+what the logs cannot show is marked.
+
+### D1. A cut of the page's `closed` list invalidated the report
+
+1. **Facts.** `request-demand-invalid` with detail `truncated` from 13:00:59.777
+   (`proxy-window.log` L1156) to 13:02:01 and from 13:02:42 to 13:03:28. Proxy
+   `request-demand.js` L267-268 (at origin/main 47ce3b14) reads `report.truncated` as invalid; server
+   `public/domain/request-demand.js` `snapshot` sets it when `closed` or `open`
+   exceeds `MAX_ENTRIES` (64, chosen, "memory and wire bound only"). The
+   proxy's `request demand … closed` lines give 95 closures in one 30 s span ending
+   13:02:58.7, 62 of them on `/api/` paths (net report, progress, client logs); the
+   most open at once by the same lines is 6 (an upper bound: within one report the `opened`
+   lines are written before the `closed` ones). The proxy reads `closed` in two places
+   only: the duplicate-id check (L273) and the newest completed size of a control
+   route (L419-421).
+2. **5 Whys.** The viewer waited, because the forecast was unavailable, because the
+   proxy read `truncated`, because the page set it for 90 `closed` entries in 30 s,
+   because control requests close about twice a second (62 in 30 s) and the list is a
+   time window, because one flag meant both "something the schedule needs was cut" and
+   "old history was trimmed". The root cause is that conflation. A trim of history
+   cannot make an id repeat or hide a live request; it can only remove a size
+   source, and that case already has a named reason.
+3. **Rule (AC-5).** The page states what it cut per list, `cut: { open, closed,
+   identity }` (§3), and the proxy decides: `open` or `identity` cut is
+   `request-demand-invalid` (detail `open-cut` or `identity-cut` with the numbers);
+   a `closed` cut is counted in `summary.report.cut` and is valid (§5, "What a
+   cut means"). `MAX_ENTRIES` is not raised and stays a marked, chosen bound.
+4. **Rejected.** (a) Raising `MAX_ENTRIES`: a second chosen number, and the cut
+   returns at the next traffic rate. (b) Compacting `closed` to the newest per
+   route on the page: the URL grammar has one owner, the proxy (§5). (c)
+   Dropping `closed` from the wire: the proxy reads it. (d) The proxy keeping the
+   size of its own last answer per route: it removes the copy of a fact the proxy
+   owns (it writes those answers), but needs a measurement that the page's
+   `receivedBytes` equals the answer's length and a change in every route; a
+   separate task if `competing-demand-size-unavailable` with `closedCut` shows up in
+   the field.
+5. **Order.** The server amendment first, the proxy after (§10): a report that has
+   `truncated` and no `cut` is malformed to this proxy.
+6. **Field line.** The readiness line's `demand.report` (§8) gives the lists' sizes
+   and the cut for every forecast that is available; an invalid one names
+   `detail`, `entries` and `cut`; the page logs the edge of the cut
+   (server `design.md` §7 D1 item 6).
+
+### D2. The required fragment lagged the loader by one
+
+1. **Facts.** `request-release-unavailable` 13:00:45.203 to 13:00:58.1 (`proxy-window.log`
+   L556 to L1060), `unavailableDemand` `{ track: video, state: FRAG_LOADING,
+   segment: k }` with k = 0 (six lines), 2 (one), 3 (one), 4 (three). In each line the
+   page had an open request for segment k+1 and had completed segment k: video
+   segment 0 closed 13:00:43.238 (1 362 835 bytes, L459), segment 1 opened
+   13:00:44.781 (L536), readiness at 13:00:45.203 named segment 0; segment 2 closed
+   13:00:54.371 (L897), segment 3 opened 13:00:54.370 (L895), readiness at 13:00:54.523
+   named segment 2; segment 3 closed 13:00:55.174 (L954), segment 4 opened 13:00:55.173
+   (L952), readiness at 13:00:55.371 named segment 3; segment 4 closed (L992), segment 5
+   opened (L991), readiness at 13:00:56.113 named segment 4. The code that
+   answers is `demandJobsOf`: `asked.path.index !== required.index` returns
+   `request-release-unavailable` (`request-demand.js` L323). `required.index` is the held test's reading (`requiredIndexOf`,
+   `playback-readiness.js` L1212).
+2. **Cause, not proven.** The held test counts a piece held only when the page's
+   ranges contain its served range (`pieceHeld`, L1181). The page's buffered end was
+   0.10 s short of the served end of one piece (`bufferedSeconds` 46.609 against
+   audio `processedSeconds` 46.713 at 13:00:56.113, L997); the shortfall is the
+   reading of the field check's author, and the logs hold neither the page's `clientRanges` nor the
+   piece's served range, so the cause of the disagreement is a hypothesis. The
+   rule below does not depend on it, and the new field line measures it.
+3. **Owner.** One owner per fact. The fragment a stream loads is decided by the hls.js
+   stream controller from its own buffer, with its own tolerances
+   (`maxFragLookUpTolerance`, `maxBufferHole`, §5, A6); the page already reports
+   it (`streams[s].state`, `sn`, the open request). The held test is a copy of
+   that decision made on another clock; the field shows the copies drift apart,
+   which is what the one-owner rule predicts. So the page's loader owns "the next
+   fragment the stream needs" whenever it names one (states `FRAG_LOADING`,
+   `PARSING`, `PARSED`, or an open media request), and the held test owns only the
+   prediction for a stream the page names nothing for (`IDLE` and the other states),
+   where no page fact exists and the stream asks within one hls.js tick.
+4. **Rule (AC-6).** §5, "Who owns `k`": rules 1-4, with `loader-disagrees` when two
+   page facts conflict (unknown stays unknown) and pieces below the loader's
+   fragment not pending.
+5. **Rejected.** (a) Widening the held test's tolerance until it agrees: a chosen
+   number tuned to one run, and a copy of the owner's decision. (b) Reading the
+   fragment from `sn` alone: the open request is the fact that bytes are travelling,
+   and `sn` can be null (the server `streamOf`); both are read and a conflict is
+   named. (c) Having the page report "next fragment" computed from hls.js
+   internals: hls.js exposes no such value; the page would copy the finder.
+6. **Measurement (A8, A9).** `demand.required` rows (§8): `heldTestIndex` and
+   `heldShortBySeconds` next to the page's `sn`, in every readiness line. They
+   settle whether the held test also lags in `IDLE` (A8) and by how much the
+   page's range falls short (the cause of item 2). `sn` equals the file index
+   in the one place logged (A9).
+
+### D3. Overlapping identical control requests are legitimate
+
+1. **Facts.** 13:02:34.549, `request-demand-invalid` detail `open-route-twice`, id
+   `GET …/progress?generation=1 #5` (L6435): `#4` and `#5` open together (released
+   1273 ms and 715.6 ms before the snapshot, L6418, L6420), both answered with
+   waitMs 1466 and 933 (`page-console.log` msgid 435, 436). The proxy check is
+   `request-demand.js` L276-279.
+2. **Page code (server `design.md` §7 D3).** Five loops fetch the progress path
+   with no shared in-flight guard; the buffering poll is a `setInterval` of 1500 ms
+   that does not wait for the previous poll, and a progress answer took 0.3-1.5 s
+   during the seek hold. Overlap is therefore legitimate by construction. Which two
+   loops were these is not established (no `?waitTrace=1`).
+3. **Rule (AC-7).** §3 rule 1 and §5, "Identical open requests": two open entries of
+   one method+path of kind `control`, `probe` or `other` are two competing jobs;
+   media, init and playlist stay one request per route (a repeat follows the
+   earlier attempt's end) and the media of a stream stays one (A1).
+4. **Rejected.** (a) Making the page share one in-flight progress request: each loop
+   wants a reading taken after its own trigger (server `loading.js` L5545), so
+   sharing would hand a loop an older one, and it is a different task with its own
+   measurement of what two polls cost. (b) Keeping `open-route-twice` for all kinds
+   and merging the two: it would hide a request that is on the link.
+5. **Field line.** `demand.overlap` (§8); the two requests are also in the
+   `request demand … opened` lines by `id`.
+
+### L. Log gaps
+
+1. **Facts.** The readiness line named `detail: "truncated"` and nothing else (L1156):
+   not which list, not how many entries. `Viewer.js` `sayRequestDemandEdges` returns
+   before logging `closed` when there is no earlier used report (L105), so the closed
+   records of the first used report (the session create, the playlists, the first
+   link probes, which opened and ended before it) are in no line.
+2. **Rule (AC-8).** `unavailableDemand` and `demand.report`/`required`/`overlap` (§8)
+   say lists, counts and the two fragment readings; `Viewer` logs the first used
+   report's `closed` records once per epoch, from a memory of ids that clearing the
+   stored report does not reset (§4.2), and each `closed` line ends with
+   `closedAgeMs`.
+
+### Docs the implementer changes with the code
+
+`docs/logs.md` (the `closed` line text, the fields of `demand`),
+`docs/browser-proxy-contract.md` (the `requestDemand` field: `cut`),
+`docs/playback-start-forecast.md` (the paragraph on what the stream asks for:
+the page's loader names the fragment), a `patch` changeset.

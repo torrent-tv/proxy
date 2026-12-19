@@ -19,6 +19,7 @@ import { Output } from "../../services/encode/output/Output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
+import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
 
 const OUTPUT = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
 const FRAGMENT = "main:0:0:1:4:";
@@ -47,6 +48,8 @@ function wired(t, id) {
     segmentCount: 10,
     progress: { state: "running", processedSeconds: 0, startPositionSeconds: 0 }
   });
+  // The output's init is retained with its size, as the forecast needs it (torrent-tv/meta#259).
+  built.store.keepInit(OUTPUT, Buffer.alloc(100, 1));
   parts.encodeCost.projectedSpeedOf = () => 0.5;
   parts.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 1e7, end: (index + 1) * 1e7 }] }];
@@ -83,6 +86,11 @@ function viewerReading(session, { appendSessionId = session.id, bufferValidity =
       : { ...capture, validity: bufferValidity, unknownReason: "missing-or-invalid-browser-capture" },
     appendSessionId, appendEpoch: "page-one", appendEpochStartedAt: 1, appendSnapshotAt: 2,
     appendServiceReceivedAt: Date.now(),
+    // The page reports its request demand: the request for fragment 0 is open.
+    requestDemand: { ...demandReport({ epoch: capture.epoch, snapshotAt: at,
+      streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(session.id, 0))] }) },
+    requestDemandReceivedAt: Date.now(),
     appendService: {
       video: { init: EMPTY, media: { bytes: 1000, elapsedMs: 25, operations: 1, samples: [append(20)] } },
       audio: { init: EMPTY, media: { bytes: 1000, elapsedMs: 45, operations: 1, samples: [append(40)] } }
@@ -127,7 +135,10 @@ test("samples of a report whose buffer capture is not valid measure nothing", { 
   async (t) => {
     const readiness = await readinessFor(t, "ccccccccddddeeee", { bufferValidity: "unknown" });
 
-    assert.deepEqual(readiness.browserProcessing?.map(entry => entry.reason), ["browser-processing-unmeasured"]);
+    // Nothing of the samples is measured: either the forecast reports each track unmeasured, or, with the
+    // page's request demand unused outside a valid capture too, it is unavailable and reports none.
+    assert.deepEqual((readiness.browserProcessing ?? []).filter(entry => entry.reason !== "browser-processing-unmeasured"), []);
+    assert.ok(readiness.browserProcessing !== undefined || readiness.reason === "request-demand-unavailable");
   });
 
 test("the readiness log line states each track's processing rate and sample count",

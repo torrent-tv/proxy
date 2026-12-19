@@ -404,7 +404,8 @@ orchestration. The torrent runs in one worker thread
    `link-rate-unavailable`, `segment-size-unavailable`,
    `source-measurement-unavailable`, `source-input-ranges-unavailable` (P4 has
    not resolved a remaining segment of an incomplete source),
-   `encode-rate-unavailable`, `download-rate-unavailable`,
+   `processor-cost-unavailable` and the other terms of the shared resources
+   (`playback-start-forecast.md`, "Shared resources"), `download-rate-unavailable`,
    `service-not-advancing`; `media-continuity-unavailable` ends the wait.
 4. The browser receives no numeric first-frame estimate until the full
    action-to-frame model is implemented. `delaySeconds` remains the proxy's

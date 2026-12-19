@@ -755,7 +755,7 @@ export function predictPlaybackReadiness(input = {}) {
     let productionStartAt = Math.max(trackFinish[trackIndex], sourceArrivalAt);
     if (!job.produced && encodeWork > 0) {
       const scheduled = startOfRun({ jobs, position, facts: runFacts[trackIndex], cursor: runCursors[trackIndex],
-        trackFinish: trackFinish[trackIndex],
+        trackFinish: trackFinish[trackIndex], trackPieces: trackState[trackIndex].segments,
         rangesOf: piece => pieceSourceRanges(piece, track.sourceIds, sourceState, duration) });
       if (scheduled.reason) {
         return { ...result(false, null, buffered, reserve, null, scheduled.reason, preparedSegments),
@@ -1702,23 +1702,25 @@ function sourceBytesOf(segment, estimatedSourceBytes) {
 }
 
 /**
- * The bytes of each source a piece reads, inclusive: the ranges its source
- * inputs name, or, where none are mapped, the range its media times give at
- * the file's density. Used to ask where a run's stretch lies, never as bytes
- * held or arrived.
+ * The bytes of each source a piece reads, inclusive: every range its source
+ * inputs name, as stated, or, where none are mapped, the range its media times
+ * give at the file's density. Never reduced to one range: the ranges registered
+ * for a piece include the container's common ranges, whose hull is the whole
+ * file (torrent-tv/meta#259). Used to ask where a run's stretch lies, never as
+ * bytes held or arrived.
  *
  * @param {object} piece
  * @param {string[]} sourceIds - The track's sources.
  * @param {Map<string, { source: object }>} sourceState
  * @param {number} duration
- * @returns {Map<string, [number, number]>}
+ * @returns {Map<string, Array<[number, number]>>}
  */
 function pieceSourceRanges(piece, sourceIds, sourceState, duration) {
   const ranges = new Map();
   const add = (sourceId, first, last) => {
     const known = ranges.get(sourceId);
-    if (known) { known[0] = Math.min(known[0], first); known[1] = Math.max(known[1], last); }
-    else ranges.set(sourceId, [first, last]);
+    if (known) known.push([first, last]);
+    else ranges.set(sourceId, [[first, last]]);
   };
   if (Array.isArray(piece.sourceInputs)) {
     for (const input of piece.sourceInputs) {
@@ -1740,24 +1742,24 @@ function pieceSourceRanges(piece, sourceIds, sourceState, duration) {
 
 /**
  * How the copy of a run over these pieces divides at its answer, asked of the
- * input for the run's own bytes, or null where that is not known.
+ * input for the run's own bytes, or null where that is not known. One entry
+ * for each range of each piece: the input unites them with the container's
+ * common ranges, which it owns (design section 7).
  *
  * @param {{ copySplitAt: Function }} input
- * @param {object[]} pieces
- * @param {(piece: object) => Map<string, [number, number]>} rangesOf
+ * @param {object[]} pieces - The run's pieces and those its stretch passes over.
+ * @param {(piece: object) => Map<string, Array<[number, number]>>} rangesOf
  * @returns {{ headerBytes: number, deferredBytes: number } | null}
  */
 function splitOfRun(input, pieces, rangesOf) {
-  const merged = new Map();
+  const entries = [];
   for (const piece of pieces) {
-    for (const [sourceId, [first, last]] of rangesOf(piece)) {
-      const known = merged.get(sourceId);
-      if (known) { known[0] = Math.min(known[0], first); known[1] = Math.max(known[1], last); }
-      else merged.set(sourceId, [first, last]);
+    for (const [sourceId, ranges] of rangesOf(piece)) {
+      for (const [first, last] of ranges) entries.push({ sourceId, first, last });
     }
   }
-  if (merged.size === 0) return null;
-  const split = input.copySplitAt([...merged].map(([sourceId, [first, last]]) => ({ sourceId, first, last })));
+  if (entries.length === 0) return null;
+  const split = input.copySplitAt(entries);
   return Number.isFinite(split?.headerBytes) && Number.isFinite(split?.deferredBytes) ? split : null;
 }
 
@@ -1772,10 +1774,11 @@ function splitOfRun(input, pieces, rangesOf) {
  * @param {ReturnType<typeof runFactsOf>} params.facts - Its track's runs and input.
  * @param {{ prepared: object | null, terms: object | null }} params.cursor - The prepared stretch the track last used.
  * @param {number} params.trackFinish - When the track's previous piece is made.
- * @param {(piece: object) => Map<string, [number, number]>} params.rangesOf - The bytes of each source a piece reads.
+ * @param {(piece: object) => Map<string, Array<[number, number]>>} params.rangesOf - The bytes of each source a piece reads.
+ * @param {object[]} params.trackPieces - The track's pieces of the near window, those the page holds and those made included.
  * @returns {{ productionStartAt: number, terms: object } | { reason: string, term?: string }}
  */
-function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf }) {
+function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf, trackPieces }) {
   const job = jobs[position];
   const { input, openSeconds } = facts;
   const at = job.segment.startSeconds;
@@ -1829,6 +1832,11 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf }) {
       facts.runs.some(placed) || input.prepared.some(placed) || input.pendingMemory.some(placed)) break;
     candidate.stretch = terms;
     stretchBytes += candidate.copyBytes;
+    // The stretch is one range: the pieces it passes over, held by the page,
+    // made or with no work, are in it though they are no job of this run.
+    for (const passed of trackPieces) {
+      if (passed.startSeconds > pieces.at(-1).startSeconds && passed.startSeconds < start) pieces.push(passed);
+    }
     pieces.push(candidate.segment);
   }
   if (copied) {
@@ -1841,6 +1849,21 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf }) {
     terms.stretchCopySeconds = split.deferredBytes / input.copyBytesPerSecond;
   }
   return { productionStartAt: admitAt + terms.headerCopySeconds + Math.max(openSeconds, terms.stretchCopySeconds), terms };
+}
+
+/**
+ * The pieces a run's stretch passes over: those of `candidates` between the
+ * run's first piece and its last that the run does not hold itself, made or
+ * with no work. The stretch is one range, so their bytes are the run's.
+ *
+ * @param {object[]} pieces - The run's pieces, in media order.
+ * @param {object[] | undefined} candidates - The track's pieces.
+ * @returns {object[]}
+ */
+function passedOver(pieces, candidates) {
+  const from = pieces[0].startSeconds;
+  const to = pieces.at(-1).startSeconds;
+  return (candidates ?? []).filter(piece => piece.startSeconds > from && piece.startSeconds < to && !pieces.includes(piece));
 }
 
 /**
@@ -1911,7 +1934,7 @@ function tailRunsCost({ state, facts, sourceState, duration, tailStart, trackFin
       // own range touches: asked for the run's own bytes, as a run of the near
       // window is. A run of unmapped pieces takes its range from the file's
       // density over its media times.
-      const split = splitOfRun(input, run.pieces, rangesOf);
+      const split = splitOfRun(input, [...run.pieces, ...passedOver(run.pieces, state.track.tailSegments)], rangesOf);
       if (!split) return { ...NO_COPY_SPLIT, segmentIndex: run.pieces[0].index ?? segmentIndex };
       header = split.headerBytes / input.copyBytesPerSecond;
       stretch = split.deferredBytes / input.copyBytesPerSecond;

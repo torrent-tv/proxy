@@ -45,7 +45,7 @@ import { linkAnswerFigures, linkCouldCarry, loadOf, videoLoadOfSpec } from "./li
  * @param {boolean} params.encodesPicture - The output carries a picture and re-encodes it.
  * @param {boolean} params.exact - The size is produced exactly as asked.
  * @param {{ width: number, height: number }} params.target - The box asked for; zeroes mean the source's.
- * @param {{ width: number, height: number, megabitsPerSecond: number | null, pictureKbps?: number | null, decode: object | null }} params.source
+ * @param {{ width: number, height: number, megabitsPerSecond: number | null, pictureKbps?: number | null, decode: object | null, missingDecode?: string[] }} params.source
  * @param {number} params.fps
  * @param {{ kind: string, name: string }} params.encoder
  * @param {unknown} params.benchmark - The startup measurement of the software encoder, or null.
@@ -146,6 +146,7 @@ export function decideOutputFormat({
         sourceHeight: source.height,
         outputFps: fps,
         source: source.decode,
+        missingDecode: source.missingDecode ?? [],
         requiredSpeed: cost.requiredSpeed,
         observedDecodeCostSec: cost.observedDecodeCostSec ?? null
       });
@@ -155,10 +156,13 @@ export function decideOutputFormat({
     decodeModel: cost.decodeModel,
     source: source.decode,
     observedDecodeCostSec: cost.observedDecodeCostSec,
-    requiredSpeed: cost.requiredSpeed
+    requiredSpeed: cost.requiredSpeed,
+    missingDecode: source.missingDecode ?? []
   };
   const software = encoder.kind === "software";
   const measured = software && Boolean(benchmark);
+  // Why the first size was refused, when it was the decode that could not be priced.
+  let unpriced = null;
   // WHETHER THIS MACHINE HAS SHOWN IT CAN ENCODE THIS SIZE (roadmap item 97,
   // step 14): a mode of this encoder qualified at startup, measured at this
   // frame, and fast enough on its own for this source. A size that fails is not
@@ -175,7 +179,11 @@ export function decideOutputFormat({
     if (benchmark.length === 0) {
       return false; // calibrated, and no mode qualified
     }
-    return canSustainOutput({ benchmark, ...priced, outputPixelsPerSec: w * h * fps, frame: { width: w, height: h } }).sustainable;
+    const answer = canSustainOutput({ benchmark, ...priced, outputPixelsPerSec: w * h * fps, frame: { width: w, height: h } });
+    if (!answer.sustainable) {
+      unpriced ??= answer.unpriced ?? null;
+    }
+    return answer.sustainable;
   };
   const presetNamed = typeof preset === "string" && preset.length > 0;
   if (presetNamed && !(measured && benchmark.some((entry) => entry.preset === preset &&
@@ -307,16 +315,15 @@ export function decideOutputFormat({
   }
   if (!anySizeHeld) {
     // Not the viewer's link: this machine. Said apart, because the answer to
-    // it is another proxy, found before anything plays.
+    // it is another proxy, found before anything plays. A decode that could
+    // not be priced is named as such: it is the fact the source or this host
+    // lacks, not a speed this machine failed to reach.
+    const reason = machineRefusal?.reason ?? unpriced ??
+      `this machine has not shown it can re-encode this picture at ${width}x${height}@${fps} or any size below it`;
     return {
-      ...refused(
-        wantedSpec,
-        null,
-        machineRefusal?.reason ?? `this machine has not shown it can re-encode this picture at ${width}x${height}@${fps} or any size below it`,
-        { budget, wantedKey }
-      ),
+      ...refused(wantedSpec, null, reason, { budget, wantedKey }),
       unavailable: {
-        reason: machineRefusal?.reason ?? `this machine has not shown it can re-encode this picture at ${width}x${height}@${fps} or any size below it`,
+        reason,
         figures: {
           width,
           height,

@@ -864,7 +864,7 @@ export class Mp4Container extends Container {
           height: configuration?.height ?? height,
           displayWidth,
           displayHeight,
-          fps: configuration?.fps ?? videoSampleRate(moov, mdhd, stbl),
+          fps: configuration?.fps ?? videoSampleRate(moov, mdhd, stbl) ?? fragmentSampleRate(moov, moovContentStart, mdhd, trackId),
           bitDepth: configuration?.bitDepth ?? null,
           bitrateKbps: trackBitrateKbps(moov, mdhd, stbl)
         });
@@ -1000,11 +1000,29 @@ function trackBitrateKbps(bytes, mdhd, stbl) {
   return total > 0 && seconds > 0 ? total * 8 / seconds / 1000 : null;
 }
 
-function videoSampleRate(bytes, mdhd, stbl) {
-  if (!mdhd || !stbl) return null;
+function mediaTimescale(bytes, mdhd) {
   const scaleAt = mdhd.dataOffset + (bytes[mdhd.dataOffset] === 1 ? 20 : 12);
   if (scaleAt + 4 > mdhd.end) throw new Error("MP4 video timescale is truncated.");
-  const scale = bytes.readUInt32BE(scaleAt);
+  return bytes.readUInt32BE(scaleAt);
+}
+
+/**
+ * The picture rate a fragmented file's `moov` states for a video track: its
+ * `mdhd` timescale over the `trex` `default_sample_duration` the `mvex` gives
+ * the track. A fragmented file's `stts` is empty, so this is the only statement
+ * the `moov` makes. A default of 0 states none: the durations are then only in
+ * the fragments.
+ */
+function fragmentSampleRate(moov, header, mdhd, trackId) {
+  if (!mdhd) return null;
+  const duration = trackDefaults(moov, header).get(trackId)?.duration;
+  const scale = duration > 0 ? mediaTimescale(moov, mdhd) : 0;
+  return scale > 0 ? scale / duration : null;
+}
+
+function videoSampleRate(bytes, mdhd, stbl) {
+  if (!mdhd || !stbl) return null;
+  const scale = mediaTimescale(bytes, mdhd);
   const stts = childOf(bytes, stbl.dataOffset, stbl.end, "stts");
   if (!stts) return null;
   if (stts.dataOffset + 8 > stts.end) throw new Error("MP4 video timing table is truncated.");
@@ -1020,16 +1038,24 @@ function videoSampleRate(bytes, mdhd, stbl) {
   return scale > 0 && samples > 0 && ticks > 0 ? samples * scale / ticks : null;
 }
 
-function fragmentTracks({ moov, header }, tracks) {
-  const movie = childOf(moov, header, moov.length, "mvhd");
-  const movieScale = movie && moov.readUInt32BE(movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12));
+/**
+ * The movie's per-track sample defaults (`trex` boxes of the `mvex`), by track
+ * id. Empty when the movie has no `mvex`.
+ */
+function trackDefaults(moov, header) {
   const mvex = childOf(moov, header, moov.length, "mvex");
-  const defaults = new Map(childrenOf(moov, mvex.dataOffset, mvex.end, "trex").map(trex => {
+  return new Map(mvex ? childrenOf(moov, mvex.dataOffset, mvex.end, "trex").map(trex => {
     if (trex.dataOffset + 24 !== trex.end) throw new Error("MP4 fragment defaults are incomplete.");
     const at = trex.dataOffset;
     return [moov.readUInt32BE(at + 4), { description: moov.readUInt32BE(at + 8),
       duration: moov.readUInt32BE(at + 12), size: moov.readUInt32BE(at + 16), flags: moov.readUInt32BE(at + 20) }];
-  }));
+  }) : []);
+}
+
+function fragmentTracks({ moov, header }, tracks) {
+  const movie = childOf(moov, header, moov.length, "mvhd");
+  const movieScale = movie && moov.readUInt32BE(movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12));
+  const defaults = trackDefaults(moov, header);
   return childrenOf(moov, header, moov.length, "trak").map(trak => {
     const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");

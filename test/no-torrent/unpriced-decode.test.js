@@ -41,28 +41,28 @@ const sustain = (params) => canSustainOutput({ benchmark: BENCHMARK, outputPixel
 // canSustainOutput
 // ---------------------------------------------------------------------------
 
-test("a calibrated host with no decode model refuses a re-encode and says it has no measurement of decoding", { todo: "AC-6" }, () => {
+test("a calibrated host with no decode model refuses a re-encode and says it has no measurement of decoding", () => {
   assert.deepEqual(sustain({ decodeModel: null, source: FILM }),
     { speed: null, sustainable: false, unpriced: NO_MODEL_REASON });
 });
 
-test("a calibrated host with a model and a source that states no frame rate refuses and names it", { todo: "AC-6" }, () => {
+test("a calibrated host with a model and a source that states no frame rate refuses and names it", () => {
   assert.deepEqual(sustain({ decodeModel: MPEG2_DECODE_MODEL, source: null, missingDecode: ["frame rate"] }),
     { speed: null, sustainable: false, unpriced: `${UNKNOWN_SOURCE_REASON}: it states no frame rate` });
 });
 
-test("every missing fact of the source is named, joined with a comma", { todo: "AC-6" }, () => {
+test("every missing fact of the source is named, joined with a comma", () => {
   assert.equal(sustain({ decodeModel: MPEG2_DECODE_MODEL, source: null, missingDecode: ["size", "frame rate", "bitrate"] }).unpriced,
     `${UNKNOWN_SOURCE_REASON}: it states no size, frame rate, bitrate`);
 });
 
-test("a source with no decode figures and no names missing says only that its decoding cost is unknown", { todo: "AC-6" }, () => {
+test("a source with no decode figures and no names missing says only that its decoding cost is unknown", () => {
   for (const missingDecode of [undefined, []]) {
     assert.equal(sustain({ decodeModel: MPEG2_DECODE_MODEL, source: null, missingDecode }).unpriced, UNKNOWN_SOURCE_REASON);
   }
 });
 
-test("with no decode model the missing model is the reason, whatever the source lacks", { todo: "AC-6" }, () => {
+test("with no decode model the missing model is the reason, whatever the source lacks", () => {
   assert.equal(sustain({ decodeModel: null, source: null, missingDecode: ["frame rate"] }).unpriced, NO_MODEL_REASON);
 });
 
@@ -128,7 +128,7 @@ function decide({ decode, missingDecode = [], benchmark = BENCHMARK, decodeModel
   return { decided, admissionAsked };
 }
 
-test("a source with no frame rate is refused for it, bound to the machine, and the machine admission is not asked", { todo: "AC-6" }, () => {
+test("a source with no frame rate is refused for it, bound to the machine, and the machine admission is not asked", () => {
   const { decided, admissionAsked } = decide({ decode: null, missingDecode: ["frame rate"] });
   assert.equal(decided.spec, null);
   assert.equal(decided.unavailable.reason, `${UNKNOWN_SOURCE_REASON}: it states no frame rate`);
@@ -136,7 +136,7 @@ test("a source with no frame rate is refused for it, bound to the machine, and t
   assert.equal(admissionAsked.length, 0, "no output is priced, so none is put to the admission");
 });
 
-test("a source with no frame rate is refused for it at every size AUTO would try", { todo: "AC-6" }, () => {
+test("a source with no frame rate is refused for it at every size AUTO would try", () => {
   const { decided, admissionAsked } = decide({ decode: null, missingDecode: ["frame rate"], mode: "auto", exact: false });
   assert.equal(decided.spec, null);
   assert.equal(decided.unavailable.reason, `${UNKNOWN_SOURCE_REASON}: it states no frame rate`);
@@ -144,7 +144,7 @@ test("a source with no frame rate is refused for it at every size AUTO would try
   assert.equal(admissionAsked.length, 0);
 });
 
-test("a host with no decode model refuses every output with the missing measurement as the reason", { todo: "AC-6" }, () => {
+test("a host with no decode model refuses every output with the missing measurement as the reason", () => {
   const { decided, admissionAsked } = decide({ decode: FILM, decodeModel: null });
   assert.equal(decided.spec, null);
   assert.equal(decided.unavailable.reason, NO_MODEL_REASON);
@@ -171,32 +171,32 @@ test("a host that was never calibrated gives the output of a source whose frame 
 
 const STATED = { width: 720, height: 480, fps: 24000 / 1001, bitrateKbps: 7603, codec: "mpeg2video" };
 
-test("a source that states its size, frame rate and bitrate misses no decode input", { todo: "AC-6" }, () => {
+test("a source that states its size, frame rate and bitrate misses no decode input", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs(STATED), []);
 });
 
-test("each decode input a source does not state is named", { todo: "AC-6" }, () => {
+test("each decode input a source does not state is named", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, width: null }), ["size"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, height: 0 }), ["size"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps: null }), ["frame rate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, bitrateKbps: null }), ["bitrate"]);
 });
 
-test("a value that is not greater than 0 is not stated", { todo: "AC-6" }, () => {
+test("a value that is not greater than 0 is not stated", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps: 0 }), ["frame rate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps: -24 }), ["frame rate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, bitrateKbps: 0 }), ["bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, width: Number.NaN }), ["size"]);
 });
 
-test("the missing inputs are named in the order size, frame rate, bitrate", { todo: "AC-6" }, () => {
+test("the missing inputs are named in the order size, frame rate, bitrate", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ codec: "mpeg2video" }), ["size", "frame rate", "bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs(null), ["size", "frame rate", "bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, height: null, bitrateKbps: null }), ["size", "bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps: null, bitrateKbps: null }), ["frame rate", "bitrate"]);
 });
 
-test("the decode characteristics of a source are null exactly when a decode input is missing", { todo: "AC-6" }, () => {
+test("the decode characteristics of a source are null exactly when a decode input is missing", () => {
   const fields = ["width", "height", "fps", "bitrateKbps"];
   for (let missing = 0; missing < 2 ** fields.length; missing++) {
     const info = { ...STATED };

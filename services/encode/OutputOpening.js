@@ -557,7 +557,8 @@ export class OutputOpening {
         height: sourceHeight,
         megabitsPerSecond: file.megabitsPerSecond,
         pictureKbps: file.pictureKbps,
-        decode: file.decode
+        decode: file.decode,
+        missingDecode: file.missingDecode
       },
       fps: outputFps,
       encoder: this.#host.videoEncoder,

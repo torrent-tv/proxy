@@ -32,6 +32,30 @@
  */
 
 /**
+ * What a source does not state that its decoding cost is priced on, in this
+ * order: its `size` (width or height not greater than 0), its `frame rate` and
+ * its `bitrate`. Empty when the cost can be priced. This is the one rule
+ * {@link sourceDecodeCharacteristics} also uses, so a refusal can name what is
+ * missing.
+ *
+ * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null } | null} mediaInfo
+ * @returns {string[]}
+ */
+export function missingDecodeInputs(mediaInfo) {
+  const missing = [];
+  if (!(Number(mediaInfo?.width) > 0) || !(Number(mediaInfo?.height) > 0)) {
+    missing.push("size");
+  }
+  if (!(Number(mediaInfo?.fps) > 0)) {
+    missing.push("frame rate");
+  }
+  if (!(Number(mediaInfo?.bitrateKbps) > 0)) {
+    missing.push("bitrate");
+  }
+  return missing;
+}
+
+/**
  * What decoding this source costs per second of it, and which measurement of
  * this host applies.
  *
@@ -44,13 +68,13 @@
  * @returns {{ megapixelsPerSecond: number, megabitsPerSecond: number, codec: string, bitDepth: number | null } | null}
  */
 export function sourceDecodeCharacteristics(mediaInfo) {
-  const width = Number(mediaInfo?.width);
-  const height = Number(mediaInfo?.height);
-  const fps = Number(mediaInfo?.fps);
-  const kbps = Number(mediaInfo?.bitrateKbps);
-  if (!(width > 0) || !(height > 0) || !(fps > 0) || !(kbps > 0)) {
+  if (missingDecodeInputs(mediaInfo).length > 0) {
     return null;
   }
+  const width = Number(mediaInfo.width);
+  const height = Number(mediaInfo.height);
+  const fps = Number(mediaInfo.fps);
+  const kbps = Number(mediaInfo.bitrateKbps);
   const depth = Number(mediaInfo?.bitDepth);
   return {
     megapixelsPerSecond: (width * height * fps) / 1e6,
@@ -241,6 +265,16 @@ export class SourceFile {
    */
   get decode() {
     return sourceDecodeCharacteristics(this.media);
+  }
+
+  /**
+   * What this file does not state that its decoding cost is priced on
+   * (`missingDecodeInputs`): empty exactly when {@link SourceFile#decode} is not null.
+   *
+   * @returns {string[]}
+   */
+  get missingDecode() {
+    return missingDecodeInputs(this.media);
   }
 
   /** The measured source rate does not require decoded-frame characteristics. */

@@ -59,10 +59,12 @@ without looking at the memory encoder inputs already hold:
 5. `EncodeInputs` measures the copy service's capacity over busy periods (all
    bytes copied while any copy ran, over that time), states the minimum memory
    of each request refused for memory, and states its allowance and holdings.
-6. Memory is admission only: a new run is admitted when the room left (the
-   allowance less what is held, plus what the schedule's own runs released)
-   holds at least its first piece; a run's hold is released when its last piece
-   is made.
+6. Memory is admission only, stated by `EncodeInputs` as a ledger with its
+   rule (`services/encode/memory-ledger.js`, the code `OriginalInputStore`
+   charges and frees by): a new run is admitted when the rule admits its claim
+   for at least its first piece, charged only the ranges no part holds yet; a
+   hold is released when its run's last piece is made (a packets input with
+   its own piece), freeing only what no other hold keeps.
 7. A missing cost, capacity, resource identity or release is a named
    unavailable term (`unavailableResource`), never 0.
 8. The holding line names the processor service of the piece holding the

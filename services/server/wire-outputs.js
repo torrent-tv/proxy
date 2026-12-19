@@ -630,6 +630,13 @@ export function wireOutputs({
     openSecondsOf: (output) => runStartSecondsOf(output),
     // What this output's encoder input says of admission and copy, for the start forecast.
     admissionOf: (output) => parts.encodeInputs.admissionOf(output),
+    // What the forecast shares between its tracks: the encoders running, the
+    // machine's share and penalties, each output's price and the memory of
+    // encoder inputs (torrent-tv/meta#257).
+    runningOutputs: () => parts.encodeOrchestrator.runningOutputs(),
+    get processor() { return parts.processor; },
+    get encodeCost() { return parts.encodeCost; },
+    get encodeInputs() { return parts.encodeInputs; },
     runIsStopped: (run) => run.state === ENCODE_RUN_STATE.SUSPENDED,
     initialOutputBitsPerMediaSecondOf: (output) => {
       const description = audioDescriptionOf(output);

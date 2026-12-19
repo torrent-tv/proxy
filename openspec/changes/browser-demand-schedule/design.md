@@ -208,12 +208,19 @@ net-report,release,fragment-far}`; the URL grammar has one owner (the proxy).
 Kinds: `media`, `init`, `playlist`, `probe`, `control`, `other`.
 
 **Release classes** of a media job of stream `s`, segment `k` (the next
-required fragment of the stream not held by the page). `k` per track comes from
-the forecast's own reading (pieces placed by `clockOffsetSeconds` against
-`state.clientRanges`), which `predictPlaybackReadiness` passes to `demandJobsOf`;
-`demandJobsOf` does not derive it again from the page's ranges and the nominal
-segment boundaries, because a fragment's timestamps extend past its nominal
-boundary (coordinator amendment 2026-12-19, review round 1 of proxy#109):
+required fragment of the stream not held by the page). `k` per track is the
+first segment the forecast's own held test does not count as held: the one
+predicate the schedule loop uses (`playback-readiness.js`, placed
+`segment.ranges` from `mediaRanges` against the widened `heldRanges`, with
+`contains` and `endsWithinPlayerSeekTolerance`), extracted into one function
+that both the schedule loop and the required-index reading call; segments
+without placed ranges (`tailSegments`) fall back to their nominal bounds through
+the same function. `predictPlaybackReadiness` passes `k` to `demandJobsOf`.
+Called without `requiredIndex` (unit tests of `request-demand.js` only),
+`demandJobsOf` reads the page's ranges against nominal bounds; production always
+passes it. A fragment's served timestamps differ from its nominal boundary and
+float sums are inexact, so no second comparison exists (coordinator amendments
+2026-12-19, review rounds 1 and 2 of proxy#109):
 
 | Class | Condition (page fact → proxy reading) | Release time |
 |---|---|---|

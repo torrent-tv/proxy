@@ -86,6 +86,32 @@ a new group begins where the last picture shown ended. Additional demuxers suppl
 addresses, PTS/DTS, lengths and SHA-256 hashes; admission verifies that addressed
 source bytes match demuxed payloads.
 
+A video track's picture rate is a fact its container reader writes once, on the
+`VideoTrack`; everything else reads it through `playbackDeclarations` and keeps no
+copy (torrent-tv/meta#520). Decoding is priced on it (`sourceDecodeCharacteristics`),
+so a track with no rate cannot be re-encoded: `missingDecodeInputs` names what a
+source does not state (`size`, `frame rate`, `bitrate`). Each reader takes the rate
+from the most exact statement its file makes, the codec's own first:
+
+| Reader | Rate, most exact first |
+| --- | --- |
+| Matroska | H.264/HEVC configuration with a fixed rate; for `V_MPEG1` and `V_MPEG2` the sequence header in `CodecPrivate`; `1 / DefaultDuration` |
+| MP4, progressive | H.264/HEVC configuration; `stts` sample count over duration |
+| MP4, fragmented | H.264/HEVC configuration; `mdhd` timescale over the `trex` `default_sample_duration` (the `stts` is empty) |
+| AVI | stream header `dwRate / dwScale` |
+| ASF | extended stream properties' average frame duration |
+| MPEG-PS, MPEG-TS, MPEG-1/2 | sequence header |
+| MPEG-PS, MPEG-TS, H.264/HEVC | SPS with a fixed rate; no container rate exists |
+| read through `ffprobe` | `r_frame_rate` |
+
+A codec rate that disagrees with `DefaultDuration` wins: it is the decoder's own
+statement of the frames it produces. A sequence header that is invalid or truncated
+states no rate and does not fail the track table. A `DefaultDuration` of 0, none, or a
+fragmented MP4 whose `trex` default is 0 states no rate, and the picture is then
+refused with the reason `the source's decoding cost is unknown: it states no frame rate`.
+`DefaultDuration` is nanoseconds per frame (RFC 9559); a file that writes it per field
+states twice the frame rate, and decoding is then priced at twice the frames.
+
 ## Memory ownership
 
 `IndexMemory` admits binary packet payload and address blocks before allocation.

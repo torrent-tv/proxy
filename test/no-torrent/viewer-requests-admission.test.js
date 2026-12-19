@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EncodeAdmission } from "../../services/encode/EncodeAdmission.js";
-import { trackRateReadings, ViewerRequests } from "../../services/server/ViewerRequests.js";
+import { encoderCaptureOf, trackRateReadings, ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { RateTrend, rateSummaryOf } from "../../services/viewer/playback-readiness.js";
 import { chooseAudioTrack, placeInitially } from "../../services/viewer/choices.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
@@ -237,4 +237,36 @@ test("a track whose readings have no scope has no measured rate: the projected s
 test("a track with no reading at all has the seed and no scope", () => {
   const rate = trackRateReadings([], { predicted: 2.25, projected: 9 }, 400, readiness);
   assert.equal(rate.scope, null);
+});
+
+// Scope chooses only what is summarized: the captures are those of every measured reading, whatever its scope (design 4.4, item 1).
+test("readings of no scope are no rate, but they stay the track's measured captures: the seed is the summary, the encoder capture is valid", { todo: "AC-3" }, () => {
+  const readings = [reading(1.5, 100, null), reading(1.5, 200, null)];
+  const rate = trackRateReadings(readings, { predicted: null, projected: 1.2 }, 400, readiness);
+  const seed = new RateTrend();
+  seed.add(400, 1.2);
+  assert.deepEqual(rate.summary, seed.snapshot(), "the seed's 1.2x, not the unscoped 1.5x");
+  assert.equal(rate.scope, null);
+  assert.equal(rate.captures.length, 2, "one capture for each measured reading");
+  assert.ok(rate.captures.every(capture => capture.validity === "valid" && capture.provenance !== "projected"), "the measured captures, not the projection's");
+  const capture = encoderCaptureOf(rate.captures, [], "wait-one", 4);
+  assert.equal(capture.validity, "valid", "the track keeps its processed seconds and ranges");
+  assert.equal(capture.provenance, "measured");
+});
+
+test("readings of no scope and no seed give no summary and still their captures", { todo: "AC-3" }, () => {
+  const rate = trackRateReadings([reading(1.5, 100, null)], { predicted: null, projected: null }, 400, readiness);
+  assert.notEqual(rate, null);
+  assert.equal(rate.summary, null);
+  assert.equal(rate.scope, null);
+  assert.equal(rate.captures.length, 1);
+  assert.equal(rate.captures[0].validity, "valid");
+});
+
+test("a scoped reading's summary keeps the captures of the other scopes' readings too", { todo: "AC-3" }, () => {
+  const alone = reading(2, 100, ["video"]);
+  const together = reading(1.28, 200, ["audio", "video"]);
+  const rate = trackRateReadings([alone, together], { predicted: null, projected: 9 }, 400, readiness);
+  assert.deepEqual(rate.summary, rateSummaryOf([together]));
+  assert.deepEqual(rate.captures.map(capture => capture.revision), [100, 200], "the capture of every measured reading, whatever its scope");
 });

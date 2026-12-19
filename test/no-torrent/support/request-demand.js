@@ -8,6 +8,7 @@
  */
 
 import { forecastRate, predictPlaybackReadiness } from "../../../services/viewer/playback-readiness.js";
+import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
 import { COPY_RESOURCE } from "./run-facts.js";
 
 /** The page's capture of the report: valid, one epoch, the current viewing. */
@@ -129,7 +130,10 @@ export function releasedDemandOf(input) {
  *   track left running alone after the other ends is made at the speed the
  *   fixture states, as it was when each track had its own curve.
  * What a fixture states itself (`resources`, a track's `readingScope`,
- * `processor`, `input.copyResource`, `heldBytes`) is kept.
+ * `processor`, `input.copyResource`, `input.claimOf`, a run's or prepared stretch's `hold`) is kept.
+ * A fixture that states no memory has none bound and nothing held ({@link unboundedMemory});
+ * its input claims what its own `copySplitAt` says ({@link fixtureClaimOf}) and its runs and
+ * prepared stretches name no hold.
  *
  * @param {object} input
  * @returns {object}
@@ -144,7 +148,7 @@ export function withResourceFacts(input) {
     resources: input.resources ?? {
       processor: { capacityShare: 1, capacityKnown: true, background: { outputs: [], costSecondsPerSecond: 0 },
         penalties: Array.from({ length: Math.max(1, tracks.length) }, (_, others) => ({ others, penalty: 1, measured: false })) },
-      memory: { allowedBytes: Number.MAX_SAFE_INTEGER, heldBytes: 0 } },
+      memory: unboundedMemory() },
     tracks: tracks.map((track, index) => {
       const speed = speedOf(track);
       return { ...track,
@@ -152,9 +156,10 @@ export function withResourceFacts(input) {
           : speed === null ? null : { outputs: measured },
         processor: track.processor ?? { costSecondsPerSecond: speed > 0 ? 1 / speed : null },
         ...(track.input ? { input: { ...track.input, copyResource: track.input.copyResource ?? COPY_RESOURCE,
-          prepared: (track.input.prepared ?? []).map(stretch => ({ heldBytes: 0, ...stretch })),
+          claimOf: track.input.claimOf ?? fixtureClaimOf(track.input),
+          prepared: (track.input.prepared ?? []).map(stretch => ({ hold: null, ...stretch })),
           pendingMemory: (track.input.pendingMemory ?? []) } } : {}),
-        ...(Array.isArray(track.runs) ? { runs: track.runs.map(run => ({ ...(run.heldInputs ? {} : { heldBytes: 0 }), ...run })) } : {}) };
+        ...(Array.isArray(track.runs) ? { runs: track.runs.map(run => ({ hold: null, ...run })) } : {}) };
     }) };
 }
 

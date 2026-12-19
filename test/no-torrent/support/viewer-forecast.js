@@ -17,6 +17,7 @@ import { logger } from "../../../utils/logger.js";
 import { outputSpec } from "../helpers/output-spec.js";
 import { managerWithOwnStore } from "../helpers/manager.js";
 import { outputOn } from "../helpers/output.js";
+import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
 import { packetRunFacts } from "./run-facts.js";
 
 /** The wall clock of every forecast made here, in milliseconds. */
@@ -59,11 +60,12 @@ export function priceByProjection(manager) {
  * @param {number} [params.startPositionSeconds]
  * @param {string} [params.state] - `STARTING`, `PRODUCING` or `SUSPENDED`.
  * @param {boolean} [params.captured] - Whether its progress carries a valid capture.
- * @param {number} [params.heldBytes] - What its original input holds in memory; none when absent.
+ * @param {string} [params.hold] - The hold of its original input in the memory ledger; none when absent.
+ * @param {Array<{ piece: number, hold: string }>} [params.heldInputs] - A packets run's inputs, each by its piece and hold; none (unknown) when absent.
  * @returns {object}
  */
 export function liveRun({ from, to, startedAgoMs = 0, stoppedMs = 0, waitedMs = 0, processedSeconds = 0,
-  startPositionSeconds = 0, state = "STARTING", captured = true, heldBytes = undefined }) {
+  startPositionSeconds = 0, state = "STARTING", captured = true, hold = undefined, heldInputs = undefined }) {
   let at = NOW - startedAgoMs;
   const clock = new RunClock({ now: () => at });
   if (stoppedMs > 0) {
@@ -74,7 +76,8 @@ export function liveRun({ from, to, startedAgoMs = 0, stoppedMs = 0, waitedMs = 
   }
   at = NOW;
   return { from, to, state, isAlive: true, startedAt: NOW - startedAgoMs, clock,
-    originalInput: { waitedBefore: () => waitedMs, ...(heldBytes === undefined ? {} : { bytes: heldBytes }) },
+    originalInput: { waitedBefore: () => waitedMs, ...(hold === undefined ? {} : { hold }) },
+    ...(heldInputs === undefined ? {} : { heldInputs: () => heldInputs }),
     progress: { processedSeconds, startPositionSeconds, clockEpoch: captured ? performance.timeOrigin : null, updatedAtMonotonic: captured ? 1 : null } };
 }
 
@@ -108,8 +111,10 @@ export function admission(fields = {}) {
  * @param {object} [facts.input] - What `admissionOf` answers.
  * @param {boolean} [facts.measured] - Whether the encoder has a measured reading (1x).
  * @param {string[]} [facts.scope] - The outputs running when that reading was taken; the output alone by default.
+ * @param {number} [facts.readingSpeed] - The speed of the encoder's measured reading; 1x by default.
+ * @param {string[] | null} [facts.running] - The outputs the orchestrator says run now, one entry per run; its own answer when null.
  * @param {number | null} [facts.projected] - The speed the encoder cost projects for the output, alone; its cost is `1 / projected`, none when null.
- * @param {{ allowedBytes: number | null, heldBytes: number | null }} [facts.memory] - What the encoder inputs may hold and hold; room without bound by default.
+ * @param {{ ledger: object, admit: Function, release: Function } | null} [facts.memory] - What `memoryOf()` states: the ledger and its rule; room without bound and nothing held by default.
  * @param {{ runs?: object[], input?: object } | null} [facts.audio] - A second output, the soundtrack served apart, with its live runs and what `admissionOf` answers for it; none when null.
  * @param {object[]} [facts.events] - Receives each `observeWait` call.
  * @param {string[]} [facts.lines] - Receives each log line.
@@ -117,7 +122,7 @@ export function admission(fields = {}) {
  * @returns {Promise<object>} The forecast of the last poll.
  */
 export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
-  input = admission(), measured = true, scope = [OUTPUT_KEY], projected = 1, memory = { allowedBytes: Number.MAX_SAFE_INTEGER, heldBytes: 0 },
+  input = admission(), measured = true, scope = [OUTPUT_KEY], projected = 1, memory = unboundedMemory(), readingSpeed = 1, running = null,
   audio = null, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
   pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null } = {}) {
   const previousNow = Date.now;
@@ -181,9 +186,12 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   manager.encodeInputs.memoryOf = () => memory;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
   if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
-  manager.encodeInputs.admissionOf = output => soundtrack && output === soundtrack ? (audio.input ?? admission()) : input;
+  if (running !== null) manager.encodeOrchestrator.runningOutputs = () => running;
+  // What `admissionOf` claims for a stretch: stated by the check, else from the input's own split.
+  const claiming = stated => ({ ...stated, claimOf: stated.claimOf ?? fixtureClaimOf(stated) });
+  manager.encodeInputs.admissionOf = output => claiming(soundtrack && output === soundtrack ? (audio.input ?? admission()) : input);
   manager.encodeRuns.liveRunsOf = output => soundtrack && output === soundtrack ? (audio.runs ?? []) : runs;
-  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: 1, at, scopeOutputs: scope,
+  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: readingSpeed, at, scopeOutputs: scope,
     captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
     captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 })) : [];
   manager.sourceInputsFor = (_output, index) => sourceInputs?.(index) ?? [{ sourceId: "torrent:abc:0",

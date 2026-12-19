@@ -64,7 +64,7 @@ const killedBeforeRename = { renameSync() { throw new Error("killed before the r
 
 // --- A calibrated start leaves records (AC-1) ------------------------------
 
-test("a calibrated start leaves one record of the decode cost and one of the software calibration", { todo: "AC-1" }, async (t) => {
+test("a calibrated start leaves one record of the decode cost and one of the software calibration", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { sections } = readFile(dir);
@@ -73,7 +73,7 @@ test("a calibrated start leaves one record of the decode cost and one of the sof
   assert.equal(sections[SOFTWARE_SECTION].length, 1);
 });
 
-test("every record holds the proxy version, the time of the clock, a duration, parts and results", { todo: "AC-1" }, async (t) => {
+test("every record holds the proxy version, the time of the clock, a duration, parts and results", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V16, clock });
@@ -86,7 +86,7 @@ test("every record holds the proxy version, the time of the clock, a duration, p
   }
 });
 
-test("the records hold the results that were measured", { todo: "AC-1" }, async (t) => {
+test("the records hold the results that were measured", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { sections } = readFile(dir);
@@ -94,7 +94,7 @@ test("the records hold the results that were measured", { todo: "AC-1" }, async 
   assert.deepEqual(sections[SOFTWARE_SECTION][0].results, softwareModes());
 });
 
-test("each record holds the parts of its section and no others", { todo: "AC-1" }, async (t) => {
+test("each record holds the parts of its section and no others", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { sections } = readFile(dir);
@@ -107,7 +107,7 @@ test("each record holds the parts of its section and no others", { todo: "AC-1" 
   });
 });
 
-test("the cores a process is bound to are a part of the decode cost and of the software calibration only where they bind", { todo: "AC-3" }, async (t) => {
+test("the cores a process is bound to are a part of the decode cost and of the software calibration only where they bind", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, detected: VAAPI, fingerprint: fingerprintWith({ boundCores: 1.5 }) });
   const { sections } = readFile(dir);
@@ -116,7 +116,7 @@ test("the cores a process is bound to are a part of the decode cost and of the s
   assert.equal(Object.hasOwn(sections[VAAPI_SECTION][0].parts, "bound"), false);
 });
 
-test("the file holds no raw reading: no section for contention, copy speed, audio, start and stop or tone mapping", { todo: "AC-1" }, async (t) => {
+test("the file holds no raw reading: no section for contention, copy speed, audio, start and stop or tone mapping", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const file = readFile(dir);
@@ -124,7 +124,7 @@ test("the file holds no raw reading: no section for contention, copy speed, audi
   assert.deepEqual(Object.keys(file.sections).sort(), [SOFTWARE_SECTION, DECODE]);
 });
 
-test("a second start of the same build calls neither benchmarkDecodeCost nor calibrateEncoder and calls every other measure", { todo: "AC-1" }, async (t) => {
+test("a second start of the same build calls neither benchmarkDecodeCost nor calibrateEncoder and calls every other measure", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const second = await runStart({ dir });
@@ -132,7 +132,7 @@ test("a second start of the same build calls neither benchmarkDecodeCost nor cal
     "benchmarkCopySpeed", "benchmarkAudio", "measureStartAndStop", "detectTonemapSupport"]);
 });
 
-test("a second start of the same build returns the decode cost model and the calibration of the first", { todo: "AC-1" }, async (t) => {
+test("a second start of the same build returns the decode cost model and the calibration of the first", async (t) => {
   const dir = stateDirectory(t);
   const first = await runStart({ dir });
   const second = await runStart({ dir });
@@ -143,7 +143,7 @@ test("a second start of the same build returns the decode cost model and the cal
   assert.deepEqual(second.host.calibration.fingerprint, first.host.calibration.fingerprint);
 });
 
-test("a second start returns every other value as the first did", { todo: "AC-1" }, async (t) => {
+test("a second start returns every other value as the first did", async (t) => {
   const dir = stateDirectory(t);
   const first = await runStart({ dir });
   const second = await runStart({ dir });
@@ -151,7 +151,7 @@ test("a second start returns every other value as the first did", { todo: "AC-1"
   assert.deepEqual({ ...second.host, calibration: null }, { ...first.host, calibration: null });
 });
 
-test("a second start of the same build appends nothing: the file is the same bytes", { todo: "AC-1" }, async (t) => {
+test("a second start of the same build appends nothing: the file is the same bytes", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const before = readText(dir);
@@ -159,7 +159,7 @@ test("a second start of the same build appends nothing: the file is the same byt
   assert.equal(readText(dir), before);
 });
 
-test("a device host keeps the device calibration and the software calibration beside the decode cost", { todo: "AC-1" }, async (t) => {
+test("a device host keeps the device calibration and the software calibration beside the decode cost", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, detected: VAAPI });
   const { sections } = readFile(dir);
@@ -170,7 +170,7 @@ test("a device host keeps the device calibration and the software calibration be
   assert.deepEqual(sections[VAAPI_SECTION][0].results, deviceModes());
 });
 
-test("a second start of a device host calls no calibration and returns both calibrations", { todo: "AC-1" }, async (t) => {
+test("a second start of a device host calls no calibration and returns both calibrations", async (t) => {
   const dir = stateDirectory(t);
   const first = await runStart({ dir, detected: VAAPI });
   const second = await runStart({ dir, detected: VAAPI });
@@ -182,14 +182,14 @@ test("a second start of a device host calls no calibration and returns both cali
 
 // --- Another build measures again (AC-2) -----------------------------------
 
-test("a start of another proxy version measures the decode cost and each calibration again", { todo: "AC-2" }, async (t) => {
+test("a start of another proxy version measures the decode cost and each calibration again", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const second = await runStart({ dir, version: V17 });
   assert.deepEqual(measuredSections(second.calls), [DECODE, SOFTWARE_SECTION]);
 });
 
-test("a start of another proxy version appends a record and leaves the earlier one as it was", { todo: "AC-2" }, async (t) => {
+test("a start of another proxy version appends a record and leaves the earlier one as it was", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const before = readFile(dir);
@@ -202,7 +202,7 @@ test("a start of another proxy version appends a record and leaves the earlier o
   }
 });
 
-test("back on the earlier build nothing is measured and the earlier record is used", { todo: "AC-2" }, async (t) => {
+test("back on the earlier build nothing is measured and the earlier record is used", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   await runStart({ dir, version: V17, decodeModel: decodeModelOf({ pixel: 0.004117 }), calibrations: { software: calibrationOf("software", { fast: 10.1e6 }) } });
@@ -212,7 +212,7 @@ test("back on the earlier build nothing is measured and the earlier record is us
   assert.deepEqual(back.host.calibration.modesFor("software"), softwareModes());
 });
 
-test("of several records of the build and the host the newest is used", { todo: "AC-2" }, async (t) => {
+test("of several records of the build and the host the newest is used", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   editFile(dir, (file) => {
@@ -223,7 +223,7 @@ test("of several records of the build and the host the newest is used", { todo: 
   assert.deepEqual(second.host.decodeCostModel, decodeModelOf({ pixel: 0.005 }));
 });
 
-test("a newer record of the build made on another host does not hide the record that fits this host", { todo: "AC-2" }, async (t) => {
+test("a newer record of the build made on another host does not hide the record that fits this host", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   await runStart({ dir, version: V16, fingerprint: fingerprintWith({ cpu: "Cortex-A76" }), decodeModel: decodeModelOf({ pixel: 0.002 }) });
@@ -248,7 +248,7 @@ const PART_ROWS = [
 ];
 
 for (const [part, changed, expected] of PART_ROWS) {
-  test(`when the ${part} alone changes exactly ${expected.join(" and ")} are measured again`, { todo: "AC-3" }, async (t) => {
+  test(`when the ${part} alone changes exactly ${expected.join(" and ")} are measured again`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir, detected: VAAPI });
     const second = await runStart({ dir, detected: VAAPI, fingerprint: changed });
@@ -263,7 +263,7 @@ const BOUND_ROWS = [
 ];
 
 for (const [name, before, after] of BOUND_ROWS) {
-  test(`when the cores the process may use change ${name} the decode cost and the software calibration are measured again and the device calibration is not`, { todo: "AC-3" }, async (t) => {
+  test(`when the cores the process may use change ${name} the decode cost and the software calibration are measured again and the device calibration is not`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir, detected: VAAPI, fingerprint: fingerprintWith({ boundCores: before }) });
     const second = await runStart({ dir, detected: VAAPI, fingerprint: fingerprintWith({ boundCores: after }) });
@@ -271,7 +271,7 @@ for (const [name, before, after] of BOUND_ROWS) {
   });
 }
 
-test("when the detected encoder changes from vaapi to libx264 nothing is measured and the vaapi records stay", { todo: "AC-3" }, async (t) => {
+test("when the detected encoder changes from vaapi to libx264 nothing is measured and the vaapi records stay", async (t) => {
   const dir = stateDirectory(t);
   const first = await runStart({ dir, detected: VAAPI });
   const deviceRecords = readFile(dir).sections[VAAPI_SECTION];
@@ -283,7 +283,7 @@ test("when the detected encoder changes from vaapi to libx264 nothing is measure
   assert.deepEqual(second.host.calibration.modesFor("software"), first.host.calibration.modesFor("software"));
 });
 
-test("a part that could not be read is unknown and unknown equals unknown", { todo: "AC-3" }, async (t) => {
+test("a part that could not be read is unknown and unknown equals unknown", async (t) => {
   const dir = stateDirectory(t);
   const unreadable = fingerprintWith({ cpu: "unknown", machine: "unknown" });
   await runStart({ dir, fingerprint: unreadable });
@@ -291,7 +291,7 @@ test("a part that could not be read is unknown and unknown equals unknown", { to
   assert.deepEqual(measuredSections(second.calls), []);
 });
 
-test("a record that lacks a part the host has is not used", { todo: "AC-3" }, async (t) => {
+test("a record that lacks a part the host has is not used", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   editFile(dir, (file) => {
@@ -344,14 +344,14 @@ function answeringProcesses() {
   };
 }
 
-test("the fingerprint read from a host names the platform it runs on", { todo: "AC-3" }, async () => {
+test("the fingerprint read from a host names the platform it runs on", async () => {
   const fingerprint = await readHostFingerprint({ ffmpegBin: "ffmpeg", encoder: { kind: "software", device: null }, processorCores: null, startupProcesses: answeringProcesses() });
   assert.equal(typeof fingerprint.platform, "string");
   assert.ok(fingerprint.platform.includes(os.platform()), `${fingerprint.platform} does not name ${os.platform()}`);
   assert.ok(fingerprint.platform.includes(os.arch()), `${fingerprint.platform} does not name ${os.arch()}`);
 });
 
-test("the fingerprint read from a host has a machine, `unknown` where the host does not say", { todo: "AC-3" }, async () => {
+test("the fingerprint read from a host has a machine, `unknown` where the host does not say", async () => {
   const fingerprint = await readHostFingerprint({ ffmpegBin: "ffmpeg", encoder: { kind: "software", device: null }, processorCores: null, startupProcesses: answeringProcesses() });
   assert.equal(typeof fingerprint.machine, "string");
   assert.ok(fingerprint.machine.length > 0);
@@ -369,7 +369,7 @@ const CORRUPT_FILES = [
 ];
 
 for (const [name, corrupt] of CORRUPT_FILES) {
-  test(`${name} is not used, both kept sections are measured and the warn line says the file is invalid`, { todo: "AC-4" }, async (t) => {
+  test(`${name} is not used, both kept sections are measured and the warn line says the file is invalid`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     writeText(dir, corrupt(readText(dir)));
@@ -381,7 +381,7 @@ for (const [name, corrupt] of CORRUPT_FILES) {
     assert.match(warning, /invalid: \S/);
   });
 
-  test(`after ${name} the file parses with one record per section and the next start uses it`, { todo: "AC-4" }, async (t) => {
+  test(`after ${name} the file parses with one record per section and the next start uses it`, async (t) => {
     const dir = stateDirectory(t);
     await runStart({ dir });
     writeText(dir, corrupt(readText(dir)));
@@ -425,7 +425,7 @@ const BAD_CALIBRATION = {
 
 for (const [section, bad] of [[DECODE, BAD_DECODE], [SOFTWARE_SECTION, BAD_CALIBRATION]]) {
   for (const [name, damage] of Object.entries(bad)) {
-    test(`a ${section} record that ${name} is not used`, { todo: "AC-4" }, async (t) => {
+    test(`a ${section} record that ${name} is not used`, async (t) => {
       const dir = stateDirectory(t);
       await runStart({ dir });
       editFile(dir, (file) => damage(file.sections[section][0]));
@@ -435,7 +435,7 @@ for (const [section, bad] of [[DECODE, BAD_DECODE], [SOFTWARE_SECTION, BAD_CALIB
   }
 }
 
-test("a record that fails its checks is named in a warn line when no other record fits", { todo: "AC-4" }, async (t) => {
+test("a record that fails its checks is named in a warn line when no other record fits", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   editFile(dir, (file) => {
@@ -448,7 +448,7 @@ test("a record that fails its checks is named in a warn line when no other recor
   assert.match(lineStarting(log.warnings(), "host calibration: libx264 calibration will be measured because the file is invalid:") ?? "", /invalid: \S/);
 });
 
-test("a bad newest record does not hide a good older one", { todo: "AC-4" }, async (t) => {
+test("a bad newest record does not hide a good older one", async (t) => {
   const dir = stateDirectory(t);
   const first = await runStart({ dir });
   editFile(dir, (file) => {
@@ -465,7 +465,7 @@ test("a bad newest record does not hide a good older one", { todo: "AC-4" }, asy
   assert.deepEqual(second.host.calibration.modesFor("software"), first.host.calibration.modesFor("software"));
 });
 
-test("a record whose terms are zero is valid: a term measured to be nothing is kept and used", { todo: "AC-4" }, async (t) => {
+test("a record whose terms are zero is valid: a term measured to be nothing is kept and used", async (t) => {
   const dir = stateDirectory(t);
   const model = decodeModelOf();
   for (const family of Object.values(model.families)) {
@@ -533,7 +533,7 @@ const INCOMPLETE = [
 ];
 
 for (const { name, options, section, label, returned } of INCOMPLETE) {
-  test(`${name} is used by the run, as it is today, and no record of its section is kept`, { todo: "AC-5" }, async (t) => {
+  test(`${name} is used by the run, as it is today, and no record of its section is kept`, async (t) => {
     const dir = stateDirectory(t);
     const { host } = await runStart({ dir, ...options });
     returned(host);
@@ -543,7 +543,7 @@ for (const { name, options, section, label, returned } of INCOMPLETE) {
     assert.equal(sections[other].length, 1, "the complete section was not kept");
   });
 
-  test(`${name} is reported as not kept because the result is incomplete`, { todo: "AC-5" }, async (t) => {
+  test(`${name} is reported as not kept because the result is incomplete`, async (t) => {
     const dir = stateDirectory(t);
     const { log } = await runStart({ dir, ...options });
     const line = lineStarting(log.all(), `host calibration: ${label} not kept because the result is incomplete: `);
@@ -552,7 +552,7 @@ for (const { name, options, section, label, returned } of INCOMPLETE) {
   });
 }
 
-test("results that are all incomplete leave the previous file byte for byte", { todo: "AC-5" }, async (t) => {
+test("results that are all incomplete leave the previous file byte for byte", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   const before = readText(dir);
@@ -562,7 +562,7 @@ test("results that are all incomplete leave the previous file byte for byte", { 
   assert.equal(second.host.decodeCostModel, null);
 });
 
-test("a device none of whose modes passed falls back to software and keeps only the software calibration", { todo: "AC-5" }, async (t) => {
+test("a device none of whose modes passed falls back to software and keeps only the software calibration", async (t) => {
   const dir = stateDirectory(t);
   const { host, log } = await runStart({ dir, detected: VAAPI,
     calibrations: { vaapi: { assessmentComplete: true, refused: [], modes: [] } } });
@@ -571,7 +571,7 @@ test("a device none of whose modes passed falls back to software and keeps only 
   assert.ok(startsWithLine(log.all(), "host calibration: h264_vaapi calibration not kept because the result is incomplete: "));
 });
 
-test("an abort during the decode benchmark leaves no file", { todo: "AC-5" }, async (t) => {
+test("an abort during the decode benchmark leaves no file", async (t) => {
   const dir = stateDirectory(t);
   const cancellation = new AbortController();
   const startupProcesses = { signal: cancellation.signal, spawn: () => assert.fail("fake measurements do not spawn a program") };
@@ -580,7 +580,7 @@ test("an abort during the decode benchmark leaves no file", { todo: "AC-5" }, as
   assert.equal(fileExists(dir), false);
 });
 
-test("an abort during a calibration leaves the file as it was, byte for byte", { todo: "AC-5" }, async (t) => {
+test("an abort during a calibration leaves the file as it was, byte for byte", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   editFile(dir, (file) => { delete file.sections[SOFTWARE_SECTION]; });
@@ -592,14 +592,14 @@ test("an abort during a calibration leaves the file as it was, byte for byte", {
   assert.equal(readText(dir), before);
 });
 
-test("a measurement that throws is not kept and the start fails as it does today", { todo: "AC-5" }, async (t) => {
+test("a measurement that throws is not kept and the start fails as it does today", async (t) => {
   const dir = stateDirectory(t);
   const run = await prepare({ dir, decodeModel: () => { throw new Error("ffmpeg died"); } });
   await assert.rejects(run.start(), /ffmpeg died/);
   assert.equal(fileExists(dir), false);
 });
 
-test("a write that throws keeps nothing, leaves the previous file, warns and the start returns its results", { todo: "AC-5" }, async (t) => {
+test("a write that throws keeps nothing, leaves the previous file, warns and the start returns its results", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   const before = readText(dir);
@@ -614,7 +614,7 @@ test("a write that throws keeps nothing, leaves the previous file, warns and the
   }
 });
 
-test("a rename that fails leaves the previous file and no temporary file and warns", { todo: "AC-5" }, async (t) => {
+test("a rename that fails leaves the previous file and no temporary file and warns", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   const before = readText(dir);
@@ -655,12 +655,12 @@ async function saveDecode(dir, version, { clock = clockAt(), log = recording(), 
   return store;
 }
 
-test("RECORDS_KEPT is a whole number of at least two, the least that serves reuse and one comparison", { todo: "AC-6" }, async () => {
+test("RECORDS_KEPT is a whole number of at least two, the least that serves reuse and one comparison", async () => {
   const { RECORDS_KEPT } = await loadStoreModule();
   assert.ok(Number.isInteger(RECORDS_KEPT) && RECORDS_KEPT >= 2, `RECORDS_KEPT is ${RECORDS_KEPT}`);
 });
 
-test("a section that holds RECORDS_KEPT records drops the oldest when a new one is saved and the new one is last", { todo: "AC-6" }, async (t) => {
+test("a section that holds RECORDS_KEPT records drops the oldest when a new one is saved and the new one is last", async (t) => {
   const { RECORDS_KEPT } = await loadStoreModule();
   const dir = stateDirectory(t);
   writeDecodeRecords(dir, RECORDS_KEPT);
@@ -672,7 +672,7 @@ test("a section that holds RECORDS_KEPT records drops the oldest when a new one 
   assert.equal(versions.at(-1), "9.9.9");
 });
 
-test("a section one record short of RECORDS_KEPT keeps every record when a new one is saved", { todo: "AC-6" }, async (t) => {
+test("a section one record short of RECORDS_KEPT keeps every record when a new one is saved", async (t) => {
   const { RECORDS_KEPT } = await loadStoreModule();
   const dir = stateDirectory(t);
   writeDecodeRecords(dir, RECORDS_KEPT - 1);
@@ -682,7 +682,7 @@ test("a section one record short of RECORDS_KEPT keeps every record when a new o
   assert.equal(versions[0], versionNumber(1));
 });
 
-test("a section that holds more than RECORDS_KEPT is cut to RECORDS_KEPT, the newest kept", { todo: "AC-6" }, async (t) => {
+test("a section that holds more than RECORDS_KEPT is cut to RECORDS_KEPT, the newest kept", async (t) => {
   const { RECORDS_KEPT } = await loadStoreModule();
   const dir = stateDirectory(t);
   writeDecodeRecords(dir, RECORDS_KEPT + 3);
@@ -693,7 +693,7 @@ test("a section that holds more than RECORDS_KEPT is cut to RECORDS_KEPT, the ne
   assert.equal(versions.at(-1), "9.9.9");
 });
 
-test("dropping the oldest record of a section leaves the other sections as they were", { todo: "AC-6" }, async (t) => {
+test("dropping the oldest record of a section leaves the other sections as they were", async (t) => {
   const { RECORDS_KEPT } = await loadStoreModule();
   const dir = stateDirectory(t);
   await runStart({ dir, version: "1.0.0" });
@@ -714,7 +714,7 @@ async function storesOn(dir, versions, clock = clockAt()) {
   }));
 }
 
-test("two stores started on an empty directory leave a file with the record of each section", { todo: "AC-7" }, async (t) => {
+test("two stores started on an empty directory leave a file with the record of each section", async (t) => {
   const dir = stateDirectory(t);
   const [first, second] = await storesOn(dir, [V16, V16]);
   first.restore(DECODE, { ...DECODE_PARTS });
@@ -727,7 +727,7 @@ test("two stores started on an empty directory leave a file with the record of e
   assert.deepEqual(readdirSync(dir), [FILE_NAME]);
 });
 
-test("two stores that both read the file and both save one section leave a file whose records all pass their checks", { todo: "AC-7" }, async (t) => {
+test("two stores that both read the file and both save one section leave a file whose records all pass their checks", async (t) => {
   const dir = stateDirectory(t);
   const [first, second] = await storesOn(dir, [V16, V17]);
   first.restore(DECODE, { ...DECODE_PARTS });
@@ -745,7 +745,7 @@ test("two stores that both read the file and both save one section leave a file 
   assert.ok(reader.restore(DECODE, { ...DECODE_PARTS }).results, "the file does not restore");
 });
 
-test("a store restores what another store saved, with the record it came from", { todo: "AC-1" }, async (t) => {
+test("a store restores what another store saved, with the record it came from", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   const [writer, reader] = await storesOn(dir, [V16, V16], clock);
@@ -757,7 +757,7 @@ test("a store restores what another store saved, with the record it came from", 
   assert.equal(answer.record.measuredSeconds, 2);
 });
 
-test("a store asked for parts that no record has answers with a reason and no results", { todo: "AC-3" }, async (t) => {
+test("a store asked for parts that no record has answers with a reason and no results", async (t) => {
   const dir = stateDirectory(t);
   const [writer, reader] = await storesOn(dir, [V16, V16]);
   writer.save(DECODE, { parts: { ...DECODE_PARTS }, results: decodeModelOf().families, measuredSeconds: 2 });
@@ -766,7 +766,7 @@ test("a store asked for parts that no record has answers with a reason and no re
   assert.equal(typeof answer.reason, "string");
 });
 
-test("a save writes through the writer the store is handed, to its own file", { todo: "AC-7" }, async (t) => {
+test("a save writes through the writer the store is handed, to its own file", async (t) => {
   const dir = stateDirectory(t);
   const saved = [];
   await saveDecode(dir, V16, { writeJson: (file, value) => saved.push([file, value]) });
@@ -777,7 +777,7 @@ test("a save writes through the writer the store is handed, to its own file", { 
 
 // --- No state directory (AC-8) ---------------------------------------------
 
-test("with no state directory both kept sections are measured and nothing is written", { todo: "AC-8" }, async () => {
+test("with no state directory both kept sections are measured and nothing is written", async () => {
   let writes = 0;
   const { host, calls } = await runStart({ dir: "", writeJson: () => { writes += 1; } });
   assert.deepEqual(measuredSections(calls), [DECODE, SOFTWARE_SECTION]);
@@ -786,7 +786,7 @@ test("with no state directory both kept sections are measured and nothing is wri
   assert.equal(writes, 0);
 });
 
-test("with no state directory the log says why each section is measured and not kept", { todo: "AC-8" }, async () => {
+test("with no state directory the log says why each section is measured and not kept", async () => {
   const { log } = await runStart({ dir: "" });
   for (const label of ["decode cost", "libx264 calibration"]) {
     assert.ok(log.all().includes(`host calibration: ${label} will be measured because no state directory is set, so nothing is kept`), label);
@@ -796,7 +796,7 @@ test("with no state directory the log says why each section is measured and not 
 
 // --- The log (AC-L) --------------------------------------------------------
 
-test("a restored section is announced with its time, build, age and duration and is not run", { todo: "AC-L" }, async (t) => {
+test("a restored section is announced with its time, build, age and duration and is not run", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, clock });
@@ -809,7 +809,7 @@ test("a restored section is announced with its time, build, age and duration and
   }
 });
 
-test("a restored start logs none of the lines a measurement logs", { todo: "AC-L" }, async (t) => {
+test("a restored start logs none of the lines a measurement logs", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { log } = await runStart({ dir });
@@ -817,7 +817,7 @@ test("a restored start logs none of the lines a measurement logs", { todo: "AC-L
   assert.equal(startsWithLine(log.all(), 'calibration: libx264 "'), false);
 });
 
-test("a restored line names the parts of its section", { todo: "AC-L" }, async (t) => {
+test("a restored line names the parts of its section", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { log } = await runStart({ dir });
@@ -831,7 +831,7 @@ test("a restored line names the parts of its section", { todo: "AC-L" }, async (
   }
 });
 
-test("a restored device calibration is labelled with the device encoder's name", { todo: "AC-L" }, async (t) => {
+test("a restored device calibration is labelled with the device encoder's name", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, detected: VAAPI });
   const { log } = await runStart({ dir, detected: VAAPI });
@@ -854,7 +854,7 @@ const AGES = [
 ];
 
 for (const [unit, age, pattern] of AGES) {
-  test(`an age of ${unit} is written in the largest whole unit`, { todo: "AC-L" }, async (t) => {
+  test(`an age of ${unit} is written in the largest whole unit`, async (t) => {
     const dir = stateDirectory(t);
     const clock = clockAt();
     await runStart({ dir, clock });
@@ -919,7 +919,7 @@ const REASON_CASES = [
 ];
 
 for (const { name, arrange, expected } of REASON_CASES) {
-  test(`${name} is the reason given before the measurement`, { todo: "AC-L" }, async (t) => {
+  test(`${name} is the reason given before the measurement`, async (t) => {
     const dir = stateDirectory(t);
     const options = await arrange({ dir });
     const { log } = await runStart({ dir, ...options });
@@ -929,7 +929,7 @@ for (const { name, arrange, expected } of REASON_CASES) {
   });
 }
 
-test("a corrupt file is the reason given before the measurement, at warn level, naming what is invalid", { todo: "AC-L" }, async (t) => {
+test("a corrupt file is the reason given before the measurement, at warn level, naming what is invalid", async (t) => {
   const dir = stateDirectory(t);
   writeText(dir, "{");
   const { log } = await runStart({ dir });
@@ -940,7 +940,7 @@ test("a corrupt file is the reason given before the measurement, at warn level, 
   }
 });
 
-test("every part that changed is named, with what it was and what it is", { todo: "AC-L" }, async (t) => {
+test("every part that changed is named, with what it was and what it is", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, fingerprint: fingerprintWith({ cpu: "A", threads: 4 }) });
   const { log } = await runStart({ dir, fingerprint: fingerprintWith({ cpu: "B", threads: 8 }) });
@@ -949,7 +949,7 @@ test("every part that changed is named, with what it was and what it is", { todo
   assert.ok(line.includes("threads (was 4, now 8)"), line);
 });
 
-test("the version a change is reported from is that of the section's newest record", { todo: "AC-L" }, async (t) => {
+test("the version a change is reported from is that of the section's newest record", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   await runStart({ dir, version: V16 });
@@ -957,7 +957,7 @@ test("the version a change is reported from is that of the section's newest reco
   assert.ok(log.all().includes("host calibration: decode cost will be measured because the proxy version changed from 2.108.16 to 2.108.17"));
 });
 
-test("a kept record is reported with its place in the list, the build and the time", { todo: "AC-L" }, async (t) => {
+test("a kept record is reported with its place in the list, the build and the time", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   const { log } = await runStart({ dir, version: V16, clock });
@@ -968,14 +968,14 @@ test("a kept record is reported with its place in the list, the build and the ti
   }
 });
 
-test("the record of a later build is reported as record 2 of 2", { todo: "AC-L" }, async (t) => {
+test("the record of a later build is reported as record 2 of 2", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const { log } = await runStart({ dir, version: V17 });
   assert.ok(log.all().some((line) => /^host calibration: decode cost kept in .+ as record 2 of 2 \(proxy v2\.108\.17, /.test(line)));
 });
 
-test("the calibration of a new build is compared with the earlier record's figures", { todo: "AC-L" }, async (t) => {
+test("the calibration of a new build is compared with the earlier record's figures", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V16, clock, calibrations: { software: calibrationOf("software", { fast: 8.0e6, error: 0.02 }) } });
@@ -988,7 +988,7 @@ test("the calibration of a new build is compared with the earlier record's figur
   assert.match(line, /interpolation error 2\.0%->3\.5%/);
 });
 
-test("a preset only the earlier record has is written with none on the new side", { todo: "AC-L" }, async (t) => {
+test("a preset only the earlier record has is written with none on the new side", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const { log } = await runStart({ dir, version: V17,
@@ -996,7 +996,7 @@ test("a preset only the earlier record has is written with none on the new side"
   assert.match(lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "", /superfast .*->none/);
 });
 
-test("the decode cost of a new build is compared with the earlier record's terms", { todo: "AC-L" }, async (t) => {
+test("the decode cost of a new build is compared with the earlier record's terms", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16, decodeModel: decodeModelOf({ pixel: 0.003536 }) });
   const { log } = await runStart({ dir, version: V17, decodeModel: decodeModelOf({ pixel: 0.004117 }) });
@@ -1004,7 +1004,7 @@ test("the decode cost of a new build is compared with the earlier record's terms
   assert.ok(line.includes("h264 pixel 0.003536->0.004117 bitrate 0.001000->0.001000 constant 0.0100->0.0100"), line);
 });
 
-test("the figures are compared with the newest earlier record that has the same parts", { todo: "AC-L" }, async (t) => {
+test("the figures are compared with the newest earlier record that has the same parts", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, fingerprint: fingerprintWith({ cpu: "A" }), calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1018,7 +1018,7 @@ test("the figures are compared with the newest earlier record that has the same 
   assert.match(line, /640x360=6\.0->10\.1Mpx\/s/);
 });
 
-test("the figures are compared with the newest of several earlier records that have the same parts", { todo: "AC-L" }, async (t) => {
+test("the figures are compared with the newest of several earlier records that have the same parts", async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1032,14 +1032,14 @@ test("the figures are compared with the newest of several earlier records that h
   assert.match(line, /640x360=7\.0->10\.1Mpx\/s/);
 });
 
-test("a first record has no earlier record to compare with", { todo: "AC-L" }, async (t) => {
+test("a first record has no earlier record to compare with", async (t) => {
   const dir = stateDirectory(t);
   const { log } = await runStart({ dir });
   assert.ok(log.all().includes("host calibration: decode cost has no earlier record on this host to compare with"));
   assert.ok(log.all().includes("host calibration: libx264 calibration has no earlier record on this host to compare with"));
 });
 
-test("a record whose earlier records have other parts has no earlier record to compare with", { todo: "AC-L" }, async (t) => {
+test("a record whose earlier records have other parts has no earlier record to compare with", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16, fingerprint: fingerprintWith({ cpu: "A" }) });
   const { log } = await runStart({ dir, version: V17, fingerprint: fingerprintWith({ cpu: "B" }) });
@@ -1047,7 +1047,7 @@ test("a record whose earlier records have other parts has no earlier record to c
   assert.equal(startsWithLine(log.all(), "host calibration: decode cost compared with"), false);
 });
 
-test("a section that was restored is not compared", { todo: "AC-L" }, async (t) => {
+test("a section that was restored is not compared", async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   const { log } = await runStart({ dir });

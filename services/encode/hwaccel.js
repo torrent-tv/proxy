@@ -516,6 +516,19 @@ const CALIBRATION_SETS = {
     "cal-av1-480-lo.mp4"
   ]
 };
+
+/** The families `benchmarkDecodeCost` fits: a decode model that lacks one is not complete. */
+export const CALIBRATED_FAMILIES = Object.freeze(Object.keys(CALIBRATION_SETS));
+
+/**
+ * The decode cost model of a set of fitted families: the families, and the
+ * H.264 terms beside them for everything that has always read them there.
+ *
+ * @param {Record<string, { pixelTerm: number, bitrateTerm: number, constantTerm: number }>} families
+ */
+export function decodeCostModelFrom(families) {
+  return { families, ...families.h264 };
+}
 /**
  * The footage every encode reading is taken on: 3 s of Netflix Open Content
  * "Chimera" (CC BY 4.0), from the middle of that film by how hard it is to
@@ -741,7 +754,7 @@ export async function benchmarkDecodeCost({ ffmpegBin, logger, clipsDir = CALIBR
       "; every other codec is priced as H.264" +
       ` (in ${((Date.now() - startedAllAt) / 1000).toFixed(1)}s)`
   );
-  return { families, ...families.h264 };
+  return decodeCostModelFrom(families);
 }
 
 /**

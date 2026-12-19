@@ -191,9 +191,31 @@ named as unmodeled future demand.
 - **THEN** the forecast is unavailable with `competing-demand-size-unavailable`
 
 #### Scenario: Future control is named (AC-3)
-- **GIVEN** no competing request is open
+- **GIVEN** any report, with or without an open competing request
 - **THEN** the result's `demand.unmodeled` names `control-future`, reason
   `release-by-timer-not-reported`
+
+#### Scenario: A completed control answer without a body (AC-3)
+- **GIVEN** an open `POST .../net-report` and the newest completed request of
+  that route with 0 bytes received
+- **THEN** the open request is a competing job of 0 bytes, and the forecast is
+  not unavailable for its size
+
+#### Scenario: A fragment that runs past its nominal boundary (AC-1, AC-2)
+- **GIVEN** segments `[0,10] [10,20] [20,30]`, the page holding `[0.021,10.021]`
+  and an open request for segment 1
+- **THEN** segment 1 is the required fragment and is released, not
+  `request-release-unavailable` for segment 0
+
+#### Scenario: A playlist served from ffmpeg's file (AC-3)
+- **GIVEN** an output whose playlist is not synthetic, required by a stream
+- **THEN** its size is unknown and the forecast is unavailable with
+  `playlist-release-unavailable`, never a 0-byte playlist
+
+#### Scenario: A dropped report is logged (AC-2)
+- **GIVEN** a report whose `requestDemand` is malformed, after a valid one
+- **THEN** one line `request demand ... dropped reason=invalid` is logged, and
+  the next malformed report logs nothing more
 
 ### Requirement: Near and tail are one schedule where a release fact justifies it
 

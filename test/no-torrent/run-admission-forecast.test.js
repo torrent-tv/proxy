@@ -679,7 +679,7 @@ test("the readiness line states the background, each track's reading scope and i
 // AC-4 (round 3): an unknown share of the machine is named, not taken for the whole machine (design 4.11).
 const UNKNOWN_SHARE = { share: 1, forEncoders: 1, known: false };
 
-test("an unknown share of the machine is named: the picture's piece waits for a capacity nobody knows, not for 1", { todo: "AC-4" }, async t => {
+test("an unknown share of the machine is named: the picture's piece waits for a capacity nobody knows, not for 1", async t => {
   const forecast = await pollForecast(t, { segments: 1, open: 0, measured: false, projected: 2, availability: UNKNOWN_SHARE });
   assert.equal(forecast.capacityShare ?? null, null, "an unavailable answer carries no share, or null");
   assert.equal(forecast.capacityKnown ?? false, false);
@@ -688,7 +688,7 @@ test("an unknown share of the machine is named: the picture's piece waits for a 
   assert.deepEqual(forecast.unavailableResource, { resource: "processor", term: "capacity", trackId: OUTPUT_KEY, segmentIndex: 0 });
 });
 
-test("an unknown share does not stop a forecast whose every interval is a measured rate in its own scope: both pieces at 1 s, the share null", { todo: "AC-4" }, async t => {
+test("an unknown share does not stop a forecast whose every interval is a measured rate in its own scope: both pieces at 1 s, the share null", async t => {
   const scope = [{ speed: 1, scope: [AUDIO_KEY, OUTPUT_KEY] }];
   const forecast = await pollForecast(t, { segments: 1, open: 0, audioOpen: 0, running: [OUTPUT_KEY, AUDIO_KEY], availability: UNKNOWN_SHARE,
     readings: scope, audio: { readings: scope } });

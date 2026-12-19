@@ -1405,7 +1405,7 @@ export class ViewerRequests {
         if (at >= 0) outputs.splice(at, 1);
       }
       const costs = outputs.map(output => this.#host.encodeCost?.loadOfOutput(output)?.costSec);
-      processorFacts = { capacityShare: processor.left(), capacityKnown: processor.availability()?.known === true,
+      processorFacts = { capacityShare: processor.leftKnown(), capacityKnown: processor.availability()?.known === true,
         penalties: Array.from({ length: outputs.length + tracks.length }, (_, others) => {
           const { penalty, measured } = processor.penaltyFor(others);
           return { others, penalty, measured };

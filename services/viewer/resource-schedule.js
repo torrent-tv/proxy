@@ -96,7 +96,7 @@ export function runningSetKey(outputs) {
  *
  * @param {object} params
  * @param {Array<{ id: string, output: string, stages: Generator<Stage, void, StageResult> }>} params.chains
- * @param {{ capacityShare: number, penalties: Array<{ others: number, penalty: number, measured: boolean }>,
+ * @param {{ capacityShare: number | null, penalties: Array<{ others: number, penalty: number, measured: boolean }>,
  *   background: { outputs: string[], costSecondsPerSecond: number | null } } | null} params.processor
  * @param {Map<string, { effective: number | null, scopeKey: string | null, cost: number | null }>} params.service
  *   Per chain id: its effective work rate, the key of that rate's scope ({@link runningSetKey}), its intrinsic cost.

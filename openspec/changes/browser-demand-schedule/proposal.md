@@ -94,3 +94,15 @@ the page's processing as one queue (#260, `browser-processing.js`).
   admission and opening (#255, #256); future periodic control traffic
   (named, not scheduled); whether control and media are independent links
   (measurement in design §11); the first-frame sink.
+
+## Amendment, 2026-12-19 (field check; design §14)
+
+The released change was checked in the field (visible tab, 13:00-13:04 UTC). Three
+causes kept the forecast unavailable for 46-61 s each, and the log did not say why:
+a cut of the page's history list invalidated the whole report (D1); the next
+fragment of a stream was read from the forecast's held test, one fragment behind
+the loader the page reports (D2); two identical progress polls in flight were read
+as an invalid capture (D3). The amendment gives the page the ownership of the
+fragment it loads, the proxy the decision of what a cut means, and the readiness
+line the numbers that show both. Paired server amendment: `request-demand-report`
+design §7 (`cut` replaces `truncated`).

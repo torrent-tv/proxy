@@ -43,7 +43,11 @@ files plus the build, never in a loop.
 | AC-3 | Both init alternatives, playlists and probe/control competition have explicit dependencies and one capacity. | Spec scenarios of "Init and playlists are jobs…" and "Probe and control traffic take the same capacity once" in `link-schedule.test.js`, `request-demand.test.js`, `viewer-requests-request-demand.test.js` |
 | AC-4 | Cross-window cases preserve order and unknown future release; targeted contracts pass and the paired changes publish. | Spec scenarios of "Near and tail are one schedule…" and "An unknown release or size is named…" in `link-schedule.test.js`, `playback-readiness-demand.test.js`; pass/fail command exits 0; CI `Required checks` green; released by the release App (root `AGENTS.md` Process 10) |
 | AC-L | The readiness line carries `demand`; `Viewer` logs each request's first appearance and outcome once. | Spec requirement "The forecast says what demand it used": `viewer-requests-request-demand.test.js`, `viewer-report-request-demand.test.js` with a recording logger |
-| AC-D | `docs/browser-proxy-contract.md` (field `requestDemand`), `docs/playback-start-forecast.md`, `docs/first-frame-wait-model.md` (R5 rows, section 8.6 crosswalk, the sentence that the single link queue is an assumption), `docs/layout.md` (two new modules) describe the schedule; a `patch` changeset with a plain description, simple and as short as possible; no sentence says the tail waits for the latest near delivery. | review against the code at the merge; `check.sh changeset-format` |
+| AC-5 | A cut of the page's `closed` list does not make the forecast unavailable; a cut of `open` or of the identity map does, with its numbers; `cut` replaces `truncated`. | Spec scenarios of "A cut of the page's history is not an invalidity" in `request-demand.test.js`, `viewer-report-request-demand.test.js`, `playback-readiness-demand.test.js` |
+| AC-6 | The stream's next fragment is the one the page's loader names; the held test names it only when the page names none; a fragment below the loader's is not pending; two page facts that disagree are named. | Spec scenarios of "The page's loader names the fragment a stream loads" in `request-demand.test.js`, `playback-readiness-demand.test.js` |
+| AC-7 | Identical open control, probe or other requests are two competing jobs and are named; identical open media, init or playlist requests stay invalid. | Spec scenarios of "Identical control requests in flight together are two requests" in `request-demand.test.js`, `playback-readiness-demand.test.js` |
+| AC-8 | The readiness line says the lists' sizes and cut, the fragment taken per stream with who named it and the held test's reading, and the overlap; `Viewer` logs the first used report's closed records once per epoch, each with `closedAgeMs`. | Spec requirement "The first report's closed records are logged" and "The forecast says what demand it used" in `viewer-report-request-demand.test.js`, `viewer-requests-request-demand.test.js` |
+| AC-D | `docs/browser-proxy-contract.md` (field `requestDemand`, with `cut`), `docs/logs.md` (the `closed` line and the fields of `demand`), `docs/playback-start-forecast.md`, `docs/first-frame-wait-model.md` (R5 rows, section 8.6 crosswalk, the sentence that the single link queue is an assumption), `docs/layout.md` (two new modules) describe the schedule; a `patch` changeset with a plain description, simple and as short as possible; no sentence says the tail waits for the latest near delivery. | review against the code at the merge; `check.sh changeset-format` |
 
 ## Tasks
 
@@ -82,3 +86,30 @@ files plus the build, never in a loop.
    not part of the acceptance.
 2. A measured size for an init that does not exist yet would lift
    `init-size-unavailable`; no source exists today (A5).
+
+## Field amendment, 2026-12-19 (design §14; AC-5 to AC-8)
+
+The change was released (proxy 2.108.15, server 0.67.8 and 0.67.9). The field check of
+2026-12-19 found three causes of a 46-61 s unavailable forecast and four log gaps;
+design §14 holds the facts and the rules. Order: the server amendment
+(`request-demand-report`, design §7) merges and is released first; this one after.
+
+1. [ ] Test writer (fresh, from the tip of `main` after the server amendment's tests):
+   the AC-5 to AC-8 rows of `design.md` §9; migrate the helper
+   `test/no-torrent/support/request-demand.js` (`cut` instead of `truncated`) and
+   the literal reports in `support/viewer-forecast.js` and
+   `viewer-forecast-parity.test.js`; migrate the tests at `request-demand.test.js`
+   L110 (open twice, narrowed to media) and L118 (`truncated: true`); mark the new
+   tests `todo`; mutation test the new and changed tests; commit
+   `test(readiness): check the field amendment of browser demand AC-5 to AC-8 #ttv-259`.
+2. [ ] Implementer (fresh, from the test commit): `services/viewer/request-demand.js`
+   (`requestDemandSnapshot` `cut`, `loaderFragmentOf`, `demandJobsOf` rules of §5,
+   `summary.report`/`overlap`), `services/viewer/playback-readiness.js`
+   (the loop's skip below the page's fragment, `requiredIndex` from the page,
+   `heldTestIndex`, `heldShortBySeconds`, `demand.required`/`report`/`overlap`),
+   `services/viewer/Viewer.js` (edge memory, first report's closed records,
+   `closedAgeMs`), `services/server/ViewerRequests.js` (the demand fingerprint),
+   the docs of AC-D, a `patch` changeset.
+3. [ ] Reviewer (single reviewer, all lenses; the report is untrusted input).
+4. [ ] Join as above; then a field check on the Home Assistant host reads
+   `demand.required` for A8 and `demand.report` for D1 (`ha-field-check`).

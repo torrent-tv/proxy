@@ -9,15 +9,21 @@
  *
  * The rate is the codec's own statement first (an H.264 SPS with a fixed rate, an
  * MPEG-1/2 sequence header), then the container's `DefaultDuration`, which is
- * nanoseconds per frame (RFC 9559), and otherwise nothing.
+ * nanoseconds per frame (RFC 9559), and otherwise nothing from the track table: a
+ * track that states neither gets its rate from its first blocks when `readMediaInfo()`
+ * reads them (torrent-tv/meta#520, OpenSpec change `picture-rate-from-timing`, AC-12).
  */
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { mpegVideoConfiguration } from "../../services/media/container/mpeg-video-configuration.js";
 import { configuration as avcConfiguration } from "./helpers/avc-configuration.js";
+import { blocksAt, cluster } from "./helpers/matroska-blocks.js";
+import { buildMatroska } from "./helpers/matroska-file.js";
 import { audioEntry, tracksOf, videoEntry } from "./helpers/matroska-tracks.js";
+import { sequenceHeader } from "./helpers/mpeg-video-header.js";
 
 /** 41708333 ns per frame: the 24000/1001 rate of a film, as a DVD rip writes it. */
 const FILM_NANOSECONDS = 41_708_333;
@@ -27,31 +33,6 @@ const FILM_RATE = 1e9 / FILM_NANOSECONDS;
 async function rateOf(entry) {
   const tracks = await tracksOf(entry);
   return tracks.find((track) => track.type === "video").fps;
-}
-
-/**
- * An MPEG-1/2 sequence header of 720x480 with `frame_rate_code` `rateCode` and,
- * when `extension` is given, a sequence extension with those rate extensions.
- *
- * @param {{ width?: number, height?: number, rateCode: number, extension?: { n: number, d: number } | null }} header
- * @returns {Buffer}
- */
-function sequenceHeader({ width = 720, height = 480, rateCode, extension = null }) {
-  let bits = "";
-  const put = (value, count) => { bits += value.toString(2).padStart(count, "0"); };
-  // sequence_header: size, aspect_ratio_information 2, frame_rate_code, bit_rate 18 bits, a marker bit,
-  // vbv_buffer_size 10 bits, constrained_parameters_flag and no loaded quantiser matrix.
-  put(width, 12); put(height, 12); put(2, 4); put(rateCode, 4); put(0x3ffff, 18); put(1, 1); put(112, 10); put(0, 1); put(0, 1); put(0, 1);
-  const header = Buffer.concat([Buffer.from([0, 0, 1, 0xb3]), Buffer.from(bits.match(/.{8}/g).map((byte) => Number.parseInt(byte, 2)))]);
-  if (extension === null) {
-    return header;
-  }
-  bits = "";
-  // sequence_extension: id 1, profile and level, progressive, 4:2:0, no size extensions, no bit rate
-  // extension, a marker bit, no vbv extension, low_delay 0, then the two frame rate extensions.
-  put(1, 4); put(0x48, 8); put(1, 1); put(1, 2); put(0, 2); put(0, 2); put(0, 12); put(1, 1); put(0, 8); put(0, 1);
-  put(extension.n, 2); put(extension.d, 5);
-  return Buffer.concat([header, Buffer.from([0, 0, 1, 0xb5]), Buffer.from(bits.match(/.{8}/g).map((byte) => Number.parseInt(byte, 2)))]);
 }
 
 /**
@@ -173,8 +154,20 @@ test("an H.264 track whose SPS states a fixed rate keeps it over DefaultDuration
     codecPrivate: avcConfiguration() })), 25, "the SPS fixes 25 frames a second");
 });
 
-test("a video track with neither a codec rate nor DefaultDuration reads no rate", async () => {
+test("a video track with neither a codec rate nor DefaultDuration reads no rate from its track table", async () => {
   assert.equal(await rateOf(videoEntry({ codecId: "V_VP9" })), null);
+});
+
+test("a video track with neither a codec rate nor DefaultDuration has no rate before readMediaInfo and one from its first blocks after", { todo: "AC-12" }, async () => {
+  const { file } = buildMatroska({ tracks: [videoEntry({ codecId: "V_VP9" })],
+    clusters: [cluster({ ticks: 0, blocks: blocksAt([0, 40, 80, 120, 160, 200]) })], cues: null });
+  const container = new MatroskaContainer({ fileSize: file.length, readRange: async (start, end) => file.subarray(start, end + 1) });
+  const before = (await container.readTracks()).find((track) => track.type === "video");
+  assert.equal(before.fps, null, "the track table states none");
+  await container.readMediaInfo();
+  const after = (await container.readTracks()).find((track) => track.type === "video");
+  assertRate(after.fps, 25, "the first blocks are 40 ms apart");
+  assert.equal(after.fpsSource, "frame timestamps");
 });
 
 test("a video track whose DefaultDuration is 0 reads no rate", async () => {

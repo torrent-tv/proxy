@@ -311,7 +311,7 @@ async function pictureThenSoundtrackBeside({ penalties = null } = {}) {
   return { cost, picture, sound, beside: speedX => watchItRun(cost, sound, speedX) };
 }
 
-test("a soundtrack read beside the picture is priced with the penalty taken off: 1 / (1.28 x 1.25) less the picture's 0.5 is 0.125", { todo: "AC-3" }, async () => {
+test("a soundtrack read beside the picture is priced with the penalty taken off: 1 / (1.28 x 1.25) less the picture's 0.5 is 0.125", async () => {
   // The reading already contains what one other encoder costs it; the picture's cost is added again by
   // the budget, and the penalty it adds is the one the reading was taken under (torrent-tv/meta#257).
   const { cost, beside } = await pictureThenSoundtrackBeside({ penalties: new Map([[1, 1.25]]) });
@@ -320,14 +320,14 @@ test("a soundtrack read beside the picture is priced with the penalty taken off:
   assert.ok(Math.abs(cost.loadOfOutput("audio").costSec - 0.125) < 1e-9, `${cost.loadOfOutput("audio").costSec} against 0.125`);
 });
 
-test("a soundtrack read beside the picture where no penalty was measured is priced with penalty 1: 1 / 1.28 less 0.5", { todo: "AC-3" }, async () => {
+test("a soundtrack read beside the picture where no penalty was measured is priced with penalty 1: 1 / 1.28 less 0.5", async () => {
   const { cost, beside } = await pictureThenSoundtrackBeside();
   await beside(1.28);
   assert.ok(Math.abs(cost.loadOfOutput("audio").costSec - (1 / 1.28 - 0.5)) < 1e-9,
     `${cost.loadOfOutput("audio").costSec} against ${1 / 1.28 - 0.5}`);
 });
 
-test("a soundtrack's reading beside the picture is not kept as its speed alone", { todo: "AC-3" }, async () => {
+test("a soundtrack's reading beside the picture is not kept as its speed alone", async () => {
   const { sound, beside } = await pictureThenSoundtrackBeside({ penalties: new Map([[1, 1.25]]) });
   await beside(1.28);
   assert.equal(qualityStateOf(sound).lastAloneSpeed > 0, false, "a speed read beside another encoder is not an alone speed");

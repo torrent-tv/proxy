@@ -55,7 +55,7 @@ function run(chains, { processor = processorOf(), service = new Map(), memory = 
 }
 
 // AC-1
-test("two encodes at once share the machine: 2 s of work each at costs 0.5 and 0.5 end at 2 s and the machine's use is 1", { todo: "AC-1" }, async () => {
+test("two encodes at once share the machine: 2 s of work each at costs 0.5 and 0.5 end at 2 s and the machine's use is 1", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const audio = chainOf("audio", [["work", cpu(2)]]);
   const answer = await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]) });
@@ -67,7 +67,7 @@ test("two encodes at once share the machine: 2 s of work each at costs 0.5 and 0
   assert.equal(answer.summary.effectiveIntervals, 0);
 });
 
-test("a machine that leaves encoders half of it gives them half the speed and is used no more than half", { todo: "AC-1" }, async () => {
+test("a machine that leaves encoders half of it gives them half the speed and is used no more than half", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const audio = chainOf("audio", [["work", cpu(2)]]);
   const answer = await run([video, audio], { processor: processorOf({ capacityShare: 0.5 }),
@@ -77,7 +77,7 @@ test("a machine that leaves encoders half of it gives them half the speed and is
   near(answer.summary.maxMachineShare, 0.5);
 });
 
-test("a measured penalty for one other job slows both: 2.5 s, not 2 s", { todo: "AC-1" }, async () => {
+test("a measured penalty for one other job slows both: 2.5 s, not 2 s", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const audio = chainOf("audio", [["work", cpu(2)]]);
   const answer = await run([video, audio], { processor: processorOf({ by: { 1: 1.25 } }),
@@ -87,7 +87,7 @@ test("a measured penalty for one other job slows both: 2.5 s, not 2 s", { todo: 
   near(answer.summary.maxMachineShare, 1, "the penalty is paid out of the machine's capacity");
 });
 
-test("a background encoder takes its share: 2 s of work at cost 0.5 beside a background cost of 0.5 ends at 2 s", { todo: "AC-1" }, async () => {
+test("a background encoder takes its share: 2 s of work at cost 0.5 beside a background cost of 0.5 ends at 2 s", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const answer = await run([video], { processor: processorOf({ background: { outputs: ["other"], costSecondsPerSecond: 0.5 } }),
     service: new Map([["video", intrinsic(0.5)]]) });
@@ -95,7 +95,7 @@ test("a background encoder takes its share: 2 s of work at cost 0.5 beside a bac
   near(answer.summary.maxMachineShare, 1);
 });
 
-test("a copy and an encode are on different resources and overlap", { todo: "AC-1" }, async () => {
+test("a copy and an encode are on different resources and overlap", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const audio = chainOf("audio", [["copy", copy(2 * MB)], ["work", cpu(1)]]);
   await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]),
@@ -105,7 +105,7 @@ test("a copy and an encode are on different resources and overlap", { todo: "AC-
   near(audio.times.work, 2.5, "the processor is free again: 1 s at 2x");
 });
 
-test("two copies on one copy resource share its capacity equally: 2 MB each at 2 MB/s end at 2 s", { todo: "AC-1" }, async () => {
+test("two copies on one copy resource share its capacity equally: 2 MB each at 2 MB/s end at 2 s", async () => {
   const video = chainOf("video", [["copy", copy(2 * MB)], ["work", cpu(1)]]);
   const audio = chainOf("audio", [["copy", copy(2 * MB)], ["work", cpu(1)]]);
   await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]),
@@ -116,7 +116,7 @@ test("two copies on one copy resource share its capacity equally: 2 MB each at 2
   near(audio.times.work, 3);
 });
 
-test("two copies on two copy resources do not share: both end at 1 s", { todo: "AC-1" }, async () => {
+test("two copies on two copy resources do not share: both end at 1 s", async () => {
   const video = chainOf("video", [["copy", copy(2 * MB, "disk-a")], ["work", cpu(1)]]);
   const audio = chainOf("audio", [["copy", copy(2 * MB, "disk-b")], ["work", cpu(1)]]);
   await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]),
@@ -127,7 +127,7 @@ test("two copies on two copy resources do not share: both end at 1 s", { todo: "
   near(audio.times.work, 2);
 });
 
-test("two tails of 10 s of work at costs 0.5 and 0.5 end together at 10 s", { todo: "AC-1" }, async () => {
+test("two tails of 10 s of work at costs 0.5 and 0.5 end together at 10 s", async () => {
   const video = chainOf("video", [["tail", cpu(10)]]);
   const audio = chainOf("audio", [["tail", cpu(10)]]);
   await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]) });
@@ -136,7 +136,7 @@ test("two tails of 10 s of work at costs 0.5 and 0.5 end together at 10 s", { to
 });
 
 // AC-2
-test("the soundtrack ends first and the picture takes the machine from then: 3 s and 1 s of work end at 2 s and 1 s", { todo: "AC-2" }, async () => {
+test("the soundtrack ends first and the picture takes the machine from then: 3 s and 1 s of work end at 2 s and 1 s", async () => {
   const video = chainOf("video", [["work", cpu(3)]]);
   const audio = chainOf("audio", [["work", cpu(1)]]);
   const answer = await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]) });
@@ -145,7 +145,7 @@ test("the soundtrack ends first and the picture takes the machine from then: 3 s
   near(answer.summary.maxMachineShare, 1, "alone it is used fully too: 2 x 0.5");
 });
 
-test("a job that ends hands its capacity to a job that started later on the same resource", { todo: "AC-2" }, async () => {
+test("a job that ends hands its capacity to a job that started later on the same resource", async () => {
   const video = chainOf("video", [["work", cpu(3)]]);
   const audio = chainOf("audio", [["until", { kind: "until", at: 1 }], ["work", cpu(1)]]);
   await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(0.5)]]) });
@@ -154,7 +154,7 @@ test("a job that ends hands its capacity to a job that started later on the same
   near(video.times.work, 2);
 });
 
-test("an admission waits for the release of the memory that holds the room, and is told the time of the release", { todo: "AC-2" }, async () => {
+test("an admission waits for the release of the memory that holds the room, and is told the time of the release", async () => {
   const holder = chainOf("audio", [["work", cpu(2)], ["release", { kind: "release", bytes: 6 * MB }]]);
   const calls = [];
   const waiting = chainOf("video", [["admit", { kind: "admit", choose: (room, at) => {
@@ -171,7 +171,7 @@ test("an admission waits for the release of the memory that holds the room, and 
   near(waiting.times.work, 1.5, "alone on the processor again: 1 s of work at 2x");
 });
 
-test("memory an admission reserved is not given to the next one until it is released", { todo: "AC-2" }, async () => {
+test("memory an admission reserved is not given to the next one until it is released", async () => {
   const first = chainOf("audio", [["admit", { kind: "admit", choose: room => room >= 6 * MB ? { bytes: 6 * MB, value: 1 } : null }],
     ["work", cpu(1)], ["release", { kind: "release", bytes: 6 * MB }]]);
   const second = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 6 * MB ? { bytes: 6 * MB, value: 2 } : null }]]);
@@ -180,7 +180,7 @@ test("memory an admission reserved is not given to the next one until it is rele
   near(second.times.admit, 0.5, "10 MB hold one 6 MB admission; the second comes when the first's work (0.5 s) is done");
 });
 
-test("memory that no chain of the schedule releases leaves the admission unanswered by name", { todo: "AC-2" }, async () => {
+test("memory that no chain of the schedule releases leaves the admission unanswered by name", async () => {
   const waiting = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 5 * MB ? { bytes: 5 * MB, value: 1 } : null }]]);
   const answer = await run([waiting], { memory: { roomBytes: 4 * MB } });
   assert.equal(answer.unavailable.reason, "encoder-memory-release-unknown");
@@ -188,14 +188,14 @@ test("memory that no chain of the schedule releases leaves the admission unanswe
   assert.equal(answer.unavailable.chainId, "video");
 });
 
-test("the room that holds the first piece exactly is enough: no wait", { todo: "AC-2" }, async () => {
+test("the room that holds the first piece exactly is enough: no wait", async () => {
   const exact = chainOf("video", [["admit", { kind: "admit", choose: room => room >= 5 * MB ? { bytes: 5 * MB, value: 1 } : null }]]);
   const answer = await run([exact], { memory: { roomBytes: 5 * MB } });
   assert.equal(answer.unavailable, null);
   near(exact.times.admit, 0);
 });
 
-test("an admission with no known room is named, not taken for unlimited", { todo: "AC-2" }, async () => {
+test("an admission with no known room is named, not taken for unlimited", async () => {
   const waiting = chainOf("video", [["admit", { kind: "admit", choose: () => ({ bytes: 1, value: 1 }) }]]);
   const answer = await run([waiting], { memory: { roomBytes: null } });
   assert.equal(answer.unavailable.reason, "encoder-memory-unavailable");
@@ -203,7 +203,7 @@ test("an admission with no known room is named, not taken for unlimited", { todo
 });
 
 // AC-3
-test("a rate measured with both running is used unchanged while both run, then costs take over: 1 s and 1.64 s", { todo: "AC-3" }, async () => {
+test("a rate measured with both running is used unchanged while both run, then costs take over: 1 s and 1.64 s", async () => {
   const video = chainOf("video", [["work", cpu(2.56)]]);
   const audio = chainOf("audio", [["work", cpu(1.28)]]);
   const both = "audio\nvideo";
@@ -215,7 +215,7 @@ test("a rate measured with both running is used unchanged while both run, then c
   assert.equal(answer.summary.intrinsicIntervals, 1);
 });
 
-test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", { todo: "AC-3" }, async () => {
+test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", async () => {
   const video = chainOf("video", [["work", cpu(2.56)]]);
   const audio = chainOf("audio", [["work", cpu(1.28)]]);
   const answer = await run([video, audio], { processor: processorOf({ by: { 1: 1.25 } }),
@@ -226,7 +226,7 @@ test("a rate measured with the picture alone is not used while the soundtrack ru
   assert.equal(answer.summary.effectiveIntervals, 1);
 });
 
-test("a rate measured beside a background run is used only while that run is the background", { todo: "AC-3" }, async () => {
+test("a rate measured beside a background run is used only while that run is the background", async () => {
   const video = chainOf("video", [["work", cpu(4)]]);
   const withIt = processorOf({ background: { outputs: ["other"], costSecondsPerSecond: null } });
   const answer = await run([video], { processor: withIt, service: new Map([["video", { effective: 2, scopeKey: "other\nvideo", cost: 0.5 }]]) });
@@ -234,14 +234,14 @@ test("a rate measured beside a background run is used only while that run is the
   near(video.times.work, 2);
 });
 
-test("a rate measured as 0 in its scope completes nothing: the chain ends at infinity", { todo: "AC-3" }, async () => {
+test("a rate measured as 0 in its scope completes nothing: the chain ends at infinity", async () => {
   const video = chainOf("video", [["work", cpu(1)], ["more", cpu(1)]]);
   await run([video], { service: new Map([["video", { effective: 0, scopeKey: "video", cost: null }]]) });
   assert.equal(video.times.work, Number.POSITIVE_INFINITY);
 });
 
 // AC-4
-test("a soundtrack with no cost and no rate in scope is named: processor, intrinsic cost, its chain", { todo: "AC-4" }, async () => {
+test("a soundtrack with no cost and no rate in scope is named: processor, intrinsic cost, its chain", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const audio = chainOf("audio", [["work", cpu(2)]]);
   const answer = await run([video, audio], { service: new Map([["video", intrinsic(0.5)], ["audio", intrinsic(null)]]) });
@@ -250,7 +250,7 @@ test("a soundtrack with no cost and no rate in scope is named: processor, intrin
   assert.equal(answer.unavailable.chainId, "audio");
 });
 
-test("a cost that is not positive is not a cost", { todo: "AC-4" }, async () => {
+test("a cost that is not positive is not a cost", async () => {
   for (const cost of [0, -1, Number.NaN]) {
     const video = chainOf("video", [["work", cpu(2)]]);
     const answer = await run([video], { service: new Map([["video", intrinsic(cost)]]) });
@@ -258,7 +258,7 @@ test("a cost that is not positive is not a cost", { todo: "AC-4" }, async () => 
   }
 });
 
-test("a background run with no cost is named with its outputs", { todo: "AC-4" }, async () => {
+test("a background run with no cost is named with its outputs", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const answer = await run([video], { processor: processorOf({ background: { outputs: ["other"], costSecondsPerSecond: null } }),
     service: new Map([["video", intrinsic(0.5)]]) });
@@ -267,14 +267,14 @@ test("a background run with no cost is named with its outputs", { todo: "AC-4" }
   assert.deepEqual(answer.unavailable.outputs, ["other"]);
 });
 
-test("no processor facts are named, not taken for a free machine", { todo: "AC-4" }, async () => {
+test("no processor facts are named, not taken for a free machine", async () => {
   const video = chainOf("video", [["work", cpu(2)]]);
   const answer = await run([video], { processor: null, service: new Map([["video", intrinsic(0.5)]]) });
   assert.equal(answer.unavailable.reason, "processor-allocation-unavailable");
   assert.equal(answer.unavailable.term, "capacity");
 });
 
-test("two overlapping copies, one with no copy resource, are named", { todo: "AC-4" }, async () => {
+test("two overlapping copies, one with no copy resource, are named", async () => {
   for (const stage of [nameless(2 * MB), nameless(2 * MB, null)]) {
     const other = chainOf("audio", [["copy", stage]]);
     const answer = await run([chainOf("video", [["copy", copy(2 * MB)]]), other], { copyCapacity: new Map([[COPY, 2 * MB]]) });
@@ -283,20 +283,20 @@ test("two overlapping copies, one with no copy resource, are named", { todo: "AC
   }
 });
 
-test("one copy with no copy resource is alone and needs no identity to be shared", { todo: "AC-4" }, async () => {
+test("one copy with no copy resource is alone and needs no identity to be shared", async () => {
   const audio = chainOf("audio", [["copy", nameless(2 * MB)]]);
   const answer = await run([audio], { copyCapacity: new Map([[COPY, 2 * MB]]) });
   assert.notEqual(answer.unavailable?.reason, "copy-resource-unavailable");
 });
 
-test("a copy resource with no capacity is the copy service being unavailable", { todo: "AC-4" }, async () => {
+test("a copy resource with no capacity is the copy service being unavailable", async () => {
   const video = chainOf("video", [["copy", copy(2 * MB, "disk-a")]]);
   const answer = await run([video], { copyCapacity: new Map() });
   assert.equal(answer.unavailable.reason, "copy-service-unavailable");
 });
 
 // The stages that carry no work.
-test("a release date, a measured delay and a join add no work and no capacity", { todo: "AC-1" }, async () => {
+test("a release date, a measured delay and a join add no work and no capacity", async () => {
   const video = chainOf("video", [["until", { kind: "until", at: 3 }], ["delay", { kind: "delay", seconds: 2 }],
     ["all", { kind: "all", stages: [{ kind: "delay", seconds: 1 }, copy(2 * MB)] }],
     ["late", { kind: "until", at: 1 }]]);

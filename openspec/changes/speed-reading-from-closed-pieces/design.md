@@ -209,7 +209,7 @@ enter it. Update the header comment of `services/encode/encoder-readings.js`
 
 `.changeset/fix-ttv-414-copy-output-capacity.md`, standard `@changesets/cli`
 format (proxy `AGENTS.md`, "Checks scripts, changesets and release path"):
-front matter `"@torrent-tv/proxy": patch`, one sentence a viewer understands,
+front matter `"@torrent-tv/proxy": patch`, a plain description a viewer understands, simple and as short as possible,
 for example: "A film the proxy copies is no longer refused as having no
 capacity on an idle machine because one encoder run was measured wrongly."
 

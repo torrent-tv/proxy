@@ -18,8 +18,9 @@ Issue torrent-tv/meta#475. Each step is one commit that builds and passes
       test writer in the test commit, since the implementer edits no test);
       `README.md:302`; `knip.jsonc` stays clean. Covers AC-1, AC-7 (proxy half:
       `grep -rn "proxy-clients/register" bin services` empty).
-- [ ] 4. Changeset (`.changeset/*.md`, front matter `"@torrent-tv/proxy"`, one
-      plain sentence) so `CHANGELOG.md` gets the entry; the OpenSpec change is
+- [ ] 4. Changeset (`.changeset/*.md`, front matter `"@torrent-tv/proxy"`,
+      a plain description, simple and as short as possible) so `CHANGELOG.md`
+      gets the entry; the OpenSpec change is
       archived with the release as `AGENTS.md` says.
 - [ ] 5. Release the proxy (add-on release carrying it) before the server change
       merges.

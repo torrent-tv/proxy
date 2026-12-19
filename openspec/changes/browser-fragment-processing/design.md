@@ -289,7 +289,7 @@ samples are then unusable (§2, 3) and the term stays unmeasured.
    section 7 items 2, 4 and 5 (`appendSeconds` "ViewerRequests supplies no
    appendSeconds") changed to the new term; `docs/layout.md` lists
    `services/viewer/browser-processing.js` with its owner.
-2. `.changeset/<name>.md`: `"@torrent-tv/proxy": patch`, one sentence.
+2. `.changeset/<name>.md`: `"@torrent-tv/proxy": patch`, a plain description, simple and as short as possible.
 
 ## 6. Release order
 

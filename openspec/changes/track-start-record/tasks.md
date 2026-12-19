@@ -224,7 +224,7 @@ Stage A
 - [x] 2.4 `docs/container-architecture.md:44-46` (the MP4 sentence and the table, naming only the
   containers that state the table at this commit; the edit-list limit of design "MP4" item 3),
   `docs/logs.md` (the line, its `earlier-rule` source); `.changeset/fix-ttv-502-track-start-record.md`,
-  one plain sentence (`scripts/check.sh` `changeset-format`).
+  a plain description, simple and as short as possible (`scripts/check.sh` `changeset-format`).
 
 Stage B (one commit each, each with its docs sentence, adding its container to the docs' list of
 containers that state the table, and its own changeset)

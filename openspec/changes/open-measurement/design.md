@@ -186,7 +186,7 @@ Nothing below depends on the direction of the bias.
    `fromClosedPiece`, and that the open of a run (`run-open.js`) uses only
    readings with `fromClosedPiece: true`, else the startup speed.
 7. `.changeset/fix-ttv-481-open-measurement.md`: `"@torrent-tv/proxy": patch`,
-   one sentence a viewer understands, e.g. "A copied track is again prepared in
+   a plain description a viewer understands, simple and as short as possible, e.g. "A copied track is again prepared in
    stretches longer than one segment where the measured open allows it, instead
    of starting the encoder once per segment."
 8. Before the commit: `grep -rn "two closed pieces" services docs` and correct

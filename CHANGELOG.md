@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.17
+
+### Patch Changes
+
+- Changeset checks accept a description that is simple and short, not only one sentence.
+
 ## 2.108.16
 
 ### Patch Changes

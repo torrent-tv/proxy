@@ -590,7 +590,8 @@ test("a handoff of the picture does not hold the soundtrack's tail: no backgroun
 function tailHoldScene({ mapped = true } = {}) {
   // The window is pieces 0 and 1 (look-ahead 2 s), made. The picture's tail is made. The soundtrack's tail is pieces 2 to 13 of 1 s, none made, one live run
   // from piece 2 (opening 0, copy 0, nothing processed), cost 0.5, share 0.25; the film ends 14 s after the position, the reserve is 1 s, sources held.
-  const tailFrom = mapped ? 2 : null;
+  // No tail piece mapped is a track that lists none (`tailSegments: []`): a track that states no list has its pieces beyond the window taken as the tail's.
+  const tailFrom = mapped ? 2 : 14;
   return scene([
     trackOf("video", { pieces: Array(14).fill(1), cost: 0.5, ready: Array.from({ length: 14 }, (_, index) => index), tailFrom }),
     trackOf("audio", { pieces: Array(14).fill(1), cost: 0.5, ready: [0, 1], tailFrom, runs: [producing(2, 14)] })],
@@ -615,7 +616,10 @@ test("a tail hold names the tail: the soundtrack's, from its first piece not mad
 });
 
 test("a tail hold with no tail piece mapped has no segment", { todo: "AC-L" }, () => {
-  const forecast = forecastOf(tailHoldScene({ mapped: false }));
+  // The sources are complete (held whole): no address of a tail piece is needed, and the forecast still has the tail's work and its processing.
+  const input = tailHoldScene({ mapped: false });
+  for (const source of input.sources) source.complete = true;
+  const forecast = forecastOf(input);
   assert.equal(forecast.holdingBy.stage, "tail");
   assert.equal(forecast.holdingBy.kind, "production");
   assert.equal(forecast.holdingBy.segment, null);
@@ -623,14 +627,17 @@ test("a tail hold with no tail piece mapped has no segment", { todo: "AC-L" }, (
 });
 
 test("a hold by a piece of the window says it is the window's, with its run and no tail", { todo: "AC-L" }, () => {
-  // The same film with the soundtrack's piece 1 not made and its run producing it (look-ahead 2 s: the window's last piece): it is made at 1 / 0.5 = 2 s
-  // (cost 0.5, share 0.25, 1 s of work), 1 s of media before it: the start waits 2 - 1 = 1 s; the tail is made.
+  // The same film with the soundtrack's piece 1 not made and its run producing it (look-ahead 2 s: the window's last piece); the tail is made. Its source
+  // arrives at 0.5 s, so the viewer's reserve (1 s) is charged against its production, which then holds the start (a tie with the delivery keeps the delivery).
+  // The run starts at 0.5 s: 1 s of work at 0.25 / 0.5 = 0.5x, made at 2.5 s; 1 s of media before it, the reserve 1 s: 2.5 - (1 - 1) = 2.5 s.
   const forecast = forecastOf(scene([
     trackOf("video", { pieces: Array(14).fill(1), cost: 0.5, ready: Array.from({ length: 14 }, (_, index) => index), tailFrom: 2 }),
     trackOf("audio", { pieces: Array(14).fill(1), cost: 0.5, ready: [0, ...Array.from({ length: 12 }, (_, index) => index + 2)], tailFrom: 2, runs: [producing(1, 2)] })],
-  { lookaheadSeconds: 2, reserveSeconds: 1, resources: { capacityShare: 0.25 } }));
+  { lookaheadSeconds: 2, reserveSeconds: 1, arrivals: { audio: 0.5 }, resources: { capacityShare: 0.25 } }));
+  assert.equal(forecast.holdingBy.kind, "production");
   assert.equal(forecast.holdingBy.stage, "window");
   assert.equal(forecast.holdingBy.segment, 1);
+  near(forecast.holdingBy.atSeconds, 2.5);
   assert.equal(forecast.holdingTail, undefined);
   assert.equal(forecast.holdingRun.processorModel, "intrinsic");
 });

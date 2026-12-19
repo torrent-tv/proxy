@@ -295,17 +295,29 @@ test("the field's scene is delayed as when every run is answered the common byte
 });
 
 // AC-7: the holding line states the run's own header copy.
-test("the holding line states the run's own header copy: 0.09 s, not the file over the copy rate", async t => {
-  const lines = [];
+// The film is 615 pieces of 1 s and the viewer stands at 495 s: the near window (120 s) reaches the film's end, so there is no tail, and every piece is a
+// run of its own (stretch bound 4 MB). The source arrives at 1 s, so the viewer's reserve (4 s) is charged against a piece's production, which then holds
+// the start, not its delivery (a tie keeps the delivery). The held piece is a piece of the window, whose run the line describes.
+async function ownHeaderCopyScene(t, lines) {
   const copySplitAt = await copySplitOf({ sourceKey: "torrent:abc", fileLength: FILE, common: FIELD_COMMON });
-  const forecast = await pollForecast(t, { lines, segments: PIECES, position: 300, open: 0.67, fileLength: FILE,
+  return pollForecast(t, { lines, segments: PIECES, position: 495, arrival: 1, open: 0.67, fileLength: FILE,
     pieceLength: 4 * 1024 * 1024, storageBytes: FILE, sourceInputs: index => [{ sourceId: "torrent:abc:0", ranges: fieldRanges(index) }],
     input: admission({ path: "original-copy", copySplitAt, copyBytesPerSecond: 40 * MB, stretchBytes: 4 * MB }) });
+}
+
+test("the holding line states the run's own header copy: 0.09 s, not the file over the copy rate", async t => {
+  const lines = [];
+  const forecast = await ownHeaderCopyScene(t, lines);
   assert.equal(forecast.holdingBy.kind, "production", "a run holds the start, as the line is said for");
   const held = lines.find(line => line.startsWith("playback held "));
   // 6 600 000 B at 40 MB/s is 0.165 s, printed with two decimals: a time measured as the difference of two absolute
   // times in the schedule (meta#257) may round either way at that half.
   assert.match(held ?? "", /run new admitted at [0-9.]+s, header copy 0\.09s, open 0\.67s, stretch copy 0\.1[67]s/, held);
+});
+
+test("the piece whose run states its own header copy is a piece of the window", { todo: "AC-L" }, async t => {
+  const forecast = await ownHeaderCopyScene(t, []);
+  assert.equal(forecast.holdingBy.stage, "window");
 });
 
 test("the field's run copies its own bytes in 0.165 s and its common bytes in 0.0936 s: the figures the holding line rounds", async () => {

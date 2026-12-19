@@ -627,7 +627,8 @@ test("a handoff of the picture does not hold the soundtrack's tail: both tails o
 // so nothing of the tail is processed). Cost 0.5 and a share of 0.25 of the machine give 0.25 / 0.5 = 0.5x: the tail's 720 s of work run from
 // 0 s to 1440 s; the film ends 840 s after the position, the reserve is 60 s: the start waits 1440 - (840 - 60) = 660 s.
 const TAIL_FILM = { segments: 14, pieceSeconds: 60, open: 0, audioOpen: 0, storageBytes: 1e12, measured: false,
-  prices: { [AUDIO_KEY]: 0.5, [OUTPUT_KEY]: 0.5 }, running: [AUDIO_KEY], availability: { share: 0.25, forEncoders: 0.25, known: true },
+  // The rates the line states are the encoder's projected speed, which seeds each track's reading (1 / cost, as the costs say); they are no part of round 3.
+  projected: 2, prices: { [AUDIO_KEY]: 0.5, [OUTPUT_KEY]: 0.5 }, running: [AUDIO_KEY], availability: { share: 0.25, forEncoders: 0.25, known: true },
   made: { video: Array.from({ length: 14 }, (_, index) => index), audio: [0, 1] },
   audio: { runs: [liveRun({ from: 2, to: 13, state: "PRODUCING", processedSeconds: 120, startPositionSeconds: 120 })] } };
 

@@ -398,18 +398,31 @@ test("the saved 3,600-second suffix counterexample stays at the first-piece comp
 // The answer is compared on the keys of the recording, at the top level: a key the
 // forecast gained after the recording (torrent-tv/meta#257 adds `resourceAllocation`,
 // `capacityShare`, `capacityKnown` and `penaltyMeasured`) is not compared, and any
-// change in a recorded value still fails.
+// change in a recorded value still fails. `holdingBy.stage` ("window" or "tail", design 4.7.9 of the same change) is such a key one level
+// down: it is left out of the comparison and a test of its own asserts its value beside each recording.
 const recordedTailFilm = JSON.parse(readFileSync(new URL("./fixtures/tail-film-forecast.json", import.meta.url), "utf8"));
-const onRecordedKeys = (answer, recorded) => Object.fromEntries(Object.keys(recorded).map(key => [key, answer[key]]));
+const withoutStage = holdingBy => { if (!holdingBy) return holdingBy; const { stage, ...recordedFields } = holdingBy; return recordedFields; };
+const onRecordedKeys = (answer, recorded) => Object.fromEntries(Object.keys(recorded).map(key =>
+  [key, key === "holdingBy" ? withoutStage(answer[key]) : answer[key]]));
 
 test("a source with planned arrivals above its tail, read by two tracks in different orders, gives the forecast it gave before the arrival index",
   () => {
     const recorded = recordedTailFilm["planned-above-the-tail"];
-    assert.deepStrictEqual(onRecordedKeys(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })), recorded), recorded);
+    const answer = predictPlaybackReadiness(tailFilm({ tailPieces: 11 }));
+    assert.deepStrictEqual(onRecordedKeys(answer, recorded), recorded);
   });
+
+test("the recorded hold of a source with planned arrivals above its tail is a hold of the near window", { todo: "AC-L" }, () => {
+  assert.equal(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })).holdingBy.stage, "window", "the delivery of piece 0");
+});
 
 test("the same source with planned arrivals inside the tail as well gives the forecast it gave before the arrival index",
   () => {
     const recorded = recordedTailFilm["planned-above-and-inside-the-tail"];
-    assert.deepStrictEqual(onRecordedKeys(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })), recorded), recorded);
+    const answer = predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true }));
+    assert.deepStrictEqual(onRecordedKeys(answer, recorded), recorded);
   });
+
+test("the recorded hold of the same source with planned arrivals inside its tail is a hold of the tail", { todo: "AC-L" }, () => {
+  assert.equal(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })).holdingBy.stage, "tail", "the source of tail piece 4");
+});

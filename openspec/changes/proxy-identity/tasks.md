@@ -8,7 +8,7 @@ Issue torrent-tv/meta#475. Each step is one commit that builds and passes
 - [ ] 2. `services/transport/tunnel-client.js`: option `identity`, answer
       `identity-challenge` on the same connection, call `onConnect` again after
       the proof; the existing tests pass unchanged. Covers AC-6, AC-8.
-- [ ] 3. `bin/cli.js`: use `loadProxyKey`, refuse `--id`, new default name,
+- [ ] 3. `bin/cli.js`: use `loadProxyKey`, refuse `--id`,
       pass `identity`; remove `registerClientSafe`, `registerWithRetry`,
       `registrationInProgress` and the `registerClient` import; delete
       `services/transport/registry-api.js` and
@@ -52,7 +52,7 @@ Assistant host, outside this plan.
       `test/no-torrent/loopback-forward-source.test.js` (AC-7, proxy half).
    4. `test/no-torrent/installation-id.test.js` is removed with
       `services/identity/installation-id.js`.
-2. Out of scope: refusing `--id` and the default `proxy-<8 hex>` name live in
+2. Out of scope: refusing `--id` lives in
    `bin/cli.js`, which no `no-torrent` test may import (it names the proxy
    entry point and starts the proxy); they are checked at review and by AC-9.
    The server side has its own plan.

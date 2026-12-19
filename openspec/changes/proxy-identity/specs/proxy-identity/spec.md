@@ -58,7 +58,7 @@ The private key SHALL NOT appear in any tunnel message or log line.
 
 ### Requirement: The proxy does not register over HTTP
 
-The proxy SHALL NOT call `POST /api/proxy-clients/register`; its name and base
+The proxy SHALL NOT call `POST /api/proxy-clients/register`; its base
 URL SHALL travel only in the tunnel headers, and the server stores them after
 the proof.
 

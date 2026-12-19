@@ -62,6 +62,16 @@ test("an open request with 5 bytes received leaves a job of 40 bits", { todo: "A
   assert.equal(mediaJobs(demand)[0].sizeBits, 40);
 });
 
+test("an open request that has received the whole fragment leaves a job of 0 bits and is consistent",
+  { todo: "AC-2" }, async () => {
+    const demand = await demandOf(demandReport({
+      streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(VIDEO, 0), { receivedBytes: 10 })]
+    }));
+    assert.equal(demand.unavailable, null);
+    assert.equal(mediaJobs(demand)[0].sizeBits, 0);
+  });
+
 test("a cancelled request with no replacement below the forward limit is released now with its full size",
   { todo: "AC-2" }, async () => {
     const demand = await demandOf(demandReport({
@@ -85,7 +95,8 @@ test("an idle stream at the forward limit places no job and names playback-gated
 
 test("two open entries with one id make the capture invalid", { todo: "AC-2" }, async () => {
   const entry = request(segmentPath(VIDEO, 0));
-  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) }, open: [entry, { ...entry }] }));
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [entry, { ...entry, method: "POST", path: segmentPath(VIDEO, 1) }] }));
   assert.equal(demand.unavailable.reason, "request-demand-invalid");
 });
 
@@ -136,7 +147,7 @@ test("a retained init schedules no transfer and is named with its alternative", 
 
 test("an init written at the run's opening is a job of 80 bits readable at 5 s, before and under its fragment",
   { todo: "AC-3" }, async () => {
-    const init = request(initPath(VIDEO), { releasedAgeMs: 1000 });
+    const init = request(initPath(VIDEO), { releasedAgeMs: 2000 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [init, request(segmentPath(VIDEO, 0))] }),
     { tracks: [trackOf("video", VIDEO, { initFacts: { alternative: "run-open", bytes: 10, readyAtSeconds: 5 } })] });
@@ -145,7 +156,7 @@ test("an init written at the run's opening is a job of 80 bits readable at 5 s, 
     const [fragment] = mediaJobs(demand);
     assert.equal(initJob.sizeBits, 80);
     assert.equal(initJob.readyAt, 5);
-    assert.deepEqual(initJob.release, { kind: "released", at: -1 });
+    assert.deepEqual(initJob.release, { kind: "released", at: -2 }, "its own request's release, not its fragment's");
     assert.equal(initJob.stream, null, "the init is outside its stream's media chain");
     assert.ok(initJob.order < fragment.order, "the init ties before its fragment on the link");
     assert.deepEqual(fragment.completeAfter, [initJob.id], "the fragment is complete when the init is");
@@ -197,30 +208,32 @@ test("a stream waiting for a playlist nobody asked for is unavailable", { todo: 
 });
 
 test("a link probe in flight is a competing job of the size its path states", { todo: "AC-3" }, async () => {
-  const probe = request("/api/link-probe?bytes=10", { releasedAgeMs: 1500, link: "media" });
+  const probe = request("/api/link-probe?bytes=5", { releasedAgeMs: 1500, link: "media" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [probe, request(segmentPath(VIDEO, 0))] }));
   const job = demand.jobs.find(item => item.id === probe.id);
   assert.equal(job.kind, "probe");
   assert.equal(job.competing, true);
-  assert.equal(job.sizeBits, 80);
+  assert.equal(job.sizeBits, 40, "5 bytes, as the path states");
   assert.deepEqual(job.release, { kind: "released", at: -1.5 });
   assert.equal(job.stream, null);
+  assert.deepEqual(demand.summary.unmodeled, [], "a competing request is open: the future control is not named");
 });
 
 test("a control request on the second channel takes the size of the newest completed request of its route, on the same link",
   { todo: "AC-3" }, async () => {
     const path = `/api/transcode-sessions/${VIDEO}/net-report`;
-    const control = request(path, { method: "POST", attempt: 3, link: "control", releasedAgeMs: 1200 });
+    const control = request(path, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [control, request(segmentPath(VIDEO, 0))],
       closed: [
         request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 5, closedAgeMs: 9000 }),
-        request(path, { method: "POST", attempt: 2, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 })
+        request(path, { method: "POST", attempt: 2, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 }),
+        request(path, { method: "POST", attempt: 4, link: "control", outcome: "cancelled", receivedBytes: 3, closedAgeMs: 100 })
       ] }));
     const job = demand.jobs.find(item => item.id === control.id);
     assert.equal(job.kind, "control");
-    assert.equal(job.sizeBits, 80, "the newest completed request's 10 bytes, not the older 5");
+    assert.equal(job.sizeBits, 80, "the newest completed request's 10 bytes, not the older 5 nor a newer cancelled one");
     assert.deepEqual(job.release, { kind: "released", at: -1.2 });
     assert.equal(job.linkId, "viewer-path", "two channels are not two links");
     assert.equal(mediaJobs(demand)[0].linkId, "viewer-path");

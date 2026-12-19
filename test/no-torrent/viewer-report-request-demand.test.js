@@ -72,6 +72,21 @@ test("a malformed request demand is dropped and does not keep the earlier one", 
   assert.equal(viewer.netReport.requestDemand ?? null, null);
 });
 
+test("a newer report with an invalid capture clears the request demand and logs nothing", { todo: "AC-2" }, () =>
+  withLogLines(lines => {
+    const viewer = new Viewer("one", AT);
+    viewer.report(report({ demand: opened() }), AT);
+    assert.equal(viewer.netReport.requestDemand?.available, true, "stored first");
+    const before = lines.length;
+    const { captureStartedAtBrowser, captureCompletedAtBrowser, ...invalid } = report({ revision: 2,
+      demand: opened({ attempt: 2 }) });
+    assert.equal(captureStartedAtBrowser > 0 && captureCompletedAtBrowser > 0, true);
+    viewer.report(invalid, AT + 100);
+    assert.equal(viewer.netReport.requestDemand ?? null, null);
+    assert.equal(viewer.netReport.requestDemandReceivedAt ?? null, null);
+    assert.equal(lines.length, before, "a demand outside a valid capture is not logged");
+  }));
+
 test("a page that says it has no demand is kept as that statement", { todo: "AC-2" }, () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ demand: { available: false, reason: "no-player" } }), AT);
@@ -87,6 +102,7 @@ test("a reordered or duplicate capture cannot replace the stored request demand"
   assert.deepEqual(viewer.netReport.requestDemand, kept, "an older revision");
   viewer.report(report({ revision: 2, demand: opened({ attempt: 3 }) }), AT + 200);
   assert.deepEqual(viewer.netReport.requestDemand, kept, "the same revision");
+  assert.equal(viewer.netReport.requestDemandReceivedAt, AT, "and so is when it arrived");
 });
 
 test("a late report of an earlier viewing cannot replace the current viewing's request demand", { todo: "AC-2" }, () => {

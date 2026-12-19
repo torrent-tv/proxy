@@ -16,6 +16,7 @@ import test from "node:test";
 import { performance } from "node:perf_hooks";
 
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
+import { cutsAtGivenTimes } from "../../services/encode/output/index.js";
 import { Output } from "../../services/encode/output/Output.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
@@ -24,7 +25,7 @@ import { logger } from "../../utils/logger.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
-import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
+import { demandReport, playlistPath, request, segmentPath, stream } from "./support/request-demand.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 const OUTPUT_KEY = "demand:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
@@ -68,7 +69,7 @@ const released = (attempt = 1) => demandReport({
 });
 
 /** A live-shaped viewer on a manager of its own; `poll` asks the progress route, as the page does. */
-function scenario(t, { demand, init = RETAINED_INIT } = {}) {
+function scenario(t, { demand, init = RETAINED_INIT, playlistText } = {}) {
   const previousNow = Date.now;
   const originalInfo = logger.info;
   const lines = [];
@@ -79,6 +80,7 @@ function scenario(t, { demand, init = RETAINED_INIT } = {}) {
   manager.lookaheadSeconds = 120;
   const session = fakeSession(manager);
   if (init) store.keepInit(OUTPUT_KEY, init);
+  if (playlistText !== undefined) session.playlistText = playlistText;
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
   viewer.report(viewerReport(1, demand));
@@ -100,7 +102,7 @@ function scenario(t, { demand, init = RETAINED_INIT } = {}) {
   };
   const readinessLines = () => lines.filter(line => line.startsWith(`playback readiness ${SESSION_ID} `))
     .map(line => JSON.parse(line.slice(line.indexOf("{"))));
-  return { poll, viewer, readinessLines };
+  return { poll, viewer, readinessLines, session };
 }
 
 test("the page's report and the proxy's retained init reach the forecast: the demand names both", { todo: "AC-3" }, async t => {
@@ -120,11 +122,28 @@ test("a viewer whose page sent no request demand gets a forecast unavailable as 
   });
 
 test("an output whose init does not exist yet reaches the forecast as an init of unknown size", { todo: "AC-3" }, async t => {
-  const { poll } = scenario(t, { demand: released(), init: null });
+  const { poll, session } = scenario(t, { demand: released(), init: null });
   const readiness = await poll();
   assert.equal(readiness.reason, "init-size-unavailable");
   assert.equal(readiness.delaySeconds, null);
+  assert.equal(readiness.unavailableDemand.alternative, cutsAtGivenTimes(session) ? "first-piece" : "run-open",
+    "the alternative is the output's own");
 });
+
+test("the bytes of the output's playlist reach the forecast: a playlist of 125 000 000 bytes (10 s on a 100 Mbps link) holds the first fragment behind it",
+  { todo: "AC-3" }, async t => {
+    const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
+      open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
+    const deliveredAt = async playlistText => {
+      const run = scenario(t, { demand: waiting, playlistText });
+      await run.poll();
+      return run.readinessLines()[0].firstRequiredStages[0].deliveryCompleteSeconds;
+    };
+    const small = await deliveredAt("");
+    const large = await deliveredAt("x".repeat(125_000_000));
+    assert.equal(Number.isFinite(small), true);
+    assert.ok(large > 10 && large > small + 0.5, `${large} against ${small}`);
+  });
 
 test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",
   { todo: "AC-L" }, async t => {

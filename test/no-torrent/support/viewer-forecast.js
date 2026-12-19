@@ -22,7 +22,27 @@ import { packetRunFacts } from "./run-facts.js";
 /** The wall clock of every forecast made here, in milliseconds. */
 export const NOW = 1_800_000_000_000;
 const SESSION_ID = "aaaaaaaabbbbcccc";
-const OUTPUT_KEY = "forecast:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
+export const OUTPUT_KEY = "forecast:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
+
+/**
+ * Price the manager's outputs by their stubbed projection: an output with no
+ * cost of its own costs, alone, what gives the speed `projectedSpeedOf` states
+ * (`1 / speed`). A fixture that stubs the projection and no reading meant that
+ * speed whatever else ran, and the forecast now reads a cost where it reads no
+ * rate measured in its scope (torrent-tv/meta#257).
+ *
+ * @param {object} manager
+ */
+export function priceByProjection(manager) {
+  const own = manager.encodeCost.loadOfOutput.bind(manager.encodeCost);
+  manager.encodeCost.loadOfOutput = address => {
+    const priced = own(address);
+    if (priced?.costSec > 0) return priced;
+    const session = manager.outputs?.outputsOn?.(address)?.[0];
+    const speed = session ? manager.encodeCost.projectedSpeedOf(session) : null;
+    return speed > 0 ? { costSec: 1 / speed, fileKey: "", fileCostSec: 0 } : priced;
+  };
+}
 
 /**
  * A live run of the output, as `EncodeRuns.liveRunsOf` lists it.
@@ -37,10 +57,11 @@ const OUTPUT_KEY = "forecast:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
  * @param {number} [params.startPositionSeconds]
  * @param {string} [params.state] - `STARTING`, `PRODUCING` or `SUSPENDED`.
  * @param {boolean} [params.captured] - Whether its progress carries a valid capture.
+ * @param {number} [params.heldBytes] - What its original input holds in memory; none when absent.
  * @returns {object}
  */
 export function liveRun({ from, to, startedAgoMs = 0, stoppedMs = 0, waitedMs = 0, processedSeconds = 0,
-  startPositionSeconds = 0, state = "STARTING", captured = true }) {
+  startPositionSeconds = 0, state = "STARTING", captured = true, heldBytes = undefined }) {
   let at = NOW - startedAgoMs;
   const clock = new RunClock({ now: () => at });
   if (stoppedMs > 0) {
@@ -51,7 +72,7 @@ export function liveRun({ from, to, startedAgoMs = 0, stoppedMs = 0, waitedMs = 
   }
   at = NOW;
   return { from, to, state, isAlive: true, startedAt: NOW - startedAgoMs, clock,
-    originalInput: { waitedBefore: () => waitedMs },
+    originalInput: { waitedBefore: () => waitedMs, ...(heldBytes === undefined ? {} : { bytes: heldBytes }) },
     progress: { processedSeconds, startPositionSeconds, clockEpoch: captured ? performance.timeOrigin : null, updatedAtMonotonic: captured ? 1 : null } };
 }
 
@@ -84,13 +105,17 @@ export function admission(fields = {}) {
  * @param {object[]} [facts.runs] - Live runs of the output.
  * @param {object} [facts.input] - What `admissionOf` answers.
  * @param {boolean} [facts.measured] - Whether the encoder has a measured reading (1x).
+ * @param {string[]} [facts.scope] - The outputs running when that reading was taken; the output alone by default.
+ * @param {number | null} [facts.projected] - The speed the encoder cost projects for the output, alone; its cost is `1 / projected`, none when null.
+ * @param {{ allowedBytes: number | null, heldBytes: number | null }} [facts.memory] - What the encoder inputs may hold and hold; room without bound by default.
  * @param {object[]} [facts.events] - Receives each `observeWait` call.
  * @param {string[]} [facts.lines] - Receives each log line.
  * @param {number} [facts.polls] - How many times the viewer asks.
  * @returns {Promise<object>} The forecast of the last poll.
  */
 export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
-  input = admission(), measured = true, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
+  input = admission(), measured = true, scope = [OUTPUT_KEY], projected = 1, memory = { allowedBytes: Number.MAX_SAFE_INTEGER, heldBytes: 0 },
+  events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
   pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null } = {}) {
   const previousNow = Date.now;
   const previousInfo = logger.info;
@@ -138,12 +163,14 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
         path: `/transcode/${session.id}/segment-${String(position).padStart(5, "0")}.mp4`, method: "GET", link: "media", attempt: 1,
         releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.lookaheadSeconds = 120;
-  manager.encodeCost.projectedSpeedOf = () => 1;
+  manager.encodeCost.projectedSpeedOf = () => projected;
+  priceByProjection(manager);
+  manager.encodeInputs.memoryOf = () => memory;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
   if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
   manager.encodeInputs.admissionOf = () => input;
   manager.encodeRuns.liveRunsOf = () => runs;
-  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: 1, at,
+  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: 1, at, scopeOutputs: scope,
     captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
     captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 })) : [];
   manager.sourceInputsFor = (_output, index) => sourceInputs?.(index) ?? [{ sourceId: "torrent:abc:0",

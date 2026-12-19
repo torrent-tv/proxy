@@ -483,19 +483,8 @@ export function predictPlaybackReadiness(input = {}) {
     const measuredBitsPerMediaSecond = state.bitsPerMediaSecond;
     const trackSources = Array.isArray(track.sourceIds) ? track.sourceIds : [];
     for (const segment of segments) {
-      // Media the page already holds is not transferred again: every range of
-      // the piece still ahead of the viewer lies inside what the page holds.
-      const boundaryPrerequisite = endsWithinPlayerSeekTolerance(segment.endSeconds, position);
-      let held = segment.ranges.length > 0;
-      for (const range of segment.ranges) {
-        const requiredStart = boundaryPrerequisite ? range.start : latest(range.start, at);
-        if ((boundaryPrerequisite || compare(range.end, at) > 0) &&
-          !contains(state.clientRanges, requiredStart, range.end)) {
-          held = false;
-          break;
-        }
-      }
-      if (held) {
+      // Media the page already holds is not transferred again.
+      if (pieceHeld(segment, state.clientRanges, at, position)) {
         continue;
       }
       const exactBytes = sizeOf(track.segmentSizesBytes, segment.index);
@@ -750,7 +739,7 @@ export function predictPlaybackReadiness(input = {}) {
         // The pieces after the near window too: the stream's next request can be one of them.
         segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
         clientRanges: state.track.clientRanges ?? null,
-        requiredIndex: requiredIndexOf(state, position),
+        requiredIndex: requiredIndexOf(state, at, position, unit),
         bitsPerMediaSecond: state.bitsPerMediaSecond,
         forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
     })
@@ -1154,31 +1143,51 @@ function demandSummaryOf(demand, linkJobs, tailMerge) {
 }
 
 /**
- * The fragment a track's stream asks for next: the first fragment, near the
- * viewer or past the near window, that ends after the position and that the
- * page's reported ranges do not contain once the fragment is placed by the
- * offset the player applied to the track (`clockOffsetSeconds`; its start cut at
- * zero, as the player cuts it). A fragment's timestamps run past its nominal
- * boundary, so the page's ranges are never compared with the nominal boundaries
- * of a track the player placed elsewhere. A page that reported no ranges holds
- * nothing. Null when the page holds the rest.
+ * Whether the page already holds a piece: every range of the piece still ahead
+ * of the viewer lies inside what the page holds. The forecast's one test of
+ * "held", used by the schedule and by the fragment a stream asks for next.
  *
- * @param {{ track: object, segments: object[], clockSeconds: number }} state
+ * @param {{ endSeconds: number, ranges: import("./media-time.js").MediaRange[] }} piece - Placed on the page's clock.
+ * @param {import("./media-time.js").MediaRange[]} clientRanges - What the page holds, as `heldRanges` reads it.
+ * @param {import("./media-time.js").MediaTime} at - The position.
+ * @param {number} position - The position in seconds.
+ * @returns {boolean}
+ */
+function pieceHeld(piece, clientRanges, at, position) {
+  const boundaryPrerequisite = endsWithinPlayerSeekTolerance(piece.endSeconds, position);
+  for (const range of piece.ranges) {
+    const requiredStart = boundaryPrerequisite ? range.start : latest(range.start, at);
+    if ((boundaryPrerequisite || compare(range.end, at) > 0) && !contains(clientRanges, requiredStart, range.end)) {
+      return false;
+    }
+  }
+  return piece.ranges.length > 0;
+}
+
+/**
+ * The fragment a track's stream asks for next: the first piece, near the viewer
+ * or past the near window, that the forecast's own test ({@link pieceHeld}) does
+ * not count as held. A piece past the near window has no served ranges placed
+ * yet and is read by its nominal bounds on the page's clock. A fragment's served
+ * timestamps differ from its nominal bounds, so the page's ranges are never
+ * compared with the nominal bounds where the piece's own are known. Null when the
+ * page holds the rest.
+ *
+ * @param {{ track: object, segments: object[], clientRanges: object[], clockSeconds: number }} state
+ * @param {import("./media-time.js").MediaTime} at
  * @param {number} position - Seconds.
+ * @param {bigint} unit - The forecast's timescale.
  * @returns {number | null}
  */
-function requiredIndexOf(state, position) {
-  const reported = Array.isArray(state.track.clientRanges) ? state.track.clientRanges : [];
-  const held = segment => {
-    const start = Math.max(0, segment.startSeconds + state.clockSeconds);
-    const end = segment.endSeconds + state.clockSeconds;
-    return reported.some(range => range.start <= start && range.end >= end);
-  };
-  const tail = Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [];
-  return [...state.segments, ...tail]
-    .filter(segment => Number.isFinite(segment.startSeconds) && Number.isFinite(segment.endSeconds))
+function requiredIndexOf(state, at, position, unit) {
+  const placed = seconds => rescale(fromSeconds(Math.max(0, seconds + state.clockSeconds)), unit);
+  const zero = mediaTime(0n, unit);
+  const tail = (Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [])
+    .filter(segment => Number.isFinite(segment?.startSeconds) && Number.isFinite(segment?.endSeconds))
     .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index)
-    .find(segment => segment.endSeconds + state.clockSeconds > position && !held(segment))?.index ?? null;
+    .map(segment => ({ ...segment, ranges: [{ start: placed(segment.startSeconds), end: placed(segment.endSeconds),
+      frame: zero }] }));
+  return [...state.segments, ...tail].find(piece => !pieceHeld(piece, state.clientRanges, at, position))?.index ?? null;
 }
 
 /**

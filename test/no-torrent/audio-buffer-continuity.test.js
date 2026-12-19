@@ -54,7 +54,7 @@ function state(second = served("segment-00172.mp4")) {
   };
 }
 
-test("the captured AAC join, 432 ticks at 48 kHz, is one Chrome closed and every engine closes", { todo: "AC-1" }, () => {
+test("the captured AAC join, 432 ticks at 48 kHz, is one Chrome closed and every engine closes", () => {
   const input = state();
   assert.equal(predictPlaybackReadiness(input).ready, true);
   // Without the frame durations the pieces state, nothing allows the gap.
@@ -65,7 +65,7 @@ test("the captured AAC join, 432 ticks at 48 kHz, is one Chrome closed and every
   assert.equal(predictPlaybackReadiness(input).reason, "media-continuity-unavailable");
 });
 
-test("four missing AAC frames preserve the discontinuity observed in Chrome", { todo: "AC-1" }, () => {
+test("four missing AAC frames preserve the discontinuity observed in Chrome", () => {
   assert.equal(predictPlaybackReadiness(state(served("segment-00172.mp4", 4))).reason,
     "media-continuity-unavailable");
 });

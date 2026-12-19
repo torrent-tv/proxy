@@ -194,11 +194,12 @@ function contiguousForward(ranges, position) {
 const held = (ranges, segment) => ranges.some(range => range.start <= segment.startSeconds && range.end >= segment.endSeconds);
 
 /**
- * The next fragment the track's stream asks for. The forecast states it as `requiredIndex` from its own
- * reading of what the page holds (pieces placed by the offset the player applied, and the report's error),
- * because a fragment's timestamps run past its nominal boundary and the page's raw ranges do not then
- * contain it. A caller that states none gets the first fragment that ends after the position and that the
- * page's ranges contain exactly, in the playlist's own seconds.
+ * The next fragment the track's stream asks for. The forecast always states it as `requiredIndex`: the first
+ * piece its own test of what the page holds does not count as held (`pieceHeld` of `playback-readiness.js`:
+ * the piece's served ranges against the page's ranges read with the report's error and the seek tolerance),
+ * because a fragment's served timestamps differ from its nominal boundaries. A caller that states none (the
+ * unit tests of this module) gets the first fragment that ends after the position and that the page's ranges
+ * contain, compared with the nominal bounds in the playlist's own seconds.
  */
 function requiredOf(track, positionSeconds) {
   const segments = Array.isArray(track.segments) ? track.segments : [];

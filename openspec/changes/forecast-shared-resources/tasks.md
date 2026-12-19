@@ -298,7 +298,9 @@ packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingS
 | AC | scenario | test | rule behind the figures |
 |---|---|---|---|
 | AC-2 | A release frees only what no one keeps (owned: 0 then 40; not owned: 0 then 60) | `memory-ledger.test.js` | 4.2.3 item 1.3: a part left unpinned is discarded unless common and its file owned |
-| AC-2 | A claim is charged only the ranges not held (70, header 0, deferred 70, 90 held) | `memory-ledger.test.js` | item 1.2: charged = bytes no part covers; split = missing bytes outside / inside each file's largest range; the spec states a one-range claim with no common range as header 0, deferred N |
+| AC-2 | A claim is charged only the ranges not held (70, header 0, deferred 70, 90 held) | `memory-ledger.test.js` | item 1.2: charged = bytes no part covers; `copySplitOf` over each file's claim ranges: with 2+ ranges the missing bytes inside the largest range are deferred, the rest read before the answer |
+| AC-2 | A claim of one range is read before the answer (60 bytes: header 60, deferred 0) | `memory-ledger.test.js` | item 1.2: `copySplitOf` defers nothing for a one-range claim; the forecast figures with one-range claims read the stretch before the answer (a 5 MB claim at 5 MB/s: 1 s, then the opening) |
+| AC-2 | A refused whole reservation keeps its trim in the schedule (30 free after the trim, 40 refused, a shared claim of 30 admitted at 0 s) | `resource-schedule.test.js` | 4.6 stage 3: the scheduler keeps the trimmed ledger of a refused whole claim, as `#hold` does |
 | AC-2 | Unused shared parts make room only for a whole reservation | `memory-ledger.test.js` | item 1.2 (no trim) against 1.1 (trim until parts fit `allowed - wholes - bytes`); a refused whole keeps the trim |
 | AC-2 | Boundaries: exact room, one byte over, capacity, pinned or loading parts, input not written, unknown hold frees 0 | `memory-ledger.test.js` | items 1.1 to 1.3 |
 | AC-2 | A file read from disk is not charged; `claimOf` of packets, copy, PCM, no common ranges, no input | `encode-inputs-admission-of.test.js` | 4.2.3 item 3 |

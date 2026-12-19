@@ -212,6 +212,8 @@ function fragmentBitsOf(track, segment) {
 }
 
 const positiveBytes = value => Number.isFinite(value) && value > 0 ? value : null;
+// A playlist the proxy holds as empty text has a size of zero bytes: a known size, not a missing one.
+const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
 
 /**
  * The jobs the page's reported requests make of the link, and what its
@@ -330,7 +332,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       release = forward < report.forwardLimitSeconds ? { kind: "now" } : { kind: "gated" };
     } else if (stream.state === "WAITING_LEVEL") {
       const playlist = mine.find(({ path }) => path.kind === "playlist");
-      const bytes = positiveBytes(track.playlistBytes);
+      const bytes = knownBytes(track.playlistBytes);
       if (!playlist || bytes === null) return unavailable("playlist-release-unavailable", named);
       if (playlist.request.receivedBytes > bytes) {
         return unavailable("request-demand-inconsistent", { id: playlist.request.id, kind: "playlist", track: track.id });
@@ -398,7 +400,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     } else if (kind === "init") {
       bits = positiveBytes(track?.initFacts?.bytes) === null ? null : track.initFacts.bytes * 8;
     } else if (kind === "playlist") {
-      bits = positiveBytes(track?.playlistBytes) === null ? null : track.playlistBytes * 8;
+      bits = knownBytes(track?.playlistBytes) === null ? null : track.playlistBytes * 8;
     } else if (kind === "probe") {
       bits = positiveBytes(path.bytes) === null ? null : path.bytes * 8;
     } else {

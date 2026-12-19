@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.15
+
+### Patch Changes
+
+- The playback forecast now schedules the viewer's link from the requests the page has released, serving a ready fragment before one that is not yet made or asked for.
+
 ## 2.108.14
 
 ### Patch Changes

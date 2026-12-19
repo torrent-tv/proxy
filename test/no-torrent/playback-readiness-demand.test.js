@@ -58,7 +58,7 @@ function demandOf(report, outputs) {
 const deliveries = forecast => forecast.firstRequiredStages.map(stage => [stage.track, stage.deliveryCompleteSeconds]);
 
 test("with every fragment released, a ready audio fragment is delivered at 2 s and the unproduced video at 11 s",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = predictPlaybackReadiness(input(
       [trackOf("video", { speed: 1 }), trackOf("audio", { speed: 10 })],
       demandOf(demandReport({
@@ -70,7 +70,7 @@ test("with every fragment released, a ready audio fragment is delivered at 2 s a
     assert.equal(forecast.demand.jobs.released, 2);
   });
 
-test("an open attempt after a cancelled one is one demand of the full size: delivered at 1 s", { todo: "AC-2" }, () => {
+test("an open attempt after a cancelled one is one demand of the full size: delivered at 1 s", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({
       streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -81,7 +81,7 @@ test("an open attempt after a cancelled one is one demand of the full size: deli
   assert.equal(forecast.demand.jobs.released, 1);
 });
 
-test("an open request with 5 of 10 bytes received leaves half the fragment: delivered at 0.5 s", { todo: "AC-2" }, () => {
+test("an open request with 5 of 10 bytes received leaves half the fragment: delivered at 0.5 s", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({
       streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -91,7 +91,7 @@ test("an open request with 5 of 10 bytes received leaves half the fragment: deli
 });
 
 test("a fragment of an idle stream at the forward limit is counted gated, the other stream's released",
-  { todo: "AC-2" }, () => {
+  () => {
     const audio = { ...trackOf("audio", { speed: 10, ready: [0, 1, 2, 3] }),
       segments: [0, 1, 2, 3].map(index => ({ index, startSeconds: index * 10, endSeconds: index * 10 + 10,
         sourceInputs: [{ sourceId: "source", ranges: [{ start: 0, end: 100 }] }] })),
@@ -108,7 +108,7 @@ test("a fragment of an idle stream at the forward limit is counted gated, the ot
   });
 
 test("a fragment ready at 5 s is not held back by an init readable at 8 s, but the start waits for both: 9 s",
-  { todo: "AC-3" }, () => {
+  () => {
     const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 2 })],
       demandOf(demandReport({
         streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -118,7 +118,7 @@ test("a fragment ready at 5 s is not held back by an init readable at 8 s, but t
     assert.equal(forecast.delaySeconds, 9);
   });
 
-test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", { todo: "AC-3" }, () => {
+test("an open link probe of 10 bytes delays the fragment by its own second: 2 s instead of 1 s", () => {
   const alone = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath("sv", 0))] });
   const withProbe = { ...alone, open: [request("/api/link-probe?bytes=10", { releasedAgeMs: 1500 }), ...alone.open] };
@@ -132,7 +132,7 @@ test("an open link probe of 10 bytes delays the fragment by its own second: 2 s 
 });
 
 test("an init written at the run's opening shares the link: the fragment ready at 8 s is delivered at 9 s",
-  { todo: "AC-3" }, () => {
+  () => {
     const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1.25 })],
       demandOf(demandReport({
         streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -143,7 +143,7 @@ test("an init written at the run's opening shares the link: the fragment ready a
       [{ track: "video", alternative: "run-open", bytes: 10, readyAtSeconds: 5 }]);
   });
 
-test("a required init of unknown size makes the forecast unavailable, not zero", { todo: "AC-3" }, () => {
+test("a required init of unknown size makes the forecast unavailable, not zero", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1.25 })],
     demandOf(demandReport({ streams: { video: stream("IDLE") } }),
       [outputFacts("sv", { initFacts: { alternative: "first-piece", bytes: null, readyAtSeconds: 8 } })])));
@@ -151,14 +151,14 @@ test("a required init of unknown size makes the forecast unavailable, not zero",
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("a stream waiting for its playlist with no playlist request open is unavailable", { todo: "AC-3" }, () => {
+test("a stream waiting for its playlist with no playlist request open is unavailable", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({ streams: { video: stream("WAITING_LEVEL") } }), [outputFacts("sv")])));
   assert.equal(forecast.reason, "playlist-release-unavailable");
   assert.equal(forecast.delaySeconds, null);
 });
 
-test("a stream waiting for its playlist is delivered after it: playlist 1 s, fragment 2 s", { todo: "AC-3" }, () => {
+test("a stream waiting for its playlist is delivered after it: playlist 1 s, fragment 2 s", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({
       streams: { video: stream("WAITING_LEVEL") },
@@ -167,7 +167,7 @@ test("a stream waiting for its playlist is delivered after it: playlist 1 s, fra
   assert.deepEqual(deliveries(forecast), [["video", 2]]);
 });
 
-test("a stopped loader names its track and state and gives no delay", { todo: "AC-4" }, () => {
+test("a stopped loader names its track and state and gives no delay", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({ streams: { video: stream("STOPPED") } }), [outputFacts("sv")])));
   assert.equal(forecast.reason, "request-release-unavailable");
@@ -176,7 +176,7 @@ test("a stopped loader names its track and state and gives no delay", { todo: "A
   assert.equal(forecast.unavailableDemand.state, "STOPPED");
 });
 
-test("a forecast with no request demand is unavailable and gives no delay", { todo: "AC-4" }, () => {
+test("a forecast with no request demand is unavailable and gives no delay", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })]));
   assert.equal(forecast.reason, "request-demand-unavailable");
   assert.equal(forecast.delaySeconds, null);
@@ -213,7 +213,7 @@ function film(forwardLimitSeconds, positionSeconds = 0) {
 }
 
 test("a forward limit equal to the near window merges no tail and names the tail gated from the window's end",
-  { todo: "AC-4" }, () => {
+  () => {
     const { demand } = predictPlaybackReadiness(film(120));
     assert.equal(demand.tail.mergedUntilSeconds, null);
     assert.equal(demand.tail.gatedFromSeconds, 120);
@@ -221,14 +221,14 @@ test("a forward limit equal to the near window merges no tail and names the tail
   });
 
 test("a forward limit of 300 s past a 120 s near window merges the tail up to 300 s and gates the rest",
-  { todo: "AC-4" }, () => {
+  () => {
     const { demand } = predictPlaybackReadiness(film(300));
     assert.equal(demand.tail.mergedUntilSeconds, 300);
     assert.equal(demand.tail.gatedFromSeconds, 300);
   });
 
 test("the merge edge and the gating edge are counted from the position, not from the start of the film",
-  { todo: "AC-4" }, () => {
+  () => {
     const merged = predictPlaybackReadiness(film(300, 40)).demand;
     assert.equal(merged.tail.mergedUntilSeconds, 340);
     assert.equal(merged.tail.gatedFromSeconds, 340);
@@ -238,14 +238,14 @@ test("the merge edge and the gating edge are counted from the position, not from
     assert.deepEqual(gated.futureDemand, [{ kind: "playback-gated-release", track: "video", fromSeconds: 160 }]);
   });
 
-test("with no forward limit the whole tail is named and not merged", { todo: "AC-4" }, () => {
+test("with no forward limit the whole tail is named and not merged", () => {
   const { demand } = predictPlaybackReadiness(film(null));
   assert.equal(demand.tail.mergedUntilSeconds, null);
   assert.equal(demand.tail.gatedFromSeconds, 120);
 });
 
 test("merging the tail onto the schedule never makes the start later than pricing it as one bundle after the near window",
-  { todo: "AC-4" }, () => {
+  () => {
     const merged = predictPlaybackReadiness(film(300));
     const bundled = predictPlaybackReadiness(film(120));
     assert.equal(merged.demand.tail.mergedUntilSeconds, 300, "the tail is on the schedule");
@@ -253,7 +253,7 @@ test("merging the tail onto the schedule never makes the start later than pricin
     assert.ok(merged.delaySeconds <= bundled.delaySeconds);
   });
 
-test("the readiness result counts its jobs per release class", { todo: "AC-4" }, () => {
+test("the readiness result counts its jobs per release class", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request(segmentPath("sv", 0))] }), [outputFacts("sv")])));

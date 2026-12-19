@@ -39,6 +39,7 @@ import {
 } from "./media-time.js";
 import { browserProcessingOf } from "./browser-processing.js";
 import { scheduleLink } from "./link-schedule.js";
+import { demandJobsOf, jobCountsOf, LINK_ID, sizeOf } from "./request-demand.js";
 
 // Match the media element's allowance around a seek target. A fragment's
 // timestamps can extend slightly beyond its nominal playlist boundary.
@@ -719,18 +720,73 @@ export function predictPlaybackReadiness(input = {}) {
     const browser = trackState[trackIndex].browser;
     const measured = Number.isFinite(browser.secondsPerByte);
     transferJobs.push({ trackIndex, segment, sizeBits, readyAt: producedAt, sourceArrivalAt, sourcePlanned,
-      order: transferJobs.length, measured, browserSeconds: measured ? sizeBits / 8 * browser.secondsPerByte : 0 });
+      measured, browserSeconds: measured ? sizeBits / 8 * browser.secondsPerByte : 0 });
+  }
+  // WHAT THE PAGE ASKED FOR, and when (torrent-tv/meta#259). A fragment is not link
+  // work before the page released its request: the stream asks only once its
+  // previous fragment is buffered and only below the forward limit. Production
+  // being ready is not a release, so a release the page did not report, or a
+  // size the proxy does not know, is said and never taken as zero.
+  const outputs = Array.isArray(input.requestDemand?.outputs) ? input.requestDemand.outputs : [];
+  const demand = demandJobsOf({
+    report: input.requestDemand?.report,
+    capture: input.requestDemand?.capture,
+    receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
+    generation: input.requestDemand?.capture?.generation ?? null,
+    // The page's own position and ranges: the demand reads what the page holds in seconds, as the
+    // page reports it, and the forecast's exact reading decides which fragments are still work.
+    positionSeconds: finiteNonNegative(input.positionSeconds),
+    tracks: trackState.map((state, trackIndex) => {
+      const output = outputs[trackIndex] ?? {};
+      const facts = output.initFacts ?? null;
+      const first = productions.find(item => item.trackIndex === trackIndex);
+      return { id: state.track.id ?? trackIndex, outputIndex: trackIndex, sessionId: output.sessionId,
+        audioTrackIndex: output.audioTrackIndex ?? null, segmentFormat: output.segmentFormat,
+        // An init that does not exist yet is readable when the run opens or when its first piece is
+        // made: said by production when the proxy did not say.
+        initFacts: facts && first && !Number.isFinite(facts.readyAtSeconds)
+          ? { ...facts, readyAtSeconds: facts.alternative === "run-open" ? first.productionStartAt : first.at } : facts,
+        playlistBytes: output.playlistBytes ?? 0, segmentSizesBytes: state.track.segmentSizesBytes,
+        // The pieces after the near window too: the stream's next request can be one of them.
+        segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
+        clientRanges: state.track.clientRanges ?? null,
+        bitsPerMediaSecond: state.bitsPerMediaSecond,
+        forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
+    })
+  });
+  if (demand.unavailable) {
+    const { reason, ...named } = demand.unavailable;
+    return { ...result(false, null, buffered, reserve, null, reason, preparedSegments),
+      ...(Object.keys(named).length > 0 ? { unavailableDemand: named } : {}) };
+  }
+  const { jobs: linkJobs, anchors, classes } = linkJobsOf(transferJobs, trackState, demand);
+  // The tail joins the same schedule per stream where a release fact justifies it.
+  const hasTail = trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds));
+  const tailWork = hasTail ? tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) : null;
+  const tailMerge = tailWork && !tailWork.reason ? tailMergeOf(tailWork, { classes, anchors, position,
+    forwardLimitSeconds: input.requestDemand?.report?.forwardLimitSeconds ?? null }) : [];
+  for (const row of tailMerge) {
+    if (!(row.mergedBits > 0)) continue;
+    const trackId = row.state.track.id ?? row.trackIndex;
+    const measured = Number.isFinite(row.state.browser.secondsPerByte);
+    linkJobs.push({ id: `tail ${trackId}`, kind: "tail", stream: trackId, track: trackId, trackIndex: row.trackIndex,
+      order: linkJobs.length, sizeBits: row.mergedBits, readyAt: row.productionStart,
+      ...anchors.get(row.trackIndex), measured,
+      browserSeconds: measured ? row.mergedBits / 8 * row.state.browser.secondsPerByte : 0, linkId: LINK_ID });
   }
   // A transfer waits only for work that is ready on its own stream and for
   // bytes already being served by the shared link. A video piece whose encode
-  // is still running cannot reserve link time ahead of a ready audio piece.
-  // Each stream remains ordered; the single link remains shared. A fragment
-  // is in the page once the page has processed it, and its stream asks for
-  // the next one only then. The page processes one fragment at a time, for
-  // both streams.
-  const { transfers, pageFreeAt } = scheduleLink(transferJobs, link);
+  // is still running cannot reserve link time ahead of a ready audio piece, and
+  // one the page has not released does not hold the link at all. Each stream
+  // remains ordered; the single link remains shared. A fragment is in the page
+  // once the page has processed it, and its stream asks for the next one only
+  // then. The page processes one fragment at a time, for both streams.
+  const { transfers, pageFreeAt } = scheduleLink(linkJobs, link);
   const transferFinish = transfers.reduce((finish, transfer) => Math.max(finish, transfer.deliveryAt), 0);
+  const tailDoneAt = transfers.reduce((done, transfer) => transfer.kind === "tail"
+    ? Math.max(done, transfer.completionAt) : done, 0);
   for (const transfer of transfers) {
+    if (transfer.kind !== "media") continue;
     const { trackIndex, segment, deliveryAt, completionAt, browserSeconds, sourceArrivalAt, sourcePlanned } = transfer;
     completions.push({ at: completionAt, deliveryAt, browserSeconds, trackIndex, segment, sourceArrivalAt,
       sourcePlanned });
@@ -811,8 +867,8 @@ export function predictPlaybackReadiness(input = {}) {
   let tailUnmappedSources = new Set();
   let tailUnmappedTracks = new Set();
   if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
-    const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, runStarts, trackFinish,
-      link, position, buffered, reserve, transferFinish, pageFreeAt, constrain, duration, stock: tailStock,
+    const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
+      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain, duration, stock: tailStock,
       cushionStock: tailCushionStock });
     if (stop?.reason) {
       return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
@@ -951,6 +1007,8 @@ export function predictPlaybackReadiness(input = {}) {
       Number.isFinite(delay) ? 'minimum-safe-delay' : 'service-not-advancing', preparedSegments);
   return { ...forecast, measuredAt: now, predictedStartAt: Number.isFinite(delay) ? now + delay * 1000 : null,
     ...(cushionBytes === null ? {} : { cushionBytes }),
+    // What the page's requests and the tail made of the link, said in the readiness line.
+    demand: demandSummaryOf(demand, linkJobs, tailMerge),
     firstRequiredSegmentsSeconds,
     firstRequiredStages,
     // Each track's measured processing rate and the fragments it rests on, or
@@ -980,6 +1038,118 @@ export function predictPlaybackReadiness(input = {}) {
       return toSeconds(contiguousEnd(ranges, at));
     })) };
 
+}
+
+/**
+ * The link's jobs of the near window: the page's other traffic and each
+ * stream's init and playlist as {@link demandJobsOf} made them, then every
+ * stream's fragments in order. The first fragment of a stream has the release
+ * the page reported for the stream's next request; each next one is chained
+ * after the previous, because hls.js asks for a stream's next fragment only once
+ * the previous is buffered. A stream gated by the page's forward limit is not
+ * asked for until playback advances: its fragments are priced after every job
+ * that is not.
+ *
+ * The page's report and the forecast read what the page holds twice (seconds as
+ * the page reports them, exact media time): the forecast's reading decides
+ * which fragments are work, and the request the page reported is matched by its
+ * own reading. Where the two name different fragments the stream's evidence
+ * still releases the first one the forecast needs, and only the fragment the
+ * request is for takes the request's remaining size.
+ *
+ * @param {object[]} transferJobs - The near window's fragments the page lacks, in schedule order.
+ * @param {object[]} trackState
+ * @param {ReturnType<typeof demandJobsOf>} demand
+ * @returns {{ jobs: object[], anchors: Map<number, object>, classes: Map<string, string> }} The jobs; for each
+ *   track the release its tail job takes (chained after the track's last near fragment, or the release of the
+ *   request the track's stream has made when it has no near fragment); and each track's release class.
+ */
+function linkJobsOf(transferJobs, trackState, demand) {
+  const others = demand.jobs.filter(job => job.kind !== "media" || job.competing).map((job, order) => ({ ...job, order }));
+  const required = new Map(demand.jobs.filter(job => job.kind === "media" && !job.competing)
+    .map(job => [job.stream, job]));
+  const classes = new Map(demand.streams.map(fact => [fact.track, fact.class]));
+  const lastNear = new Map();
+  const media = transferJobs.map((job, index) => {
+    const trackId = trackState[job.trackIndex].track.id ?? job.trackIndex;
+    const before = lastNear.get(job.trackIndex) ?? null;
+    const gated = classes.get(trackId) === "gated";
+    const asked = gated ? undefined : required.get(trackId);
+    const requested = asked?.segment === job.segment.index;
+    const id = requested ? asked.id : `media ${trackId} #${job.segment.index}`;
+    lastNear.set(job.trackIndex, id);
+    // Without a request for any fragment of the stream the page holds all it needs by its own reading.
+    const release = gated ? { kind: "gated" } : before !== null ? { kind: "chained", after: before }
+      : asked ? asked.release : { kind: "chained", at: 0 };
+    return { ...job, ...(requested ? { sizeBits: asked.sizeBits, delivered: asked.delivered } : {}),
+      ...(before === null && asked ? { after: asked.after, completeAfter: asked.completeAfter } : {}),
+      release, id, kind: "media", stream: trackId, track: trackId, order: others.length + index, linkId: LINK_ID };
+  });
+  const anchors = new Map();
+  trackState.forEach((state, trackIndex) => {
+    const trackId = state.track.id ?? trackIndex;
+    const asked = required.get(trackId);
+    if (lastNear.has(trackIndex)) anchors.set(trackIndex, { release: { kind: "chained", after: lastNear.get(trackIndex) } });
+    else if (asked && classes.get(trackId) !== "gated") {
+      anchors.set(trackIndex, { release: asked.release, after: asked.after, completeAfter: asked.completeAfter });
+    }
+  });
+  return { jobs: [...others, ...media], anchors, classes };
+}
+
+/** The classes of release that put a stream's tail on the schedule: the page has asked, or asks at once. */
+const MERGEABLE = new Set(["released", "chained", "now", "dependency", "completed"]);
+
+/**
+ * Which of each track's tail is on the schedule and which is gated.
+ *
+ * The tail media before `position + forwardLimitSeconds` is asked for by the
+ * stream as it plays through the near window, so it joins the schedule as one
+ * job chained after that stream's last near fragment. What lies at or beyond
+ * that second is not asked for until playback advances, and a stream with no
+ * release fact (no release to chain after, or a gated stream) or no limit
+ * stated merges nothing: it keeps the fluid bound after the schedule's last
+ * delivery, and is named.
+ *
+ * @param {{ tailStart: number, rows: object[] }} work - {@link tailWorkOf}
+ * @param {{ classes: Map<string, string>, anchors: Map<number, object>, position: number,
+ *   forwardLimitSeconds: number | null }} facts
+ * @returns {object[]} The work's rows with `mergedBits`, `mergedUntil`, `gatedBits` and `gatedFrom`.
+ */
+function tailMergeOf(work, { classes, anchors, position, forwardLimitSeconds }) {
+  return work.rows.map(row => {
+    const bitsPerSecond = Math.max(0, row.state.bitsPerMediaSecond);
+    const merges = Number.isFinite(forwardLimitSeconds) && forwardLimitSeconds > 0 &&
+      anchors.has(row.trackIndex) && MERGEABLE.has(classes.get(row.state.track.id ?? row.trackIndex));
+    const until = merges ? Math.min(position + forwardLimitSeconds, row.end) : null;
+    const mergedBits = merges ? bitsPerSecond * Math.max(0, until - row.deliveryStartSeconds) : 0;
+    const gatedFrom = mergedBits > 0 ? Math.max(work.tailStart, until) : work.tailStart;
+    const gatedBits = bitsPerSecond * Math.max(0, row.end - Math.max(row.deliveryStartSeconds, mergedBits > 0 ? until : 0));
+    return { ...row, mergedBits, mergedUntil: mergedBits > 0 ? until : null, gatedBits,
+      gatedFrom: gatedBits > 0 ? gatedFrom : null };
+  });
+}
+
+/**
+ * What the forecast's `demand` field says: jobs per release class, the init
+ * alternative and size per track, the demand not yet asked for (named, with its
+ * media second), what is not modelled, and where the tail joins the schedule.
+ */
+function demandSummaryOf(demand, linkJobs, tailMerge) {
+  const named = new Set(demand.summary.futureDemand.map(({ track }) => track));
+  const merged = tailMerge.map(row => row.mergedUntil).filter(Number.isFinite);
+  const gated = tailMerge.map(row => row.gatedFrom).filter(Number.isFinite);
+  return {
+    jobs: jobCountsOf(linkJobs, demand.summary.jobs.open),
+    linkId: LINK_ID,
+    init: demand.summary.init,
+    futureDemand: [...demand.summary.futureDemand, ...tailMerge.filter(row => Number.isFinite(row.gatedFrom) &&
+      !named.has(row.state.track.id ?? row.trackIndex)).map(row => ({ kind: "playback-gated-release",
+      track: row.state.track.id ?? row.trackIndex, fromSeconds: row.gatedFrom }))],
+    unmodeled: demand.summary.unmodeled,
+    tail: { mergedUntilSeconds: merged.length > 0 ? Math.max(...merged) : null,
+      gatedFromSeconds: gated.length > 0 ? Math.min(...gated) : null }
+  };
 }
 
 /**
@@ -1163,6 +1333,50 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
 }
 
 /**
+ * What each track's tail costs to produce and weighs to transfer, before any of
+ * it is transferred: when its production starts and ends and its bits from the
+ * first media second the page lacks. Read before the transfers are scheduled so
+ * that the tail's merged part can join the same schedule.
+ *
+ * @returns {{ tailStart: number, rows: object[], latestTrackFinish: number, earliestTrackStart: number }
+ *   | { reason: string } | null} Null when the tail starts nowhere.
+ */
+function tailWorkOf({ trackState, runStarts, trackFinish, position, buffered }) {
+  const tailStart = Math.max(position, ...trackState.map(state => state.tailStartSeconds));
+  if (!Number.isFinite(tailStart)) return null;
+  const rows = [];
+  let latestTrackFinish = 0;
+  let earliestTrackStart = Number.POSITIVE_INFINITY;
+  for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
+    const state = trackState[trackIndex];
+    const end = state.tailEndSeconds;
+    const seconds = Math.max(0, end - tailStart);
+    if (!(seconds > 0)) continue;
+    const track = state.track;
+    const segment = state.segments.at(-1) ?? { index: 0 };
+    const remaining = seconds * state.tailWorkFraction;
+    const work = Math.max(0, remaining - numericCoverage((track.processingRanges ?? [])
+      .filter(range => Number.isFinite(range?.start) && Number.isFinite(range?.end))
+      .map(range => ({ start: Math.max(tailStart, range.start), end: Math.min(end, range.end) }))
+      .filter(range => range.end > range.start)).reduce((sum, range) => sum + range.end - range.start, 0));
+    const processing = state.curve;
+    if (work > 0 && !processing) return { reason: "encode-rate-unavailable" };
+    const run = runStarts[trackIndex];
+    const localStart = tailStart - state.clockSeconds;
+    const inRun = run.spans.some(span => localStart >= span.start && localStart < span.end);
+    const open = work > 0 && !inRun ? run.openSeconds : 0;
+    const productionStart = trackFinish[trackIndex] + open;
+    const finishedAt = work > 0 ? processing.finish(work, productionStart) : trackFinish[trackIndex];
+    if (work > 0) earliestTrackStart = Math.min(earliestTrackStart, productionStart);
+    latestTrackFinish = Math.max(latestTrackFinish, finishedAt);
+    const deliveryStartSeconds = Math.max(tailStart, position + buffered);
+    rows.push({ trackIndex, state, end, segmentIndex: segment.index, productionStart, finishedAt,
+      deliveryStartSeconds, bits: Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStartSeconds) });
+  }
+  return { tailStart, rows, latestTrackFinish, earliestTrackStart };
+}
+
+/**
  * Estimate the suffix after the exact near window. Mapped tail source ranges
  * receive individual piece deadlines; missing ranges retain the aggregate
  * density estimate, which is explicitly unaddressed. Processing and delivery
@@ -1171,11 +1385,10 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
  *
  * @returns {{ reason: string, unavailableSource?: object } | null} Why there is no answer, or null.
  */
-function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, runStarts, trackFinish, link,
-  position, buffered, reserve, transferFinish, pageFreeAt, constrain, duration, stock = null,
-  cushionStock = null }) {
-  const tailStart = Math.max(position, ...trackState.map(state => state.tailStartSeconds));
-  if (!Number.isFinite(tailStart)) return null;
+function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge, tailDoneAt,
+  link, position, reserve, transferFinish, pageFreeAt, constrain, duration, stock = null, cushionStock = null }) {
+  if (!tailWork) return null;
+  const { tailStart } = tailWork;
   const exactSources = scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
     position, reserve, constrain, stock, cushionStock });
   if (exactSources?.reason) return exactSources;
@@ -1245,49 +1458,26 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
       service.finish, ahead, true, service.finish, false);
   }
 
-  let outputBits = 0;
-  const trackBits = [];
-  let latestTrackFinish = 0;
-  let earliestTrackStart = Number.POSITIVE_INFINITY;
-  for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
-    const state = trackState[trackIndex];
-    const end = state.tailEndSeconds;
-    const seconds = Math.max(0, end - tailStart);
-    if (!(seconds > 0)) continue;
-    const track = state.track;
-    const segment = state.segments.at(-1) ?? { index: 0 };
-    const remaining = seconds * state.tailWorkFraction;
-    const work = Math.max(0, remaining - numericCoverage((track.processingRanges ?? [])
-      .filter(range => Number.isFinite(range?.start) && Number.isFinite(range?.end))
-      .map(range => ({ start: Math.max(tailStart, range.start), end: Math.min(end, range.end) }))
-      .filter(range => range.end > range.start)).reduce((sum, range) => sum + range.end - range.start, 0));
-    const processing = state.curve;
-    if (work > 0 && !processing) return { reason: "encode-rate-unavailable" };
-    const run = runStarts[trackIndex];
-    const localStart = tailStart - state.clockSeconds;
-    const inRun = run.spans.some(span => localStart >= span.start && localStart < span.end);
-    const open = work > 0 && !inRun ? run.openSeconds : 0;
-    const productionStart = trackFinish[trackIndex] + open;
-    const finishedAt = work > 0 ? processing.finish(work, productionStart) : trackFinish[trackIndex];
-    if (work > 0) earliestTrackStart = Math.min(earliestTrackStart, productionStart);
-    latestTrackFinish = Math.max(latestTrackFinish, finishedAt);
-    const deliveryStart = Math.max(tailStart, position + buffered);
-    const bits = Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStart);
-    outputBits += bits;
-    trackBits.push({ state, bits });
+  if (tailWork.reason) return { reason: tailWork.reason };
+  for (const { trackIndex, end, segmentIndex, finishedAt } of tailWork.rows) {
     const ahead = Math.max(0, end - position);
-    constrain(finishedAt - Math.max(0, ahead - reserve), "production", trackIndex, segment.index,
+    constrain(finishedAt - Math.max(0, ahead - reserve), "production", trackIndex, segmentIndex,
       finishedAt, ahead, sourceArrivalAt > 0, sourceArrivalAt, false);
   }
 
+  const outputBits = tailMerge.reduce((sum, row) => sum + row.mergedBits + row.gatedBits, 0);
   if (outputBits > 0) {
     const end = Math.max(...trackState.map(state => state.tailEndSeconds));
     // Production and transfer are tandem services. Starting the link only
     // after the last track finishes charges both complete workloads in series.
     // The fluid suffix is bounded by the later service completion, with the
-    // link queue beginning no earlier than the first produced output.
-    const deliveryStart = Math.max(transferFinish, Number.isFinite(earliestTrackStart) ? earliestTrackStart : 0);
-    const deliveryAt = link.finish(outputBits, deliveryStart);
+    // link queue beginning no earlier than the first produced output. What the
+    // schedule carries as tail jobs (`tailMerge`, up to the page's forward
+    // limit) is done at the last of their completions; the rest is gated, not
+    // asked for until playback advances, and follows the schedule's last delivery.
+    const deliveryStart = Math.max(transferFinish, Number.isFinite(tailWork.earliestTrackStart) ? tailWork.earliestTrackStart : 0);
+    const gatedBits = tailMerge.reduce((sum, row) => sum + row.gatedBits, 0);
+    const deliveryAt = link.finish(gatedBits, deliveryStart);
     // A stream's transfers and the page's processing of them alternate (the
     // next fragment is asked for once the last is buffered), so a measured
     // track is not in the page before its own bits at the full link rate plus
@@ -1295,12 +1485,12 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     // queue: not before the near window's processing is done nor before the
     // suffix's first delivery, and it takes the sum of every track's
     // processing.
-    const measuredBits = trackBits.filter(({ state }) => Number.isFinite(state.browser.secondsPerByte));
-    const trackDoneAt = measuredBits.reduce((latest, { state, bits }) =>
+    const measuredBits = tailMerge.filter(({ state }) => Number.isFinite(state.browser.secondsPerByte));
+    const trackDoneAt = measuredBits.reduce((latest, { state, gatedBits: bits }) =>
       Math.max(latest, link.finish(bits, deliveryStart) + bits / 8 * state.browser.secondsPerByte), 0);
-    const pageDoneAt = measuredBits.length === 0 ? 0 : measuredBits.reduce((done, { state, bits }) =>
+    const pageDoneAt = measuredBits.length === 0 ? 0 : measuredBits.reduce((done, { state, gatedBits: bits }) =>
       done + bits / 8 * state.browser.secondsPerByte, Math.max(deliveryStart, pageFreeAt));
-    const completedAt = Math.max(latestTrackFinish, deliveryAt, trackDoneAt, pageDoneAt);
+    const completedAt = Math.max(tailWork.latestTrackFinish, deliveryAt, trackDoneAt, pageDoneAt, tailDoneAt);
     const ahead = Math.max(0, end - position);
     constrain(completedAt - Math.max(0, ahead - reserve), "delivery", 0,
       trackState[0]?.segments.at(-1)?.index ?? 0, completedAt, ahead, false, sourceArrivalAt, false);
@@ -1897,13 +2087,6 @@ function averageBitsPerMediaSecond(track, segments, ready) {
     return bits / mediaSeconds;
   }
   return finiteNonNegative(track.bitsPerMediaSecond);
-}
-
-function sizeOf(sizes, index) {
-  if (sizes instanceof Map) {
-    return finiteNonNegative(sizes.get(index));
-  }
-  return finiteNonNegative(sizes?.[index]);
 }
 
 function finiteNonNegative(value) {

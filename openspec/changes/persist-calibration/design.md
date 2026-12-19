@@ -259,6 +259,41 @@ unchanged):
 values by the same code, so a restored run returns values deep-equal to the
 ones the measured run returned (AC-1).
 
+### Interface details the tests fix
+
+The text above leaves these open. The tests (`tasks.md`, "Test plan") fix them as
+below, and only these; nothing else of the store's shape is tested.
+
+1. `new HostCalibrationStore({ filePath, version, writeJson, now, logger })`.
+   `filePath` is the path of `host-calibration.json` itself ("" for none),
+   `version` the package version string, `writeJson(filePath, value)` is
+   synchronous and throws on failure (`writeJsonAtomic`, as `LocalObservations`
+   is handed it), `now()` returns milliseconds, `logger` has `info` and `warn`.
+   The module `services/encode/HostCalibrationStore.js` exports
+   `HostCalibrationStore` and `RECORDS_KEPT`.
+2. `restore` and `save` are synchronous. `restore(section, parts)` returns
+   `{ results, record }` or `{ reason }`. It answers from the file as the store
+   read it at its first `restore` (the start): a `save` of the same store does
+   not change what a later `restore` of that store says, so a first start on an
+   empty directory logs `there is no file` for both sections (AC-F step 1).
+   `save` reads the file again (section 9).
+3. `measureHost` takes the store as `hostCalibrationStore`. It is optional:
+   without it `measureHost` measures as it does today.
+4. The label of the log lines comes from the section and the parts: `decode
+   cost` for `decodeCost`, `<parts.encoder> calibration` for a calibration.
+5. `HostFingerprint` gains `machine` (a string, `unknown` where not readable) and
+   `platform` (a string that names `os.platform()` and `os.arch()`). The parts
+   of section 4 take their values from the fingerprint: `ffmpeg`, `x264`, `cpu`,
+   `machine`, `platform` and `threads` as the fingerprint has them; `encoder`
+   is the encoder's name; `device` and `driver` are `devices[kind].model` and
+   `.driver`, `unknown` when absent; `bound` is `boundCores`, a key that is
+   present only where `boundCores` is a finite number.
+6. `save(section, { parts, results, measuredSeconds })` is given `measuredSeconds`
+   as a finite number of at least 0. How `measureHost` tells the store that a
+   result is incomplete, so that the line `not kept because the result is
+   incomplete: <what>` is logged, is left to the implementation: the tests look
+   at the log line and the file only.
+
 ## 7. Where a person reads the records
 
 1. The file `host-calibration.json` in the state directory (`/data` on the

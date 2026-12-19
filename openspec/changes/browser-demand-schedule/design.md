@@ -942,3 +942,73 @@ the page's loader names the fragment), a `patch` changeset.
    sorts the source's residence once per tail piece; it is a separate cost, not
    measured here. `test/no-torrent/support/whole-film-forecast.js` keeps its own copy
    of the near-window functions as a reference and is not changed.
+
+### 15.1 Test plan, written by the test writer (2026-12-19)
+
+**Scope and risk.** In scope: `withArrival`, `indexedArrivals`, `latestArrival` and the
+two callers of `withArrival` in `predictPlaybackReadiness` (`playback-readiness.js`;
+high risk: every number of the forecast reads the lists), the cost in the line of
+`ViewerRequests.js` 1173 and in `ForecastDiagnostics.note` (low risk: one positive
+case each, with the boundary of the minute and the reset). Out of scope: the
+`numericCoverage(residence)` sort per tail piece (§15.7; its entries have no `finish`,
+so the sort counter does not see it), `support/whole-film-forecast.js` (its own copy),
+the `tail-caller` write of a piece's own arrival (no later read: tail pieces of one
+source are distinct, disjoint ranges and nothing reads `sourceArrivals` after the tail,
+so no test can tell it from a write that never happens), and the rate and encoder
+parts of the forecast. Nothing here touches torrent startup: plain values and the fake
+host of `viewer-requests-request-demand.test.js`.
+
+**Levels and commands.** All unit or integration, `node:test`, one file each:
+`node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js`
+for `source-arrivals` (new; unit for the three functions, integration for the sort
+count through `predictPlaybackReadiness`), `forecast-tail` (changed; integration),
+`viewer-requests-request-demand` (changed; integration, manager of its own store) and
+`forecast-diagnostics` (new; unit, fake `Date`). Exit: the command at the top of §9 with
+`source-arrivals.test.js` and `forecast-diagnostics.test.js` added (the other two files
+are in it), after `npm run lint`.
+
+**Cases.** AC-9, positive: 300 sequences of up to 40 generated additions (seeds 1 to
+300, a PRNG of the file, no clock) over initial lists of 0 to 7 ranges, each addition
+checked against `indexedArrivals` of every range added (entry by entry, `planned` present
+or absent) and against it on 4 generated intervals (finish and `plan.finish`); ranges of
+equal start, of equal start and end, nested, overlapping, ending beyond every later
+entry, planned or not; three named cases with literal expected values: the place among
+equal ranges (after them), the repair of `maximumEnd` (`[10, 12, 12, 12, 20, 20]`), and
+the empty list and the append; the list is returned in place (not copied). Negative:
+`finish` 0 and -1 for a range before, on and after the entries, and for an empty list.
+AC-9 forecast, positive: `tailFilm` (`support/tail-film.js`: two tracks read one source,
+one up the file and one from the first piece down it, the plan above every piece), with
+and without a plan inside the tail (across two pieces, over two whose end starts a third,
+and an early range reaching into that third), the whole answer deep equal to the one of
+`fcac96b1` in `fixtures/tail-film-forecast.json` (made from the unchanged code; the
+file's `.md` says how). AC-10: `Array.prototype.sort` counted for arrays whose entries
+have a `finish`, with 0, 20 and 40 unique tail pieces, and with 1, 5 and 9 near-window
+pieces over 20 tail pieces (the near window is part of the requirement's "whether by
+the near window or by the tail"); the counts are equal; the film is asserted to have
+the tail it names. AC-11: one `readiness parts` line per forecast, `start forecast 1235ms`
+for a forecast the clock puts 1234.6 ms long (a mocked `performance.now` stepping by
+1234.6 ms per read, so the two reads around the forecast are that far apart), the same
+cost given to `noteForecast`; `ForecastDiagnostics`: no line at 59 999 ms, a line at
+60 000 ms with `longest 2501ms` for costs 100.4, 2500.6 and 40, and a second minute with
+its own `longest 70ms`, count and reasons. Not covered, with the reason: the
+`in all <n>ms` and `<n>ms each` parts of the minute line and `source stats` of the
+parts line (not in AC-11: the requirement names `start forecast` and `longest`); a
+timing threshold (the task forbids it: the sort count is the measurement); a forecast
+with 7556 tail pieces (the cost measured in §15.5 is not a pass or fail value).
+
+**Fixtures.** `test/no-torrent/support/tail-film.js` (`tailFilm({ tailPieces,
+nearPieces, plannedInside })`), through `predictWithReleasedDemand` of
+`support/request-demand.js`.
+
+**Expected failure.** Before the code: the eight `source-arrivals` tests (six AC-9, two
+AC-10) are marked `todo`. The six AC-9 tests fail with `withArrival is exported by
+playback-readiness.js` (`'undefined'` against `'function'`): the three functions are not
+exported. With only the exports added, four of them fail with `TypeError: Cannot read properties
+of undefined (reading 'filter')` (the rebuild of an out-of-order range reads the
+third argument that `withArrival(arrivals, range)` does not give), and the empty-list
+and the finish-0 cases pass, as the code already does them. The AC-10 tests fail on the
+unchanged code with sort counts `[3, 23, 43]` for 0, 20 and 40 tail pieces and
+`[23, 27, 31]` for 1, 5 and 9 near-window pieces. The two AC-9 forecast tests, the AC-11
+line test and the three `ForecastDiagnostics` tests pass on the unchanged code and are
+not marked `todo`: they state what the code before the change does and must go on doing
+(a `todo` marks only a test whose code is not written yet).

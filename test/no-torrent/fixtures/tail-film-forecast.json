@@ -1,0 +1,350 @@
+{
+  "planned-above-the-tail": {
+    "version": 1,
+    "ready": false,
+    "delaySeconds": 1.000009,
+    "bufferedSeconds": 0,
+    "reserveSeconds": 0,
+    "neededSeconds": 0,
+    "reason": "minimum-safe-delay",
+    "preparedSegments": 0,
+    "bufferedAtStartSeconds": null,
+    "measuredAt": 1000000,
+    "predictedStartAt": 1001000.009,
+    "cushionBytes": 0.008999999999900865,
+    "demand": {
+      "jobs": {
+        "open": 2,
+        "released": 2,
+        "chained": 0,
+        "now": 0,
+        "dependency": 0,
+        "gated": 0,
+        "unknown": 0,
+        "completed": 0
+      },
+      "linkId": "viewer-path",
+      "init": [
+        {
+          "track": "track-0",
+          "alternative": "retained",
+          "bytes": 100,
+          "readyAtSeconds": 0
+        },
+        {
+          "track": "track-1",
+          "alternative": "retained",
+          "bytes": 100,
+          "readyAtSeconds": 0
+        }
+      ],
+      "futureDemand": [
+        {
+          "kind": "playback-gated-release",
+          "track": "track-0",
+          "fromSeconds": 3
+        },
+        {
+          "kind": "playback-gated-release",
+          "track": "track-1",
+          "fromSeconds": 3
+        }
+      ],
+      "unmodeled": [
+        {
+          "kind": "control-future",
+          "reason": "release-by-timer-not-reported"
+        }
+      ],
+      "tail": {
+        "mergedUntilSeconds": null,
+        "gatedFromSeconds": 3
+      },
+      "report": {
+        "open": 2,
+        "closed": 0,
+        "cut": {
+          "open": 0,
+          "closed": 0,
+          "identity": false
+        }
+      },
+      "required": [
+        {
+          "track": "track-0",
+          "index": 0,
+          "source": "page",
+          "state": "FRAG_LOADING",
+          "sn": 0,
+          "heldTestIndex": 0,
+          "heldShortBySeconds": null
+        },
+        {
+          "track": "track-1",
+          "index": 0,
+          "source": "page",
+          "state": null,
+          "sn": null,
+          "heldTestIndex": 0,
+          "heldShortBySeconds": null
+        }
+      ],
+      "overlap": []
+    },
+    "firstRequiredSegmentsSeconds": null,
+    "firstRequiredStages": [
+      {
+        "track": "track-0",
+        "segment": 0,
+        "alreadyBuffered": false,
+        "sourceArrivalSeconds": 1,
+        "runState": "new",
+        "runAdmissionSeconds": 1,
+        "runHeaderCopySeconds": 0,
+        "runOpenSeconds": 0,
+        "runStretchCopySeconds": 0,
+        "productionStartSeconds": 1,
+        "productionCompleteSeconds": 1.000003,
+        "deliveryCompleteSeconds": 1.000006,
+        "browserLoadToParseSeconds": null,
+        "browserLoadToParseReason": "fragment-load-to-parse-distribution-unavailable",
+        "appendRequestToAckSeconds": null,
+        "appendRequestToAckReason": "append-request-to-ack-distribution-unavailable",
+        "browserProcessingSeconds": null,
+        "browserProcessingReason": "browser-processing-unmeasured",
+        "completionSeconds": null
+      },
+      {
+        "track": "track-1",
+        "segment": 0,
+        "alreadyBuffered": false,
+        "sourceArrivalSeconds": 1,
+        "runState": "new",
+        "runAdmissionSeconds": 1,
+        "runHeaderCopySeconds": 0,
+        "runOpenSeconds": 0,
+        "runStretchCopySeconds": 0,
+        "productionStartSeconds": 1,
+        "productionCompleteSeconds": 1.000003,
+        "deliveryCompleteSeconds": 1.000009,
+        "browserLoadToParseSeconds": null,
+        "browserLoadToParseReason": "fragment-load-to-parse-distribution-unavailable",
+        "appendRequestToAckSeconds": null,
+        "appendRequestToAckReason": "append-request-to-ack-distribution-unavailable",
+        "browserProcessingSeconds": null,
+        "browserProcessingReason": "browser-processing-unmeasured",
+        "completionSeconds": null
+      }
+    ],
+    "browserProcessing": [
+      {
+        "track": "track-0",
+        "reason": "browser-processing-unmeasured"
+      },
+      {
+        "track": "track-1",
+        "reason": "browser-processing-unmeasured"
+      }
+    ],
+    "tail": [
+      {
+        "sourceId": "source",
+        "addressed": true,
+        "uniquePieces": 11,
+        "start": 1000,
+        "end": 12000,
+        "earliestDeadlineSeconds": 6,
+        "latestDeadlineSeconds": 21,
+        "totalBytes": 11000,
+        "missingBytes": 11000,
+        "bytesPerSecond": 1000,
+        "finish": 12
+      }
+    ],
+    "holdingBy": {
+      "kind": "delivery",
+      "track": "track-1",
+      "segment": 0,
+      "atSeconds": 1.000009,
+      "aheadSeconds": 0,
+      "requiresSource": false,
+      "sourceArrivalSeconds": 1,
+      "sourcePlanned": false
+    },
+    "preparedUntilSeconds": 3
+  },
+  "planned-above-and-inside-the-tail": {
+    "version": 1,
+    "ready": false,
+    "delaySeconds": 485,
+    "bufferedSeconds": 0,
+    "reserveSeconds": 0,
+    "neededSeconds": 0,
+    "reason": "minimum-safe-delay",
+    "preparedSegments": 0,
+    "bufferedAtStartSeconds": null,
+    "measuredAt": 1000000,
+    "predictedStartAt": 1485000,
+    "cushionBytes": 7000,
+    "demand": {
+      "jobs": {
+        "open": 2,
+        "released": 2,
+        "chained": 0,
+        "now": 0,
+        "dependency": 0,
+        "gated": 0,
+        "unknown": 0,
+        "completed": 0
+      },
+      "linkId": "viewer-path",
+      "init": [
+        {
+          "track": "track-0",
+          "alternative": "retained",
+          "bytes": 100,
+          "readyAtSeconds": 0
+        },
+        {
+          "track": "track-1",
+          "alternative": "retained",
+          "bytes": 100,
+          "readyAtSeconds": 0
+        }
+      ],
+      "futureDemand": [
+        {
+          "kind": "playback-gated-release",
+          "track": "track-0",
+          "fromSeconds": 3
+        },
+        {
+          "kind": "playback-gated-release",
+          "track": "track-1",
+          "fromSeconds": 3
+        }
+      ],
+      "unmodeled": [
+        {
+          "kind": "control-future",
+          "reason": "release-by-timer-not-reported"
+        }
+      ],
+      "tail": {
+        "mergedUntilSeconds": null,
+        "gatedFromSeconds": 3
+      },
+      "report": {
+        "open": 2,
+        "closed": 0,
+        "cut": {
+          "open": 0,
+          "closed": 0,
+          "identity": false
+        }
+      },
+      "required": [
+        {
+          "track": "track-0",
+          "index": 0,
+          "source": "page",
+          "state": "FRAG_LOADING",
+          "sn": 0,
+          "heldTestIndex": 0,
+          "heldShortBySeconds": null
+        },
+        {
+          "track": "track-1",
+          "index": 0,
+          "source": "page",
+          "state": null,
+          "sn": null,
+          "heldTestIndex": 0,
+          "heldShortBySeconds": null
+        }
+      ],
+      "overlap": []
+    },
+    "firstRequiredSegmentsSeconds": null,
+    "firstRequiredStages": [
+      {
+        "track": "track-0",
+        "segment": 0,
+        "alreadyBuffered": false,
+        "sourceArrivalSeconds": 1,
+        "runState": "new",
+        "runAdmissionSeconds": 1,
+        "runHeaderCopySeconds": 0,
+        "runOpenSeconds": 0,
+        "runStretchCopySeconds": 0,
+        "productionStartSeconds": 1,
+        "productionCompleteSeconds": 1.000003,
+        "deliveryCompleteSeconds": 1.000006,
+        "browserLoadToParseSeconds": null,
+        "browserLoadToParseReason": "fragment-load-to-parse-distribution-unavailable",
+        "appendRequestToAckSeconds": null,
+        "appendRequestToAckReason": "append-request-to-ack-distribution-unavailable",
+        "browserProcessingSeconds": null,
+        "browserProcessingReason": "browser-processing-unmeasured",
+        "completionSeconds": null
+      },
+      {
+        "track": "track-1",
+        "segment": 0,
+        "alreadyBuffered": false,
+        "sourceArrivalSeconds": 1,
+        "runState": "new",
+        "runAdmissionSeconds": 1,
+        "runHeaderCopySeconds": 0,
+        "runOpenSeconds": 0,
+        "runStretchCopySeconds": 0,
+        "productionStartSeconds": 1,
+        "productionCompleteSeconds": 1.000003,
+        "deliveryCompleteSeconds": 1.000009,
+        "browserLoadToParseSeconds": null,
+        "browserLoadToParseReason": "fragment-load-to-parse-distribution-unavailable",
+        "appendRequestToAckSeconds": null,
+        "appendRequestToAckReason": "append-request-to-ack-distribution-unavailable",
+        "browserProcessingSeconds": null,
+        "browserProcessingReason": "browser-processing-unmeasured",
+        "completionSeconds": null
+      }
+    ],
+    "browserProcessing": [
+      {
+        "track": "track-0",
+        "reason": "browser-processing-unmeasured"
+      },
+      {
+        "track": "track-1",
+        "reason": "browser-processing-unmeasured"
+      }
+    ],
+    "tail": [
+      {
+        "sourceId": "source",
+        "addressed": true,
+        "uniquePieces": 11,
+        "start": 1000,
+        "end": 12000,
+        "earliestDeadlineSeconds": 6,
+        "latestDeadlineSeconds": 21,
+        "totalBytes": 11000,
+        "missingBytes": 11000,
+        "bytesPerSecond": 1000,
+        "finish": 501
+      }
+    ],
+    "holdingBy": {
+      "kind": "source",
+      "track": "track-1",
+      "segment": 4,
+      "atSeconds": 500,
+      "aheadSeconds": 15,
+      "requiresSource": true,
+      "sourceArrivalSeconds": 500,
+      "sourcePlanned": true
+    },
+    "preparedUntilSeconds": 3
+  }
+}

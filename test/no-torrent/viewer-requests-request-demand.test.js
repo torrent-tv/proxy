@@ -103,7 +103,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   };
   const readinessLines = () => lines.filter(line => line.startsWith(`playback readiness ${SESSION_ID} `))
     .map(line => JSON.parse(line.slice(line.indexOf("{"))));
-  return { poll, viewer, readinessLines, session };
+  return { poll, viewer, readinessLines, session, lines, manager };
 }
 
 test("the page's report and the proxy's retained init reach the forecast: the demand names both", async t => {
@@ -219,3 +219,20 @@ test("the readiness line names identical open requests as an overlap", async t =
   await poll();
   assert.deepEqual(readinessLines()[0].demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
 });
+
+test("the readiness parts line carries the cost of the start forecast in whole milliseconds, the cost the minute line is given",
+  async t => {
+    const { poll, lines, manager } = scenario(t, { demand: released() });
+    const noted = t.mock.method(manager.forecastDiagnostics, "note");
+    // Each read of the clock is 1234.6 ms after the one before, so the two reads around the forecast are that far apart.
+    const STEP_MS = 1234.6;
+    let clock = performance.now();
+    t.mock.method(performance, "now", () => (clock += STEP_MS));
+    await poll();
+    const parts = lines.filter(line => line.startsWith(`readiness parts ${SESSION_ID} `));
+    assert.equal(parts.length, 1, "one readiness parts line for the forecast");
+    assert.equal(noted.mock.callCount(), 1);
+    const [costMs] = noted.mock.calls[0].arguments;
+    assert.ok(Math.abs(costMs - STEP_MS) < 1e-6, `${costMs} ms between the two reads`);
+    assert.match(parts[0], /start forecast 1235ms, in all \d+ms$/);
+  });

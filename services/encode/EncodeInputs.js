@@ -1,7 +1,8 @@
+import { unionInclusive } from "../../utils/byte-ranges.js";
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { medianOf } from "../../utils/median.js";
 import { admitInput } from "./AdmittedInput.js";
-import { admitOriginalInput, originalInputBytes } from "./OriginalInput.js";
+import { admitOriginalInput, copySplitOf, originalInputBytes } from "./OriginalInput.js";
 import { OriginalInputStore } from "./OriginalInputStore.js";
 
 /**
@@ -24,9 +25,10 @@ export class EncodeInputs {
   #original = new WeakMap();
   /**
    * What an output's last resolved input is made of, for the start forecast:
-   * its path and, for an original file, the ranges it copies before the answer.
+   * its path and, for a copied original file, the ranges its container states
+   * of its layout, per source (`copySplitAt`).
    *
-   * @type {WeakMap<object, { path: string, headerBytes: number | null, singleRange: boolean | null }>}
+   * @type {WeakMap<object, { path: string, commonRanges: Map<string, Array<[number, number]>> | null }>}
    */
   #terms = new WeakMap();
   #revision = 0;
@@ -218,9 +220,10 @@ export class EncodeInputs {
    * nothing.
    *
    * @param {object} output
-   * @returns {{ path: "packets" | "original-copy" | "original-file" | null, headerBytes: number | null,
-   *   singleRange: boolean | null, copyBytesPerSecond: number | null, stretchBytes: number | null,
-   *   prepared: Array<{ from: number, to: number, copyRemainingMs: number | null }>,
+   * @returns {{ path: "packets" | "original-copy" | "original-file" | null,
+   *   copySplitAt: (stretch: Array<{ sourceId: string, first: number, last: number }>) => object | null,
+   *   copyBytesPerSecond: number | null, stretchBytes: number | null,
+   *   prepared: Array<{ from: number, to: number | null, copyRemainingMs: number | null }>,
    *   pendingMemory: Array<{ from: number, to: number }> }}
    */
   admissionOf(output) {
@@ -232,12 +235,42 @@ export class EncodeInputs {
       if (request.output !== output) continue;
       const result = request.result;
       if (result?.kind === "needs-memory") pendingMemory.push({ from: request.from, to: request.to });
-      else if (result?.kind === "result") prepared.push({ from: result.from, to: result.to,
+      // A packets input has no end: the run that takes it reads packets on from `from`.
+      else if (result?.kind === "result") prepared.push({ from: result.from, to: result.original === true ? result.to : null,
         copyRemainingMs: copyRemainingMs(result, rate, this.#now()) });
     }
-    return { path: terms?.path ?? null, headerBytes: terms?.headerBytes ?? null, singleRange: terms?.singleRange ?? null,
+    return { path: terms?.path ?? null, copySplitAt: stretch => this.copySplitAt(output, stretch),
       copyBytesPerSecond: rate === null ? null : rate * 1000, stretchBytes: this.targetInputBytes(output),
       prepared, pendingMemory };
+  }
+
+  /**
+   * How the copy of a run over `stretch` divides at its answer: the container's
+   * common ranges (its header, index and tail, the same for every start) and
+   * the run's own range in each source, joined as the input would hold them;
+   * all but the largest range are copied before the answer, the largest while
+   * the run opens (`copySplitOf`). Read-only, like `admissionOf`.
+   *
+   * @param {object} output
+   * @param {Array<{ sourceId: string, first: number, last: number }>} stretch - The run's own byte range in each source it reads, inclusive.
+   * @returns {{ headerBytes: number, deferredBytes: number, singleRange: boolean } | null} Null where the container's layout is not known: no copied original input resolved for the output, or a source without common ranges.
+   */
+  copySplitAt(output, stretch) {
+    const terms = this.#terms.get(output);
+    if (terms?.path !== "original-copy" || terms.commonRanges === null) return null;
+    let headerBytes = 0;
+    let deferredBytes = 0;
+    let singleRange = true;
+    for (const { sourceId, first, last } of stretch) {
+      const common = terms.commonRanges.get(sourceId);
+      if (!common) return null;
+      const ranges = unionInclusive([...common, [first, last]]);
+      const split = copySplitOf(ranges);
+      headerBytes += split.beforeAnswerBytes;
+      deferredBytes += split.deferredBytes;
+      singleRange &&= ranges.length === 1;
+    }
+    return { headerBytes, deferredBytes, singleRange };
   }
 
   failureOf(output) {
@@ -515,7 +548,7 @@ export class EncodeInputs {
       if (resolved.kind === "result") {
         const original = resolved.sources?.every(source => source.input.original === true) === true;
         this.#original.set(request.output, original);
-        if (!original) this.#terms.set(request.output, { path: "packets", headerBytes: null, singleRange: null });
+        if (!original) this.#terms.set(request.output, { path: "packets", commonRanges: null });
       }
       if (this.#requests.get(request.key) !== request) return;
       let result;
@@ -849,25 +882,20 @@ export class EncodeInputs {
 }
 
 /**
- * What an original input's sources copy before an admission answers. A source
- * with several ranges defers its largest (`admitOriginalInput`) and copies the
- * rest first: the declarations, the index and the tail, which the containers
- * state without the interval (`commonRanges`). They merge with the interval's
- * own range only where the interval reaches them, at the film's two ends.
+ * What an original input is made of: the path its runs take and, per source,
+ * the ranges its container states of its layout, which every start shares
+ * (`commonRanges`, built by the container from its layout and not from the
+ * interval). Null where any source states none.
  *
  * @param {object[]} sources
  * @param {Map<number, object>} files - Sources opened whole from disk.
- * @returns {{ path: "original-copy" | "original-file", headerBytes: number, singleRange: boolean }}
+ * @returns {{ path: "original-copy" | "original-file", commonRanges: Map<string, Array<[number, number]>> | null }}
  */
 function originalTermsOf(sources, files) {
-  let headerBytes = 0;
-  for (const { input: { ranges } } of sources) {
-    const largest = ranges.reduce((best, range, index) =>
-      range[1] - range[0] > ranges[best][1] - ranges[best][0] ? index : best, 0);
-    headerBytes += originalInputBytes([{ input: { ranges: ranges.filter((_, index) => index !== largest) } }]);
-  }
+  const known = sources.every(source => Array.isArray(source.input.commonRanges));
   return { path: sources.every(source => files.has(source.fileIndex)) ? "original-file" : "original-copy",
-    headerBytes, singleRange: sources.every(source => source.input.ranges.length === 1) };
+    commonRanges: known ? new Map(sources.map(source =>
+      [`${source.sourceKey}:${source.fileIndex}`, source.input.commonRanges])) : null };
 }
 
 /**

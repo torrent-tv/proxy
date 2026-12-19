@@ -56,9 +56,13 @@ Inside the configured look-ahead, the forecast uses exact segment boundaries,
 mapped source ranges, held bytes, planned piece arrivals, measured encoding and
 client delivery. If a nearby map entry is unresolved, it estimates the input
 volume from selected-file length and duration, reduced by the held fraction.
-That volume is charged at the measured torrent rate; the estimate never creates
-a byte address or treats guessed bytes as present. A malformed exact map entry
-remains an explicit refusal.
+That volume is charged at the measured torrent rate; the estimate creates no
+address for held bytes, arrivals or download demand, and never treats guessed
+bytes as present. For a run whose pieces are not mapped (near window or
+tail), the forecast also derives the run's byte range from the same density,
+only to tell which of the container's common ranges the run's copy touches and
+so split it into header and stretch (see the run schedule below).
+A malformed exact map entry remains an explicit refusal.
 
 Past the look-ahead, the forecast does not visit each segment. For each
 unfinished source file it estimates remaining bytes from file length, duration
@@ -149,7 +153,10 @@ used and the readiness line carries it, rewritten when the demand changes.
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow
 service adds startup wait when prepared media cannot cover the estimated work.
-Missing distant addresses alone do not make the forecast noncomputable.
+Missing distant addresses do not stop the delay from being computed, but they
+leave the start unavailable: unmapped tail addresses give the reason
+`tail-source-addresses-unavailable`, with the computed delay in
+`diagnosticDelaySeconds`.
 
 ### The encoder run schedule
 
@@ -170,17 +177,23 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   when its input is here; its opening overlaps the copy that remains, and the
   opening and the copy are charged once for the stretch.
 - Any other piece starts a run, admitted at the later of the track's previous
-  production and the arrival of its bytes. On `original-copy` with several
-  ranges, every range but the largest is copied before the answer and the
-  largest, the stretch of film, while the run opens: the start is the answer
-  plus the longer of the opening and the stretch copy. With one range per
-  source the whole stretch is copied before the answer. A stretch is the piece
+  production and the arrival of its bytes. On `original-copy` the run's copy
+  is split at its own start (`EncodeInputs.copySplitAt`): the container's
+  common ranges (header, index, tail) and the run's own byte range are joined,
+  every range but the largest is copied before the answer and the largest,
+  usually the stretch of film, while the run opens: the start is the answer
+  plus the longer of the opening and the deferred copy. Where the common
+  ranges touch the stretch (a run at the film's ends) they join it, and with
+  one range the whole stretch is copied before the answer. When the container's
+  layout is not known the split is unknown and the run is
+  `copy-service-unavailable`, term `header-bytes`. A stretch is the piece
   and the pieces after it whose bytes are held at its admission, within the
   stretch bound (`EncodeInputs.targetInputBytes`); with no bound known a run
   holds one piece. The memory room left at a future admission is allocation
   shared between outputs and is not modelled.
 - The suffix charges one such run for each stretch its source bytes need, one
-  after another on the track; a packet run has no end and is one run.
+  after another on the track; a packet run has no end and is one run, and so is a
+  prepared packets input, which covers every piece from its first.
 
 A required term nobody measured is unknown and the forecast says which, with
 the track and the piece, and no unknown is replaced by 0: `encoder-run-stopped`

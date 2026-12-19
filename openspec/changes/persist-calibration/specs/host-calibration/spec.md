@@ -136,11 +136,18 @@ change.
 ### Requirement: A file that cannot be trusted is never used
 
 A start SHALL treat the file as absent, measure, log the reason at warn level
-and replace the file on the next save when it does not parse, is not an object,
-has `sections` that is not an object, or has a list that is not an array. A
-record that fails its checks (`design.md` section 11) SHALL be skipped at
-lookup and the other records of the list SHALL still be used. The start SHALL
-NOT fail because of the file.
+and replace the file on the next save when it cannot be read for a reason other
+than that it does not exist (a directory at the path, no permission), does not
+parse, is not an object, has `sections` that is not an object, or has a list that
+is not an array. A record that fails its checks (`design.md` section 11) SHALL
+be skipped at lookup and the other records of the list SHALL still be used. The
+start SHALL NOT fail because of the file, and SHALL NOT fail because the store
+throws an error it did not expect: when `restore` or `save` throws,
+`measureHost` SHALL log one warn line for each failed call, starting `host
+calibration: ` and holding the error's message (`String(error)` for a thrown
+value that is not an `Error`), and SHALL go on as it would without a store: the
+section whose `restore` failed is measured, and a result whose `save` failed is
+used.
 
 #### Scenario: Corrupt and cut files (AC-4)
 - **GIVEN** each of: an empty file, `{`, the valid file cut at half its
@@ -158,11 +165,41 @@ NOT fail because of the file.
 
 #### Scenario: Records that fail their checks (AC-4)
 - **GIVEN** a record for each of: no `results`; `proxyVersion` a number;
-  `measuredAt` `0`, `NaN` or a string; a decode model without `h264`; a decode
-  model missing a family of `CALIBRATION_SETS`; a mode with `bySize` `[]`; a
-  `pixelsPerSec` of `Infinity` serialised as `null`
+  `measuredAt` `0`, `NaN`, a string, `1e300` or 8 640 000 000 000 001; a decode
+  model without `h264`; a decode model missing a family of `CALIBRATION_SETS`; a
+  mode with `bySize` `[]`; a `pixelsPerSec` of `Infinity` serialised as `null`
 - **WHEN** a start runs
 - **THEN** none is used
+
+#### Scenario: A time beyond the range of a Date (AC-4)
+- **GIVEN** a record, valid for this build and host, whose `measuredAt` is
+  `1e300`, and another whose `measuredAt` is 8 640 000 000 000 001 (one
+  millisecond past 8 640 000 000 000 000, the last millisecond a `Date` holds,
+  ECMA-262 "Time Values and Time Range"); and, as the boundary, a record whose
+  `measuredAt` is 8 640 000 000 000 000 itself
+- **WHEN** a start runs, and `restore` and `save` are called on the file directly
+- **THEN** the first two are invalid like any other record: never used, no call
+  throws, the section is measured, the warn line names the record's time as what
+  is invalid, and the file after the next save holds no record beyond the range;
+  the boundary record is valid and is used
+
+#### Scenario: The path of the file is a directory (AC-4)
+- **GIVEN** a directory at the path of `host-calibration.json`
+- **WHEN** `measureHost` runs
+- **THEN** both kept sections are measured, the logger got a warn line starting
+  `host calibration: decode cost will be measured because the file is invalid:`,
+  the save logs at warn level `not kept because the file could not be written`,
+  the directory is untouched, no temporary file is left, and nothing threw
+
+#### Scenario: The store throws (AC-4)
+- **GIVEN** a store double whose `restore` throws an `Error`; one whose `save`
+  throws; one whose `restore` and `save` both throw; one whose `restore` throws
+  a string
+- **WHEN** `measureHost` runs with a recording logger
+- **THEN** the logger has one warn line starting `host calibration: ` and holding
+  the message for each failed call, the measures are called in the order of a
+  start without a store, and the returned keys and values equal those of a start
+  without a store
 
 ### Requirement: A failed or incomplete result is never kept
 
@@ -249,8 +286,12 @@ file is invalid: <what>`, `no state directory is set, so nothing is kept`,
 (was <old>, now <new>)`. After a save it SHALL log `kept in <path> as record <n>
 of <m> (proxy v<version>, <ISO time>)` or `not kept because <reason>`, and, when
 an earlier record with the same parts exists, one line `compared with proxy
-v<version> of <ISO time>:` with the earlier and the new value of every figure
-the existing measurement lines print.
+<version> of <ISO time>:` with the earlier and the new value of every figure
+the existing measurement lines print. Text that comes from the file is written
+in these lines as the requirement "A log line never carries file text raw" says:
+`<old>` of the version, `<part>` and `<old>` of a part, `<version>` of the
+compared record and the family or preset names of its figures are logged forms,
+and `<new>` and `now <new>` are the host's own and are written as they are.
 
 #### Scenario: Restored (AC-L)
 - **GIVEN** the file of the first scenario and a recording logger
@@ -268,22 +309,66 @@ the existing measurement lines print.
 - **THEN** the line before the measurement is, respectively, `... will be
   measured because there is no file <path>`; `... the file has no record for
   it`; `... the file is invalid: <what>`; `... no state directory is set, so
-  nothing is kept`; `... the proxy version changed from 2.108.16 to 2.108.17`;
-  `... the host changed: cpu (was A, now B)`; `... the proxy version changed
-  from 2.108.16 to 2.108.17; the host changed: cpu (was A, now B)`
+  nothing is kept`; `... the proxy version changed from "2.108.16" to 2.108.17`;
+  `... the host changed: "cpu" (was "A", now B)`; `... the proxy version changed
+  from "2.108.16" to 2.108.17; the host changed: "cpu" (was "A", now B)`
 
 #### Scenario: Comparison with the earlier record (AC-L)
 - **GIVEN** a record of `2.108.16` whose `libx264 "fast"` reads 8.0 Mpx/s at
   640x360 and a new measurement that reads 10.1
 - **WHEN** the new record is saved
 - **THEN** the log has `host calibration: libx264 calibration compared with
-  proxy v2.108.16 of <ISO time>:` and, in it, `fast 640x360=8.0->10.1Mpx/s`
+  proxy "2.108.16" of <ISO time>:` and, in it, `"fast" 640x360=8.0->10.1Mpx/s`
 
 #### Scenario: Nothing to compare with (AC-L)
 - **GIVEN** a first record, or an earlier record whose parts differ
 - **WHEN** the new record is saved
 - **THEN** the log has `host calibration: <label> has no earlier record on this
   host to compare with`
+
+### Requirement: A log line never carries file text raw
+
+A value that comes from `host-calibration.json` SHALL appear in a log line only
+as its logged form, so that a line break or an over-long text in the file can
+neither forge nor flood a log line. The values are: a record's proxy version, the
+name and the value of a part, the name of a section, a family or a preset name,
+the message of the JSON parse error, and a figure that fails its check. The
+logged form of a value is `JSON.stringify(value)` when that text has at most
+`LOGGED_VALUE_MAX` characters; otherwise it is `JSON.stringify` of the longest
+prefix of the text (the value itself when it is a string, else its
+`JSON.stringify` text) followed by `...` whose `JSON.stringify` has at most
+`LOGGED_VALUE_MAX` characters. `LOGGED_VALUE_MAX` SHALL be one named constant
+exported by the store, marked in its comment as chosen, at least as large as the
+logged form of every value the tests' fixture host reads; the tests use the
+constant and name no number. A value the host reads itself (the running proxy
+version, the `now` value of a part) is not file text and is written as before. A
+part name or section name is file text even when the host has the same name.
+
+#### Scenario: A line break or a control character in the file forges nothing (AC-L)
+- **GIVEN** a file in which, in turn, a record's proxy version, a part value, a
+  part name, a section name, a preset, a family, and a figure that fails its
+  check hold `9\nforged`, or `9` and the escape character (U+001B); and a file
+  that does not parse whose text holds a line break within the parse error's
+  context
+- **WHEN** a start runs with a recording logger
+- **THEN** no recorded line holds a line break or a control character, and the
+  line that shows the value holds its `JSON.stringify` text, for example
+  `the proxy version changed from "9\nforged" to 2.108.17`
+
+#### Scenario: An over-long value in the file floods nothing (AC-L)
+- **GIVEN** the same places as the scenario above, each holding `4 * LOGGED_VALUE_MAX`
+  copies of `9`
+- **WHEN** a start runs with a recording logger
+- **THEN** the line that shows the value holds `"` followed by `LOGGED_VALUE_MAX - 5`
+  nines, `...` and `"` (`LOGGED_VALUE_MAX` characters), and no line holds a run of
+  more than `LOGGED_VALUE_MAX - 5` nines
+
+#### Scenario: The limit itself (AC-L)
+- **GIVEN** a part value of `LOGGED_VALUE_MAX - 2` nines (its `JSON.stringify` has
+  `LOGGED_VALUE_MAX` characters) and, in another run, `LOGGED_VALUE_MAX - 1` nines
+- **WHEN** a start runs
+- **THEN** the first is logged whole and the second is cut to `LOGGED_VALUE_MAX - 5`
+  nines and `...`
 
 ### Requirement: No state directory, nothing kept
 

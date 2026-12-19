@@ -36,13 +36,13 @@ suite.
 | AC-1 | A first start with complete results writes records for the decode cost and each calibrated encoder kind, with the proxy version, the time, the duration, the parts and the results, and no raw reading; a second start of the same build on the same host calls neither `benchmarkDecodeCost` nor `calibrateEncoder`, calls every other measure, and returns values deep-equal to the first start's. | Spec scenarios "A calibrated start leaves records", "Raw readings are not kept", "Second start of the same build", "A device host keeps both calibrations" in `host-calibration-store.test.js` and `measure-host.test.js`. |
 | AC-2 | A start of another proxy version measures both again, appends a record and leaves the earlier one; a start of the earlier version uses its record. | Spec scenarios "The proxy was updated", "Back to the earlier build". |
 | AC-3 | Each part of the fingerprint, changed alone, invalidates exactly the sections the spec table names; `unknown` equals `unknown`; the detected encoder changing measures nothing; `configurationKeyOf` returns what it returned before. | Spec scenarios of "What the fingerprint covers, and when a record is invalid" in `host-calibration-store.test.js`; `local-encoding-data.test.js` and `processor-bound-shares.test.js` unchanged and passing. |
-| AC-4 | An empty, cut, non-object, wrongly shaped file, and a record that fails its checks, are never used; the start measures, the warn line names what is invalid, the file is valid afterwards; a bad newest record does not hide a good older one. | Spec scenarios "Corrupt and cut files", "One bad record among good ones", "Records that fail their checks". |
+| AC-4 | An empty, cut, non-object, wrongly shaped or unreadable file (a directory at the path), and a record that fails its checks (a time beyond the range of a `Date` included), are never used and never throw; the start measures, the warn line names what is invalid, the file is valid afterwards; a bad newest record does not hide a good older one; a store that throws never stops the start. | Spec scenarios "Corrupt and cut files", "One bad record among good ones", "Records that fail their checks", "A time beyond the range of a Date", "The path of the file is a directory", "The store throws". |
 | AC-5 | A null or partial decode model, an incomplete, refused or empty calibration, an aborted run and a failed write keep nothing new and leave the previous file byte for byte; the start continues with the result as today. | Spec scenarios "Incomplete results", "Device with no passing mode", "Aborted run", "The write fails between the two steps". |
 | AC-6 | A section keeps at most `RECORDS_KEPT` records, the oldest dropped first. | Spec scenario "The oldest is dropped", written against the exported constant. |
 | AC-7 | Two stores on one directory leave a file that parses, with every record passing its checks. | Spec scenarios "Two stores, one directory", "Interleaved saves of one section". |
 | AC-8 | An empty state directory writes and reads nothing and says why. | Spec scenario "Nothing is written anywhere". |
 | AC-9 | The measurements that are not kept run with the same arguments; the returned keys are unchanged; `bin/cli.js` and the tunnel connection are untouched. | Spec scenario "Order and keys" in `measure-host.test.js`; `git diff origin/main --stat` lists no change in `bin/cli.js`, `services/transport/` or `routes/`. |
-| AC-L | The log lines of `design.md` section 10: restored, measured with each reason, kept or not kept, compared with the earlier record or no earlier record. | Spec scenarios "Restored", "Measured, with each reason", "Comparison with the earlier record", "Nothing to compare with" with a recording logger. |
+| AC-L | The log lines of `design.md` section 10: restored, measured with each reason, kept or not kept, compared with the earlier record or no earlier record; a value from the file appears in a line only as its logged form of at most `LOGGED_VALUE_MAX` characters (item 5 of section 10). | Spec scenarios "Restored", "Measured, with each reason", "Comparison with the earlier record", "Nothing to compare with", "A line break or a control character in the file forges nothing", "An over-long value in the file floods nothing", "The limit itself", with a recording logger. |
 | AC-F | On the Home Assistant add-on host: the first start after the release has no file and keeps one; a restart of the same version restores both sections and does not run them; the others run. | `ha-field-check` procedure below, run on demand against the add-on log and `/data/host-calibration.json`. |
 | AC-D | `docs/encode-architecture.md` section "Per-machine calibration and admission" and the header comment of `measure-host.js` ("measured once at startup") describe the records, their key and the log lines; a `patch` changeset exists; no document or comment in any repository still says the calibration is measured at every start. | Review; `grep -rn "at every start\|measured once at startup" proxy ha-addon server meta/docs` in the sibling checkouts. |
 | AC-P | The pass/fail command exits 0, CI `Required checks` is green, and the change is released by the release App (meta `AGENTS.md` Process rule 10). | Command above; `gh pr checks`; the version published for the merge commit. |
@@ -145,12 +145,14 @@ Counts are tests, including one per table row.
 | AC-2 | another version measures and appends, the earlier record is unchanged; the earlier build uses its own record; newest of several; a newer record of another host does not hide a fitting one | 5 | none: the cases are the negatives |
 | AC-3 | each part alone (9 rows, `bound` three ways), detected encoder changes, `unknown` equals `unknown`, a part absent from the record; parts per section asked of the store; `readHostFingerprint` machine and platform; `configurationKeyOf` pinned, and unchanged by the new fields | 18 integration, 4 unit | `bound` from none, to none, 1.5 to 2 |
 | AC-4 | six corrupt or cut files (not used, warn line, file valid afterwards, next start restores); 12 bad-record kinds of the decode cost and 14 of the calibration, each not used; a bad newest record beside a good older one | 41 | a term of exactly 0 is valid; a time of 0, below 0, null, a string is not |
+| AC-4 (round 2) | a time beyond the range of a `Date`: not used in either section, named in the warn line, `restore` and `save` do not throw, the file after the next save holds no such record and restores, an older good record is still used; a directory at the path: measured, warn line, results returned, save warns and leaves no temporary file; a store that throws (`restore`, `save`, both, a thrown string): one warn line per failed call, the calls and the returned values equal a start without a store; a measurement that throws still fails the start | 15 + 3 integration, 12 + 1 unit | the time 1e300 and one millisecond past the last a `Date` holds (fail), the last millisecond itself (valid and used, PINNING); the directory case already passes (PINNING) |
 | AC-5 | five incomplete results from the spec plus a calibration that lists modes but is not complete (used by the run as today, nothing kept, line says why); all incomplete leaves the file byte for byte; device with no passing mode; abort in the decode benchmark and in a calibration; a measurement that throws; a write that throws; a rename that fails (no temporary file) | 19 integration, 2 unit | previous file compared byte for byte |
 | AC-6 | at, one below and above `RECORDS_KEPT`, oldest dropped, other sections untouched, constant is a whole number of at least 2 | 5 | boundary values |
 | AC-7 | two stores, two sections; two stores, one section; the writer handed in is the one used | 3 | the stale-read case: both stores read before either saves |
 | AC-8 | nothing written, both measured, both reasons logged | 2 | |
 | AC-9 | order with the fingerprint first, with a store the ask-measure-save order, pinned arguments and keys without and with a store, without transcode the store is not asked | 3 todo, 5 pinned | |
 | AC-L | restored line, age in each unit and at each unit's edge, parts in the line, device label; each reason alone and combined; several changed parts; newest record's version; kept line; compare lines (calibration, decode, none on one side, newest of several same-parts records, other parts, first record); a restored section logs no compare | 32 | edges 59 s, 60 s, 59 min, 60 min, 23 h, 24 h |
+| AC-L (round 2) | each place a value of the file reaches a line (proxy version in the reason and in the compare line, part value, part name, JSON parse message, section name, a figure that fails its check, a preset and a family in the compare line) holds a line break, a control character, a text longer than the limit; the logged form is exact; the limit holds a real host's values whole. The eleven checks of the reason and compare lines that print file text now expect its logged form (marked again) | 27 + 1, 3 PINNING, 11 changed | a value whose logged form has exactly `LOGGED_VALUE_MAX` characters (whole) and one more (cut); the three figure cases with a line break already pass (PINNING: those figures were already written with `JSON.stringify`) |
 
 Not covered, and why:
 
@@ -166,6 +168,18 @@ Not covered, and why:
 6. How `measureHost` hands an incomplete result to the store: the interface is left
    open (`design.md`, "Interface details the tests fix", item 6); the file and the
    log line are what is checked.
+7. A directory the process may not read (permissions): the directory at the path is
+   the same read error and is deterministic; a permission change is not (the test
+   host may run as a user that can read everything).
+8. The words of the warn line when the store throws: the spec fixes its start
+   (`host calibration: `) and that it holds the message; the rest is the
+   implementer's. Whether `save` is still called after a failed `restore`: left
+   open, the checks hold only that the measures and the returned values are those
+   of a start without a store.
+9. The long-value case of the JSON parse message: V8 bounds the message by its own
+   context (about ten characters beside the token, measured with Node 24 on
+   2026-12-19), so a long file cannot make it long; only a line break or control
+   character in that context is checked.
 
 ### 4. Rules and exit
 
@@ -199,7 +213,10 @@ Not covered, and why:
    (`state-dir-resolved-once.test.js` keeps `bin/cli.js` the only reader of
    the option) and the package version it already reads (`server.js:91`).
 4. No number is chosen in code except `RECORDS_KEPT`, a named constant marked as
-   chosen whose value is 20, the window of `READINGS_KEPT` (`design.md` section 13). No maximum
+   chosen whose value is 20, the window of `READINGS_KEPT` (`design.md` section 13),
+   and `LOGGED_VALUE_MAX`, a named constant marked as chosen (the owner set no
+   limit) whose value the implementer sets, at least the logged form of the
+   longest value the fixture host reads (`design.md` section 10, item 5). No maximum
    age, no tolerance on a part, no threshold on a difference between records.
 5. Write with `writeJsonAtomic`; no lock, no lock file, no wait on another
    process.

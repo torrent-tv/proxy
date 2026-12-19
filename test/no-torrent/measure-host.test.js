@@ -365,3 +365,65 @@ test("PINNING: without transcode the store is neither asked nor written", async 
   assert.deepEqual(held.asked, []);
   assert.deepEqual(held.saved, []);
 });
+
+// --- A store that throws does not stop the start (AC-4) ----------------------
+//
+// "The start SHALL NOT fail because of the file" (spec, "A file that cannot be
+// trusted is never used"): whatever the store throws, the start goes on as it
+// would without a store.
+
+/** A store whose `restore` and `save` throw what they are told to, and answer "no record" and nothing otherwise. */
+function throwingStore({ restore, save }) {
+  const fail = (thrown) => {
+    throw thrown;
+  };
+  return {
+    restore: () => (restore === undefined ? { reason: "there is no file x" } : fail(restore)),
+    save: () => (save === undefined ? undefined : fail(save))
+  };
+}
+
+const FAILING_STORES = [
+  { name: "restore throws an error", failing: { restore: new Error("restore blew up") }, message: "restore blew up", warnings: 2 },
+  { name: "save throws an error", failing: { save: new Error("save blew up") }, message: "save blew up", warnings: 2 },
+  { name: "restore and save both throw", failing: { restore: new Error("restore blew up"), save: new Error("save blew up") }, message: "restore blew up", warnings: 2 },
+  { name: "restore throws a value that is not an error", failing: { restore: "a plain text" }, message: "a plain text", warnings: 2 }
+];
+
+for (const { name, failing, message, warnings } of FAILING_STORES) {
+  test(`when ${name} the start logs a warn line holding the message for each failed call`, { todo: "AC-4" }, async () => {
+    const lines = [];
+    const { measures } = hostMeasures();
+    await measureHost({
+      ...base, logger: { info() {}, warn: (line) => lines.push(line) }, transcode: true, measures, hostCalibrationStore: throwingStore(failing)
+    });
+    const reported = lines.filter((line) => line.startsWith("host calibration: ") && line.includes(message));
+    assert.ok(reported.length >= warnings, `${reported.length} warn lines hold ${JSON.stringify(message)}; the warnings are ${JSON.stringify(lines)}`);
+  });
+
+  test(`when ${name} the start measures in the order of a start without a store`, { todo: "AC-4" }, async () => {
+    const plain = hostMeasures();
+    await measureHost({ ...base, logger: LOGGER, transcode: true, measures: plain.measures });
+    const withStore = hostMeasures();
+    await measureHost({ ...base, logger: LOGGER, transcode: true, measures: withStore.measures, hostCalibrationStore: throwingStore(failing) });
+    assert.deepEqual(namesOf(withStore.calls), namesOf(plain.calls));
+  });
+
+  test(`when ${name} the start returns the keys and values of a start without a store`, { todo: "AC-4" }, async () => {
+    const expected = await measureHost({ ...base, logger: LOGGER, transcode: true, measures: hostMeasures().measures });
+    const host = await measureHost({ ...base, logger: LOGGER, transcode: true, measures: hostMeasures().measures, hostCalibrationStore: throwingStore(failing) });
+    assert.deepEqual(Object.keys(host), Object.keys(expected));
+    assert.deepEqual({ ...host, calibration: null }, { ...expected, calibration: null });
+    assert.deepEqual(host.calibration.kinds(), expected.calibration.kinds());
+    assert.deepEqual(host.calibration.modesFor("software"), expected.calibration.modesFor("software"));
+    assert.equal(host.calibration.fingerprint, expected.calibration.fingerprint);
+  });
+}
+
+test("a measurement that throws is not hidden by a store that throws: the start fails with the measurement's error", async () => {
+  const { measures } = hostMeasures({ decodeModel: () => { throw new Error("ffmpeg died"); } });
+  await assert.rejects(
+    measureHost({ ...base, logger: LOGGER, transcode: true, measures, hostCalibrationStore: throwingStore({ save: new Error("save blew up") }) }),
+    /ffmpeg died/
+  );
+});

@@ -277,7 +277,12 @@ its open media request of the current viewing, else the `sn` of a stream that is
 fragment only for a stream the page names none for. A fragment the page names
 SHALL be pending whatever the held test says, and the stream's fragments below it
 SHALL be held: no job, their served ranges counted as on the page, except a piece
-ending within the player's seek tolerance of the position, which stays priced.
+ending within the player's seek tolerance of the position, which stays priced. A
+passed piece whose served end lies after the position SHALL count as held only when
+the page's ranges hold part of it; otherwise the forecast SHALL be unavailable with
+`request-release-unavailable`, detail `loader-ahead-of-page`. A fragment the page
+names that the playlist does not list SHALL give `request-release-unavailable`,
+detail `loader-fragment-unknown`.
 Competing jobs SHALL start in the order of their reported release time. When the open request and the stream's `sn` name different
 fragments the forecast SHALL be unavailable with `request-release-unavailable`,
 detail `loader-disagrees`, naming both.
@@ -298,6 +303,18 @@ detail `loader-disagrees`, naming both.
   open request for it released at −0.5 s
 - **THEN** the forecast is not `media-continuity-unavailable`: fragment 0's served
   range counts as on the page, fragment 1 is the one job, and the start is priced
+
+#### Scenario: The loader is ahead of what the page holds (AC-6)
+- **GIVEN** four fragments of 10 s, position 0, the page's range 0-10 s, and the
+  stream `FRAG_LOADING` (or `PARSED`) with `sn` 3 and no open request
+- **THEN** the forecast is unavailable with `request-release-unavailable`, detail
+  `loader-ahead-of-page`, naming segment 1; it is not ready
+
+#### Scenario: The page names a fragment the playlist does not list (AC-6)
+- **GIVEN** an open request for a segment index the playlist lacks, or an `sn` of
+  9007199254740991, or an `sn` naming a piece behind the near window
+- **THEN** the forecast is unavailable with `request-release-unavailable`, detail
+  `loader-fragment-unknown` with the `segment`; nothing throws
 
 #### Scenario: A named fragment is pending though the held test says held (AC-6)
 - **GIVEN** fragment 1 lies inside the page's ranges, the stream is `FRAG_LOADING`

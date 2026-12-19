@@ -175,8 +175,11 @@ stretch at the largest segment, within the plan's bound for the run, such that:
 
 1. every byte of the stretch is downloaded whole now (storage's held ranges; a
    snapshot, and the copy refuses where a piece has gone since);
-2. copying it takes no longer than opening the input: the recent copy rate,
-   timed around the reads of real admissions, times this output's recent open,
+2. copying it takes no longer than opening the input: the copy service's
+   recent capacity, every byte copied whole over each busy period of the
+   service (from the first copy in flight until none is; a period in which a
+   copy did not settle whole is not kept, torrent-tv/meta#257), times this
+   output's recent open,
    which is the time from a run's spawn to the name of its first closed piece
    less that piece's encoding at the run's speed and less the time FFmpeg's
    reads waited for the stretch to be copied. Until both are measured a run

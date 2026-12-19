@@ -12,6 +12,14 @@ import { OriginalInputStore } from "./OriginalInputStore.js";
  */
 const RECENT_READINGS = 20;
 
+/**
+ * The one copy service every copy of an original input is made on: each reads
+ * through the torrent thread (`readHeldRangesOf`, `torrent-pool-ports.js`), and
+ * one capacity is measured for all of them. The start forecast shares it
+ * between the copies it schedules at once (torrent-tv/meta#257).
+ */
+export const COPY_SERVICE = "torrent-thread-reads";
+
 /** @param {number[]} readings @param {number} value */
 function keep(readings, value) {
   readings.push(value);
@@ -40,8 +48,17 @@ export class EncodeInputs {
   #allowed = 0;
   /** What each preparing request asks of memory: all it would use, and the least it can run with. */
   #wanted = new Map();
-  /** Bytes per millisecond of recent original-input copies, read where the copy is made. */
+  /**
+   * Bytes per millisecond of the copy service over its recent busy periods:
+   * every byte copied whole while any copy ran, over that time. Taken per
+   * copy, two copies at once each read half the service, and a forecast that
+   * shares the service between them would halve it again (torrent-tv/meta#257).
+   */
   #copyRates = [];
+  /** The copies in flight, from their start to the settling of their `whole`, each with the most in flight beside it. @type {Set<{ beside: number }>} */
+  #copies = new Set();
+  /** The busy period the copies in flight make: since when, the bytes copied whole in it, and whether every copy in it settled whole. */
+  #busy = null;
   /**
    * How long an encoder takes to open an output's original input: asked of
    * the one owner of start readings (`RunCosts`, torrent-tv/meta#184).
@@ -222,9 +239,12 @@ export class EncodeInputs {
    * @param {object} output
    * @returns {{ path: "packets" | "original-copy" | "original-file" | null,
    *   copySplitAt: (stretch: Array<{ sourceId: string, first: number, last: number }>) => object | null,
-   *   copyBytesPerSecond: number | null, stretchBytes: number | null,
-   *   prepared: Array<{ from: number, to: number | null, copyRemainingMs: number | null }>,
-   *   pendingMemory: Array<{ from: number, to: number }> }}
+   *   copyBytesPerSecond: number | null, copyResource: string, stretchBytes: number | null,
+   *   prepared: Array<{ from: number, to: number | null, copyRemainingMs: number | null, heldBytes: number | null }>,
+   *   pendingMemory: Array<{ from: number, to: number, minimumBytes: number | null }> }}
+   *   `copyBytesPerSecond` is the copy service's capacity, `copyResource` the
+   *   service the copies are made on; `heldBytes` what a prepared stretch holds
+   *   and `minimumBytes` the least a request refused for memory could run on.
    */
   admissionOf(output) {
     const terms = this.#terms.get(output);
@@ -234,14 +254,26 @@ export class EncodeInputs {
     for (const request of this.#requests.values()) {
       if (request.output !== output) continue;
       const result = request.result;
-      if (result?.kind === "needs-memory") pendingMemory.push({ from: request.from, to: request.to });
+      if (result?.kind === "needs-memory") pendingMemory.push({ from: request.from, to: request.to,
+        minimumBytes: this.#wanted.get(request.key)?.required ?? null });
       // A packets input has no end: the run that takes it reads packets on from `from`.
       else if (result?.kind === "result") prepared.push({ from: result.from, to: result.original === true ? result.to : null,
-        copyRemainingMs: copyRemainingMs(result, rate, this.#now()) });
+        copyRemainingMs: copyRemainingMs(result, rate, this.#now()), heldBytes: result.bytes ?? null });
     }
     return { path: terms?.path ?? null, copySplitAt: stretch => this.copySplitAt(output, stretch),
-      copyBytesPerSecond: rate === null ? null : rate * 1000, stretchBytes: this.targetInputBytes(output),
-      prepared, pendingMemory };
+      copyBytesPerSecond: rate === null ? null : rate * 1000, copyResource: COPY_SERVICE,
+      stretchBytes: this.targetInputBytes(output), prepared, pendingMemory };
+  }
+
+  /**
+   * What encoder inputs may hold and hold now, for the start forecast's memory
+   * admission: the allowance and the bytes held, shared bytes included
+   * (`held()`). Read-only, like `admissionOf`.
+   *
+   * @returns {{ allowedBytes: number, heldBytes: number }}
+   */
+  memoryOf() {
+    return { allowedBytes: this.#allowed, heldBytes: this.held() };
   }
 
   /**
@@ -789,6 +821,7 @@ export class EncodeInputs {
     const roomNow = () => Math.min(capacity ?? Number.POSITIVE_INFINITY, this.#allowed - this.held());
     let room = roomNow();
     let result;
+    let copy = null;
     for (;;) {
       if (minimumMemory() > room) {
         // Wait for memory with the least it can run with, not the larger stretch.
@@ -821,16 +854,18 @@ export class EncodeInputs {
         reservations.push({ ...reservation, admitted: storage !== null });
         if (storage) {
           this.#wanted.delete(request.key);
-          result = await admitOriginalInput({ sources: chosen.sources, storage, files, now: this.#now });
+          ({ result, copy } = await this.#onCopyService(() =>
+            admitOriginalInput({ sources: chosen.sources, storage, files, now: this.#now })));
         } else result = { kind: "needs-memory", bytes: needed };
-      } else result = await admitOriginalInput({ sources: chosen.sources, readRanges: this.#read, now: this.#now,
+      } else ({ result, copy } = await this.#onCopyService(() => admitOriginalInput({ sources: chosen.sources,
+        readRanges: this.#read, now: this.#now,
         reserve: async bytes => {
           const reservation = { bytes, allowed: this.#allowed, held: this.held(), capacity,
             room: roomNow(), end };
           const release = this.#hold(request, bytes);
           reservations.push({ ...reservation, admitted: typeof release === "function" });
           return release;
-        } });
+        } })));
       // Another output's copy can take the room this one was sized for while
       // it was being chosen. A shorter stretch is tried at once rather than
       // waiting for a memory change that may never come.
@@ -847,22 +882,69 @@ export class EncodeInputs {
         openMeasured: sizing?.openMeasured ?? null, reservations, probes
       })}`);
       Object.assign(result, { from, to: end });
-      // The stretch is copied after the answer, while the run opens; the rate
-      // is the whole copy's, learned once it is done.
+      // The stretch is copied after the answer, while the run opens; the copy
+      // service's capacity is learned over the busy period it ends in.
       const copied = result.whole ?? Promise.resolve(true);
       void copied.then(whole => {
-        if (whole && result.copyMs > 0 && result.copiedBytes > 0) keep(this.#copyRates, result.copiedBytes / result.copyMs);
         if (whole && result.copiedBytes + result.sharedBytes > 0) {
           try { this.#stretchCopied(output, from, end, result); }
           catch (error) { this.#log(`encode input #${from}..#${end} of ${addressOf(output)}: what was told of its copy failed: ${error?.message ?? error}`); }
         }
         this.#log(`encode input #${from}..#${end} of ${addressOf(output)}: ` + (whole
-          ? `stretch copied, ${result.bytes} bytes in ${result.copyMs}ms of copying since it was admitted; copied ${result.copiedBytes}, shared ${result.sharedBytes}, disk ${result.diskBytes} bytes`
+          ? `stretch copied, ${result.bytes} bytes in ${result.copyMs}ms of copying since it was admitted, ` +
+            `beside ${copy?.beside ?? 1}; copied ${result.copiedBytes}, shared ${result.sharedBytes}, disk ${result.diskBytes} bytes`
           : result.copyFailed?.() ? "the stretch could not be copied: a piece it needs is no longer held"
             : "released before its stretch was copied"));
       });
     }
     return result;
+  }
+
+  /**
+   * Make one copy on the copy service: it is in flight from now until its
+   * input's `whole` settles, or until `admit` answers anything but an input.
+   * Copies in flight make one busy period; when the last of them ends, the
+   * bytes copied whole in the period over its length are one sample of the
+   * service's capacity, kept only when every copy in it settled whole. Alone, a
+   * copy's sample is its own rate (torrent-tv/meta#257).
+   *
+   * @param {() => Promise<object>} admit
+   * @returns {Promise<{ result: object, copy: { beside: number } }>} `copy.beside` is the most copies in flight
+   *   during this one, itself included.
+   */
+  async #onCopyService(admit) {
+    const copy = { beside: 0 };
+    if (this.#copies.size === 0) this.#busy = { startedAt: this.#now(), bytes: 0, copies: 0, whole: true };
+    this.#copies.add(copy);
+    for (const each of this.#copies) each.beside = Math.max(each.beside, this.#copies.size);
+    let result = null;
+    try {
+      result = await admit();
+    } finally {
+      if (result?.kind === "result") {
+        void (result.whole ?? Promise.resolve(true)).then(whole =>
+          this.#copyEnded(copy, { whole: whole === true, bytes: result.copiedBytes }));
+      } else this.#copyEnded(copy, null);
+    }
+    return { result, copy };
+  }
+
+  /**
+   * @param {{ beside: number }} copy
+   * @param {{ whole: boolean, bytes: number } | null} outcome - Null where nothing was admitted to copy.
+   */
+  #copyEnded(copy, outcome) {
+    if (!this.#copies.delete(copy)) return;
+    const busy = this.#busy;
+    if (outcome && !outcome.whole) busy.whole = false;
+    else if (outcome && outcome.bytes > 0) {
+      busy.bytes += outcome.bytes;
+      busy.copies += 1;
+    }
+    if (this.#copies.size > 0) return;
+    this.#busy = null;
+    const periodMs = this.#now() - busy.startedAt;
+    if (busy.whole && busy.copies > 0 && periodMs > 0) keep(this.#copyRates, busy.bytes / periodMs);
   }
 
   /** Whether every range of these sources is downloaded whole now. */

@@ -128,11 +128,12 @@ test("the split is made file by file: the largest range of each file is deferred
   assert.deepEqual(answer.copy, { headerBytes: 10 + 10, deferredBytes: 100 + 50 }, "a: 10 before, 100 after; b: 10 before, 50 after");
 });
 
-test("a claim of one range and no common range is deferred whole: header 0, deferred N", { todo: "AC-2" }, async () => {
+test("a claim of one range is read before the answer: [0, 59] is charged 60 bytes, header 60 and deferred 0", { todo: "AC-2" }, async () => {
   const { admitClaim } = await rule();
-  const answer = admitClaim(frozen({ allowedBytes: 1000 }), "N", shared("g", [[200, 299]]));
-  assert.equal(answer.chargedBytes, 100);
-  assert.deepEqual(answer.copy, { headerBytes: 0, deferredBytes: 100 }, "spec: a new original-copy run with no common ranges claims its own range, header 0 and deferred N");
+  // Rule: `copySplitOf` over the file's claim ranges defers nothing when the claim has one range (design 4.2.3, item 1.2).
+  const answer = admitClaim(frozen({ allowedBytes: 100 }), "M", shared("g", [[0, 59]]));
+  assert.equal(answer.chargedBytes, 60);
+  assert.deepEqual(answer.copy, { headerBytes: 60, deferredBytes: 0 });
 });
 
 test("parts a claim adds are cut at its common ranges, the common ones marked, each pinned by the hold, and its file becomes owned", { todo: "AC-2" }, async () => {

@@ -16,8 +16,9 @@
  * Memory is stated as `EncodeInputs`' ledger (design 4.2.3) with the real rule
  * (`realMemory`): the allowance is its `allowedBytes`; "N MB held by X" is one
  * whole reservation of hold X; a new `original-copy` run has no common ranges
- * and claims its own range unless stated, so it is charged its stretch, header
- * 0 and all of it deferred. A live run names its hold, a live packets run each
+ * and claims its own range unless stated: one range, so it is charged its
+ * stretch and reads all of it before the answer (`copySplitOf` defers nothing
+ * for one range). A live run names its hold, a live packets run each
  * input it holds by piece and hold.
  */
 
@@ -220,8 +221,8 @@ test("a run waits for memory that the soundtrack's run releases when its last pi
   near(stageOf(forecast, "audio").productionCompleteSeconds, 0.5, "the soundtrack's first piece: 1 s of work at 2x");
   const video = stageOf(forecast, "video");
   near(video.runAdmissionSeconds, 1, "the 6 MB of `run:audio` come back when the soundtrack's second piece is made at 1 s: 4 + 6 = 10 MB of room");
-  near(video.productionStartSeconds, 2, "5 MB at 5 MB/s from 1 s");
-  near(video.productionCompleteSeconds, 2.5);
+  near(video.productionStartSeconds, 2.5, "the claim has one range, so its 5 MB are read before the answer: 1 s to 2 s at 5 MB/s, then the opening of 0.5 s");
+  near(video.productionCompleteSeconds, 3, "1 s of work at 2x");
 });
 
 test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, async () => {
@@ -256,7 +257,7 @@ test("a stretch the soundtrack holds as a prepared input releases its memory aft
   const forecast = forecastOf(await memoryScene({ audio: { runs: [], input: { ...copied({ rate: MB }), prepared } } }));
   const video = stageOf(forecast, "video");
   near(video.runAdmissionSeconds, 1);
-  near(video.productionCompleteSeconds, 2.5);
+  near(video.productionCompleteSeconds, 3, "as above: header 5 MB read to 2 s, opening to 2.5 s, 0.5 s of work");
 });
 
 test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", { todo: "AC-2" }, async () => {
@@ -295,14 +296,14 @@ test("a room that holds the first piece exactly admits it at once, and one byte 
 
 test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", { todo: "AC-2" }, async () => {
   // The first run's claim of pieces 0 and 1 is 6 MB against 4: it takes piece 0 (3 MB) and its part [0, 3 MB) is pinned by it;
-  // at its release (1.5 s) the part is discarded (no common range, no owner needed), 3 MB come back, and piece 1's run is admitted.
+  // at its release (2 s) the part is discarded (no common range, no owner needed), 3 MB come back, and piece 1's run is admitted.
   const forecast = forecastOf(scene([picture({ pieces: [1, 1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 3 * MB }) })],
   { resources: { memory: await realMemory({ allowedBytes: 4 * MB }) } }));
-  near(stageOf(forecast, "video").productionCompleteSeconds, 1.5, "piece 0: copy 1 s beside the 0.5 s open, then 1 s of work at 2x");
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2, "piece 0: one-range claim, copy 3 MB before the answer 1 s, open 0.5 s, 1 s of work at 2x");
   assert.equal(forecast.holdingBy.segment, 1);
-  near(forecast.holdingBy.atSeconds, 3, "piece 1: admitted at 1.5 s, copied by 2.5 s, made at 3 s");
-  near(forecast.delaySeconds, 2, "3 s with 1 s of media before it");
+  near(forecast.holdingBy.atSeconds, 4, "piece 1: admitted at 2 s, read by 3 s, opened by 3.5 s, made at 4 s");
+  near(forecast.delaySeconds, 3, "4 s with 1 s of media before it");
 });
 
 test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", { todo: "AC-2" }, async () => {
@@ -313,7 +314,7 @@ test("a request refused for memory with a stated minimum is scheduled as a new r
     { resources: { memory: await realMemory({ allowedBytes: 5 * MB, wholes: [{ hold: "other", bytes: 2 * MB }] }) } }));
   assert.equal(fitted.reason, "minimum-safe-delay");
   near(stageOf(fitted, "video").runAdmissionSeconds, 0);
-  near(fitted.delaySeconds, 1.5, "copy 1 s beside the 0.5 s open, then 1 s of work at 2x");
+  near(fitted.delaySeconds, 2, "3 MB read before the answer 1 s, open 0.5 s, then 1 s of work at 2x");
   const refused = forecastOf(scene([picturePending()],
     { resources: { memory: await realMemory({ allowedBytes: 4 * MB, wholes: [{ hold: "other", bytes: 2 * MB }] }) } }));
   assert.equal(refused.reason, "encoder-memory-release-unknown", "2 MB of room hold less than the 3 MB the request needs at least");
@@ -470,7 +471,7 @@ test("the piece that holds the start says how long its run waited for memory: 0.
     resources: { memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:audio", bytes: 6 * MB }] }) } }));
   assert.equal(forecast.holdingBy.kind, "production");
   assert.equal(forecast.holdingBy.track, "video");
-  near(forecast.holdingBy.atSeconds, 2.5, "admitted at 1 s, copied by 2 s, 1 s of work at 2x");
+  near(forecast.holdingBy.atSeconds, 3, "admitted at 1 s, read by 2 s, opened by 2.5 s, 0.5 s of work");
   near(forecast.holdingRun.memoryWaitSeconds, 0.5);
 });
 

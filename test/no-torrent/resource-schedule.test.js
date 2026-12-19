@@ -269,6 +269,21 @@ test("the holds an admission releases are released first, in the same instant, w
   near(waiting.times.admit, 2, "a retry between the release and the exchange's own claim would admit it at 1 s and leave the exchange waiting for ever");
 });
 
+test("a refused whole claim keeps its trim in the schedule: 30 bytes are free after the unused part goes, 40 are refused, and a claim of 30 asked next is admitted at once", { todo: "AC-2" }, async () => {
+  // The real rule over allowance 100, a whole hold of 70 and file f's common part [0, 19] pinned by none (90 held). Rule (design 4.6
+  // stage 3): a refused whole claim leaves the trimmed ledger, as `#hold` does; with the part gone 30 bytes are free, so the shared claim of 30 fits.
+  const { realMemory } = await import("./support/memory-facts.js");
+  const memory = await realMemory({ allowedBytes: 100, wholes: [{ hold: "w", bytes: 70 }], ownedFiles: ["f"],
+    parts: [{ file: "f", first: 0, last: 19, common: true, loading: false, pins: [] }] });
+  const refused = chainOf("audio", [["admit", { kind: "admit", choose: fits => fits("whole", { kind: "whole", bytes: 40 })
+    ? { hold: "whole", claim: { kind: "whole", bytes: 40 }, value: 1 } : null }]]);
+  const claim = { kind: "shared", files: [{ file: "g", ranges: [[0, 29]], commonRanges: [] }] };
+  const next = chainOf("video", [["admit", { kind: "admit", choose: fits => fits("shared", claim) ? { hold: "shared", claim, value: 1 } : null }]]);
+  await run([refused, next], { memory });
+  near(next.times.admit, 0, "with the trim not kept only 10 bytes would be free");
+  assert.equal(refused.times.admit, undefined, "the whole claim of 40 is never admitted");
+});
+
 test("an admission whose choice names no claim takes no memory", { todo: "AC-2" }, async () => {
   const free = chainOf("audio", [["admit", { kind: "admit", choose: () => ({ value: "free" }) }]]);
   const taking = chainOf("video", [["admit", admitting("v", 5 * MB)]]);

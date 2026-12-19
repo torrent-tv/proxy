@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.20
+
+### Patch Changes
+
+- The start forecast of a film with many tail pieces takes milliseconds instead of seconds, so the add-on no longer restarts while the viewer waits.
+
 ## 2.108.19
 
 ### Patch Changes

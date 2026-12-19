@@ -68,7 +68,7 @@ const ADDITIONS = 40;
 const INTERVALS_PER_ADDITION = 4;
 
 test("a range added to the list gives the list indexedArrivals gives of every range added, and the same latest arrivals",
-  { todo: "AC-9" }, () => {
+  () => {
     const { withArrival, indexedArrivals, latestArrival } = arrivalFunctions();
     for (let seed = 1; seed <= SEQUENCES; seed++) {
       const random = randomFrom(seed);
@@ -95,7 +95,7 @@ test("a range added to the list gives the list indexedArrivals gives of every ra
     }
   });
 
-test("a range of the same start and end as entries already listed goes after all of them", { todo: "AC-9" }, () => {
+test("a range of the same start and end as entries already listed goes after all of them", () => {
   const { withArrival, indexedArrivals } = arrivalFunctions();
   const first = { start: 0, end: 5, begin: 1, finish: 10 };
   const second = { start: 0, end: 5, begin: 2, finish: 20, planned: true };
@@ -107,7 +107,7 @@ test("a range of the same start and end as entries already listed goes after all
 });
 
 test("an added end raises the largest end of the entries after it as far as it reaches and no further",
-  { todo: "AC-9" }, () => {
+  () => {
     const { withArrival, indexedArrivals } = arrivalFunctions();
     const ranges = [
       { start: 0, end: 10, begin: 1, finish: 1 }, { start: 1, end: 3, begin: 2, finish: 1 },
@@ -118,7 +118,7 @@ test("an added end raises the largest end of the entries after it as far as it r
     assert.deepEqual(list.map(entry => entry.maximumEnd), [10, 12, 12, 12, 20, 20]);
   });
 
-test("a range added to an empty list is its only entry, and one after every entry is appended", { todo: "AC-9" }, () => {
+test("a range added to an empty list is its only entry, and one after every entry is appended", () => {
   const { withArrival } = arrivalFunctions();
   const only = withArrival([], { start: 4, end: 9, begin: 1, finish: 2, planned: true });
   assert.deepStrictEqual(only, [{ start: 4, end: 9, begin: 1, finish: 2, planned: true, maximumEnd: 9 }]);
@@ -126,7 +126,7 @@ test("a range added to an empty list is its only entry, and one after every entr
   assert.deepEqual(two.map(entry => [entry.begin, entry.maximumEnd]), [[1, 9], [2, 9]]);
 });
 
-test("the list is grown in place and returned, not copied", { todo: "AC-9" }, () => {
+test("the list is grown in place and returned, not copied", () => {
   const { withArrival, indexedArrivals } = arrivalFunctions();
   const list = indexedArrivals([{ start: 5, end: 6, begin: 1, finish: 1 }, { start: 9, end: 10, begin: 2, finish: 1 }]);
   const grown = withArrival(list, { start: 1, end: 2, begin: 3, finish: 1 });
@@ -134,7 +134,7 @@ test("the list is grown in place and returned, not copied", { todo: "AC-9" }, ()
   assert.equal(list.length, 3);
 });
 
-test("a range whose finish is 0 or below is left out and the list is unchanged", { todo: "AC-9" }, () => {
+test("a range whose finish is 0 or below is left out and the list is unchanged", () => {
   const { withArrival, indexedArrivals } = arrivalFunctions();
   const start = indexedArrivals([{ start: 5, end: 8, begin: 1, finish: 4 }, { start: 9, end: 10, begin: 2, finish: 6 }]);
   const before = structuredClone(start);
@@ -167,7 +167,7 @@ function wholeListSorts(options) {
 
 const TAIL_PIECES = 20;
 
-test("the number of whole-list sorts of a forecast does not grow with the unique tail pieces", { todo: "AC-10" }, () => {
+test("the number of whole-list sorts of a forecast does not grow with the unique tail pieces", () => {
   const runs = [0, TAIL_PIECES, 2 * TAIL_PIECES].map(tailPieces => wholeListSorts({ tailPieces }));
   assert.deepEqual(runs.map(run => run.tailPieces), [0, TAIL_PIECES, 2 * TAIL_PIECES], "the film has the tail it names");
   const sorts = runs.map(run => run.sorts);
@@ -175,7 +175,7 @@ test("the number of whole-list sorts of a forecast does not grow with the unique
   assert.ok(sorts[0] > 0, "the lists are indexed with a sort, which the counter sees");
 });
 
-test("the number of whole-list sorts of a forecast does not grow with the pieces of the near window", { todo: "AC-10" }, () => {
+test("the number of whole-list sorts of a forecast does not grow with the pieces of the near window", () => {
   const sorts = [1, 5, 9].map(nearPieces => wholeListSorts({ tailPieces: TAIL_PIECES, nearPieces }).sorts);
   assert.deepEqual(sorts, [sorts[0], sorts[0], sorts[0]], "sorts for 1, 5 and 9 near-window pieces");
 });

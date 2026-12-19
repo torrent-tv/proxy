@@ -237,7 +237,7 @@ function busyRig() {
   return { inputs, lines, start, end, rate: key => inputs.admissionOf({ id: key }).copyBytesPerSecond };
 }
 
-test("copies that overlap are one busy period: 4 MB from 0 to 2 s and 2 MB from 1 s to 2 s are one sample of 3000 bytes/ms", { todo: "AC-3" }, async () => {
+test("copies that overlap are one busy period: 4 MB from 0 to 2 s and 2 MB from 1 s to 2 s are one sample of 3000 bytes/ms", async () => {
   const rig = busyRig();
   await rig.start("a", 0);
   await rig.start("b", 1000);
@@ -257,7 +257,7 @@ test("copies one after the other are periods of their own: an idle gap is not co
   assert.equal(rig.rate("a"), 2_000_000, "2 MB in 1 s is 2000 bytes/ms again; one period of 6 s would have made it 1000");
 });
 
-test("a busy period in which a copy did not settle whole is not kept", { todo: "AC-3" }, async () => {
+test("a busy period in which a copy did not settle whole is not kept", async () => {
   const rig = busyRig();
   await rig.start("a", 0);
   await rig.start("b", 1000);
@@ -266,7 +266,7 @@ test("a busy period in which a copy did not settle whole is not kept", { todo: "
   assert.equal(rig.rate("a"), null, "bytes that were not all copied say nothing of the rate");
 });
 
-test("each copy says how many were in flight beside it", { todo: "AC-3" }, async () => {
+test("each copy says how many were in flight beside it", async () => {
   const rig = busyRig();
   await rig.start("a", 0);
   await rig.start("b", 1000);

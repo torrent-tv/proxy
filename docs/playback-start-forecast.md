@@ -128,8 +128,12 @@ fragment a stream asks for next is the first piece the forecast's own test does
 not count as held, the one test the schedule uses for the media the page already
 has: the piece's served ranges against the page's ranges read with the report's
 error and the seek tolerance (a track that reported no ranges holds what its
-buffered seconds cover). A piece past the near window has no served ranges
-placed and is read by its nominal bounds on the page's clock. What the page did
+buffered seconds cover). It is the fragment containing the position, not one
+ending at or before it: hls.js 1.7.5 skips a fragment ending within its seek
+tolerance of the position, which the schedule still prices. A piece past the
+near window has no served ranges placed and is read by its nominal bounds
+shifted by the page's clock, in seconds; its seek tolerance is measured from its
+nominal end. What the page did
 not report is never zero: no `requestDemand` or one the page says it lacks makes the
 forecast unavailable (`request-demand-unavailable`), as do a contradictory
 capture (`request-demand-invalid`), more bytes received than the fragment holds

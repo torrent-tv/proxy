@@ -739,7 +739,7 @@ export function predictPlaybackReadiness(input = {}) {
         // The pieces after the near window too: the stream's next request can be one of them.
         segments: [...state.track.segments, ...(state.track.tailSegments ?? [])],
         clientRanges: state.track.clientRanges ?? null,
-        requiredIndex: requiredIndexOf(state, at, position, unit),
+        requiredIndex: requiredIndexOf(state, at, position),
         bitsPerMediaSecond: state.bitsPerMediaSecond,
         forwardSeconds: secondsAhead(contiguousEnd(state.clientRanges, at), at) };
     })
@@ -1144,10 +1144,13 @@ function demandSummaryOf(demand, linkJobs, tailMerge) {
 
 /**
  * Whether the page already holds a piece: every range of the piece still ahead
- * of the viewer lies inside what the page holds. The forecast's one test of
- * "held", used by the schedule and by the fragment a stream asks for next.
+ * of the viewer lies inside what the page holds. A piece that ends within the
+ * player's seek tolerance of the position is checked whole, from its own start,
+ * and a piece with no ranges is not held. The forecast's one test of "held",
+ * used by the schedule and by the fragment a stream asks for next.
  *
- * @param {{ endSeconds: number, ranges: import("./media-time.js").MediaRange[] }} piece - Placed on the page's clock.
+ * @param {{ endSeconds: number, ranges: import("./media-time.js").MediaRange[] }} piece - Placed on the page's clock;
+ *   `endSeconds` is the playlist's own bound, which the seek tolerance is measured from.
  * @param {import("./media-time.js").MediaRange[]} clientRanges - What the page holds, as `heldRanges` reads it.
  * @param {import("./media-time.js").MediaTime} at - The position.
  * @param {number} position - The position in seconds.
@@ -1167,27 +1170,33 @@ function pieceHeld(piece, clientRanges, at, position) {
 /**
  * The fragment a track's stream asks for next: the first piece, near the viewer
  * or past the near window, that the forecast's own test ({@link pieceHeld}) does
- * not count as held. A piece past the near window has no served ranges placed
- * yet and is read by its nominal bounds on the page's clock. A fragment's served
- * timestamps differ from its nominal bounds, so the page's ranges are never
- * compared with the nominal bounds where the piece's own are known. Null when the
- * page holds the rest.
+ * not count as held and that hls.js can ask for. hls.js takes the fragment that
+ * contains the position and skips one that ends at or before it, so a piece
+ * ending within the seek tolerance of the position is skipped here, while the
+ * schedule still prices it (`fragment-finders.ts` of hls.js 1.7.5). A piece past
+ * the near window has no served ranges placed yet and is read by its nominal
+ * bounds shifted by the page's clock, in seconds ({@link fromSeconds}, never
+ * rescaled: its denominators are not in the forecast's timescale); its seek
+ * tolerance is measured from its nominal end, the playlist's own bound. A
+ * fragment's served timestamps differ from its nominal bounds, so the page's
+ * ranges are never compared with the nominal bounds where the piece's own are
+ * known. Null when the page holds the rest.
  *
  * @param {{ track: object, segments: object[], clientRanges: object[], clockSeconds: number }} state
  * @param {import("./media-time.js").MediaTime} at
  * @param {number} position - Seconds.
- * @param {bigint} unit - The forecast's timescale.
  * @returns {number | null}
  */
-function requiredIndexOf(state, at, position, unit) {
-  const placed = seconds => rescale(fromSeconds(Math.max(0, seconds + state.clockSeconds)), unit);
-  const zero = mediaTime(0n, unit);
+function requiredIndexOf(state, at, position) {
+  const placed = seconds => fromSeconds(Math.max(0, seconds + state.clockSeconds));
+  const zero = mediaTime(0n, 1n);
   const tail = (Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [])
     .filter(segment => Number.isFinite(segment?.startSeconds) && Number.isFinite(segment?.endSeconds))
     .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index)
     .map(segment => ({ ...segment, ranges: [{ start: placed(segment.startSeconds), end: placed(segment.endSeconds),
       frame: zero }] }));
-  return [...state.segments, ...tail].find(piece => !pieceHeld(piece, state.clientRanges, at, position))?.index ?? null;
+  return [...state.segments, ...tail].find(piece => !endsWithinPlayerSeekTolerance(piece.endSeconds, position) &&
+    !pieceHeld(piece, state.clientRanges, at, position))?.index ?? null;
 }
 
 /**

@@ -167,7 +167,7 @@ test("a viewer the start forecast holds for an encoder's piece is told to whoeve
   assert.deepEqual(waits.at(-1), { viewer: "viewer-one", wait: null });
 });
 
-test("the start forecast includes an unread segment ending within the seek tolerance", { todo: "AC-1" }, async (t) => {
+test("the start forecast includes an unread segment ending within the seek tolerance", async (t) => {
   const { parts } = wired(t);
   const outputKey = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
   const session = surfaceOutput(parts, { id: "bbbbbbbbccccdddd", key: outputKey, dirPath: path.join(os.tmpdir(), "speculative-hold-boundary-does-not-exist") });

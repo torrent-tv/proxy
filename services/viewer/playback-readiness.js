@@ -1850,8 +1850,8 @@ function startOfRun({ jobs, position, facts, cursor, trackFinish, rangesOf, trac
  * The pieces a run's stretch passes over: those of `candidates` between the
  * run's first piece and its last that the run does not hold itself. In the
  * tail they are pieces made, with no work, or held by a live run; the near
- * window's run stops at a live piece, so there they are only made or with no
- * work. The stretch is one range, so their bytes are the run's. `candidates`
+ * window's run stops at a live piece still to make, so there they are only
+ * made or with no work. The stretch is one range, so their bytes are the run's. `candidates`
  * is sorted by start, so only the range between the run's first and last
  * piece is scanned.
  *

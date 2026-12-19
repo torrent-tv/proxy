@@ -281,7 +281,8 @@ ending within the player's seek tolerance of the position, which stays priced. A
 passed piece whose served end lies after the position SHALL count as held only when
 the page's ranges hold part of it; otherwise the forecast SHALL be unavailable with
 `request-release-unavailable`, detail `loader-ahead-of-page`. A fragment the page
-names that the playlist does not list SHALL give `request-release-unavailable`,
+names that the playlist does not list, or that the forecast does not place (behind
+the near window), SHALL give `request-release-unavailable`,
 detail `loader-fragment-unknown`.
 Competing jobs SHALL start in the order of their reported release time. When the open request and the stream's `sn` name different
 fragments the forecast SHALL be unavailable with `request-release-unavailable`,

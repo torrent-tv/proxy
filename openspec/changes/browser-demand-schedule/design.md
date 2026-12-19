@@ -257,7 +257,14 @@ names none:
    A passed piece after the position that the page holds none of contradicts the
    loader: `request-release-unavailable`, detail `loader-ahead-of-page`, with the
    `segment`, `pageSn` and `openIndex`; never held (review round 1 of proxy#111,
-   finding 1: `sn` 3 with the page holding 0-10 s read as ready). Such a piece is no job, and
+   finding 1: `sn` 3 with the page holding 0-10 s read as ready). The test is
+   presence, not completeness: hls.js 1.7.5 starts the next fragment only after
+   the previous one's append completed (`buffer-controller.ts:1215-1243` fires
+   `FRAG_BUFFERED`, `base-stream-controller.ts:924` sets `IDLE`, and loading
+   starts only from `IDLE`, `stream-controller.ts:232-234`), and the page reads
+   the stream state and `SourceBuffer.buffered` in one synchronous report. A
+   passed piece is therefore whole on the page unless the report is false; the
+   gap is still measured in `heldShortBySeconds` (review round 2). Such a piece is no job, and
    its served ranges join what the page holds at time 0, as a held piece's do, so
    the continuity test sees no hole where the page's range ends short of the
    piece's served end (the field case of §14 D2: 0.104 s short at segment 4). The

@@ -88,7 +88,8 @@ test("an unfinished output beyond machine capacity does not prevent a viable req
       bySize: [{ ...frame, pixelsPerSec }],
       interpolationError: null
     }],
-    cost: { decodeModel: null, observedDecodeCostSec: null, requiredSpeed: 1 },
+    // Decoding is priced from what this file was seen to cost, so that the case is about the admission.
+    cost: { decodeModel: null, observedDecodeCostSec: 0.001, requiredSpeed: 1 },
     chooseBudget: () => null,
     machineAdmission: (spec) => ({
       admitted: spec.video.encode.preset !== "veryfast",
@@ -254,7 +255,8 @@ test("a speed setting named in the request is the one given, and only where it w
     fps: 24,
     encoder: SOFTWARE,
     benchmark,
-    cost: { decodeModel: null, observedDecodeCostSec: null, requiredSpeed: null },
+    // Decoding is priced from what this file was seen to cost, so that the case is about the speed setting.
+    cost: { decodeModel: null, observedDecodeCostSec: 0.001, requiredSpeed: null },
     chooseBudget: () => null,
     tonemap: false,
     preset,

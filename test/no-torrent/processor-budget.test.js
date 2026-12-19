@@ -56,3 +56,30 @@ test("penalties not measured stay unmeasured, and a new measurement replaces the
 test("a budget with no reading to take is refused", () => {
   assert.throws(() => new ProcessorBudget({}), /requires reading/);
 });
+
+// AC-4 (round 3, design 4.11): a forecast names an unknown share of the machine; `left()` keeps its answer for the plan and the offer.
+test("the share an encoder gets is null where the host's load is not known, and the whole machine for the plan that must always have an answer", { todo: "AC-4" }, () => {
+  const unknown = { share: 1, forEncoders: 1, known: false };
+  for (const reading of [unknown, availableShareFrom({}), undefined, null]) {
+    const budget = new ProcessorBudget({ reading: () => reading });
+    assert.equal(budget.leftKnown(), null);
+    assert.equal(budget.left(), 1, "the plan reads it and always has an answer");
+  }
+});
+
+test("the share an encoder gets is what the proxy and other work leave where the load is known: 0.3 of a machine whose other work leaves 0.6", { todo: "AC-4" }, () => {
+  const budget = new ProcessorBudget({ reading: () => ({ share: 0.6, forEncoders: 0.3, known: true }) });
+  assert.equal(budget.leftKnown(), 0.3);
+  assert.equal(budget.left(), 0.3);
+  for (const reading of READINGS.filter(Boolean).filter(({ known }) => known)) {
+    assert.equal(new ProcessorBudget({ reading: () => reading }).leftKnown(), leftForEncoders(reading));
+  }
+});
+
+test("a reading that turns unknown makes the share unknown at the next question", { todo: "AC-4" }, () => {
+  let reading = { share: 0.6, forEncoders: 0.3, known: true };
+  const budget = new ProcessorBudget({ reading: () => reading });
+  assert.equal(budget.leftKnown(), 0.3);
+  reading = { share: 1, forEncoders: 1, known: false };
+  assert.equal(budget.leftKnown(), null);
+});

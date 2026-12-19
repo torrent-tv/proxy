@@ -72,7 +72,7 @@ const producing = (start, end, { hold = null, heldInputs = null } = {}) =>
  * the runs and the input.
  */
 function trackOf(id, { pieces = [2], pieceBytes = 1000, firstByte = 0, sourceId = `source-${id}`, cost = null, rate = 4, scope = null,
-  open = 0, runs = [], input = packetRunFacts().input, ready = [] } = {}) {
+  open = 0, runs = [], input = packetRunFacts().input, ready = [], tailFrom = null } = {}) {
   let start = 0;
   const segments = pieces.map((seconds, index) => {
     const piece = { index, startSeconds: start, endSeconds: start + seconds,
@@ -85,14 +85,14 @@ function trackOf(id, { pieces = [2], pieceBytes = 1000, firstByte = 0, sourceId 
     readingScope: scope === null ? null : { outputs: scope },
     processor: { costSecondsPerSecond: cost },
     ...packetRunFacts({ openSeconds: open, runs, input: { ...input, claimOf: input.claimOf ?? fixtureClaimOf(input) } }),
-    processingRanges: [], segments, readySegmentIndices: ready,
+    processingRanges: [], segments, ...(tailFrom === null ? {} : { tailSegments: segments.slice(tailFrom) }), readySegmentIndices: ready,
     segmentSizesBytes: new Map(ready.map(index => [index, 100])) };
 }
 
-/** The processor and memory facts the viewer gives: a penalty for each count of other jobs up to `count`, 1 unless stated; no background; memory without bound. */
+/** The processor and memory facts the viewer gives: a penalty for each count of other jobs below `count`, 1 unless stated; no background; memory without bound. */
 function resourcesOf(count, { by = {}, background = { outputs: [], costSecondsPerSecond: 0 }, capacityShare = 1,
   memory = unboundedMemory() } = {}) {
-  return { processor: { capacityShare, capacityKnown: true, background,
+  return { processor: { capacityShare, capacityKnown: Number.isFinite(capacityShare), background,
     penalties: Array.from({ length: count }, (_, others) => ({ others, penalty: by[others]?.penalty ?? 1,
       measured: by[others]?.measured ?? false })) },
   memory };
@@ -125,7 +125,7 @@ function scene(tracks, { resources = {}, filmSeconds = null, lookaheadSeconds = 
         downloadForecast: { measuredAt: NOW, ranges: arrival > 0 ? [{ start: 0, end: length, availableAt: NOW + arrival * 1000 }] : [] } }; }),
     tracks,
     linkReadings: [{ at: NOW - 1000, value: 1e30 }, { at: NOW, value: 1e30 }],
-    resources: resourcesOf(tracks.length + (resources.background?.outputs.length ?? 0), resources) };
+    resources: resourcesOf(resources.count ?? tracks.length + (resources.background?.outputs.length ?? 0), resources) };
   return { ...input, ...(resources.input ?? {}) };
 }
 
@@ -550,4 +550,169 @@ test("a forecast input with no resource facts is unavailable, not a free machine
   assert.equal(forecast.reason, "resource-facts-unavailable");
   assert.equal(forecast.delaySeconds, null);
   assert.equal(forecast.unavailableResource.term, "resources");
+});
+
+// Round 3: a live run is its track's work, tail holds are named, an unknown share of the machine is named
+// (design 4.4.4, 4.7.8, 4.7.9, 4.11). Every figure is hand-calculated from the rule named with it.
+
+// AC-1, AC-2: design 4.7.8 items 1-2 and 4.6 item 1. Two live runs of the picture are two chains of its output, both started at the snapshot.
+const RUNS_ALIVE = { count: 3, by: { 1: { penalty: 1.25, measured: true } } };
+
+test("two runs of one output alive both produce from 0 s: 1 s and 2 s of work at 0.8x then alone at 2x end at 1.25 s and 1.75 s, not 1.25 s and 3.75 s", { todo: "AC-1 AC-2" }, () => {
+  // Rule 4.6 item 1: speed = 1 / (p x (Σc + B)) with the chains active. Run A (piece 0) and run B (piece 1) are active from 0 s, cost 0.5 each, penalty
+  // 1.25 for one other job, no background: 1 / (1.25 x 1) = 0.8x. A's 1 s of work ends at 1 / 0.8 = 1.25 s, with 2 running. B has done 1.25 x 0.8 = 1 s of
+  // its 2 s; alone its cost is 0.5: 1 s at 1 / 0.5 = 2x is 0.5 s, so B ends at 1.75 s, with 1 running. The start waits for
+  // piece 0: 1.25 - 0 = 1.25 s; piece 1 gives 1.75 - 1 = 0.75 s.
+  const forecast = forecastOf(scene([picture({ pieces: [1, 2], cost: 0.5, runs: [producing(0, 1), producing(1, 3)] })], { resources: RUNS_ALIVE }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(forecast.delaySeconds, 1.25, "round 2 made piece 1 after piece 0, on one chain with the second run as background: 0.5 s here, 3.75 - 1 s there");
+  assert.equal(forecast.holdingBy.segment, 0);
+  near(forecast.holdingBy.atSeconds, 1.25);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 2);
+  near(forecast.resourceAllocation.intrinsicSeconds, 1.75, "the processor served the picture until piece 1 was made");
+});
+
+// AC-1: design 4.4.4 and 4.7.8 item 4 (L6). A live run that makes only tail pieces is part of its track's one tail processing stage.
+test("a handoff of the picture does not hold the soundtrack's tail: no background, both tails of 10 s at 1x finish at 10 s, before 12 - 1 = 11 s", () => {
+  // Rule 4.6 item 1: both tails are active from 0 s, cost 0.1 and 0.5, share 0.75, penalty 1.25 for one other: 0.75 / (1.25 x 0.6) = 1x. The picture's tail
+  // is two live runs (A over pieces 2 and 3, B from piece 4): they make tail pieces only, so they are no chains (4.7.8 item 4) and the tail is one stage of
+  // 10 s. The soundtrack's tail is one run. Both end at 10 s; the film ends 12 s after the position, the reserve is 1 s: 10 - (12 - 1) < 0, no hold.
+  // With the picture's run A counted as background through the schedule (round 2), 0.75 / (1.5 x 0.7) = 0.7143x: 14 s, a hold of 3 s.
+  const tail = (id, cost, runs) => trackOf(id, { pieces: Array(12).fill(1), cost, ready: [0, 1], tailFrom: 2, runs });
+  const forecast = forecastOf(scene([tail("video", 0.1, [producing(2, 4), producing(4, 12)]), tail("audio", 0.5, [producing(2, 12)])],
+    { lookaheadSeconds: 2, reserveSeconds: 1, resources: { capacityShare: 0.75, count: 3,
+      by: { 1: { penalty: 1.25, measured: true }, 2: { penalty: 1.5, measured: true } } } }));
+  near(forecast.delaySeconds, 0, "no tail holds the start");
+  assert.notEqual(forecast.holdingBy?.kind, "production");
+});
+
+// AC-L: design 4.7.9. The tail's first piece not made is named, with the tail's processing stage, never a window piece's run.
+function tailHoldScene({ mapped = true } = {}) {
+  // The window is pieces 0 and 1 (look-ahead 2 s), made. The picture's tail is made. The soundtrack's tail is pieces 2 to 13 of 1 s, none made, one live run
+  // from piece 2 (opening 0, copy 0, nothing processed), cost 0.5, share 0.25; the film ends 14 s after the position, the reserve is 1 s, sources held.
+  const tailFrom = mapped ? 2 : null;
+  return scene([
+    trackOf("video", { pieces: Array(14).fill(1), cost: 0.5, ready: Array.from({ length: 14 }, (_, index) => index), tailFrom }),
+    trackOf("audio", { pieces: Array(14).fill(1), cost: 0.5, ready: [0, 1], tailFrom, runs: [producing(2, 14)] })],
+  { lookaheadSeconds: 2, reserveSeconds: 1, resources: { capacityShare: 0.25 } });
+}
+
+test("a tail hold names the tail: the soundtrack's, from its first piece not made (#2), with the tail's stage and no window piece's run", { todo: "AC-L" }, () => {
+  // Rule 4.6 item 1: one chain active, 0.25 / (1 x 0.5) = 0.5x on 14 - 2 = 12 s of work: from 0 s to 24 s. Delay: 24 - max(0, 14 - 1) = 11 s.
+  const forecast = forecastOf(tailHoldScene());
+  near(forecast.delaySeconds, 11);
+  const { atSeconds, aheadSeconds, ...named } = forecast.holdingBy;
+  assert.deepEqual(named, { kind: "production", stage: "tail", track: "audio", segment: 2, requiresSource: false });
+  near(atSeconds, 24);
+  near(aheadSeconds, 14);
+  const { work, productionStart, finishedAt, processorSpeed, ...tail } = forecast.holdingTail;
+  assert.deepEqual(tail, { processorModel: "intrinsic", runningOutputs: 1, background: [] });
+  near(work, 12);
+  near(productionStart, 0);
+  near(finishedAt, 24);
+  near(processorSpeed, 0.5);
+  assert.equal(forecast.holdingRun, undefined, "a tail hold is no run of a window piece");
+});
+
+test("a tail hold with no tail piece mapped has no segment", { todo: "AC-L" }, () => {
+  const forecast = forecastOf(tailHoldScene({ mapped: false }));
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assert.equal(forecast.holdingBy.kind, "production");
+  assert.equal(forecast.holdingBy.segment, null);
+  assert.equal(forecast.holdingRun, undefined);
+});
+
+test("a hold by a piece of the window says it is the window's, with its run and no tail", { todo: "AC-L" }, () => {
+  // The same film with the soundtrack's piece 1 not made and its run producing it (look-ahead 2 s: the window's last piece): it is made at 1 / 0.5 = 2 s
+  // (cost 0.5, share 0.25, 1 s of work), 1 s of media before it: the start waits 2 - 1 = 1 s; the tail is made.
+  const forecast = forecastOf(scene([
+    trackOf("video", { pieces: Array(14).fill(1), cost: 0.5, ready: Array.from({ length: 14 }, (_, index) => index), tailFrom: 2 }),
+    trackOf("audio", { pieces: Array(14).fill(1), cost: 0.5, ready: [0, ...Array.from({ length: 12 }, (_, index) => index + 2)], tailFrom: 2, runs: [producing(1, 2)] })],
+  { lookaheadSeconds: 2, reserveSeconds: 1, resources: { capacityShare: 0.25 } }));
+  assert.equal(forecast.holdingBy.stage, "window");
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingTail, undefined);
+  assert.equal(forecast.holdingRun.processorModel, "intrinsic");
+});
+
+// AC-L: design 4.6 item 6. Seconds of the schedule by the model that served the processor.
+test("the processor's seconds are told by model: 1 s effective, then 0.64 s intrinsic", { todo: "AC-L" }, () => {
+  // The figures of "a rate measured with both running is used unchanged": 1.28 s of work each at the measured 1.28x take 1 s (effective); the picture's
+  // other 1.28 s alone at 1 / 0.5 = 2x take 0.64 s (intrinsic).
+  const forecast = forecastOf(measuredScene({ scope: ["audio", "video"] }));
+  near(forecast.resourceAllocation.effectiveSeconds, 1);
+  near(forecast.resourceAllocation.intrinsicSeconds, 0.64);
+});
+
+// AC-4: design 4.11. A capacity that is not known is not a whole machine.
+test("an unknown share of the machine is named for a piece the cost has to price: the picture's, with its track and piece", () => {
+  const forecast = forecastOf(scene([picture({ pieces: [2], cost: 0.5 })], { resources: { capacityShare: null } }));
+  assert.equal(forecast.reason, "processor-allocation-unavailable");
+  assert.equal(forecast.delaySeconds, null);
+  assert.equal(forecast.capacityShare ?? null, null);
+  assert.equal(forecast.capacityKnown ?? false, false);
+  assert.deepEqual(forecast.unavailableResource, { resource: "processor", term: "capacity", trackId: "video", segmentIndex: 0 });
+});
+
+test("an unknown share of the machine does not stop a forecast whose every processing interval is a rate measured in its scope: 1 s and 1.64 s", () => {
+  // An effective interval needs no capacity (design 2, item 1); the picture's alone-again interval is intrinsic, which does: so the soundtrack alone
+  // is answered, and the picture's remaining 1.28 s name the capacity. Both of 1.28 s end together at 1 s when both are measured together.
+  const together = forecastOf(scene([picture({ pieces: [1.28], cost: 0.5, rate: 1.28, scope: ["audio", "video"] }),
+    soundtrack({ pieces: [1.28], cost: 0.125, rate: 1.28, scope: ["audio", "video"] })], { resources: { ...TOGETHER, capacityShare: null } }));
+  assert.equal(together.reason, "minimum-safe-delay");
+  near(stageOf(together, "audio").productionCompleteSeconds, 1);
+  near(stageOf(together, "video").productionCompleteSeconds, 1);
+  assert.equal(together.capacityShare, null);
+  assert.equal(together.resourceAllocation.intrinsicIntervals, 0);
+  const aloneAgain = forecastOf(measuredScene({ scope: ["audio", "video"], capacityShare: null }));
+  assert.equal(aloneAgain.reason, "processor-allocation-unavailable");
+  assert.equal(aloneAgain.unavailableResource.trackId, "video");
+});
+
+// AC-1, AC-2: design 4.7.8, boundaries. The soundtrack's memory is the observable: the picture's run waits for the room its runs give back.
+async function runsMemory({ runs, filmSeconds, audioPieces, lookaheadSeconds = 120, held }) {
+  return scene([
+    picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB, common: COMMON }) }),
+    soundtrack({ pieces: audioPieces, cost: 0.5, input: copied({ rate: MB }), runs })],
+  { filmSeconds, lookaheadSeconds, resources: { count: 4,
+    memory: await memoryWithHeld(["source-video"], { allowedBytes: 10 * MB, wholes: held }) } });
+}
+
+test("a live run ending inside the window gives its hold back after its own last piece: two runs of the soundtrack's pieces end together at 1 s, the picture is admitted at 1 s, not 0.5 s", { todo: "AC-1 AC-2" }, async () => {
+  // Runs A (piece 0, hold run:a, 3 MB) and B (piece 1, hold run:b, 3 MB) of the soundtrack, 1 s of work each, cost 0.5, penalty 1: both chains of "audio"
+  // are active from 0 s, 1 / (1 x (0.5 + 0.5)) = 1x: both pieces end at 1 s, and each run gives back its 3 MB then (rule 4.6 item 4, 4.7.8 item 1).
+  // The picture's run needs 5 MB of the 10 MB allowance, 4 MB are free: it is admitted at 1 s. On one chain the first piece would end at 0.5 s (2x)
+  // and its 3 MB would admit the picture then.
+  const forecast = forecastOf(await runsMemory({ runs: [producing(0, 1, { hold: "run:a" }), producing(1, 2, { hold: "run:b" })],
+    filmSeconds: 2, audioPieces: [1, 1], held: [{ hold: "run:a", bytes: 3 * MB }, { hold: "run:b", bytes: 3 * MB }] }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(stageOf(forecast, "video").runAdmissionSeconds, 1);
+});
+
+test("a new run after a run's chain is admitted when that chain's last piece is made: the soundtrack's run over piece 0 ends at 1 s, the run for piece 1 is admitted then, not at 0.5 s", () => {
+  // Rule 4.7.8 item 2: before the first piece after a run's stretch the main chain waits for that run's chain. The source arrives at 0.5 s. Run A (piece 0),
+  // cost 0.5 alone: 1 s of work at 2x from 0.5 s ends at 1 s. Piece 1 is no run's: a new run, admitted at max(1, 0.5) = 1 s, opened for 2 s, started at 3 s,
+  // made at 3 + 0.5 = 3.5 s. The reserve is 1 s and the source not held, so the piece's production is the hold: 3.5 - (1 - 1) = 3.5 s.
+  const forecast = forecastOf(scene([soundtrack({ pieces: [1, 1], cost: 0.5, open: 2, runs: [producing(0, 1)] })],
+    { filmSeconds: 2, reserveSeconds: 1, arrivals: arriving("audio") }));
+  assert.equal(forecast.holdingBy.kind, "production");
+  assert.equal(forecast.holdingBy.segment, 1);
+  near(forecast.holdingBy.atSeconds, 3.5);
+  near(forecast.holdingRun.admissionSeconds, 1);
+});
+
+test("a run reaching past the window gives its hold back at the end of the track's main chain, after the tail: the picture is admitted at 2 s, not at 1 s", async () => {
+  // The soundtrack's run over all of its 4 pieces (hold run:audio, 6 MB) makes the window's pieces 0 and 1 (look-ahead 2 s) from 0 s: 1 s of work each at 2x
+  // end at 0.5 s and 1 s. Its tail is pieces 2 and 3, 2 s of work, one stage after the run's chain, at 2x from 1 s to 2 s. The hold of a run that reaches
+  // past every window piece comes back at the main chain's end (rule 4.7.8 item 3): 2 s, when the picture, short of 1 MB, is admitted.
+  const forecast = forecastOf(await runsMemory({ runs: [producing(0, 4, { hold: "run:audio" })], filmSeconds: 4, audioPieces: [1, 1, 1, 1],
+    lookaheadSeconds: 2, held: [{ hold: "run:audio", bytes: 6 * MB }] }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(stageOf(forecast, "video").runAdmissionSeconds, 2);
+});
+
+test("one live run alone gives the times of one chain: three pieces of 1 s of work at cost 0.5 end at 0.5 s, 1 s and 1.5 s", () => {
+  const forecast = forecastOf(scene([picture({ pieces: [1, 1, 1], cost: 0.5, runs: [producing(0, 3)] })]));
+  near(stageOf(forecast, "video").productionCompleteSeconds, 0.5);
+  assert.equal(forecast.holdingBy.segment, 0);
 });

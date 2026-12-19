@@ -119,7 +119,7 @@ input.resources = {
 track.processor = { costSecondsPerSecond: number | null };   // EncodeCost.loadOfOutput(track.id)?.costSec ?? null
 track.readings                     // unchanged shape: the summary of the readings of ONE scope (§4.4)
 track.readingScope = { outputs: string[] } | null;           // that scope; null for no measured reading
-track.runs[i].heldBytes = number | null;                     // live run: run.originalInput?.bytes ?? null
+track.runs[i].heldBytes = number | null;                     // live run: run.originalInput?.bytes, or for a packets run the bytes of the inputs it holds now (A3); null when unknown
 track.input.copyResource = string;                           // EncodeInputs.admissionOf: COPY_SERVICE
 track.input.prepared[i].heldBytes = number | null;           // the held result's bytes
 track.input.pendingMemory[i].minimumBytes = number | null;   // #wanted.get(key)?.required

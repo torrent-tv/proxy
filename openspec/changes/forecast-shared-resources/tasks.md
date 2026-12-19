@@ -44,7 +44,8 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/manager-surface.test.js \
   test/no-torrent/readiness-browser-processing.test.js \
   test/no-torrent/speculative-hold.test.js \
-  test/no-torrent/source-arrivals.test.js
+  test/no-torrent/source-arrivals.test.js \
+  test/no-torrent/run-copy-split-forecast.test.js
 ```
 
 The first two files and `memory-ledger.test.js` are new; the rest are the

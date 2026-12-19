@@ -237,7 +237,11 @@ names none:
 1. An open media request of the stream at the current generation names `k` (its
    index). When `streams[s].state` is `FRAG_LOADING` with an `sn` that is not that
    index, the page contradicts itself: `request-release-unavailable`, detail
-   `loader-disagrees` with `pageSn` and `openIndex`; neither is chosen.
+   `loader-disagrees` with `pageSn` and `openIndex`; neither is chosen. A
+   fragment the page names that the playlist does not list is also
+   `request-release-unavailable`, detail `loader-fragment-unknown` with the
+   `segment`: a page-named fragment is never read as no demand. (Coordinator
+   amendment 2026-12-19, accepting the implementer's addition in e5b129fe.)
 2. With no such request, `FRAG_LOADING` with an `sn` names `k = sn`
    (released at the stream's `releasedAgeMs`), and `PARSING` or `PARSED` with an
    `sn` names `k = sn`, received in full (`delivered`).

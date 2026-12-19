@@ -46,14 +46,50 @@ export function outputFacts(sessionId, overrides = {}) {
     playlistBytes: 0, ...overrides };
 }
 
+/** The player's seek tolerance and the report's time error, in seconds (the spec states both). */
+const SEEK_TOLERANCE_SECONDS = 0.25;
+const REPORTED_ERROR_SECONDS = 3e-6;
+
 /**
- * The first segment of a track the page does not hold and has not played: the
- * one its stream asks for next.
+ * What the forecast counts as held of a track, in seconds: the page's reported
+ * ranges widened by the report's error (a range starting within the seek
+ * tolerance after the position starts at the position), or, when the track
+ * reports none, the buffered seconds ahead of the position.
  */
-function nextRequiredIndex(track, positionSeconds) {
-  const held = track.clientRanges ?? [];
-  const segment = (Array.isArray(track.segments) ? track.segments : []).find(({ startSeconds, endSeconds }) => endSeconds > positionSeconds &&
-    !held.some(range => range.start <= startSeconds && range.end >= endSeconds));
+function heldRangesOf(track, positionSeconds, bufferedAheadSeconds) {
+  if (!Array.isArray(track.clientRanges)) {
+    return [{ start: positionSeconds, end: positionSeconds + bufferedAheadSeconds }];
+  }
+  return track.clientRanges.filter(range => range.end > range.start).map(range => {
+    const reportedStart = range.start;
+    let start = Math.max(0, reportedStart - REPORTED_ERROR_SECONDS);
+    if (reportedStart > positionSeconds && reportedStart <= positionSeconds + SEEK_TOLERANCE_SECONDS) start = positionSeconds;
+    return { start, end: range.end + REPORTED_ERROR_SECONDS };
+  });
+}
+
+/**
+ * The first segment of a track the forecast does not count as held: the one
+ * its stream asks for next. A segment is held when it is past (ended before
+ * the position, beyond the seek tolerance) or when its part still ahead lies
+ * inside the held ranges; a segment ending within the seek tolerance of the
+ * position is judged whole. A segment without placed ranges (`mediaRanges`) is read by its
+ * nominal bounds.
+ */
+function nextRequiredIndex(track, positionSeconds, bufferedAheadSeconds) {
+  const held = heldRangesOf(track, positionSeconds, bufferedAheadSeconds);
+  const inside = (start, end) => held.some(range => range.start <= start && range.end >= end);
+  const clock = Number.isFinite(track.clockOffsetSeconds) ? track.clockOffsetSeconds : 0;
+  const placedRanges = segment => segment.mediaRanges?.ranges?.length > 0
+    ? segment.mediaRanges.ranges.map(range => ({ start: Number(range.start) / Number(segment.mediaRanges.timescale) + clock,
+      end: Number(range.end) / Number(segment.mediaRanges.timescale) + clock }))
+    : [{ start: segment.startSeconds, end: segment.endSeconds }];
+  const segment = (Array.isArray(track.segments) ? track.segments : []).find(candidate => {
+    const boundary = candidate.endSeconds <= positionSeconds &&
+      positionSeconds - candidate.endSeconds <= SEEK_TOLERANCE_SECONDS;
+    return !placedRanges(candidate).every(range => !(boundary || range.end > positionSeconds) ||
+      inside(boundary ? range.start : Math.max(range.start, positionSeconds), range.end));
+  });
   return segment ? segment.index : null;
 }
 
@@ -69,7 +105,7 @@ export function releasedDemandOf(input) {
   const open = [];
   const outputs = tracks.map(track => outputFacts(`session-${track.id}`));
   tracks.forEach((track, index) => {
-    const next = nextRequiredIndex(track, input.positionSeconds ?? 0);
+    const next = nextRequiredIndex(track, input.positionSeconds ?? 0, input.bufferedAheadSeconds ?? 0);
     if (next === null) return;
     const name = track.id === "audio" ? "audio" : "video";
     streams[name] = stream("FRAG_LOADING", next, 1000);

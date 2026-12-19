@@ -11,6 +11,7 @@ import fastifyCors from "@fastify/cors";
 import fastifyHelmet from "@fastify/helmet";
 import getPort from "get-port";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { SourceWaitTrace } from "./utils/wait-trace.js";
 import { handleHealthGet } from "./routes/health/get.js";
 import { handleMediaGet } from "./routes/media/get.js";
@@ -79,6 +80,8 @@ import { SegmentSourceRanges } from "./services/media/SegmentSourceRanges.js";
 import { readingInterval, segmentReading, selectTracks, trackFor } from "./services/media/segment-reading.js";
 import { pauseCoefficient, viewerStartsOn } from "./services/viewer/PriorityMap.js";
 import { measureHost } from "./services/encode/measure-host.js";
+import { HostCalibrationStore } from "./services/encode/HostCalibrationStore.js";
+import { writeJsonAtomic } from "./utils/atomic-json.js";
 import { logger } from "./utils/logger.js";
 import { completedFilesRoot } from "./services/storage/files/CompletedFiles.js";
 import { startPlayback } from "./services/server/start-playback.js";
@@ -190,8 +193,18 @@ export async function startProxyServer({
   // readings divide out a share of those, the unit every later share of the
   // machine is in (torrent-tv/meta#180, phase 3).
   const processorCores = processorBound().cores;
+  // The state directory arrives resolved; none keeps the calibration for this process only.
+  const hostCalibrationStore = new HostCalibrationStore({
+    filePath: typeof stateDir === "string" && stateDir.length > 0 ? path.join(stateDir, "host-calibration.json") : "",
+    version,
+    writeJson: writeJsonAtomic,
+    now: Date.now,
+    logger
+  });
   const { videoEncoder, decodeCostModel, contentionPenalties, calibration, copySpeedX, audioCalibration, startStopCost,
-    tonemapSupported } = await measureHost({ ffmpegBin, logger, transcode: transcodeAudio, processorCores, startupProcesses });
+    tonemapSupported } = await measureHost({
+    ffmpegBin, logger, transcode: transcodeAudio, processorCores, startupProcesses, hostCalibrationStore
+  });
   if (isShuttingDown()) return app.close().then(() => null);
 
   onManagedStartup?.();

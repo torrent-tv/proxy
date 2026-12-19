@@ -45,7 +45,7 @@ function fakes({ detected = software, calibrations = {} } = {}) {
 
 const base = { ffmpegBin: "ffmpeg", processorCores: 4 };
 
-test("the measures run in the order the startup ran them, the fingerprint read before the decode benchmark", { todo: "AC-9" }, async () => {
+test("the measures run in the order the startup ran them, the fingerprint read before the decode benchmark", async () => {
   const { calls, measures } = fakes();
   await measureHost({ ...base, logger: { warn() {}, info() {} }, transcode: true, measures });
   assert.deepEqual(calls.map(([name]) => name), ["detectVideoEncoder", "readHostFingerprint", "benchmarkDecodeCost",
@@ -244,27 +244,27 @@ async function runWithStore({ holding = {}, ...options } = {}) {
   return { host, calls, ...held };
 }
 
-test("with a store the startup runs in the order of the design: each kept section asked, measured, then saved", { todo: "AC-9" }, async () => {
+test("with a store the startup runs in the order of the design: each kept section asked, measured, then saved", async () => {
   const { timeline } = await runWithStore();
   assert.deepEqual(timeline, ["detectVideoEncoder", "readHostFingerprint", "restore:decodeCost", "benchmarkDecodeCost", "save:decodeCost",
     "benchmarkContention", "restore:calibration:software", "calibrateEncoder", "save:calibration:software",
     "benchmarkCopySpeed", "benchmarkAudio", "measureStartAndStop", "detectTonemapSupport"]);
 });
 
-test("with a store a device host asks, measures and saves the device calibration and then the software calibration", { todo: "AC-9" }, async () => {
+test("with a store a device host asks, measures and saves the device calibration and then the software calibration", async () => {
   const { timeline } = await runWithStore({ detected: VAAPI });
   assert.deepEqual(timeline.slice(1, 12), ["readHostFingerprint", "restore:decodeCost", "benchmarkDecodeCost", "save:decodeCost",
     "benchmarkContention", "restore:calibration:vaapi", "calibrateEncoder", "save:calibration:vaapi",
     "restore:calibration:software", "calibrateEncoder", "save:calibration:software"]);
 });
 
-test("a decode model the store holds is returned and benchmarkDecodeCost does not run", { todo: "AC-1" }, async () => {
+test("a decode model the store holds is returned and benchmarkDecodeCost does not run", async () => {
   const { host, calls } = await runWithStore({ holding: { decodeCost: restored(decodeModelOf().families) }, decodeModel: null });
   assert.equal(namesOf(calls).includes("benchmarkDecodeCost"), false);
   assert.deepEqual(host.decodeCostModel, decodeModelOf());
 });
 
-test("a software calibration the store holds is used and calibrateEncoder does not run for it", { todo: "AC-1" }, async () => {
+test("a software calibration the store holds is used and calibrateEncoder does not run for it", async () => {
   const { host, calls } = await runWithStore({ holding: { "calibration:software": restored(softwareModes()) } });
   assert.equal(calls.filter(([name]) => name === "calibrateEncoder").length, 0);
   assert.deepEqual(host.calibration.modesFor("software"), softwareModes());
@@ -272,20 +272,20 @@ test("a software calibration the store holds is used and calibrateEncoder does n
   assert.equal(host.calibration.fingerprint, FINGERPRINT);
 });
 
-test("a device calibration the store holds is used while the software calibration it does not hold is measured", { todo: "AC-1" }, async () => {
+test("a device calibration the store holds is used while the software calibration it does not hold is measured", async () => {
   const { host, calls } = await runWithStore({ detected: VAAPI, holding: { "calibration:vaapi": restored(deviceModes()) } });
   assert.deepEqual(calls.filter(([name]) => name === "calibrateEncoder").map(([, args]) => args.encoder.kind), ["software"]);
   assert.deepEqual(host.calibration.modesFor("vaapi"), deviceModes());
   assert.deepEqual(host.calibration.kinds().sort(), ["software", "vaapi"]);
 });
 
-test("sections the store held are neither measured nor saved again", { todo: "AC-1" }, async () => {
+test("sections the store held are neither measured nor saved again", async () => {
   const { saved, calls } = await runWithStore({ holding: { decodeCost: restored(decodeModelOf().families), "calibration:software": restored(softwareModes()) } });
   assert.deepEqual(calls.filter(([name]) => name === "benchmarkDecodeCost" || name === "calibrateEncoder"), []);
   assert.deepEqual(saved, []);
 });
 
-test("a measured decode cost is saved with its parts, its families and the seconds it took", { todo: "AC-1" }, async () => {
+test("a measured decode cost is saved with its parts, its families and the seconds it took", async () => {
   const { saved } = await runWithStore();
   const [section, entry] = forSection(saved, "decodeCost", "told to save");
   assert.equal(section, "decodeCost");
@@ -294,7 +294,7 @@ test("a measured decode cost is saved with its parts, its families and the secon
   assert.deepEqual(entry.parts, { ffmpeg: "8.1.3", cpu: "Cortex-A72", machine: "Raspberry Pi 4 Model B", platform: "linux arm64", threads: 4 });
 });
 
-test("a measured calibration is saved with its parts, its modes and the seconds it took", { todo: "AC-1" }, async () => {
+test("a measured calibration is saved with its parts, its modes and the seconds it took", async () => {
   const { saved } = await runWithStore();
   const [, entry] = forSection(saved, "calibration:software", "told to save");
   assert.deepEqual(entry.results, softwareModes());
@@ -305,7 +305,7 @@ test("a measured calibration is saved with its parts, its modes and the seconds 
   });
 });
 
-test("a measured device calibration is asked for and saved with the device's parts", { todo: "AC-3" }, async () => {
+test("a measured device calibration is asked for and saved with the device's parts", async () => {
   const { asked, saved } = await runWithStore({ detected: VAAPI });
   const parts = { ffmpeg: "8.1.3", encoder: "h264_vaapi", device: "0x8086:0x9a49", driver: "i915 (kernel 6.6.31)" };
   assert.deepEqual(forSection(asked, "calibration:vaapi", "asked for")[1], parts);
@@ -313,12 +313,12 @@ test("a measured device calibration is asked for and saved with the device's par
   assert.deepEqual(forSection(saved, "calibration:vaapi", "told to save")[1].results, deviceModes());
 });
 
-test("the software calibration of a device host is asked for with the software encoder's name", { todo: "AC-3" }, async () => {
+test("the software calibration of a device host is asked for with the software encoder's name", async () => {
   const { asked } = await runWithStore({ detected: VAAPI });
   assert.equal(forSection(asked, "calibration:software", "asked for")[1].encoder, "libx264");
 });
 
-test("the cores a process is bound to are asked for with the decode cost and the software calibration, not the device's", { todo: "AC-3" }, async () => {
+test("the cores a process is bound to are asked for with the decode cost and the software calibration, not the device's", async () => {
   const { asked } = await runWithStore({ detected: VAAPI, fingerprint: fingerprintWith({ boundCores: 1.5 }) });
   const partsOf = (section) => forSection(asked, section, "asked for")[1];
   assert.equal(partsOf("decodeCost").bound, 1.5);
@@ -326,12 +326,12 @@ test("the cores a process is bound to are asked for with the decode cost and the
   assert.equal(Object.hasOwn(partsOf("calibration:vaapi"), "bound"), false);
 });
 
-test("a host that is not bound to cores is asked for with no bound part", { todo: "AC-3" }, async () => {
+test("a host that is not bound to cores is asked for with no bound part", async () => {
   const { asked } = await runWithStore({ fingerprint: fingerprintWith({ boundCores: null }) });
   assert.equal(Object.hasOwn(forSection(asked, "decodeCost", "asked for")[1], "bound"), false);
 });
 
-test("a measurement that was aborted is not saved, what finished before it is", { todo: "AC-5" }, async () => {
+test("a measurement that was aborted is not saved, what finished before it is", async () => {
   const cancellation = new AbortController();
   const startupProcesses = { signal: cancellation.signal, spawn: () => assert.fail("fake measurements do not spawn a program") };
   const timeline = [];
@@ -345,7 +345,7 @@ test("a measurement that was aborted is not saved, what finished before it is", 
   assert.equal(calls.filter(([name]) => name === "calibrateEncoder").length, 1);
 });
 
-test("a decode benchmark that was aborted is not saved", { todo: "AC-5" }, async () => {
+test("a decode benchmark that was aborted is not saved", async () => {
   const cancellation = new AbortController();
   const startupProcesses = { signal: cancellation.signal, spawn: () => assert.fail("fake measurements do not spawn a program") };
   const { measures } = hostMeasures({ onDecode: () => cancellation.abort() });

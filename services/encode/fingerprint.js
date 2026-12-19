@@ -28,7 +28,12 @@
  *    under another quota (torrent-tv/meta#180);
  * 4. for a device-backed encoder, the device model and its driver: NVIDIA's
  *    own tool where it exists, and otherwise what the kernel publishes under
- *    `/sys` for the render node or the video device.
+ *    `/sys` for the render node or the video device;
+ * 5. the board's model where the host publishes one (`/proc/device-tree/model`)
+ *    and the platform and architecture, because the processor model alone may
+ *    not tell two boards apart. These two are not in `configurationKeyOf`, so
+ *    the keys of `LocalObservations` are the ones they always were; the
+ *    startup measurements `HostCalibrationStore` keeps are filed under them.
  *
  * A part that cannot be read is recorded as `unknown`. That is still a key:
  * two runs that both could not read it are told apart by everything else, and
@@ -105,6 +110,55 @@ export function kindOfEncoderName(name) {
 }
 
 /**
+ * The parts of a fingerprint a processor-bound measurement depends on.
+ *
+ * @param {HostFingerprint} fingerprint
+ * @returns {Record<string, string | number>}
+ */
+function processorPartsOf(fingerprint) {
+  return {
+    cpu: fingerprint?.cpu ?? UNKNOWN,
+    machine: fingerprint?.machine ?? UNKNOWN,
+    platform: fingerprint?.platform ?? UNKNOWN,
+    threads: fingerprint?.threads ?? UNKNOWN,
+    // Only where it binds, so a host without a quota keeps its key.
+    ...(Number.isFinite(fingerprint?.boundCores) ? { bound: fingerprint.boundCores } : {})
+  };
+}
+
+/**
+ * The named parts that decide whether a measurement of decoding still applies:
+ * decoding runs on the processor through the installed ffmpeg, whatever
+ * encoder was detected.
+ *
+ * @param {HostFingerprint} fingerprint
+ * @returns {Record<string, string | number>}
+ */
+export function decodeCostPartsOf(fingerprint) {
+  return { ffmpeg: fingerprint?.ffmpeg ?? UNKNOWN, ...processorPartsOf(fingerprint) };
+}
+
+/**
+ * The named parts that decide whether a measurement of THIS encoder still
+ * applies: the processor for software, the device and its driver otherwise.
+ *
+ * @param {HostFingerprint} fingerprint
+ * @param {{ name: string, kind: string }} encoder
+ * @returns {Record<string, string | number>}
+ */
+export function hostPartsOf(fingerprint, encoder) {
+  const common = { ffmpeg: fingerprint?.ffmpeg ?? UNKNOWN, encoder: encoder?.name ?? UNKNOWN };
+  if (encoder?.kind === "software") {
+    return { ...common, x264: fingerprint?.x264 ?? UNKNOWN, ...processorPartsOf(fingerprint) };
+  }
+  const device = fingerprint?.devices?.[encoder?.kind] ?? null;
+  return { ...common, device: device?.model ?? UNKNOWN, driver: device?.driver ?? UNKNOWN };
+}
+
+/** Parts that tell hosts apart for `HostCalibrationStore` and that the key of a local observation never held. */
+const NOT_IN_THE_KEY = new Set(["machine", "platform"]);
+
+/**
  * The part of a fingerprint that decides whether a figure about THIS encoder
  * still applies. Stable text, so it can be compared and stored.
  *
@@ -113,23 +167,10 @@ export function kindOfEncoderName(name) {
  * @returns {string}
  */
 export function configurationKeyOf(fingerprint, encoder) {
-  const common = [`ffmpeg=${fingerprint?.ffmpeg ?? UNKNOWN}`, `encoder=${encoder?.name ?? UNKNOWN}`];
-  if (encoder?.kind === "software") {
-    return [
-      ...common,
-      `x264=${fingerprint?.x264 ?? UNKNOWN}`,
-      `cpu=${fingerprint?.cpu ?? UNKNOWN}`,
-      `threads=${fingerprint?.threads ?? UNKNOWN}`,
-      // Only where it binds, so a host without a quota keeps its key.
-      ...(Number.isFinite(fingerprint?.boundCores) ? [`bound=${fingerprint.boundCores}`] : [])
-    ].join(";");
-  }
-  const device = fingerprint?.devices?.[encoder?.kind] ?? null;
-  return [
-    ...common,
-    `device=${device?.model ?? UNKNOWN}`,
-    `driver=${device?.driver ?? UNKNOWN}`
-  ].join(";");
+  return Object.entries(hostPartsOf(fingerprint, encoder))
+    .filter(([name]) => !NOT_IN_THE_KEY.has(name))
+    .map(([name, value]) => `${name}=${value}`)
+    .join(";");
 }
 
 /**
@@ -141,6 +182,8 @@ export function configurationKeyOf(fingerprint, encoder) {
  * @property {string} ffmpeg
  * @property {string} x264
  * @property {string} cpu
+ * @property {string} machine - The board's model, `unknown` where the host does not publish one.
+ * @property {string} platform - `os.platform()` and `os.arch()`, as `linux arm64`.
  * @property {number} threads
  * @property {number | null} [boundCores] - The cores this process may use,
  *   where fewer than the host's; absent or null otherwise.
@@ -202,6 +245,19 @@ function readText(filePath) {
   } catch {
     return UNKNOWN;
   }
+}
+
+/** Where a board with a device tree publishes its model. */
+const DEVICE_TREE_MODEL = "/proc/device-tree/model";
+
+/**
+ * The board's model. A device tree string ends with a NUL byte (the devicetree
+ * specification), which `trim` does not remove.
+ *
+ * @returns {string}
+ */
+function machineModel() {
+  return readText(DEVICE_TREE_MODEL).replaceAll("\0", "").trim() || UNKNOWN;
 }
 
 /**
@@ -327,6 +383,8 @@ export async function readHostFingerprint({ ffmpegBin, encoder = null, processor
     ffmpeg,
     x264,
     cpu: os.cpus()[0]?.model?.trim() || UNKNOWN,
+    machine: machineModel(),
+    platform: `${os.platform()} ${os.arch()}`,
     threads: CPU_THREADS,
     boundCores: Number.isFinite(processorCores) && processorCores < os.cpus().length ? processorCores : null,
     devices

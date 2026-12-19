@@ -872,15 +872,19 @@ export function predictPlaybackReadiness(input = {}) {
   // WHICH CONSTRAINT HOLDS THE START, said with the answer: the delay is the
   // largest of thousands, and the log could only say that some term was
   // positive while the picture stood for 17 s (torrent-tv/meta#178).
+  // The stage says whether the constraint is a piece of the near window or
+  // the tail after it, whose pieces are one stage of work (torrent-tv/meta#257
+  // round 3: tail holds were said as the window's last piece and its run).
   let holding = null;
-  const constrain = (value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource,
+  const constrainAt = (stage, value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource,
     sourceArrivalAt = 0, sourcePlanned = false) => {
     constraints.push(value);
     if (value > 0 && (holding === null || value > holding.value)) {
-      holding = { value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource, sourceArrivalAt,
+      holding = { value, stage, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource, sourceArrivalAt,
         sourcePlanned };
     }
   };
+  const constrain = (...terms) => constrainAt("window", ...terms);
   const end = rescale(fromSeconds(duration), unit);
   for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
     const state = trackState[trackIndex];
@@ -944,7 +948,8 @@ export function predictPlaybackReadiness(input = {}) {
   let tailUnmappedTracks = new Set();
   if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
     const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
-      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain, duration, stock: tailStock,
+      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain: (...terms) => constrainAt("tail", ...terms),
+      tailSegmentOf: trackIndex => tailPlan?.plans?.get(trackIndex)?.segmentIndex ?? null, duration, stock: tailStock,
       cushionStock: tailCushionStock });
     if (stop?.reason) {
       return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
@@ -1085,8 +1090,10 @@ export function predictPlaybackReadiness(input = {}) {
   const forecast = result(ready, Number.isFinite(delay) ? delay : null, buffered, reserve,
     Math.max(0, reserve - buffered), ready ? 'trajectory-safe-now' :
       Number.isFinite(delay) ? 'minimum-safe-delay' : 'service-not-advancing', preparedSegments);
-  const holdingProduction = holding?.kind === "production" ? productions.find(item =>
+  const holdingProduction = holding?.kind === "production" && holding.stage === "window" ? productions.find(item =>
     item.trackIndex === holding.trackIndex && item.segment.index === holding.segment) : undefined;
+  // The tail's one processing stage, when the tail's production holds the start.
+  const heldTail = holding?.kind === "production" && holding.stage === "tail" ? schedule.tails.get(holding.trackIndex) : undefined;
   return { ...forecast, measuredAt: now, predictedStartAt: Number.isFinite(delay) ? now + delay * 1000 : null,
     ...(cushionBytes === null ? {} : { cushionBytes }),
     // What the page's requests and the tail made of the link, said in the readiness line.
@@ -1115,6 +1122,14 @@ export function predictPlaybackReadiness(input = {}) {
       processorSpeed: holdingProduction.at > holdingProduction.productionStartAt
         ? holdingProduction.encodeWork / (holdingProduction.at - holdingProduction.productionStartAt) : null,
       memoryWaitSeconds: holdingProduction.runMemoryWaitSeconds, runningOutputs: holdingProduction.runningOutputs } } : {}),
+    // The tail's processing when it holds the start: its work, when the
+    // schedule placed it, how the processor served it, with how many running
+    // and beside which other outputs' runs.
+    ...(heldTail ? { holdingTail: { work: heldTail.work, productionStart: heldTail.productionStart,
+      finishedAt: heldTail.finishedAt, processorModel: heldTail.model,
+      processorSpeed: heldTail.finishedAt > heldTail.productionStart
+        ? heldTail.work / (heldTail.finishedAt - heldTail.productionStart) : null,
+      runningOutputs: heldTail.running, background: [...(resources.processor?.background?.outputs ?? [])] } } : {}),
     // What the rest of the film weighs per source, at what rate it comes and
     // when, or why a source has none: said in the readiness line.
     tail: tailStock,
@@ -1122,7 +1137,7 @@ export function predictPlaybackReadiness(input = {}) {
     // comes `atSeconds` from now while the media before it lasts
     // `aheadSeconds`: the difference is the delay.
     holdingBy: ready ? null : holding === null ? (originReady ? null : { kind: "position-not-held" })
-      : { kind: holding.kind, track: tracks[holding.trackIndex]?.id ?? holding.trackIndex,
+      : { kind: holding.kind, stage: holding.stage, track: tracks[holding.trackIndex]?.id ?? holding.trackIndex,
         segment: holding.segment, atSeconds: holding.atSeconds, aheadSeconds: holding.aheadSeconds,
         requiresSource: holding.requiresSource,
         // When its input's last bytes come, and whether the torrent thread's
@@ -1567,14 +1582,14 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
     if (!plan) continue;
     const state = trackState[trackIndex];
     const end = state.tailEndSeconds;
-    const segment = state.segments.at(-1) ?? { index: 0 };
     const scheduled = plan.work > 0 ? tails.get(trackIndex) : null;
     const productionStart = scheduled ? scheduled.productionStart : trackFinish[trackIndex];
     const finishedAt = scheduled ? scheduled.finishedAt : trackFinish[trackIndex];
     if (scheduled) earliestTrackStart = Math.min(earliestTrackStart, productionStart);
     latestTrackFinish = Math.max(latestTrackFinish, finishedAt);
     const deliveryStartSeconds = Math.max(tailStart, position + buffered);
-    rows.push({ trackIndex, state, end, segmentIndex: segment.index, productionStart, finishedAt,
+    // Named by the tail's first piece not made, null where none is mapped.
+    rows.push({ trackIndex, state, end, segmentIndex: plan.segmentIndex ?? null, productionStart, finishedAt,
       deliveryStartSeconds, bits: Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStartSeconds) });
   }
   return { tailStart, rows, latestTrackFinish, earliestTrackStart };
@@ -1590,7 +1605,7 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
  * @returns {{ reason: string, unavailableSource?: object, unavailableRun?: object } | null} Why there is no answer, or null.
  */
 function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge, tailDoneAt,
-  link, position, reserve, transferFinish, pageFreeAt, constrain, duration, stock = null, cushionStock = null }) {
+  link, position, reserve, transferFinish, pageFreeAt, constrain, tailSegmentOf, duration, stock = null, cushionStock = null }) {
   if (!tailWork) return null;
   const { tailStart } = tailWork;
   const exactSources = scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
@@ -1656,7 +1671,8 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     stock?.push(sourceStock);
     cushionStock?.push(sourceStock);
     const state = trackState.find(candidate => candidate.track.sourceIds?.includes(sourceId));
-    const index = state?.segments.at(-1)?.index ?? 0;
+    // The tail's first piece not made, never the window's last.
+    const index = tailSegmentOf(trackState.indexOf(state));
     const ahead = Math.max(0, (state?.tailEndSeconds ?? tailStart) - position);
     constrain(service.finish - Math.max(0, ahead - reserve), "source", trackState.indexOf(state), index,
       service.finish, ahead, true, service.finish, false);
@@ -1697,7 +1713,7 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     const completedAt = Math.max(tailWork.latestTrackFinish, deliveryAt, trackDoneAt, pageDoneAt, tailDoneAt);
     const ahead = Math.max(0, end - position);
     constrain(completedAt - Math.max(0, ahead - reserve), "delivery", 0,
-      trackState[0]?.segments.at(-1)?.index ?? 0, completedAt, ahead, false, sourceArrivalAt, false);
+      tailSegmentOf(0), completedAt, ahead, false, sourceArrivalAt, false);
   }
   return { unmappedSources: exactSources?.unmappedSources ?? new Set(),
     unmappedTracks: exactSources?.unmappedTracks ?? new Set() };
@@ -1858,7 +1874,7 @@ function splitOfRun(input, pieces, rangesOf) {
  *   The memory is the ledger of `EncodeInputs` and its rule (`memoryOf`), carried by the schedule unchanged.
  * @param {ReturnType<typeof tailPlanOf>} params.tailPlan
  * @param {(track: object, piece: object) => Map<string, Array<[number, number]>>} params.rangesOf
- * @returns {{ made: Map<object, object>, trackFinish: number[], tails: Map<number, { productionStart: number, finishedAt: number }>,
+ * @returns {{ made: Map<object, object>, trackFinish: number[], tails: Map<number, { productionStart: number, finishedAt: number, work: number, model: string | null, running: number | null }>,
  *   summary: object, penaltyMeasured: boolean }
  *   | { reason: string, unavailableRun: object } | { reason: string, unavailableResource: object }}
  */
@@ -2183,7 +2199,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
     }
     const productionStart = now;
     const answer = yield processing(tail.work);
-    tails.set(trackIndex, { productionStart, finishedAt: answer.at });
+    tails.set(trackIndex, { productionStart, finishedAt: answer.at, work: tail.work, model: answer.model, running: answer.running });
   }
   // A run's chain leaves to the main chain what reaches past the window.
   for (const entry of held) {

@@ -315,7 +315,7 @@ test("the holding line states the run's own header copy: 0.09 s, not the file ov
   assert.match(held ?? "", /run new admitted at [0-9.]+s, header copy 0\.09s, open 0\.67s, stretch copy 0\.1[67]s/, held);
 });
 
-test("the piece whose run states its own header copy is a piece of the window", { todo: "AC-L" }, async t => {
+test("the piece whose run states its own header copy is a piece of the window", async t => {
   const forecast = await ownHeaderCopyScene(t, []);
   assert.equal(forecast.holdingBy.stage, "window");
 });

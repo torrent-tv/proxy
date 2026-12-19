@@ -632,7 +632,7 @@ const TAIL_FILM = { segments: 14, pieceSeconds: 60, open: 0, audioOpen: 0, stora
   made: { video: Array.from({ length: 14 }, (_, index) => index), audio: [0, 1] },
   audio: { runs: [liveRun({ from: 2, to: 13, state: "PRODUCING", processedSeconds: 120, startPositionSeconds: 120 })] } };
 
-test("a tail hold is said as the tail's: the tail of the soundtrack from #2, its work, its processor and its background, never a window piece or a run", { todo: "AC-L" }, async t => {
+test("a tail hold is said as the tail's: the tail of the soundtrack from #2, its work, its processor and its background, never a window piece or a run", async t => {
   const lines = [];
   const forecast = await pollForecast(t, { ...TAIL_FILM, lines });
   assert.equal(forecast.holdingBy.stage, "tail", JSON.stringify(forecast.holdingBy));
@@ -643,7 +643,7 @@ test("a tail hold is said as the tail's: the tail of the soundtrack from #2, its
     "background none; buffered 0.00s; rates video copy 2.00x, audio encode 2.00x, audio encode 2.00x; download 50.00 MB/s");
 });
 
-test("a window hold is still said by its piece and its run, not as a tail: the same film with its second piece not made and its source arriving at 0.5 s", { todo: "AC-L" }, async t => {
+test("a window hold is still said by its piece and its run, not as a tail: the same film with its second piece not made and its source arriving at 0.5 s", async t => {
   // The soundtrack's piece 1 is not made and its run is producing it, the tail is made, so no tail stage holds: the window's last piece does,
   // by its production (the source is not held, so the viewer's reserve is charged against it).
   const lines = [];

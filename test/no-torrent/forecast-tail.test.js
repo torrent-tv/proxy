@@ -412,7 +412,7 @@ test("a source with planned arrivals above its tail, read by two tracks in diffe
     assert.deepStrictEqual(onRecordedKeys(answer, recorded), recorded);
   });
 
-test("the recorded hold of a source with planned arrivals above its tail is a hold of the near window", { todo: "AC-L" }, () => {
+test("the recorded hold of a source with planned arrivals above its tail is a hold of the near window", () => {
   assert.equal(predictPlaybackReadiness(tailFilm({ tailPieces: 11 })).holdingBy.stage, "window", "the delivery of piece 0");
 });
 
@@ -423,6 +423,6 @@ test("the same source with planned arrivals inside the tail as well gives the fo
     assert.deepStrictEqual(onRecordedKeys(answer, recorded), recorded);
   });
 
-test("the recorded hold of the same source with planned arrivals inside its tail is a hold of the tail", { todo: "AC-L" }, () => {
+test("the recorded hold of the same source with planned arrivals inside its tail is a hold of the tail", () => {
   assert.equal(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })).holdingBy.stage, "tail", "the source of tail piece 4");
 });

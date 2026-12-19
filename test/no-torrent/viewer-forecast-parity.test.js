@@ -157,7 +157,7 @@ test("forecast and HTTP progress fields match the recorded pre-refactor result",
   });
 });
 
-test("the recorded hold of the parity film is a hold of the near window: piece 9 of a film inside the 120 s look-ahead", { todo: "AC-L" }, async t => {
+test("the recorded hold of the parity film is a hold of the near window: piece 9 of a film inside the 120 s look-ahead", async t => {
   const capture = {};
   await forecastProjection(t, { capture });
   assert.equal(capture.progress.playbackReadiness.holdingBy.stage, "window");

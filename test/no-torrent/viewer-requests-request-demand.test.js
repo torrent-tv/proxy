@@ -1,0 +1,143 @@
+/**
+ * @file What `ViewerRequests` hands the forecast and writes of it when the
+ * page reports its request demand (torrent-tv/meta#259): the page's report,
+ * the proxy's init and playlist facts per output, and the `demand` of the
+ * readiness line, rewritten when the demand changes.
+ *
+ * A manager of its own store, a session registered by hand and a viewer whose
+ * report is built here; nothing reaches a torrent (fakes as
+ * `viewer-forecast-parity.test.js`).
+ */
+
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { performance } from "node:perf_hooks";
+
+import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
+import { Output } from "../../services/encode/output/Output.js";
+import { Timeline } from "../../services/encode/output/Timeline.js";
+import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { SourceFile } from "../../services/media/SourceFile.js";
+import { logger } from "../../utils/logger.js";
+import { managerWithOwnStore } from "./helpers/manager.js";
+import { outputOn } from "./helpers/output.js";
+import { outputSpec } from "./helpers/output-spec.js";
+import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
+
+const SESSION_ID = "aaaaaaaabbbbcccc";
+const OUTPUT_KEY = "demand:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
+const RETAINED_INIT = Buffer.alloc(100, 1);
+
+function fakeSession(manager) {
+  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: 100_000_000 })
+    .learn({ width: 1920, height: 1080, durationSeconds: 40, bitrateKbps: 20_000 });
+  return outputOn(manager, {
+    id: SESSION_ID, key: OUTPUT_KEY,
+    spec: outputSpec({ cutGrid: "keyframe", audioSeparate: false }),
+    dirPath: path.join(os.tmpdir(), "viewer-requests-request-demand-unused"),
+    file,
+    timeline: new Timeline({ boundaries: Array.from({ length: 11 }, (_, index) => index * 4), cutGrid: "keyframe" }),
+    segmentFormat: fmp4Format,
+    output: new Output({ encodeWidth: 0, encodeHeight: 0, outputFps: 24, softwarePreset: null, applyTonemap: false }),
+    transcodeVideo: false, transcodeAudio: true, audioTrackIndex: 0, audioSourceTrackIndex: 0, segmentCount: 10,
+    progress: { state: "running", processedSeconds: 4, startPositionSeconds: 0 }
+  });
+}
+
+/** The viewer's report; `revision` orders captures, `demand` is the page's `requestDemand` when it sends one. */
+function viewerReport(revision, demand) {
+  const captureAt = performance.timeOrigin + performance.now();
+  return { linkMbps: 100, linkSampleMbps: 100, linkSampleAt: captureAt, linkSampleAgeMs: 0,
+    linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
+    linkSampleActionId: SESSION_ID, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
+    linkSampleRevision: revision, captureClockEpoch: performance.timeOrigin,
+    captureEpoch: String(performance.timeOrigin), captureEpochStartedAtBrowser: performance.timeOrigin,
+    captureRevision: revision, captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt,
+    generation: 0, appendSessionId: SESSION_ID, appendEpoch: String(performance.timeOrigin),
+    appendEpochStartedAt: performance.timeOrigin, appendSnapshotAt: performance.timeOrigin,
+    positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30, waiting: true, playing: false,
+    ...(demand === undefined ? {} : { requestDemand: { ...demand, epoch: String(performance.timeOrigin) } }) };
+}
+
+const released = (attempt = 1) => demandReport({
+  streams: { video: stream("FRAG_LOADING", 0, 1000) },
+  open: [request(segmentPath(SESSION_ID, 0), { attempt })],
+  closed: attempt > 1 ? [request(segmentPath(SESSION_ID, 0), { attempt: attempt - 1, outcome: "cancelled", closedAgeMs: 100 })] : []
+});
+
+/** A live-shaped viewer on a manager of its own; `poll` asks the progress route, as the page does. */
+function scenario(t, { demand, init = RETAINED_INIT } = {}) {
+  const previousNow = Date.now;
+  const originalInfo = logger.info;
+  const lines = [];
+  Date.now = () => 1_800_000_000_000;
+  logger.info = message => lines.push(String(message));
+  const { manager, store, cleanup } = managerWithOwnStore();
+  t.after(() => { Date.now = previousNow; logger.info = originalInfo; cleanup(); });
+  manager.lookaheadSeconds = 120;
+  const session = fakeSession(manager);
+  if (init) store.keepInit(OUTPUT_KEY, init);
+  const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
+  manager.viewers.of(session, "viewer");
+  viewer.report(viewerReport(1, demand));
+  manager.encodeCost.projectedSpeedOf = () => 0.5;
+  manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
+    ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
+  manager.getSourceStats = async () => {
+    const startedAt = performance.now();
+    const capture = { owner: "torrent-worker", clock: "performance", clockEpoch: performance.timeOrigin,
+      startedAt, completedAt: performance.now(), revision: 1, validity: "valid", unknownReason: null };
+    return { fileAvailable: false, downloadSpeed: 50_000_000, fileOffset: 0, fileLength: 100_000_000,
+      pieceLength: 1 << 20, sourceCapture: capture, downloadForecast: { ranges: [], capture } };
+  };
+  const poll = async () => {
+    let progress;
+    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: SESSION_ID }, query: { consumer: "viewer" } },
+      { send(value) { progress = value; return value; }, code() { return this; } }, manager);
+    return progress.playbackReadiness;
+  };
+  const readinessLines = () => lines.filter(line => line.startsWith(`playback readiness ${SESSION_ID} `))
+    .map(line => JSON.parse(line.slice(line.indexOf("{"))));
+  return { poll, viewer, readinessLines };
+}
+
+test("the page's report and the proxy's retained init reach the forecast: the demand names both", { todo: "AC-3" }, async t => {
+  const { poll } = scenario(t, { demand: released() });
+  const readiness = await poll();
+  assert.notEqual(readiness.reason, "request-demand-unavailable");
+  assert.equal(readiness.demand.jobs.released, 1);
+  assert.deepEqual(readiness.demand.init, [{ track: OUTPUT_KEY, alternative: "retained", bytes: 100, readyAtSeconds: 0 }]);
+});
+
+test("a viewer whose page sent no request demand gets a forecast unavailable as request-demand-unavailable",
+  { todo: "AC-3" }, async t => {
+    const { poll } = scenario(t, {});
+    const readiness = await poll();
+    assert.equal(readiness.reason, "request-demand-unavailable");
+    assert.equal(readiness.delaySeconds, null);
+  });
+
+test("an output whose init does not exist yet reaches the forecast as an init of unknown size", { todo: "AC-3" }, async t => {
+  const { poll } = scenario(t, { demand: released(), init: null });
+  const readiness = await poll();
+  assert.equal(readiness.reason, "init-size-unavailable");
+  assert.equal(readiness.delaySeconds, null);
+});
+
+test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",
+  { todo: "AC-L" }, async t => {
+    const { poll, viewer, readinessLines } = scenario(t, { demand: released(1) });
+    await poll();
+    assert.equal(readinessLines().length, 1);
+    assert.equal(readinessLines()[0].demand.jobs.released, 1);
+
+    await poll();
+    assert.equal(readinessLines().length, 1, "the same demand, the same reason: no new line");
+
+    viewer.report(viewerReport(2, released(2)));
+    await poll();
+    assert.equal(readinessLines().length, 2, "a repeated request is a changed demand");
+    assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
+  });

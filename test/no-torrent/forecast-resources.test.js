@@ -205,10 +205,11 @@ test("a run waits for memory that the soundtrack's run releases when its last pi
 test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, () => {
   // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs 0 and 1 are held from 0 s; piece 1 starts at 0.5 s and takes
   // input 2, so 1 and 2 are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is written and piece 2 is held alone (4 MB, 6 free).
+  // The 8 MB held at the snapshot are all the picture run's inputs of pieces 0 and 1, which is the run's own hold.
   const forecast = forecastOf(scene([
-    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [producing(0, 3)] }),
+    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [producing(0, 3, 8 * MB)] }),
     soundtrack({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, input: copied({ rate: 3 * MB, stretchBytes: 3 * MB }) })],
-  { filmSeconds: 3, resources: { memory: { allowedBytes: 10 * MB, heldBytes: 0 } } }));
+  { filmSeconds: 3, resources: { memory: { allowedBytes: 10 * MB, heldBytes: 8 * MB } } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
 });

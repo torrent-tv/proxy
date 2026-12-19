@@ -101,7 +101,7 @@ const picture = options => trackOf("video", options);
 const soundtrack = options => trackOf("audio", options);
 
 // AC-1
-test("picture and soundtrack encoding at once share the machine: 2 s of work each at costs 0.5 and 0.5 end at 2 s", { todo: "AC-1" }, () => {
+test("picture and soundtrack encoding at once share the machine: 2 s of work each at costs 0.5 and 0.5 end at 2 s", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 }), soundtrack({ cost: 0.5 })]));
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "video").productionCompleteSeconds, 2);
@@ -109,7 +109,7 @@ test("picture and soundtrack encoding at once share the machine: 2 s of work eac
   near(forecast.resourceAllocation.maxMachineShare, 1, "the two never use more than the machine");
 });
 
-test("a measured penalty for one other job stretches both: 2.5 s, and the forecast says the penalty was measured", { todo: "AC-1" }, () => {
+test("a measured penalty for one other job stretches both: 2.5 s, and the forecast says the penalty was measured", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 }), soundtrack({ cost: 0.5 })],
     { resources: { by: { 1: { penalty: 1.25, measured: true } } } }));
   near(stageOf(forecast, "video").productionCompleteSeconds, 2.5);
@@ -119,19 +119,19 @@ test("a measured penalty for one other job stretches both: 2.5 s, and the foreca
   assert.equal(forecast.capacityKnown, true);
 });
 
-test("a penalty nobody measured is said so", { todo: "AC-1" }, () => {
+test("a penalty nobody measured is said so", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 }), soundtrack({ cost: 0.5 })],
     { resources: { by: { 1: { penalty: 1, measured: false } } } }));
   assert.equal(forecast.penaltyMeasured, false);
 });
 
-test("a background encoder of another output takes its share: the picture's 2 s of work end at 2 s, not at 1 s", { todo: "AC-1" }, () => {
+test("a background encoder of another output takes its share: the picture's 2 s of work end at 2 s, not at 1 s", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 })],
     { resources: { background: { outputs: ["other"], costSecondsPerSecond: 0.5 } } }));
   near(stageOf(forecast, "video").productionCompleteSeconds, 2, "1 / (0.5 + 0.5) = 1x");
 });
 
-test("a picture encoding while the soundtrack copies keeps the whole machine: 1 s, and the soundtrack starts at 2 s and ends at 2.5 s", { todo: "AC-1" }, () => {
+test("a picture encoding while the soundtrack copies keeps the whole machine: 1 s, and the soundtrack starts at 2 s and ends at 2.5 s", () => {
   const video = picture({ cost: 0.5, runs: [producing(0, 2)] });
   const audio = soundtrack({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5,
     input: copied({ rate: MB, headerBytes: 2 * MB }) });
@@ -140,7 +140,7 @@ test("a picture encoding while the soundtrack copies keeps the whole machine: 1 
   assert.deepEqual(timesOf(forecast, "audio").map(value => Math.round(value * 1000) / 1000), [2, 2.5]);
 });
 
-test("two new runs that copy on the one copy service share it: 2 MB each at 2 MB/s end at 2 s and the pieces at 3 s", { todo: "AC-1" }, () => {
+test("two new runs that copy on the one copy service share it: 2 MB each at 2 MB/s end at 2 s and the pieces at 3 s", () => {
   const forecast = forecastOf(scene([
     picture({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5, input: copied({ rate: 2 * MB }) }),
     soundtrack({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5, input: copied({ rate: 2 * MB }) })]));
@@ -150,7 +150,7 @@ test("two new runs that copy on the one copy service share it: 2 MB each at 2 MB
   near(stageOf(forecast, "audio").productionCompleteSeconds, 3);
 });
 
-test("two new runs that copy on two copy resources do not share: copies end at 1 s and the pieces at 2 s", { todo: "AC-1" }, () => {
+test("two new runs that copy on two copy resources do not share: copies end at 1 s and the pieces at 2 s", () => {
   const forecast = forecastOf(scene([
     picture({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5, input: copied({ rate: 2 * MB }) }),
     soundtrack({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5, input: copied({ rate: 2 * MB, resource: "another-disk" }) })]));
@@ -165,7 +165,7 @@ function tailOf(id, cost) {
   return trackOf(id, { pieces: Array(11).fill(1), cost, ready: [0] });
 }
 
-test("the tails of picture and soundtrack, 10 s of work each at costs 0.5 and 0.5, share the processor and end at 10 s", { todo: "AC-1" }, () => {
+test("the tails of picture and soundtrack, 10 s of work each at costs 0.5 and 0.5, share the processor and end at 10 s", () => {
   const sources = scene([tailOf("video", 0.5), tailOf("audio", 0.5)], { lookaheadSeconds: 1, reserveSeconds: 100 });
   for (const source of sources.sources) source.complete = true;
   const forecast = forecastOf(sources);
@@ -174,7 +174,7 @@ test("the tails of picture and soundtrack, 10 s of work each at costs 0.5 and 0.
 });
 
 // AC-2
-test("the soundtrack ends first and the picture takes the machine from then: 3 s and 1 s of work end at 2 s and 1 s", { todo: "AC-2" }, () => {
+test("the soundtrack ends first and the picture takes the machine from then: 3 s and 1 s of work end at 2 s and 1 s", () => {
   const forecast = forecastOf(scene([picture({ pieces: [3], cost: 0.5 }), soundtrack({ pieces: [1], cost: 0.5 })]));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1);
   near(stageOf(forecast, "video").productionCompleteSeconds, 2);
@@ -192,7 +192,7 @@ function memoryScene({ audio = {}, held = 6 * MB, allowed = 10 * MB } = {}) {
   { filmSeconds: 2, resources: { memory: { allowedBytes: allowed, heldBytes: held } } });
 }
 
-test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", { todo: "AC-2" }, () => {
+test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", () => {
   const forecast = forecastOf(memoryScene());
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").productionCompleteSeconds, 0.5, "the soundtrack's first piece: 1 s of work at 2x");
@@ -214,7 +214,7 @@ test("a packets run holds the input of the piece it writes and of the piece afte
   near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
 });
 
-test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", { todo: "AC-2" }, () => {
+test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", () => {
   // Allowance 10 MB, 5 MB held by `other`, the picture's run holds piece 0's input (4 MB): 1 MB free, so piece 1's input
   // (4 MB) waits. Piece 0 (1 s of film, 0.5 s of work) is made at 0.5 s, its input is released (5 MB free) and piece 1's
   // is taken then; piece 1 (4 s of film, 2 s of work) ends at 2.5 s, 1.5 s after the 1 s of media before it.
@@ -227,7 +227,7 @@ test("an input ahead that does not fit when its piece before starts is taken whe
   near(forecast.delaySeconds, 1.5, "a new run with its opening of 0.5 s would end piece 1 at 3 s and give 2 s");
 });
 
-test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", { todo: "AC-2" }, () => {
+test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", () => {
   const prepared = [{ start: 0, end: 2, copyRemainingSeconds: 0, heldBytes: 6 * MB }];
   const forecast = forecastOf(memoryScene({ audio: { runs: [], input: { ...packetRunFacts().input, copyResource: COPY, prepared } } }));
   const video = stageOf(forecast, "video");
@@ -235,7 +235,7 @@ test("a stretch the soundtrack holds as a prepared input releases its memory aft
   near(video.productionCompleteSeconds, 2.5);
 });
 
-test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", { todo: "AC-2" }, () => {
+test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", () => {
   const forecast = forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) })],
   { resources: { memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB } } }));
@@ -246,7 +246,7 @@ test("memory only an output outside the forecast holds is never released by the 
   assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
-test("a room that holds the first piece exactly admits it at once, and one byte less does not", { todo: "AC-2" }, () => {
+test("a room that holds the first piece exactly admits it at once, and one byte less does not", () => {
   const only = held => forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5,
     input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) })],
   { resources: { memory: { allowedBytes: 10 * MB, heldBytes: held } } }));
@@ -256,7 +256,7 @@ test("a room that holds the first piece exactly admits it at once, and one byte 
   assert.equal(only(5 * MB + 1).reason, "encoder-memory-release-unknown");
 });
 
-test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", { todo: "AC-2" }, () => {
+test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", () => {
   const forecast = forecastOf(scene([picture({ pieces: [1, 1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 3 * MB }) })],
   { resources: { memory: { allowedBytes: 4 * MB, heldBytes: 0 } } }));
@@ -266,7 +266,7 @@ test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece,
   near(forecast.delaySeconds, 2, "3 s with 1 s of media before it");
 });
 
-test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", { todo: "AC-2" }, () => {
+test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", () => {
   const pending = [{ start: 0, end: 1, minimumBytes: 3 * MB }];
   const fitted = forecastOf(scene([picture({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 3 * MB, pendingMemory: pending }) })],
@@ -289,7 +289,7 @@ function measuredScene({ scope, rate = 1.28, ...resources }) {
     { resources: { ...TOGETHER, ...resources } });
 }
 
-test("a rate measured with both running is used unchanged while both run, then the picture's cost takes over: 1 s and 1.64 s", { todo: "AC-3" }, () => {
+test("a rate measured with both running is used unchanged while both run, then the picture's cost takes over: 1 s and 1.64 s", () => {
   const forecast = forecastOf(measuredScene({ scope: ["audio", "video"] }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1, "1.28 s at 1.28x: no second penalty on a measured rate");
   near(stageOf(forecast, "video").productionCompleteSeconds, 1.64, "1.28 s at 1.28x, then 1.28 s alone at 1 / 0.5 = 2x");
@@ -297,13 +297,13 @@ test("a rate measured with both running is used unchanged while both run, then t
   assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
 });
 
-test("the order a scope is stated in does not matter", { todo: "AC-3" }, () => {
+test("the order a scope is stated in does not matter", () => {
   const forecast = forecastOf(measuredScene({ scope: ["video", "audio"] }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1);
   near(stageOf(forecast, "video").productionCompleteSeconds, 1.64);
 });
 
-test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", { todo: "AC-3" }, () => {
+test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", () => {
   const forecast = forecastOf(measuredScene({ scope: ["video"], rate: 3 }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1, "1 / (1.25 x (0.5 + 0.125)) = 1.28x, not 3x");
   near(stageOf(forecast, "video").productionCompleteSeconds, 1 + 1.28 / 3, "1.28 s done at 1 s; alone, the measured set, the other 1.28 s run at 3x");
@@ -311,7 +311,7 @@ test("a rate measured with the picture alone is not used while the soundtrack ru
   assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
 });
 
-test("a rate measured beside a background run is used while that run is the background, and the cost takes over after", { todo: "AC-3" }, () => {
+test("a rate measured beside a background run is used while that run is the background, and the cost takes over after", () => {
   const forecast = forecastOf(measuredScene({ scope: ["audio", "other", "video"],
     background: { outputs: ["other"], costSecondsPerSecond: 0.1 },
     by: { 1: { penalty: 1.25, measured: true }, 2: { penalty: 1.5, measured: true } } }));
@@ -330,7 +330,7 @@ function holdingPiece(id, options = {}) {
 }
 const arriving = (...ids) => Object.fromEntries(ids.map(id => [id, 0.5]));
 
-test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", { todo: "AC-2" }, () => {
+test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", () => {
   // The soundtrack's live run (pieces of 1 s at 2x) holds 6 MB of the 10 MB and gives them back at 1 s.
   const forecast = forecastOf(scene([
     holdingPiece("video", { cost: 0.5, open: 0.5, pieceBytes: 5 * MB, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB }) }),
@@ -342,7 +342,7 @@ test("the piece that holds the start says how long its run waited for memory: 0.
   near(forecast.holdingRun.memoryWaitSeconds, 0.5);
 });
 
-test("the piece that holds the start says it was made at the speed of the costs shared by the two running: 1x, intrinsic, 2 running", { todo: "AC-3" }, () => {
+test("the piece that holds the start says it was made at the speed of the costs shared by the two running: 1x, intrinsic, 2 running", () => {
   const forecast = forecastOf(scene([
     holdingPiece("video", { cost: 0.5, input: copied({ rate: 1e12, stretchBytes: 1000 }) }),
     holdingPiece("audio", { cost: 0.5, input: copied({ rate: 1e12, stretchBytes: 1000 }) })],
@@ -354,7 +354,7 @@ test("the piece that holds the start says it was made at the speed of the costs 
   assert.equal(forecast.holdingRun.runningOutputs, 2);
 });
 
-test("the piece that holds the start says it was made at the measured rate where the running set is its scope: 1x, effective, 1 running, not the 2x of its cost", { todo: "AC-3" }, () => {
+test("the piece that holds the start says it was made at the measured rate where the running set is its scope: 1x, effective, 1 running, not the 2x of its cost", () => {
   const forecast = forecastOf(scene([
     holdingPiece("video", { cost: 0.5, rate: 1, scope: ["video"], input: copied({ rate: 1e12, stretchBytes: 1000 }) })],
   { reserveSeconds: 1, arrivals: arriving("video") }));
@@ -366,7 +366,7 @@ test("the piece that holds the start says it was made at the measured rate where
 });
 
 // AC-4
-test("a soundtrack with no cost and no rate in scope names the processor's intrinsic cost and the track", { todo: "AC-4" }, () => {
+test("a soundtrack with no cost and no rate in scope names the processor's intrinsic cost and the track", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 }), soundtrack({ cost: null })]));
   assert.equal(forecast.reason, "processor-cost-unavailable");
   assert.equal(forecast.delaySeconds, null);
@@ -375,7 +375,7 @@ test("a soundtrack with no cost and no rate in scope names the processor's intri
   assert.equal(forecast.unavailableResource.trackId, "audio");
 });
 
-test("a background run with no cost names it and its outputs", { todo: "AC-4" }, () => {
+test("a background run with no cost names it and its outputs", () => {
   const forecast = forecastOf(scene([picture({ cost: 0.5 })],
     { resources: { background: { outputs: ["other"], costSecondsPerSecond: null } } }));
   assert.equal(forecast.reason, "processor-cost-unavailable");
@@ -384,7 +384,7 @@ test("a background run with no cost names it and its outputs", { todo: "AC-4" },
   assert.deepEqual(forecast.unavailableResource.outputs, ["other"]);
 });
 
-test("two copies that overlap, one with no copy resource, name the missing identity", { todo: "AC-4" }, () => {
+test("two copies that overlap, one with no copy resource, name the missing identity", () => {
   const nameless = copied({ rate: 2 * MB });
   delete nameless.copyResource;
   const forecast = forecastOf(scene([
@@ -394,7 +394,7 @@ test("two copies that overlap, one with no copy resource, name the missing ident
   assert.equal(forecast.unavailableResource.term, "resource-identity");
 });
 
-test("a forecast input with no resource facts is unavailable, not a free machine", { todo: "AC-4" }, () => {
+test("a forecast input with no resource facts is unavailable, not a free machine", () => {
   const input = scene([picture({ cost: 0.5 })]);
   delete input.resources;
   const forecast = forecastOf(input);

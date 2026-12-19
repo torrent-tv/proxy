@@ -56,6 +56,7 @@
  * @property {any} [granted] - What an admission was granted.
  * @property {"effective" | "intrinsic" | "both" | null} [model] - How the processor served a processor stage.
  * @property {number | null} [running] - How many entries the running set had in the stage's last interval.
+ * @property {number[]} [branches] - When each branch of an `all` completed, in its order.
  */
 
 /** Relative tolerance for a work stage completing at an event computed from another. */
@@ -145,21 +146,28 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     }
     retrying = false;
   };
+  // Whether a stage has completed by `t`, noting when it first has: every
+  // active stage is asked at every event, so that is when it completed.
   const complete = node => {
+    if (node.doneAt !== undefined) return true;
+    let done;
     switch (node.kind) {
-      case "until": return node.at <= t;
-      case "delay": return node.end <= t;
-      case "work": return node.remaining <= 0 || t === Number.POSITIVE_INFINITY;
-      case "admit": return node.granted;
-      case "release": return true;
-      case "after": return byId.get(node.chain).done;
-      case "all": return node.children.every(complete);
-      default: return false;
+      case "until": done = node.at <= t; break;
+      case "delay": done = node.end <= t; break;
+      case "work": done = node.remaining <= 0 || t === Number.POSITIVE_INFINITY; break;
+      case "admit": done = node.granted; break;
+      case "release": done = true; break;
+      case "after": done = byId.get(node.chain).done; break;
+      case "all": done = node.children.reduce((all, child) => complete(child) && all, true); break;
+      default: done = false;
     }
+    if (done) node.doneAt = t;
+    return done;
   };
   const resultOf = node => {
     const work = node.kind === "work" ? node : null;
     return { at: t, ...(node.kind === "admit" ? { granted: node.value } : {}),
+      ...(node.kind === "all" ? { branches: node.children.map(child => child.doneAt) } : {}),
       ...(work && work.resource === "processor" ? { model: modelOf(work.models), running: work.running } : {}) };
   };
   // Run every chain to the stage it waits on at time `t`.

@@ -200,7 +200,7 @@ function seekToleranceForecast(requestedSegment) {
 }
 
 test("a fragment ending within the seek tolerance of the position is not the one asked for: the fragment containing it is",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = seekToleranceForecast(1);
     assert.notEqual(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.demand.jobs.released, 1);
@@ -208,7 +208,7 @@ test("a fragment ending within the seek tolerance of the position is not the one
   });
 
 test("a request for the fragment that ended within the seek tolerance is not the required one",
-  { todo: "AC-1" }, () => {
+  () => {
     const forecast = seekToleranceForecast(0);
     assert.equal(forecast.reason, "request-release-unavailable");
     assert.equal(forecast.unavailableDemand.segment, 1);
@@ -235,7 +235,7 @@ function tailForecast({ requested, held = [], clockOffsetSeconds = 0, durationSe
 }
 
 test("tail pieces with fractional bounds longer than any other time of the forecast are read without throwing",
-  { todo: "AC-1" }, () => {
+  () => {
     for (const durationSeconds of [5413.376, 5413]) {
       const forecast = tailForecast({ requested: 0, durationSeconds });
       assert.equal(typeof forecast.reason, "string", `duration ${durationSeconds}`);
@@ -245,7 +245,7 @@ test("tail pieces with fractional bounds longer than any other time of the forec
   });
 
 test("a tail piece is the required fragment when the near window is held, read on the page's clock",
-  { todo: "AC-1" }, () => {
+  () => {
     // The page holds 0.5 to 124.5 s: the player placed the film 0.5 s late, so piece 30 (120 to 124.5 s by its
     // nominal bounds) lies at 120.5 to 125 s and is not held; read without the clock it would be.
     const forecast = tailForecast({ requested: 30, held: [{ start: 0.5, end: 124.5 }], clockOffsetSeconds: 0.5 });
@@ -413,7 +413,7 @@ test("a forward limit of 300 s past a 120 s near window merges the tail up to 30
   });
 
 test("the merge edge and the gating edge are counted from the position, not from the start of the film",
-  { todo: "AC-1" }, () => {
+  () => {
     const merged = predictPlaybackReadiness(film(300, 40)).demand;
     assert.equal(merged.tail.mergedUntilSeconds, 340);
     assert.equal(merged.tail.gatedFromSeconds, 340);

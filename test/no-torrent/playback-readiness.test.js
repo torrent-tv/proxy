@@ -709,7 +709,7 @@ test("accepts a first delivered range within the browser's seek-start tolerance"
     "a real gap beyond the 250 ms seek-start tolerance remains a refusal");
 });
 
-test("prices an unread segment just before the seek target within the player's seek tolerance", { todo: "AC-1" }, () => {
+test("prices an unread segment just before the seek target within the player's seek tolerance", () => {
   const state = input({ positionSeconds: 8.033, durationSeconds: 16, bufferedAheadSeconds: 0,
     reserveSeconds: 0, lookaheadSeconds: 8 });
   const segments = [0, 1, 2, 3].map(index => ({

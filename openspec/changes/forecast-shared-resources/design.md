@@ -320,11 +320,14 @@ resume their generators at the event time; retry waiting admissions in
       before the first piece whose addition makes the stretch's memory exceed
       `room`; memory of a stretch = `split.headerBytes + split.deferredBytes`
       (`original-copy`), 0 (`original-file`), the piece's `copyBytes`
-      (`packets`, per piece, assumption A3). The first piece alone over `room`
+      (`packets`, per piece, fact A3). The first piece alone over `room`
       → null (wait). Then `work(copy, headerBytes)`, then
       `all([delay(openSeconds), work(copy, deferredBytes)])`.
    5. each piece: `until(sourceArrivalAt)`, `work(processor, encodeWork)`;
-      `packets` admits before and releases after it; after the last piece of a
+      `packets` admits a piece's input before it and releases it after it, and
+      admits the next piece's input when the piece starts, if the run reaches
+      that piece (A3: the input ahead is prepared while a piece is written), so
+      a packets run holds at most two pieces' inputs; after the last piece of a
       stretch, `release(stretch memory)`.
    6. after the near window, the tail: the runs of `tailRunsCost` (`:1784–1850`)
       as `work(copy, header)` then `all([delay(open), work(copy, deferred)])`
@@ -381,11 +384,12 @@ new reasons. A `patch` changeset in `.changeset/`.
    to the last piece is the encoder's buffer. Settled by the `encode input
    storage of run` line (`EncodeRuns.js:1371`) against the last piece's
    `published` line of the same run.
-3. A3 A packets run reserves one piece's bytes per input and releases them
-   after writing it. The implementer reads `services/encode/next-packet-input.js`
-   and `AdmittedInput.writeAdmittedInput` (`:112–168`) before §4.7.4 and
-   reports on the issue if an input is not one piece; until then the per-piece
-   model stands as an assumption.
+3. A3 Fact, read by the implementer on 2026-12-19: an input is one piece and
+   is released once its bytes are written (`AdmittedInput.writeAdmittedInput`),
+   but `nextPacketInputs` (`services/encode/next-packet-input.js`, `begin`)
+   takes the next piece's input as soon as a piece is taken. A packets run
+   therefore holds the input of the piece it writes and of the piece after it,
+   and §4.7.5 schedules both.
 4. A4 Memory held outside the forecast's tracks, and background runs, continue
    through the horizon. The forecast cannot see their end; an admission that
    only their release could give is `encoder-memory-release-unknown`, not a

@@ -81,7 +81,7 @@ const first = forecast => forecast.firstRequiredStages[0];
 const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-3, `${message ?? ""} ${actual} against ${expected}`);
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
-test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", { todo: "AC-5" }, async t => {
+test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
   const forecast = await pollForecast(t, { arrival: 2, open: 5 });
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(forecast.delaySeconds, 8, "the piece is made at 8 s: admitted at 2, opened by 7, worked until 8");
@@ -219,7 +219,7 @@ test("a prepared packets input covers every later piece: one run, one opening", 
   assert.equal(forecast.delaySeconds < bounded.delaySeconds, true);
 });
 
-test("a prepared packets input the host states with no end is forecast as the same input over every piece", { todo: "AC-5" }, async t => {
+test("a prepared packets input the host states with no end is forecast as the same input over every piece", async t => {
   const stated = await pollForecast(t, { segments: 2, open: 5,
     input: admission({ prepared: [{ from: 0, to: null, copyRemainingMs: 0 }] }) });
   const over = await pollForecast(t, { segments: 2, open: 5,
@@ -406,19 +406,19 @@ test("the unavailable piece is named by its own index", () => {
 });
 
 // The manager's side: what the viewer's runs, clocks and input become for the forecast.
-test("a starting run stopped for 1 s of its 3 s has 3 s of opening left, not 2 s", { todo: "AC-5" }, async t => {
+test("a starting run stopped for 1 s of its 3 s has 3 s of opening left, not 2 s", async t => {
   const forecast = await pollForecast(t, { open: 5,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, stoppedMs: 1000 })] });
   near(forecast.delaySeconds, 4, "started at 3 s, made at 4 s");
 });
 
-test("a starting run whose reads waited 2 s for its copy has 3 s of opening left", { todo: "AC-5" }, async t => {
+test("a starting run whose reads waited 2 s for its copy has 3 s of opening left", async t => {
   const forecast = await pollForecast(t, { open: 5, arrival: 2,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 4000, waitedMs: 2000 })] });
   near(forecast.delaySeconds, 4, "opening ends at 3 s, input is here at 2 s: made at 4 s");
 });
 
-test("a prepared stretch's copy left, in milliseconds, is charged in seconds beside the opening", { todo: "AC-5" }, async t => {
+test("a prepared stretch's copy left, in milliseconds, is charged in seconds beside the opening", async t => {
   const forecast = await pollForecast(t, { open: 5, input: admission({ path: "original-copy",
     copyBytesPerSecond: MB, stretchBytes: 4 * MB, prepared: [{ from: 0, to: 0, copyRemainingMs: 6000 }] }) });
   near(forecast.delaySeconds, 7, "started at 6 s, made at 7 s");
@@ -453,7 +453,7 @@ test("an output with no resolved input is an unknown input path to the viewer's 
   assert.equal(forecast.reason, "encoder-input-path-unknown");
 });
 
-test("a producing run is charged no opening whatever its clock says", { todo: "AC-5" }, async t => {
+test("a producing run is charged no opening whatever its clock says", async t => {
   const forecast = await pollForecast(t, { open: 5,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 1000, state: "PRODUCING", processedSeconds: 0.5 })] });
   near(forecast.delaySeconds, 0.5, "the rest of its piece");
@@ -471,20 +471,20 @@ test("a prepared stretch with no measured copy rate has an unknown copy left, no
   assert.equal(forecast.reason, "copy-service-unavailable");
 });
 
-test("a starting run with no rate reading yet is charged what remains of its opening", { todo: "AC-5" }, async t => {
+test("a starting run with no rate reading yet is charged what remains of its opening", async t => {
   const forecast = await pollForecast(t, { open: 5, measured: false,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, captured: false })] });
   near(forecast.delaySeconds, 3, "the run opens at 2 s (5 s less the 3 s it has had), then 1 s of work; a new run would make it 6 s");
 });
 
-test("a starting run with a reading is charged the same remaining opening", { todo: "AC-5" }, async t => {
+test("a starting run with a reading is charged the same remaining opening", async t => {
   const forecast = await pollForecast(t, { open: 5, measured: true,
     runs: [liveRun({ from: 0, to: 0, startedAgoMs: 3000, captured: true })] });
   near(forecast.delaySeconds, 3, "the capture of the rate does not change what remains of the opening");
 });
 
 // AC-L: what the log says.
-test("the holding line names the run's state, admission, header copy, opening and stretch copy", { todo: "AC-5" }, async t => {
+test("the holding line names the run's state, admission, header copy, opening and stretch copy", async t => {
   const lines = [];
   const forecast = await pollForecast(t, { lines, segments: 2, segmentBytes: 4 * MB, arrival: 2, open: 5,
     input: admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB, stretchBytes: 4 * MB }) });
@@ -493,7 +493,7 @@ test("the holding line names the run's state, admission, header copy, opening an
   assert.ok(held?.includes("run new admitted at 9.00s, header copy 1.00s, open 5.00s, stretch copy 4.00s"), held);
 });
 
-test("the holding line is said for a production hold only", { todo: "AC-5" }, async t => {
+test("the holding line is said for a production hold only", async t => {
   const lines = [];
   const forecast = await pollForecast(t, { lines, arrival: 2 });
   assert.equal(forecast.holdingBy.kind, "delivery");

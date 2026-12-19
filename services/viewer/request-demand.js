@@ -39,6 +39,12 @@ const plain = value => value !== null && typeof value === "object" && !Array.isA
 const finiteAtLeastZero = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
+/** What the page left out of its lists for want of room, or null when it does not say so as a count and a flag. */
+function cutOf(value) {
+  return plain(value) && count(value.open) && count(value.closed) && typeof value.identity === "boolean"
+    ? { open: value.open, closed: value.closed, identity: value.identity } : null;
+}
+
 /**
  * A segment's size in bytes, or 0 when it is not known.
  *
@@ -84,7 +90,9 @@ function requestsOf(list, closed) {
  * path and attempt. An unknown stream state is `OTHER`.
  *
  * `link` is null for a request the page's ledger has recorded before it chose
- * a channel; the schedule does not read it.
+ * a channel; the schedule does not read it. `cut` is what the page left out of
+ * its lists for want of room (entries dropped from `open` and from `closed`, and
+ * whether an `id` could repeat); a report that does not state it is malformed.
  *
  * @param {unknown} value
  * @returns {object | null} The kept snapshot, `{ available: false, reason }`
@@ -94,7 +102,7 @@ export function requestDemandSnapshot(value) {
   if (!plain(value)) return null;
   if (value.available === false) return PAGE_REASONS.has(value.reason) ? { available: false, reason: value.reason } : null;
   if (value.available !== true || typeof value.epoch !== "string" || value.epoch.length === 0 ||
-      value.epoch.length > MAX_ID_LENGTH || !Number.isFinite(value.snapshotAt) || typeof value.truncated !== "boolean" ||
+      value.epoch.length > MAX_ID_LENGTH || !Number.isFinite(value.snapshotAt) || cutOf(value.cut) === null ||
       !(value.forwardLimitSeconds === null || Number.isFinite(value.forwardLimitSeconds) && value.forwardLimitSeconds > 0) ||
       !plain(value.streams)) return null;
   const video = streamOf(value.streams.video);
@@ -103,8 +111,7 @@ export function requestDemandSnapshot(value) {
   const closed = requestsOf(value.closed, true);
   if (video === undefined || audio === undefined || !open || !closed) return null;
   return { available: true, epoch: value.epoch, snapshotAt: value.snapshotAt,
-    forwardLimitSeconds: value.forwardLimitSeconds, streams: { video, audio }, open, closed,
-    truncated: value.truncated };
+    forwardLimitSeconds: value.forwardLimitSeconds, streams: { video, audio }, open, closed, cut: cutOf(value.cut) };
 }
 
 /** The segment names of an output that states none of its own (production passes `output.segmentFormat`; the grammar's owner is the format). */
@@ -193,22 +200,88 @@ function contiguousForward(ranges, position) {
 
 const held = (ranges, segment) => ranges.some(range => range.start <= segment.startSeconds && range.end >= segment.endSeconds);
 
+/** Whether a request of viewing `value` is of the current viewing: an earlier viewing's is competing demand. */
+const currentViewing = (value, generation) => value === null || !Number.isSafeInteger(generation) || value >= generation;
+
+/** The stream states in which the page's loader has a fragment (`sn`) it is loading or has received. */
+const LOADING_STATES = new Set(["FRAG_LOADING", "PARSING", "PARSED"]);
+
 /**
- * The next fragment the track's stream asks for. The forecast always states it as `requiredIndex`: the first
- * piece, other than one ending within the player's seek tolerance of the position, that its own test of what
- * the page holds does not count as held (`pieceHeld` of `playback-readiness.js`:
- * the piece's served ranges against the page's ranges read with the report's error and the seek tolerance),
- * because a fragment's served timestamps differ from its nominal boundaries. A caller that states none (the
- * unit tests of this module) gets the first fragment that ends after the position and that the page's ranges
- * contain, compared with the nominal bounds in the playlist's own seconds.
+ * The fragment each track's stream loads next, and who says so (design, section 5, "Who owns k"). The page's
+ * loader owns it whenever the page names a fragment: the index of the stream's open media request of the
+ * current viewing, else the `sn` of a stream that is `FRAG_LOADING`, `PARSING` or `PARSED`. The forecast's held
+ * test (`heldTestIndex` of the track) names it only for a stream the page names none for. When the open request
+ * and a `FRAG_LOADING` stream's `sn` name different fragments the page contradicts itself and neither is chosen.
+ *
+ * @param {object} input
+ * @param {object | undefined} input.report - The viewer's `requestDemand` as {@link requestDemandSnapshot} kept it;
+ *   one that is not available names nothing, so the held test's reading stands.
+ * @param {Array<{ outputIndex?: number, sessionId: string, audioTrackIndex?: number | null, segmentFormat?: object,
+ *   heldTestIndex?: number | null }>} input.tracks - The tracks as {@link demandJobsOf} reads them.
+ * @param {number | null} [input.generation] - The viewer's current viewing.
+ * @returns {Array<{ index: number | null, source: "page" | "held-test", state: string | null, sn: number | null,
+ *   openIndex: number | null } | { unavailable: { detail: "loader-disagrees", pageSn: number, openIndex: number,
+ *   state: string, sn: number } }>} One entry per track.
+ */
+export function loaderFragmentOf({ report, tracks = [], generation = null } = {}) {
+  const usable = report?.available === true;
+  const outputs = tracks.map(({ sessionId, audioTrackIndex, segmentFormat }) => ({ sessionId, audioTrackIndex, segmentFormat }));
+  const paths = usable && Array.isArray(report.open) ? report.open.map(request => demandOfPath(request.path, outputs)) : [];
+  return tracks.map((track, trackIndex) => {
+    const stream = usable ? report.streams?.[STREAM_NAMES[track.outputIndex ?? trackIndex] ?? "audio"] ?? null : null;
+    const state = stream?.state ?? null;
+    const sn = stream?.sn ?? null;
+    const asked = paths.find(path => path?.trackIndex === trackIndex && path.kind === "media" &&
+      currentViewing(path.generation, generation));
+    const openIndex = asked ? asked.index : null;
+    const said = { state, sn, openIndex };
+    if (openIndex !== null) {
+      return state === "FRAG_LOADING" && sn !== null && sn !== openIndex
+        ? { unavailable: { detail: "loader-disagrees", pageSn: sn, openIndex, state, sn } }
+        : { index: openIndex, source: "page", ...said };
+    }
+    return sn !== null && LOADING_STATES.has(state) ? { index: sn, source: "page", ...said }
+      : { index: track.heldTestIndex ?? null, source: "held-test", ...said };
+  });
+}
+
+/**
+ * The next fragment the track's stream asks for: the page's loader's (`loader`, from {@link loaderFragmentOf}),
+ * else the forecast's held-test reading. The forecast always states that as `heldTestIndex`: the first piece,
+ * other than one ending within the player's seek tolerance of the position, that its own test of what the page
+ * holds does not count as held (`pieceHeld` of `playback-readiness.js`: the piece's served ranges against the
+ * page's ranges read with the report's error and the seek tolerance), because a fragment's served timestamps
+ * differ from its nominal boundaries. A caller that states neither (the unit tests of this module) gets the first
+ * fragment that ends after the position and that the page's ranges contain, compared with the nominal bounds in
+ * the playlist's own seconds.
  */
 function requiredOf(track, positionSeconds) {
   const segments = Array.isArray(track.segments) ? track.segments : [];
-  if (track.requiredIndex !== undefined) {
-    return track.requiredIndex === null ? null : segments.find(segment => segment.index === track.requiredIndex) ?? null;
+  const named = track.loader ? track.loader.index : track.heldTestIndex;
+  if (named !== undefined) {
+    return named === null ? null : segments.find(segment => segment.index === named) ?? null;
   }
   const ranges = Array.isArray(track.clientRanges) ? track.clientRanges : [];
   return segments.find(segment => segment.endSeconds > positionSeconds && !held(ranges, segment)) ?? null;
+}
+
+/**
+ * The jobs numbered in the order the page released them. The link serves, of the jobs eligible together, the one
+ * with the lowest `order`; a release before the report is eligible at 0 whatever its age, so the age must be in
+ * `order`: the link serves the earliest released request when it becomes free. A job with no reported release
+ * (`chained`, `now`, `dependency`, `gated`) comes after the released ones, and ties keep the order given, so
+ * the jobs of one stream keep theirs.
+ *
+ * @param {Array<{ release: { kind: string, at?: number }, order: number }>} jobs
+ * @returns {object[]} The same jobs, sorted, each with its new `order`.
+ */
+export function inReleaseOrder(jobs) {
+  const releasedAt = job => job.release.kind === "released" ? job.release.at : Number.POSITIVE_INFINITY;
+  const given = new Map(jobs.map((job, index) => [job, index]));
+  jobs.sort((left, right) => releasedAt(left) === releasedAt(right) ? given.get(left) - given.get(right)
+    : releasedAt(left) < releasedAt(right) ? -1 : 1);
+  jobs.forEach((job, order) => { job.order = order; });
+  return jobs;
 }
 
 /** A fragment's size in bits and whether it is the file's own figure; null when neither it nor a rate is known. */
@@ -243,11 +316,14 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  *   playlistBytes: number | null, segmentSizesBytes: Map<number, number> | object,
  *   segments: Array<{ index: number, startSeconds: number, endSeconds: number }>,
  *   clientRanges?: Array<{ start: number, end: number }> | null, bitsPerMediaSecond?: number,
- *   requiredIndex?: number | null, forwardSeconds?: number }>} input.tracks - `requiredIndex` is the index of the
- *   fragment the stream asks for next (null: none) in the forecast's own reading; `forwardSeconds` is what the
- *   page holds ahead without a gap, when the caller reads it in exact time. Without them both are read from
- *   `clientRanges`. `outputIndex` 0 is the
- *   picture's stream, 1 the soundtrack's; absent, the track's position.
+ *   loader?: ReturnType<typeof loaderFragmentOf>[number], heldTestIndex?: number | null,
+ *   forwardSeconds?: number }>} input.tracks - `loader` is what {@link loaderFragmentOf} said of the track: the
+ *   fragment the stream asks for next, named by the page or by the held test. `heldTestIndex` is the index of
+ *   the fragment the forecast's own test of what the page holds names (null: none); without a `loader` it is the
+ *   fragment taken, and it is said beside every release that cannot be placed. `forwardSeconds` is what the page
+ *   holds ahead without a gap, when the caller reads it in exact time. Without `loader` and `heldTestIndex` the
+ *   fragment and `forwardSeconds` are read from `clientRanges`. `outputIndex` 0 is the picture's stream, 1 the
+ *   soundtrack's; absent, the track's position.
  * @param {number} input.positionSeconds
  * @param {number | null} [input.generation] - The viewer's current viewing.
  * @param {number} [input.receivedAtAgeMs] - How long ago the proxy received the report.
@@ -258,31 +334,46 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
 export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0, generation = null,
   receivedAtAgeMs = 0 } = {}) {
   const unmodeled = [UNMODELED_CONTROL];
-  const summary = { futureDemand: [], unmodeled, init: [], jobs: jobCountsOf([], 0) };
+  const summary = { futureDemand: [], unmodeled, init: [], jobs: jobCountsOf([], 0), report: null, overlap: [] };
   const unavailable = (reason, detail = {}) => ({ jobs: [], streams: [], unmodeled, summary,
     unavailable: { reason, ...detail } });
   if (!report || report.available !== true) return unavailable("request-demand-unavailable");
   const open = Array.isArray(report.open) ? report.open : [];
   const closed = Array.isArray(report.closed) ? report.closed : [];
-  if (report.truncated === true || capture?.epoch !== report.epoch) {
-    return unavailable("request-demand-invalid", { detail: report.truncated === true ? "truncated" : "capture-epoch-mismatch" });
-  }
+  const cut = report.cut;
+  summary.report = { open: open.length, closed: closed.length, cut: { ...cut } };
+  // The page says what it left out per list. A cut of `open` may hide a live request and a cut of the identity map
+  // may repeat an `id`; a cut of `closed` is history trimmed, which can only remove a size (design, "What a cut means").
+  if (cut.open > 0) return unavailable("request-demand-invalid", { detail: "open-cut", entries: open.length, cut: cut.open });
+  if (cut.identity) return unavailable("request-demand-invalid", { detail: "identity-cut" });
+  if (capture?.epoch !== report.epoch) return unavailable("request-demand-invalid", { detail: "capture-epoch-mismatch" });
   const ids = new Set();
-  const routes = new Set();
   for (const request of [...open, ...closed]) {
     if (ids.has(request.id)) return unavailable("request-demand-invalid", { detail: "duplicate-id", id: request.id });
     ids.add(request.id);
   }
-  for (const request of open) {
-    const route = `${request.method} ${request.path}`;
-    if (routes.has(route)) return unavailable("request-demand-invalid", { detail: "open-route-twice", id: request.id });
-    routes.add(route);
-  }
 
   const outputs = tracks.map(({ sessionId, audioTrackIndex, segmentFormat }) => ({ sessionId, audioTrackIndex, segmentFormat }));
   const requests = open.map(request => ({ request, path: demandOfPath(request.path, outputs) }));
+  // Two open requests of one method and path: a media, init or playlist request is made again only after the
+  // earlier attempt ended, so two open are a capture that contradicts itself; the page's independent loops make
+  // two control, probe or other requests at once, each its own job (design, section 14, D3).
+  const openByRoute = new Map();
+  for (const { request, path } of requests) {
+    const route = `${request.method} ${request.path}`;
+    const kind = path?.kind ?? "other";
+    const seen = openByRoute.get(route);
+    if (!seen) {
+      openByRoute.set(route, { kind, open: 1 });
+    } else if (kind === "control" || kind === "probe" || kind === "other") {
+      seen.open += 1;
+    } else {
+      return unavailable("request-demand-invalid", { detail: "open-route-twice", id: request.id });
+    }
+  }
+  summary.overlap = [...openByRoute].filter(([, row]) => row.open > 1).map(([route, { kind, open: count }]) =>
+    ({ kind, route, open: count }));
   const releaseAt = ageMs => 0 - (ageMs + Math.max(0, receivedAtAgeMs)) / 1000;
-  const currentViewing = value => value === null || !Number.isSafeInteger(generation) || value >= generation;
   const claimed = new Set();
   const jobs = [];
   const streams = [];
@@ -293,6 +384,10 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     const track = tracks[trackIndex];
     const name = STREAM_NAMES[track.outputIndex ?? trackIndex] ?? "audio";
     const stream = report.streams?.[name] ?? null;
+    const heldTest = track.heldTestIndex === undefined ? {} : { heldTestIndex: track.heldTestIndex };
+    if (track.loader?.unavailable) {
+      return unavailable("request-release-unavailable", { track: track.id, ...track.loader.unavailable, ...heldTest });
+    }
     const required = requiredOf(track, positionSeconds);
     const facts = track.initFacts ?? null;
     if (facts) {
@@ -302,10 +397,19 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     const fact = { track: track.id, stream: name, state: stream?.state ?? null, sn: stream?.sn ?? null,
       required: required?.index ?? null, class: "none" };
     streams.push(fact);
-    if (!required) continue;
+    if (!required) {
+      // A fragment the page names that the playlist does not list cannot be sized or placed: said, never skipped.
+      if (track.loader && Number.isInteger(track.loader.index)) {
+        return unavailable("request-release-unavailable", { track: track.id, state: stream?.state ?? null,
+          sn: stream?.sn ?? null, segment: track.loader.index, detail: "loader-fragment-unknown", ...heldTest });
+      }
+      continue;
+    }
     const named = { track: track.id, state: stream?.state ?? null, segment: required.index };
+    // What the page and the held test said, beside a release that cannot be placed: the line says which stopped it.
+    const releaseNamed = { ...named, sn: stream?.sn ?? null, openIndex: track.loader?.openIndex ?? null, ...heldTest };
     const mine = requests.filter(({ path }) => path?.trackIndex === trackIndex);
-    const media = mine.filter(({ path }) => path.kind === "media" && currentViewing(path.generation));
+    const media = mine.filter(({ path }) => path.kind === "media" && currentViewing(path.generation, generation));
     if (media.length > 1) {
       return unavailable("request-demand-invalid", { detail: "two-media-open-on-stream", track: track.id });
     }
@@ -320,13 +424,13 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     let requestId = null;
     const [asked] = media;
     if (asked) {
-      if (asked.path.index !== required.index) return unavailable("request-release-unavailable", named);
+      if (asked.path.index !== required.index) return unavailable("request-release-unavailable", releaseNamed);
       claimed.add(asked.request.id);
       requestId = asked.request.id;
       received = asked.request.receivedBytes;
       release = { kind: "released", at: releaseAt(asked.request.releasedAgeMs) };
     } else if (!stream) {
-      return unavailable("request-release-unavailable", named);
+      return unavailable("request-release-unavailable", releaseNamed);
     } else if (stream.state === "FRAG_LOADING" && stream.sn === required.index && stream.releasedAgeMs !== null) {
       release = { kind: "released", at: releaseAt(stream.releasedAgeMs) };
     } else if ((stream.state === "PARSING" || stream.state === "PARSED") && stream.sn === required.index) {
@@ -354,7 +458,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
         linkId: LINK_ID, link: playlist.request.link };
       release = { kind: "dependency", after: waitsFor.id };
     } else {
-      return unavailable("request-release-unavailable", named);
+      return unavailable("request-release-unavailable", releaseNamed);
     }
     fact.class = delivered ? "completed" : release.kind;
     if (release.kind === "gated") {
@@ -402,6 +506,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     const track = tracks[path?.trackIndex ?? -1] ?? null;
     let bits = null;
     let exact = true;
+    let fromClosed = false;
     if (kind === "media" && track) {
       const segment = (track.segments ?? []).find(candidate => candidate.index === path.index);
       const known = segment ? fragmentBitsOf(track, segment) : null;
@@ -422,9 +527,13 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       // 0 bytes is a measured size: net-report, seek and release answer 204.
       bits = newest ? newest.receivedBytes * 8 : null;
       exact = false;
+      fromClosed = true;
     }
     const named = { id: request.id, kind, track: track?.id ?? null };
-    if (bits === null) return unavailable("competing-demand-size-unavailable", named);
+    // The record this size was to come from may be one the page cut from its `closed` list: said, so the line says why.
+    if (bits === null) {
+      return unavailable("competing-demand-size-unavailable", { ...named, ...(fromClosed && cut.closed > 0 ? { closedCut: cut.closed } : {}) });
+    }
     if (exact && request.receivedBytes * 8 > bits) return unavailable("request-demand-inconsistent", named);
     const remaining = Math.max(0, bits - request.receivedBytes * 8);
     competing.push({ id: request.id, kind, stream: null, track: track?.id ?? null, segment: path?.index ?? null,
@@ -433,7 +542,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
   }
 
   jobs.push(...competing, ...trackJobs);
-  jobs.forEach((job, order) => { job.order = order; });
+  inReleaseOrder(jobs);
   summary.jobs = jobCountsOf(jobs, open.length);
   summary.jobs.gated += gated;
   return { jobs, streams, unmodeled, unavailable: null, summary };

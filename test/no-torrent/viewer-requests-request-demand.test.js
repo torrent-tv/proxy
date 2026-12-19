@@ -106,7 +106,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   return { poll, viewer, readinessLines, session };
 }
 
-test("the page's report and the proxy's retained init reach the forecast: the demand names both", { todo: "AC-5" }, async t => {
+test("the page's report and the proxy's retained init reach the forecast: the demand names both", async t => {
   const { poll } = scenario(t, { demand: released() });
   const readiness = await poll();
   assert.notEqual(readiness.reason, "request-demand-unavailable");
@@ -122,7 +122,7 @@ test("a viewer whose page sent no request demand gets a forecast unavailable as 
     assert.equal(readiness.delaySeconds, null);
   });
 
-test("an output whose init does not exist yet reaches the forecast as an init of unknown size", { todo: "AC-5" }, async t => {
+test("an output whose init does not exist yet reaches the forecast as an init of unknown size", async t => {
   const { poll, session } = scenario(t, { demand: released(), init: null });
   const readiness = await poll();
   assert.equal(readiness.reason, "init-size-unavailable");
@@ -131,7 +131,7 @@ test("an output whose init does not exist yet reaches the forecast as an init of
     "the alternative is the output's own");
 });
 
-test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000 bytes are 10 s on a 1 Mbps link, and the first fragment starts after them", { todo: "AC-5" },
+test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000 bytes are 10 s on a 1 Mbps link, and the first fragment starts after them",
   async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
@@ -146,7 +146,7 @@ test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000
     assert.ok(large > small + 1, `${large} against ${small}`);
   });
 
-test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist", { todo: "AC-5" },
+test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist",
   async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
@@ -155,7 +155,7 @@ test("an output that serves ffmpeg's own playlist file has a playlist of unknown
     assert.equal(readiness.delaySeconds, null);
   });
 
-test("the readiness line carries the demand, and is written again when the demand changes though its reason does not", { todo: "AC-5" },
+test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",
   async t => {
     const { poll, viewer, readinessLines } = scenario(t, { demand: released(1) });
     await poll();
@@ -171,7 +171,7 @@ test("the readiness line carries the demand, and is written again when the deman
     assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
   });
 
-test("the readiness line names the lists' sizes and cut, the fragment taken for the stream with who named it, and the overlap", { todo: "AC-8" },
+test("the readiness line names the lists' sizes and cut, the fragment taken for the stream with who named it, and the overlap",
   async t => {
     const { poll, readinessLines } = scenario(t, { demand: released() });
     await poll();
@@ -182,7 +182,7 @@ test("the readiness line names the lists' sizes and cut, the fragment taken for 
     assert.deepEqual(demand.overlap, []);
   });
 
-test("the readiness line is written again when the page's cut changes though nothing else does", { todo: "AC-8" }, async t => {
+test("the readiness line is written again when the page's cut changes though nothing else does", async t => {
   const { poll, viewer, readinessLines } = scenario(t, { demand: released() });
   await poll();
   assert.equal(readinessLines().length, 1);
@@ -195,7 +195,7 @@ test("the readiness line is written again when the page's cut changes though not
   assert.equal(readinessLines().length, 2, "the same cut, the same line");
 });
 
-test("the readiness line is written again when the held test's fragment of an idle stream changes though the page's report does not", { todo: "AC-8" },
+test("the readiness line is written again when the held test's fragment of an idle stream changes though the page's report does not",
   async t => {
     const idle = () => demandReport({ streams: { video: stream("IDLE") } });
     const { poll, viewer, readinessLines } = scenario(t, { demand: idle() });
@@ -209,7 +209,7 @@ test("the readiness line is written again when the held test's fragment of an id
     assert.equal(readinessLines()[1].demand.required[0].index > before, true);
   });
 
-test("the readiness line names identical open requests as an overlap", { todo: "AC-8" }, async t => {
+test("the readiness line names identical open requests as an overlap", async t => {
   const path = `/api/transcode-sessions/${SESSION_ID}/progress?generation=1`;
   const { poll, readinessLines } = scenario(t, { demand: demandReport({
     streams: { video: stream("FRAG_LOADING", 0, 1000) },

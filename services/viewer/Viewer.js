@@ -86,26 +86,32 @@ function browserCaptureOf(report, sessionId) {
  * Say each request of the page's report once when it first appears and once
  * when it ends, so a field reading joins the page's release of a request to the
  * proxy's own lines for the same path (torrent-tv/meta#259). The ids are
- * validated printable text ({@link requestDemandSnapshot}).
+ * validated printable text ({@link requestDemandSnapshot}). The first used report
+ * of an epoch says its `closed` records too: the requests that opened and ended
+ * before it (the session create, the playlists, the first link probes) are in no
+ * other line.
  *
  * @param {(line: string) => void} log
  * @param {string} sessionId
  * @param {string} consumerId
- * @param {object | null | undefined} previous - The kept report before this one.
- * @param {{ open: object[], closed: object[] }} current
+ * @param {{ epoch: string, open: Set<string>, closed: Set<string> } | null} before - The ids the
+ *   last used report said, with its epoch; null when there is none.
+ * @param {{ epoch: string, open: object[], closed: object[] }} current
+ * @returns {{ epoch: string, open: Set<string>, closed: Set<string> }} What is said now: the next report's `before`.
  */
-function sayRequestDemandEdges(log, sessionId, consumerId, previous, current) {
-  const before = previous?.available === true ? previous : null;
-  const wasOpen = new Set((before?.open ?? []).map(({ id }) => id));
-  const wasClosed = new Set((before?.closed ?? []).map(({ id }) => id));
+function sayRequestDemandEdges(log, sessionId, consumerId, before, current) {
+  const earlier = before?.epoch === current.epoch ? before : null;
+  const wasOpen = earlier?.open ?? new Set();
+  const wasClosed = earlier?.closed ?? new Set();
   const prefix = `request demand ${sessionId} consumer=${consumerId}:`;
   for (const { id, releasedAgeMs } of current.open) {
     if (!wasOpen.has(id) && !wasClosed.has(id)) log(`${prefix} opened ${id} releasedAgeMs=${releasedAgeMs}`);
   }
-  if (!before) return;
-  for (const { id, outcome, receivedBytes } of current.closed) {
-    if (!wasClosed.has(id)) log(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes}`);
+  for (const { id, outcome, receivedBytes, closedAgeMs } of current.closed) {
+    if (!wasClosed.has(id)) log(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes} closedAgeMs=${closedAgeMs}`);
   }
+  return { epoch: current.epoch, open: new Set(current.open.map(({ id }) => id)),
+    closed: new Set(current.closed.map(({ id }) => id)) };
 }
 
 function appendServiceSnapshot(value) {
@@ -221,6 +227,12 @@ export const ACCEPT_WINDOW_MS = 30_000;
 export class Viewer {
   /** Where the viewer writes what it sees of the page's requests; passed in, as this layer imports nothing above itself. */
   #log;
+
+  /**
+   * The ids the last used report's request demand said and its epoch, apart from the stored report: clearing
+   * that report (a report with none, or a dropped one) does not make the next one say its records again.
+   */
+  #demandSaid = null;
 
   /** Why the last report's request demand was not used (`invalid`, `epoch-mismatch`), or null; for the edge line. */
   #droppedReason = null;
@@ -767,7 +779,7 @@ export class Viewer {
       at: now
     };
     if (useCapture && requestDemand?.available === true) {
-      sayRequestDemandEdges(this.#log, appendSessionId, this.id, previous?.requestDemand, requestDemand);
+      this.#demandSaid = sayRequestDemandEdges(this.#log, appendSessionId, this.id, this.#demandSaid, requestDemand);
     }
     // A report the proxy does not use is said once when it turns from used to dropped or its reason changes,
     // so a forecast without demand is not left to read as a page that sent none.

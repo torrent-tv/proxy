@@ -69,17 +69,21 @@ function browserServiceFingerprint(tracks) {
 
 /**
  * What of the page's request demand the readiness line must be written again
- * for: which requests are open or ended and what each stream is doing, not the
- * ages, which grow with every report.
+ * for: which requests are open or ended, what each stream is doing, what the page cut
+ * from its lists, the fragment taken for each stream and who named it, and the
+ * identical open requests, not the ages, which grow with every report.
  *
  * @param {{ report: object, outputs: object[] }} demand - The forecast's `requestDemand`.
+ * @param {{ required?: object[], overlap?: object[] } | undefined} said - The forecast's `demand`: absent
+ *   when the forecast is unavailable.
  */
-function requestDemandFingerprint({ report, outputs }) {
+function requestDemandFingerprint({ report, outputs }, said) {
   if (report?.available !== true) return JSON.stringify([report?.available ?? null, report?.reason ?? null]);
-  return JSON.stringify([report.epoch, report.forwardLimitSeconds,
+  return JSON.stringify([report.epoch, report.forwardLimitSeconds, report.cut,
     [report.streams.video, report.streams.audio].map(stream => stream && [stream.state, stream.sn]),
     report.open.map(({ id }) => id), report.closed.map(({ id, outcome }) => [id, outcome]),
-    outputs.map(({ initFacts, playlistBytes }) => [initFacts?.alternative ?? null, initFacts?.bytes ?? null, playlistBytes])]);
+    outputs.map(({ initFacts, playlistBytes }) => [initFacts?.alternative ?? null, initFacts?.bytes ?? null, playlistBytes]),
+    (said?.required ?? []).map(({ track, index, source }) => [track, index, source]), said?.overlap ?? []]);
 }
 
 export function forecastInputState(tracks, identity) {
@@ -1246,7 +1250,7 @@ export class ViewerRequests {
     const browserEvidenceKey = browserServiceFingerprint(tracks);
     const browserEvidenceChanged = measurement.browserEvidenceKey !== browserEvidenceKey;
     // A changed demand is new evidence for the same reason, as a changed browser sample is.
-    const requestDemandKey = requestDemandFingerprint(input.requestDemand);
+    const requestDemandKey = requestDemandFingerprint(input.requestDemand, forecast.demand);
     if (measurement.forecastReason !== forecast.reason || measurement.forecastInputKey !== forecastInputKey ||
         browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey) {
       measurement.forecastReason = forecast.reason;

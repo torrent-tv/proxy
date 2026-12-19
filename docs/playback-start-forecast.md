@@ -127,8 +127,21 @@ near fragment on the same schedule; the tail beyond it, a stream idle at the
 limit are not scheduled as released: they are priced after the schedule's last
 delivery and named in `demand.futureDemand`, and the future control traffic is
 always named in `demand.unmodeled`. A stream whose next fragment the page
-reported no release for is not priced at all: the forecast is unavailable. Which
-fragment a stream asks for next is the first piece, other than one ending within
+reported no release for is not priced at all: the forecast is unavailable. The
+fragment a stream asks for next is the page's fact, because the loader of the
+page's player decides it from its own buffer: it is the index of the stream's
+open media request of the current viewing, else the `sn` of a stream that is
+`FRAG_LOADING`, `PARSING` or `PARSED` (`loaderFragmentOf` of `request-demand.js`).
+The fragment the page names is link work whatever the forecast's test of what the
+page holds says of it, and the fragments of that stream below it are on the page:
+the stream asks in order and holds one request. They are no job, and their served
+ranges join what the page holds, so no hole stands where the page's range ends
+short of a passed fragment's served end (a piece ending within the player's seek
+tolerance of the position is still priced, as hls.js asks for it). When the open
+request and a loading stream's `sn` name different fragments the forecast is
+unavailable (`request-release-unavailable`, detail `loader-disagrees`, naming
+`pageSn` and `openIndex`). Only for a stream the page names no fragment for (`IDLE`
+and the other states) is the fragment the first piece, other than one ending within
 the player's seek tolerance of the position, that the forecast's own test does
 not count as held, the one test the schedule uses for the media the page already
 has: the piece's served ranges against the page's ranges read with the report's
@@ -138,17 +151,30 @@ fragment containing the position, not one ending at or before it: hls.js 1.7.5 s
 tolerance of the position, which the schedule still prices. A piece past the
 near window has no served ranges placed and is read by its nominal bounds
 shifted by the page's clock, in seconds; its seek tolerance is measured from its
-nominal end. What the page did
+nominal end. Requests released together are served in the order the page released
+them. The page states what it left out of its lists
+(`cut`, `browser-proxy-contract.md`): a cut of `open` or of the identity map makes
+the capture invalid (`request-demand-invalid`, detail `open-cut` or `identity-cut`),
+a cut of `closed` is history trimmed and only removes a size a control request
+could have taken from it (`competing-demand-size-unavailable`, naming `closedCut`).
+Identical open requests of a control, probe or other route are separate jobs, named
+in `demand.overlap`. What the page did
 not report is never zero: no `requestDemand` or one the page says it lacks makes the
 forecast unavailable (`request-demand-unavailable`), as do a contradictory
 capture (`request-demand-invalid`), more bytes received than the fragment holds
 (`request-demand-inconsistent`), a stream with no release fact
-(`request-release-unavailable`, naming the track, state and segment), an init or
+(`request-release-unavailable`, naming the track, state, `sn`, segment, the
+open request's index and the forecast's own test's fragment), an init or
 a competing request of unknown size (`init-size-unavailable`,
 `competing-demand-size-unavailable`) and a stream waiting for a playlist nobody
 asked for or whose size is unknown because ffmpeg serves its own playlist file
 (`playlist-release-unavailable`). The result's `demand` says what it
-used and the readiness line carries it, rewritten when the demand changes.
+used: the sizes of the page's lists and what it cut (`report`), for each stream the
+fragment taken, who named it (`page` or `held-test`), the page's state and `sn`, the
+held test's fragment and how many seconds the page's range that contains the start
+of that fragment ends short of its served end (`required`), and the identical open
+requests (`overlap`). The readiness line carries it, rewritten when the demand
+changes, the page's cut or the fragment taken included.
 
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow

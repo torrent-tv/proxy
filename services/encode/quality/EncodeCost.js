@@ -56,7 +56,7 @@ import { correctForAvailability, leftForEncoders } from "../available-share.js";
 import { medianOf, movedBeyondScatter, READINGS_KEPT } from "../learned-median.js";
 import { contentionPenalty } from "../contention.js";
 import { ENCODE_RUN_STATE, liveRunsOf, processCanBeSignalled } from "../encode-run-state.js";
-import { canSustainOutput, chooseSoftwareEncodeSettings, speedBar } from "../hwaccel.js";
+import { canSustainOutput, chooseSoftwareEncodeSettings, speedBar, unpricedDecodeReason } from "../hwaccel.js";
 import { throughputAt } from "../throughput.js";
 import { computeOutputDimensions, TRANSCODE_FPS } from "../args.js";
 import { logger } from "../../../utils/logger.js";
@@ -1239,7 +1239,7 @@ export class EncodeCost {
    * `run` names the output's file rate and piece length; without it each mode
    * is priced on encoding alone.
    *
-   * @param {{ transcodeVideo: boolean, targetWidth: number, targetHeight: number, sourceWidth: number | null, sourceHeight: number | null, outputFps: number, source?: { megapixelsPerSecond: number, megabitsPerSecond: number } | null, run?: { sourceBytesPerSecond: number | null, segmentSeconds: number } | null }} params
+   * @param {{ transcodeVideo: boolean, targetWidth: number, targetHeight: number, sourceWidth: number | null, sourceHeight: number | null, outputFps: number, source?: { megapixelsPerSecond: number, megabitsPerSecond: number } | null, missingDecode?: string[], run?: { sourceBytesPerSecond: number | null, segmentSeconds: number } | null }} params
    * @returns {{ width: number, height: number, preset: string } | null}
    */
   chooseEncodeBudget({
@@ -1250,6 +1250,7 @@ export class EncodeCost {
     sourceHeight,
     outputFps,
     source = null,
+    missingDecode = [],
     requiredSpeed = null,
     observedDecodeCostSec = null,
     run = null
@@ -1299,8 +1300,14 @@ export class EncodeCost {
         `${width}x${height} ${preset}=${Number.isFinite(speed) ? `${speed.toFixed(2)}x` : "unpriced"}` +
         (shape && Number.isFinite(processing) ? ` (${processing.toFixed(2)}x encoding)` : "")).join(", ");
       const opened = shape ? `each run opening in ${shape.openSeconds.toFixed(2)}s for ${shape.filmSeconds.toFixed(1)}s of film; ` : "";
+      // How decoding was priced, or why it was not: the line says so instead of
+      // naming a model that priced nothing (torrent-tv/meta#520).
+      const unpriced = decodeCostSec === null ? unpricedDecodeReason({ decodeModel: this.#host().decodeModel, source, missingDecode }) : null;
+      const decoding = decodeCostSec !== null ? `${decodeCostSec.toFixed(4)} s per second, measured on this file`
+        : unpriced !== null ? `unpriced: ${unpriced}`
+          : `priced from the startup model at ${source.megapixelsPerSecond.toFixed(2)} Mpx/s and ${source.megabitsPerSecond.toFixed(2)} Mbit/s`;
       logger.info(`encode choice: ${choice.width}x${choice.height}@${Number(outputFps).toFixed(3)} ${choice.preset} against ${choice.bar.toFixed(2)}x; ` +
-        `priced ${priced}; ${opened}decoding ${decodeCostSec === null ? "from the startup model" : `${decodeCostSec.toFixed(4)} s per second, measured on this file`}; ` +
+        `priced ${priced}; ${opened}decoding ${decoding}; ` +
         `machine ${availability?.known ? `${Math.round(availability.share * 100)}% to spare` : "share unknown"}; ` +
         `committed work ${concurrentCostSec === null ? "unmeasured" : `${concurrentCostSec.toFixed(3)} s per second`}`);
     }

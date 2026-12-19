@@ -80,41 +80,41 @@ test("the sequence headers these checks are built from read as they were built",
   assert.equal(mpegVideoConfiguration(Buffer.from([0, 0, 1, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8])), null);
 });
 
-test("an MPEG-2 track's sequence header states the rate, not the container's DefaultDuration", { todo: "AC-2" }, async () => {
+test("an MPEG-2 track's sequence header states the rate, not the container's DefaultDuration", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: 40_000_000,
     codecPrivate: sequenceHeader({ rateCode: 1, extension: { n: 0, d: 0 } }) }));
   assert.equal(fps, 24000 / 1001, "frame_rate_code 1, not the 25 that DefaultDuration says");
 });
 
-test("an MPEG-2 header with frame_rate_code 4 reads 30000/1001 whatever DefaultDuration says", { todo: "AC-2" }, async () => {
+test("an MPEG-2 header with frame_rate_code 4 reads 30000/1001 whatever DefaultDuration says", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS,
     codecPrivate: sequenceHeader({ rateCode: 4, extension: { n: 0, d: 0 } }) }));
   assert.equal(fps, 30000 / 1001);
 });
 
-test("an MPEG-2 header with rate extensions n=1, d=0 states twice its coded rate", { todo: "AC-2" }, async () => {
+test("an MPEG-2 header with rate extensions n=1, d=0 states twice its coded rate", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: 40_000_000,
     codecPrivate: sequenceHeader({ rateCode: 3, extension: { n: 1, d: 0 } }) }));
   assert.equal(fps, 50);
 });
 
-test("an MPEG-2 header with rate extensions n=1, d=1 states the coded rate", { todo: "AC-2" }, async () => {
+test("an MPEG-2 header with rate extensions n=1, d=1 states the coded rate", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS,
     codecPrivate: sequenceHeader({ rateCode: 3, extension: { n: 1, d: 1 } }) }));
   assert.equal(fps, 25);
 });
 
-test("an MPEG-1 track's sequence header, which has no extension, states the rate", { todo: "AC-2" }, async () => {
+test("an MPEG-1 track's sequence header, which has no extension, states the rate", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_MPEG1", defaultDuration: FILM_NANOSECONDS,
     codecPrivate: sequenceHeader({ rateCode: 3 }) }));
   assert.equal(fps, 25);
 });
 
-test("an MPEG-2 track with no CodecPrivate takes the rate of DefaultDuration", { todo: "AC-2" }, async () => {
+test("an MPEG-2 track with no CodecPrivate takes the rate of DefaultDuration", async () => {
   assertRate(await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS })), FILM_RATE);
 });
 
-test("an MPEG-2 CodecPrivate with no sequence start code takes the rate of DefaultDuration", { todo: "AC-2" }, async () => {
+test("an MPEG-2 CodecPrivate with no sequence start code takes the rate of DefaultDuration", async () => {
   assertRate(await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS,
     codecPrivate: Buffer.from([0, 0, 1, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8]) })), FILM_RATE);
 });
@@ -123,7 +123,7 @@ test("an MPEG-2 CodecPrivate with no start code and no DefaultDuration gives no 
   assert.equal(await rateOf(videoEntry({ codecId: "V_MPEG2", codecPrivate: Buffer.from([9, 9, 9, 9, 9, 9, 9, 9]) })), null);
 });
 
-test("an MPEG-2 CodecPrivate that is a truncated sequence header takes the rate of DefaultDuration and the track table resolves", { todo: "AC-2" }, async () => {
+test("an MPEG-2 CodecPrivate that is a truncated sequence header takes the rate of DefaultDuration and the track table resolves", async () => {
   const truncated = sequenceHeader({ rateCode: 1 }).subarray(0, 8);
   const tracks = await tracksOf(
     videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS, codecPrivate: truncated }),
@@ -142,7 +142,7 @@ test("a truncated sequence header and no DefaultDuration give no rate, and the t
   assert.equal(tracks.find((track) => track.type === "video").fps, null);
 });
 
-test("a sequence header whose frame_rate_code is reserved takes the rate of DefaultDuration", { todo: "AC-2" }, async () => {
+test("a sequence header whose frame_rate_code is reserved takes the rate of DefaultDuration", async () => {
   assertRate(await rateOf(videoEntry({ codecId: "V_MPEG2", defaultDuration: FILM_NANOSECONDS,
     codecPrivate: sequenceHeader({ rateCode: 0, extension: { n: 0, d: 0 } }) })), FILM_RATE);
 });
@@ -152,18 +152,18 @@ test("a sequence header whose frame_rate_code is reserved takes the rate of Defa
 // ---------------------------------------------------------------------------
 
 for (const codecId of ["V_VP8", "V_VP9", "V_AV1", "V_MPEG4/ISO/ASP", "V_MPEG1", "V_MS/VFW/FOURCC"]) {
-  test(`a ${codecId} track with DefaultDuration 40000000 reads 25`, { todo: "AC-3" }, async () => {
+  test(`a ${codecId} track with DefaultDuration 40000000 reads 25`, async () => {
     assertRate(await rateOf(videoEntry({ codecId, defaultDuration: 40_000_000 })), 25);
   });
 }
 
-test("a track whose codec is not MPEG-1/2 does not read the rate of a sequence header in its CodecPrivate", { todo: "AC-3" }, async () => {
+test("a track whose codec is not MPEG-1/2 does not read the rate of a sequence header in its CodecPrivate", async () => {
   const fps = await rateOf(videoEntry({ codecId: "V_VP9", defaultDuration: 40_000_000,
     codecPrivate: sequenceHeader({ rateCode: 1, extension: { n: 0, d: 0 } }) }));
   assertRate(fps, 25);
 });
 
-test("an H.264 track whose SPS states no fixed rate reads the rate of DefaultDuration", { todo: "AC-3" }, async () => {
+test("an H.264 track whose SPS states no fixed rate reads the rate of DefaultDuration", async () => {
   assertRate(await rateOf(videoEntry({ codecId: "V_MPEG4/ISO/AVC", defaultDuration: 33_366_666,
     codecPrivate: avcConfiguration({ fixedRate: false }) })), 1e9 / 33_366_666);
 });

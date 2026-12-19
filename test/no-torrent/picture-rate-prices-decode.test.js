@@ -79,14 +79,14 @@ function costOnCalibratedHost() {
 
 const candidate = () => outputSpec({ transcodeVideo: true, ...OUTPUT, preset: "ultrafast" });
 
-test("the plan declares the picture rate of an MPEG-2 track that states only DefaultDuration", { todo: "AC-5" }, async () => {
+test("the plan declares the picture rate of an MPEG-2 track that states only DefaultDuration", async () => {
   const facts = await declared();
   assert.equal(facts.videoCodec, "mpeg2video");
   assert.deepEqual([facts.videoWidth, facts.videoHeight, facts.bitrateKbps], [WIDTH, HEIGHT, BITRATE_KBPS]);
   assert.ok(Math.abs(facts.fps - FILM_FPS) < 1e-9, `fps was ${facts.fps}`);
 });
 
-test("the Laputa shape states what decoding it costs per second, in the units the fitted model takes", { todo: "AC-5" }, async () => {
+test("the Laputa shape states what decoding it costs per second, in the units the fitted model takes", async () => {
   const source = sourceDecodeCharacteristics(mediaInfoOf(await declared()));
   assert.notEqual(source, null, "a decode cost exists");
   // Float arithmetic: the rate is 1e9 / ns here and 1 / (ns / 1e9) in the reader.
@@ -95,7 +95,7 @@ test("the Laputa shape states what decoding it costs per second, in the units th
   assert.equal(source.codec, "mpeg2video");
 });
 
-test("a 360x240 libx264 candidate of the Laputa shape costs the decode of its source plus its encode", { todo: "AC-5" }, async () => {
+test("a 360x240 libx264 candidate of the Laputa shape costs the decode of its source plus its encode", async () => {
   const facts = await declared();
   const load = costOnCalibratedHost().loadForCandidate(candidate(), fileOf(facts));
   assert.ok(load.costSec > 0, `costSec was ${load.costSec}`);

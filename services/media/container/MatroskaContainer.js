@@ -39,6 +39,7 @@ import { readMatroskaChapters } from "./matroska-chapters.js";
 import { VideoTrack } from "../tracks/VideoTrack.js";
 import { h264Configuration } from "./h264-configuration.js";
 import { hevcConfiguration } from "./hevc-configuration.js";
+import { mpegVideoConfiguration } from "./mpeg-video-configuration.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
 import { TextSubtitleTrack, TEXT_CODECS_MATROSKA } from "../tracks/TextSubtitleTrack.js";
 import { ImageSubtitleTrack } from "../tracks/ImageSubtitleTrack.js";
@@ -662,8 +663,8 @@ export class MatroskaContainer extends Container {
             track.width = configuration.width;
             track.height = configuration.height;
             track.bitDepth = configuration.bitDepth;
-            track.fps = configuration.fps ?? track.fps;
           }
+          if (track.type === "video") track.fps = pictureRateOf(track, fields);
           track.defaultDurationSeconds = fields.defaultDurationSeconds || track.defaultDurationSeconds || 0;
           track.seekPrerollSeconds = Math.max(fields.seekPrerollSeconds ?? 0, track.seekPrerollSeconds ?? 0);
           track.codecDelaySeconds = fields.codecDelaySeconds ?? 0;
@@ -1612,6 +1613,35 @@ function trackFrom(fields, counters) {
     });
   }
   return new ContainerTrack({ ...common, declaredIndex: -1, type: "other" });
+}
+
+/**
+ * The picture rate a video track states, from the most exact statement its file
+ * makes (torrent-tv/meta#520): the codec's own, then the container's.
+ *
+ * 1. An H.264 or HEVC configuration with a fixed rate (`track.codecConfiguration`).
+ * 2. For `V_MPEG1` and `V_MPEG2`, the sequence header in `CodecPrivate`. One with no
+ *    sequence start code states none; an invalid or truncated one throws and is
+ *    read as stating none, so it does not fail the track table.
+ * 3. `1 / DefaultDuration`, which is seconds per frame (RFC 9559).
+ *
+ * @param {import("../tracks/VideoTrack.js").VideoTrack} track - With its codec configuration, if any.
+ * @param {{ defaultDurationSeconds?: number | null }} fields - From {@link parseTrackEntry}.
+ * @returns {number | null} Frames per second, or null when the file states none.
+ */
+function pictureRateOf(track, fields) {
+  const codecRate = track.codecConfiguration?.fps ?? mpegSequenceRate(track);
+  if (codecRate) return codecRate;
+  return fields.defaultDurationSeconds > 0 ? 1 / fields.defaultDurationSeconds : null;
+}
+
+function mpegSequenceRate(track) {
+  if (!["V_MPEG1", "V_MPEG2"].includes(track.codecId) || !track.codecPrivateB64) return null;
+  try {
+    return mpegVideoConfiguration(Buffer.from(track.codecPrivateB64, "base64"))?.fps ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

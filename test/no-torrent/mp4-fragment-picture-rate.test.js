@@ -46,7 +46,7 @@ async function rateOf(bytes) {
 /** A video track with no sample in its `stts`, as a fragmented file declares it. */
 const emptyVideo = (extra = {}) => ({ id: 1, kind: "video", timescale: TIMESCALE, durations: [], ...extra });
 
-test("a fragmented VP9 track reads its rate from the movie's default sample duration", { todo: "AC-4" }, async () => {
+test("a fragmented VP9 track reads its rate from the movie's default sample duration", async () => {
   const bytes = fragmented({ tracks: [emptyVideo({ codec: "vp09" })], trexes: [[1, SAMPLE_DURATION]] });
   assert.equal(await rateOf(bytes), TIMESCALE / SAMPLE_DURATION);
 });
@@ -77,7 +77,7 @@ test("a fragmented H.264 track whose SPS states a fixed rate keeps it over the d
   assert.equal(await rateOf(bytes), 25, "the SPS fixes 25 frames a second");
 });
 
-test("a fragmented H.264 track whose SPS states no fixed rate reads the default sample duration", { todo: "AC-4" }, async () => {
+test("a fragmented H.264 track whose SPS states no fixed rate reads the default sample duration", async () => {
   const bytes = fragmented({
     tracks: [emptyVideo({ configuration: avcConfiguration({ fixedRate: false }) })],
     trexes: [[1, SAMPLE_DURATION]]

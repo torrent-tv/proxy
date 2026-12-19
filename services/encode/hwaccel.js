@@ -1292,8 +1292,13 @@ export function predictedRealtimeSpeed({
  * The encoder figure is the FASTEST benchmarked preset: it is the best this
  * host can do, so a rung it cannot hold cannot be held at any quality setting.
  *
- * @param {{ benchmark: Array<{ preset: string, pixelsPerSec: number }>, decodeModel?: object | null, source?: { megapixelsPerSecond: number, megabitsPerSecond: number } | null, outputPixelsPerSec: number, requiredSpeed?: number | null }} params
- * @returns {{ speed: number | null, sustainable: boolean }}
+ * A calibrated host whose decode of this source is not priced, and has no
+ * observation of it, is not sustainable: `unpriced` is the reason, which names
+ * the missing decode model or the facts the source does not state
+ * (`missingDecode`). A host with no calibration at all is not judged.
+ *
+ * @param {{ benchmark: Array<{ preset: string, pixelsPerSec: number }>, decodeModel?: object | null, source?: { megapixelsPerSecond: number, megabitsPerSecond: number } | null, outputPixelsPerSec: number, requiredSpeed?: number | null, missingDecode?: string[] }} params
+ * @returns {{ speed: number | null, sustainable: boolean, unpriced?: string }}
  */
 export function canSustainOutput({
   benchmark,
@@ -1303,6 +1308,9 @@ export function canSustainOutput({
   observedDecodeCostSec = null,
   concurrentCostSec = 0,
   requiredSpeed = null,
+  // What the source does not state that its decoding is priced on
+  // (`missingDecodeInputs`), for the reason an unpriced decode is refused with.
+  missingDecode = [],
   // The frame this output is encoded at. Given, the encoder's figure is the
   // one measured AT that size (`throughput.js`), and a size nothing was
   // measured at is not sustainable: this host has not shown it can do it.
@@ -1330,9 +1338,12 @@ export function canSustainOutput({
     : null;
   if (observed === null && !isDecodePriced({ decodeModel, source })) {
     // An encoder-only figure was several times too optimistic on the rung this
-    // check exists for, so it is not fit to refuse anything. Without the decode
-    // term the ladder is offered whole, exactly as it was before.
-    return { speed: null, sustainable: true };
+    // check exists for, so it is not a speed. And no price of a re-encode
+    // exists without the decode term (`EncodeCost`), so the admission refuses
+    // every output of this source: offering one is not capacity either.
+    // Unknown capacity is not capacity (torrent-tv/meta#520), and the answer
+    // says which fact is missing.
+    return { speed: null, sustainable: false, unpriced: unpricedDecodeReason({ decodeModel, source, missingDecode }) };
   }
   const alone = predictedRealtimeSpeed({
     decodeModel,
@@ -1712,6 +1723,25 @@ function isDecodePriced(cost) {
     return true; // measured on the source itself, which needs no fit to stand on
   }
   return Boolean(cost?.decodeModel) && Boolean(cost?.source);
+}
+
+/**
+ * Why a decode is not priced: this host has no decode model, or the source
+ * states no figure the model is priced on. The model is named first: without
+ * one, nothing the source states would price it. Null when both are there.
+ *
+ * @param {{ decodeModel?: object | null, source?: object | null, missingDecode?: string[] }} cost
+ * @returns {string | null}
+ */
+export function unpricedDecodeReason({ decodeModel = null, source = null, missingDecode = [] }) {
+  if (!decodeModel) {
+    return "this machine has no measurement of decoding";
+  }
+  if (source) {
+    return null;
+  }
+  const named = missingDecode.length > 0 ? `: it states no ${missingDecode.join(", ")}` : "";
+  return `the source's decoding cost is unknown${named}`;
 }
 
 /**

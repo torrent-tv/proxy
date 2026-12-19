@@ -658,15 +658,20 @@ export function createPlaybackPlanner({
         error.canRetry = false;
         throw error;
       }
-      logger.info(
-        `plan ${sourceKey.slice(0, 8)}:${fileIndex} torrent-ready=${torrentReadyMs}ms ` +
-          `probe=${Date.now() - planEntryMs - torrentReadyMs}ms total=${Date.now() - planEntryMs}ms ` +
-          `${codecsDetected ? `${videoCodec || "-"}/${audioCodec || "-"}` : "codec declaration awaits source bytes"}`
-      );
-
       const requiresTranscode = audioCodec.length > 0 && !DIRECT_AUDIO_CODECS.has(audioCodec);
       const videoFacts = Container.mergeVideoFacts({ width: videoWidth, height: videoHeight,
         fps: probe.fps, isHdr: probe.isHdr, bitDepth: probe.bitDepth }, probe.video ?? null);
+      // The picture's size and rate close the line: a refusal of a file whose
+      // picture states no rate reads differently from one that does
+      // (torrent-tv/meta#520).
+      const picture = videoCodec.length === 0 ? ""
+        : ` picture ${videoFacts.width ?? "?"}x${videoFacts.height ?? "?"}` +
+          (videoFacts.fps === null ? ", frame rate not stated" : ` at ${videoFacts.fps.toFixed(3)} fps`);
+      logger.info(
+        `plan ${sourceKey.slice(0, 8)}:${fileIndex} torrent-ready=${torrentReadyMs}ms ` +
+          `probe=${Date.now() - planEntryMs - torrentReadyMs}ms total=${Date.now() - planEntryMs}ms ` +
+          `${codecsDetected ? `${videoCodec || "-"}/${audioCodec || "-"}` : "codec declaration awaits source bytes"}${picture}`
+      );
       const sidecars = sidecarsOf(torrent, fileIndex);
       const inventory = await buildInventory(sourceKey, torrent, fileIndex, audioTracks ?? []);
       ensureCurrent();

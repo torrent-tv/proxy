@@ -162,7 +162,7 @@ test("a reading from the running encoder outranks the model of the clips", () =>
   assert.equal(withObservation.sustainable, false);
 });
 
-test("an observation prices a host whose clips were never fitted", { todo: "AC-6" }, () => {
+test("an observation prices a host whose clips were never fitted", () => {
   // No model at all — clips missing, or a fit rejected. Before an observation
   // the rung is refused for want of a measurement of decoding; after one, the
   // same rung is priced and refused.

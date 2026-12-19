@@ -46,12 +46,12 @@ async function planLineOf(t, tracks) {
   return plan[0];
 }
 
-test("the plan line of an MPEG-2 file ends with its picture size and rate", { todo: "AC-7" }, async (t) => {
+test("the plan line of an MPEG-2 file ends with its picture size and rate", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: 24000 / 1001 });
   assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480 at 23\.976 fps$/);
 });
 
-test("the plan line of a file whose picture states no frame rate says so", { todo: "AC-7" }, async (t) => {
+test("the plan line of a file whose picture states no frame rate says so", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: null });
   assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480, frame rate not stated$/);
 });
@@ -102,20 +102,20 @@ function encodeChoiceLineOf(t, { decodeModel, source, observedDecodeCostSec = nu
   return logged[0];
 }
 
-test("the encode-choice line says how much decoding the startup model priced", { todo: "AC-7" }, (t) => {
+test("the encode-choice line says how much decoding the startup model priced", (t) => {
   const line = encodeChoiceLineOf(t, { decodeModel: MPEG2_DECODE_MODEL, source: FILM });
   assert.match(line, /; decoding priced from the startup model at 8\.29 Mpx\/s and 7\.60 Mbit\/s; /);
   assert.match(line, /priced 360x240 ultrafast=\d+\.\d\dx/, "the speed it priced");
 });
 
-test("the encode-choice line says decoding is unpriced, and why, when the host has no decode model", { todo: "AC-7" }, (t) => {
+test("the encode-choice line says decoding is unpriced, and why, when the host has no decode model", (t) => {
   const line = encodeChoiceLineOf(t, { decodeModel: null, source: FILM });
   assert.match(line, /; decoding unpriced: this machine has no measurement of decoding; /);
   assert.match(line, /priced 360x240 ultrafast=unpriced/);
   assert.doesNotMatch(line, /from the startup model/);
 });
 
-test("the encode-choice line says decoding is unpriced, and why, when the source has no decode figures", { todo: "AC-7" }, (t) => {
+test("the encode-choice line says decoding is unpriced, and why, when the source has no decode figures", (t) => {
   const line = encodeChoiceLineOf(t, { decodeModel: MPEG2_DECODE_MODEL, source: null });
   assert.match(line, /; decoding unpriced: the source's decoding cost is unknown/);
   assert.doesNotMatch(line, /from the startup model/);

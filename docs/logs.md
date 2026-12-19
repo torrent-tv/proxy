@@ -267,6 +267,23 @@ the first `segment` the loader has passed that is still ahead of the position an
 overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
 written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes.
 
+## Picture rate and decode pricing lines
+
+Written by the proxy while a viewer's session opens (torrent-tv/meta#520).
+
+- `plan <key>:<file> torrent-ready=<ms>ms probe=<ms>ms total=<ms>ms <video codec>/<audio codec> picture <w>x<h> at <fps> fps`:
+  the plan line ends with the picture's size and rate (`fps` with three decimals) as the container states them.
+  `picture <w>x<h>, frame rate not stated` means the video track states no rate (see `docs/container-architecture.md`,
+  "Source declarations and indexing"); a re-encode of that file is refused as below. A file with no video track
+  has no `picture` part.
+- `encode choice: ... decoding <how>; ...`: `priced from the startup model at <x> Mpx/s and <y> Mbit/s` means the host's
+  decode model priced the source; `<s> s per second, measured on this file` means an observation of this file did;
+  `unpriced: <reason>` means nothing did, and every size reads `=unpriced`.
+- `transcode "<file>": no output suits this viewer — <reason>`: for a host that is calibrated and cannot price the decode,
+  the reason is `this machine has no measurement of decoding` (the host has no decode model for the codec) or
+  `the source's decoding cost is unknown: it states no <size, frame rate, bitrate>` (the file lacks the figure the model is
+  priced on). The viewer is then sent to another proxy (`no-capacity`).
+
 ## Where a file's tracks start
 
 Written once per file (its container, however many media-info objects that builds) by the container

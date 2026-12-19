@@ -1,3 +1,4 @@
+import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { medianOf } from "../../utils/median.js";
 import { admitInput } from "./AdmittedInput.js";
 import { admitOriginalInput, originalInputBytes } from "./OriginalInput.js";
@@ -21,6 +22,13 @@ export class EncodeInputs {
   #requests = new Map();
   /** Whether an output's last resolved input was its original file. @type {WeakMap<object, boolean>} */
   #original = new WeakMap();
+  /**
+   * What an output's last resolved input is made of, for the start forecast:
+   * its path and, for an original file, the ranges it copies before the answer.
+   *
+   * @type {WeakMap<object, { path: string, headerBytes: number | null, singleRange: boolean | null }>}
+   */
+  #terms = new WeakMap();
   #revision = 0;
   /** Output → how long its last input took to be ready, ms. @type {WeakMap<object, number>} */
   #preparedIn = new WeakMap();
@@ -199,6 +207,37 @@ export class EncodeInputs {
       if (result?.kind === "result" && result.from <= at && at <= result.to) return result.to;
     }
     return at;
+  }
+
+  /**
+   * What the start forecast needs to know of this output's input, read from
+   * what is already decided: the path its runs take, the bytes copied before an
+   * admission answers, the copy rate, the stretch bound, the stretches already
+   * prepared with what is left of their copy, and the requests refused for
+   * memory. It creates no request, prepares nothing, reserves nothing and logs
+   * nothing.
+   *
+   * @param {object} output
+   * @returns {{ path: "packets" | "original-copy" | "original-file" | null, headerBytes: number | null,
+   *   singleRange: boolean | null, copyBytesPerSecond: number | null, stretchBytes: number | null,
+   *   prepared: Array<{ from: number, to: number, copyRemainingMs: number | null }>,
+   *   pendingMemory: Array<{ from: number, to: number }> }}
+   */
+  admissionOf(output) {
+    const terms = this.#terms.get(output);
+    const rate = medianOf(this.#copyRates);
+    const prepared = [];
+    const pendingMemory = [];
+    for (const request of this.#requests.values()) {
+      if (request.output !== output) continue;
+      const result = request.result;
+      if (result?.kind === "needs-memory") pendingMemory.push({ from: request.from, to: request.to });
+      else if (result?.kind === "result") prepared.push({ from: result.from, to: result.to,
+        copyRemainingMs: copyRemainingMs(result, rate, this.#now()) });
+    }
+    return { path: terms?.path ?? null, headerBytes: terms?.headerBytes ?? null, singleRange: terms?.singleRange ?? null,
+      copyBytesPerSecond: rate === null ? null : rate * 1000, stretchBytes: this.targetInputBytes(output),
+      prepared, pendingMemory };
   }
 
   failureOf(output) {
@@ -473,7 +512,11 @@ export class EncodeInputs {
       const resolved = await this.#resolveTimed(request.timing, request.output, request.from, request.from,
         () => this.#requests.get(request.key) === request && !request.controller.signal.aborted, request.controller.signal,
         request.readPriority);
-      if (resolved.kind === "result") this.#original.set(request.output, resolved.sources?.every(source => source.input.original === true) === true);
+      if (resolved.kind === "result") {
+        const original = resolved.sources?.every(source => source.input.original === true) === true;
+        this.#original.set(request.output, original);
+        if (!original) this.#terms.set(request.output, { path: "packets", headerBytes: null, singleRange: null });
+      }
       if (this.#requests.get(request.key) !== request) return;
       let result;
       if (resolved.kind !== "result") {
@@ -490,6 +533,7 @@ export class EncodeInputs {
             else if (file) await file.release();
             if (this.#requests.get(request.key) !== request) return;
           }
+          this.#terms.set(request.output, originalTermsOf(resolved.sources, files));
           if (sharing) unpin = this.#shared.protect(resolved.sources.filter(source => !files.has(source.fileIndex)));
           result = await this.#admitStretch(request, resolved.sources, files);
         } finally {
@@ -802,6 +846,28 @@ export class EncodeInputs {
     }
     return true;
   }
+}
+
+/**
+ * What an original input's sources copy before an admission answers. A source
+ * with several ranges defers its largest (`admitOriginalInput`) and copies the
+ * rest first: the declarations, the index and the tail, which the containers
+ * state without the interval (`commonRanges`). They merge with the interval's
+ * own range only where the interval reaches them, at the film's two ends.
+ *
+ * @param {object[]} sources
+ * @param {Map<number, object>} files - Sources opened whole from disk.
+ * @returns {{ path: "original-copy" | "original-file", headerBytes: number, singleRange: boolean }}
+ */
+function originalTermsOf(sources, files) {
+  let headerBytes = 0;
+  for (const { input: { ranges } } of sources) {
+    const largest = ranges.reduce((best, range, index) =>
+      range[1] - range[0] > ranges[best][1] - ranges[best][0] ? index : best, 0);
+    headerBytes += originalInputBytes([{ input: { ranges: ranges.filter((_, index) => index !== largest) } }]);
+  }
+  return { path: sources.every(source => files.has(source.fileIndex)) ? "original-file" : "original-copy",
+    headerBytes, singleRange: sources.every(source => source.input.ranges.length === 1) };
 }
 
 /**

@@ -7,6 +7,7 @@
  * returns; where encoders go follows from those facts and is the plan's.
  */
 
+import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
@@ -1044,8 +1045,6 @@ export class ViewerRequests {
       const encoderCaptureValid = encoderCapture.validity === "valid";
       const projectedRateCanSeedForecast = trackRate?.captures?.length > 0 &&
         trackRate.captures.every(capture => capture.provenance === "projected");
-      const processingStarted = liveRuns.some(({ progress }) => progress.processedSeconds > progress.startPositionSeconds);
-      const startedAt = liveRuns.find(({ startedAt }) => startedAt > 0)?.startedAt ?? now;
       tracks.push({
         id: output.outputKey,
         clockOffsetSeconds: placedByPlayer ? playerOffset : 0,
@@ -1070,19 +1069,13 @@ export class ViewerRequests {
           viewerReading?.appendService ? viewerReading.appendService : null,
         sourceIds,
         processedSeconds: encoderCaptureValid ? trackProgress?.processedSeconds : null,
-        startupRemainingSeconds: !encoderCaptureValid ? null : processingStarted ? 0 : Math.max(0,
-          (this.#host.processingStartupSecondsOf?.(output) ?? 0) - Math.max(0, (now - startedAt) / 1000)),
         processingRanges: encoderCaptureValid ? liveRuns.map(({ progress }) => ({
           start: progress.startPositionSeconds, end: progress.processedSeconds
         })) : [],
-        // What a run's start costs this output, and the stretches its live
-        // runs were given: the forecast starts a run wherever production meets
-        // bytes that were not held when the run before was admitted.
-        openSeconds: this.#host.openSecondsOf?.(output) ?? null,
-        runSpans: liveRuns.map(run => ({
-          start: output.timeline?.publishedStartOf?.(run.from),
-          end: Number.isInteger(run.to) && run.to >= run.from ? output.timeline?.publishedStartOf?.(run.to + 1) : Number.POSITIVE_INFINITY
-        })),
+        // What a run's start costs this output, the runs it has and what
+        // remains of each, and what its input says of admission and copy: the
+        // forecast schedules each run from these (`startOfRun`).
+        ...this.#runFactsOf(output, encoderCaptureValid ? liveRuns : [], now),
         bitsPerMediaSecond: Number.isFinite(observedMbps) && observedMbps > 0 ? observedMbps * 1_000_000 :
           this.#host.initialOutputBitsPerMediaSecondOf?.(output) ?? 0,
         durationSeconds: output.timeline?.publishedStartOf(output.timeline.segmentCount) ?? session.file.durationSeconds,
@@ -1228,7 +1221,11 @@ export class ViewerRequests {
           firstRequiredStages: forecast.firstRequiredStages
         } });
     }
-    const unavailableInput = forecast.unavailableSource;
+    // A source whose bytes cannot be placed, or the run of a piece whose
+    // admission, copy or opening is not known: each is said once per change.
+    const unavailableInput = forecast.unavailableSource ?? (forecast.unavailableRun
+      ? { sourceId: null, trackId: forecast.unavailableRun.trackId, segmentIndex: forecast.unavailableRun.segmentIndex,
+        phase: forecast.reason } : null);
     const previousInputState = measurement.forecastInputState ?? null;
     const currentInputState = forecastInputState(tracks, unavailableInput);
     if (previousInputState && forecastInputIdentity(previousInputState) !== forecastInputIdentity(currentInputState)) {
@@ -1288,6 +1285,7 @@ export class ViewerRequests {
     this.#host.noteViewerWaiting?.(consumerId || session.id,
       holding?.kind === "production" ? { address: holding.track, index: holding.segment } : null);
     delete forecast.firstRequiredStages;
+    delete forecast.holdingRun;
     waitOutcome = "forecast-ready";
     return forecast;
     } finally {
@@ -1314,6 +1312,45 @@ export class ViewerRequests {
     if (kept?.length > 0) return { alternative: "retained", bytes: kept.length, readyAtSeconds: 0 };
     // Lifted from the first published piece when the output cuts at given times; else written by the run.
     return { alternative: cutsAtGivenTimes(output) ? "first-piece" : "run-open", bytes: null, readyAtSeconds: null };
+  }
+
+  /**
+   * What the forecast reads of an output's runs and its input: the open, each
+   * live run with what is left of its opening and its copy, and the input's
+   * path, copy rate, stretch bound, prepared stretches and requests waiting for
+   * memory, in the output's media seconds. A term nobody measured is null.
+   *
+   * @param {object} output
+   * @param {object[]} liveRuns - Runs whose progress carries a valid capture.
+   * @param {number} now - Milliseconds.
+   * @returns {{ openSeconds: number | null, runs: object[], input: object }}
+   */
+  #runFactsOf(output, liveRuns, now) {
+    const openSeconds = this.#host.openSecondsOf?.(output) ?? null;
+    const input = this.#host.admissionOf?.(output) ?? { path: null, headerBytes: null, singleRange: null,
+      copyBytesPerSecond: null, stretchBytes: null, prepared: [], pendingMemory: [] };
+    const startOf = index => output.timeline?.publishedStartOf?.(index);
+    const stretchOf = ({ from, to }) => ({ start: startOf(from),
+      end: Number.isInteger(to) && to >= from ? startOf(to + 1) : Number.POSITIVE_INFINITY });
+    const copyBytesPerMs = Number.isFinite(input.copyBytesPerSecond) ? input.copyBytesPerSecond / 1000 : null;
+    const seconds = milliseconds => Number.isFinite(milliseconds) ? milliseconds / 1000 : null;
+    return {
+      openSeconds,
+      runs: liveRuns.map(run => {
+        const producing = run.progress.processedSeconds > run.progress.startPositionSeconds;
+        const spent = (now - run.startedAt - run.clock.stoppedMs(now) - (run.originalInput?.waitedBefore?.(now) ?? 0)) / 1000;
+        return {
+          ...stretchOf(run),
+          state: this.#host.runIsStopped?.(run) ? "stopped" : producing ? "producing" : "starting",
+          openingRemainingSeconds: producing ? 0 : openSeconds === null || !(run.startedAt > 0) || !Number.isFinite(spent)
+            ? null : Math.max(0, openSeconds - Math.max(0, spent)),
+          copyRemainingSeconds: seconds(copyRemainingMs(run.originalInput ?? {}, copyBytesPerMs, now))
+        };
+      }),
+      input: { ...input,
+        prepared: input.prepared.map(stretch => ({ ...stretchOf(stretch), copyRemainingSeconds: seconds(stretch.copyRemainingMs) })),
+        pendingMemory: input.pendingMemory.map(stretchOf) }
+    };
   }
 
   /**
@@ -1354,6 +1391,9 @@ export class ViewerRequests {
         `${seconds(holding.aheadSeconds)}s of media before it${holding.requiresSource ? ", its input still downloading" : ""}` +
         (Number.isFinite(holding.sourceArrivalSeconds) ? ` until ${seconds(holding.sourceArrivalSeconds)}s by ` +
           (holding.sourcePlanned ? "the torrent's queues" : "the measured download rate") : "")) +
+      (holding.kind === "production" && forecast.holdingRun ? `; run ${forecast.holdingRun.state} admitted at ` +
+        `${seconds(forecast.holdingRun.admissionSeconds)}s, header copy ${seconds(forecast.holdingRun.headerCopySeconds)}s, ` +
+        `open ${seconds(forecast.holdingRun.openSeconds)}s, stretch copy ${seconds(forecast.holdingRun.stretchCopySeconds)}s` : "") +
       `; buffered ${seconds(forecast.bufferedSeconds)}s; rates ${rates.join(", ") || "none"}; download ${downloads.join(", ") || "none"}`);
   }
 

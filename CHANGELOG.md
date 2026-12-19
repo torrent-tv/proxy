@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.16
+
+### Patch Changes
+
+- The start forecast now charges each encoder run its admission, its copy and one opening, and says which fact it lacks instead of counting it as zero.
+
 ## 2.108.15
 
 ### Patch Changes

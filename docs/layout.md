@@ -158,6 +158,8 @@ Media Source engines join buffered ranges
 of its media fragments (parse and append execution over bytes, both tracks
 together) from the samples the page reports; it is pure and owned by the
 forecast.
+`link-schedule.js` serves the viewer's transfers on the one link that carries
+them (pure; the forecast hands it the jobs and the link's service curve).
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 

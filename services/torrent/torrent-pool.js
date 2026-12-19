@@ -30,7 +30,11 @@ import { deriveSourceKey } from "../../utils/torrent-source-key.js";
 import { noteTorrentDestroyed } from "./destroyed-torrents.js";
 import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
-import { WebTorrentTailRepeatAdapter } from "./worker/WebTorrentTailRepeatAdapter.js";
+import {
+  WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
+  installWireRequestTiming, readPeerCounts, removeQueuedPeer, selectionItems, torrentPeers, wireRequestCount,
+  wrapDrain, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
+} from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer } from "./worker/trace-swarm-lifecycle.js";
 
@@ -167,8 +171,7 @@ const STALL_REPORT_INTERVAL_MS = 30_000;
  * answering `seeders=5` while `connected=0, known=0` is a different fault from
  * `connected=0, known=5`, and only the second is about connecting.
  *
- * `_peersLength` and `_numQueued` are WebTorrent internals, not its published
- * interface — a cached counter and a getter in 2.8.5, both getters in 3.0.21,
+ * The known and queued counts are WebTorrent internals — a cached counter and a getter in 2.8.5, both getters in 3.0.21,
  * read the same way in each. Read defensively on purpose: if a later version
  * drops them the field says nothing rather than breaking a poll the browser
  * makes every two seconds.
@@ -187,17 +190,7 @@ export function describeSwarmReach(torrent) {
   const delivering = Array.isArray(torrent?.wires)
     ? torrent.wires.filter((wire) => Number(wire?.downloaded) > 0).length
     : 0;
-  const read = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
-  let knownPeers = null;
-  let queuedPeers = null;
-  try {
-    knownPeers = read(torrent?._peersLength);
-    queuedPeers = read(torrent?._numQueued);
-  } catch {
-    // silent-ok: these are internals behind getters that can throw on a
-    // destroyed torrent, and the reading is a diagnostic. Nothing here is
-    // worth failing a stats poll for.
-  }
+  const { knownPeers, queuedPeers } = readPeerCounts(torrent);
   return { connectedPeers: wires, deliveringPeers: delivering, knownPeers, queuedPeers };
 }
 
@@ -261,14 +254,14 @@ export function bestAnnounce(answers) {
  *
  * Answers the question a stalled download cannot answer for itself: were the
  * peers never told what we want, or told and not delivering? Reaches into
- * WebTorrent's own bookkeeping because none of it is exposed — `_selections`
- * is what the picker walks, `wire.requests` is what is actually outstanding.
+ * WebTorrent's own bookkeeping because none of it is exposed.
+ * The picker walks the selection list and the wire queue holds outstanding requests.
  *
  * @param {import("webtorrent").Torrent} torrent
  * @returns {string}
  */
 function describeSwarmDemand(torrent) {
-  const items = Array.isArray(torrent?._selections?._items) ? torrent._selections._items : [];
+  const items = selectionItems(torrent);
   let selectedPieces = 0;
   let missingSelected = 0;
   for (const item of items) {
@@ -291,7 +284,7 @@ function describeSwarmDemand(torrent) {
   let choking = 0;
   let interested = 0;
   for (const wire of wires) {
-    const requests = Array.isArray(wire?.requests) ? wire.requests.length : 0;
+    const requests = wireRequestCount(wire);
     inFlight += requests;
     if (requests > 0) {
       asking += 1;
@@ -304,9 +297,7 @@ function describeSwarmDemand(torrent) {
     }
   }
 
-  const critical = Array.isArray(torrent?._critical)
-    ? torrent._critical.reduce((count, flag) => (flag ? count + 1 : count), 0)
-    : 0;
+  const critical = criticalPieceCount(torrent);
 
   const firstClassPieces = [];
   const seenFirstClassPieces = new Set();
@@ -325,8 +316,7 @@ function describeSwarmDemand(torrent) {
       }
       const holders = wires.filter(wire => !wire?.destroyed && wire?.peerPieces?.get?.(index) === true);
       const ready = holders.filter(wire => wire.peerChoking !== true).length;
-      const requests = wires.reduce((count, wire) => count + (Array.isArray(wire?.requests)
-        ? wire.requests.filter(request => request?.piece === index).length : 0), 0);
+      const requests = wires.reduce((count, wire) => count + wireRequestCount(wire, index), 0);
       firstClassPieces.push(`${index}(holders=${holders.length},unchoked=${ready},requests=${requests})`);
     }
   }
@@ -538,7 +528,7 @@ export function releaseSwarmHold(torrent) {
  * connections and never fires during playback.
  *
  * What that state cost until now: WebTorrent enforces `maxConns` only on peers
- * it dials (`_drain`), while `_addIncomingPeer` checks that the torrent is
+ * it dials, while the incoming-peer check makes sure the torrent is
  * neither destroyed nor paused and registers the peer. A proxy with its port
  * mapped is reachable, so connections arrive and are never turned away — field
  * 2026-09-11, 249 connected at the start of one viewing and 596 at the end,
@@ -576,7 +566,7 @@ export function leaveSwarm(torrent) {
   const remembered = rememberSwarmAddresses(torrent);
   const unanswered = describeUnansweredRejoin(torrent);
   let closed = 0;
-  for (const peer of [...(torrent._peers?.values?.() ?? [])]) {
+  for (const peer of [...torrentPeers(torrent)]) {
     try {
       peer.destroy();
       closed += 1;
@@ -601,7 +591,7 @@ const HELD_BACK_LOG_INTERVAL_MS = 60_000;
 
 /**
  * Connections dialled for a peer that was already destroyed when the drain
- * shifted it off the queue (torrent-tv/meta#488). WebTorrent 2.8.5 `_drain`
+ * shifted it off the queue (torrent-tv/meta#488). The WebTorrent 2.8.5 dial loop
  * dials without checking `destroyed`, so nobody owns such a connection. Weak:
  * it holds no connection alive.
  *
@@ -609,36 +599,33 @@ const HELD_BACK_LOG_INTERVAL_MS = 60_000;
  */
 export const connectionsDialledForDestroyedPeer = new WeakSet();
 
-/** Torrents whose `_drain` is already wrapped: wrapping twice would count a hold twice. */
+/** Torrents whose dial loop is already wrapped: wrapping twice would count a hold twice. */
 const dialLimited = new WeakSet();
 
 /**
- * Make a torrent's `_drain` return without dialling when the connected peers
+ * Make the torrent’s dial loop return without dialling when the connected peers
  * plus the dials in progress already fill the connection limit (see
- * {@link countDialsInProgress} for the cause). Wraps the one torrent's own
- * `_drain` once; call it before any peer is added. Logs, at most once per
+ * {@link countDialsInProgress} for the cause). Wraps the torrent’s dial loop once, before any peer is added. Logs, at most once per
  * {@link HELD_BACK_LOG_INTERVAL_MS} per torrent, how many dials it held back.
  *
  * @param {import("webtorrent").Torrent} torrent
  * @returns {void}
  */
 export function limitDialsToConnectionLimit(torrent) {
-  if (!torrent || typeof torrent._drain !== "function" || dialLimited.has(torrent)) return;
-  dialLimited.add(torrent);
-  const drain = torrent._drain;
+  if (!torrent || dialLimited.has(torrent)) return;
   let heldBack = 0;
   let loggedAt = -Infinity;
-  torrent._drain = function limitedDrain(...args) {
+  const installed = wrapDrain(torrent, drain => function limitedDrain(...args) {
     const limit = connectionLimitOf(this);
-    const connected = this._numConns ?? 0;
+    const connected = connectedPeerCount(this) ?? 0;
     const dialling = countDialsInProgress(this);
     if (connected + dialling < limit) {
-      const next = this._queue?.[0];
+      const next = dialQueue(this)?.[0];
       const result = drain.apply(this, args);
       if (next?.destroyed && next.conn) connectionsDialledForDestroyedPeer.add(next.conn);
       return result;
     }
-    if ((this._queue?.length ?? 0) > 0) heldBack += 1;
+    if ((dialQueue(this)?.length ?? 0) > 0) heldBack += 1;
     const now = performance.now();
     if (heldBack > 0 && now - loggedAt >= HELD_BACK_LOG_INTERVAL_MS) {
       logger.info(
@@ -649,7 +636,8 @@ export function limitDialsToConnectionLimit(torrent) {
       loggedAt = now;
     }
     return undefined;
-  };
+  });
+  if (installed) dialLimited.add(torrent);
 }
 
 /** Torrents whose `removePeer` is already wrapped: wrapping twice would run the removal twice. */
@@ -659,13 +647,13 @@ const removalsDropQueue = new WeakSet();
  * Make a torrent's `removePeer` take the removed peer out of the dial queue.
  *
  * WebTorrent 2.8.5 `removePeer` (`lib/torrent.js:1220-1236`) destroys the peer,
- * deletes it from `_peers` and calls `_drain()`, but never touches `_queue`.
- * `_drain` (`2090-2115`) shifts `_queue[0]` and dials it without checking
+ * deletes it from the peer registry and calls the dial loop, but never touches the dial queue.
+ * The dial loop (`2090-2115`) shifts the head of the queue and dials it without checking
  * `destroyed`, and nothing closes that connection (`lib/peer.js:73,263-265,278`),
  * so a connection is held open that no peer owns (torrent-tv/meta#488). The
  * wrapper resolves the peer as the original does (the object, or the id looked
- * up in `_peers`) and removes it from `_queue` by identity BEFORE the original
- * runs, because the original's own `_drain` would dial a removed head. Wraps
+ * up in the peer registry) and removes it from the dial queue by identity BEFORE the original
+ * runs, because the original dial loop would dial a removed head. Wraps
  * the one torrent's own `removePeer` once.
  *
  * @param {import("webtorrent").Torrent} torrent
@@ -676,12 +664,7 @@ export function dropRemovedPeersFromQueue(torrent) {
   removalsDropQueue.add(torrent);
   const removePeer = torrent.removePeer;
   torrent.removePeer = function removePeerAndDequeue(peer, ...args) {
-    const removed = peer && typeof peer === "object" ? peer : this._peers?.get(peer);
-    const queue = this._queue;
-    if (removed && Array.isArray(queue)) {
-      const index = queue.indexOf(removed);
-      if (index !== -1) queue.splice(index, 1);
-    }
+    removeQueuedPeer(this, peer);
     return removePeer.call(this, peer, ...args);
   };
 }
@@ -690,7 +673,7 @@ export function dropRemovedPeersFromQueue(torrent) {
  * The addresses a torrent dialled in its swarm, kept for every later rejoin.
  *
  * `leaveSwarm` destroys every peer, and a destroyed peer leaves the torrent's
- * `_peers` and its dial queue with it, so a torrent that rejoined had nobody to
+ * the peer registry and its dial queue with it, so a torrent that rejoined had nobody to
  * dial: `resume()` only drains that empty queue, and nothing announces again
  * until the periodic discovery round — fifteen minutes by default, longer when
  * a tracker says so. Home Assistant 2026-10-23, torrent 507d1fa9: it rejoined
@@ -736,7 +719,7 @@ const swarmRejoins = new WeakMap();
  */
 export function rememberSwarmAddresses(torrent) {
   const limit = Number(torrent?.client?.maxConns) > 0 ? Number(torrent.client.maxConns) : WEBTORRENT_DEFAULT_MAX_CONNS;
-  const outgoing = [...(torrent?._peers?.values?.() ?? [])]
+  const outgoing = [...torrentPeers(torrent)]
     .filter((peer) => (peer?.type === "tcpOutgoing" || peer?.type === "utpOutgoing") &&
       typeof peer.addr === "string" && peer.addr.length > 0);
   const kept = [];
@@ -858,7 +841,7 @@ export function rejoinSwarm(torrent) {
   // Their URLs remain in the metadata.
   if (torrent.client?.enableWebSeeds !== false && typeof torrent.addWebSeed === "function") {
     for (const url of torrent.urlList ?? []) {
-      if (!torrent._peers?.has(url)) torrent.addWebSeed(url);
+      if (!hasPeer(torrent, url)) torrent.addWebSeed(url);
     }
   }
   swarmRejoins.set(torrent, { at: performance.now(), firstPeerSeconds: null, firstDataSeconds: null });
@@ -1444,9 +1427,9 @@ export class TorrentPool {
    * every read for 92 minutes. Nothing re-downloaded it, because the library
    * does not fetch what it believes it owns.
    *
-   * **What it deliberately does not do.** `_markUnverified` would also re-select
+   * **What it deliberately does not do.** The library’s unverify operation can also re-select
    * the piece, and does not here: every torrent is added with `deselect: true`,
-   * which sets the library's own `_startAsDeselected` and makes it skip that
+   * which sets the library’s initial deselection mode and makes it skip that
    * call. The download set has one owner — `SwarmSelection`, from the priority
    * map — and a piece withdrawn here is fetched again when a read states it,
    * which is the same statement every other piece waits on.
@@ -1899,78 +1882,71 @@ export class TorrentPool {
       if (context?.trace === true) context.emitWaitTrace?.(context.sourceKey, process, phase, fields);
     };
     if (waitTrace?.trace === true) {
-      // WebTorrent assigns the store during _onStore, after client.add first
+      // WebTorrent assigns the store while opening the store, after client.add first
       // returns. Revisit this hook when its ready callback calls us.
       tracePieceStorePut(pieceStoreOf(torrent), trace);
     }
     const pool = this;
-    const wrap = (method, process) => {
-      const original = torrent[method];
-      if (typeof original !== "function") return;
-      torrent[method] = function (...args) {
-        const startedAt = performance.now();
-        trace(process, "begin", { startedAt });
-        try {
-          const result = original.apply(this, args);
-          const noteDiscoveryEnd = () => {
-            if (process === "W2" && result !== false) {
-              const timing = pool.#swarmTimingByTorrent.get(torrent);
-              if (timing) noteSwarmDiscovery(timing, trace, performance.now());
-            }
-          };
-          if (result && typeof result.then === "function") {
-            return result.then(value => {
-              noteDiscoveryEnd();
-              const endedAt = performance.now();
-              trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "resolved" });
-              return value;
-            }, error => {
-              const endedAt = performance.now();
-              trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
-                error: String(error?.message ?? error) });
-              throw error;
-            });
+    const traceCall = process => original => function (...args) {
+      const startedAt = performance.now();
+      trace(process, "begin", { startedAt });
+      try {
+        const result = original.apply(this, args);
+        const noteDiscoveryEnd = () => {
+          if (process === "W2" && result !== false) {
+            const timing = pool.#swarmTimingByTorrent.get(torrent);
+            if (timing) noteSwarmDiscovery(timing, trace, performance.now());
           }
-          noteDiscoveryEnd();
-          const endedAt = performance.now();
-          trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "returned" });
-          return result;
-        } catch (error) {
-          const endedAt = performance.now();
-          trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
-            error: String(error?.message ?? error) });
-          throw error;
+        };
+        if (result && typeof result.then === "function") {
+          return result.then(value => {
+            noteDiscoveryEnd();
+            const endedAt = performance.now();
+            trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "resolved" });
+            return value;
+          }, error => {
+            const endedAt = performance.now();
+            trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
+              error: String(error?.message ?? error) });
+            throw error;
+          });
         }
-      };
+        noteDiscoveryEnd();
+        const endedAt = performance.now();
+        trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "returned" });
+        return result;
+      } catch (error) {
+        const endedAt = performance.now();
+        trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
+          error: String(error?.message ?? error) });
+        throw error;
+      }
     };
     if (waitTrace?.trace === true && !this.#waitTraceHooks.has(torrent)) {
       this.#waitTraceHooks.add(torrent);
-      wrap("_startDiscovery", "W2");
-      wrap("_onStore", "W6");
-      const verify = torrent._verifyPieces;
-      if (typeof verify === "function") {
-        torrent._verifyPieces = function (callback, ...args) {
-          const startedAt = performance.now();
-          trace("W5", "begin", { startedAt });
-          let finished = false;
-          const finish = (outcome, fields = {}) => {
-            if (finished) return;
-            finished = true;
-            const endedAt = performance.now();
-            trace("W5", "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome, ...fields });
-          };
-          try {
-            return verify.call(this, (...results) => {
-              const error = results[0];
-              finish(error ? "error" : "verified", error ? { error: String(error?.message ?? error) } : {});
-              callback?.(...results);
-            }, ...args);
-          } catch (error) {
-            finish("error", { error: String(error?.message ?? error) });
-            throw error;
-          }
+      wrapStartDiscovery(torrent, traceCall("W2"));
+      wrapOnStore(torrent, traceCall("W6"));
+      wrapVerifyPieces(torrent, verify => function (callback, ...args) {
+        const startedAt = performance.now();
+        trace("W5", "begin", { startedAt });
+        let finished = false;
+        const finish = (outcome, fields = {}) => {
+          if (finished) return;
+          finished = true;
+          const endedAt = performance.now();
+          trace("W5", "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome, ...fields });
         };
-      }
+        try {
+          return verify.call(this, (...results) => {
+            const error = results[0];
+            finish(error ? "error" : "verified", error ? { error: String(error?.message ?? error) } : {});
+            callback?.(...results);
+          }, ...args);
+        } catch (error) {
+          finish("error", { error: String(error?.message ?? error) });
+          throw error;
+        }
+      });
       const timing = this.#swarmTimingByTorrent.get(torrent);
       if (timing) beginSwarmLifecycleTrace(timing, trace, Boolean(torrent.metadata));
       torrent.on("metadata", metadata => {
@@ -2033,26 +2009,15 @@ export class TorrentPool {
       // WebTorrent asks a wire for a block by calling `request` and states
       // nothing; a request the wire refuses (choked, closed) is not queued and
       // not counted.
-      if (typeof wire?.request !== "function") return;
-      const peer = String(wire.remoteAddress ?? "?");
-      const request = wire.request;
-      wire.request = function (index, offset, length, callback) {
-        const queued = this.requests.length;
-        const answer = request.call(this, index, offset, length, callback);
-        if (this.requests.length > queued) {
-          const now = Date.now();
-          const firstAsk = timings.asked(index, offset, peer, now);
-          if (firstAsk) {
-            const startedAt = performance.now();
-            waitTracePieceStarts.set(index, startedAt);
-            trace("W8", "begin", { piece: index, startedAt, firstOffset: offset, blockLength: length });
-          }
-          // When this wire was asked for the block: how long it has held it is
-          // what decides whether a second peer is asked (download/TailRepeat).
-          this.requests.at(-1).askedAt = now;
+      const peer = String(wire?.remoteAddress ?? "?");
+      const installed = installWireRequestTiming(wire, (index, offset, length, askedAt) => {
+        if (timings.asked(index, offset, peer, askedAt)) {
+          const startedAt = performance.now();
+          waitTracePieceStarts.set(index, startedAt);
+          trace("W8", "begin", { piece: index, startedAt, firstOffset: offset, blockLength: length });
         }
-        return answer;
-      };
+      });
+      if (!installed) return;
       wire.on("piece", (index, offset) => {
         timings.arrived(index, offset, peer, Date.now());
       });
@@ -2123,7 +2088,7 @@ export class TorrentPool {
     // Everything below needs the torrent to have been PARSED, and `add` returns
     // before that: `announce`, `files` and `private` are all still empty, and
     // `discovery` — which owns the tracker client — is not created until
-    // `_startDiscovery`, which runs immediately before `ready` is emitted.
+    // the discovery call, which runs immediately before `ready` is emitted.
     // Attaching the tracker listener at add-time therefore attaches it to
     // nothing at all, and every announce answer is lost. The two listeners
     // above stay where they are, because `wire` and `warning` live on the
@@ -2366,7 +2331,7 @@ export class TorrentPool {
       // Before any peer is added: the peers come with discovery, after this line.
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);
-      // After the two wrappers above, so its `_drain` wrapper is the outermost (torrent-tv/meta#498).
+      // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).
       measureDialQueue(added, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
       // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
       limitReAddRounds(added);

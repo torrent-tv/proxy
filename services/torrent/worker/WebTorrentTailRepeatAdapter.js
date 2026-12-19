@@ -1,13 +1,185 @@
 /**
- * @file The narrow WebTorrent 2.8.5 adapter used by torrent/download/TailRepeat.
- *
- * This is the only live caller allowed to inspect piece buffers and wire
- * queues, or to touch Piece.cancel/reserve and Torrent._request for bounded
- * late-tail repetition. Keep library-private assumptions here and update the
- * compatibility check when the pinned WebTorrent/torrent-piece pair changes.
+ * @file The boundary for private WebTorrent 2.8.5 state and wire queues.
+ * Keep library-private assumptions here and check them when the pinned
+ * WebTorrent, torrent-piece or bittorrent-protocol version changes.
  */
 
-const BLOCK_BYTES = 1 << 14;
+// torrent-piece 3.0.2, index.js: BLOCK_LENGTH.
+export const BLOCK_BYTES = 1 << 14;
+
+function pieceBuffer(piece) {
+  const buffer = piece?._buffer;
+  return Array.isArray(buffer) ? buffer : null;
+}
+
+export function hasBlockBuffer(piece) {
+  return pieceBuffer(piece) !== null;
+}
+
+export function hasReceivedBlock(piece, index) {
+  const length = Math.min(BLOCK_BYTES, piece.length - index * BLOCK_BYTES);
+  return length > 0 && piece._buffer?.[index]?.length === length;
+}
+
+export function wireRequests(wire) {
+  const queue = wire?.requests;
+  return Array.isArray(queue) ? queue.values() : [];
+}
+
+export function wireRequestCount(wire, pieceIndex) {
+  const queue = wire?.requests;
+  if (!Array.isArray(queue)) return 0;
+  if (pieceIndex === undefined) return queue.length;
+  let count = 0;
+  for (const request of queue) if (request?.piece === pieceIndex) count += 1;
+  return count;
+}
+
+const timedWires = new WeakSet();
+
+/**
+ * Observe the entry appended by bittorrent-protocol's synchronous request.
+ * Tail repeat reads askedAt to find how long the wire has held the block.
+ */
+export function installWireRequestTiming(wire, onQueued, now = Date.now) {
+  if (typeof wire?.request !== "function" || timedWires.has(wire)) return false;
+  const request = wire.request;
+  wire.request = function (...args) {
+    const queued = this.requests.length;
+    const answer = request.apply(this, args);
+    if (this.requests.length > queued) {
+      const [index, offset, length] = args;
+      const askedAt = now();
+      this.requests[queued].askedAt = askedAt;
+      onQueued(index, offset, length, askedAt);
+    }
+    return answer;
+  };
+  timedWires.add(wire);
+  return true;
+}
+
+export function selectionItems(torrent) {
+  const items = torrent?._selections?._items;
+  return Array.isArray(items) ? items : [];
+}
+
+export function criticalPieceCount(torrent) {
+  return Array.isArray(torrent?._critical)
+    ? torrent._critical.reduce((count, flag) => (flag ? count + 1 : count), 0)
+    : 0;
+}
+
+export function torrentOfFile(file) {
+  return file?._torrent;
+}
+
+export function canMarkUnverified(torrent) {
+  return typeof torrent._markUnverified === "function";
+}
+
+export function markUnverified(torrent, index) {
+  torrent._markUnverified(index);
+}
+
+export function readPeerCounts(torrent) {
+  const read = value => typeof value === "number" && Number.isFinite(value) ? value : null;
+  let knownPeers = null;
+  let queuedPeers = null;
+  try {
+    knownPeers = read(torrent?._peersLength);
+    queuedPeers = read(torrent?._numQueued);
+  } catch {
+    // silent-ok: these getters can throw on a destroyed torrent.
+  }
+  return { knownPeers, queuedPeers };
+}
+
+export function torrentPeers(torrent) {
+  return torrent?._peers?.values?.() ?? [];
+}
+
+export function hasPeer(torrent, address) {
+  return torrent._peers?.has(address);
+}
+
+export function dialQueue(torrent) {
+  return torrent?._queue;
+}
+
+export function observeDialQueuePush(torrent, onPush) {
+  const queue = dialQueue(torrent);
+  if (!Array.isArray(queue)) return;
+  const push = queue.push;
+  queue.push = function (...items) {
+    onPush(items);
+    return push.apply(this, items);
+  };
+}
+
+export function removeQueuedPeer(torrent, peer) {
+  const removed = peer && typeof peer === "object" ? peer : torrent._peers?.get(peer);
+  const queue = dialQueue(torrent);
+  if (!removed || !Array.isArray(queue)) return;
+  const index = queue.indexOf(removed);
+  if (index !== -1) queue.splice(index, 1);
+}
+
+export function connectedPeerCount(torrent) {
+  return torrent?._numConns;
+}
+
+function wrapTorrentMethod(torrent, name, wrap) {
+  const original = torrent?.[name];
+  if (typeof original !== "function") return false;
+  torrent[name] = wrap(original);
+  return true;
+}
+
+export function wrapDrain(torrent, wrap) {
+  return wrapTorrentMethod(torrent, "_drain", wrap);
+}
+
+export function wrapInternalAddPeer(torrent, wrap) {
+  return wrapTorrentMethod(torrent, "_addPeer", wrap);
+}
+
+export function wrapStartDiscovery(torrent, wrap) {
+  return wrapTorrentMethod(torrent, "_startDiscovery", wrap);
+}
+
+export function wrapOnStore(torrent, wrap) {
+  return wrapTorrentMethod(torrent, "_onStore", wrap);
+}
+
+export function wrapVerifyPieces(torrent, wrap) {
+  return wrapTorrentMethod(torrent, "_verifyPieces", wrap);
+}
+
+export function createPeerRegistrationScratch() {
+  return { _peers: new Map(), _queue: [], _peersLength: 0, _numConns: 0 };
+}
+
+export function registerQueuedPeer(torrent, scratch, peer) {
+  torrent._registerPeer.call(scratch, peer);
+  scratch._queue.push(peer);
+}
+
+export function pendingConnections(client) {
+  return client?._connPool?._pendingConns ?? [];
+}
+
+export function acceptedUtpConnections(client) {
+  return client?._connPool?.utpServer?.connections ?? [];
+}
+
+export function utpConnectionIsConnected(conn) {
+  return conn._connected;
+}
+
+export function utpConnectionHasEnded(conn) {
+  return conn._readableState?.ended;
+}
 
 function speedOf(wire) {
   try {
@@ -66,7 +238,7 @@ export class WebTorrentTailRepeatAdapter {
    *
    * @param {number} pieceIndex
    * @param {number} maxMissing Upper bound supplied by the download policy; a
-   *   larger tail is reported by count without allocating a per-block list.
+   *   larger tail is reported by its confirmed missing count without building a complete block list.
    * @returns {{ available: boolean, missingCount: number, blocks: Array<{ index: number, copies: number, firstAskedAt: number|null }> }}
    */
   observe(pieceIndex, maxMissing) {
@@ -75,7 +247,7 @@ export class WebTorrentTailRepeatAdapter {
     // Completed pieces are removed from Torrent.pieces; a piece with no
     // allocated block buffer has no request in flight, so neither is a tail.
     if (!piece) return { available: true, missingCount: 0, blocks: [] };
-    const buffer = Array.isArray(piece?._buffer) ? piece._buffer : null;
+    const buffer = pieceBuffer(piece);
     if (!buffer) return { available: true, missingCount: 0, blocks: [] };
     if (this.#disabled || typeof piece.cancel !== "function" || typeof torrent?._request !== "function") {
       this.#disabled = true;
@@ -83,21 +255,23 @@ export class WebTorrentTailRepeatAdapter {
     }
 
     const chunks = Number.isFinite(piece._chunks) ? piece._chunks : buffer.length;
-    let missingCount = Number.isFinite(piece._buffered) ? chunks - piece._buffered : 0;
-    if (!Number.isFinite(piece._buffered)) {
-      for (let index = 0; index < chunks; index += 1) if (!buffer[index]) missingCount += 1;
-    }
-    if (missingCount === 0 || missingCount > maxMissing) {
-      return { available: true, missingCount, blocks: [] };
+    // torrent-piece's occupancy counter gives a lower bound. If even the
+    // unoccupied slots exceed the tail limit, no length check can admit it.
+    const emptyCount = chunks - (piece._buffered ?? chunks);
+    if (emptyCount > maxMissing) {
+      return { available: true, missingCount: emptyCount, blocks: [] };
     }
 
+    let missingCount = 0;
     const blocks = [];
     for (let index = 0; index < chunks; index += 1) {
-      if (buffer[index]) continue;
-      blocks.push({ index, copies: 0, firstAskedAt: null });
+      if (hasReceivedBlock(piece, index)) continue;
+      missingCount += 1;
+      if (missingCount <= maxMissing) blocks.push({ index, copies: 0, firstAskedAt: null });
     }
+    if (missingCount === 0 || missingCount > maxMissing) return { available: true, missingCount, blocks: [] };
     for (const wire of Array.isArray(torrent.wires) ? torrent.wires : []) {
-      for (const request of Array.isArray(wire?.requests) ? wire.requests : []) {
+      for (const request of wireRequests(wire)) {
         for (const block of blocks) {
           if (!requestCoversBlock(request, pieceIndex, block.index, chunks)) continue;
           block.copies += 1;
@@ -121,7 +295,7 @@ export class WebTorrentTailRepeatAdapter {
   repeatBlock(pieceIndex, blockIndex) {
     const torrent = this.#torrent;
     const piece = torrent?.pieces?.[pieceIndex];
-    const buffer = Array.isArray(piece?._buffer) ? piece._buffer : null;
+    const buffer = pieceBuffer(piece);
     if (this.#disabled || !piece || !buffer || buffer[blockIndex] || typeof piece.cancel !== "function" ||
         typeof piece.reserve !== "function" || typeof torrent?._request !== "function") {
       return "unavailable";

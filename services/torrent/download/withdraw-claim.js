@@ -26,13 +26,15 @@
  * must be usable with plain values alone, with no process, no disk and no clock.
  */
 
+import { canMarkUnverified, markUnverified, torrentOfFile } from "../worker/WebTorrentTailRepeatAdapter.js";
+
 /**
  * Tell the library it no longer has a piece, so the next read of it waits for a
  * download instead of failing.
  *
- * **What it deliberately does not do.** The library's `_markUnverified` would
+ * **What it deliberately does not do.** The library's unverify operation would
  * also re-select the piece; it does not here, because every torrent is added
- * with `deselect: true`, which sets the library's own `_startAsDeselected` and
+ * with `deselect: true`, which enables the library's initial deselection mode and
  * makes it skip that call. The download set has exactly one owner —
  * `SwarmSelection`, from the priority map — and a withdrawn piece is fetched
  * again when a read states it, which is the same statement every other piece
@@ -51,10 +53,10 @@ export function withdrawClaim({ index, files, torrent, warn = () => undefined })
   if (!Number.isInteger(index) || index < 0) {
     return "nothing-to-withdraw";
   }
-  const owner = torrent ?? files?.[0]?._torrent ?? null;
+  const owner = torrent ?? torrentOfFile(files?.[0]) ?? null;
   // A torrent being destroyed is the ordinary case at the end of a session, and
   // it has no claim left to withdraw: the store is going with it.
-  if (!owner || owner.destroyed || typeof owner._markUnverified !== "function") {
+  if (!owner || owner.destroyed || !canMarkUnverified(owner)) {
     return "no-torrent";
   }
   // NOTHING TO WITHDRAW, which is most of the time: the store also drops pieces
@@ -65,7 +67,7 @@ export function withdrawClaim({ index, files, torrent, warn = () => undefined })
     return "nothing-to-withdraw";
   }
   try {
-    owner._markUnverified(index);
+    markUnverified(owner, index);
   } catch (error) {
     // This reaches into the library's own bookkeeping. If a later version
     // changes it, the honest result is a line saying so rather than an eviction

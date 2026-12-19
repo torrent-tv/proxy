@@ -1,12 +1,11 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { piecesOf } from "../demand/pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
-
-const BLOCK_BYTES = 16 * 1024;
+import { BLOCK_BYTES, hasBlockBuffer, hasReceivedBlock, wireRequests } from "../worker/WebTorrentTailRepeatAdapter.js";
 
 /** When the pieces whose every missing block is asked for arrive, from the
  * queues that hold them. A block is reserved to the wire it was asked of, so a
- * faster peer elsewhere does not bring it sooner (WebTorrent 2.8.5 `_request`,
+ * faster peer elsewhere does not bring it sooner (WebTorrent 2.8.5 request placement,
  * torrent.js:1758). Every other missing piece is left unknown: the start
  * forecast brings those at the source's measured service, in its own media
  * order (`viewer/playback-readiness.js`), one model of supply rather than a
@@ -40,7 +39,7 @@ export async function futureDownload(entries, { now = Date.now(), findStore = pi
       const speed = Number(wire.downloadSpeed?.());
       if (!Number.isFinite(speed) || speed <= 0) continue;
       let bytes = 0;
-      for (const request of wire.requests ?? []) {
+      for (const request of wireRequests(wire)) {
         if (!Number.isSafeInteger(request.length) || request.length <= 0) continue;
         bytes += request.length;
         const piece = torrent.pieces?.[request.piece];
@@ -67,10 +66,9 @@ export async function futureDownload(entries, { now = Date.now(), findStore = pi
       const piece = torrent.pieces?.[index];
       let at = now;
       if (!piece || !Number.isSafeInteger(piece.length) || piece.length <= 0 ||
-          (piece.missing !== piece.length && !Array.isArray(piece._buffer))) at = null;
+          (piece.missing !== piece.length && !hasBlockBuffer(piece))) at = null;
       else for (let block = 0; block * BLOCK_BYTES < piece.length; block++) {
-        const length = Math.min(BLOCK_BYTES, piece.length - block * BLOCK_BYTES);
-        if (piece._buffer?.[block]?.length === length) continue;
+        if (hasReceivedBlock(piece, block)) continue;
         const arrival = queued.get(index)?.get(block);
         if (!Number.isFinite(arrival)) { at = null; break; }
         at = Math.max(at, arrival);

@@ -7,14 +7,6 @@
  * every wire it fills, moves the selection it just served to the BACK of the
  * whole group with a non-zero priority:
  *
- * ```js
- * function shufflePriority (i) {
- *   let last = i
- *   for (let j = i; j < self._selections.length && self._selections.get(j).priority; j++) last = j
- *   self._selections.swap(i, last)
- * }
- * ```
- *
  * So distinct non-zero numbers give an order once and a round robin thereafter.
  * Only two things hold: non-zero rotates fairly, zero is always last.
  *

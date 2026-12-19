@@ -121,12 +121,37 @@ no bound it SHALL hold one segment.
   after the track's previous production
 
 #### Scenario: New run's header bytes at its own start (AC-3)
-- **GIVEN** a copied original input resolved at the film's start (its header
-  merged into the largest range) and a new run starting mid-film
-- **THEN** the new run's header copy is the bytes of the container's common
-  ranges outside its own stretch range, not the earlier input's header bytes
-- **AND GIVEN** no container layout known yet, the new run is unavailable with
-  `copy-service-unavailable`, term `header-bytes`
+- **GIVEN** `EncodeInputs` over a fake `resolve` (as in
+  `test/no-torrent/original-input-stretch.test.js`) whose original input for
+  output source `film:0` (file of 6 000 000 bytes) carries
+  `commonRanges` `[[0, 999999], [5500000, 5999999]]`, resolved once
+- **WHEN** `copySplitAt(output, [{ sourceId: "film:0", first: 2000000, last: 3999999 }])`
+- **THEN** it returns `{ headerBytes: 1500000, deferredBytes: 2000000, singleRange: false }`
+- **AND WHEN** the stretch is `first: 500000, last: 2499999` (it touches the
+  first common range)
+- **THEN** it returns `{ headerBytes: 500000, deferredBytes: 2500000, singleRange: false }`
+- **AND GIVEN** no input resolved yet for the output, or one whose sources carry
+  no `commonRanges`
+- **THEN** it returns null
+
+#### Scenario: The forecast asks for the split at the run's own start (AC-3)
+- **GIVEN** `scene` of `test/no-torrent/run-admission-forecast.test.js` with
+  `pieces: 2`, `pieceBytes: 2 * MB`, source held, open 5 s, no live run, the
+  viewer at 1 s (`positionSeconds: 1`, so piece 1 is the first required piece),
+  and `copied({ stretchBytes: 2 * MB, copySplitAt })` where `copySplitAt` records
+  its argument and answers `{ headerBytes: 1.5 * MB, deferredBytes: 2 * MB, singleRange: false }`
+- **THEN** piece 1 is a new run: `copySplitAt` was called with
+  `[{ sourceId: "source", first: 2000000, last: 3999999 }]`; the first required
+  stage has admission 0 s, header copy 1.5 s, open 5 s, stretch copy 2 s,
+  production start 6.5 s, complete 7.5 s
+- **AND GIVEN** the same with `copySplitAt` answering null
+- **THEN** `ready` is false, `delaySeconds` is null, reason
+  `copy-service-unavailable`, `unavailableRun`
+  `{ trackId: "video", segmentIndex: 1, term: "header-bytes" }`
+
+Forecast-level scenarios above that state a header range or `headerBytes`
+(the 1 MB header, the stretch bound, the tail) give `copySplitAt` a fake that
+answers those figures: header bytes as stated, the stretch as `deferredBytes`.
 
 ### Requirement: Unknown admission facts are explicit
 

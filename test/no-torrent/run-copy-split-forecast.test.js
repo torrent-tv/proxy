@@ -22,7 +22,7 @@ import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { unionInclusive } from "../../utils/byte-ranges.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
-import { MB, copied, first, near, scene } from "./support/run-admission-scene.js";
+import { MB, copied, first, near, run, scene } from "./support/run-admission-scene.js";
 import { admission, pollForecast } from "./support/viewer-forecast.js";
 
 const SOURCE = "film:0";
@@ -205,10 +205,10 @@ test("a made piece outside a run's first and last piece is not in its stretch", 
  * Each piece registers the common ranges and its own 1 000 000 bytes from
  * `2 000 000 + 1 000 000 * (index - 1)`.
  */
-async function tailOf(made) {
+async function tailOf(made, runs = []) {
   const asked = asking(await copySplitOf({ fileLength: 10_000_000, common: [[0, 999_999], [9_500_000, 9_999_999]] }));
   const state = registering({ pieces: 5, pieceSeconds: 5, pieceBytes: 2 * MB, open: 5, rate: 10, lookaheadSeconds: 5,
-    reserveSeconds: 45, clientRanges: [{ start: 0, end: 5 }],
+    reserveSeconds: 45, clientRanges: [{ start: 0, end: 5 }], runs,
     input: copied({ stretchBytes: 100 * MB, copySplitAt: asked.copySplitAt }) },
   index => [{ start: 0, end: 1_000_000 }, { start: 1_000_000 + index * MB, end: 2_000_000 + index * MB },
     { start: 9_500_000, end: 10_000_000 }]);
@@ -228,6 +228,14 @@ test("a tail run over pieces with a made piece between them is asked for the byt
 test("a tail run over pieces with a made piece between them is charged one stretch: 4 MB while it opens, 1.5 MB before the answer", async () => {
   const { asked } = await tailOf([2]);
   assert.ok(asked.answers.length > 0, "the tail's run asked");
+  for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 4_000_000, singleRange: false });
+});
+
+test("a tail run over pieces with a piece held by a live run between them is asked for the bytes of that piece too, and charged one stretch", async () => {
+  // Piece 2 (10 s to 15 s) is held by a live run, so the tail's run is pieces 1, 3 and 4 and its one stretch passes over piece 2.
+  const { asked } = await tailOf([], [run({ state: "producing", start: 10, end: 15 })]);
+  assert.ok(asked.calls.length > 0, "the tail's run asked");
+  for (const stretch of asked.calls) assert.deepEqual(namedBy(stretch), [[0, 999_999], [2_000_000, 5_999_999], [9_500_000, 9_999_999]]);
   for (const answer of asked.answers) assert.deepEqual(answer, { headerBytes: 1_500_000, deferredBytes: 4_000_000, singleRange: false });
 });
 

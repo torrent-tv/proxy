@@ -1206,8 +1206,8 @@ test("a section that was restored is not compared", async (t) => {
 // --- A log line never carries file text raw (AC-L) ---------------------------
 //
 // The file is untrusted input: a line break in a value would start a log line the
-// proxy did not write, and an over-long value would make a line as long as the
-// file. A value from the file is written only as its logged form: JSON.stringify
+// proxy did not write, and an over-long value would make a line as long as that
+// value. A value from the file is written only as its logged form: JSON.stringify
 // of it when that has at most LOGGED_VALUE_MAX characters, else JSON.stringify of
 // the longest prefix that, with three dots, has at most LOGGED_VALUE_MAX.
 

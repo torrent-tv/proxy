@@ -351,7 +351,9 @@ part name or section name is file text even when the host has the same name.
   that does not parse whose text holds a line break within the parse error's
   context
 - **WHEN** a start runs with a recording logger
-- **THEN** no recorded line holds a line break or a control character, and the
+- **THEN** no recorded line holds a line feed, a carriage return or a C0
+  control character (U+0000 to U+001F), the characters `JSON.stringify`
+  escapes, and the
   line that shows the value holds its `JSON.stringify` text, for example
   `the proxy version changed from "9\nforged" to 2.108.17`
 

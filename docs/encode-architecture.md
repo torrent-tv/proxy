@@ -971,7 +971,9 @@ record <n> of <m>` or `not kept because <reason>`, and `compared with proxy
 parts, or that there is none. Text that comes from the file (a record's version,
 part names and values, a parse error, a preset) is written in a line as its JSON
 text and cut after `LOGGED_VALUE_MAX` characters, so a value cannot start a line
-of its own or make one as long as the file.
+of its own (a line feed and the other C0 control characters are escaped) or make
+a line longer than `LOGGED_VALUE_MAX` characters; the number of values in a line
+is the file's.
 
 `encode/throughput.js` measures qualified modes at five frame sizes from
 256×144 through 3840×2160. Between measured sizes it interpolates and subtracts

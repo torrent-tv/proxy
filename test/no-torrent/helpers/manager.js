@@ -29,12 +29,18 @@ import { wireOutputs } from "../../../services/server/wire-outputs.js";
 import { SegmentStore } from "../../../services/storage/segment-store/SegmentStore.js";
 import { fakeEncodeInputs } from "./admitted-input.js";
 
+/** A host whose load is known and leaves the whole machine to the encoders. */
+export const WHOLE_MACHINE = Object.freeze({ share: 1, forEncoders: 1, known: true });
+
 /**
  * A manager whose produced segments live where nothing else can reach them.
  *
  * @param {object} [options] - Passed to the manager, over the defaults below.
  *   A `segmentStore` given here wins, for a test that wants to watch the store
  *   itself.
+ * @param {{ share: number, forEncoders?: number, known: boolean }} [options.availability] - What the host's load reading says of the machine,
+ *   for a forecast that prices an encoder by its cost: the start forecast names a share that is not known (torrent-tv/meta#257 round 3), and
+ *   this manager has no host load to read. Not passed on to the manager; the reading stays the host's own when absent.
  * @param {boolean} [options.planless] - A manager that plans no encoders: its
  *   `planEncodersNow` and `planEncodersSoon` do nothing, on the instance, so
  *   the production plan never starts a run under a test that built its output
@@ -42,7 +48,7 @@ import { fakeEncodeInputs } from "./admitted-input.js";
  * @returns {{ manager: object, store: SegmentStore, root: string,
  *   cleanup: () => void }} `cleanup` removes the root; call it from `t.after`.
  */
-export function managerWithOwnStore({ planless = false, ...options } = {}) {
+export function managerWithOwnStore({ planless = false, availability = null, ...options } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "ttv-store-"));
   const store = options.segmentStore ?? new SegmentStore({ root });
   const manager = wireOutputs({
@@ -59,6 +65,7 @@ export function managerWithOwnStore({ planless = false, ...options } = {}) {
     ...options,
     segmentStore: store
   });
+  if (availability !== null) manager.processor.availability = () => availability;
   if (planless) {
     manager.encodeRuns.planEncodersNow = () => {};
     manager.encodeRuns.planEncodersSoon = () => {};

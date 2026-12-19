@@ -22,7 +22,7 @@ import { packetRunFacts } from "./run-facts.js";
 
 /** The wall clock of every forecast made here, in milliseconds. */
 export const NOW = 1_800_000_000_000;
-const SESSION_ID = "aaaaaaaabbbbcccc";
+export const SESSION_ID = "aaaaaaaabbbbcccc";
 const AUDIO_SESSION_ID = "ddddddddeeeeffff";
 export const AUDIO_KEY = "forecast:fmt=fmp4:grid=kf@0:audio-only:a=0/copy";
 export const OUTPUT_KEY = "forecast:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
@@ -115,7 +115,16 @@ export function admission(fields = {}) {
  * @param {string[] | null} [facts.running] - The outputs the orchestrator says run now, one entry per run; its own answer when null.
  * @param {number | null} [facts.projected] - The speed the encoder cost projects for the output, alone; its cost is `1 / projected`, none when null.
  * @param {{ ledger: object, admit: Function, release: Function } | null} [facts.memory] - What `memoryOf()` states: the ledger and its rule; room without bound and nothing held by default.
- * @param {{ runs?: object[], input?: object } | null} [facts.audio] - A second output, the soundtrack served apart, with its live runs and what `admissionOf` answers for it; none when null.
+ * @param {{ runs?: object[], input?: object, readings?: object[] } | null} [facts.audio] - A second output, the soundtrack served apart, with its live runs and what `admissionOf` answers for it; none when null.
+ * @param {{ speed: number, scope: string[] | null }[] | null} [facts.readings] - The picture's measured readings, oldest first, each with its scope (null: none); two of `readingSpeed` in `scope` by default.
+ * @param {{ share: number, forEncoders?: number, known: boolean } | null} [facts.availability] - What the host's load reading says of the machine; the whole machine, known, by default.
+ * @param {Map<number, number> | null} [facts.penalties] - The measured contention penalty for each count of other jobs; none measured by default.
+ * @param {Record<string, number>} [facts.prices] - The cost of outputs that are no track's, by output key.
+ * @param {number[]} [facts.penaltyCalls] - Receives the count of other jobs of each contention penalty the manager asks for.
+ * @param {{ video?: number[], audio?: number[] } | null} [facts.made] - The pieces each output has made, by its index; none made when null.
+ * @param {number | null} [facts.audioOpen] - The soundtrack's calibrated start-up in seconds, as the audio calibration states it; none when null.
+ * @param {number} [facts.pieceSeconds] - Seconds of media in each piece; 1 by default. The near window is the output geometry's own 120 s, so a film whose
+ *   tail starts after two pieces has pieces of 60 s. The reserve the viewer keeps is one piece when this is stated, the host's own 4 s otherwise.
  * @param {object[]} [facts.events] - Receives each `observeWait` call.
  * @param {string[]} [facts.lines] - Receives each log line.
  * @param {number} [facts.polls] - How many times the viewer asks.
@@ -124,23 +133,28 @@ export function admission(fields = {}) {
 export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
   input = admission(), measured = true, scope = [OUTPUT_KEY], projected = 1, memory = unboundedMemory(), readingSpeed = 1, running = null,
   audio = null, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
-  pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null } = {}) {
+  pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null,
+  readings = null, availability = { share: 1, forEncoders: 1, known: true }, penalties = null, prices = {},
+  penaltyCalls = [], made = null, pieceSeconds = 1, audioOpen = null } = {}) {
   const previousNow = Date.now;
   const previousInfo = logger.info;
   Date.now = () => NOW;
   logger.info = message => lines.push(message);
+  const calibrated = operation => ({ codec: "", operation, bytes: 1000, durationSeconds: 1, speed: 1, channels: 2, samplingFrequency: 48_000,
+    startupSeconds: audioOpen });
   const { manager, store, cleanup } = managerWithOwnStore({ planless: true, startStopCost: startup === null ? null : { firstByteWaitSec: startup },
+    audioCalibration: audioOpen === null ? [] : [calibrated("aac"), calibrated("copy")],
     observeWait: (...values) => events.push(values) });
   t.after(() => { Date.now = previousNow; logger.info = previousInfo; cleanup(); });
   const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: fileLength })
-    .learn({ width: 1920, height: 1080, durationSeconds: segments, bitrateKbps: 20_000 });
+    .learn({ width: 1920, height: 1080, durationSeconds: segments * pieceSeconds, bitrateKbps: 20_000 });
   const sessionOf = (id, key, only) => outputOn(manager, {
     id,
     key,
     spec: outputSpec({ cutGrid: "keyframe", audioSeparate: false, audioOnly: only }),
     dirPath: path.join(os.tmpdir(), "run-admission-forecast-unused"),
     file,
-    timeline: new Timeline({ boundaries: Array.from({ length: segments + 1 }, (_, index) => index), cutGrid: "keyframe" }),
+    timeline: new Timeline({ boundaries: Array.from({ length: segments + 1 }, (_, index) => index * pieceSeconds), cutGrid: "keyframe" }),
     segmentFormat: fmp4Format,
     output: new Output({ encodeWidth: 0, encodeHeight: 0, outputFps: 24, softwarePreset: null, applyTonemap: false }),
     transcodeVideo: false,
@@ -181,19 +195,37 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
         .map(path => ({ id: `GET ${path} #1`, path, method: "GET", link: "media", attempt: 1,
           releasedAgeMs: 1000, receivedBytes: 0 })), closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.lookaheadSeconds = 120;
+  if (pieceSeconds !== 1) manager.segmentDurationSec = pieceSeconds;
   manager.encodeCost.projectedSpeedOf = () => projected;
   priceByProjection(manager);
+  const priced = manager.encodeCost.loadOfOutput.bind(manager.encodeCost);
+  manager.encodeCost.loadOfOutput = address => address in prices ? { costSec: prices[address], fileKey: "", fileCostSec: 0 } : priced(address);
+  manager.processor.availability = () => availability;
+  if (penalties !== null) manager.processor.penalties = penalties;
+  const penaltyFor = manager.processor.penaltyFor.bind(manager.processor);
+  manager.processor.penaltyFor = others => { penaltyCalls.push(others); return penaltyFor(others); };
   manager.encodeInputs.memoryOf = () => memory;
   manager.encodeOrchestrator.openOf = () => open === null ? null : { measured: true, seconds: open };
+  if (made !== null) {
+    const sizes = (indexes = []) => new Map(indexes.map(index => [index, 100]));
+    const sizesOf = store.sizesOf.bind(store);
+    store.sizesOf = key => key === OUTPUT_KEY ? sizes(made.video) : key === AUDIO_KEY ? sizes(made.audio) : sizesOf(key);
+  }
   if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
   if (running !== null) manager.encodeOrchestrator.runningOutputs = () => running;
   // What `admissionOf` claims for a stretch: stated by the check, else from the input's own split.
   const claiming = stated => ({ ...stated, claimOf: stated.claimOf ?? fixtureClaimOf(stated) });
   manager.encodeInputs.admissionOf = output => claiming(soundtrack && output === soundtrack ? (audio.input ?? admission()) : input);
   manager.encodeRuns.liveRunsOf = output => soundtrack && output === soundtrack ? (audio.runs ?? []) : runs;
-  manager.encodeRuns.speedReadingsOf = () => measured ? [NOW - 1000, NOW].map(at => ({ speed: readingSpeed, at, scopeOutputs: scope,
+  const readingOf = ({ speed, scope: scopeOf }, at) => ({ speed, at, scopeOutputs: scopeOf,
     captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
-    captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 })) : [];
+    captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 });
+  const readingsOf = stated => stated.map((reading, place) => readingOf(reading, NOW - 1000 * (stated.length - 1 - place)));
+  manager.encodeRuns.speedReadingsOf = output => {
+    const own = soundtrack && output === soundtrack ? audio.readings ?? null : readings;
+    if (own) return readingsOf(own);
+    return measured ? readingsOf([{ speed: readingSpeed, scope }, { speed: readingSpeed, scope }]) : [];
+  };
   manager.sourceInputsFor = (_output, index) => sourceInputs?.(index) ?? [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * segmentBytes, end: (index + 1) * segmentBytes }] }];
   manager.getSourceStats = async () => {

@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import os from "node:os";
 import { writeJsonAtomic } from "../../utils/atomic-json.js";
 import { configurationKeyOf, readHostFingerprint } from "../../services/encode/fingerprint.js";
@@ -291,7 +291,8 @@ test("a part that could not be read is unknown and unknown equals unknown", asyn
   assert.deepEqual(measuredSections(second.calls), []);
 });
 
-test("a record that lacks a part the host has is not used", async (t) => {
+// Changed with AC-L: a part name from the file is written in its logged form.
+test("a record that lacks a part the host has is not used", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir });
   editFile(dir, (file) => {
@@ -302,7 +303,7 @@ test("a record that lacks a part the host has is not used", async (t) => {
   const log = recording();
   const second = await runStart({ dir, log });
   assert.deepEqual(measuredSections(second.calls), [DECODE, SOFTWARE_SECTION]);
-  assert.ok(startsWithLine(log.all(), "host calibration: decode cost will be measured because the host changed: machine"));
+  assert.ok(startsWithLine(log.all(), 'host calibration: decode cost will be measured because the host changed: "machine" (was absent, now '));
 });
 
 test("PINNING: configurationKeyOf returns the keys local observations are filed under", () => {
@@ -477,6 +478,149 @@ test("a record whose terms are zero is valid: a term measured to be nothing is k
   const second = await runStart({ dir });
   assert.deepEqual(measuredSections(second.calls), []);
   assert.deepEqual(second.host.decodeCostModel, model);
+});
+
+// --- A time beyond the range of a Date (AC-4) --------------------------------
+//
+// A record is read back with `new Date(measuredAt).toISOString()`, which throws
+// for a time a Date cannot hold. A finite number beyond that range is an invalid
+// record like any other.
+
+/** The last millisecond a Date holds (ECMA-262, "Time Values and Time Range"). */
+const LAST_DATE_MS = 8.64e15;
+const BEYOND_DATE = [
+  ["1e300", 1e300],
+  ["one millisecond past the last a Date holds", LAST_DATE_MS + 1]
+];
+
+/** Set the time of the first record of every section of the file. */
+const setTimes = (dir, value) => editFile(dir, (file) => {
+  for (const records of Object.values(file.sections)) {
+    records[0].measuredAt = value;
+  }
+});
+
+for (const [name, value] of BEYOND_DATE) {
+  for (const section of [DECODE, SOFTWARE_SECTION]) {
+    test(`a ${section} record whose time is ${name} is not used, the start measures it again and does not throw`, { todo: "AC-4" }, async (t) => {
+      const dir = stateDirectory(t);
+      await runStart({ dir });
+      editFile(dir, (file) => { file.sections[section][0].measuredAt = value; });
+      const second = await runStart({ dir });
+      assert.deepEqual(measuredSections(second.calls), [section]);
+    });
+  }
+
+  test(`a record whose time is ${name} is named in the warn line of its section`, { todo: "AC-4" }, async (t) => {
+    const dir = stateDirectory(t);
+    await runStart({ dir });
+    setTimes(dir, value);
+    const log = recording();
+    await runStart({ dir, log });
+    for (const label of ["decode cost", "libx264 calibration"]) {
+      const warning = lineStarting(log.warnings(), `host calibration: ${label} will be measured because the file is invalid:`);
+      assert.match(warning ?? "", /invalid: \S.*time/i, `${label}: the warnings are ${JSON.stringify(log.warnings())}`);
+    }
+  });
+
+  test(`after a record whose time is ${name} the file holds only records a Date can write and the next start uses them`, { todo: "AC-4" }, async (t) => {
+    const dir = stateDirectory(t);
+    await runStart({ dir });
+    setTimes(dir, value);
+    await runStart({ dir });
+    for (const [section, records] of Object.entries(readFile(dir).sections)) {
+      assert.equal(records.length, 1, section);
+      assert.ok(records.every((record) => record.measuredAt <= LAST_DATE_MS), `${section}: a record beyond the range stayed`);
+    }
+    const third = await runStart({ dir });
+    assert.deepEqual(measuredSections(third.calls), []);
+  });
+
+  test(`restore does not throw for a record whose time is ${name} and answers with a reason and no results`, { todo: "AC-4" }, async (t) => {
+    const dir = stateDirectory(t);
+    await runStart({ dir });
+    setTimes(dir, value);
+    const [reader] = await storesOn(dir, [V16]);
+    let answer;
+    assert.doesNotThrow(() => { answer = reader.restore(DECODE, { ...DECODE_PARTS }); });
+    assert.equal(answer.results, undefined);
+    assert.equal(typeof answer.reason, "string");
+  });
+
+  test(`save does not throw beside a record whose time is ${name} and leaves no record beyond the range`, { todo: "AC-4" }, async (t) => {
+    const dir = stateDirectory(t);
+    await runStart({ dir });
+    setTimes(dir, value);
+    const [writer] = await storesOn(dir, [V17]);
+    assert.doesNotThrow(() => writer.save(DECODE, { parts: { ...DECODE_PARTS }, results: decodeModelOf().families, measuredSeconds: 2 }));
+    const records = readFile(dir).sections[DECODE];
+    assert.ok(records.every((record) => record.measuredAt <= LAST_DATE_MS), "a record beyond the range stayed");
+    assert.equal(records.at(-1).proxyVersion, V17);
+  });
+
+  test(`a record whose time is ${name} does not hide a good older record`, { todo: "AC-4" }, async (t) => {
+    const dir = stateDirectory(t);
+    const first = await runStart({ dir });
+    editFile(dir, (file) => {
+      for (const records of Object.values(file.sections)) {
+        records.push({ ...structuredClone(records[0]), measuredAt: value });
+      }
+    });
+    const second = await runStart({ dir });
+    assert.deepEqual(measuredSections(second.calls), []);
+    assert.deepEqual(second.host.decodeCostModel, first.host.decodeCostModel);
+    assert.deepEqual(second.host.calibration.modesFor("software"), first.host.calibration.modesFor("software"));
+  });
+}
+
+test("PINNING: a record whose time is the last millisecond a Date holds is valid and is used", async (t) => {
+  const dir = stateDirectory(t);
+  await runStart({ dir });
+  setTimes(dir, LAST_DATE_MS);
+  const second = await runStart({ dir });
+  assert.deepEqual(measuredSections(second.calls), []);
+  const line = lineStarting(second.log.all(), "host calibration: decode cost restored from") ?? "";
+  assert.ok(line.includes(`measured ${new Date(LAST_DATE_MS).toISOString()} by proxy`), line);
+});
+
+// --- The path of the file is a directory (AC-4) ------------------------------
+//
+// A read error that is not "no such file" is the file being invalid, as an
+// unparsable file is.
+
+/** A state directory whose `host-calibration.json` is itself a directory. */
+function directoryAtFilePath(t) {
+  const dir = stateDirectory(t);
+  mkdirSync(fileIn(dir));
+  return dir;
+}
+
+test("a directory at the path of the file is not used: both kept sections are measured and the warn line says the file is invalid", async (t) => {
+  const dir = directoryAtFilePath(t);
+  const { calls, log } = await runStart({ dir });
+  assert.deepEqual(measuredSections(calls), [DECODE, SOFTWARE_SECTION]);
+  for (const label of ["decode cost", "libx264 calibration"]) {
+    const warning = lineStarting(log.warnings(), `host calibration: ${label} will be measured because the file is invalid:`);
+    assert.match(warning ?? "", /invalid: \S/, `${label}: the warnings are ${JSON.stringify(log.warnings())}`);
+  }
+});
+
+test("a directory at the path of the file does not stop the start: the results are the measured ones", async (t) => {
+  const dir = directoryAtFilePath(t);
+  const { host } = await runStart({ dir });
+  assert.deepEqual(host.decodeCostModel, decodeModelOf());
+  assert.deepEqual(host.calibration.modesFor("software"), softwareModes());
+});
+
+test("a directory at the path of the file keeps nothing, warns that the file could not be written and leaves no temporary file", async (t) => {
+  const dir = directoryAtFilePath(t);
+  const { log } = await runStart({ dir });
+  for (const label of ["decode cost", "libx264 calibration"]) {
+    const line = lineStarting(log.warnings(), `host calibration: ${label} not kept because the file could not be written`);
+    assert.ok(line, `${label}: the warnings are ${JSON.stringify(log.warnings())}`);
+  }
+  assert.deepEqual(readdirSync(dir), [FILE_NAME]);
+  assert.deepEqual(readdirSync(fileIn(dir)), []);
 });
 
 // --- A failed or incomplete result is never kept (AC-5) --------------------
@@ -883,43 +1027,47 @@ const REASON_CASES = [
     },
     expected: () => ({ "libx264 calibration": "host calibration: libx264 calibration will be measured because the file has no record for it" })
   },
+  // The three that follow changed with AC-L: what the file said is written in its logged form.
   {
     name: "a record of another proxy version",
+    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, version: V16 });
       return { version: V17 };
     },
     expected: () => ({
-      "decode cost": "host calibration: decode cost will be measured because the proxy version changed from 2.108.16 to 2.108.17",
-      "libx264 calibration": "host calibration: libx264 calibration will be measured because the proxy version changed from 2.108.16 to 2.108.17"
+      "decode cost": 'host calibration: decode cost will be measured because the proxy version changed from "2.108.16" to 2.108.17',
+      "libx264 calibration": 'host calibration: libx264 calibration will be measured because the proxy version changed from "2.108.16" to 2.108.17'
     })
   },
   {
     name: "a record whose cpu differs",
+    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, fingerprint: fingerprintWith({ cpu: "A" }) });
       return { fingerprint: fingerprintWith({ cpu: "B" }) };
     },
     expected: () => ({
-      "decode cost": "host calibration: decode cost will be measured because the host changed: cpu (was A, now B)",
-      "libx264 calibration": "host calibration: libx264 calibration will be measured because the host changed: cpu (was A, now B)"
+      "decode cost": 'host calibration: decode cost will be measured because the host changed: "cpu" (was "A", now B)',
+      "libx264 calibration": 'host calibration: libx264 calibration will be measured because the host changed: "cpu" (was "A", now B)'
     })
   },
   {
     name: "a record of another version and another cpu",
+    todo: "AC-L",
     arrange: async ({ dir }) => {
       await runStart({ dir, version: V16, fingerprint: fingerprintWith({ cpu: "A" }) });
       return { version: V17, fingerprint: fingerprintWith({ cpu: "B" }) };
     },
     expected: () => ({
-      "decode cost": "host calibration: decode cost will be measured because the proxy version changed from 2.108.16 to 2.108.17; the host changed: cpu (was A, now B)",
-      "libx264 calibration": "host calibration: libx264 calibration will be measured because the proxy version changed from 2.108.16 to 2.108.17; the host changed: cpu (was A, now B)"
+      "decode cost": 'host calibration: decode cost will be measured because the proxy version changed from "2.108.16" to 2.108.17; the host changed: "cpu" (was "A", now B)',
+      "libx264 calibration": 'host calibration: libx264 calibration will be measured because the proxy version changed from "2.108.16" to 2.108.17; the host changed: "cpu" (was "A", now B)'
     })
   }
 ];
 
-for (const { name, arrange, expected } of REASON_CASES) {
-  test(`${name} is the reason given before the measurement`, async (t) => {
+for (const { name, todo, arrange, expected } of REASON_CASES) {
+  test(`${name} is the reason given before the measurement`, todo ? { todo } : {}, async (t) => {
     const dir = stateDirectory(t);
     const options = await arrange({ dir });
     const { log } = await runStart({ dir, ...options });
@@ -940,21 +1088,23 @@ test("a corrupt file is the reason given before the measurement, at warn level, 
   }
 });
 
-test("every part that changed is named, with what it was and what it is", async (t) => {
+// Changed with AC-L: the names and the old values come from the file and are written in their logged form.
+test("every part that changed is named, with what it was and what it is", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, fingerprint: fingerprintWith({ cpu: "A", threads: 4 }) });
   const { log } = await runStart({ dir, fingerprint: fingerprintWith({ cpu: "B", threads: 8 }) });
   const line = lineStarting(log.all(), "host calibration: decode cost will be measured because the host changed: ") ?? "";
-  assert.ok(line.includes("cpu (was A, now B)"), line);
-  assert.ok(line.includes("threads (was 4, now 8)"), line);
+  assert.ok(line.includes('"cpu" (was "A", now B)'), line);
+  assert.ok(line.includes('"threads" (was 4, now 8)'), line);
 });
 
-test("the version a change is reported from is that of the section's newest record", async (t) => {
+// Changed with AC-L: the version of the record is written in its logged form.
+test("the version a change is reported from is that of the section's newest record", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V15 });
   await runStart({ dir, version: V16 });
   const { log } = await runStart({ dir, version: V17 });
-  assert.ok(log.all().includes("host calibration: decode cost will be measured because the proxy version changed from 2.108.16 to 2.108.17"));
+  assert.ok(log.all().includes('host calibration: decode cost will be measured because the proxy version changed from "2.108.16" to 2.108.17'));
 });
 
 test("a kept record is reported with its place in the list, the build and the time", async (t) => {
@@ -975,36 +1125,38 @@ test("the record of a later build is reported as record 2 of 2", async (t) => {
   assert.ok(log.all().some((line) => /^host calibration: decode cost kept in .+ as record 2 of 2 \(proxy v2\.108\.17, /.test(line)));
 });
 
-test("the calibration of a new build is compared with the earlier record's figures", async (t) => {
+// The four checks of the compare line that follow changed with AC-L: the version of the earlier
+// record and the names of its families and presets are written in their logged form.
+test("the calibration of a new build is compared with the earlier record's figures", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V16, clock, calibrations: { software: calibrationOf("software", { fast: 8.0e6, error: 0.02 }) } });
   const earlier = clock.now();
   clock.advance(3600 * 1000);
   const { log } = await runStart({ dir, version: V17, clock, calibrations: { software: calibrationOf("software", { fast: 10.1e6, error: 0.035 }) } });
-  const line = lineStarting(log.all(), "host calibration: libx264 calibration compared with proxy v2.108.16 of ") ?? "";
-  assert.match(line, new RegExp(`^host calibration: libx264 calibration compared with proxy v2\\.108\\.16 of ${isoPattern(earlier)}: `));
-  assert.match(line, /fast (?:\d+x\d+=\S+Mpx\/s )*640x360=8\.0->10\.1Mpx\/s/);
+  const line = lineStarting(log.all(), 'host calibration: libx264 calibration compared with proxy "2.108.16" of ') ?? "";
+  assert.match(line, new RegExp(`^host calibration: libx264 calibration compared with proxy "2\\.108\\.16" of ${isoPattern(earlier)}: `));
+  assert.match(line, /"fast" (?:\d+x\d+=\S+Mpx\/s )*640x360=8\.0->10\.1Mpx\/s/);
   assert.match(line, /interpolation error 2\.0%->3\.5%/);
 });
 
-test("a preset only the earlier record has is written with none on the new side", async (t) => {
+test("a preset only the earlier record has is written with none on the new side", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16 });
   const { log } = await runStart({ dir, version: V17,
     calibrations: { software: { assessmentComplete: true, refused: [], modes: softwareModes().filter((mode) => mode.preset === "fast") } } });
-  assert.match(lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "", /superfast .*->none/);
+  assert.match(lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "", /"superfast" .*->none/);
 });
 
-test("the decode cost of a new build is compared with the earlier record's terms", async (t) => {
+test("the decode cost of a new build is compared with the earlier record's terms", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   await runStart({ dir, version: V16, decodeModel: decodeModelOf({ pixel: 0.003536 }) });
   const { log } = await runStart({ dir, version: V17, decodeModel: decodeModelOf({ pixel: 0.004117 }) });
-  const line = lineStarting(log.all(), "host calibration: decode cost compared with proxy v2.108.16 of ") ?? "";
-  assert.ok(line.includes("h264 pixel 0.003536->0.004117 bitrate 0.001000->0.001000 constant 0.0100->0.0100"), line);
+  const line = lineStarting(log.all(), 'host calibration: decode cost compared with proxy "2.108.16" of ') ?? "";
+  assert.ok(line.includes('"h264" pixel 0.003536->0.004117 bitrate 0.001000->0.001000 constant 0.0100->0.0100'), line);
 });
 
-test("the figures are compared with the newest earlier record that has the same parts", async (t) => {
+test("the figures are compared with the newest earlier record that has the same parts", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, fingerprint: fingerprintWith({ cpu: "A" }), calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1014,11 +1166,11 @@ test("the figures are compared with the newest earlier record that has the same 
   clock.advance(3600 * 1000);
   const { log } = await runStart({ dir, version: V17, clock, fingerprint: fingerprintWith({ cpu: "A" }), calibrations: { software: calibrationOf("software", { fast: 10.1e6 }) } });
   const line = lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "";
-  assert.match(line, new RegExp(`compared with proxy v2\\.108\\.15 of ${isoPattern(sameParts)}: `));
+  assert.match(line, new RegExp(`compared with proxy "2\\.108\\.15" of ${isoPattern(sameParts)}: `));
   assert.match(line, /640x360=6\.0->10\.1Mpx\/s/);
 });
 
-test("the figures are compared with the newest of several earlier records that have the same parts", async (t) => {
+test("the figures are compared with the newest of several earlier records that have the same parts", { todo: "AC-L" }, async (t) => {
   const dir = stateDirectory(t);
   const clock = clockAt();
   await runStart({ dir, version: V15, clock, calibrations: { software: calibrationOf("software", { fast: 6.0e6 }) } });
@@ -1028,7 +1180,7 @@ test("the figures are compared with the newest of several earlier records that h
   clock.advance(HOUR);
   const { log } = await runStart({ dir, version: V17, clock, calibrations: { software: calibrationOf("software", { fast: 10.1e6 }) } });
   const line = lineStarting(log.all(), "host calibration: libx264 calibration compared with") ?? "";
-  assert.match(line, new RegExp(`compared with proxy v2\\.108\\.16 of ${isoPattern(newest)}: `));
+  assert.match(line, new RegExp(`compared with proxy "2\\.108\\.16" of ${isoPattern(newest)}: `));
   assert.match(line, /640x360=7\.0->10\.1Mpx\/s/);
 });
 
@@ -1053,3 +1205,213 @@ test("a section that was restored is not compared", async (t) => {
   const { log } = await runStart({ dir });
   assert.equal(log.all().some((line) => line.includes("compared with") || line.includes("no earlier record")), false);
 });
+
+// --- A log line never carries file text raw (AC-L) ---------------------------
+//
+// The file is untrusted input: a line break in a value would start a log line the
+// proxy did not write, and an over-long value would make a line as long as the
+// file. A value from the file is written only as its logged form: JSON.stringify
+// of it when that has at most LOGGED_VALUE_MAX characters, else JSON.stringify of
+// the longest prefix that, with three dots, has at most LOGGED_VALUE_MAX.
+
+/** The limit of the store, whose value these checks do not know. */
+async function loggedValueMax() {
+  const { LOGGED_VALUE_MAX } = await loadStoreModule();
+  assert.ok(Number.isInteger(LOGGED_VALUE_MAX), `the store exports no LOGGED_VALUE_MAX (it is ${LOGGED_VALUE_MAX})`);
+  return LOGGED_VALUE_MAX;
+}
+
+const nines = (count) => "9".repeat(count);
+
+/** The logged form of a string, as the specification defines it. */
+function loggedForm(text, max) {
+  if (JSON.stringify(text).length <= max) {
+    return JSON.stringify(text);
+  }
+  let kept = text.length;
+  while (JSON.stringify(`${text.slice(0, kept)}...`).length > max) {
+    kept -= 1;
+  }
+  return JSON.stringify(`${text.slice(0, kept)}...`);
+}
+
+/**
+ * What a hostile value is, and the form in which it is to reach a log line. A
+ * short value is far below any limit that writes a real host's values whole, so
+ * its check does not need the limit; the others are built from it.
+ */
+const HOSTILE = {
+  "a line break": { value: () => "9\nforged", logged: () => JSON.stringify("9\nforged"), cut: false, byLimit: false },
+  "a control character": { value: () => "9\u001b[31m", logged: () => JSON.stringify("9\u001b[31m"), cut: false, byLimit: false },
+  "a text longer than the limit": { value: (max) => nines(4 * max), logged: (max) => JSON.stringify(`${nines(max - 5)}...`), cut: true, byLimit: true },
+  "a text whose logged form has exactly the limit": { value: (max) => nines(max - 2), logged: (max) => JSON.stringify(nines(max - 2)), cut: false, byLimit: true },
+  "a text whose logged form is one character over the limit": { value: (max) => nines(max - 1), logged: (max) => JSON.stringify(`${nines(max - 5)}...`), cut: true, byLimit: true }
+};
+
+const EVERY_KIND = Object.keys(HOSTILE);
+const TEXT_KINDS = ["a line break", "a text longer than the limit"];
+
+/** Two starts: the second runs `version` against the file of the first, as `edit` left it. */
+async function afterEdit(dir, edit, version) {
+  await runStart({ dir, version: V16 });
+  editFile(dir, edit);
+  return runStart({ dir, version });
+}
+
+const parseMessageOf = (text) => {
+  try {
+    JSON.parse(text);
+  } catch (error) {
+    return error.message;
+  }
+  return assert.fail(`${JSON.stringify(text)} parses`);
+};
+
+/**
+ * Each place a value of the file reaches a log line. `arrange` makes the file and
+ * runs the start; `line` is the start of the line that must show the value and
+ * `shown` the text of it around the logged form; `byLimit` says that the logged
+ * form depends on the limit although the value is short (the parse message is
+ * longer than the value); `writtenSafelyToday` names the kinds the code before
+ * this requirement already wrote as their logged form (a figure was already
+ * written with JSON.stringify), which are pinned and not marked todo.
+ */
+const PLACES = [
+  {
+    name: "the proxy version of a record, in the reason to measure",
+    kinds: EVERY_KIND,
+    arrange: (dir, value) => afterEdit(dir, (file) => { for (const records of Object.values(file.sections)) records[0].proxyVersion = value; }, V17),
+    line: "host calibration: decode cost will be measured because ",
+    shown: (token) => `the proxy version changed from ${token} to ${V17}`
+  },
+  {
+    name: "the proxy version of the earlier record, in the compare line",
+    kinds: TEXT_KINDS,
+    arrange: (dir, value) => afterEdit(dir, (file) => { for (const records of Object.values(file.sections)) records[0].proxyVersion = value; }, V17),
+    line: "host calibration: decode cost compared with proxy ",
+    shown: (token) => `compared with proxy ${token} of `
+  },
+  {
+    name: "the value of a part, in the reason to measure",
+    kinds: EVERY_KIND,
+    arrange: (dir, value) => afterEdit(dir, (file) => { for (const records of Object.values(file.sections)) records[0].parts.cpu = value; }, V16),
+    line: "host calibration: decode cost will be measured because the host changed: ",
+    shown: (token) => `(was ${token}, now Cortex-A72)`
+  },
+  {
+    name: "the name of a part, in the reason to measure",
+    kinds: TEXT_KINDS,
+    arrange: (dir, value) => afterEdit(dir, (file) => { for (const records of Object.values(file.sections)) records[0].parts[value] = 1; }, V16),
+    line: "host calibration: decode cost will be measured because the host changed: ",
+    shown: (token) => `${token} (was 1, now absent)`
+  },
+  {
+    name: "the message of the JSON parse error, in the reason the file is invalid",
+    kinds: ["a line break", "a control character"],
+    byLimit: true,
+    arrange: async (dir, value) => {
+      writeText(dir, `?${value}`);
+      return runStart({ dir });
+    },
+    token: (value, max) => loggedForm(parseMessageOf(`?${value}`), max),
+    line: "host calibration: decode cost will be measured because the file is invalid: ",
+    shown: (token) => `it does not parse (${token})`
+  },
+  {
+    name: "the name of a section that is not a list, in the reason the file is invalid",
+    kinds: TEXT_KINDS,
+    arrange: async (dir, value) => {
+      writeText(dir, `{"sections":{${JSON.stringify(value)}:5}}`);
+      return runStart({ dir });
+    },
+    line: "host calibration: decode cost will be measured because the file is invalid: ",
+    shown: (token) => `the section ${token} is not a list`
+  },
+  {
+    name: "a term of the decode model that fails its check, in the reason the file is invalid",
+    kinds: TEXT_KINDS,
+    writtenSafelyToday: ["a line break"],
+    arrange: (dir, value) => afterEdit(dir, (file) => { file.sections[DECODE][0].results.h264.pixelTerm = value; }, V16),
+    line: "host calibration: decode cost will be measured because the file is invalid: ",
+    shown: (token) => token
+  },
+  {
+    name: "the speed of a mode that fails its check, in the reason the file is invalid",
+    kinds: TEXT_KINDS,
+    writtenSafelyToday: ["a line break"],
+    arrange: (dir, value) => afterEdit(dir, (file) => { file.sections[SOFTWARE_SECTION][0].results[1].pixelsPerSec = value; }, V16),
+    line: "host calibration: libx264 calibration will be measured because the file is invalid: ",
+    shown: (token) => token
+  },
+  {
+    name: "the interpolation error of a mode that fails its check, in the reason the file is invalid",
+    kinds: TEXT_KINDS,
+    writtenSafelyToday: ["a line break"],
+    arrange: (dir, value) => afterEdit(dir, (file) => { file.sections[SOFTWARE_SECTION][0].results[1].interpolationError = value; }, V16),
+    line: "host calibration: libx264 calibration will be measured because the file is invalid: ",
+    shown: (token) => token
+  },
+  {
+    name: "the preset of a mode that fails its check, in the reason the file is invalid",
+    kinds: TEXT_KINDS,
+    arrange: (dir, value) => afterEdit(dir, (file) => {
+      Object.assign(file.sections[SOFTWARE_SECTION][0].results[1], { preset: value, bySize: [] });
+    }, V16),
+    line: "host calibration: libx264 calibration will be measured because the file is invalid: ",
+    shown: (token) => token
+  },
+  {
+    name: "the preset of a mode of the earlier record, in the compare line",
+    kinds: TEXT_KINDS,
+    arrange: (dir, value) => afterEdit(dir, (file) => {
+      const { results } = file.sections[SOFTWARE_SECTION][0];
+      results.push({ ...structuredClone(results[1]), preset: value });
+    }, V17),
+    line: "host calibration: libx264 calibration compared with proxy ",
+    shown: (token) => `${token} 256x144=`
+  },
+  {
+    name: "the family of the decode model of the earlier record, in the compare line",
+    kinds: TEXT_KINDS,
+    arrange: (dir, value) => afterEdit(dir, (file) => {
+      const { results } = file.sections[DECODE][0];
+      results[value] = structuredClone(results.h264);
+    }, V17),
+    line: "host calibration: decode cost compared with proxy ",
+    shown: (token) => `${token} pixel `
+  }
+];
+
+test("LOGGED_VALUE_MAX is a whole number that writes every value of a real host whole", { todo: "AC-L" }, async () => {
+  const max = await loggedValueMax();
+  const values = [
+    V15, V16, V17, FINGERPRINT.ffmpeg, FINGERPRINT.x264, FINGERPRINT.cpu, FINGERPRINT.machine, FINGERPRINT.platform,
+    FINGERPRINT.devices.vaapi.model, FINGERPRINT.devices.vaapi.driver
+  ];
+  const longest = Math.max(...values.map((value) => JSON.stringify(value).length));
+  assert.ok(max >= longest, `LOGGED_VALUE_MAX is ${max}, and a value of the fixture host needs ${longest}`);
+});
+
+for (const place of PLACES) {
+  for (const kindName of place.kinds) {
+    const kind = HOSTILE[kindName];
+    const pinned = place.writtenSafelyToday?.includes(kindName) ?? false;
+    test(`${pinned ? "PINNING: " : ""}${place.name}: ${kindName} in the file reaches the log only as its logged form`, pinned ? {} : { todo: "AC-L" }, async (t) => {
+      const max = kind.byLimit || place.byLimit ? await loggedValueMax() : null;
+      const value = kind.value(max);
+      const { log } = await place.arrange(stateDirectory(t), value);
+      const lines = log.all();
+      for (const line of lines) {
+        assert.doesNotMatch(line, /[\u0000-\u001f]/, "a line holds a line break or a control character of the file");
+        if (kind.cut) {
+          assert.equal(line.includes(nines(max - 4)), false, "a line holds more of the value than the limit allows");
+        }
+      }
+      const token = place.token ? place.token(value, max) : kind.logged(max);
+      assert.ok(
+        lines.some((line) => line.startsWith(place.line) && line.includes(place.shown(token))),
+        `no line starting ${place.line} shows ${place.shown(token)}; the lines are ${JSON.stringify(lines)}`
+      );
+    });
+  }
+}

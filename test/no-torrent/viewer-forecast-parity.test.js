@@ -41,7 +41,8 @@ function fakeSession(manager, { id = SESSION_ID, outputKey = "parity:fmt=fmp4:gr
 async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = null, capture = null } = {}) {
   const previousNow = Date.now;
   Date.now = () => 1_800_000_000_000;
-  const { manager, store, cleanup } = managerWithOwnStore();
+  // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
+  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 } });
   t.after(() => { Date.now = previousNow; cleanup(); });
   manager.lookaheadSeconds = lookaheadSeconds;
   const session = fakeSession(manager);

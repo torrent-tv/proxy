@@ -14,6 +14,7 @@ import test from "node:test";
 import { predictPlaybackReadiness } from "../../services/viewer/playback-readiness.js";
 import { CAPTURE, demandReport, initPath, outputFacts, playlistPath, request, segmentPath, stream }
   from "./support/request-demand.js";
+import { packetRunFacts } from "./support/run-facts.js";
 
 const NOW = 10_000;
 
@@ -21,6 +22,7 @@ function trackOf(id, { speed, ready = [] } = {}) {
   return {
     id,
     sourceIds: ["source"],
+    ...packetRunFacts(),
     processedSeconds: 0,
     bitsPerMediaSecond: 8,
     readings: [{ at: NOW, value: speed }],
@@ -382,6 +384,7 @@ function film(forwardLimitSeconds, positionSeconds = 0) {
     tracks: [{
       id: "video",
       sourceIds: ["source"],
+      ...packetRunFacts(),
       bitsPerMediaSecond: 8_000_000,
       readings: [{ at: NOW - 1000, value: 1.5 }, { at: NOW, value: 1.5 }],
       segments: FILM_SEGMENTS,

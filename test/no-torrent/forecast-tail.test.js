@@ -3,6 +3,7 @@ import test from "node:test";
 import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
+import { packetRunFacts } from "./support/run-facts.js";
 
 /** A deterministic sequence in [0, 1). */
 function randomFrom(seed) {
@@ -73,8 +74,7 @@ function film(random, { lookaheadSeconds = 120, tracks: trackCount = 1 + Math.fl
       id: `track-${index}`,
       sourceIds: ["source"],
       processedSeconds: position,
-      startupRemainingSeconds: 0,
-      openSeconds: random() * 6,
+      ...packetRunFacts({ openSeconds: random() * 6 }),
       bitsPerMediaSecond: index === 0 ? 2_000_000 + random() * 6_000_000 : 128_000,
       readings: summaryOf(0.6 + random() * 3, now),
       segments: Array.from({ length: count }, (_, place) => ({
@@ -123,7 +123,7 @@ test("the aggregate suffix uses measured source service without tracing its segm
     sources: [{ id: "source", complete: false, fileOffset: 0, fileLength: byteAt(duration), pieceLength: PIECE_BYTES,
       residence: [], downloadForecast: { ranges: [] }, downloadRateReadings: summaryOf(bytesPerSecond * 0.99, now) }],
     tracks: [{
-      id: "video", sourceIds: ["source"], processedSeconds: 0, startupRemainingSeconds: 0, openSeconds: 0,
+      id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts(),
       bitsPerMediaSecond: 8_000_000, readings: summaryOf(92, now),
       segments: Array.from({ length: count }, (_, place) => ({
         index: place, startSeconds: place * piece, endSeconds: (place + 1) * piece,
@@ -153,7 +153,7 @@ test("an exact tail queue arrival holds the segment whose mapped source pieces i
     sources: [{ id: "source", complete: false, fileOffset: 0, fileLength: byteAt(duration), pieceLength: PIECE_BYTES,
       residence: [], downloadForecast: { ranges }, downloadRateReadings: summaryOf(rate, now) }],
     tracks: [{
-      id: "video", sourceIds: ["source"], processedSeconds: 0, startupRemainingSeconds: 0, openSeconds: 0,
+      id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts(),
       bitsPerMediaSecond: 8_000_000, readings: summaryOf(50, now), segments,
       tailSegments: segments.filter(segment => segment.startSeconds >= 120),
       readySegmentIndices: [], segmentSizesBytes: new Map()
@@ -199,7 +199,7 @@ function despicableMe3({ recent = 1_400_000, session = null, storage = null, fil
       downloadRateReadings: summaryOf(recent, now),
       ...(session === null ? {} : { tailRateReadings: summaryOf(session, now) }) }],
     tracks: [{
-      id: "video", sourceIds: ["source"], processedSeconds: 0, startupRemainingSeconds: 0, openSeconds: 0,
+      id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts(),
       bitsPerMediaSecond: 65_000_000, readings: summaryOf(97, now),
       segments: Array.from({ length: count }, (_, place) => ({
         index: place, startSeconds: place * piece, endSeconds: Math.min(duration, (place + 1) * piece),
@@ -305,7 +305,7 @@ function variableDensityFilm({ lookaheadSeconds = 3, trackCount = 1, mapTail = t
       residence: [], downloadForecast: { ranges: [] }, downloadRateReadings: summaryOf(1_000, now) }],
     tracks: Array.from({ length: trackCount }, (_, index) => ({
       id: `track-${index}`, sourceIds: identifySource ? ["source"] : [], processedSeconds: 0,
-      startupRemainingSeconds: 0, openSeconds: 0,
+      ...packetRunFacts(),
       bitsPerMediaSecond: 1_000, readings: summaryOf(1_000_000, now),
       segments,
       tailSegments: segments.filter(segment => segment.startSeconds >= lookaheadSeconds),
@@ -376,7 +376,7 @@ test("the saved 3,600-second suffix counterexample stays at the first-piece comp
     sources: [{ id: "source", complete: true, fileOffset: 0, fileLength: 1, pieceLength: PIECE_BYTES,
       residence: [], downloadForecast: { ranges: [] } }],
     tracks: [{
-      id: "video", sourceIds: ["source"], processedSeconds: 0, startupRemainingSeconds: 0, openSeconds: 0,
+      id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts(),
       bitsPerMediaSecond: 8_000_000, readings: summaryOf(1.5, now),
       segments: Array.from({ length: count }, (_, index) => ({ index, startSeconds: index * piece,
         endSeconds: (index + 1) * piece })),

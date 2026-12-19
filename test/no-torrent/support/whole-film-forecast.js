@@ -371,7 +371,7 @@ export function predictPlaybackReadiness(input = {}) {
       }
     }
   }
-  const trackFinish = trackState.map(({ track }) => finiteNonNegative(track.startupRemainingSeconds));
+  const trackFinish = trackState.map(() => 0);
   // WHERE A RUN STARTS, AND WHAT IT COSTS. A run is given the stretch whose
   // bytes are held when its input is admitted, and the next one starts after
   // it, when more bytes are held, and opens its input first — 6-10 s on an
@@ -380,13 +380,14 @@ export function predictPlaybackReadiness(input = {}) {
   // piece outside the live runs' stretches whose bytes arrive after the run
   // the schedule last started was admitted begins a run of its own, admitted
   // when the piece before it is made and its bytes are held, then opened.
-  // The first run's start is `startupRemainingSeconds`, charged once above; a
-  // stretch's bound by memory and by its copy time is not modelled.
+  // The first run is admitted when its piece's bytes are held, not at zero. A
+  // stretch's bound by memory and the copy of an original input are not modelled
+  // here: this reference prices the packet path, where a run copies nothing.
   const runStarts = trackState.map(({ track }) => ({
     openSeconds: finiteNonNegative(track.openSeconds),
-    spans: (Array.isArray(track.runSpans) ? track.runSpans : [])
+    spans: (Array.isArray(track.runs) ? track.runs : [])
       .filter(span => Number.isFinite(span?.start) && span.end > span.start),
-    admittedAt: finiteNonNegative(track.startupRemainingSeconds) > 0 ? 0 : null
+    admittedAt: null
   }));
   const sourceByteCoverage = new Map([...sourceByteService].map(([id, ranges]) => [id, numericCoverage(ranges)]));
   const sourceArrivals = new Map([...sourceByteService].map(([id, ranges]) => [id, indexedArrivals(ranges)]));

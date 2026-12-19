@@ -29,6 +29,12 @@ jobs and background cost `B`, every active job SHALL progress at
 `C / (p × (Σc + B))` film seconds per second, so the machine's use never
 exceeds `C`. Copy stages active at the same time on one copy resource SHALL
 share its capacity equally. Stages on different resources SHALL overlap.
+Background runs SHALL be only the running runs of outputs that are no
+forecast track's. Each live run of a track's output that makes a near-window
+piece SHALL be scheduled as that track's work from the snapshot, beside the
+track's other runs, and SHALL leave the running set when its last piece is
+made; a live run that makes only tail pieces SHALL be part of its track's one
+tail processing stage.
 
 #### Scenario: Two encodes at once (AC-1)
 - **GIVEN** picture and soundtrack, each one piece of 2 s of work, costs 0.5 and
@@ -58,13 +64,44 @@ share its capacity equally. Stages on different resources SHALL overlap.
 - **AND GIVEN** the two copies on two different copy resource keys
 - **THEN** both copies complete at 1 s, and both pieces at 2 s
 
-#### Scenario: Two runs of one output are alive (AC-1)
-- **GIVEN** the picture alone, one piece of 2 s of work at cost 0.5, no reading
-  in scope, and the running set `[video, video]`: two runs of the picture's
-  output alive
-- **THEN** `resources.processor.background` is `{ outputs: ["video"],
-  costSecondsPerSecond: 0.5 }`, `penalties` has entries for 0 and 1 others, and
-  the piece completes at 2 s (speed 1 / (0.5 + 0.5) = 1x)
+#### Scenario: Two runs of one output are alive (AC-1, AC-2)
+- **GIVEN** the picture alone with two live runs of its output, both
+  producing (opening remaining 0, copy remaining 0): run A over piece 0 only
+  and run B from piece 1 on; pieces 0 and 1 in the near window, 1 s and 2 s
+  of work, sources arrived; cost 0.5; no reading in scope; running set
+  `[video, video]`; penalty 1.25 for one other job (measured)
+- **THEN** `resources.processor.background` is `{ outputs: [],
+  costSecondsPerSecond: 0 }` and `penalties` has entries for 0, 1 and 2 others
+  (running set 2 + tracks 1 − 1)
+- **AND** both runs produce from 0 s at 1 / (1.25 × (0.5 + 0.5)) = 0.8x: piece 0
+  completes at 1 / 0.8 = 1.25 s with 2 running; piece 1 then has
+  2 − 1.25 × 0.8 = 1 s of work left, made alone at 1 / 0.5 = 2x, and
+  completes at 1.75 s with 1 running (one chain with the second run as
+  background, as at fa8e6a4d, gave 1.25 s and 1.25 + 2 / 0.8 = 3.75 s)
+
+#### Scenario: Background is only other outputs' runs (AC-1)
+- **GIVEN** forecast tracks `video` and `audio`, running set
+  `[video, other, video, audio, other]` and `other` priced 0.25
+- **THEN** `resources.processor.background` is `{ outputs: ["other", "other"],
+  costSecondsPerSecond: 0.5 }` and `penalties` has entries for 0 to 6 others
+  (running set 5 + tracks 2 − 1)
+
+#### Scenario: A handoff of the picture does not hold the soundtrack's tail (AC-1)
+- **GIVEN** picture and soundtrack; near-window pieces 0 and 1, 1 s each, made
+  and held by the page; tail pieces 2 to 11, 1 s each, none made, on both
+  tracks; the picture's tail in two live runs of its output, A over pieces 2
+  and 3 and B from piece 4 to the end; the soundtrack's tail in one live run
+  from piece 2; all three runs with opening remaining 0, copy remaining 0 and
+  nothing of the tail processed; costs 0.1 (picture) and 0.5 (soundtrack);
+  capacity share 0.75; penalty 1.25 for one other job and 1.5 for two
+  (measured); running set `[video, video, audio]`; sources held; the film's
+  end 12 s after the position; reserve 1 s
+- **THEN** the background is empty; each tail is one processing stage of 10 s,
+  both from 0 s at 0.75 / (1.25 × (0.1 + 0.5)) = 1x, both finishing at 10 s,
+  before 12 − 1 = 11 s: no tail holds the start (with run A as background
+  through the schedule, as at fa8e6a4d: 0.75 / (1.5 × 0.7) = 0.7143x, both
+  tails at 14 s and a hold of 14 − 11 = 3 s, the field's 1707 s of design
+  §1.3 in small)
 
 #### Scenario: The tail shares the processor (AC-1)
 - **GIVEN** picture and soundtrack with no near-window work and 10 s of tail
@@ -322,3 +359,69 @@ SHALL become 0, and a release SHALL NOT make an unknown memory known.
 #### Scenario: No resource facts (AC-4)
 - **GIVEN** a forecast input without `resources`
 - **THEN** the reason is `resource-facts-unavailable`
+
+#### Scenario: An unknown share of the machine is named (AC-4)
+- **GIVEN** `ProcessorBudget` whose latest reading is `{ share: 1,
+  forEncoders: 1, known: false }` (as after a `host-load: ignored a reading …
+  not a share of the machine` line); the picture alone, one piece of 2 s of
+  work at cost 0.5, no reading in scope
+- **THEN** `leftKnown()` is null and `left()` is 1; the forecast's
+  `capacityShare` is null and `capacityKnown` false; the reason is
+  `processor-allocation-unavailable` with `unavailableResource` `{ resource:
+  "processor", term: "capacity", trackId: "video", segmentIndex: 0 }` (at
+  fa8e6a4d: capacity 1, the piece at 1 s)
+- **AND GIVEN** the same budget; picture and soundtrack readings of 1.28x, both
+  with scope `{audio, video}`; running set `[video, audio]`; 1.28 s of work each
+- **THEN** both complete at 1 s, every interval effective, and the forecast
+  answers with `capacityShare` null
+- **AND GIVEN** a reading `{ share: 0.6, forEncoders: 0.3, known: true }`
+- **THEN** `leftKnown()` and `left()` are 0.3
+
+### Requirement: The holding line says which stage holds the start and what it rests on
+
+A hold SHALL say whether it is of the near window or of the tail
+(`holdingBy.stage`). A tail hold SHALL name the tail's first piece not made, or
+no piece where none is mapped, and SHALL NOT be described by a window piece's
+run; a tail hold by production SHALL give the tail's processing stage: its
+work, start, finish, processor model, speed, running count and the
+background. The `playback readiness` line SHALL state the background, each
+track's reading scope with the count of its readings by scope, and the
+seconds of the schedule served by each processor model.
+
+#### Scenario: A tail hold names the tail (AC-L)
+- **GIVEN** picture and soundtrack; near-window pieces 0 and 1, 1 s each, made
+  and held by the page; the picture's tail made; the soundtrack's tail pieces
+  2 to 13, 1 s each, none made, in one live run from piece 2 (opening
+  remaining 0, copy remaining 0, nothing processed), cost 0.5; capacity share
+  0.25; running set `[audio]`; sources held; the film's end 14 s after the
+  position; reserve 1 s
+- **THEN** the soundtrack's tail is 12 s of work at 0.25 / 0.5 = 0.5x from 0 s to
+  24 s; `holdingBy` is `{ kind: "production", stage: "tail", track: "audio",
+  segment: 2, atSeconds: 24, aheadSeconds: 14, requiresSource: false }`, the
+  delay 24 − (14 − 1) = 11 s (the tail's delivery constraint is also 11 s and,
+  said after it, does not replace it); `holdingTail` is `{ work: 12,
+  productionStart: 0, finishedAt: 24, processorModel: "intrinsic",
+  processorSpeed: 0.5, runningOutputs: 1, background: [] }`; there is no
+  `holdingRun`
+- **AND** the held line reads `playback held <session> consumer=<consumer>:
+  delay 11.00s by the production of the tail of audio from #2 in 24.00s
+  against 14.00s of media before it; tail work 12.00s from 0.00s to 24.00s;
+  processor intrinsic 0.50x with 1 running; background none; buffered
+  <buffered>s; rates <rates>; download <download>` (at fa8e6a4d: "the
+  production of audio #1 …", the window's last piece, with that piece's run
+  clause when it was not made)
+- **AND GIVEN** the same with no tail piece mapped
+- **THEN** `segment` is null and the line says `the production of the tail of
+  audio in 24.00s`
+
+#### Scenario: The readiness line states what the processor model rests on (AC-L)
+- **GIVEN** the figures of "Measured together, used together, then alone",
+  running set `[video, audio]`; the picture's readings in order: 2x with scope
+  `{video}`, 1.28x with scope `{audio, video}`, then two of 1.3x with no
+  scope; the soundtrack's one reading of 1.28x with scope `{video, audio}`
+- **THEN** `resourceAllocation.effectiveSeconds` is 1 and `intrinsicSeconds`
+  0.64; `background` is `{ outputs: [], costSecondsPerSecond: 0 }`; the
+  picture's track entry has `readingScope` `["audio", "video"]` and
+  `readingsByScope` `{ summarized: 1, otherScope: 1, noScope: 2 }`; the
+  soundtrack's `["audio", "video"]` and `{ summarized: 1, otherScope: 0,
+  noScope: 0 }`

@@ -47,6 +47,9 @@ files plus the build, never in a loop.
 | AC-6 | The stream's next fragment is the one the page's loader names; the held test names it only when the page names none; a fragment below the loader's is not pending; two page facts that disagree are named. | Spec scenarios of "The page's loader names the fragment a stream loads" in `request-demand.test.js`, `playback-readiness-demand.test.js` |
 | AC-7 | Identical open control, probe or other requests are two competing jobs and are named; identical open media, init or playlist requests stay invalid. | Spec scenarios of "Identical control requests in flight together are two requests" in `request-demand.test.js`, `playback-readiness-demand.test.js` |
 | AC-8 | The readiness line says the lists' sizes and cut, the fragment taken per stream with who named it and the held test's reading, and the overlap; `Viewer` logs the first used report's closed records once per epoch, each with `closedAgeMs`. | Spec requirement "The first report's closed records are logged" and "The forecast says what demand it used" in `viewer-report-request-demand.test.js`, `viewer-requests-request-demand.test.js` |
+| AC-9 | Adding a range to a source's arrivals gives the list `indexedArrivals` of every range added gives, entry by entry, and the same `latestArrival` finish and `plan.finish`; the forecast's verdict, times and log fields are unchanged. | Spec scenarios "Equal to the whole rebuild on generated additions", "A range of finish 0 is left out" and "A forecast with planned arrivals above the tail is unchanged" in `source-arrivals.test.js` (new) and `forecast-tail.test.js`; generated inputs from a fixed seed, no timing |
+| AC-10 | The number of whole-list sorts of arrival-shaped arrays in one forecast does not depend on the number of unique tail pieces. | Spec scenario "Whole-list sorts do not grow with the tail" in `source-arrivals.test.js`: `Array.prototype.sort` counted for 0, N and 2N unique tail pieces, the three counts equal; no threshold |
+| AC-11 | The cost of a forecast is in the field lines `readiness parts … start forecast <n>ms` (`ViewerRequests.js` 1173) and `start forecasts in …, longest <n>ms` (`ForecastDiagnostics.js` 18). | Spec scenario "Cost is in the field line" in `viewer-requests-request-demand.test.js` with a recording logger, and `ForecastDiagnostics` with a fake clock |
 | AC-D | `docs/browser-proxy-contract.md` (field `requestDemand`, with `cut`), `docs/logs.md` (the `closed` line and the fields of `demand`), `docs/playback-start-forecast.md`, `docs/first-frame-wait-model.md` (R5 rows, section 8.6 crosswalk, the sentence that the single link queue is an assumption), `docs/layout.md` (two new modules) describe the schedule; a `patch` changeset with a plain description, simple and as short as possible; no sentence says the tail waits for the latest near delivery. | review against the code at the merge; `check.sh changeset-format` |
 
 ## Tasks
@@ -113,3 +116,24 @@ design §14 holds the facts and the rules. Order: the server amendment
 3. [ ] Reviewer (single reviewer, all lenses; the report is untrusted input).
 4. [ ] Join as above; then a field check on the Home Assistant host reads
    `demand.required` for A8 and `demand.report` for D1 (`ha-field-check`).
+
+## Perf amendment, 2026-12-19 (design §15; AC-9 to AC-11)
+
+A forecast took 4-7 s on the Home Assistant host and the watchdog restarted the add-on;
+the cause is the whole rebuild of a source's arrivals for each tail piece that sorts
+before an arrival already indexed (design §15). Branch `fix/ttv-259-arrival-index`,
+worktree `proxy-ttv-259-perf`; independent of the amendment above.
+
+1. [ ] Test writer (fresh, from the spec commit): `test/no-torrent/source-arrivals.test.js`
+   (AC-9 generated additions against `indexedArrivals` with a fixed seed, AC-10 the sort
+   counter) and the AC-9 forecast case and AC-11 line check in the files the table names;
+   expected values for the forecast case recorded from `fcac96b1`; tests marked `todo`;
+   mutation test the new tests; commit `test(forecast): check the arrival index AC-9 to AC-11 #ttv-259`.
+2. [ ] Implementer (fresh, from the test commit): `services/viewer/playback-readiness.js`
+   only: `withArrival(arrivals, range)` puts the range at its sorted place by binary search
+   and repairs `maximumEnd`; both callers (near window, tail) lose the third argument;
+   `withArrival`, `indexedArrivals`, `latestArrival` exported; a `patch` changeset. One commit,
+   pass/fail command of this file for the test files named above.
+3. [ ] Reviewer (single reviewer, all lenses).
+4. [ ] Join as above; a field check on the Home Assistant host reads `start forecast <n>ms`
+   of a film with a tail (`ha-field-check`).

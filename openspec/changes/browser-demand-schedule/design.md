@@ -894,3 +894,51 @@ what the logs cannot show is marked.
 `docs/browser-proxy-contract.md` (the `requestDemand` field: `cut`),
 `docs/playback-start-forecast.md` (the paragraph on what the stream asks for:
 the page's loader names the fragment), a `patch` changeset.
+
+## 15. Perf amendment, 2026-12-19: source arrivals are indexed in place
+
+1. **Facts.** `scheduleTailSourceRanges` (`playback-readiness.js`) visits the unique
+   tail pieces in deadline order and calls `withArrival` for each missing one.
+   `withArrival` appends only when the range sorts after the last one; otherwise it
+   calls `indexedArrivals` on the whole list (filter, sort, map). The torrent
+   thread's planned pieces sit near the file end, so every tail piece is out of
+   order and the cost is quadratic. A CPU profile on fake input: 945 pieces 12 ms,
+   1889 57 ms, 3778 236 ms, 7556 784 ms, 92 % in this path; on the Home Assistant
+   host one forecast took 4-7 s and the watchdog restarted the add-on. The cause
+   came with 0648d9ff (#ttv-258); `withArrival` is from 13c97ef5.
+2. **Principle.** A sorted array with a binary-searched insert and a repaired prefix
+   maximum: `maximumEnd[i]` is the maximum of the ends up to `i`, so an added end
+   `e` makes it `max(old, e)` for every later entry, and the walk stops at the first
+   entry whose `maximumEnd` is already at least `e`, because `maximumEnd` does not
+   decrease. The sorted order and `maximumEnd` are the only things `latestArrival`
+   reads (binary search on `maximumEnd`, walk while `start < interval.end`), so its
+   results do not change.
+3. **Cost** for n arrivals, k of them after the place: insert O(log n) to find the
+   place, O(k) to move (one native `splice`), O(r) to repair with r at most k, and 0 when a later entry already
+   reaches the added end; query unchanged, O(log n + matches). The rebuild was
+   O(n log n) with n allocations per piece.
+4. **Alternatives by the same costs.** (a) Two lists (the index of the planned
+   pieces, which never changes, and the tail's own), both queried: an insert is O(1)
+   only while the tail pieces come in address order; two tracks reading one source
+   do not, so a rebuild of the tail list stays as the fallback, and
+   `latestArrival` and the near window need a merge of two walks. (b) Collect the
+   additions and sort before a read: the tail reads after every piece, so each read
+   is O(n). (c) A balanced tree with a maximum per subtree: O(log n) for both, but a
+   new structure with no use elsewhere in the proxy. Chosen: the sorted insert; the
+   smallest change that gives the same list `indexedArrivals` gives.
+5. **Measured**, a copy of both functions on fake input (not the proxy, no torrent),
+   3800 tail pieces: 10 planned arrivals, old 23 ms, new 0.5 ms; 2200 planned, old
+   525 ms, new 0.8 ms (4.6 million entries moved in all, no repair walk); the lists
+   deep equal; 300 generated sequences of 40 additions with overlaps and equal keys
+   gave the same lists. These sizes are the measurement, not a threshold of any check.
+6. **Rule (AC-9 to AC-11).** `withArrival(arrivals, range)` loses its third
+   parameter; the near-window call (`service`) and the tail call
+   (`[...arrivals, arrival]`) stop building it. `withArrival`, `indexedArrivals`
+   and `latestArrival` are exported so a test reaches them. The forecast's verdict, times and log fields
+   are identical for every input; the cost is read in the field in the line
+   `readiness parts … start forecast <n>ms` (`ViewerRequests.js` 1173) and the
+   minute line of `ForecastDiagnostics.note` (`ForecastDiagnostics.js` 18).
+7. **Not changed.** `numericCoverage(residence)` at `playback-readiness.js` 1423
+   sorts the source's residence once per tail piece; it is a separate cost, not
+   measured here. `test/no-torrent/support/whole-film-forecast.js` keeps its own copy
+   of the near-window functions as a reference and is not changed.

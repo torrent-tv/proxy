@@ -278,10 +278,11 @@ position, that the forecast's own held test does not count as held: the one
 predicate the schedule loop uses (`playback-readiness.js`, placed
 `segment.ranges` from `mediaRanges` against the widened `heldRanges`, with
 `contains` and `endsWithinPlayerSeekTolerance`), extracted into one function
-that both the schedule loop and the required-index reading call; segments
+that both the schedule loop and the held-test reading (`heldTestPieceOf`) call; segments
 without placed ranges (`tailSegments`) fall back to their nominal bounds through
-the same function. `predictPlaybackReadiness` passes `k` to `demandJobsOf`.
-Called without `requiredIndex` (unit tests of `request-demand.js` only),
+the same function. `predictPlaybackReadiness` passes `heldTestIndex` and the page's
+`loader` (`loaderFragmentOf`) to `demandJobsOf`.
+Called with neither `loader` nor `heldTestIndex` (unit tests of `request-demand.js` only),
 `demandJobsOf` reads the page's ranges against nominal bounds; production always
 passes it, so the forecast holds no second comparison of its own. A fragment's
 served timestamps differ from its nominal boundary and float sums are inexact.
@@ -463,11 +464,11 @@ demand: {
   required: [{ track, index, source: "page" | "held-test", state, sn, heldTestIndex, heldShortBySeconds }],
   overlap: [{ kind, route, open }]     // identical open requests of one route: kind and `method path`, how many
 }
-unavailableDemand?: { id?, kind, track, state?, segment?, sn?, openIndex?, heldTestIndex?, detail?, entries?, cut?,
+unavailableDemand?: { id?, kind, track, state?, segment?, sn?, pageSn?, openIndex?, heldTestIndex?, detail?, entries?, cut?,
                       closedCut? }
 ```
 
-`required` has one row per track the viewer needs: `index` is the fragment the
+`required` has one row per track: `index` is the fragment the
 schedule treats as the stream's next (null when the page holds the rest),
 `source` says who named it (§5), `state` and `sn` are the page's stream as
 reported (null when it reported none), `heldTestIndex` is the held-test reading,
@@ -676,7 +677,7 @@ reason is `minimum-safe-delay` where the spec names a new reason.
 | #256 (`feat/ttv-256-encoder-forecast`, local 469b8a22, not pushed) | impl running | `runStarts`/`productions`/`trackFinish` (L611–716), `startupRemainingSeconds`/`runSpans` removal in `ViewerRequests` (L1058), 11 test files | merges before this change's tests start; `readyAt = producedAt` stays the single hand-off; init `run-open` readiness reads #256's opening completion |
 | This change | – | `transferJobs.push` (L720) and `scheduleTail` delivery block (L1335–1360) only | both repositories on branches `feat/ttv-259-browser-demand`; proxy merges and releases first (add-on carries it), then server |
 
-| Field amendment 2026-12-19 | server `request-demand-report` design §7 (`cut` replaces `truncated`) | `requestDemandSnapshot`, `demandJobsOf`, `Viewer.js` edges, `predictPlaybackReadiness` loop and `requiredIndexOf`, logs | the server amendment merges and releases first (a report with `truncated` and no `cut` is malformed to this amendment); then this one |
+| Field amendment 2026-12-19 | server `request-demand-report` design §7 (`cut` replaces `truncated`) | `requestDemandSnapshot`, `demandJobsOf`, `Viewer.js` edges, `predictPlaybackReadiness` loop and `heldTestPieceOf`, logs | the server amendment merges and releases first (a report with `truncated` and no `cut` is malformed to this amendment); then this one |
 
 The OpenSpec change itself adds only new files (this folder) and conflicts with
 nothing. Implementation tasks start after #255 and #256 are on `main`; the

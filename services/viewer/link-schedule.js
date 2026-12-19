@@ -21,7 +21,8 @@
  * @property {string} id - Unique among the jobs.
  * @property {string} kind - `media`, `init`, `playlist`, `probe`, `control`, `tail`, ...
  * @property {string | null} stream - The stream whose one-request-at-a-time chain the job is in; null for none.
- * @property {number} order - Position in the stream's chain, and the last tie-break.
+ * @property {number} order - The job's place in release order (`inReleaseOrder` of `request-demand.js`): the jobs the page
+ *   released first, by release time, then the others in the order given. The order of a stream's chain, and the last tie-break.
  * @property {number} sizeBits - The bits still to transfer; 0 is a transfer that has already happened.
  * @property {number} readyAt - When the bytes exist.
  * @property {{ kind: "released" | "chained" | "now" | "dependency" | "gated", at?: number, after?: string }} release

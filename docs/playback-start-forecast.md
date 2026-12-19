@@ -137,7 +137,13 @@ page holds says of it, and the fragments of that stream below it are on the page
 the stream asks in order and holds one request. They are no job, and their served
 ranges join what the page holds, so no hole stands where the page's range ends
 short of a passed fragment's served end (a piece ending within the player's seek
-tolerance of the position is still priced, as hls.js asks for it). When the open
+tolerance of the position is still priced, as hls.js asks for it). A
+passed fragment still ahead of the position joins only when a range the page reported
+overlaps its served range; the first one the page holds none of contradicts the loader
+and the forecast is unavailable (`request-release-unavailable`, detail
+`loader-ahead-of-page`, naming `segment`, `pageSn`, `openIndex` and `heldTestIndex`), never
+ready. A fragment the page names that the forecast does not place (not in the playlist,
+or behind the near window) is unavailable with detail `loader-fragment-unknown`. When the open
 request and a loading stream's `sn` name different fragments the forecast is
 unavailable (`request-release-unavailable`, detail `loader-disagrees`, naming
 `pageSn` and `openIndex`). Only for a stream the page names no fragment for (`IDLE`

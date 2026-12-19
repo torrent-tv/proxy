@@ -373,7 +373,7 @@ const FILM_SEGMENTS = Array.from({ length: 900 }, (_, index) => ({ index, startS
 
 /** The 3 600 s film of the whole-film suffix tests, its first fragment released, a stated forward limit. */
 function film(forwardLimitSeconds, positionSeconds = 0) {
-  return {
+  return withResourceFacts({
     now: NOW,
     positionSeconds,
     durationSeconds: 3600,
@@ -398,7 +398,7 @@ function film(forwardLimitSeconds, positionSeconds = 0) {
       // The fragment that contains the position is the one asked for.
       open: [request(segmentPath("sv", Math.floor(positionSeconds / 4)))]
     }), [outputFacts("sv")])
-  };
+  });
 }
 
 test("a forward limit equal to the near window merges no tail and names the tail gated from the window's end",

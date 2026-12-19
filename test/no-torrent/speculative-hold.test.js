@@ -23,6 +23,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
+import { priceByProjection } from "./support/viewer-forecast.js";
 
 function wired(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), "speculative-hold-"));
@@ -36,7 +37,10 @@ function wired(t) {
   }).manager;
   t.after(() => clearInterval(parts.cleanupTimer));
   // A film of 4 GB over 8000 s: 0.5 MB per second of film.
-  parts.outputs.outputsOn = () => [{ file: { key: "film", lengthBytes: 4e9, durationSeconds: 8000 } }];
+  // The outputs that exist keep their real shape (the forecast prices them by their spec); only their file is this film.
+  const film = { key: "film", lengthBytes: 4e9, durationSeconds: 8000 };
+  const real = parts.outputs.outputsOn.bind(parts.outputs);
+  parts.outputs.outputsOn = address => { const own = real(address); return own.length > 0 ? [Object.create(own[0], { file: { value: film } })] : [{ file: film }]; };
   return { parts, told };
 }
 
@@ -143,6 +147,7 @@ test("a viewer the start forecast holds for an encoder's piece is told to whoeve
   const viewer = { linkReading: () => viewerReading(session.id, 0) };
   parts.viewers.get = () => viewer;
   parts.encodeCost.projectedSpeedOf = () => 0.5;
+  priceByProjection(parts);
   parts.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0", ranges: [{ start: index * 1e7, end: (index + 1) * 1e7 }] }];
   let complete = false;
   let sourceRevision = 0;
@@ -177,6 +182,7 @@ test("the start forecast includes an unread segment ending within the seek toler
   const viewer = { linkReading: () => viewerReading(session.id, 8.033, 2) };
   parts.viewers.get = () => viewer;
   parts.encodeCost.projectedSpeedOf = () => 0.5;
+  priceByProjection(parts);
   parts.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 1e7, end: (index + 1) * 1e7 }] }];
   parts.getSourceStats = async () => {

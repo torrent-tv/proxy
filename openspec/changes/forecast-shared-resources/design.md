@@ -1,9 +1,11 @@
 # Design: Allocate the processor, the encode-input copy and encoder memory between the start forecast's jobs
 
 Issue: torrent-tv/meta#257. Code read at proxy `origin/main` 47ce3b14; line
-numbers are of that commit. Terms: a *chain* is the ordered work of one
-forecast track (its runs' admission, copies, opening and pieces, then its
-tail); a *stage* is one step of a chain; a *running set* is the multiset of
+numbers are of that commit, except in the parts marked "round 3", whose
+line numbers are of proxy main fa8e6a4d (v2.108.23). Terms: a *chain* is the
+ordered work of one forecast track (its runs' admission, copies, opening and
+pieces, then its tail), or, from round 3, of one live run of that track
+(§4.7.8); a *stage* is one step of a chain; a *running set* is the multiset of
 output keys of the encoder runs that are alive and not suspended, one entry per
 run (`EncodeOrchestrator.runningCount`, `EncodeOrchestrator.js:570–580`, counts
 the same runs).
@@ -62,6 +64,85 @@ the same runs).
 4. AC 4. No forecast reason names a missing processor cost, capacity, copy
    resource identity or memory release.
 
+### 1.3 Field check of 2026-12-19 (round 3)
+
+Proxy 2.108.23 (main de3d235f) on the Home Assistant host, film "The Cat
+Returns": picture copied (`v=0/copy`), soundtrack AC-3 encoded to AAC. Logs:
+`/Users/silentimp/Work/torrent-tv/logs/session-logs-2026-12-19-ttv257-field/`
+(`proxy-window.log`, `client-2.log`, `page-driver.log`); code lines are of
+fa8e6a4d.
+
+1. Three `playback held` lines (`proxy-window.log` lines 10427, 21843, 27904;
+   20:41:59.440, 20:46:38.337, 20:49:04.977) give delays of 1707.40 s,
+   533.27 s and 2602.02 s, all "by the production of …audio-only… #14 / #223 /
+   #242", with `aheadSeconds` 4505.196, 3005.28 and 2873.45: the media from the
+   position to the film's end (`durationSeconds` 4505.28; positions 0, 1500,
+   1631.83). None has a `; run` or `; processor` clause.
+2. These are the tail's production constraint, `constrain(finishedAt −
+   max(0, ahead − reserve), "production", trackIndex, segmentIndex, …)`
+   (`playback-readiness.js:1668`): 6208.60 − (4505.20 − 4) = 1707.40 with
+   `reserveSeconds` 4. Its `segmentIndex` is the near window's last piece,
+   `state.segments.at(-1).index` (`:1570`), not a piece of the tail. The tail's
+   source and delivery constraints are labelled the same way (`:1661`,
+   `:1699`). `holdingProduction` looks that index up among the window's jobs
+   (`:1088`); window piece #14 was made, so its terms are `NO_RUN_TERMS`
+   (`:2037`, state null) and `holdingRun` is absent (`:1111`). The tail's
+   processing stage keeps only its start and finish
+   (`tails.set(trackIndex, { productionStart, finishedAt })`, `:2139`).
+3. The same labelling is older than this change: at v2.108.20
+   (`logs/meta-259-field-20261219T173756Z-v2.108.20/proxy-window.log`,
+   17:38:09–17:39:25) tail holds read "#14 … against 4505.20s ; run new", the
+   run clause of window piece #14, not of the tail.
+4. The background of a forecast is the running set less one entry per track
+   (`ViewerRequests.js:1396–1416`), kept for the whole schedule (assumption A4
+   at fa8e6a4d). The picture's copy is made by runs of one to a few pieces
+   that overlap at each handoff: `encode-plan` lines 20:41:58.759 `move #201..
+   keep #192..#200`, 20:46:37.285 `start #454.. keep #452..#453`,
+   20:49:03.251 `move #602.. keep #600..#600, keep #601..#601 … live=3`.
+   Neither the running set, the background, nor the reading scopes are in
+   the log.
+5. Probe of `scheduleResources` at fa8e6a4d on plain values (planner,
+   2026-12-19; no test, no torrent): capacity share 0.2919, 0.5213, 0.3266
+   (`capacityShare` of the three readiness lines); penalty 2.03 beside one
+   job and 3.88 beside two (`hwaccel:` line 20:35:11.347); each track's cost
+   from its `encode-plan` `speed` divided by the `for-encoders` share of the
+   `host-load` line before it (soundtrack 1 / 9.7, 1 / 10.6, 1 / 4.81; picture
+   1 / 59, 1 / 11.2, 1 / 243; the soundtrack's 4.81x is also the `latest 4.81x`
+   of `transcode:` 20:48:54.765); tail work from `tailWorkFraction`
+   (`playback-readiness.js:417–424`, e.g. soundtrack 4383 × 0.857 = 3755 s).
+   Soundtrack tail finish:
+
+   | held line | forecast | background none | [video] | [video, video] |
+   |---|---|---|---|---|
+   | 20:41:59 | 6208.6 | 2818 | 6183 | — |
+   | 20:46:38 | 3534.5 | 1145 | 3566 | 6422 |
+   | 20:49:04 | 5471.5 | 1510 | 3108 | 5793 |
+
+   The column that matches is the count of extra picture runs in the
+   `encode-plan` lines of fact 4 (1, 1, 2). With no background, no tail
+   finishes after the film's media ahead less the reserve: none holds.
+   The costs are derived, not logged (`lastAloneSpeed` is not in the log), so
+   this is analysis; the readiness-line fields of §4.8 make it a reading.
+6. At v2.108.21 the tail used the track's own measured curve
+   (`processing.finish(work, …)`, tail of `tailWorkOf`); its field log
+   (`logs/meta-259-field-20261219T184658Z-v2.108.21/proxy-window.log`,
+   18:47:06–18:48:14) has nine holds of 0.02–6.54 s, all window pieces. The
+   tail holds of fact 1 came with this change.
+7. The viewer did not see these delays: line 10427 is consumer `dfb4f961`
+   before the page's start at 20:44:03 (`page-driver.log`); the forecast after
+   each held line answered `trajectory-safe-now`; the seek wait was 15.6 s,
+   `seeking` 20:46:35.172 to `playing` 20:46:50.823 (`client-2.log`).
+8. Effective intervals: 619 of 622 at 20:41:28.570, 580 of 582 at
+   20:45:05.363, 541 of 543 at 20:46:04.756; 0 or 1 in every held forecast.
+   `resourceAllocation` counts intervals, not seconds; most of the 704
+   intervals at 20:41:59.435 are the copy and opening stages of tail runs.
+9. The two forecasts that released the start (20:44:06.196) and the seek
+   (20:46:50.776) had `capacityShare` 1 with `capacityKnown` false: the
+   `host-load` reading before each was ignored ("not a share of the machine",
+   22 such lines from 20:35:11 to 20:50:03, `HostLoad.js:750`), and
+   `leftForEncoders` answers 1 for an unknown availability
+   (`available-share.js:121–125`, `ProcessorBudget.left()` `:63–65`).
+
 ## 2. Principle
 
 A fluid (processor-sharing) schedule of resource-constrained chains,
@@ -85,8 +166,10 @@ Effective and intrinsic service are never combined:
    for every active processing stage; no penalty, no availability and no
    capacity division is applied to it (it already contains them).
 2. Intrinsic: costs `c_i` in quiet-alone units. In an interval with active
-   processing chains A and background runs G (running now, not a forecast
-   track), every active job and every background run progresses at
+   processing chains A (each live run of a track that makes a near-window
+   piece is a chain of its own, §4.7.8) and background runs G (running now,
+   of an output that is no forecast track's), every active job and every
+   background run progresses at
    `s = C / (p(|A| + |G| − 1) × (Σ_{i∈A} c_i + B))`, with `C` =
    `ProcessorBudget.left()`, `p` = `penaltyFor`, `B` = Σ costs of G. The
    machine's use `s × p × (Σc + B)` equals `C`, never more (AC 1). This is the
@@ -103,12 +186,12 @@ them, §4.4):
 ```js
 input.resources = {
   processor: {
-    capacityShare: number,          // ProcessorBudget.left()
+    capacityShare: number | null,   // ProcessorBudget.leftKnown(): null when the host's load is unknown (round 3, §4.11)
     capacityKnown: boolean,         // ProcessorBudget.availability()?.known === true
     penalties: [{ others: number, penalty: number, measured: boolean }],
-                                    // ProcessorBudget.penaltyFor(k) for k = 0 .. |G| + tracks − 1
+                                    // ProcessorBudget.penaltyFor(k) for k = 0 .. |running set| + tracks − 1 (round 3, §4.4.4)
     background: {
-      outputs: string[],            // the running set less one entry per forecast track, as a multiset (§4.4.4)
+      outputs: string[],            // the running set's entries whose output is no forecast track's, as a multiset (round 3, §4.4.4)
       costSecondsPerSecond: number | null   // Σ EncodeCost.loadOfOutput(o).costSec over them; null when any is null
     }
   },
@@ -360,16 +443,21 @@ subtracts bytes itself.
    `run.heldInputs()` as `{ piece, hold }` (§4.2.3); each prepared entry its
    `hold`; `claimOf` passes through with the rest of `admissionOf`.
 4. `input.resources` (§3) beside `sources`: running set from
-   `this.#host.runningOutputs()`; `background.outputs` are its entries less
-   one entry per track, as a multiset: with two runs of a track's output
-   alive, one of them is background (review round 1, finding 2: at de76421b
-   `ViewerRequests.js:1388` removed every entry of a track's output);
-   `background.costSecondsPerSecond` the sum of
+   `this.#host.runningOutputs()`; `background.outputs` are its entries whose
+   output is no forecast track's (`tracks[].id`), as a multiset; every run of
+   a track's output is that track's work, scheduled by the forecast
+   (§4.7.8) and never background (round 3, §1.3 facts 4–5: kept for the whole
+   schedule, one or two handoff runs of the copied picture held the
+   soundtrack's tail for 533–2602 s; this replaces the "less one entry per
+   track" of review round 1, finding 2, whose second run is now a chain of
+   its track); `background.costSecondsPerSecond` the sum of
    `encodeCost.loadOfOutput(o)?.costSec` over them, null when any is not
    finite and positive; `penalties` from `this.#host.processor.penaltyFor(k)`
-   for k from 0 to `background.outputs.length + tracks.length − 1`; memory
-   `this.#host.encodeInputs?.memoryOf?.() ?? null`, the ledger and its rule
-   (§4.2.3), passed on unchanged.
+   for k from 0 to `running.length + tracks.length − 1` (the most chains at
+   once: every background run, every live run of a track, and one more chain
+   per track); `capacityShare` from `this.#host.processor.leftKnown()`
+   (§4.11); memory `this.#host.encodeInputs?.memoryOf?.() ?? null`, the ledger
+   and its rule (§4.2.3), passed on unchanged.
 5. `unavailableInput` (`:1229–1231`) also maps `forecast.unavailableResource`
    (`trackId`, `segmentIndex`, `phase: forecast.reason`).
 6. `#sayHolding` (`:1372–1402`): §4.8.
@@ -398,7 +486,8 @@ typedefs, no imports outside the viewer layer, no logging.
  *   current ledger and never reads inside it
  * @param {Map<string, number>} params.copyCapacity - bytes/s per copy resource key
  * @returns {{ unavailable: { reason: string, chainId?: string, term: string, outputs?: string[] } | null,
- *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, maxMachineShare: number | null } }}
+ *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number,
+ *     effectiveSeconds: number, intrinsicSeconds: number, maxMachineShare: number | null } }}
  */
 export function scheduleResources({ chains, processor, service, memory, copyCapacity })
 ```
@@ -465,6 +554,14 @@ resume their generators at the event time; retry waiting admissions in
    constant, its doc marks it as chosen and says what it absorbs (the rounding
    of `remaining − rate × Δ` over successive events), per meta `AGENTS.md`
    "Engineering judgement".
+6. Round 3: `summary` also sums the length of each interval by the model
+   that served the processor in it: `effectiveSeconds` (model `effective`)
+   and `intrinsicSeconds` (model `intrinsic`), in seconds of the schedule; an
+   interval with no processing stage adds to neither, and the step to
+   `t = Infinity` adds nothing (`resource-schedule.js:271–279`, where the
+   interval counts are kept). An interval count says how many events there
+   were, not for how long a model served: at 20:41:59.435 most of 704
+   intervals were copy and opening stages of tail runs (§1.3 fact 8).
 
 ### 4.7 `services/viewer/playback-readiness.js` (AC 1, AC 2, AC 4)
 
@@ -551,9 +648,58 @@ resume their generators at the event time; retry waiting admissions in
    `unavailableResource` beside `unavailableRun` on a stop; `holdingRun` gains
    `processorModel`, `processorSpeed`, `memoryWaitSeconds` (admission grant −
    admission request) and `runningOutputs` (count of the interval's key at the
-   holding piece's completion).
+   holding piece's completion). Round 3: `holdingRun` is given only for a
+   hold whose `stage` is `window` (item 9); a tail hold gives `holdingTail`
+   instead.
 7. The comment at `:607–620` and the file doc (`:1–20`) say what is shared and
    how (§2); "which this does not model (audit 7.4)" is removed.
+8. Round 3, a live run is its track's work (§1.3 facts 4–5). In
+   `scheduleProduction` (`:1865`), each live run of a track (`facts.runs[k]`)
+   whose stretch holds at least one near-window piece to make (`toMake`) gets a
+   chain of its own: id `<track id> run <k>`, `output` the track's id, and the
+   track's `service` entry under that id too. `trackChain` (`:1967`) gains a
+   parameter `only` (that run, or null for the track's main chain):
+   1. With `only`, the chain walks the pieces inside `only`'s stretch
+      (`holdsPiece(only, job)`) in media order, exactly as a live run's pieces
+      are walked today (first piece `all([until(openingRemainingSeconds),
+      copyDone])`, the packets inputs and their exchange, a new run where a
+      packets run ends); `facts.runs` is `[only]`, no prepared stretch and no
+      tail. It releases `only`'s hold after `only`'s last piece when `only` ends
+      inside the window (`ends` judged over all the track's window jobs, as
+      `held` is today), and each hold it takes for a piece it makes.
+   2. The main chain walks the pieces outside every run that has a chain.
+      Before the first such piece that follows a run's stretch, it yields
+      `{ kind: "after", chain: "<track id> run <k>" }`, so a new run is still
+      admitted when the piece before it is made. Before its tail it yields
+      `after` for every run chain of the track, so the tail still follows the
+      window.
+   3. Every hold that today comes back at the chain's end (a run reaching
+      past every window piece, a `heldInputs` entry whose piece is not in the
+      window) comes back at the end of the main chain, after the tail, as
+      today. The main chain does not release a hold a run chain released.
+   4. A live run whose stretch holds no window piece to make has no chain: its
+      pieces are tail pieces, made by the tail's one processing stage (L6).
+   With one live run in the window and nothing after it, the times are those
+   of today's one chain; with two runs alive, both produce from the snapshot
+   and the running set has two entries of the output while both do.
+9. Round 3, tail holds name the tail (§1.3 facts 1–3). `constrain` (`:876`)
+   gains `stage` (`"window"` or `"tail"`), kept in `holding` and returned in
+   `holdingBy.stage`. Every constraint of `scheduleTailSourceRanges` (`:1479`)
+   and `scheduleTail` (`:1661`, `:1668`, `:1699`) passes `"tail"`; the others
+   `"window"`. The tail's source, production and delivery constraints name, as
+   `segment`, the tail's first piece not made: `tailPlan.plans.get(trackIndex)
+   .segmentIndex` (`tailRunsOf` `pieces[0]?.index`, `:2281`), null where no
+   tail piece is mapped; `scheduleTailSourceRanges` keeps its
+   `request.segmentIndex`, a piece of the tail. `trackChain` keeps of the tail
+   processing stage (`:2138–2139`) `{ productionStart, finishedAt, work:
+   tail.work, model: answer.model, running: answer.running }`. The result
+   gives, for a hold of kind `production` and stage `tail` whose track has a
+   tail stage, `holdingTail: { work, productionStart, finishedAt,
+   processorModel, processorSpeed: work / (finishedAt − productionStart) when
+   finishedAt > productionStart, else null, runningOutputs: running,
+   background: [...resources.processor.background.outputs] }`.
+   `holdingProduction` (`:1088`) is looked up only when `holding.stage` is
+   `window`.
 
 ### 4.8 Log line (field check)
 
@@ -561,11 +707,61 @@ resume their generators at the event time; retry waiting admissions in
 `; processor <model> <speed>x with <n> running` and, when
 `memoryWaitSeconds > 0`, `; memory admission waited <s>s`. The
 `playback readiness` line carries `resourceAllocation` and
-`unavailableResource` with the rest of the forecast (`:1261`). On the
-Home Assistant host the field check is: the held line's processor speed of a
-piece against the speed the run then measured for it (`encode-run` and
-`prediction` lines of the same output), with picture and soundtrack running
-together, and again after one of them ends.
+`unavailableResource` with the rest of the forecast (`:1261`).
+
+Round 3 (§1.3 facts 1–5, 8):
+
+1. A hold whose `holdingBy.stage` is `tail` is said as the tail's, never as
+   a piece of the window (`ViewerRequests.js:1501–1517`):
+   `the <kind> of the tail of <track>[ from #<segment>] in <at>s against <ahead>s of media before it`,
+   followed by the source clause as today (`, its input still downloading`
+   and ` until <s>s by the torrent's queues|the measured download rate`), and,
+   for kind `production` with `holdingTail`:
+   `; tail work <work>s from <productionStart>s to <finishedAt>s; processor <model> <speed>x with <n> running; background <outputs joined by ", " | none>`.
+   ` from #<segment>` is left out when `segment` is null. No `; run` clause is
+   said for a tail hold. Numbers as the line says them today (`toFixed(2)`,
+   `?` when not finite); `<model>` is `holdingTail.processorModel`. The key that
+   suppresses a repeated line (`:1488`) includes the stage.
+2. The `playback readiness` line gains (all plain values, said with the rest
+   of the forecast at `:1322–1343`):
+   1. `background`: `input.resources.processor.background`, `{ outputs:
+      string[], costSecondsPerSecond: number | null }`, or null where no
+      processor facts are given. It lists the runs the schedule charges as
+      other outputs' work; an output of a forecast track in it is a defect.
+   2. In each `tracks[]` entry, `readingScope`: the outputs of the scope the
+      track's rate was summarized in (`track.readingScope.outputs`), sorted,
+      or null; and `readingsByScope: { summarized, otherScope, noScope }`:
+      of the output's measured readings taken up to the snapshot
+      (`trackRateReadings`'s `taken`, `ViewerRequests.js:187`), how many were
+      summarized (the chosen scope), how many have another scope, and how many
+      have none (`scopeOutputs` null or absent). `trackRateReadings` returns
+      these counts beside `summary`, `scope` and `captures`; zeros where no
+      reading was taken. The share of readings of no scope is
+      `noScope / (summarized + otherScope + noScope)`.
+   3. `resourceAllocation.effectiveSeconds` and `.intrinsicSeconds` (§4.6
+      item 6) beside the interval counts.
+3. Field check on the Home Assistant host, for a film whose picture is copied
+   and whose soundtrack is encoded (the film of §1.3 serves), and again for
+   a film whose picture and soundtrack are both encoded when the quality offer
+   offers an encoded height for one (`transcode: … offering …` lines). Log
+   window copied whole; for each item, the log lines it rests on:
+   1. Every `playback held` line held by a tail says the tail form of item 1
+      with `; processor` and `; background`; none says `; run`.
+   2. No `background` of a `playback readiness` line lists an output of a
+      forecast track, in particular while `encode-plan` lines of the picture
+      say `keep` (two runs alive).
+   3. For each tail hold: its `<speed>x` against the same track's
+      `readings.workRateValue` in the next `playback readiness` line whose
+      track entry's `readingScope` has `<n>` plus the background's count of
+      entries; and for each window hold, its `<speed>x` against the
+      `encode-run … first speed reading` of the run that made that piece.
+      Both numbers and their ratio are reported; with picture and soundtrack
+      running together, and again after one of them ends.
+   4. `readingsByScope.noScope` over all readings, per track, and
+      `effectiveSeconds` against `intrinsicSeconds`, reported per forecast.
+   5. No forecast has `capacityShare` 1 with `capacityKnown` false; after a
+      `host-load: ignored a reading` line, a forecast that needs an intrinsic
+      interval answers `processor-allocation-unavailable` (§4.11).
 
 ### 4.9 Docs and changeset
 
@@ -586,6 +782,63 @@ on is scheduled the same way" stays; "Each input comes back when its piece is
 made" then also holds for a prepared packets input (§4.7.4.3). The reason
 `encoder-memory-charge-unavailable` is listed with the others.
 
+### 4.10 Round 3: steps, in order
+
+Each step one commit passing the pass/fail command of `tasks.md`:
+
+1. §4.11: `ProcessorBudget.leftKnown()`; `ViewerRequests` passes it as
+   `capacityShare`.
+2. §4.4.4: background is the running set's entries of outputs that are no
+   forecast track's; penalties up to `running.length + tracks.length − 1`.
+   §4.7.8: a chain per live run that makes a window piece. One commit: either
+   half alone changes every forecast with two runs of one output.
+3. §4.7.9 and §4.8 item 1: `stage`, the tail's first piece, `holdingTail`,
+   the tail form of the held line.
+4. §4.6 item 6 and §4.8 item 2: seconds per model, `background`,
+   `readingScope`, `readingsByScope` in the readiness line.
+5. §4.9: `docs/playback-start-forecast.md` "Shared resources" says what
+   background is (other outputs' runs only), that each live run of a track
+   is its own chain, the tail hold's line, the fields of item 4 and that an
+   unknown share of the machine is named; the `patch` changeset says the same
+   in one sentence each.
+
+### 4.11 `services/encode/ProcessorBudget.js` — an unknown share is named (round 3, AC-4)
+
+`ProcessorBudget` is the one owner of what the processor gives encoders
+(its file doc, `:1–20`). It gains:
+
+```js
+/**
+ * The share of the machine an encoder gets now, or null where the host's load
+ * is unknown (no reading yet, or the latest one not a share of the machine,
+ * `HostLoad.js:750`): a forecast names an unknown capacity rather than taking
+ * the whole machine (torrent-tv/meta#257 round 3).
+ * @returns {number | null}
+ */
+leftKnown() {
+  const availability = this.availability();
+  return availability?.known === true ? leftForEncoders(availability) : null;
+}
+```
+
+`left()` stays as it is: the encoders' plan (`speedForOutput`,
+`EncodeCost.js:458`) and the quality offer read it and must always have an
+answer (`speedForOutput` doc), which is not this decision.
+`ViewerRequests.#resourcesOf` (`:1408`) passes `capacityShare:
+processor.leftKnown()`. The scheduler already names a capacity that is not a
+finite number in an intrinsic interval: `processor-allocation-unavailable`,
+term `capacity` (`resource-schedule.js`, `ratesOf`), with the chain's track
+and piece (`scheduleProduction`'s `owners`); an effective interval needs no
+capacity (§2 item 1), so a forecast whose every processing interval is
+effective still answers. The reason is in the server's table already
+(`tasks.md`, "Server: viewer text of the forecast's reasons"). Field reading:
+§1.3 fact 9; the start (20:44:06.196) and the seek release (20:46:50.776) were
+answered on capacity 1 taken for an unknown one.
+
+Why availability becomes unknown (22 ignored readings over 100 % of the
+machine in 15 minutes, §1.3 fact 9) is a measurement defect of `HostLoad`, not
+of this change; it is reported to the coordinator for a task of its own.
+
 ## 5. Assumptions and the measurement that settles each
 
 1. A1 Equal film speed under intrinsic sharing (§2.2) is the existing
@@ -604,13 +857,19 @@ made" then also holds for a prepared packets input (§4.7.4.3). The reason
    takes the next piece's input as soon as a piece is taken. A packets run
    therefore holds the input of the piece it writes and of the piece after it,
    and §4.7.5 schedules both.
-4. A4 Memory held outside the forecast's tracks, and background runs, continue
+4. A4 Memory held outside the forecast's tracks, and background runs (runs
+   of outputs that are no forecast track's, §4.4.4), continue
    through the horizon. The forecast cannot see their end; an admission that
    only their release could give is `encoder-memory-release-unknown`, not a
    guessed time. The same holds for the owners of a file (§4.2.3): a forecast
    track's output is forgotten only once it is gone (`forgetEncodingOfGone`,
    `EncodeRuns.js:771–772`), which it is not while its viewer waits, so the
    ledger's `ownedFiles` change in the schedule only by admissions.
+   Round 3: a run of a forecast track's output is not under A4. Its stretch's
+   end is known (`#runFactsOf`, from/to of each live run,
+   `ViewerRequests.js:1435`), and it is scheduled as its track's work
+   (§4.7.8); held as background through the horizon, such runs held the
+   soundtrack's tail for 533–2602 s in the field (§1.3 facts 4–5).
 5. A5 Copies on the one copy service share it equally while they overlap.
    Settled by the `beside <k>` copy lines (§4.2.1): two overlapping copies'
    durations against bytes over the busy-period capacity.
@@ -636,6 +895,13 @@ made" then also holds for a prepared packets input (§4.7.4.3). The reason
    pin, `OriginalInputStore.js:81–90`, `:207`) is never unpinned in the
    schedule: those pins have no hold to release. The ledger then frees fewer
    bytes than the store, so an admission waits longer, never less.
+5. L6 (round 3) A live run whose stretch holds no near-window piece to make
+   has no chain: its pieces are tail pieces, made by the tail's one processing
+   stage, one entry of the running set (§4.7.8 item 4). Two runs of one output
+   handing off inside the tail are then one entry while both are alive: the
+   tail is charged less contention for the length of the overlap, never more.
+   Measured by the `encode-plan` `keep` lines of runs beyond the window
+   against the tail clause's `with <n> running` (§4.8 item 3.3).
 
 ## 7. Not changed
 

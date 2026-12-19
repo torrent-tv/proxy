@@ -1,6 +1,7 @@
 # Tasks: forecast-shared-resources (torrent-tv/meta#257)
 
-Branch `feat/ttv-257-forecast-resources`. No check on this Mac starts a real
+Branch `feat/ttv-257-forecast-resources`; round 3 (field fixes) on
+`feat/ttv-257-field-fixes` from proxy main fa8e6a4d. No check on this Mac starts a real
 torrent: `predictPlaybackReadiness` and `scheduleResources` take plain values;
 `EncodeCost` is built as in `test/no-torrent/encode-cost.test.js`;
 `EncodeInputs` gets a fake `resolve`, reads, clock and `reserve` as in
@@ -45,25 +46,28 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/readiness-browser-processing.test.js \
   test/no-torrent/speculative-hold.test.js \
   test/no-torrent/source-arrivals.test.js \
-  test/no-torrent/run-copy-split-forecast.test.js
+  test/no-torrent/run-copy-split-forecast.test.js \
+  test/no-torrent/processor-budget.test.js
 ```
 
 The first two files and `memory-ledger.test.js` are new; the rest are the
 existing tests of the touched modules (the last three since review round 1:
 `OriginalInputStore`, `admitOriginalInput` and `admitInput` gain hold ids) and every file that calls `predictPlaybackReadiness`
 (`grep -l "predictPlaybackReadiness\|predictWithReleasedDemand" test/no-torrent`).
+Round 3 adds `processor-budget.test.js` (`ProcessorBudget.leftKnown`, design
+§4.11).
 CI runs the full no-torrent suite.
 
 ## Acceptance criteria
 
 | id | criterion | check |
 |---|---|---|
-| AC-1 | Two jobs on a shared resource never receive more than its capacity; independent resources keep their overlap. | Spec scenarios of "Jobs on one resource never receive more than its capacity": the two-encode, penalty, background and two-copy cases in `resource-schedule.test.js` (scheduler alone) and the overlap, two-copy and tail cases in `forecast-resources.test.js` (through `predictPlaybackReadiness`); "Two runs of one output are alive" through `ViewerRequests` in `run-admission-forecast.test.js` (background as a multiset). |
+| AC-1 | Two jobs on a shared resource never receive more than its capacity; independent resources keep their overlap. | Spec scenarios of "Jobs on one resource never receive more than its capacity": the two-encode, penalty, background and two-copy cases in `resource-schedule.test.js` (scheduler alone) and the overlap, two-copy and tail cases in `forecast-resources.test.js` (through `predictPlaybackReadiness`); "Two runs of one output are alive" and "Background is only other outputs' runs" through `ViewerRequests` in `run-admission-forecast.test.js` (round 3: background is other outputs' runs only; each live run that makes a window piece is a chain of its track), the two-run times and "A handoff of the picture does not hold the soundtrack's tail" in `forecast-resources.test.js`. |
 | AC-2 | Completion releases capacity and changes remaining completion times; admission respects actual memory reservations. | Spec scenarios of "Completion releases capacity and memory admits runs" in `resource-schedule.test.js` (scheduler with a stub memory rule) and `forecast-resources.test.js` (with the real ledger rule), the header-held, two-owner and prepared-packets cases included; spec scenarios of "Encoder-input memory has one owner": the ledger rule in `memory-ledger.test.js`, `claimOf`, `memoryOf()` and the parity with the real admission in `encode-inputs-admission-of.test.js`, hold ids in `original-input-sharing.test.js` and `admitted-input.test.js`; `ViewerRequests` sends `resources.memory` and each live run's `hold` and `heldInputs` (`run-admission-forecast.test.js`). |
 | AC-3 | Already-contended service is not penalized twice; tests distinguish intrinsic and effective measurements with explicit scopes. | Spec scenarios of "An effective rate is used only in its own scope": the measured-together case in `forecast-resources.test.js`; the soundtrack's own cost in `encode-cost.test.js`; readings of one scope in `viewer-requests-admission.test.js` (`trackRateReadings`); readings of no scope keeping the run's measured progress in `run-admission-forecast.test.js`; a reading's `scopeOutputs` kept by `SpeedReadings` (`speed-readings.test.js`) and set or null by `EncodeRuns` with `EncodeOrchestrator.runningOutputs` (`encode-orchestrator.test.js`); busy-period copy capacity in `input-copy-while-open.test.js`. |
-| AC-4 | Missing per-job cost or resource identity produces a named unavailable term. | Spec scenarios of "A missing cost, capacity, identity or release is named" in `resource-schedule.test.js` and `forecast-resources.test.js` (unknown memory after a release in the scheduler); the claim that cannot be stated in `forecast-resources.test.js`. |
-| AC-L | The holding line says the processor service and memory wait of the held piece. | `viewer-requests-wait-estimate.test.js` with a recording logger: `; processor intrinsic 2.00x with 1 running` and `; memory admission waited 1.00s` for the admission scenario's figures. |
-| AC-P | Implementation and documentation are published. | Pass/fail command exits 0; CI `Required checks` green; `docs/playback-start-forecast.md` and `playback-readiness.js:1–20`, `:607–620` describe the shared resources (review); `resource-schedule.js` `SAME_TIME` is marked as chosen (review); a `patch` changeset; released by the release App (meta `AGENTS.md` Process rule 10); the server change of "Server: viewer text of the forecast's reasons" merged after the add-on release that carries this proxy, and then no use of `encode-rate-unavailable` left in any repository beside meta outside changelogs (`grep -rn --exclude=CHANGELOG.md`). |
+| AC-4 | Missing per-job cost or resource identity produces a named unavailable term. | Spec scenarios of "A missing cost, capacity, identity or release is named" in `resource-schedule.test.js` and `forecast-resources.test.js` (unknown memory after a release in the scheduler); the claim that cannot be stated in `forecast-resources.test.js`; round 3: "An unknown share of the machine is named" in `processor-budget.test.js` (`leftKnown`), `forecast-resources.test.js` (reason, term, the effective case) and `run-admission-forecast.test.js` (`capacityShare` null from `ViewerRequests`). |
+| AC-L | The holding line says the processor service and memory wait of the held piece; round 3: it says whether the window or the tail holds, a tail hold gives the tail's processing stage, and the readiness line states the background, reading scopes and seconds per model. | `viewer-requests-wait-estimate.test.js` with a recording logger: `; processor intrinsic 2.00x with 1 running` and `; memory admission waited 1.00s` for the admission scenario's figures; round 3: "A tail hold names the tail" (`holdingBy`, `holdingTail` in `forecast-resources.test.js`, the exact line in `run-admission-forecast.test.js` with a recording logger) and "The readiness line states what the processor model rests on" (`resource-schedule.test.js` for the seconds, `run-admission-forecast.test.js` for the line's fields). |
+| AC-P | Implementation and documentation are published. | Pass/fail command exits 0; CI `Required checks` green; `docs/playback-start-forecast.md` and `playback-readiness.js:1–20`, `:607–620` describe the shared resources (review); `resource-schedule.js` `SAME_TIME` is marked as chosen (review); a `patch` changeset; released by the release App (meta `AGENTS.md` Process rule 10); the server change of "Server: viewer text of the forecast's reasons" merged after the add-on release that carries this proxy, and then no use of `encode-rate-unavailable` left in any repository beside meta outside changelogs (`grep -rn --exclude=CHANGELOG.md`); round 3: the Home Assistant field check of design §4.8 item 3 reported on the issue with its log lines. |
 
 ## Tasks
 
@@ -114,6 +118,35 @@ CI runs the full no-torrent suite.
    check of design §4.8, result on the issue.
 10. [ ] Server: viewer text of the forecast's reasons (section below), after
     the add-on release that carries this proxy.
+
+### Round 3: the field check of 2026-12-19 (design §1.3, §4.10)
+
+11. [x] Planner: design §1.3, §2 item 2, §3, §4.4.4, §4.6 item 6, §4.7.6,
+    §4.7.8, §4.7.9, §4.8, §4.10, §4.11, §5 A4, §6 L6; the spec's round-3
+    scenarios; this section and test plan section 6.
+12. [ ] Test writer, round 3 (skill `writing-tests`), on
+    `feat/ttv-257-field-fixes` from the planner's commit: test plan section 6
+    filled; a test per round-3 scenario, marked `{ todo: '<AC id>' }` and shown
+    to fail at the planner's commit for its AC's reason; the round-2 test of
+    "Two runs of one output are alive" (1 s) restated with the new figures;
+    fixtures that give `resources.processor.background` with an output of a
+    forecast track, or `capacityShare` from `left()`, follow design §4.4.4 and
+    §4.11. Commit
+    `test(forecast): AC-1 AC-4 AC-L a live run is its track's work, tail holds named #ttv-257`.
+13. [ ] Implementer, round 3, worktree from the round-3 test commit
+    (`git worktree add ../proxy-ttv-257-r3-impl <test-sha>`): design §4.10
+    steps 1–5 in order, one commit per step, each passing the pass/fail
+    command; removes each `todo` it makes pass.
+14. [ ] Reviewer, round 3: one reviewer, every lens; design §4.10 against the
+    diff; the hand-calculated figures of the round-3 scenarios against the
+    tests.
+15. [ ] Merge, release (rule 10 of meta `AGENTS.md`), Home Assistant field
+    check of design §4.8 item 3, result on the issue.
+16. Reported to the coordinator, not in this change: `host-load` readings
+    over 100 % of the machine make the availability unknown 22 times in
+    15 minutes (design §4.11, last paragraph); `encoder-run-stopped` answered
+    during the seek wait (20:46:38.886–20:46:47.840, `client-2.log`
+    20:46:39.141).
 
 ## Server: viewer text of the forecast's reasons
 
@@ -315,3 +348,25 @@ packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingS
 | AC-4 | A claim that cannot be stated is named (`pcm-normalization`, `common-ranges`) | `forecast-resources.test.js` | 4.7.4.4 |
 | AC-1 | Two runs of one output are alive (1 s, not 0.5 s) | `run-admission-forecast.test.js` | 4.4.4: multiset; speed 1 / (0.5 + 0.5) = 1x |
 | AC-3 | Readings of no scope keep the run's measured progress (captures; delay 0, not 0.8333 s) | `viewer-requests-admission.test.js`, `run-admission-forecast.test.js` | 4.4.1: scope chooses only the summary; piece 10 ends at 1 / 1.2 s, before the player needs it |
+
+### 6. Round 3: a live run is its track's work, tail holds named, unknown capacity
+
+Placeholders for the test writer (design §4.4.4, §4.6 item 6, §4.7.8, §4.7.9,
+§4.8, §4.11). Each row gets its test file and the rule behind its figures;
+figures are the spec's, hand-calculated there.
+
+| AC | scenario | test | rule behind the figures |
+|---|---|---|---|
+| AC-1, AC-2 | Two runs of one output are alive (background empty; penalties 0–2; piece 0 at 1.25 s with 2 running, piece 1 at 1.75 s with 1 running) | (test writer) | §4.4.4; §4.7.8 items 1–2 |
+| AC-1 | Background is only other outputs' runs (`["other", "other"]`, 0.5; penalties 0–6) | (test writer) | §4.4.4 |
+| AC-1 | A handoff of the picture does not hold the soundtrack's tail (both tails at 10 s; no tail hold; 14 s and 3 s at fa8e6a4d) | (test writer) | §4.4.4; §4.7.8 item 4 (L6) |
+| AC-1, AC-2 | boundaries: a live run ending inside the window releases its hold after its last piece and the main chain does not release it again; a new run after a run chain is admitted when that chain's last piece is made (`after`); a run reaching past the window releases its hold at the main chain's end; one live run alone gives today's times | (test writer) | §4.7.8 items 1–3 |
+| AC-L | A tail hold names the tail (`holdingBy`, `holdingTail`, no `holdingRun`; the exact line; `segment` null without ` from #`) | (test writer) | §4.7.9; §4.8 item 1 |
+| AC-L | boundaries: a window hold keeps `; run` and `; processor`; a tail source or delivery hold says the tail form without `; tail work`; a repeated line with another stage is said again | (test writer) | §4.7.9; §4.8 item 1 |
+| AC-L | The readiness line states what the processor model rests on (`effectiveSeconds` 1, `intrinsicSeconds` 0.64; `background`; `readingScope`; `readingsByScope`) | (test writer) | §4.6 item 6; §4.8 item 2 |
+| AC-4 | An unknown share of the machine is named (`leftKnown` null, `left` 1; `processor-allocation-unavailable`, term `capacity`; effective case answers; known 0.3) | (test writer) | §4.11 |
+
+Fixtures changed (test writer lists them here): those that state a background
+with an output of a forecast track, and those whose `ProcessorBudget` stub has
+no `leftKnown`.
+

@@ -37,8 +37,7 @@ id. - можно так.", "Доказательство при подключе
 ## Impact
 
 1. Existing installations get a new id once (the old `proxy-identity.json` is
-   left unused). The default display name no longer comes from the first eight
-   characters of the id (they would all read `k1-`).
+   left unused). The proxy has no display name.
 2. Against a server that sends no challenge the proxy starts and serves as
    before; the id is then not proven to anyone.
 

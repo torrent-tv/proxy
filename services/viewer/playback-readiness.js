@@ -1727,7 +1727,12 @@ function runFactsOf(track) {
   // The bytes a live run or a prepared stretch holds, and the least a request
   // refused for memory could run on: unknown is null, and holds none.
   const withBytes = (list, field) => spans(list).map(span => ({ ...span, [field]: known(span[field]) }));
-  return { openSeconds: known(track.openSeconds), runs: withBytes(track.runs, "heldBytes"),
+  // Each input a live packets run holds, by its piece: unknown when any of
+  // them is not a piece and a byte count.
+  const inputsOf = inputs => Array.isArray(inputs) && inputs.every(held => Number.isInteger(held?.piece) &&
+    known(held.bytes) !== null) ? inputs.map(({ piece, bytes }) => ({ piece, bytes })) : null;
+  return { openSeconds: known(track.openSeconds),
+    runs: withBytes(track.runs, "heldBytes").map(run => ({ ...run, heldInputs: inputsOf(run.heldInputs) })),
     input: { path: INPUT_PATHS.has(input.path) ? input.path : null,
       copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null,
       copyBytesPerSecond: positive(input.copyBytesPerSecond), stretchBytes: positive(input.stretchBytes),
@@ -1912,24 +1917,40 @@ const release = bytes => ({ kind: "release", bytes });
  * own: it is admitted when the memory of encoder inputs has room for its first
  * piece, its stretch is the pieces after it held by then that the room and the
  * stretch bound hold, and it copies the part before its answer, then opens
- * beside the copy of the rest. A run fed packet by packet holds each piece's
- * input from before it is made until it is (assumption A3 of the change). The
- * memory a run or a prepared stretch holds is given back when its last piece
- * is made. A term that is not known stops the chain with its reason.
+ * beside the copy of the rest. The memory a run or a prepared stretch holds is
+ * given back when its last piece is made. A term that is not known stops the
+ * chain with its reason.
+ *
+ * A run fed packet by packet holds one piece's input per piece instead
+ * (fact A3 of the change): the input of the piece it writes, and the input of
+ * the piece after it, which is prepared as soon as a piece is taken
+ * (`next-packet-input.js`). The input ahead is admitted when the piece starts
+ * if the room holds it then, the input of the piece made just before being
+ * given back in the same instant, so the two are one exchange that no other
+ * admission comes between; otherwise it is taken when its own piece is due,
+ * and if the room does not hold it then either the run ends there
+ * (`nextPacketInputs.next` answers null) and the piece begins a new run, with
+ * its opening. A piece's input is given back when the piece is made, so a run
+ * holds at most two pieces' inputs. A live run states each input it holds now
+ * by its piece (`heldInputs`).
  *
  * @returns {Generator<import("./resource-schedule.js").Stage, void, import("./resource-schedule.js").StageResult>}
  */
 function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail }) {
   const { input, openSeconds } = facts;
+  const packets = input.path === "packets";
   let now = 0;
   const holdsPiece = (span, job) => job.segment.startSeconds >= span.start && job.segment.startSeconds < span.end;
+  const toMake = job => !job.produced && job.encodeWork > 0;
   // Where the copy still made for a live run or a prepared stretch is done: its
   // own chain on the copy service, or what it was stated to take where no
   // copy rate turns it into bytes.
   const copyDone = span => copies.has(span) ? { kind: "after", chain: copies.get(span) } : until(span.copyRemainingSeconds);
-  // The memory a live run or a prepared stretch holds comes back after the
-  // last piece it makes: the track's last piece inside it, when the run ends
-  // there; when it reaches past every piece here, at the end of the chain.
+  // The memory a live run or a prepared stretch holds as one (`heldBytes`)
+  // comes back after the last piece it makes: the track's last piece inside
+  // it, when the run ends there; when it reaches past every piece here, at the
+  // end of the chain. The inputs a live packets run states one by one
+  // (`heldInputs`) come back piece by piece (`holds`).
   const held = [...facts.runs, ...input.prepared].filter(span => span.heldBytes > 0).map(span => {
     const inside = jobs.filter(job => holdsPiece(span, job));
     const last = inside.at(-1) ?? null;
@@ -1945,10 +1966,37 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
     }
   }
   const runOf = new Map();
+  // The piece a packets run makes after the one at `place`: the next piece to
+  // make, when the same run makes it.
+  const nextOfRun = (run, place) => {
+    const next = jobs.slice(place + 1).find(toMake) ?? null;
+    return next !== null && runOf.get(next) === run ? next : null;
+  };
+  // A packets run that a live run or a prepared stretch begins; the stretch's
+  // memory comes back as any prepared stretch's (`held`). Each input a live
+  // run holds now comes back when its piece is made: by this run, or as any
+  // piece made before the snapshot, or at the end of the chain when its piece
+  // is not here. A live run whose inputs are not known holds its first piece's
+  // among the memory held, and takes the others as any packets run.
+  const packetRun = (span, terms, job) => {
+    const run = { packets: true, memory: 0, last: null, terms, holds: new Map([[job, 0]]), span };
+    for (const piece of jobs) if (holdsPiece(span, piece)) runOf.set(piece, run);
+    if (!facts.runs.includes(span) || span.heldInputs === null) return run;
+    run.holds.clear();
+    for (const { piece, bytes } of span.heldInputs) {
+      const owner = jobs.find(candidate => candidate.segment.index === piece) ?? null;
+      if (owner !== null && runOf.get(owner) === run && toMake(owner)) run.holds.set(owner, bytes);
+      else if (bytes > 0) held.push({ bytes, last: owner, given: false });
+    }
+    return run;
+  };
+  // The live runs and prepared stretches whose packets run has ended here.
+  const ended = new Set();
+  let carried = 0;
   for (let place = 0; place < jobs.length; place += 1) {
     const job = jobs[place];
     at.segmentIndex = job.segment.index;
-    if (job.produced || job.encodeWork === 0) {
+    if (!toMake(job)) {
       made.set(job, { at: 0, productionStartAt: Math.max(now, job.sourceArrivalAt), terms: NO_RUN_TERMS,
         model: null, running: null });
       yield* giveBack(job);
@@ -1956,24 +2004,34 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
     }
     ({ at: now } = yield until(job.sourceArrivalAt));
     let run = runOf.get(job);
-    let pieceBytes = 0;
-    if (run?.packets) {
-      // A run fed packet by packet takes each piece's input when it is held.
-      const answer = yield { kind: "admit", choose: room => job.copyBytes <= room ? { bytes: job.copyBytes, value: true } : null };
-      now = answer.at;
-      pieceBytes = job.copyBytes;
-    } else if (!run) {
-      const live = facts.runs.find(span => holdsPiece(span, job));
-      const prepared = live ? null : input.prepared.find(span => holdsPiece(span, job));
+    if (run?.packets && !run.holds.has(job)) {
+      // Its input was not taken ahead: taken now that its piece is due if the
+      // room holds it; else the run ends with the piece before.
+      const due = yield { kind: "admit", choose: room => job.copyBytes <= room
+        ? { bytes: job.copyBytes, value: true } : { bytes: 0, value: false } };
+      if (due.granted) run.holds.set(job, job.copyBytes);
+      else {
+        for (const piece of jobs.slice(place)) if (runOf.get(piece) === run) runOf.delete(piece);
+        if (run.span) ended.add(run.span);
+        run = undefined;
+      }
+    }
+    if (!run) {
+      const live = facts.runs.find(span => !ended.has(span) && holdsPiece(span, job));
+      const prepared = live ? null : input.prepared.find(span => !ended.has(span) && holdsPiece(span, job));
       if (live) {
         if (live.state === "stopped") return fail({ reason: "encoder-run-stopped" });
         if (!Number.isFinite(live.openingRemainingSeconds)) return fail({ reason: "run-open-unavailable" });
         if (!Number.isFinite(live.copyRemainingSeconds)) return fail({ reason: "copy-service-unavailable" });
         const answer = yield { kind: "all", stages: [until(live.openingRemainingSeconds), copyDone(live)] };
         now = answer.at;
-        run = { packets: false, memory: 0, last: null, terms: { state: "live", admissionAt: null, headerCopySeconds: 0,
-          openSeconds: live.openingRemainingSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null } };
-        for (const piece of jobs) if (holdsPiece(live, piece)) runOf.set(piece, run);
+        const terms = { state: "live", admissionAt: null, headerCopySeconds: 0,
+          openSeconds: live.openingRemainingSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null };
+        if (packets) run = packetRun(live, terms, job);
+        else {
+          run = { packets: false, memory: 0, last: null, terms };
+          for (const piece of jobs) if (holdsPiece(live, piece)) runOf.set(piece, run);
+        }
       } else if (prepared) {
         if (openSeconds === null) return fail({ reason: "run-open-unavailable" });
         if (!Number.isFinite(prepared.copyRemainingSeconds)) return fail({ reason: "copy-service-unavailable" });
@@ -1981,22 +2039,47 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
         // copy that remains run side by side.
         const answer = yield { kind: "all", stages: [delay(openSeconds), copyDone(prepared)] };
         now = answer.at;
-        run = { packets: false, memory: 0, last: null, terms: { state: "prepared", admissionAt: null, headerCopySeconds: 0,
-          openSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null } };
-        for (const piece of jobs) if (holdsPiece(prepared, piece)) runOf.set(piece, run);
+        const terms = { state: "prepared", admissionAt: null, headerCopySeconds: 0,
+          openSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null };
+        if (packets) run = packetRun(prepared, terms, job);
+        else {
+          run = { packets: false, memory: 0, last: null, terms };
+          for (const piece of jobs) if (holdsPiece(prepared, piece)) runOf.set(piece, run);
+        }
       } else {
-        const started = yield* newRun({ job, place, jobs, facts, rangesOf: piece => rangesOf(state.track, piece),
+        const started = yield* newRun({ job, place, jobs, facts, ended, rangesOf: piece => rangesOf(state.track, piece),
           trackPieces: state.segments, asked: now });
         if (started.reason) return fail(started);
-        ({ run, now, pieceBytes } = started);
+        ({ run, now } = started);
         for (const piece of started.pieces) runOf.set(piece, run);
+        if (run.packets) run.holds = new Map([[job, started.pieceBytes]]);
       }
     }
+    if (run.packets) {
+      const next = nextOfRun(run, place);
+      if (next !== null && !run.holds.has(next) && next.sourceArrivalAt <= now) {
+        // The input ahead, admitted now if the room and the input given back
+        // in this instant hold it; else taken when its own piece is due.
+        const ahead = yield { kind: "admit", choose: room => next.copyBytes <= room + carried
+          ? { bytes: next.copyBytes, value: true } : { bytes: 0, value: false } };
+        if (ahead.granted) run.holds.set(next, next.copyBytes);
+      }
+    }
+    if (carried > 0) yield release(carried);
+    carried = 0;
     const productionStartAt = now;
     const answer = yield processing(job.encodeWork);
     now = answer.at;
     made.set(job, { at: now, productionStartAt, terms: run.terms, model: answer.model, running: answer.running });
-    if (pieceBytes > 0) yield release(pieceBytes);
+    if (run.packets) {
+      const bytes = run.holds.get(job);
+      run.holds.delete(job);
+      // Given back as the next piece starts when that is now, so the input
+      // ahead it takes is exchanged for this one.
+      const next = nextOfRun(run, place);
+      if (next !== null && run.holds.has(next) && next.sourceArrivalAt <= now) carried = bytes;
+      else if (bytes > 0) yield release(bytes);
+    }
     if (run.last === job && run.memory > 0) yield release(run.memory);
     yield* giveBack(job);
   }
@@ -2025,7 +2108,7 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
  *
  * @returns {Generator<object, { run: object, now: number, pieces: object[], pieceBytes: number } | { reason: string, term?: string }>}
  */
-function* newRun({ job, place, jobs, facts, rangesOf, trackPieces, asked }) {
+function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked }) {
   const { input, openSeconds } = facts;
   const holdsPiece = (span, piece) => piece.segment.startSeconds >= span.start && piece.segment.startSeconds < span.end;
   const pending = input.pendingMemory.find(span => holdsPiece(span, job)) ?? null;
@@ -2060,7 +2143,7 @@ function* newRun({ job, place, jobs, facts, rangesOf, trackPieces, asked }) {
     for (let next = place + 1; limit !== null && next < jobs.length; next += 1) {
       const candidate = jobs[next];
       if (candidate.produced || candidate.encodeWork === 0) continue;
-      const placed = span => holdsPiece(span, candidate);
+      const placed = span => !ended.has(span) && holdsPiece(span, candidate);
       if (candidate.sourceArrivalAt > at || bytes + candidate.copyBytes > limit || facts.runs.some(placed) ||
         input.prepared.some(placed) || input.pendingMemory.some(span => span !== pending && placed(span))) break;
       const more = packets ? memory : memoryOf([...pieces, candidate]);

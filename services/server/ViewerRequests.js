@@ -1432,8 +1432,11 @@ export class ViewerRequests {
           openingRemainingSeconds: producing ? 0 : openSeconds === null || !(run.startedAt > 0) || !Number.isFinite(spent)
             ? null : Math.max(0, openSeconds - Math.max(0, spent)),
           copyRemainingSeconds: seconds(copyRemainingMs(run.originalInput ?? {}, copyBytesPerMs, now)),
-          // What its original input holds in memory until the run ends; a run fed packet by packet holds none here.
-          heldBytes: Number.isFinite(run.originalInput?.bytes) ? run.originalInput.bytes : null
+          // What its original input holds in memory until the run ends.
+          heldBytes: Number.isFinite(run.originalInput?.bytes) ? run.originalInput.bytes : null,
+          // A run fed packet by packet: each input it holds now, the one it writes and the one ahead, by
+          // its piece (EncodeRuns, torrent-tv/meta#257).
+          heldInputs: typeof run.heldInputs === "function" ? run.heldInputs() : null
         };
       }),
       input: { ...input,

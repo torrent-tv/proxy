@@ -202,7 +202,7 @@ test("a run waits for memory that the soundtrack's run releases when its last pi
   near(video.productionCompleteSeconds, 2.5);
 });
 
-test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, () => {
+test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", () => {
   // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs 0 and 1 are held from 0 s; piece 1 starts at 0.5 s and takes
   // input 2, so 1 and 2 are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is written and piece 2 is held alone (4 MB, 6 free).
   // The 8 MB held at the snapshot are all the picture run's inputs of pieces 0 and 1, which is the run's own hold.

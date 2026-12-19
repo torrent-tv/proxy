@@ -289,7 +289,16 @@ allowance less what is held, plus what this schedule's runs have given back)
 holds its first piece; its stretch is the pieces that fit that room. The
 memory a run or a prepared stretch holds comes back when its last piece is
 made; a request refused for memory that states the least it could run on is
-scheduled the same way. Memory held by anything else, and the other encoders
+scheduled the same way. A run fed packet by packet holds the input of the
+piece it writes and of the piece after it, which is prepared as soon as a
+piece is taken (`next-packet-input.js`): the input ahead is admitted when a
+piece starts if the room holds it, the input of the piece made just before
+being given back in the same instant; otherwise it is taken when its own piece
+is due, and if the room does not hold it then either, the run ends there, as
+`nextPacketInputs.next` answers null, and the piece begins a new run with its
+opening. Each input comes back when its piece is made. A live packets run
+states each input it holds now with its piece (`heldInputs`, from
+`EncodeRuns`), its own memory. Memory held by anything else, and the other encoders
 running, go on through the forecast: an admission only their end could
 answer is `encoder-memory-release-unknown`, not a guessed time.
 
@@ -313,10 +322,7 @@ Recorded limits: a run that is opening or waiting for input is in a reading's
 running set but holds no processor in the schedule, and a set that changes and
 changes back between two readings is not seen; the tail's runs are admitted
 without a wait for memory, its processing being one stage; one copy service
-serves every copy until copies are measured on two devices. A run fed packet
-by packet holds each piece's input from before it is made until it is: the
-input of the piece after it is prepared while it is written
-(`next-packet-input.js`), which the schedule does not hold.
+serves every copy until copies are measured on two devices.
 
 The audit's other findings about service measurements and delivery remain
 evaluation questions for field measurements. They do not require scheduling

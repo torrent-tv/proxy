@@ -218,9 +218,18 @@ without placed ranges (`tailSegments`) fall back to their nominal bounds through
 the same function. `predictPlaybackReadiness` passes `k` to `demandJobsOf`.
 Called without `requiredIndex` (unit tests of `request-demand.js` only),
 `demandJobsOf` reads the page's ranges against nominal bounds; production always
-passes it. A fragment's served timestamps differ from its nominal boundary and
-float sums are inexact, so no second comparison exists (coordinator amendments
-2026-12-19, review rounds 1 and 2 of proxy#109):
+passes it, so the forecast holds no second comparison of its own. A fragment's
+served timestamps differ from its nominal boundary and float sums are inexact.
+The required fragment for matching the page's request is the one hls.js asks
+for: hls.js 1.7.5, the version the page ships, takes the fragment that contains
+the position and skips one ending at or before it (`fragment-finders.ts:143-181`,
+`maxFragLookUpTolerance` 0.25 by default, `config.ts:463`). So the required
+reading skips a piece that ends within the player's seek tolerance of the
+position, while the schedule loop still prices that piece. Tail pieces are read
+in seconds on the page's clock (`fromSeconds`), as the schedule loop keeps them,
+never rescaled to the forecast's unit (coordinator amendments 2026-12-19, review
+rounds 1-3 of proxy#109; round 3 corrected the coordinator's round-2 reading of
+the boundary piece):
 
 | Class | Condition (page fact → proxy reading) | Release time |
 |---|---|---|

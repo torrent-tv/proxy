@@ -34,7 +34,9 @@ forecast track's. Each live run of a track's output that makes a near-window
 piece SHALL be scheduled as that track's work from the snapshot, beside the
 track's other runs, and SHALL leave the running set when its last piece is
 made; a live run that makes only tail pieces SHALL be part of its track's one
-tail processing stage.
+tail processing stage. A suspended live run that makes a near-window piece
+SHALL NOT be scheduled on any resource: the forecast SHALL answer
+`encoder-run-stopped` naming its track and its first piece to make.
 
 #### Scenario: Two encodes at once (AC-1)
 - **GIVEN** picture and soundtrack, each one piece of 2 s of work, costs 0.5 and
@@ -78,6 +80,19 @@ tail processing stage.
   2 − 1.25 × 0.8 = 1 s of work left, made alone at 1 / 0.5 = 2x, and
   completes at 1.75 s with 1 running (one chain with the second run as
   background, as at fa8e6a4d, gave 1.25 s and 1.25 + 2 / 0.8 = 3.75 s)
+
+#### Scenario: A suspended run of a track's output is named, not scheduled (AC-1)
+- **GIVEN** the figures of "Two runs of one output are alive" with run B
+  suspended (fact `state` `"stopped"`): running set `[video]`, so `penalties`
+  has entries for 0 and 1 others (running set 1 + tracks 1 − 1)
+- **THEN** the forecast is unavailable with reason `encoder-run-stopped` and
+  `unavailableRun` `{ trackId: "video", segmentIndex: 1 }`, not
+  `processor-allocation-unavailable` for a penalty of 2 others (run A, run B and
+  the main chain would be 3 chains with a table of 0..1)
+- **AND GIVEN** a third piece of 1 s after run B's stretch
+- **THEN** the answer is the same
+- **AND GIVEN** run A suspended and run B producing
+- **THEN** the answer is `encoder-run-stopped` with `segmentIndex` 0
 
 #### Scenario: Background is only other outputs' runs (AC-1)
 - **GIVEN** forecast tracks `video` and `audio`, running set
@@ -384,7 +399,10 @@ A hold SHALL say whether it is of the near window or of the tail
 no piece where none is mapped, and SHALL NOT be described by a window piece's
 run; a tail hold by production SHALL give the tail's processing stage: its
 work, start, finish, processor model, speed, running count and the
-background. The `playback readiness` line SHALL state the background, each
+background. A hold by production SHALL tell the encode orchestrator the
+piece it waits for at either stage (`noteViewerWaiting`): a tail hold, the
+tail's first piece not made, or no piece where none is mapped. The
+`playback readiness` line SHALL state the background, each
 track's reading scope with the count of its readings by scope, and the
 seconds of the schedule served by each processor model.
 
@@ -413,6 +431,18 @@ seconds of the schedule served by each processor model.
 - **AND GIVEN** the same with no tail piece mapped
 - **THEN** `segment` is null and the line says `the production of the tail of
   audio in 24.00s`
+
+#### Scenario: A tail hold is the wait the encode orchestrator is told (AC-L)
+- **GIVEN** the figures of "A tail hold names the tail", through
+  `ViewerRequests` with the soundtrack's output `audio`
+- **THEN** the host's `noteViewerWaiting` is told `{ address: "audio", index:
+  2 }`, the tail's first piece not made (at fa8e6a4d: index 1, the window's
+  last piece, made and held by the page, which no live run covers)
+- **AND** `forecast.holdingTail` and `forecast.holdingRun` are not in the
+  answer given to the page
+- **AND GIVEN** the same with no tail piece mapped
+- **THEN** `noteViewerWaiting` is told `{ address: "audio", index: null }`,
+  which the encode orchestrator keeps as no wait
 
 #### Scenario: The readiness line states what the processor model rests on (AC-L)
 - **GIVEN** the figures of "Measured together, used together, then alone",

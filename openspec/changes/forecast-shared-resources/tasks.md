@@ -148,6 +148,38 @@ CI runs the full no-torrent suite.
     during the seek wait (20:46:38.886–20:46:47.840, `client-2.log`
     20:46:39.141).
 
+### Round 3, review round 1 (proxy#120, head 392e8f80)
+
+Branch `feat/ttv-257-field-fixes-r2` from 392e8f80.
+
+17. [x] Planner: design §4.7.8 item 5 (finding 1: a suspended run with a
+    window piece), §4.8 item 3.3 (finding 4: "has `<n>` entries"), §4.10
+    step 6, §4.12 (finding 2: a tail hold is the wait the encode orchestrator
+    is told); the spec's scenarios "A suspended run of a track's output is
+    named, not scheduled" and "A tail hold is the wait the encode orchestrator
+    is told"; this section and test plan section 7.
+18. [ ] Test writer (skill `writing-tests`), from the planner's commit: test plan
+    section 7 filled; a test per row, in `forecast-resources.test.js` and
+    `run-admission-forecast.test.js`. Finding 3 (`holdingTail` in the page's
+    answer) is the one row expected to fail at 392e8f80, marked
+    `{ todo: 'AC-L' }`. The other rows pass at 392e8f80 and are guards. Commit
+    `test(forecast): AC-1 AC-L a suspended run is named, a tail hold is the orchestrator's wait #ttv-257`.
+19. [ ] Implementer, from the test commit: design §4.10 step 6, one commit:
+    finding 3, `delete forecast.holdingTail` beside `delete forecast.holdingRun`
+    (`ViewerRequests.js:1371`); finding 5, the comments at
+    `playback-readiness.js:677–678`, `:1861–1863` and `:1968` say a main chain
+    per track and one per live run that makes a window piece, as
+    `docs/playback-start-forecast.md:259–273`; finding 1, a comment at the
+    `encoder-run-stopped` check (`:2123`); finding 2, one sentence in
+    `docs/playback-start-forecast.md` and the `patch` changeset: a tail hold
+    by production tells the encode orchestrator the tail's first piece not
+    made. Removes the `todo` it makes pass.
+20. [ ] Reviewer, review round 2: the diff of tasks 18–19 against design §4.7.8
+    item 5, §4.10 step 6 and §4.12; the reviewer's observation that run chains
+    take `facts.runs` in start order is answered by `liveRunsOf`, sorted by
+    `from` (`encode-run-state.js:495–508`).
+21. [ ] Merge, release, Home Assistant field check: task 15.
+
 ## Server: viewer text of the forecast's reasons
 
 The waiting screen shows `unavailable.get(readinessReason)`, the reason the
@@ -398,3 +430,15 @@ Round 2's test "two runs of one output alive count as the track and one
 background run" is replaced by "two runs of one output alive are the picture's
 work, not background" (marked `todo`): its premise, the second run as background,
 is what round 3 removes.
+
+### 7. Round 3, review round 1: a suspended run, a tail hold's wait, the page's answer
+
+Placeholder rows; the test writer fills them (task 18). Figures are the spec's;
+the first row's answer was measured by the planner with `predictPlaybackReadiness`
+on plain values at 392e8f80 (design §4.7.8 item 5).
+
+| AC | scenario | test | rule behind the figures | fails at 392e8f80 because |
+|---|---|---|---|---|
+| AC-1 | A suspended run of a track's output is named, not scheduled (`encoder-run-stopped`, video #1; the same with a third piece; run A suspended: #0) | `forecast-resources.test.js` | §4.7.8 item 5: a run chain stops at its first piece to make when its run's state is `"stopped"` (`playback-readiness.js:2123`), before any resource; penalties 0..1 (running 1 + tracks 1 − 1) | it passes: a guard against a change that schedules a suspended run |
+| AC-L | A tail hold is the wait the encode orchestrator is told (`{ address: "audio", index: 2 }`; no mapped piece: index null) | `run-admission-forecast.test.js` (host `noteViewerWaiting` recorded, pieces of 60 s as in section 6) | §4.12; §4.7.9: `segment` is the tail's first piece not made | it passes: a guard |
+| AC-L | The same: `holdingTail` and `holdingRun` are not in the page's answer | `run-admission-forecast.test.js` | §4.10 step 6, finding 3; proposal "Impact": no contract with the browser changes | `holdingTail` is in the answer (`ViewerRequests.js:1370–1371` deletes only `holdingRun`) |

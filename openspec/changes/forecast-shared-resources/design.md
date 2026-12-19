@@ -682,6 +682,64 @@ resume their generators at the event time; retry waiting admissions in
    With one live run in the window and nothing after it, the times are those
    of today's one chain; with two runs alive, both produce from the snapshot
    and the running set has two entries of the output while both do.
+   5. Round 3, review round 1, finding 1: a suspended run. Facts (code at
+      392e8f80):
+      1. A run whose stretch holds a near-window piece to make can be
+         suspended. `shareTheMachine` pauses every live run whose head's band
+         is less urgent than the leading band (`EncodeOrchestrator.js:840–850`)
+         unless `PauseRule` lets it run beside the leader. A band is urgent
+         only within the viewer's allowance, `minimumBufferFrom`: the piece
+         length (`segmentDurationSec`, by default
+         `DEFAULT_SEGMENT_DURATION_SEC` 4 s, `wire-outputs.js:98`) plus
+         the worst supply wait (`supply-margin.js:212–231`,
+         `wire-outputs.js:1059–1062`; `PriorityMap.js` `pointAt`: `urgent:
+         distance < allowance`), and urgent bands compare equal
+         (`compareUrgency`, `EncodeOrchestrator.js:49–53`). The forecast's
+         near window is `lookaheadSeconds` 120 s ahead of the position
+         (`playback-readiness.js:299`; the readiness lines of design §1.3).
+         A run whose head lies in the window past the allowance is therefore
+         behind an urgent run of another output, and can be paused.
+      2. The suspension already reaches the run facts from its one owner, the
+         run's state: `runIsStopped(run)` is `run.state ===
+         ENCODE_RUN_STATE.SUSPENDED` (`wire-outputs.js:640`), and the run's fact
+         `state` is then `"stopped"` (`ViewerRequests.js:1469`).
+         `liveRunsOf` keeps suspended runs, sorted by `from`
+         (`encode-run-state.js:495–508`); `runningOutputs()` leaves them out
+         (`EncodeOrchestrator.js:582`).
+      3. A run chain stops at its first piece to make with
+         `encoder-run-stopped` when its run's state is `"stopped"`
+         (`playback-readiness.js:2123`), before any stage on the processor or
+         the copy service. So a suspended run never produces in the schedule
+         and never takes a penalty entry. At fa8e6a4d the track's one chain
+         met the same check at the same piece, after the track's earlier
+         pieces. `fail` keeps its reason whatever the time it is reached, so
+         the answer was the same.
+      Decision: a suspended run keeps its chain. Its state stays the one fact
+      that says it is suspended, and the forecast answers
+      `encoder-run-stopped` with the track and the run's first window piece to
+      make, as before round 3. Walking it after the track's earlier pieces
+      would give the same answer at a later time of the schedule, and
+      nothing reads that time. When the forecast may answer with a time for a
+      suspended run, rather than `encoder-run-stopped`, is the coordinator's
+      separate task on `encoder-run-stopped` (tasks.md task 16).
+      The penalty table, `running.length + tracks.length` entries (k = 0 ..
+      `running.length + tracks.length − 1`, §4.4.4), covers every chain that
+      can be on the processor at once:
+      - each background run (in the running set);
+      - each run chain of a run that is not suspended (in the running set,
+        as an entry of its track's output);
+      - one main chain per track.
+      A suspended run's chain never reaches the processor (fact 3).
+      Probe (planner, `predictPlaybackReadiness` on plain values at
+      392e8f80, the fixtures of `forecast-resources.test.js`): the picture
+      has pieces of 1 s and 2 s, cost 0.5. Run A (piece 0) is producing and
+      run B (piece 1) is suspended. The table has 2 entries (running set
+      `[video]` plus one track), the penalty for 1 other is 1.25. The answer
+      is `encoder-run-stopped`, `unavailableRun` `{ trackId: "video",
+      segmentIndex: 1 }`, not `processor-allocation-unavailable`, and the
+      same with a third piece after B's stretch. With B producing and a table
+      of 3 entries, the delay is 1.25 s (the round-3 scenario "Two runs of one
+      output are alive").
 9. Round 3, tail holds name the tail (§1.3 facts 1–3). `constrain` (`:876`)
    gains `stage` (`"window"` or `"tail"`), kept in `holding` and returned in
    `holdingBy.stage`. Every constraint of `scheduleTailSourceRanges` (`:1479`)
@@ -752,8 +810,9 @@ Round 3 (§1.3 facts 1–5, 8):
       say `keep` (two runs alive).
    3. For each tail hold: its `<speed>x` against the same track's
       `readings.workRateValue` in the next `playback readiness` line whose
-      track entry's `readingScope` has `<n>` plus the background's count of
-      entries; and for each window hold, its `<speed>x` against the
+      track entry's `readingScope` has `<n>` entries (`<n>` already counts
+      the background's runs beside the active chains, `resource-schedule.js:335`
+      at 392e8f80); and for each window hold, its `<speed>x` against the
       `encode-run … first speed reading` of the run that made that piece.
       Both numbers and their ratio are reported; with picture and soundtrack
       running together, and again after one of them ends.
@@ -801,6 +860,19 @@ Each step one commit passing the pass/fail command of `tasks.md`:
    is its own chain, the tail hold's line, the fields of item 4 and that an
    unknown share of the machine is named; the `patch` changeset says the same
    in one sentence each.
+6. Review round 1 (proxy#120, head 392e8f80):
+   - finding 3: `delete forecast.holdingTail` beside `delete
+     forecast.holdingRun` (`ViewerRequests.js:1371`), so that the page's
+     progress answer keeps its fields (proposal, "Impact": no contract with
+     the browser changes);
+   - finding 5: the comments at `playback-readiness.js:677–678`, `:1861–1863`
+     and `:1968` say "a main chain per track and one per live run that makes a
+     window piece", as `docs/playback-start-forecast.md:259–273` does;
+   - finding 1: a comment at the run chain's `encoder-run-stopped` check
+     (`playback-readiness.js:2123`) says that a suspended run's chain stops
+     there, before any resource (§4.7.8 item 5);
+   - finding 2: the docs and changeset sentences of §4.12.
+   No behaviour changes except finding 3's.
 
 ### 4.11 `services/encode/ProcessorBudget.js` — an unknown share is named (round 3, AC-4)
 
@@ -838,6 +910,40 @@ answered on capacity 1 taken for an unknown one.
 Why availability becomes unknown (22 ignored readings over 100 % of the
 machine in 15 minutes, §1.3 fact 9) is a measurement defect of `HostLoad`, not
 of this change; it is reported to the coordinator for a task of its own.
+
+### 4.12 Round 3, review round 1, finding 2: what the encode orchestrator is told
+
+Facts (392e8f80): `ViewerRequests` tells the encode orchestrator, after each
+forecast, the piece a production hold waits for:
+`noteViewerWaiting(consumer, holding?.kind === "production" ? { address:
+holding.track, index: holding.segment } : null)` (`ViewerRequests.js:1367–1369`).
+`#runAViewerWaitsFor` takes the live, not suspended run whose stretch
+covers that index (`EncodeOrchestrator.js:867–877`). `shareTheMachine` judges
+that run's shortfall before the map's leader, with need Infinity
+(`:829–832`). The shortfall decides the speculative download hold
+(`wire-outputs.js:754–783`), whose reason then says `with a viewer waiting for
+its #<n> by the start forecast`. The pause verdicts compare each run with the
+map's leading band, not with this run (`:837–856`). At fa8e6a4d a tail hold
+sent the near window's last piece. When that piece was made, no live run had
+its head at or before it (`index < run.head`, `:870`), and the map's leader was
+judged.
+
+Decision: a hold of kind `production` tells the orchestrator its piece at
+either stage. For a tail hold that is the tail's first piece not made
+(`holdingBy.segment`, §4.7.9), and the run making it is the run the viewer
+waits for. A tail hold with no mapped piece (`segment` null) tells no piece:
+`noteViewerWaiting` reads a non-integer index as no wait (`:686–690`). Holds of
+kind `source`, `delivery` and `position-not-held` tell no piece, as before.
+Reason: the product rule "the viewer must see playback without
+interruption … prepare data until it can, then play" (meta `AGENTS.md`,
+"Product rules"). A tail hold by production says that the start waits for
+the encoders' work on the tail, and the shortfall judged first is the
+orchestrator's way to give that work the machine ("a run making a piece the
+start forecast holds a viewer for needs all it can make",
+`EncodeOrchestrator.js:827–829`). Told the window's last, already made piece,
+the orchestrator could not see a wait the forecast had measured. No code
+changes. `docs/playback-start-forecast.md` says it in one sentence, and the
+`patch` changeset says it.
 
 ## 5. Assumptions and the measurement that settles each
 

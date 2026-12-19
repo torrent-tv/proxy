@@ -931,6 +931,37 @@ versions, CPU model and thread count for software, or FFmpeg version, device
 model and driver for hardware. A changed key does not reuse measurements from
 the previous configuration.
 
+`encode/HostCalibrationStore.js` keeps the decode cost model and the calibration
+of each encoder kind between starts, in `host-calibration.json` of the state
+directory (nothing is read or written when the state directory is empty).
+`encode/measure-host.js` reads the fingerprint first and asks the store before it
+measures. A record is used when it was made by the same proxy version, byte for
+byte, and every fingerprint part of its section equals the host's now: for the
+decode cost `ffmpeg`, `cpu`, `machine` (the board's model from
+`/proc/device-tree/model`), `platform`, `threads` and, where fewer cores than the
+host's are available, `bound`; for the software calibration those and `encoder`
+and `x264`; for a device calibration `ffmpeg`, `encoder`, `device` and `driver`.
+A part that cannot be read is `unknown`, and `unknown` equals only `unknown`.
+`machine` and `platform` are not in `configurationKeyOf`, so the keys of
+`local-observations.json` are unchanged. Another proxy version measures again
+and appends a record beside the earlier ones; a section keeps `RECORDS_KEPT`
+records and drops the oldest first, so the difference between two builds is read
+from two records. A result is kept only when it is complete: a decode model that
+lacks a family, a calibration that is not assessed, has a refused mode or has no
+mode, an aborted measurement and a write that fails keep nothing and leave the
+file as it was. A file that does not parse, or a record that fails its checks, is
+not used. Contention, copy speed, audio, start and stop cost and tone-mapping
+support are raw readings of the moment and are measured on each start.
+
+The log says what each kept section did: `host calibration: <label> restored from
+<file>: measured <time> by proxy v<version>, <age> ago, took <s>s then and is not
+run now; <parts>`, or `will be measured because <reasons>` (no file, no record for
+the section, the file is invalid, no state directory, the proxy version changed,
+the host changed with each part named). After a measurement, `kept in <file> as
+record <n> of <m>` or `not kept because <reason>`, and `compared with proxy
+v<version> of <time>: <figures>` against the newest earlier record with the same
+parts, or that there is none.
+
 `encode/throughput.js` measures qualified modes at five frame sizes from
 256×144 through 3840×2160. Between measured sizes it interpolates and subtracts
 the measured interpolation error; it does not offer a size outside the measured

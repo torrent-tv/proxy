@@ -720,7 +720,7 @@ export function predictPlaybackReadiness(input = {}) {
             // media order, so each one extends the end. Sorting the whole list
             // again after every piece was most of the forecast's time.
             sourceByteCoverage.set(sourceId, withCoverage(sourceByteCoverage.get(sourceId) ?? [], arrival));
-            sourceArrivals.set(sourceId, withArrival(sourceArrivals.get(sourceId) ?? [], arrival, service));
+            sourceArrivals.set(sourceId, withArrival(sourceArrivals.get(sourceId) ?? [], arrival));
           }
         }
         sourceService.finish = finish;
@@ -1442,8 +1442,7 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
       service.finish = arrivalAt;
       const arrival = { start: piece.start, end: piece.end, begin: arrivalAt, finish: arrivalAt };
       sourceByteCoverage.set(request.sourceId, withCoverage(coverage, arrival));
-      const arrivals = sourceArrivals.get(request.sourceId) ?? [];
-      sourceArrivals.set(request.sourceId, withArrival(arrivals, arrival, [...arrivals, arrival]));
+      sourceArrivals.set(request.sourceId, withArrival(sourceArrivals.get(request.sourceId) ?? [], arrival));
     } else {
       service.finish = Math.max(service.finish, arrivalAt);
     }
@@ -2203,15 +2202,27 @@ function withCoverage(coverage, range) {
   return coverage;
 }
 
-/** `arrivals` (this forecast's own list) with `range` indexed, as `indexedArrivals` of the whole list would give it. */
-function withArrival(arrivals, range, all) {
+/**
+ * `arrivals` (this forecast's own list) with `range` indexed in place, as
+ * `indexedArrivals` of every range added would give it: after the entries of
+ * its start and end, with the largest end repaired up to the first entry that
+ * already reaches it. The planned pieces sit near the file end, so tail pieces
+ * land before them; indexing the whole list again for each was quadratic.
+ */
+export function withArrival(arrivals, range) {
   if (!(range.finish > 0)) return arrivals;
-  const last = arrivals.at(-1);
-  if (!last || range.start > last.start || (range.start === last.start && range.end >= last.end)) {
-    arrivals.push({ ...range, maximumEnd: Math.max(last?.maximumEnd ?? 0, range.end) });
-    return arrivals;
+  let low = 0, high = arrivals.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const entry = arrivals[middle];
+    if (entry.start < range.start || (entry.start === range.start && entry.end <= range.end)) low = middle + 1;
+    else high = middle;
   }
-  return indexedArrivals(all);
+  arrivals.splice(low, 0, { ...range, maximumEnd: Math.max(arrivals[low - 1]?.maximumEnd ?? 0, range.end) });
+  for (let index = low + 1; index < arrivals.length && arrivals[index].maximumEnd < range.end; index++) {
+    arrivals[index].maximumEnd = range.end;
+  }
+  return arrivals;
 }
 
 /** Coverage is joined once per resource, independently of arrival times. */
@@ -2287,7 +2298,7 @@ function heldBeyond(ranges, from) {
 }
 
 /** Already held bytes have no arrival delay. Index future arrivals once. */
-function indexedArrivals(ranges) {
+export function indexedArrivals(ranges) {
   let maximumEnd = 0;
   return ranges.filter(range => range.finish > 0)
     .sort((left, right) => left.start - right.start || left.end - right.end)
@@ -2303,7 +2314,7 @@ function indexedArrivals(ranges) {
  * @param {{ finish: number } | null} [plan]
  * @returns {number}
  */
-function latestArrival(interval, ranges = [], plan = null) {
+export function latestArrival(interval, ranges = [], plan = null) {
   let low = 0, high = ranges.length;
   while (low < high) {
     const middle = (low + high) >>> 1;

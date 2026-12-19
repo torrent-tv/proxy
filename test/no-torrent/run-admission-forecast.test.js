@@ -605,7 +605,7 @@ test("the holding line says how long the run waited for memory: 1.00s, from its 
 // Pieces of 60 s, as for the tail hold below: the scenario's figures times 60. Pieces 0 and 1 are the window, made on both tracks; the tails (pieces 2 to
 // 11) are made by nothing yet. The picture's tail is two live runs of its output (A over pieces 2 and 3, B from piece 4), the soundtrack's one run, none
 // producing yet. Costs 0.1 and 0.5, share 0.75, penalty 1.25 beside one other job and 1.5 beside two (measured); running set `[video, video, audio]`.
-test("a handoff of the picture does not hold the soundtrack's tail: both tails of 600 s at 1x end at 600 s, before the 720 - 60 s the film leaves, so nothing holds", { todo: "AC-1" }, async t => {
+test("a handoff of the picture does not hold the soundtrack's tail: both tails of 600 s at 1x end at 600 s, before the 720 - 60 s the film leaves, so nothing holds", async t => {
   // Rule 4.4.4: every run of a track's output is that track's work, so the background is empty and both tails are active from 0 s: 0.75 / (1.25 x (0.1 + 0.5))
   // = 1x (4.6 item 1), 600 s of work each. The film ends 720 s after the position, the reserve is one piece, 60 s: 600 - (720 - 60) < 0. With the run `video` twice
   // minus one per track left as background (round 2): 0.75 / (1.5 x 0.7) = 0.7143x, the tails end at 840 s and hold the start by 180 s.

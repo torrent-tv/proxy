@@ -629,7 +629,7 @@ test("a tail hold is the wait the encode orchestrator is told: the soundtrack's 
   assert.deepEqual(waits, [{ address: AUDIO_KEY, index: 2 }]);
 });
 
-test("the page's answer keeps its fields: no `holdingTail` and no `holdingRun`", { todo: "AC-L" }, async t => {
+test("the page's answer keeps its fields: no `holdingTail` and no `holdingRun`", async t => {
   // Proposal, "Impact": no contract with the browser changes. The forecast gives both for the readiness line; `ViewerRequests` deletes them from the answer.
   const forecast = await pollForecast(t, TAIL_FILM);
   assert.equal(forecast.holdingBy.stage, "tail");

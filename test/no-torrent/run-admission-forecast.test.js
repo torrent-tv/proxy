@@ -525,3 +525,18 @@ test("the holding line says no memory wait where there was none", async t => {
   const held = lines.find(line => line.startsWith("playback held "));
   assert.ok(held && !held.includes("memory admission waited"), held);
 });
+
+test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", { todo: "AC-L" }, async t => {
+  // Allowance 10 MB, 6 MB held by the soundtrack's live run over its two pieces (1 s of work each at 2x, from the
+  // arrival of their source at 0.5 s): it gives them back at 1.5 s. The picture's run needs 10 MB for its two pieces of
+  // 5 MB, the first of which does not fit the 4 MB of room: it asks at 0.5 s and is admitted at 1.5 s.
+  const lines = [];
+  const forecast = await pollForecast(t, { lines, segments: 2, segmentBytes: 5 * MB, arrival: 0.5, open: 0, measured: false, projected: 2,
+    memory: { allowedBytes: 10 * MB, heldBytes: 6 * MB },
+    input: admission({ path: "original-copy", copySplitAt: splitting({ headerBytes: 0 }), copyBytesPerSecond: MB, stretchBytes: 10 * MB }),
+    audio: { runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, heldBytes: 6 * MB })] } });
+  assert.equal(forecast.holdingBy.kind, "production");
+  assert.equal(forecast.holdingBy.track, OUTPUT_KEY);
+  const held = lines.find(line => line.startsWith("playback held "));
+  assert.ok(held?.includes("; memory admission waited 1.00s"), held ?? JSON.stringify(forecast));
+});

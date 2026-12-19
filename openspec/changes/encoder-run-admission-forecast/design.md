@@ -98,10 +98,15 @@ nothing, reserves nothing, logs nothing. Returns
   singleRange: boolean | null,  // the last resolved original input had one range per source (no deferral)
   copyBytesPerSecond: number | null, // medianOf(this.#copyRates) × 1000, null while none
   stretchBytes: number | null,  // this.targetInputBytes(output)
-  prepared: [{ from, to, copyRemainingMs }], // held results of this output, piece indices
+  prepared: [{ from, to, copyRemainingMs }], // held results of this output, piece indices; to is null on the packets path
   pendingMemory: [{ from, to }]  // requests of this output whose result.kind === "needs-memory"
 }
 ```
+
+A prepared packets input has no end: the run that takes it reads packets on
+from `from` (`roadFrom`), so its `to` is null and the forecast treats every
+piece from `from` on as inside that one run (one admission, one opening).
+Amended 2026-12-19 after review round 1 of PR #108.
 
 `path`: record it in `#prepare` where the result is made: `"packets"` when
 `readsOriginal(output) === false`, `"original-file"` when every source was
@@ -147,8 +152,12 @@ otherwise
 `max(0, openSeconds − (now − run.startedAt − run.clock.stoppedMs(now) − (run.originalInput?.waitedBefore?.(now) ?? 0)) / 1000)`.
 `copyRemainingSeconds`: from the run's input as in §3.2, in seconds; 0 for a
 packet or whole-file input.
-Keep `processingRanges` as is. When `encoderCaptureValid` is false, `runs` is
-`[]` as `processingRanges` is today.
+Keep `processingRanges` as is: only it is gated by `encoderCaptureValid`.
+`runs` is built whatever the capture: a run's state, opening and copy are facts
+of the run, not of the rate capture, and a cold start (rate still a projected
+seed, capture invalid) is exactly when a run is opening. Amended 2026-12-19
+after review round 1 of PR #108: with `runs` gated, a starting run with no
+reading yet was re-charged a full opening on every poll.
 
 ### 3.5 `services/viewer/playback-readiness.js` — near window (`:586–695`)
 
@@ -249,6 +258,19 @@ an original input's `input.ranges` are built for each container
 PR whether the non-largest ranges depend on the start. If they do, `headerBytes`
 applies only to `prepared` stretches and a new run returns
 `"copy-service-unavailable"` with `unavailableRun.term = "header-bytes"`.
+
+Result of the check (PR #108, 2026-12-19): the non-largest ranges are the
+container's common ranges, built from the container layout and not from the
+interval (`MatroskaContainer.js:788`, `AviContainer.js:296`); they merge with
+the interval's own range only where they touch it, at the film's two ends. So
+the last resolved input's `headerBytes` is wrong for a run at another start
+(an input resolved at the film's start has its header merged into the largest
+range). Amended: the header bytes of a new run are the bytes of the container's
+common ranges that lie outside that run's own stretch range, computed for the
+run's start from the layout the container already holds. When the container
+layout is not known yet, a new run returns `"copy-service-unavailable"` with
+`unavailableRun.term = "header-bytes"`. A figure from another start is never
+used.
 
 ## 5. Recorded limit
 

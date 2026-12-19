@@ -67,6 +67,19 @@ from remaining work once.
 - **GIVEN** the segment is already produced
 - **THEN** it has no work, no admission and no opening
 
+#### Scenario: Starting run before its first rate reading (AC-2)
+- **GIVEN** a starting live run spawned 3 s ago, no stopped time, no copy
+  waits, open 5 s, source held, and no processing reading yet (the encoder
+  rate capture is not valid)
+- **THEN** its remaining opening is 2 s and production starts at 2 s; the run
+  is not treated as new and no admission or second opening is charged
+
+#### Scenario: Prepared packets input covers every later piece (AC-2)
+- **GIVEN** a packets input prepared from piece 0 of a 2-piece film, open 5 s,
+  source held
+- **THEN** piece 1 is inside the same run: no second admission or opening, and
+  the forecast equals the one for a stretch prepared over pieces 0 and 1
+
 ### Requirement: Copy and opening overlap only as the admission executes
 
 For a copied original input the forecast SHALL copy every range but the
@@ -106,6 +119,14 @@ no bound it SHALL hold one segment.
   tail start outside every live run
 - **THEN** the tail has 4 runs and its production finishes 4 × 5 s + 4 s = 24 s
   after the track's previous production
+
+#### Scenario: New run's header bytes at its own start (AC-3)
+- **GIVEN** a copied original input resolved at the film's start (its header
+  merged into the largest range) and a new run starting mid-film
+- **THEN** the new run's header copy is the bytes of the container's common
+  ranges outside its own stretch range, not the earlier input's header bytes
+- **AND GIVEN** no container layout known yet, the new run is unavailable with
+  `copy-service-unavailable`, term `header-bytes`
 
 ### Requirement: Unknown admission facts are explicit
 

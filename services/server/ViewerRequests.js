@@ -1386,17 +1386,17 @@ export class ViewerRequests {
    * price (`EncodeOrchestrator.runningOutputs`, `EncodeCost.loadOfOutput`): with
    * two runs of a track's output alive, the second is background, and so is
    * its cost and contention (review round 1 of torrent-tv/proxy#115); and the
-   * memory encoder inputs may hold and hold (`EncodeInputs.memoryOf`). A fact
+   * memory of encoder inputs as its owner states it, the ledger and its rule
+   * (`EncodeInputs.memoryOf`). A fact
    * nobody states is null, never 0: the forecast names it.
    *
    * @param {Array<{ id: string }>} tracks
-   * @returns {{ processor: object | null, memory: { allowedBytes: number | null, heldBytes: number | null } }}
+   * @returns {{ processor: object | null, memory: { ledger: object, admit: Function, release: Function } | null }}
    */
   #resourcesOf(tracks) {
     const running = this.#host.runningOutputs?.() ?? null;
     const processor = this.#host.processor ?? null;
     const memory = this.#host.encodeInputs?.memoryOf?.() ?? null;
-    const known = value => Number.isFinite(value) && value >= 0 ? value : null;
     let processorFacts = null;
     if (processor && Array.isArray(running)) {
       const outputs = [...running];
@@ -1413,17 +1413,19 @@ export class ViewerRequests {
         background: { outputs, costSecondsPerSecond: costs.every(cost => Number.isFinite(cost) && cost > 0)
           ? costs.reduce((sum, cost) => sum + cost, 0) : null } };
     }
-    return { processor: processorFacts,
-      memory: { allowedBytes: known(memory?.allowedBytes), heldBytes: known(memory?.heldBytes) } };
+    // The ledger and its rule, passed on unchanged: the forecast reads memory
+    // from its one owner and adds no byte of its own.
+    return { processor: processorFacts, memory };
   }
 
   /**
    * What the forecast reads of an output's runs and its input: the open, each
-   * live run with what is left of its opening and its copy and the bytes its
-   * input holds, and the input's path, copy rate, copy resource, stretch bound,
-   * prepared stretches with the bytes they hold and requests waiting for
-   * memory with the least each could run on, in the output's media seconds. A
-   * term nobody measured is null.
+   * live run with what is left of its opening and its copy and the hold that
+   * names its input's memory in the ledger (`EncodeInputs.memoryOf`), and the
+   * input's path, copy rate, copy resource, stretch bound, what a run's
+   * stretch would claim, prepared stretches with their holds and requests
+   * waiting for memory with the least each could run on, in the output's media
+   * seconds. A term nobody measured is null.
    *
    * @param {object} output
    * @param {object[]} liveRuns
@@ -1450,16 +1452,16 @@ export class ViewerRequests {
           openingRemainingSeconds: producing ? 0 : openSeconds === null || !(run.startedAt > 0) || !Number.isFinite(spent)
             ? null : Math.max(0, openSeconds - Math.max(0, spent)),
           copyRemainingSeconds: seconds(copyRemainingMs(run.originalInput ?? {}, copyBytesPerMs, now)),
-          // What its original input holds in memory until the run ends.
-          heldBytes: Number.isFinite(run.originalInput?.bytes) ? run.originalInput.bytes : null,
+          // The hold of its original input's memory, given back when the run ends.
+          hold: run.originalInput?.hold ?? null,
           // A run fed packet by packet: each input it holds now, the one it writes and the one ahead, by
-          // its piece (EncodeRuns, torrent-tv/meta#257).
+          // its piece and hold (EncodeRuns, torrent-tv/meta#257).
           heldInputs: typeof run.heldInputs === "function" ? run.heldInputs() : null
         };
       }),
       input: { ...input,
         prepared: input.prepared.map(stretch => ({ ...stretchOf(stretch), copyRemainingSeconds: seconds(stretch.copyRemainingMs),
-          heldBytes: stretch.heldBytes ?? null })),
+          hold: stretch.hold ?? null })),
         pendingMemory: input.pendingMemory.map(request => ({ ...stretchOf(request), minimumBytes: request.minimumBytes ?? null })) }
     };
   }

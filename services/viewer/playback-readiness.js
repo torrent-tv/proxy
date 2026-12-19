@@ -1724,20 +1724,24 @@ function runFactsOf(track) {
   const known = value => Number.isFinite(value) && value >= 0 ? value : null;
   const positive = value => Number.isFinite(value) && value > 0 ? value : null;
   const spans = list => (Array.isArray(list) ? list : []).filter(span => Number.isFinite(span?.start) && span.end > span.start);
-  // The bytes a live run or a prepared stretch holds, and the least a request
-  // refused for memory could run on: unknown is null, and holds none.
-  const withBytes = (list, field) => spans(list).map(span => ({ ...span, [field]: known(span[field]) }));
-  // Each input a live packets run holds, by its piece: unknown when any of
-  // them is not a piece and a byte count.
+  // The hold that names what a live run or a prepared stretch holds in the
+  // memory ledger: none is null, and is never given back by the schedule.
+  const holdOf = hold => typeof hold === "string" && hold.length > 0 ? hold : null;
+  const withHold = list => spans(list).map(span => ({ ...span, hold: holdOf(span.hold) }));
+  // Each input a live packets run holds, by its piece and hold: unknown when
+  // any of them is not a piece and a hold.
   const inputsOf = inputs => Array.isArray(inputs) && inputs.every(held => Number.isInteger(held?.piece) &&
-    known(held.bytes) !== null) ? inputs.map(({ piece, bytes }) => ({ piece, bytes })) : null;
+    holdOf(held.hold) !== null) ? inputs.map(({ piece, hold }) => ({ piece, hold })) : null;
   return { openSeconds: known(track.openSeconds),
-    runs: withBytes(track.runs, "heldBytes").map(run => ({ ...run, heldInputs: inputsOf(run.heldInputs) })),
+    runs: withHold(track.runs).map(run => ({ ...run, heldInputs: inputsOf(run.heldInputs) })),
     input: { path: INPUT_PATHS.has(input.path) ? input.path : null,
       copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null,
+      claimOf: typeof input.claimOf === "function" ? input.claimOf : null,
       copyBytesPerSecond: positive(input.copyBytesPerSecond), stretchBytes: positive(input.stretchBytes),
       copyResource: typeof input.copyResource === "string" ? input.copyResource : null,
-      prepared: withBytes(input.prepared, "heldBytes"), pendingMemory: withBytes(input.pendingMemory, "minimumBytes") } };
+      prepared: withHold(input.prepared),
+      // The least a request refused for memory could run on: unknown is null.
+      pendingMemory: spans(input.pendingMemory).map(span => ({ ...span, minimumBytes: known(span.minimumBytes) })) } };
 }
 
 /**
@@ -1802,10 +1806,29 @@ function pieceSourceRanges(piece, sourceIds, sourceState, duration) {
 }
 
 /**
+ * The byte ranges of each source a run over these pieces reads, inclusive:
+ * one entry for each range of each piece, never reduced to one range per
+ * source. The input unites them with the container's common ranges, which it
+ * owns (design section 7 of `encoder-run-admission-forecast`).
+ *
+ * @param {object[]} pieces - The run's pieces and those its stretch passes over.
+ * @param {(piece: object) => Map<string, Array<[number, number]>>} rangesOf
+ * @returns {Array<{ sourceId: string, first: number, last: number }>}
+ */
+function stretchOfRun(pieces, rangesOf) {
+  const entries = [];
+  for (const piece of pieces) {
+    for (const [sourceId, ranges] of rangesOf(piece)) {
+      for (const [first, last] of ranges) entries.push({ sourceId, first, last });
+    }
+  }
+  return entries;
+}
+
+/**
  * How the copy of a run over these pieces divides at its answer, asked of the
- * input for the run's own bytes, or null where that is not known. One entry
- * for each range of each piece: the input unites them with the container's
- * common ranges, which it owns (design section 7).
+ * input for the run's own bytes ({@link stretchOfRun}), or null where that is
+ * not known.
  *
  * @param {{ copySplitAt: Function }} input
  * @param {object[]} pieces - The run's pieces and those its stretch passes over.
@@ -1813,14 +1836,9 @@ function pieceSourceRanges(piece, sourceIds, sourceState, duration) {
  * @returns {{ headerBytes: number, deferredBytes: number } | null}
  */
 function splitOfRun(input, pieces, rangesOf) {
-  const entries = [];
-  for (const piece of pieces) {
-    for (const [sourceId, ranges] of rangesOf(piece)) {
-      for (const [first, last] of ranges) entries.push({ sourceId, first, last });
-    }
-  }
-  if (entries.length === 0) return null;
-  const split = input.copySplitAt(entries);
+  const stretch = stretchOfRun(pieces, rangesOf);
+  if (stretch.length === 0) return null;
+  const split = input.copySplitAt(stretch);
   return Number.isFinite(split?.headerBytes) && Number.isFinite(split?.deferredBytes) ? split : null;
 }
 
@@ -1836,7 +1854,8 @@ function splitOfRun(input, pieces, rangesOf) {
  * @param {object[]} params.trackState
  * @param {object[]} params.jobs - Every piece still to make, in media order, with its source's arrival.
  * @param {ReturnType<typeof runFactsOf>[]} params.runFacts
- * @param {{ processor: object | null, memory: { allowedBytes: number | null, heldBytes: number | null } }} params.resources
+ * @param {{ processor: object | null, memory: { ledger: object, admit: Function, release: Function } | null }} params.resources
+ *   The memory is the ledger of `EncodeInputs` and its rule (`memoryOf`), carried by the schedule unchanged.
  * @param {ReturnType<typeof tailPlanOf>} params.tailPlan
  * @param {(track: object, piece: object) => Map<string, Array<[number, number]>>} params.rangesOf
  * @returns {{ made: Map<object, object>, trackFinish: number[], tails: Map<number, { productionStart: number, finishedAt: number }>,
@@ -1879,14 +1898,16 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
         yield { kind: "work", resource: "copy", key: copyResource ?? undefined, amount: span.copyRemainingSeconds * copyBytesPerSecond };
       })() });
     }
-    chains.push({ id, output: id, stages: trackChain({ trackIndex, state, facts, copies, at, made, tails, rangesOf,
+    chains.push({ id, output: id, stages: trackChain({ chainId: id, trackIndex, state, facts, copies, at, made, tails, rangesOf,
       jobs: jobs.filter(job => job.trackIndex === trackIndex), tail: tailPlan?.plans?.get(trackIndex) ?? null,
-      fail: named => { failed ??= { reason: named.reason, unavailableRun: { trackId: track.id, segmentIndex: at.segmentIndex,
-        ...(named.term ? { term: named.term } : {}) } }; } }) });
+      // A term of a run is named with the run; a term of a shared resource, with the resource.
+      fail: named => {
+        const where = { trackId: track.id, segmentIndex: at.segmentIndex, ...(named.term ? { term: named.term } : {}) };
+        failed ??= named.resource ? { reason: named.reason, unavailableResource: { resource: named.resource, ...where } }
+          : { reason: named.reason, unavailableRun: where };
+      } }) });
   });
-  const { allowedBytes, heldBytes } = resources.memory ?? {};
-  const roomBytes = Number.isFinite(allowedBytes) && Number.isFinite(heldBytes) ? allowedBytes - heldBytes : null;
-  const scheduled = scheduleResources({ chains, processor: resources.processor ?? null, service, memory: { roomBytes },
+  const scheduled = scheduleResources({ chains, processor: resources.processor ?? null, service, memory: resources.memory ?? null,
     copyCapacity });
   if (failed) return failed;
   if (scheduled.unavailable) {
@@ -1906,7 +1927,10 @@ const until = at => ({ kind: "until", at });
 const delay = seconds => ({ kind: "delay", seconds });
 const processing = amount => ({ kind: "work", resource: "processor", amount });
 const copying = (key, amount) => ({ kind: "work", resource: "copy", key: key ?? undefined, amount });
-const release = bytes => ({ kind: "release", bytes });
+const release = hold => ({ kind: "release", hold });
+
+/** A claim the input cannot state, named with its term: never taken for 0. */
+const chargeUnavailable = claim => ({ reason: "encoder-memory-charge-unavailable", resource: "memory", term: claim.unavailable });
 
 /**
  * One track's chain of work: its pieces in media order, then its tail.
@@ -1914,55 +1938,66 @@ const release = bytes => ({ kind: "release", bytes });
  * A piece waits for its input's bytes. The first piece of a live run waits for
  * what remains of its opening and its copy; of a prepared stretch, for its
  * opening beside the copy that remains; any other piece begins a run of its
- * own: it is admitted when the memory of encoder inputs has room for its first
- * piece, its stretch is the pieces after it held by then that the room and the
- * stretch bound hold, and it copies the part before its answer, then opens
- * beside the copy of the rest. The memory a run or a prepared stretch holds is
- * given back when its last piece is made. A term that is not known stops the
- * chain with its reason.
+ * own: it is admitted when the memory of encoder inputs admits the claim of its
+ * first piece, its stretch is the pieces after it held by then whose claim the
+ * memory and the stretch bound hold, and it copies the part before its answer,
+ * then opens beside the copy of the rest. What a claim is charged, how its copy
+ * divides and what a hold frees are the memory's rule's answers
+ * (`EncodeInputs.memoryOf`): the forecast names each hold and adds no byte. The
+ * hold of a run or a prepared stretch is given back when its last piece is
+ * made; a hold nobody named is never given back. A term that is not known
+ * stops the chain with its reason.
  *
  * A run fed packet by packet holds one piece's input per piece instead
- * (fact A3 of the change): the input of the piece it writes, and the input of
- * the piece after it, which is prepared as soon as a piece is taken
- * (`next-packet-input.js`). The input ahead is admitted when the piece starts
- * if the room holds it then, the input of the piece made just before being
- * given back in the same instant, so the two are one exchange that no other
- * admission comes between; otherwise it is taken when its own piece is due,
- * and if the room does not hold it then either the run ends there
- * (`nextPacketInputs.next` answers null) and the piece begins a new run, with
- * its opening. A piece's input is given back when the piece is made, so a run
- * holds at most two pieces' inputs. A live run states each input it holds now
- * by its piece (`heldInputs`).
+ * (fact A3 of the change), each under a hold of its own: the input of the
+ * piece it writes, and the input of the piece after it, which is prepared as
+ * soon as a piece is taken (`next-packet-input.js`). The input ahead is
+ * admitted when the piece starts if the memory admits it then, the input of
+ * the piece made just before being given back in the same instant, so the two
+ * are one exchange that no other admission comes between; otherwise it is
+ * taken when its own piece is due, and if the memory does not admit it then
+ * either the run ends there (`nextPacketInputs.next` answers null) and the
+ * piece begins a new run, with its opening. A piece's input is given back when
+ * the piece is made, so a run holds at most two pieces' inputs. A live run
+ * states each input it holds now by its piece and hold (`heldInputs`); a
+ * prepared packets input is the input of its first piece.
  *
  * @returns {Generator<import("./resource-schedule.js").Stage, void, import("./resource-schedule.js").StageResult>}
  */
-function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail }) {
+function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail }) {
   const { input, openSeconds } = facts;
   const packets = input.path === "packets";
   let now = 0;
   const holdsPiece = (span, job) => job.segment.startSeconds >= span.start && job.segment.startSeconds < span.end;
   const toMake = job => !job.produced && job.encodeWork > 0;
+  const rangesOfPiece = piece => rangesOf(state.track, piece);
+  // Each hold the chain takes is named by the chain and its count.
+  let holdsTaken = 0;
+  const newHold = () => `${chainId}#${holdsTaken += 1}`;
+  // What one piece's input claims, for a run fed packet by packet.
+  const claimOfPiece = piece => input.claimOf?.(stretchOfRun([piece.segment], rangesOfPiece), piece.copyBytes) ??
+    { unavailable: "input-path" };
   // Where the copy still made for a live run or a prepared stretch is done: its
   // own chain on the copy service, or what it was stated to take where no
   // copy rate turns it into bytes.
   const copyDone = span => copies.has(span) ? { kind: "after", chain: copies.get(span) } : until(span.copyRemainingSeconds);
-  // The memory a live run or a prepared stretch holds as one (`heldBytes`)
-  // comes back after the last piece it makes: the track's last piece inside
-  // it, when the run ends there; when it reaches past every piece here, at the
-  // end of the chain. The inputs a live packets run states one by one
-  // (`heldInputs`) come back piece by piece (`holds`).
-  const held = [...facts.runs, ...input.prepared].filter(span => span.heldBytes > 0).map(span => {
+  // The hold of a live run or a prepared original stretch comes back after the
+  // last piece it makes: the track's last piece inside it, when the run ends
+  // there; when it reaches past every piece here, at the end of the chain. A
+  // prepared packets input, and each input a live packets run states
+  // (`heldInputs`), come back with their piece (`holds`).
+  const held = [...facts.runs, ...(packets ? [] : input.prepared)].filter(span => span.hold !== null).map(span => {
     const inside = jobs.filter(job => holdsPiece(span, job));
     const last = inside.at(-1) ?? null;
     const ends = last !== null && (span.end <= last.segment.endSeconds ||
       jobs.some(job => job.segment.startSeconds >= span.end));
-    return { bytes: span.heldBytes, last: ends ? last : null, given: false };
+    return { hold: span.hold, last: ends ? last : null, given: false };
   });
   function* giveBack(job) {
-    for (const hold of held) {
-      if (hold.given || hold.last !== job) continue;
-      hold.given = true;
-      yield release(hold.bytes);
+    for (const entry of held) {
+      if (entry.given || entry.last !== job) continue;
+      entry.given = true;
+      yield release(entry.hold);
     }
   }
   const runOf = new Map();
@@ -1972,27 +2007,29 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
     const next = jobs.slice(place + 1).find(toMake) ?? null;
     return next !== null && runOf.get(next) === run ? next : null;
   };
-  // A packets run that a live run or a prepared stretch begins; the stretch's
-  // memory comes back as any prepared stretch's (`held`). Each input a live
-  // run holds now comes back when its piece is made: by this run, or as any
-  // piece made before the snapshot, or at the end of the chain when its piece
-  // is not here. A live run whose inputs are not known holds its first piece's
-  // among the memory held, and takes the others as any packets run.
+  // A packets run that a live run or a prepared stretch begins. Its first
+  // piece's input is the prepared input's hold; each input a live run holds
+  // now comes back when its piece is made: by this run, or as any piece made
+  // before the snapshot, or at the end of the chain when its piece is not
+  // here. A live run whose inputs are not known holds its first piece's under
+  // no hold the schedule can give back, and takes the others as any packets run.
   const packetRun = (span, terms, job) => {
-    const run = { packets: true, memory: 0, last: null, terms, holds: new Map([[job, 0]]), span };
+    const run = { packets: true, hold: null, last: null, terms, span,
+      holds: new Map([[job, input.prepared.includes(span) ? span.hold : null]]) };
     for (const piece of jobs) if (holdsPiece(span, piece)) runOf.set(piece, run);
     if (!facts.runs.includes(span) || span.heldInputs === null) return run;
     run.holds.clear();
-    for (const { piece, bytes } of span.heldInputs) {
+    for (const { piece, hold } of span.heldInputs) {
       const owner = jobs.find(candidate => candidate.segment.index === piece) ?? null;
-      if (owner !== null && runOf.get(owner) === run && toMake(owner)) run.holds.set(owner, bytes);
-      else if (bytes > 0) held.push({ bytes, last: owner, given: false });
+      if (owner !== null && runOf.get(owner) === run && toMake(owner)) run.holds.set(owner, hold);
+      else held.push({ hold, last: owner, given: false });
     }
     return run;
   };
   // The live runs and prepared stretches whose packets run has ended here.
   const ended = new Set();
-  let carried = 0;
+  // The input of the piece just made, given back as the next piece starts.
+  let carried = null;
   for (let place = 0; place < jobs.length; place += 1) {
     const job = jobs[place];
     at.segmentIndex = job.segment.index;
@@ -2006,10 +2043,12 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
     let run = runOf.get(job);
     if (run?.packets && !run.holds.has(job)) {
       // Its input was not taken ahead: taken now that its piece is due if the
-      // room holds it; else the run ends with the piece before.
-      const due = yield { kind: "admit", choose: room => job.copyBytes <= room
-        ? { bytes: job.copyBytes, value: true } : { bytes: 0, value: false } };
-      if (due.granted) run.holds.set(job, job.copyBytes);
+      // memory admits it; else the run ends with the piece before.
+      const claim = claimOfPiece(job);
+      if (claim.unavailable) return fail(chargeUnavailable(claim));
+      const hold = newHold();
+      const due = yield { kind: "admit", choose: fits => fits(hold, claim) ? { hold, claim, value: true } : { value: false } };
+      if (due.granted) run.holds.set(job, hold);
       else {
         for (const piece of jobs.slice(place)) if (runOf.get(piece) === run) runOf.delete(piece);
         if (run.span) ended.add(run.span);
@@ -2029,7 +2068,7 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
           openSeconds: live.openingRemainingSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null };
         if (packets) run = packetRun(live, terms, job);
         else {
-          run = { packets: false, memory: 0, last: null, terms };
+          run = { packets: false, hold: null, last: null, terms };
           for (const piece of jobs) if (holdsPiece(live, piece)) runOf.set(piece, run);
         }
       } else if (prepared) {
@@ -2043,44 +2082,49 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
           openSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null };
         if (packets) run = packetRun(prepared, terms, job);
         else {
-          run = { packets: false, memory: 0, last: null, terms };
+          run = { packets: false, hold: null, last: null, terms };
           for (const piece of jobs) if (holdsPiece(prepared, piece)) runOf.set(piece, run);
         }
       } else {
-        const started = yield* newRun({ job, place, jobs, facts, ended, rangesOf: piece => rangesOf(state.track, piece),
-          trackPieces: state.segments, asked: now });
+        const started = yield* newRun({ job, place, jobs, facts, ended, rangesOf: rangesOfPiece, trackPieces: state.segments,
+          asked: now, hold: newHold() });
         if (started.reason) return fail(started);
         ({ run, now } = started);
         for (const piece of started.pieces) runOf.set(piece, run);
-        if (run.packets) run.holds = new Map([[job, started.pieceBytes]]);
+        if (run.packets) run.holds = new Map([[job, started.pieceHold]]);
       }
     }
     if (run.packets) {
       const next = nextOfRun(run, place);
       if (next !== null && !run.holds.has(next) && next.sourceArrivalAt <= now) {
-        // The input ahead, admitted now if the room and the input given back
-        // in this instant hold it; else taken when its own piece is due.
-        const ahead = yield { kind: "admit", choose: room => next.copyBytes <= room + carried
-          ? { bytes: next.copyBytes, value: true } : { bytes: 0, value: false } };
-        if (ahead.granted) run.holds.set(next, next.copyBytes);
+        // The input ahead, admitted now if the memory admits it once the input
+        // of the piece made just before is given back, in this instant; else
+        // taken when its own piece is due.
+        const claim = claimOfPiece(next);
+        if (claim.unavailable) return fail(chargeUnavailable(claim));
+        const hold = newHold();
+        const ahead = yield { kind: "admit", releasing: carried === null ? [] : [carried],
+          choose: fits => fits(hold, claim) ? { hold, claim, value: true } : { value: false } };
+        carried = null;
+        if (ahead.granted) run.holds.set(next, hold);
       }
     }
-    if (carried > 0) yield release(carried);
-    carried = 0;
+    if (carried !== null) yield release(carried);
+    carried = null;
     const productionStartAt = now;
     const answer = yield processing(job.encodeWork);
     now = answer.at;
     made.set(job, { at: now, productionStartAt, terms: run.terms, model: answer.model, running: answer.running });
     if (run.packets) {
-      const bytes = run.holds.get(job);
+      const hold = run.holds.get(job) ?? null;
       run.holds.delete(job);
       // Given back as the next piece starts when that is now, so the input
       // ahead it takes is exchanged for this one.
       const next = nextOfRun(run, place);
-      if (next !== null && run.holds.has(next) && next.sourceArrivalAt <= now) carried = bytes;
-      else if (bytes > 0) yield release(bytes);
+      if (next !== null && run.holds.has(next) && next.sourceArrivalAt <= now) carried = hold;
+      else if (hold !== null) yield release(hold);
     }
-    if (run.last === job && run.memory > 0) yield release(run.memory);
+    if (run.last === job && run.hold !== null) yield release(run.hold);
     yield* giveBack(job);
   }
   if (tail?.work > 0) {
@@ -2094,21 +2138,24 @@ function* trackChain({ trackIndex, state, jobs, facts, copies, at, made, tails, 
     const answer = yield processing(tail.work);
     tails.set(trackIndex, { productionStart, finishedAt: answer.at });
   }
-  for (const hold of held) {
-    if (!hold.given) yield release(hold.bytes);
+  for (const entry of held) {
+    if (!entry.given) yield release(entry.hold);
   }
 }
 
 /**
- * The run a piece begins when no live run or prepared stretch makes it:
- * admitted when the room left holds its first piece (a request refused for
- * memory, the least it said it could run on), its stretch the pieces after it
- * held by its admission that the stretch bound and the room hold, then the
- * copy before its answer and the opening beside the copy of the rest.
+ * The run a piece begins when no live run or prepared stretch makes it, under
+ * `hold`: admitted when the memory admits the claim of its first piece (a
+ * request refused for memory once it states the least it could run on), its
+ * stretch the pieces after it held by its admission that the stretch bound
+ * holds and whose claim the memory admits, then the copy before its answer and
+ * the opening beside the copy of the rest, as the memory's rule divides it. A
+ * run fed packet by packet claims its first piece's input alone.
  *
- * @returns {Generator<object, { run: object, now: number, pieces: object[], pieceBytes: number } | { reason: string, term?: string }>}
+ * @returns {Generator<object, { run: object, now: number, pieces: object[], pieceHold: string | null }
+ *   | { reason: string, term?: string, resource?: string }>}
  */
-function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked }) {
+function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked, hold }) {
   const { input, openSeconds } = facts;
   const holdsPiece = (span, piece) => piece.segment.startSeconds >= span.start && piece.segment.startSeconds < span.end;
   const pending = input.pendingMemory.find(span => holdsPiece(span, job)) ?? null;
@@ -2119,69 +2166,67 @@ function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked 
   if (copied && input.copyBytesPerSecond === null) return { reason: "copy-service-unavailable" };
   if (copied && input.copySplitAt === null) return NO_COPY_SPLIT;
   const packets = input.path === "packets";
-  // What a stretch holds in memory: the whole copy of an original, none for a
-  // file opened from disk, one piece's input for a run fed packet by packet.
-  // The copy is of the run's pieces and of those its stretch passes over.
-  const splitOf = pieces => {
+  // What a stretch claims of the memory, asked of the input for the run's own
+  // ranges and source bytes; named where its copy cannot be split or its
+  // claim cannot be stated. The ranges are those of the run's pieces and of
+  // the pieces its stretch passes over.
+  const claimOf = pieces => {
     const segments = pieces.map(piece => piece.segment);
-    return splitOfRun(input, [...segments, ...passedOver(segments, trackPieces)], rangesOf);
+    const spanned = [...segments, ...passedOver(segments, trackPieces)];
+    if (copied && splitOfRun(input, spanned, rangesOf) === null) return { unknown: NO_COPY_SPLIT };
+    const claim = input.claimOf?.(stretchOfRun(spanned, rangesOf), pieces.reduce((sum, piece) => sum + piece.copyBytes, 0)) ??
+      { unavailable: "input-path" };
+    return claim.unavailable ? { unknown: chargeUnavailable(claim) } : { claim };
   };
-  const memoryOf = pieces => {
-    if (!copied) return packets ? pieces[0].copyBytes : 0;
-    const split = splitOf(pieces);
-    return split ? split.headerBytes + split.deferredBytes : null;
-  };
-  const least = pending?.minimumBytes ?? 0;
+  const opening = claimOf([job]);
+  if (opening.unknown) return opening.unknown;
   const limit = packets ? Number.POSITIVE_INFINITY : input.stretchBytes;
-  const choose = (room, at) => {
-    const first = memoryOf([job]);
-    if (first === null) return { bytes: 0, value: NO_COPY_SPLIT };
-    if (Math.max(first, least) > room) return null;
+  const choose = (fits, at) => {
+    let answer = fits(hold, opening.claim);
+    if (answer === null) return null;
+    let claim = opening.claim;
     const pieces = [job];
     let bytes = job.copyBytes;
-    let memory = first;
     for (let next = place + 1; limit !== null && next < jobs.length; next += 1) {
       const candidate = jobs[next];
       if (candidate.produced || candidate.encodeWork === 0) continue;
       const placed = span => !ended.has(span) && holdsPiece(span, candidate);
       if (candidate.sourceArrivalAt > at || bytes + candidate.copyBytes > limit || facts.runs.some(placed) ||
         input.prepared.some(placed) || input.pendingMemory.some(span => span !== pending && placed(span))) break;
-      const more = packets ? memory : memoryOf([...pieces, candidate]);
-      if (more === null) return { bytes: 0, value: NO_COPY_SPLIT };
-      if (Math.max(more, least) > room) break;
+      if (!packets) {
+        const more = claimOf([...pieces, candidate]);
+        if (more.unknown) return { value: more.unknown };
+        const fitted = fits(hold, more.claim);
+        if (fitted === null) break;
+        claim = more.claim;
+        answer = fitted;
+      }
       pieces.push(candidate);
       bytes += candidate.copyBytes;
-      memory = more;
     }
-    return { bytes: Math.max(memory, least), value: { pieces, memory: Math.max(memory, least) } };
+    return { hold, claim, value: { pieces, copy: answer.copy } };
   };
-  let now = asked;
-  let granted;
-  if (input.path === "original-file") granted = choose(Number.POSITIVE_INFINITY, now).value;
-  else {
-    const answer = yield { kind: "admit", choose };
-    now = answer.at;
-    granted = answer.granted;
-  }
+  const answer = yield { kind: "admit", choose };
+  let now = answer.at;
+  const granted = answer.granted;
   if (granted.reason) return granted;
   const terms = { state: "new", admissionAt: now, headerCopySeconds: 0, openSeconds, stretchCopySeconds: 0,
     memoryWaitSeconds: now - asked };
   if (copied) {
-    // Every range but the largest is copied before the answer; the largest, the
-    // stretch of film, while the run opens: split for this run's own bytes,
-    // which the container's common ranges can touch or leave out.
-    const split = splitOf(granted.pieces);
-    if (split.headerBytes > 0) {
-      const answer = yield copying(input.copyResource, split.headerBytes);
-      terms.headerCopySeconds = answer.at - now;
-      now = answer.at;
+    // What is not held yet is read: every range but the largest before the
+    // answer; the largest, the stretch of film, while the run opens.
+    const { headerBytes, deferredBytes } = granted.copy;
+    if (headerBytes > 0) {
+      const copiedBefore = yield copying(input.copyResource, headerBytes);
+      terms.headerCopySeconds = copiedBefore.at - now;
+      now = copiedBefore.at;
     }
-    const answer = yield { kind: "all", stages: [delay(openSeconds), copying(input.copyResource, split.deferredBytes)] };
-    terms.stretchCopySeconds = answer.branches[1] - now;
-    now = answer.at;
+    const opened = yield { kind: "all", stages: [delay(openSeconds), copying(input.copyResource, deferredBytes)] };
+    terms.stretchCopySeconds = opened.branches[1] - now;
+    now = opened.at;
   } else ({ at: now } = yield delay(openSeconds));
-  return { run: { packets, memory: packets ? 0 : granted.memory, last: granted.pieces.at(-1), terms },
-    now, pieces: granted.pieces, pieceBytes: packets ? granted.memory : 0 };
+  return { run: { packets, hold: packets ? null : hold, last: granted.pieces.at(-1), terms },
+    now, pieces: granted.pieces, pieceHold: packets ? hold : null };
 }
 
 /**

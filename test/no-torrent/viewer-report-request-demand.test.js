@@ -44,7 +44,7 @@ function withLogLines(body) {
   body(lines, message => lines.push(String(message)));
 }
 
-test("a valid newer capture stores the page's request demand and when it arrived", { todo: "AC-2" }, () => {
+test("a valid newer capture stores the page's request demand and when it arrived", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ demand: opened() }), AT + 5);
   assert.equal(viewer.netReport.requestDemand.available, true);
@@ -52,7 +52,7 @@ test("a valid newer capture stores the page's request demand and when it arrived
   assert.equal(viewer.netReport.requestDemandReceivedAt, AT + 5);
 });
 
-test("a newer valid capture without request demand clears the earlier one", { todo: "AC-2" }, () => {
+test("a newer valid capture without request demand clears the earlier one", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ demand: opened() }), AT);
   assert.equal(viewer.netReport.requestDemand?.available, true, "stored first");
@@ -61,7 +61,7 @@ test("a newer valid capture without request demand clears the earlier one", { to
   assert.equal(viewer.netReport.requestDemandReceivedAt ?? null, null);
 });
 
-test("a malformed request demand is dropped and does not keep the earlier one", { todo: "AC-2" }, () => {
+test("a malformed request demand is dropped and does not keep the earlier one", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ demand: opened() }), AT);
   assert.equal(viewer.netReport.requestDemand?.available, true, "stored first");
@@ -69,7 +69,7 @@ test("a malformed request demand is dropped and does not keep the earlier one", 
   assert.equal(viewer.netReport.requestDemand ?? null, null);
 });
 
-test("a newer report with an invalid capture clears the request demand and logs nothing", { todo: "AC-2" }, () =>
+test("a newer report with an invalid capture clears the request demand and logs nothing", () =>
   withLogLines((lines, log) => {
     const viewer = new Viewer("one", AT, { log });
     viewer.report(report({ demand: opened() }), AT);
@@ -84,13 +84,13 @@ test("a newer report with an invalid capture clears the request demand and logs 
     assert.equal(lines.length, before, "a demand outside a valid capture is not logged");
   }));
 
-test("a page that says it has no demand is kept as that statement", { todo: "AC-2" }, () => {
+test("a page that says it has no demand is kept as that statement", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ demand: { available: false, reason: "no-player" } }), AT);
   assert.deepEqual(viewer.netReport.requestDemand, { available: false, reason: "no-player" });
 });
 
-test("a reordered or duplicate capture cannot replace the stored request demand", { todo: "AC-2" }, () => {
+test("a reordered or duplicate capture cannot replace the stored request demand", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ revision: 2, demand: opened({ attempt: 1 }) }), AT);
   const kept = viewer.netReport.requestDemand;
@@ -102,7 +102,7 @@ test("a reordered or duplicate capture cannot replace the stored request demand"
   assert.equal(viewer.netReport.requestDemandReceivedAt, AT, "and so is when it arrived");
 });
 
-test("a late report of an earlier viewing cannot replace the current viewing's request demand", { todo: "AC-2" }, () => {
+test("a late report of an earlier viewing cannot replace the current viewing's request demand", () => {
   const viewer = new Viewer("one", AT);
   viewer.report(report({ revision: 1, generation: 0, demand: opened({ attempt: 1 }) }), AT);
   viewer.assignments.statedGeneration(1, AT + 100);
@@ -114,7 +114,7 @@ test("a late report of an earlier viewing cannot replace the current viewing's r
 });
 
 test("a request is logged once when it first appears and once when it closes, however many reports repeat it",
-  { todo: "AC-4" }, () => withLogLines((lines, log) => {
+  () => withLogLines((lines, log) => {
     const viewer = new Viewer("one", AT, { log });
     const demandLines = () => lines.filter(line => line.startsWith("request demand "));
     viewer.report(report({ revision: 1, demand: opened({ releasedAgeMs: 1000 }) }), AT);
@@ -132,7 +132,7 @@ test("a request is logged once when it first appears and once when it closes, ho
     assert.equal(demandLines().length, 2);
   }));
 
-test("a reported path with a line break never reaches the log as a line break", { todo: "AC-4" }, () => withLogLines((lines, log) => {
+test("a reported path with a line break never reaches the log as a line break", () => withLogLines((lines, log) => {
   const viewer = new Viewer("one", AT, { log });
   const hostile = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request("/transcode/sv/segment-00000.mp4\nrequest demand forged: opened x")] });
@@ -143,7 +143,7 @@ test("a reported path with a line break never reaches the log as a line break", 
 }));
 
 test("a viewer given no log function writes nothing and does not throw on opened and closed requests",
-  { todo: "AC-4" }, () => {
+  () => {
     const viewer = new Viewer("one", AT);
     const closed = demandReport({ streams: { video: stream("IDLE") },
       closed: [request(SEGMENT, { outcome: "cancelled", receivedBytes: 5, closedAgeMs: 10 })] });

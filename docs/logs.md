@@ -220,6 +220,17 @@ Written by the proxy while a viewer's session opens and its files are served
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
 
+## Request demand lines
+
+Written by `Viewer` when the page's net report carries `requestDemand`
+(torrent-tv/meta#259, `browser-proxy-contract.md`), once per request:
+`request demand <session> consumer=<id>: opened <method> <path> #<attempt> releasedAgeMs=<n>` the first time a request
+is in the report's `open` list, and `request demand <session> consumer=<id>: closed <method> <path> #<attempt>
+outcome=<completed|cancelled|failed|replaced> bytes=<n>` the first time it is in `closed` after the proxy has
+seen an earlier report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
+that path and to the page's `FRAG_LOADING` of a `?waitTrace=1` session. A report that is malformed (a path with
+a control character, more than 64 entries) is dropped and writes none.
+
 ## Where a file's tracks start
 
 Written once per file (its container, however many media-info objects that builds) by the container

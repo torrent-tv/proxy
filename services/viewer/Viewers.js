@@ -41,20 +41,25 @@ export class Viewers {
   /** @type {() => void} */
   #onChange;
 
+  /** @type {((line: string) => void) | undefined} */
+  #log;
+
   /**
    * @param {object} [params]
    * @param {() => void} [params.onChange] - Called after the relation changes:
    *   a viewer joined an output, or left one. Says only that something moved.
+   * @param {(line: string) => void} [params.log] - Handed to every viewer made, which writes its lines through it.
    */
-  constructor({ onChange } = {}) {
+  constructor({ onChange, log } = {}) {
     this.#onChange = typeof onChange === "function" ? onChange : () => {};
+    this.#log = log;
   }
 
   /** Register presence before source metadata or an output exists. */
   present(consumerId, now = Date.now()) {
     if (typeof consumerId !== "string" || !consumerId) throw new TypeError("A viewer needs a name.");
     const known = this.#byId.get(consumerId);
-    const viewer = known ?? new Viewer(consumerId, now);
+    const viewer = known ?? new Viewer(consumerId, now, { log: this.#log });
     viewer.seen(now);
     viewer.gone = false;
     this.#byId.set(consumerId, viewer);
@@ -161,7 +166,7 @@ export class Viewers {
       }
       return known;
     }
-    const viewer = this.#byId.get(consumerId) ?? new Viewer(consumerId, now);
+    const viewer = this.#byId.get(consumerId) ?? new Viewer(consumerId, now, { log: this.#log });
     viewer.seen(now);
     viewer.gone = false;
     this.#byId.set(consumerId, viewer);

@@ -187,6 +187,20 @@ it cannot.
   `deferredBytes` 70; parts [0, 19] and [140, 209] are pinned by `N`; 90 bytes
   are held
 
+#### Scenario: A claim of one range is read before the answer (AC-2)
+- **GIVEN** allowance 100 bytes and nothing held; a shared claim of file `g`
+  with the one range [0, 59], no common range, for hold `M`
+- **THEN** `admit` charges 60 bytes with copy `headerBytes` 60 and
+  `deferredBytes` 0
+
+#### Scenario: A refused whole reservation keeps its trim in the schedule (AC-2)
+- **GIVEN** allowance 100 bytes, a whole hold of 70 bytes, and file `f` owned
+  with part [0, 19] common and pinned by no hold (90 held); the scheduler asks
+  `fits` for a whole claim of 40 bytes
+- **THEN** the claim is refused (30 free after the trim, 40 needed) and the
+  scheduler's ledger afterwards holds 70 bytes, part [0, 19] discarded, as
+  the store's `#hold` leaves it
+
 #### Scenario: Unused shared parts make room only for a whole reservation (AC-2)
 - **GIVEN** allowance 100 bytes and file `f` owned, with part [0, 19] common and
   pinned by no hold

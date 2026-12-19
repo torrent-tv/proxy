@@ -6,16 +6,16 @@ the proxy criteria of the issue (AC-1, AC-2) and AC-7 for this repository; AC-8
 Lines are those of the checkout this change was written against (found with
 `grep -n`).
 
-- [ ] 1. `services/transport/tunnel-client.js`: remove the typedef property
+- [x] 1. `services/transport/tunnel-client.js`: remove the typedef property
       `name` (lines 34-36), the parameter `name = ""` (line 121) and the header
       `"x-proxy-name": encodeURIComponent(name)` with the comment above it
       (lines 195-198; the comment on the headers that remain says what they
       are). AC-1, AC-2.
-- [ ] 2. `bin/cli.js`: remove `.option("--name <name>", "Display name")`
+- [x] 2. `bin/cli.js`: remove `.option("--name <name>", "Display name")`
       (line 94), `const clientName = ...` (line 165) and `name: clientName,`
       (line 637). AC-2.
-- [ ] 3. `README.md:302`: remove the `--name` row of the options table. AC-2.
-- [ ] 4. A changeset (`.changeset/*.md`, front matter `"@torrent-tv/proxy"`, a plain,
+- [x] 3. `README.md:302`: remove the `--name` row of the options table. AC-2.
+- [x] 4. A changeset (`.changeset/*.md`, front matter `"@torrent-tv/proxy"`, a plain,
       short description that says `--name` is removed and the proxy sends no
       `x-proxy-name`).
 - [x] 5. The open change `openspec/changes/proxy-identity`, in place:

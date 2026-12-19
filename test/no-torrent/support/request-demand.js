@@ -72,8 +72,8 @@ function heldRangesOf(track, positionSeconds, bufferedAheadSeconds) {
  * The first segment of a track the forecast does not count as held: the one
  * its stream asks for next. A segment is held when it is past (ended before
  * the position, beyond the seek tolerance) or when its part still ahead lies
- * inside the held ranges; a segment ending within the seek tolerance of the
- * position is judged whole. A segment without placed ranges (`mediaRanges`) is read by its
+ * inside the held ranges. A segment ending at or before the position is never
+ * the one asked for (hls.js asks for the fragment that contains the position). A segment without placed ranges (`mediaRanges`) is read by its
  * nominal bounds.
  */
 function nextRequiredIndex(track, positionSeconds, bufferedAheadSeconds) {
@@ -84,12 +84,11 @@ function nextRequiredIndex(track, positionSeconds, bufferedAheadSeconds) {
     ? segment.mediaRanges.ranges.map(range => ({ start: Number(range.start) / Number(segment.mediaRanges.timescale) + clock,
       end: Number(range.end) / Number(segment.mediaRanges.timescale) + clock }))
     : [{ start: segment.startSeconds, end: segment.endSeconds }];
-  const segment = (Array.isArray(track.segments) ? track.segments : []).find(candidate => {
-    const boundary = candidate.endSeconds <= positionSeconds &&
-      positionSeconds - candidate.endSeconds <= SEEK_TOLERANCE_SECONDS;
-    return !placedRanges(candidate).every(range => !(boundary || range.end > positionSeconds) ||
-      inside(boundary ? range.start : Math.max(range.start, positionSeconds), range.end));
-  });
+  // hls.js asks for the fragment that contains the position: a piece ending at or before it (within the
+  // seek tolerance, or earlier) is not asked for, whatever the page holds.
+  const segment = (Array.isArray(track.segments) ? track.segments : []).find(candidate =>
+    candidate.endSeconds > positionSeconds && !placedRanges(candidate).every(range => range.end <= positionSeconds ||
+      inside(Math.max(range.start, positionSeconds), range.end)));
   return segment ? segment.index : null;
 }
 

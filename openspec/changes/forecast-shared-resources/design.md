@@ -241,7 +241,7 @@ subtracts bytes itself.
                                           // (store insertion order, the order trim walks)
     ownedFiles: string[]                  // files with at least one owner (retain)
   },
-  admit: (ledger, hold, claim) => { ledger, chargedBytes: number, copy: { headerBytes: number, deferredBytes: number } } | null,
+  admit: (ledger, hold, claim) => { ledger, chargedBytes: number, copy: { headerBytes: number, deferredBytes: number } } | { ledger, refused: true },
   release: (ledger, hold) => { ledger, freedBytes: number }
 }
 
@@ -260,7 +260,10 @@ subtracts bytes itself.
       not loading, until Σ part bytes ≤ `allowedBytes − Σ wholes − bytes`;
       admitted when `allowedBytes − (Σ wholes + Σ part bytes) ≥ bytes`, the
       claim then added to `wholes`; `chargedBytes = bytes`, `copy` both 0.
-      Refused: null, and the ledger is unchanged (limit L4).
+      Refused: `{ ledger, refused: true }`, whose ledger keeps the trim, as
+      `#hold` trims before it refuses (`EncodeInputs.js:703–704`); the
+      scheduler keeps that ledger. A `shared` refusal returns the ledger
+      unchanged, also as `{ ledger, refused: true }`.
    2. `shared` (fact 3): `chargedBytes` = the bytes of the claim's ranges no
       part of its file covers; admitted when `chargedBytes ≤
       min(capacityBytes ?? Infinity, allowedBytes − held)`, with no trim. On
@@ -623,13 +626,7 @@ made" then also holds for a prepared packets input (§4.7.4.3). The reason
    one aggregate stage, so a tail run's release time is not known.
 3. L3 One copy service for the proxy; a per-device split waits for copies
    measured on two devices.
-4. L4 A `whole` admission the ledger refuses leaves the ledger unchanged,
-   while the real `#hold` has already trimmed the unused shared parts before
-   refusing (`EncodeInputs.js:703–704`). A later shared admission on such a
-   file is then charged those parts by the real store and not by the ledger.
-   It needs a packets input refused for memory while another output's file
-   has unused common parts.
-5. L5 A part pinned `transient` (an admission's `protect`, an HTTP answer's
+4. L5 A part pinned `transient` (an admission's `protect`, an HTTP answer's
    pin, `OriginalInputStore.js:81–90`, `:207`) is never unpinned in the
    schedule: those pins have no hold to release. The ledger then frees fewer
    bytes than the store, so an admission waits longer, never less.

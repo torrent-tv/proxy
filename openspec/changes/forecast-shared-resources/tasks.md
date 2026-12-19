@@ -89,7 +89,7 @@ CI runs the full no-torrent suite.
    dependency expected (A03). Round 1 on head de76421b: request changes
    (torrent-tv/proxy#115).
 5. [x] Planner: amendment after review round 1 (design §4.2.3, §4.4.1,
-   §4.4.4, §4.6 stages 3–5, §4.7.4.2–5, §4.9, §5 A6, §6 L4–L5; the scenarios
+   §4.4.4, §4.6 stages 3–5, §4.7.4.2–5, §4.9, §5 A6, §6 L5; the scenarios
    added to the spec; the server section below).
 6. [ ] Test writer, round 2 (skill `writing-tests`): tests for the scenarios
    the amendment added or changed, marked `{ todo: '<AC id>' }` and shown to

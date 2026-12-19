@@ -674,8 +674,9 @@ export function predictPlaybackReadiness(input = {}) {
   // at the first start only, a cold AVI made of runs of one to five pieces was
   // forecast as one run (torrent-tv/meta#178).
   //
-  // WHAT THE TRACKS SHARE (torrent-tv/meta#257). Every track's runs and pieces
-  // are one chain of work, and the chains share the processor, the copy
+  // WHAT THE TRACKS SHARE (torrent-tv/meta#257). Each track's pieces are a
+  // main chain of work, with a chain of its own for each live run that makes a
+  // piece of the near window, and the chains share the processor, the copy
   // service and the memory of encoder inputs ({@link scheduleResources}): two
   // tracks encoding at once divide the machine, and when one ends the other is
   // given what it frees; two copies at once divide the copy service; a run is
@@ -1859,8 +1860,9 @@ function splitOfRun(input, pieces, rangesOf) {
 }
 
 /**
- * Every track's pieces of the near window and its tail, scheduled as one chain
- * of work per track on the resources the tracks share ({@link scheduleResources}):
+ * Every track's pieces of the near window and its tail, scheduled as a main
+ * chain of work per track and one per live run that makes a window piece, on
+ * the resources the tracks share ({@link scheduleResources}):
  * the processor, the copy service of each copy resource, and the memory of
  * encoder inputs. The deferred copy each live run or prepared stretch still
  * makes is a chain of its own from the snapshot. Each piece is told when its
@@ -1965,7 +1967,9 @@ const release = hold => ({ kind: "release", hold });
 const chargeUnavailable = claim => ({ reason: "encoder-memory-charge-unavailable", resource: "memory", term: claim.unavailable });
 
 /**
- * One track's chain of work: its pieces in media order, then its tail.
+ * One chain of a track's work: the track's main chain makes its pieces in
+ * media order, then its tail; a live run that makes a window piece has a chain
+ * of its own for that run's pieces (`only`, below).
  *
  * A piece waits for its input's bytes. The first piece of a live run waits for
  * what remains of its opening and its copy; of a prepared stretch, for its
@@ -2120,6 +2124,9 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
       const live = runs.find(span => !ended.has(span) && holdsPiece(span, job));
       const prepared = live ? null : preparedSpans.find(span => !ended.has(span) && holdsPiece(span, job));
       if (live) {
+        // A suspended run's chain stops here, before any stage on a resource:
+        // it never produces in the schedule nor takes a penalty entry, and the
+        // forecast names the run with its first window piece (design 4.7.8 item 5).
         if (live.state === "stopped") return fail({ reason: "encoder-run-stopped" });
         if (!Number.isFinite(live.openingRemainingSeconds)) return fail({ reason: "run-open-unavailable" });
         if (!Number.isFinite(live.copyRemainingSeconds)) return fail({ reason: "copy-service-unavailable" });

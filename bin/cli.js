@@ -91,7 +91,6 @@ program
   .option("--port <port>", "Local HTTP port", "9090")
   .option("--strict-port", "Fail startup if the requested local HTTP port is unavailable")
   .option("--id <id>", "Refused: the id comes from the key file")
-  .option("--name <name>", "Display name")
   .option("--no-transcode-audio", "Disable optional HLS AAC audio transcoding")
   .option("--no-port-mapping", "Disable automatic UPnP/NAT-PMP port mapping")
   .option("--delivery-sink", "Serve /api/delivery-sink, a torrent-free byte stream for delivery testing")
@@ -162,7 +161,6 @@ if (options.id !== undefined) {
 }
 const proxyKey = loadProxyKey({ stateDir });
 const clientId = proxyKey.id;
-const clientName = options.name ? String(options.name) : `proxy-${clientId.slice(3, 11)}`;
 const token = String(options.token ?? "");
 const transcodeAudio = options.transcodeAudio !== false;
 const portMappingEnabled = options.portMapping !== false;
@@ -634,7 +632,6 @@ async function startProxy() {
     proxyId: clientId,
     identity: proxyKey,
     token,
-    name: clientName,
     baseUrl: directBaseUrl,
     onSignal(sessionId, signal) {
       webRtcManager?.handleSignal(sessionId, signal);

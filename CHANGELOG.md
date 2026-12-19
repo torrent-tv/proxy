@@ -1,11 +1,23 @@
 # @torrent-tv/proxy
 
+## 2.108.29
+
+### Patch Changes
+
+- The OpenSpec change that removes the proxy display name is archived and its requirement is part of the main specs.
+
 ## 2.108.28
 
 ### Patch Changes
 
 - Tail repeat counts a block as received only when it has the complete expected
   length, including the short last block. The download forecast uses the same check.
+
+## 2.108.27
+
+### Patch Changes
+
+- The `--name` option is removed and the proxy sends no `x-proxy-name` header on its tunnel connection.
 
 ## 2.108.26
 

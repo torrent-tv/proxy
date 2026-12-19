@@ -31,14 +31,13 @@ id. - можно так.", "Доказательство при подключе
    challenge.
 4. The proxy stops calling `POST /api/proxy-clients/register`:
    `registerWithRetry`, `registerClientSafe` and `registry-api.js` are removed.
-   Name and base URL already travel in the tunnel headers.
+   The base URL already travels in the tunnel headers.
 5. The private key is never sent and never logged.
 
 ## Impact
 
 1. Existing installations get a new id once (the old `proxy-identity.json` is
-   left unused). The default display name no longer comes from the first eight
-   characters of the id (they would all read `k1-`).
+   left unused). The proxy has no display name.
 2. Against a server that sends no challenge the proxy starts and serves as
    before; the id is then not proven to anyone.
 

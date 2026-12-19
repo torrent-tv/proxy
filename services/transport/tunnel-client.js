@@ -31,9 +31,6 @@ import { proofText } from "../identity/proxy-key.js";
  *   Stable ID used to identify this proxy on the server.
  * @property {string}  token
  *   Auth token sent as the `x-proxy-id` / `x-proxy-token` headers during the WS handshake.
- * @property {string}  [name]
- *   Display name, sent with every connection so that whichever server instance
- *   the connection reaches knows it from the connection alone.
  * @property {string}  [baseUrl]
  *   Advertised direct URL, sent with every connection for the same reason.
  * @property {(sessionId: string, signal: WebRtcSignal) => void} [onSignal]
@@ -118,7 +115,6 @@ export function createTunnelClient({
   serverUrl,
   proxyId,
   token,
-  name = "",
   baseUrl = "",
   onSignal,
   onConnect,
@@ -193,9 +189,8 @@ export function createTunnelClient({
       headers: {
         "x-proxy-id": proxyId,
         "x-proxy-token": token,
-        // Who this proxy is, on the connection itself: a server instance
-        // reached during a release learns it from the connection alone.
-        "x-proxy-name": encodeURIComponent(name),
+        // The advertised direct URL, on the connection itself: a server
+        // instance reached during a release learns it from the connection alone.
         "x-proxy-base-url": baseUrl,
         // This proxy answers on the connection a request arrived on and opens a
         // new connection when the server says `server-moving`, so the server

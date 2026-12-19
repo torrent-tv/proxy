@@ -131,7 +131,7 @@ helper with fakes for resolution and reads and an encoder path that names no pro
 | AC-2 | unit, integration | the same; `encode-inputs-admission-of.test.js`; `run-admission-forecast.test.js` (memory and holds through `ViewerRequests`) |
 | AC-3 | unit and integration | `resource-schedule.test.js`, `forecast-resources.test.js`, `encode-cost.test.js`, `speed-readings.test.js`, `speed-reading-scope.test.js`, `encode-orchestrator.test.js`, `viewer-requests-admission.test.js`, `input-copy-while-open.test.js`, `run-admission-forecast.test.js` |
 | AC-4 | unit, integration | `resource-schedule.test.js`, `forecast-resources.test.js`, `run-admission-forecast.test.js` (blocked event) |
-| AC-L | integration | `run-admission-forecast.test.js` (recording logger on the real manager) |
+| AC-L | integration | `run-admission-forecast.test.js` (recording logger on the real manager, one output and, for the memory wait, two: `pollForecast` option `audio`) |
 
 ### 3. Case coverage (one row per spec scenario, then boundaries)
 
@@ -161,13 +161,9 @@ Figures are the spec's; every expected number is hand-calculated in the test's c
 | AC-4 | Background cost unknown | scheduler and forecast, with `outputs` |
 | AC-4 | Copies without identity | scheduler and forecast; one copy alone needs none; a key with no capacity is `copy-service-unavailable` |
 | AC-4 | No resource facts | forecast: `resource-facts-unavailable`, term `resources`; scheduler: no processor facts, and a cost of 0, negative or NaN |
-| AC-L | holding line | `; processor intrinsic 2.00x with 1 running`; no `memory admission waited` where there was none |
+| AC-L | holding line | `; processor intrinsic 2.00x with 1 running`; `; memory admission waited 1.00s` in a two-output manager scenario (soundtrack's live run holds 6 MB of 10 MB from the source's arrival at 0.5 s and releases at 1.5 s; the picture's run asks at 0.5 s, admitted at 1.5 s); no `memory admission waited` where there was none |
 
-Not covered, with the reason: the line `; memory admission waited <s>s` needs a wait, and
-one output (what `pollForecast` builds) never waits: its own earlier run releases its
-memory at the instant it asks. Its figure (`memoryWaitSeconds`) is tested on the forecast
-result; the line's composition needs a two-output manager scenario the implementer or a
-later step may add. The A3 check (design 5) and L1 to L3 are recorded limits, not tests.
+Not covered, with the reason: the A3 check (design 5) and L1 to L3 are recorded limits, not tests.
 
 ### 4. Rules and exit
 

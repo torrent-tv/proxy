@@ -207,11 +207,24 @@ test("a packets run holds the input of the piece it writes and of the piece afte
   // input 2, so 1 and 2 are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is written and piece 2 is held alone (4 MB, 6 free).
   // The 8 MB held at the snapshot are all the picture run's inputs of pieces 0 and 1, which is the run's own hold.
   const forecast = forecastOf(scene([
-    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [producing(0, 3, 8 * MB)] }),
+    picture({ pieces: [1, 1, 1], pieceBytes: 4 * MB, cost: 0.5, runs: [{ ...producing(0, 3, null), heldInputs: [{ piece: 0, bytes: 4 * MB }, { piece: 1, bytes: 4 * MB }] }] }),
     soundtrack({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, input: copied({ rate: 3 * MB, stretchBytes: 3 * MB }) })],
   { filmSeconds: 3, resources: { memory: { allowedBytes: 10 * MB, heldBytes: 8 * MB } } }));
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
+});
+
+test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", { todo: "AC-2" }, () => {
+  // Allowance 10 MB, 5 MB held by `other`, the picture's run holds piece 0's input (4 MB): 1 MB free, so piece 1's input
+  // (4 MB) waits. Piece 0 (1 s of film, 0.5 s of work) is made at 0.5 s, its input is released (5 MB free) and piece 1's
+  // is taken then; piece 1 (4 s of film, 2 s of work) ends at 2.5 s, 1.5 s after the 1 s of media before it.
+  const forecast = forecastOf(scene([picture({ pieces: [1, 4], pieceBytes: 4 * MB, cost: 0.5, open: 0.5,
+    runs: [{ ...producing(0, 5, null), heldInputs: [{ piece: 0, bytes: 4 * MB }] }] })],
+  { resources: { memory: { allowedBytes: 10 * MB, heldBytes: 9 * MB } } }));
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  assert.equal(forecast.holdingBy.segment, 1);
+  near(forecast.holdingBy.atSeconds, 2.5);
+  near(forecast.delaySeconds, 1.5, "a new run with its opening of 0.5 s would end piece 1 at 3 s and give 2 s");
 });
 
 test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", { todo: "AC-2" }, () => {

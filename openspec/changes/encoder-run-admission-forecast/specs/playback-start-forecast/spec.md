@@ -296,7 +296,7 @@ copied hevc video, file 4 082 865 596 bytes, 615 pieces).
 
 #### Scenario: The holding line states the run's own header copy (AC-7)
 - **GIVEN** the scene of the field-shaped scenario with the viewer at the start
-  of piece 300 and nothing made by the page, so that the production of piece 300
+  of piece 300 and nothing made by the page, so that the production of a run
   holds the start
 - **THEN** the holding line that `ViewerRequests.#sayHolding` writes contains
   `run new admitted at` and then `header copy 0.09s, open 0.67s, stretch copy 0.17s`

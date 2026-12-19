@@ -74,7 +74,8 @@ starts when the room holds it, and the room is restored by the release event
 of the run that held it. A point or join adds no work; an unknown quantity is
 named, never 0 (audit §6). One owner per fact: `EncodeCost` owns costs,
 `ProcessorBudget` the capacity and penalty, `EncodeOrchestrator` the running
-set, `EncodeInputs` the copy capacity, allowance and holds; `ViewerRequests`
+set, `EncodeInputs` the copy capacity, allowance and holds, and what an
+admission is charged and a release frees (its ledger rule, §4.2.3); `ViewerRequests`
 reads them into plain values; the forecast owns the schedule.
 
 Effective and intrinsic service are never combined:
@@ -107,29 +108,30 @@ input.resources = {
     penalties: [{ others: number, penalty: number, measured: boolean }],
                                     // ProcessorBudget.penaltyFor(k) for k = 0 .. |G| + tracks − 1
     background: {
-      outputs: string[],            // running set entries whose output is not a forecast track
+      outputs: string[],            // the running set less one entry per forecast track, as a multiset (§4.4.4)
       costSecondsPerSecond: number | null   // Σ EncodeCost.loadOfOutput(o).costSec over them; null when any is null
     }
   },
-  memory: {
-    allowedBytes: number | null,    // EncodeInputs.memoryOf().allowedBytes
-    heldBytes: number | null        // EncodeInputs.memoryOf().heldBytes (held(), shared bytes included)
-  }
+  memory: EncodeInputs.memoryOf() | null   // §4.2.3: { ledger, admit, release }; null when not stated
 };
 track.processor = { costSecondsPerSecond: number | null };   // EncodeCost.loadOfOutput(track.id)?.costSec ?? null
 track.readings                     // unchanged shape: the summary of the readings of ONE scope (§4.4)
 track.readingScope = { outputs: string[] } | null;           // that scope; null for no measured reading
-track.runs[i].heldBytes = number | null;                     // live original-copy run: run.originalInput?.bytes ?? null
-track.runs[i].heldInputs = [{ piece: number, bytes: number }] | null; // live packets run: each input it holds now (A3), the piece it writes and the piece ahead; null when unknown
+track.runs[i].hold = string | null;                          // live original input: run.originalInput?.hold ?? null (§4.2.3)
+track.runs[i].heldInputs = [{ piece: number, hold: string }] | null; // live packets run: each input it holds now (A3), the piece it writes and the piece ahead; null when unknown
 track.input.copyResource = string;                           // EncodeInputs.admissionOf: COPY_SERVICE
-track.input.prepared[i].heldBytes = number | null;           // the held result's bytes
+track.input.claimOf = (stretch, sourceBytes) => MemoryClaim | { unavailable: string }; // §4.2.3, read-only
+track.input.prepared[i].hold = string | null;                // the held result's hold
 track.input.pendingMemory[i].minimumBytes = number | null;   // #wanted.get(key)?.required
 ```
 
 `track.input.copyBytesPerSecond` keeps its name and becomes the copy service's
-capacity (§4.2.1). Memory held by anything other than the forecast tracks'
-live runs and prepared stretches is `heldBytes − Σ track holds`; the schedule
-never releases it (assumption A4).
+capacity (§4.2.1). EncodeInputs is the one owner of encoder-input memory: what
+an admission is charged, what each hold frees when it ends, and the room an
+admission is measured against are answered by its ledger rule (§4.2.3); the
+forecast forms stretches and names holds, and computes no byte of memory
+itself. Memory held by anything other than the forecast tracks' named holds
+stays in the ledger; the schedule never releases it (assumption A4).
 
 ## 4. Changes, in order
 
@@ -177,10 +179,143 @@ samples are 2000 and 2000.
    `export const COPY_SERVICE = "torrent-thread-reads"` (every copy reads
    through `readHeldRangesOf`, `torrent-pool-ports.js:18–21`, and one rate is
    measured for all of them); each `prepared` entry gains
-   `heldBytes: result.bytes ?? null`; each `pendingMemory` entry gains
-   `minimumBytes: this.#wanted.get(request.key)?.required ?? null`.
-2. `memoryOf()` beside it: `{ allowedBytes: this.#allowed, heldBytes: this.held() }`.
-   Creates, reserves and logs nothing.
+   `hold: result.hold ?? null` (§4.2.3); each `pendingMemory` entry gains
+   `minimumBytes: this.#wanted.get(request.key)?.required ?? null`; and
+   `claimOf` (§4.2.3).
+2. `memoryOf()` beside it: the ledger and its rule (§4.2.3). Creates,
+   reserves and logs nothing.
+
+#### 4.2.3 The memory ledger: one owner of encoder-input memory (amendment after review round 1)
+
+Review round 1 of torrent-tv/proxy#115 (finding 1) found that the forecast
+computed a stretch's memory itself and released a run's whole input. Facts at
+PR head de76421b (line numbers of that commit):
+
+1. `held()` is `#held + #shared.bytes` (`EncodeInputs.js:163`): whole
+   reservations plus every charged part of the shared store, used or not.
+2. A packets input and an original input of a source without common ranges
+   reserve their whole bytes through `#hold` (`:688–697`, `:855–863`;
+   `admitInput` bytes count every range and, for a track that
+   `pcmNormalization` converts, its packets' ranges again,
+   `AdmittedInput.js:12–14`). `#hold` first trims unused shared parts,
+   `#shared.trim(allowed − #held − bytes)` (`:703`), then admits when
+   `allowed − held() ≥ bytes` (`:704`). The trim keeps the parts in insertion
+   order and discards those with no refs and not loading until the charged
+   bytes are under the limit (`OriginalInputStore.js:40–48`).
+3. An original input whose sources all state common ranges is shared
+   (`:728`, `:846–854`): `acquire` charges only the ranges no part already
+   holds (`bytesNeeded`, `#missing`, `OriginalInputStore.js:97–119`), against
+   `roomNow() = min(capacity, allowed − held())` (`:816`, `:848`), with no
+   trim. Sources opened whole from disk are not passed to it (`inMemory`,
+   `:729`, `:848`). New parts are cut at the common ranges' boundaries and
+   marked `common` (`OriginalInputStore.js:126–141`); every part overlapping
+   the input's ranges is pinned by the lease (`:144–153`). The output becomes
+   an owner of the files it reads (`retain`, `EncodeInputs.js:591`) until it
+   is forgotten (`:492`, `EncodeRuns.js:772`).
+4. A lease's release unpins its parts; a part left with no pin is discarded
+   unless it is common, holds its bytes and its file still has an owner
+   (`#discardUnused`, `OriginalInputStore.js:65–69`). So a run's release frees
+   its own ranges that no other lease pins, never the common ranges of a file
+   that is still owned, while `heldBytes = result.bytes` (`OriginalInput.js:17`,
+   `:153`) counted all of them.
+5. A copy reads only the parts the lease created (`fresh`,
+   `OriginalInputStore.js:159`); a range already held is not read again
+   (`sharedBytes`, `:149`).
+
+Design. EncodeInputs states its memory as a plain ledger and answers, by a
+pure rule over that ledger, what an admission is charged and what a release
+frees. The forecast passes the ledger through the schedule and never adds or
+subtracts bytes itself.
+
+```js
+// EncodeInputs.memoryOf() — read-only; reserves, logs and changes nothing
+{
+  ledger: {
+    allowedBytes: number,                 // #allowed
+    capacityBytes: number | null,         // #capacity(): the sharing path's room is min(capacity, allowed − held) (:816)
+    wholes: [{ hold: string, bytes: number }],   // every reservation made by #hold, by hold id
+    parts: [{ file: string,               // "<sourceKey>:<fileIndex>", the key of copySplitAt's sourceId
+              first: number, last: number, // inclusive bytes
+              common: boolean, loading: boolean,
+              pins: string[] }],          // hold ids pinning it; "transient" for a protect() or an HTTP answer's pin
+                                          // (store insertion order, the order trim walks)
+    ownedFiles: string[]                  // files with at least one owner (retain)
+  },
+  admit: (ledger, hold, claim) => { ledger, chargedBytes: number, copy: { headerBytes: number, deferredBytes: number } } | null,
+  release: (ledger, hold) => { ledger, freedBytes: number }
+}
+
+// MemoryClaim — what EncodeInputs.admissionOf(output).claimOf(stretch, sourceBytes) answers
+{ kind: "whole", bytes: number }                                   // packets: sourceBytes, the piece's source bytes
+| { kind: "shared", files: [{ file: string, ranges: [[number, number]], commonRanges: [[number, number]] }] }
+                                                                   // original input: per copied source, unionInclusive(common ∪ [first, last])
+| { unavailable: "common-ranges" | "pcm-normalization" | "input-path" }
+```
+
+1. `services/encode/memory-ledger.js` (new, pure, no imports outside the
+   encode component): `admitClaim(ledger, hold, claim)` and
+   `releaseHold(ledger, hold)`. Every answer is a new ledger; the argument is
+   never changed.
+   1. `whole` (fact 2): walk `parts` in order, discarding each with no pin and
+      not loading, until Σ part bytes ≤ `allowedBytes − Σ wholes − bytes`;
+      admitted when `allowedBytes − (Σ wholes + Σ part bytes) ≥ bytes`, the
+      claim then added to `wholes`; `chargedBytes = bytes`, `copy` both 0.
+      Refused: null, and the ledger is unchanged (limit L4).
+   2. `shared` (fact 3): `chargedBytes` = the bytes of the claim's ranges no
+      part of its file covers; admitted when `chargedBytes ≤
+      min(capacityBytes ?? Infinity, allowedBytes − held)`, with no trim. On
+      admission the missing ranges become parts cut at the claim's common
+      ranges, every part overlapping the claim's ranges gains the pin `hold`,
+      and the claim's files join `ownedFiles`. `copy.headerBytes` is the
+      missing bytes outside each file's largest range and
+      `copy.deferredBytes` those inside it, the split `copySplitOf` makes
+      (`OriginalInput.js:257–262`) of what the copy reads (fact 5).
+   3. `releaseHold`: removes `hold` from `wholes` (its bytes freed) and from
+      every part's pins; a part left with no pin and not loading is discarded,
+      its bytes freed, unless it is common and its file is in `ownedFiles`
+      (fact 4). A hold the ledger does not name frees 0.
+   4. The store's own `#missing` (`OriginalInputStore.js:97–112`), trim order
+      (`:40–48`) and kept-when-unused condition (`:65–69`) are moved into this
+      file as functions over plain parts and called by `OriginalInputStore`, so
+      the store and the ledger are one code.
+2. Hold ids. `OriginalInputStore.acquire` gives each lease `id`
+   (`lease:<n>`, a counter of the store) and records each part's pins by
+   lease id beside `refs`; `protect` and a pinned `slices` answer pin as
+   `transient`. `#hold` names each reservation `hold:<n>` and keeps
+   `#wholes: Map<id, bytes>`; `#held` becomes Σ of it, one fact. The release
+   function it returns carries `hold`. `admitOriginalInput` results gain
+   `hold` (the lease id with storage, else the release's `hold`); `admitInput`
+   results gain `hold`. `EncodeRuns.heldInputs` (`EncodeRuns.js:1452`) states
+   `{ piece, hold: input.hold }`.
+3. `admissionOf(output).claimOf(stretch, sourceBytes)` reads the output's
+   last resolved input (`#terms`, which gains `diskSources`, the sources opened
+   from disk, and `pcmNormalized`, whether a packets input converted a track,
+   `pcmNormalization`):
+   1. `packets`: `{ kind: "whole", bytes: sourceBytes }`; with
+      `pcmNormalized`, `{ unavailable: "pcm-normalization" }` (the converted
+      packets' bytes are not known before the input is resolved; assumption A6
+      for the rest).
+   2. `original-copy` or `original-file`: `shared`, one entry per source of
+      `stretch` not in `diskSources`
+      (`ranges = unionInclusive([...common, [first, last]])`,
+      `commonRanges = common`); every source on disk gives `files: []`,
+      charged 0.
+   3. A source of `stretch` not on disk whose common ranges are unknown
+      (`commonRanges === null`, `:976–981`): `{ unavailable: "common-ranges" }`
+      (the forecast stops earlier on the copy split, `NO_COPY_SPLIT`, for the
+      same input). No resolved input yet: `{ unavailable: "input-path" }` (the
+      forecast stops earlier with `encoder-input-path-unknown`).
+4. What a hold frees is always asked of `release` at the moment the schedule
+   ends it, with the holds alive then: two leases pinning the same ranges (the
+   picture and the soundtrack of one Matroska file read the same bytes,
+   `OriginalInput.js:58–60`) free them once, when the second ends.
+5. Unknown terms: `resources.memory` null (no `memoryOf`) → an admission is
+   `encoder-memory-unavailable` (term `capacity`); a claim answered
+   `unavailable` → `encoder-memory-charge-unavailable` (term: the claim's
+   word, `trackId`); a live run or prepared stretch with `hold` null, or a
+   live packets run with `heldInputs` null, stays held in the ledger and is
+   never released by the schedule, so an admission only its release could
+   give is `encoder-memory-release-unknown` (term `release`).
 
 ### 4.3 Scope of a speed reading (AC 3)
 
@@ -202,19 +337,33 @@ samples are 2000 and 2000.
    `scopeOutputs` equal it as a multiset; return `scope: { outputs }` beside
    `summary`. No such reading: `summary` from the projected seed as today and
    `scope: null`. Readings with `scopeOutputs` null are never summarized.
+   Scope chooses only what is summarized: `captures` are those of every
+   measured reading, whatever its scope, so the encoder capture keeps its
+   measured validity and the track its `processedSeconds` and
+   `processingRanges` (`:1084–1113`) when every reading's scope is null (review
+   round 1, finding 6: at de76421b the fallback returned the projection's
+   capture, validity `unknown`, and the live run's finished work was charged
+   again). With no scoped reading and no seed, `summary` is null and the
+   captures are still the measured readings'.
 2. Track fields (`tracks.push`, `:1048–1096`): `readingScope: trackRate?.scope ?? null`,
    `processor: { costSecondsPerSecond: this.#host.encodeCost?.loadOfOutput(output.outputKey)?.costSec ?? null }`.
    A projected seed has `readingScope` null, so the forecast does not use it
    as an effective rate (§4.6.2).
 3. `#runFactsOf` (`:1331–1357`): each live run gains
-   `heldBytes: Number.isFinite(run.originalInput?.bytes) ? run.originalInput.bytes : null`.
+   `hold: run.originalInput?.hold ?? null` and `heldInputs` from
+   `run.heldInputs()` as `{ piece, hold }` (§4.2.3); each prepared entry its
+   `hold`; `claimOf` passes through with the rest of `admissionOf`.
 4. `input.resources` (§3) beside `sources`: running set from
-   `this.#host.runningOutputs()`; `background.outputs` are its entries not
-   equal to any `tracks[i].id`; `background.costSecondsPerSecond` the sum of
+   `this.#host.runningOutputs()`; `background.outputs` are its entries less
+   one entry per track, as a multiset: with two runs of a track's output
+   alive, one of them is background (review round 1, finding 2: at de76421b
+   `ViewerRequests.js:1388` removed every entry of a track's output);
+   `background.costSecondsPerSecond` the sum of
    `encodeCost.loadOfOutput(o)?.costSec` over them, null when any is not
    finite and positive; `penalties` from `this.#host.processor.penaltyFor(k)`
-   for k from 0 to `background.outputs.length + tracks.length − 1`; memory from
-   `this.#host.encodeInputs.memoryOf()`.
+   for k from 0 to `background.outputs.length + tracks.length − 1`; memory
+   `this.#host.encodeInputs?.memoryOf?.() ?? null`, the ledger and its rule
+   (§4.2.3), passed on unchanged.
 5. `unavailableInput` (`:1229–1231`) also maps `forecast.unavailableResource`
    (`trackId`, `segmentIndex`, `phase: forecast.reason`).
 6. `#sayHolding` (`:1372–1402`): §4.8.
@@ -238,7 +387,9 @@ typedefs, no imports outside the viewer layer, no logging.
  * @param {{ capacityShare, penalties, background: { outputs, costSecondsPerSecond } } | null} params.processor
  * @param {Map<string, { effective: number | null, scopeKey: string | null, cost: number | null }>} params.service
  *   per chain id: its effective work rate, the key of that rate's scope, its intrinsic cost
- * @param {{ roomBytes: number | null }} params.memory - allowed − held at the snapshot
+ * @param {{ ledger: object, admit: Function, release: Function } | null} params.memory
+ *   the memory owner's ledger at the snapshot and its rule (§4.2.3); the scheduler keeps the
+ *   current ledger and never reads inside it
  * @param {Map<string, number>} params.copyCapacity - bytes/s per copy resource key
  * @returns {{ unavailable: { reason: string, chainId?: string, term: string, outputs?: string[] } | null,
  *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, maxMachineShare: number | null } }}
@@ -253,10 +404,20 @@ it yielded last):
    of a live run).
 2. `{ kind: "delay", seconds }` — a measured duration on no shared resource
    (the opening, effective by its own measurement, `run-open.js`).
-3. `{ kind: "admit", choose: (roomBytes, at) => ({ bytes, value }) | null }` —
-   memory admission: started, and again after every release, the scheduler
-   calls `choose`; non-null is granted (`granted = value`, `bytes` reserved).
-4. `{ kind: "release", bytes }` — instantaneous.
+3. `{ kind: "admit", releasing?: string[], choose: (fits, at) => ({ hold?, claim?, value }) | null }` —
+   memory admission. The holds in `releasing` are released first, in the same
+   instant, with no other admission between (the packets exchange of
+   §4.7.4.5). Then, and again after every release, the scheduler calls
+   `choose` with `fits(hold, claim)`: the `chargedBytes` (and `copy`) that
+   `memory.admit` answers on the current ledger, or null, committing nothing.
+   A non-null answer is granted (`granted = value`); when it names a `claim`,
+   the scheduler commits `memory.admit(ledger, hold, claim)` and keeps the new
+   ledger. An answer without a claim takes no memory.
+4. `{ kind: "release", hold }` — instantaneous: the scheduler keeps the
+   ledger `memory.release(ledger, hold)` answers and retries the waiting
+   admissions. With `memory` null it changes nothing: an unknown ledger stays
+   unknown (review round 1, finding 3: at de76421b `room += bytes` on a null
+   room turned it into a number, `resource-schedule.js:120`).
 5. `{ kind: "work", resource: "processor" | "copy", key?, amount }` —
    film seconds on the processor, bytes on copy resource `key`.
 6. `{ kind: "all", stages: Stage[] }` — branches of `until`, `delay` and
@@ -286,8 +447,15 @@ resume their generators at the event time; retry waiting admissions in
 3. Rate 0: the stage and the rest of its chain complete at `Infinity`, as a
    zero rate does today (`rateCurveFrom`, `finish`).
 4. A waiting admission when no event remains → `encoder-memory-release-unknown`
-   (term `release`, `chainId`). `roomBytes` null with an admission requested →
-   `encoder-memory-unavailable` (term `capacity`).
+   (term `release`, `chainId`). `memory` null with an admission requested,
+   before or after any release → `encoder-memory-unavailable` (term
+   `capacity`).
+5. `SAME_TIME` (`resource-schedule.js:63`, relative tolerance 1e-12 for a work
+   stage completing at an event computed from another) is a chosen number with
+   no measurement behind it (review round 1, finding 7): it stays a named
+   constant, its doc marks it as chosen and says what it absorbs (the rounding
+   of `remaining − rate × Δ` over successive events), per meta `AGENTS.md`
+   "Engineering judgement".
 
 ### 4.7 `services/viewer/playback-readiness.js` (AC 1, AC 2, AC 4)
 
@@ -308,24 +476,40 @@ resume their generators at the event time; retry waiting admissions in
    2. inside a live run (first piece of it): `all([until(openingRemainingSeconds),
       after(liveCopy)])`, where `liveCopy` is an extra chain started at 0 with
       one copy stage of `copyRemainingSeconds × copyBytesPerSecond` bytes; the
-      run's `heldBytes` is released after its last piece in the window
-      (span end), or at the chain's end.
+      run's `hold` is released (`release(hold)`) after its last piece in the
+      window (span end), or at the chain's end.
    3. inside a prepared stretch: `until(sourceArrivalAt)`, then
       `all([delay(openSeconds), after(preparedCopy)])` (`preparedCopy` as
-      `liveCopy`); its `heldBytes` released after its last piece.
+      `liveCopy`); an original stretch's `hold` released after its last piece.
+      A prepared `packets` input (`to: null`) is the input of its piece
+      `from` alone: its `hold` is that piece's input hold and is released when
+      that piece is made, as every packets input (item 5), never at the
+      chain's end (review round 1, finding 5: at de76421b it came back only at
+      the chain's end, tail included; `docs/playback-start-forecast.md`,
+      "Shared resources": "Each input comes back when its piece is made").
    4. a new run (also a piece inside `pendingMemory`, using its
       `minimumBytes`; without it the reason stays
       `encoder-memory-admission-pending`): `until(max(free, sourceArrivalAt))`,
-      then `admit(choose)`. `choose(room, at)` forms the stretch as
+      then `admit(choose)`. `choose(fits, at)` forms the stretch as
       `startOfRun` does (`:1735–1754`) with admission time `at`, stopping
-      before the first piece whose addition makes the stretch's memory exceed
-      `room`; memory of a stretch = `split.headerBytes + split.deferredBytes`
-      (`original-copy`), 0 (`original-file`), the piece's `copyBytes`
-      (`packets`, per piece, fact A3). The first piece alone over `room`
-      → null (wait). Then `work(copy, headerBytes)`, then
-      `all([delay(openSeconds), work(copy, deferredBytes)])`.
+      before the first piece whose addition makes `fits(hold, claim)` null,
+      where `claim = input.claimOf(stretch ranges, copyBytes)` of the pieces
+      so far (`rangesOf`, merged per source as `splitOfRun` does) and `hold`
+      a new id `<chain id>#<n>`; a `packets` run claims its first piece's
+      input only (`claimOf` of that piece, fact A3). The first piece alone not
+      fitting → null (wait). A claim answered `unavailable` →
+      `encoder-memory-charge-unavailable` with its term. An `original-file`
+      input is admitted the same way (its claim names no file and is charged
+      0). The forecast neither adds nor subtracts bytes: the copy before the
+      answer and the deferred copy are the granted answer's `copy.headerBytes`
+      and `copy.deferredBytes` (only the ranges not held yet are read,
+      §4.2.3 fact 5): `work(copy, headerBytes)` when above 0, then
+      `all([delay(openSeconds), work(copy, deferredBytes)])`. A piece inside
+      `pendingMemory` begins a run the same way; its `minimumBytes` null keeps
+      the reason `encoder-memory-admission-pending`.
    5. each piece: `until(sourceArrivalAt)`, `work(processor, encodeWork)`;
-      `packets` admits a piece's input before it and releases it after it, and
+      `packets` admits a piece's input (`claimOf` of that piece, a hold of
+      its own) before it and releases that hold after it, and
       admits the next piece's input when the piece starts, if the run reaches
       that piece (A3: the input ahead is prepared while a piece is written), so
       a packets run holds at most two pieces' inputs; a live packets run's
@@ -333,8 +517,10 @@ resume their generators at the event time; retry waiting admissions in
       piece is made. An input ahead that does not fit when its piece before
       starts is taken when its own piece is due; if it does not fit then
       either, the run ends there (`nextPacketInputs.next` returns null) and that
-      piece is the first piece of a new run (item 4, with its opening). After
-      the last piece of a stretch, `release(stretch memory)`.
+      piece is the first piece of a new run (item 4, with its opening). The
+      input ahead taken as a piece starts is one admission with
+      `releasing: [the hold of the piece made just before]`. After the last
+      piece of a stretch, `release(stretch hold)`.
    6. after the near window, the tail: the runs of `tailRunsCost` (`:1784–1850`)
       as `work(copy, header)` then `all([delay(open), work(copy, deferred)])`
       each, without memory (recorded limit L2), then
@@ -378,6 +564,19 @@ together, and again after one of them ends.
 resources, the two service modes and their scopes, memory as admission, the
 new reasons. A `patch` changeset in `.changeset/`.
 
+After review round 1, the paragraph "Memory is admission only." of "Shared
+resources" (at de76421b, `docs/playback-start-forecast.md:284–300`) is
+rewritten from §4.2.3: EncodeInputs states the memory as a ledger and answers
+what an admission is charged (only ranges no part holds yet, none for a file
+read from disk; a packets input its piece's bytes, after the unused shared
+parts are trimmed) and what a hold frees when it ends (common ranges stay
+while their file has an owner; ranges another run pins stay until it ends);
+the forecast passes the ledger through its schedule and adds no byte itself.
+The sentence "a request refused for memory that states the least it could run
+on is scheduled the same way" stays; "Each input comes back when its piece is
+made" then also holds for a prepared packets input (§4.7.4.3). The reason
+`encoder-memory-charge-unavailable` is listed with the others.
+
 ## 5. Assumptions and the measurement that settles each
 
 1. A1 Equal film speed under intrinsic sharing (§2.2) is the existing
@@ -399,10 +598,20 @@ new reasons. A `patch` changeset in `.changeset/`.
 4. A4 Memory held outside the forecast's tracks, and background runs, continue
    through the horizon. The forecast cannot see their end; an admission that
    only their release could give is `encoder-memory-release-unknown`, not a
-   guessed time.
+   guessed time. The same holds for the owners of a file (§4.2.3): a forecast
+   track's output is forgotten only once it is gone (`forgetEncodingOfGone`,
+   `EncodeRuns.js:771–772`), which it is not while its viewer waits, so the
+   ledger's `ownedFiles` change in the schedule only by admissions.
 5. A5 Copies on the one copy service share it equally while they overlap.
    Settled by the `beside <k>` copy lines (§4.2.1): two overlapping copies'
    durations against bytes over the busy-period capacity.
+6. A6 A packets input holds the piece's source bytes as the forecast states
+   them (`sourceBytesOf`, the piece's mapped source ranges), and `claimOf`
+   charges that (§4.2.3 item 3.1); the real input holds its resolved ranges
+   (`AdmittedInput.js:12–14`). Settled by the `encode input #<n>..#<n> of
+   <output>: ready …, <bytes> bytes` line of a packets input
+   (`EncodeInputs.js:619`) against the source bytes of piece `<n>` in the
+   output's segment input table.
 
 ## 6. Recorded limits
 
@@ -414,6 +623,16 @@ new reasons. A `patch` changeset in `.changeset/`.
    one aggregate stage, so a tail run's release time is not known.
 3. L3 One copy service for the proxy; a per-device split waits for copies
    measured on two devices.
+4. L4 A `whole` admission the ledger refuses leaves the ledger unchanged,
+   while the real `#hold` has already trimmed the unused shared parts before
+   refusing (`EncodeInputs.js:703–704`). A later shared admission on such a
+   file is then charged those parts by the real store and not by the ledger.
+   It needs a packets input refused for memory while another output's file
+   has unused common parts.
+5. L5 A part pinned `transient` (an admission's `protect`, an HTTP answer's
+   pin, `OriginalInputStore.js:81–90`, `:207`) is never unpinned in the
+   schedule: those pins have no hold to release. The ledger then frees fewer
+   bytes than the store, so an admission waits longer, never less.
 
 ## 7. Not changed
 

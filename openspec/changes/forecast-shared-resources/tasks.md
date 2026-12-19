@@ -19,6 +19,10 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/encode-cost.test.js \
   test/no-torrent/copy-admitted-on-an-idle-machine.test.js \
   test/no-torrent/encode-inputs-admission-of.test.js \
+  test/no-torrent/memory-ledger.test.js \
+  test/no-torrent/original-input-sharing.test.js \
+  test/no-torrent/original-input.test.js \
+  test/no-torrent/admitted-input.test.js \
   test/no-torrent/encode-inputs.test.js \
   test/no-torrent/input-copy-while-open.test.js \
   test/no-torrent/speed-readings.test.js \
@@ -43,8 +47,9 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/source-arrivals.test.js
 ```
 
-The first two files are new; the rest are the existing tests of the touched
-modules and every file that calls `predictPlaybackReadiness`
+The first two files and `memory-ledger.test.js` are new; the rest are the
+existing tests of the touched modules (the last three since review round 1:
+`OriginalInputStore`, `admitOriginalInput` and `admitInput` gain hold ids) and every file that calls `predictPlaybackReadiness`
 (`grep -l "predictPlaybackReadiness\|predictWithReleasedDemand" test/no-torrent`).
 CI runs the full no-torrent suite.
 
@@ -52,12 +57,12 @@ CI runs the full no-torrent suite.
 
 | id | criterion | check |
 |---|---|---|
-| AC-1 | Two jobs on a shared resource never receive more than its capacity; independent resources keep their overlap. | Spec scenarios of "Jobs on one resource never receive more than its capacity": the two-encode, penalty, background and two-copy cases in `resource-schedule.test.js` (scheduler alone) and the overlap, two-copy and tail cases in `forecast-resources.test.js` (through `predictPlaybackReadiness`). |
-| AC-2 | Completion releases capacity and changes remaining completion times; admission respects actual memory reservations. | Spec scenarios of "Completion releases capacity and memory admits runs" in `resource-schedule.test.js` and `forecast-resources.test.js`; `EncodeInputs.admissionOf` states `heldBytes` and `minimumBytes` and `memoryOf()` the allowance and holdings (`encode-inputs-admission-of.test.js`); `ViewerRequests` sends `resources.memory` and each live run's `heldBytes` (`viewer-requests-admission.test.js`). |
-| AC-3 | Already-contended service is not penalized twice; tests distinguish intrinsic and effective measurements with explicit scopes. | Spec scenarios of "An effective rate is used only in its own scope": the measured-together case in `forecast-resources.test.js`; the soundtrack's own cost in `encode-cost.test.js`; readings of one scope in `viewer-requests-admission.test.js` (`trackRateReadings`); a reading's `scopeOutputs` kept by `SpeedReadings` (`speed-readings.test.js`) and set or null by `EncodeRuns` with `EncodeOrchestrator.runningOutputs` (`encode-orchestrator.test.js`); busy-period copy capacity in `input-copy-while-open.test.js`. |
-| AC-4 | Missing per-job cost or resource identity produces a named unavailable term. | Spec scenarios of "A missing cost, capacity, identity or release is named" in `resource-schedule.test.js` and `forecast-resources.test.js`. |
+| AC-1 | Two jobs on a shared resource never receive more than its capacity; independent resources keep their overlap. | Spec scenarios of "Jobs on one resource never receive more than its capacity": the two-encode, penalty, background and two-copy cases in `resource-schedule.test.js` (scheduler alone) and the overlap, two-copy and tail cases in `forecast-resources.test.js` (through `predictPlaybackReadiness`); "Two runs of one output are alive" through `ViewerRequests` in `run-admission-forecast.test.js` (background as a multiset). |
+| AC-2 | Completion releases capacity and changes remaining completion times; admission respects actual memory reservations. | Spec scenarios of "Completion releases capacity and memory admits runs" in `resource-schedule.test.js` (scheduler with a stub memory rule) and `forecast-resources.test.js` (with the real ledger rule), the header-held, two-owner and prepared-packets cases included; spec scenarios of "Encoder-input memory has one owner": the ledger rule in `memory-ledger.test.js`, `claimOf`, `memoryOf()` and the parity with the real admission in `encode-inputs-admission-of.test.js`, hold ids in `original-input-sharing.test.js` and `admitted-input.test.js`; `ViewerRequests` sends `resources.memory` and each live run's `hold` and `heldInputs` (`run-admission-forecast.test.js`). |
+| AC-3 | Already-contended service is not penalized twice; tests distinguish intrinsic and effective measurements with explicit scopes. | Spec scenarios of "An effective rate is used only in its own scope": the measured-together case in `forecast-resources.test.js`; the soundtrack's own cost in `encode-cost.test.js`; readings of one scope in `viewer-requests-admission.test.js` (`trackRateReadings`); readings of no scope keeping the run's measured progress in `run-admission-forecast.test.js`; a reading's `scopeOutputs` kept by `SpeedReadings` (`speed-readings.test.js`) and set or null by `EncodeRuns` with `EncodeOrchestrator.runningOutputs` (`encode-orchestrator.test.js`); busy-period copy capacity in `input-copy-while-open.test.js`. |
+| AC-4 | Missing per-job cost or resource identity produces a named unavailable term. | Spec scenarios of "A missing cost, capacity, identity or release is named" in `resource-schedule.test.js` and `forecast-resources.test.js` (unknown memory after a release in the scheduler); the claim that cannot be stated in `forecast-resources.test.js`. |
 | AC-L | The holding line says the processor service and memory wait of the held piece. | `viewer-requests-wait-estimate.test.js` with a recording logger: `; processor intrinsic 2.00x with 1 running` and `; memory admission waited 1.00s` for the admission scenario's figures. |
-| AC-P | Implementation and documentation are published. | Pass/fail command exits 0; CI `Required checks` green; `docs/playback-start-forecast.md` and `playback-readiness.js:1–20`, `:607–620` describe the shared resources (review); a `patch` changeset; no use of `encode-rate-unavailable` left in any repository beside meta (`grep -rn`); released by the release App (meta `AGENTS.md` Process rule 10). |
+| AC-P | Implementation and documentation are published. | Pass/fail command exits 0; CI `Required checks` green; `docs/playback-start-forecast.md` and `playback-readiness.js:1–20`, `:607–620` describe the shared resources (review); `resource-schedule.js` `SAME_TIME` is marked as chosen (review); a `patch` changeset; released by the release App (meta `AGENTS.md` Process rule 10); the server change of "Server: viewer text of the forecast's reasons" merged after the add-on release that carries this proxy, and then no use of `encode-rate-unavailable` left in any repository beside meta outside changelogs (`grep -rn --exclude=CHANGELOG.md`). |
 
 ## Tasks
 
@@ -80,10 +85,96 @@ CI runs the full no-torrent suite.
    (`git worktree add ../proxy-ttv-257-impl <test-sha>`): design §5 A3 check
    first, then §4.1–§4.9 in order, one commit per step, each passing the
    pass/fail command; removes each `todo` it makes pass.
-4. [ ] Reviewer: one reviewer, every lens; design §4 against the diff; no new
-   dependency expected (A03).
-5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), Home Assistant field
+4. [x] Reviewer: one reviewer, every lens; design §4 against the diff; no new
+   dependency expected (A03). Round 1 on head de76421b: request changes
+   (torrent-tv/proxy#115).
+5. [x] Planner: amendment after review round 1 (design §4.2.3, §4.4.1,
+   §4.4.4, §4.6 stages 3–5, §4.7.4.2–5, §4.9, §5 A6, §6 L4–L5; the scenarios
+   added to the spec; the server section below).
+6. [ ] Test writer, round 2 (skill `writing-tests`): tests for the scenarios
+   the amendment added or changed, marked `{ todo: '<AC id>' }` and shown to
+   fail at the PR head for their AC's reason; the fixtures that state
+   `heldBytes`, `heldInputs` bytes or `resources.memory.{allowedBytes, heldBytes}`
+   (`support/request-demand.js` `withResourceFacts`, `support/run-facts.js`,
+   `helpers/admitted-input.js`, `support/viewer-forecast.js`) state a ledger and
+   holds instead, with the same figures; scheduler tests give a stub memory
+   rule; `support/whole-film-forecast.js:322`, `:342` still name
+   `encode-rate-unavailable` and follow the forecast. The test plan gains the
+   rows of the new scenarios, and its rows that name `heldBytes` are restated
+   with holds. Commit
+   `test(forecast): AC-1 AC-2 AC-3 AC-4 one owner of encoder-input memory #ttv-257`.
+7. [ ] Implementer, round 2, on `ttv-257-pr` from the round-2 test commit:
+   design §4.2.3 (ledger, hold ids, `claimOf`, the store on the ledger's
+   functions), then §4.4 items 1, 3, 4, §4.6 stages 3–5 and item 5
+   (`SAME_TIME`), §4.7.4 items 2–5, §4.9; one commit per step, each passing
+   the pass/fail command.
+8. [ ] Reviewer, round 2: the round-1 findings against the new head.
+9. [ ] Merge, release (rule 10 of meta `AGENTS.md`), Home Assistant field
    check of design §4.8, result on the issue.
+10. [ ] Server: viewer text of the forecast's reasons (section below), after
+    the add-on release that carries this proxy.
+
+## Server: viewer text of the forecast's reasons
+
+The waiting screen shows `unavailable.get(readinessReason)`, the reason the
+proxy's forecast names, or "Required playback measurements are unavailable"
+for a reason it does not map (`torrent-tv/server`
+`public/domain/waiting-text.js:265–286` at origin/main 69bb619). This change
+removes `encode-rate-unavailable` from the proxy (design §4.7.1) and adds
+resource reasons, so the server changes with it (meta `AGENTS.md` Process
+rule 3). It merges after the add-on release that carries this proxy (Process
+rule 3: a server change needing a new proxy answer merges after it).
+
+Reasons the proxy's forecast names after this change that the map does not
+map (origin/main 69bb619), with the code that names each (PR head de76421b and
+this amendment). The texts are proposed product wording, in the style of the
+map's entries; the owner decides them.
+
+| reason | named by | proposed text |
+|---|---|---|
+| `processor-cost-unavailable` | `resource-schedule.js:302` | This processing configuration has not been measured |
+| `processor-allocation-unavailable` | `resource-schedule.js:278` | This proxy's share of the processor has not been measured |
+| `copy-resource-unavailable` | `resource-schedule.js:261` | The service that copies source data for processing is not known |
+| `copy-service-unavailable` | `resource-schedule.js:270`, `playback-readiness.js:1711`, `:2023`, `:2035`, `:2117` | Copying source data for processing has not been measured |
+| `encoder-memory-unavailable` | `resource-schedule.js:115` | The memory this proxy can give to processing is not known |
+| `encoder-memory-release-unknown` | `resource-schedule.js:225` | Processing waits for memory that other work holds |
+| `encoder-memory-charge-unavailable` | design §4.2.3 item 5 (new) | The memory this track's processing needs is not known yet |
+| `encoder-memory-admission-pending` | `playback-readiness.js:2113` | Processing waits for memory, and how much it needs is not known yet |
+| `resource-facts-unavailable` | `playback-readiness.js:628` | This proxy's processor and memory state is not available |
+| `run-open-unavailable` | `playback-readiness.js:2022`, `:2034`, `:2115` | Starting the media processor has not been measured |
+| `encoder-run-stopped` | `playback-readiness.js:2021` | Media processing for this track is paused |
+| `encoder-input-path-unknown` | `playback-readiness.js:2114` | How this track's source data is read for processing is not known yet |
+| `first-required-media-ranges-unavailable` | `playback-readiness.js:414` | The byte ranges of the first media segments are not available yet |
+| `tail-source-addresses-unavailable` | `playback-readiness.js:1053` | The source byte ranges for the rest of the film are not available yet |
+| `request-demand-unavailable` | `request-demand.js:340` | The player's segment requests have not been reported |
+| `request-demand-invalid` | `request-demand.js:347–414` | The player's segment requests could not be read |
+| `request-demand-inconsistent` | `request-demand.js:452`, `:470`, `:484`, `:537` | The player's segment requests do not match what was sent |
+| `request-release-unavailable` | `request-demand.js:389`, `:403`, `:427`, `:433`, `:461` | When the player asks for its next segments is not known yet |
+| `playlist-release-unavailable` | `request-demand.js:450` | The size of the player's next playlist is not known yet |
+| `init-size-unavailable` | `request-demand.js:478` | The size of a track's initialization segment is not known yet |
+| `competing-demand-size-unavailable` | `request-demand.js:535` | The size of other data sent to the player is not known yet |
+
+The request-demand, media-range, tail-address, run and copy-service reasons
+are named on proxy main 1fa52423 already; the resource and memory reasons are
+new with this change.
+
+1. `public/domain/waiting-text.js`: remove the entry `encode-rate-unavailable`
+   (`:272`); add one entry per row above.
+2. `test/waiting-text.test.js`: the test at `:5–10` takes
+   `processor-cost-unavailable` in place of `encode-rate-unavailable`, with the
+   same three assertions; one table-driven test asserts, for every row above,
+   that the last line of `formatWaitingText({ readinessReason })` is the row's
+   text, and that `encode-rate-unavailable` now gives "Required playback
+   measurements are unavailable".
+3. A `patch` changeset; one commit
+   `fix(server): say the forecast's processor, copy and memory reasons #ttv-257`,
+   a pull request approved by the reviewer agent, merged after the add-on
+   release that carries this proxy.
+
+Observed, outside this change: `download-schedule-unavailable` (`:274`) is
+named nowhere in the proxy's `services/` or `routes/` at main 1fa52423
+(`git grep`); the server keeps the entry unless the coordinator adds its
+removal here.
 
 ## Test plan
 

@@ -209,7 +209,8 @@ Kinds: `media`, `init`, `playlist`, `probe`, `control`, `other`.
 
 **Release classes** of a media job of stream `s`, segment `k` (the next
 required fragment of the stream not held by the page). `k` per track is the
-first segment the forecast's own held test does not count as held: the one
+first segment, other than one ending within the player's seek tolerance of the
+position, that the forecast's own held test does not count as held: the one
 predicate the schedule loop uses (`playback-readiness.js`, placed
 `segment.ranges` from `mediaRanges` against the widened `heldRanges`, with
 `contains` and `endsWithinPlayerSeekTolerance`), extracted into one function

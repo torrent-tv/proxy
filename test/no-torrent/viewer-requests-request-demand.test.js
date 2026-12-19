@@ -105,7 +105,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText } = {}) {
   return { poll, viewer, readinessLines, session };
 }
 
-test("the page's report and the proxy's retained init reach the forecast: the demand names both", { todo: "AC-3" }, async t => {
+test("the page's report and the proxy's retained init reach the forecast: the demand names both", async t => {
   const { poll } = scenario(t, { demand: released() });
   const readiness = await poll();
   assert.notEqual(readiness.reason, "request-demand-unavailable");
@@ -114,14 +114,14 @@ test("the page's report and the proxy's retained init reach the forecast: the de
 });
 
 test("a viewer whose page sent no request demand gets a forecast unavailable as request-demand-unavailable",
-  { todo: "AC-3" }, async t => {
+  async t => {
     const { poll } = scenario(t, {});
     const readiness = await poll();
     assert.equal(readiness.reason, "request-demand-unavailable");
     assert.equal(readiness.delaySeconds, null);
   });
 
-test("an output whose init does not exist yet reaches the forecast as an init of unknown size", { todo: "AC-3" }, async t => {
+test("an output whose init does not exist yet reaches the forecast as an init of unknown size", async t => {
   const { poll, session } = scenario(t, { demand: released(), init: null });
   const readiness = await poll();
   assert.equal(readiness.reason, "init-size-unavailable");
@@ -131,7 +131,7 @@ test("an output whose init does not exist yet reaches the forecast as an init of
 });
 
 test("the bytes of the output's playlist reach the forecast: a playlist of 125 000 000 bytes (10 s on a 100 Mbps link) holds the first fragment behind it",
-  { todo: "AC-3" }, async t => {
+  async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
     const deliveredAt = async playlistText => {
@@ -146,7 +146,7 @@ test("the bytes of the output's playlist reach the forecast: a playlist of 125 0
   });
 
 test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",
-  { todo: "AC-L" }, async t => {
+  async t => {
     const { poll, viewer, readinessLines } = scenario(t, { demand: released(1) });
     await poll();
     assert.equal(readinessLines().length, 1);

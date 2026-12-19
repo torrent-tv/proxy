@@ -31,7 +31,7 @@ async function schedule(jobs) {
 const delivered = (byId, id) => byId[id].deliveryAt;
 
 test("a ready audio fragment is delivered before a video fragment that is not produced yet, and both complete at 11 s",
-  { todo: "AC-1" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("audio", { stream: "audio", order: 0, readyAt: 1 }),
       job("video", { stream: "video", order: 1, readyAt: 10 })
@@ -41,7 +41,7 @@ test("a ready audio fragment is delivered before a video fragment that is not pr
     assert.equal(Math.max(byId.audio.completionAt, byId.video.completionAt), 11);
   });
 
-test("a request released after production delays only its own transfer", { todo: "AC-1" }, async () => {
+test("a request released after production delays only its own transfer", async () => {
   const { byId } = await schedule([
     job("audio", { stream: "audio", order: 0, readyAt: 1 }),
     job("video", { stream: "video", order: 1, readyAt: 10, release: { kind: "released", at: 10.5 } })
@@ -50,7 +50,7 @@ test("a request released after production delays only its own transfer", { todo:
   assert.equal(delivered(byId, "video"), 11.5);
 });
 
-test("the page's processing queue still serialises measured fragments of both streams", { todo: "AC-1" }, async () => {
+test("the page's processing queue still serialises measured fragments of both streams", async () => {
   const { byId, pageFreeAt } = await schedule([
     job("a", { stream: "audio", order: 0, measured: true, browserSeconds: 2 }),
     job("v", { stream: "video", order: 1, measured: true, browserSeconds: 2 })
@@ -89,7 +89,7 @@ function generatedJobs(random) {
 }
 
 test("over generated job sets the link serves by eligibility, never overlaps, never starts early and never idles",
-  { todo: "AC-1" }, async () => {
+  async () => {
     const random = seeded(259);
     for (let round = 0; round < 200; round += 1) {
       const jobs = generatedJobs(random);
@@ -123,7 +123,7 @@ test("over generated job sets the link serves by eligibility, never overlaps, ne
   });
 
 test("a video fragment produced at 0 s but released at 5 s leaves the link to the audio and is delivered at 6 s",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("video", { stream: "video", order: 0, readyAt: 0, release: { kind: "released", at: 5 } }),
       job("audio", { stream: "audio", order: 1, readyAt: 0.5, release: { kind: "released", at: -1 } })
@@ -133,7 +133,7 @@ test("a video fragment produced at 0 s but released at 5 s leaves the link to th
   });
 
 test("one request is open per stream: the second video fragment starts after the first, behind the audio",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("video-1", { stream: "video", order: 0, release: { kind: "released", at: -1 } }),
       job("video-2", { stream: "video", order: 1, release: { kind: "chained", after: "video-1" } }),
@@ -146,7 +146,7 @@ test("one request is open per stream: the second video fragment starts after the
   });
 
 test("a job released after the link frees does not hold the link: a later-ready, released job goes first",
-  { todo: "AC-2" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("late-release", { stream: "video", order: 0, release: { kind: "released", at: 20 } }),
       job("other", { stream: "audio", order: 1, readyAt: 3, release: { kind: "released", at: 0 } })
@@ -156,7 +156,7 @@ test("a job released after the link frees does not hold the link: a later-ready,
   });
 
 test("an init written at the run's opening is delivered at 6 s, its fragment at 9 s, complete at 9 s",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("init", { kind: "init", stream: null, order: 0, readyAt: 5 }),
       job("fragment", { order: 1, readyAt: 8, completeAfter: ["init"] })
@@ -167,7 +167,7 @@ test("an init written at the run's opening is delivered at 6 s, its fragment at 
   });
 
 test("an init readable at 8 s does not serialise the fragment ready at 5 s: fragment 6 s, init 9 s, complete 9 s",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("init", { kind: "init", stream: null, order: 0, readyAt: 8 }),
       job("fragment", { order: 1, readyAt: 5, completeAfter: ["init"] })
@@ -178,7 +178,7 @@ test("an init readable at 8 s does not serialise the fragment ready at 5 s: frag
   });
 
 test("an init lifted from the first piece shares the link with its fragment, the init first: 9 s and 10 s",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("init", { kind: "init", stream: null, order: 0, readyAt: 8 }),
       job("fragment", { order: 1, readyAt: 8, completeAfter: ["init"] })
@@ -188,7 +188,7 @@ test("an init lifted from the first piece shares the link with its fragment, the
     assert.equal(byId.fragment.completionAt, 10);
   });
 
-test("a fragment waits for the playlist it depends on: playlist 1 s, fragment 2 s", { todo: "AC-3" }, async () => {
+test("a fragment waits for the playlist it depends on: playlist 1 s, fragment 2 s", async () => {
   const { byId } = await schedule([
     job("playlist", { kind: "playlist", stream: null, order: 0, release: { kind: "released", at: -0.5 } }),
     job("fragment", { order: 1, after: ["playlist"], release: { kind: "dependency", after: "playlist" } })
@@ -198,7 +198,7 @@ test("a fragment waits for the playlist it depends on: playlist 1 s, fragment 2 
 });
 
 test("a fragment that depends on a playlist is not served before the playlist completes, even when the link is idle",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("playlist", { kind: "playlist", stream: null, order: 0, readyAt: 4, release: { kind: "released", at: -1 } }),
       job("fragment", { order: 1, readyAt: 0, after: ["playlist"], release: { kind: "dependency", after: "playlist" } })
@@ -208,7 +208,7 @@ test("a fragment that depends on a playlist is not served before the playlist co
   });
 
 test("a job released as a dependency of another job waits for that job's completion",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("playlist", { kind: "playlist", stream: null, order: 0, readyAt: 4, release: { kind: "released", at: -1 } }),
       job("fragment", { stream: "audio", order: 1, readyAt: 0, release: { kind: "dependency", after: "playlist" } })
@@ -217,7 +217,7 @@ test("a job released as a dependency of another job waits for that job's complet
     assert.equal(delivered(byId, "fragment"), 6);
   });
 
-test("a probe in flight takes the link before the fragment: probe 1 s, fragment 2 s", { todo: "AC-3" }, async () => {
+test("a probe in flight takes the link before the fragment: probe 1 s, fragment 2 s", async () => {
   const { byId } = await schedule([
     job("probe", { kind: "probe", stream: null, order: 0, release: { kind: "released", at: -1.5 } }),
     job("fragment", { order: 1, release: { kind: "released", at: -1 } })
@@ -227,7 +227,7 @@ test("a probe in flight takes the link before the fragment: probe 1 s, fragment 
 });
 
 test("a control request on the second channel shares the capacity: probe 1 s, control 2 s, fragment 3 s",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("probe", { kind: "probe", stream: null, order: 0, link: "media", release: { kind: "released", at: -1.5 } }),
       job("control", { kind: "control", stream: null, order: 1, link: "control", release: { kind: "released", at: -1.2 } }),
@@ -239,7 +239,7 @@ test("a control request on the second channel shares the capacity: probe 1 s, co
   });
 
 test("a job that depends on itself, on an unknown job or in a cycle is a programming error and throws",
-  { todo: "AC-3" }, async () => {
+  async () => {
     const scheduleLink = await loadScheduleLink();
     assert.throws(() => scheduleLink([job("a", { after: ["a"] })], LINK_80_BPS));
     assert.throws(() => scheduleLink([job("a", { after: ["missing"] })], LINK_80_BPS));
@@ -249,7 +249,7 @@ test("a job that depends on itself, on an unknown job or in a cycle is a program
   });
 
 test("an audio tail is chained after its own near fragment, not after the video's: 1, 3, 11, 13 s",
-  { todo: "AC-4" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("audio-near", { stream: "audio", order: 0, readyAt: 0 }),
       job("video-near", { stream: "video", order: 1, readyAt: 10 }),
@@ -265,7 +265,7 @@ test("an audio tail is chained after its own near fragment, not after the video'
   });
 
 test("across the near and tail boundary a stream's jobs start in order, each after the previous is complete",
-  { todo: "AC-4" }, async () => {
+  async () => {
     const { byId } = await schedule([
       job("near-1", { order: 0, readyAt: 2 }),
       job("near-2", { order: 1, release: { kind: "chained", after: "near-1" } }),

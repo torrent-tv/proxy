@@ -101,6 +101,38 @@ for the page and is named `browser-processing-unmeasured`; the result's
 `browserProcessing` states each track's own sample count and the page's rate, or
 that reason.
 
+The viewer's link is one machine with release dates and precedence
+(`services/viewer/link-schedule.js`): whenever it is free it serves the job
+with the earliest eligibility (the latest of its production readiness, the
+page's release of its request, the completion of the jobs it must follow and
+the completion of the previous job of its stream), and it does not idle while a
+job is eligible. A job is link work only once the page has released its request
+(`requestDemand` of the net report, `browser-proxy-contract.md`): the stream has
+at most one media request open and asks for the next only after the previous is
+buffered and only below the forward limit hls.js gates on. Production being
+ready is not a release, so a ready audio fragment is served before a video
+fragment that is still being made, and a request released later than its
+production is served from its release. The jobs of one viewer share one link
+whichever channel they left on: the stream's init (readable when the proxy
+keeps it, when the run opens or when its first piece is made, and shared with
+its fragment rather than before it), the playlist a stream waits for, an open
+link probe, control request or other request (sized by its path or by the
+newest completed request of its route). The tail up to
+`position + forwardLimitSeconds` is chained per stream after that stream's last
+near fragment on the same schedule; the tail beyond it, a stream idle at the
+limit and a stream with no release fact are not scheduled as released: they are
+priced after the schedule's last delivery and named in `demand.futureDemand`,
+and the future control traffic in `demand.unmodeled`. What the page did not
+report is never zero: no `requestDemand` or one the page says it lacks makes the
+forecast unavailable (`request-demand-unavailable`), as do a contradictory
+capture (`request-demand-invalid`), more bytes received than the fragment holds
+(`request-demand-inconsistent`), a stream with no release fact
+(`request-release-unavailable`, naming the track, state and segment), an init or
+a competing request of unknown size (`init-size-unavailable`,
+`competing-demand-size-unavailable`) and a stream waiting for a playlist nobody
+asked for (`playlist-release-unavailable`). The result's `demand` says what it
+used and the readiness line carries it, rewritten when the demand changes.
+
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow
 service adds startup wait when prepared media cannot cover the estimated work.

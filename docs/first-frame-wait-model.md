@@ -376,7 +376,8 @@ orchestration. The torrent runs in one worker thread
    W10 first, then the measured rate); the start of a new run and its open
    cost; per-track processing at the track's measured rate, tracks in
    parallel and each serial in itself, a segment starting only when its whole
-   input is held; delivery on one link queue (`transferFinish`); and the
+   input is held; delivery on one link schedule (`link-schedule.js`: the earliest eligible job, a job eligible only once the page's
+   `requestDemand` says it released the request); and the
    page's processing of each fragment, one service for both tracks. Its rate
    is the length of the union of the B8 parse spans and the B12 append
    execute spans (in every SourceBuffer, after the fragment's load ended) of
@@ -393,8 +394,9 @@ orchestration. The torrent runs in one worker thread
    track's. A track's next transfer starts only when its previous fragment is
    processed; the link serves the other track meanwhile. A track with no
    usable fragment of its own is charged nothing, does not wait for the
-   queue, and is named `browser-processing-unmeasured`. The single link queue is the
-   calculation's assumption about R5.m, not an established property of it. The delay is the largest
+   queue, and is named `browser-processing-unmeasured`. The single link (one `linkId` for the media and the control connection) is the
+   calculation's assumption about R5.m and R5.c, not an established property of them: the capacity of R5.n is
+   measured only for R5.m. The delay is the largest
    lateness of a production or delivery against the media already ahead of
    it, over the near window and the tail to the end of the film.
 3. It returns a reason instead of a number while an input is missing:
@@ -1610,7 +1612,11 @@ Against proxy `7b646fe` (review 6285126911):
    event; P8's breakdown line and the proxy's `[net-debug] sent` line are
    added.
 7. R5 is split into the media and control connections; the single link queue
-   is stated as the calculation's assumption.
+   is stated as the calculation's assumption. Since torrent-tv/meta#259 the queue
+   is a schedule with release dates: a fragment is link work from the page's
+   release of its request, an init, a playlist, a probe and a control request
+   are jobs on the same link, and a ready soundtrack is served before a video
+   fragment that is not released or not made (replay 4 above, 11 seconds).
 8. `firstRequiredSegmentsSeconds` is defined as the code computes it.
 9. The keyframe index states its missing bytes through
    `onReadResult` → `downloadMaps.metadata`; the earlier open question is

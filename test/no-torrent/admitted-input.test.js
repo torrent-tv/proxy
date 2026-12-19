@@ -234,7 +234,7 @@ test("a packet input of another file with the same ranges is another input (torr
   for (const input of [first, filed, sourced]) input.release();
 });
 
-test("an admitted packets input names the hold of the reservation it was made under", { todo: "AC-2" }, async () => {
+test("an admitted packets input names the hold of the reservation it was made under", async () => {
   const release = Object.assign(() => {}, { hold: "hold:3" });
   const admitted = await admitInput({ matroskaIdOf, sources: [structuredClone(source)], reserve: () => release,
     readRanges: async () => [Buffer.from("ab"), Buffer.from("cd")] });

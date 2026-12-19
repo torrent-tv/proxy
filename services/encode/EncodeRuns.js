@@ -1447,9 +1447,9 @@ export class EncodeRuns {
       // Only an input already prepared is appended, and the one after it is
       // begun at once (`next-packet-input.js`). The inputs it holds, the one
       // being written and the one ahead, are what the start forecast reads as
-      // its memory, each by its piece (torrent-tv/meta#257).
+      // its memory, each by its piece and the hold that names it in the memory ledger (torrent-tv/meta#257).
       const held = new Map();
-      run.heldInputs = () => [...held].map(([input, piece]) => ({ piece, bytes: input.bytes }));
+      run.heldInputs = () => [...held].map(([input, piece]) => ({ piece, hold: input.hold ?? null }));
       const following = nextPacketInputs({ take: index => heldBy(held, this.#host.encodeInputs.take(session, index, index), index),
         canAppend, first: nextIndex, last: ordered?.to ?? startIndex });
       void writeAdmittedInput(heldBy(held, admittedInput, startIndex), run.process.stdin, {

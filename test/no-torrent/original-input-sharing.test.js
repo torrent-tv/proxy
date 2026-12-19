@@ -191,7 +191,7 @@ test("budget admission and copy-rate learning distinguish shared memory from ful
 });
 
 // Hold ids (torrent-tv/meta#257, design 4.2.3, item 2): each lease of the store names itself, and an admitted original input names the hold that made it.
-test("each lease names itself, a different name for each acquisition", { todo: "AC-2" }, () => {
+test("each lease names itself, a different name for each acquisition", () => {
   const store = new OriginalInputStore();
   const first = store.acquire([source([[0, 9]], [])], 100, { readRanges: reader });
   const next = store.acquire([source([[0, 9]], [])], 100, { readRanges: reader });
@@ -202,7 +202,7 @@ test("each lease names itself, a different name for each acquisition", { todo: "
   next.release();
 });
 
-test("an original input admitted on storage names its lease as its hold", { todo: "AC-2" }, async () => {
+test("an original input admitted on storage names its lease as its hold", async () => {
   const store = new OriginalInputStore();
   const candidate = source([[0, 9], [100, 199]]);
   const storage = store.acquire([candidate], 10_000, { readRanges: reader });
@@ -213,14 +213,14 @@ test("an original input admitted on storage names its lease as its hold", { todo
   input.release();
 });
 
-test("an original input admitted on a reservation names the hold of its release", { todo: "AC-2" }, async () => {
+test("an original input admitted on a reservation names the hold of its release", async () => {
   const release = Object.assign(() => {}, { hold: "hold:7" });
   const input = await admitOriginalInput({ sources: [source([[0, 9]], null)], reserve: async () => release, readRanges: reader });
   assert.equal(input.hold, "hold:7");
   input.release();
 });
 
-test("two inputs sharing the same ranges hold under two names: the second's release alone frees what both pinned", { todo: "AC-2" }, async () => {
+test("two inputs sharing the same ranges hold under two names: the second's release alone frees what both pinned", async () => {
   const store = new OriginalInputStore();
   const first = await admit(store, source([[0, 9]], []));
   const next = await admit(store, source([[0, 9]], []));

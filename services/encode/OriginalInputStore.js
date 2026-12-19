@@ -1,18 +1,49 @@
-/** Copied, admitted file ranges shared by live inputs and HTTP responses. */
+import { keptUnpinned, missingRanges, partsOfRange, partsToTrim } from "./memory-ledger.js";
+
+/**
+ * The pin of a part that no hold names: an admission's `protect` while its
+ * budget is revised, and a pinned answer of `slices`.
+ */
+const TRANSIENT = "transient";
+
+/**
+ * Copied, admitted file ranges shared by live inputs and HTTP responses. Each
+ * part keeps the pins that hold it, by the id of the lease that pinned it
+ * (`lease:<n>`) or `transient`, so its memory can be stated as a ledger
+ * (`memory-ledger.js`), whose rule is this store's.
+ */
 export class OriginalInputStore {
   #files = new Map();
   #owners = new Map();
   #parts = new Set();
+  #leases = 0;
   #changed;
 
   constructor({ changed = () => {} } = {}) { this.#changed = changed; }
 
   get bytes() { return [...this.#parts].reduce((sum, part) => sum + (part.charged ? sizeOf(part) : 0), 0); }
-  get required() { return [...this.#parts].reduce((sum, part) => sum + (part.charged && (part.refs || part.loading) ? sizeOf(part) : 0), 0); }
+  get required() { return [...this.#parts].reduce((sum, part) => sum + (part.charged && (part.pins.length || part.loading) ? sizeOf(part) : 0), 0); }
+
+  /**
+   * Every charged part, in the order a trim walks them, as the memory ledger
+   * states it: its file (`<sourceKey>:<fileIndex>`), its inclusive bytes, and
+   * the pins that hold it.
+   *
+   * @returns {import("./memory-ledger.js").LedgerPart[]}
+   */
+  ledgerParts() {
+    return [...this.#parts].map(part => ({ file: part.file.name, first: part.start, last: part.end, common: part.common,
+      loading: part.loading, pins: [...part.pins] }));
+  }
+
+  /** The files with at least one owner, as the memory ledger names them. @returns {string[]} */
+  ownedFiles() {
+    return [...this.#files.values()].filter(file => file.owners.size > 0).map(file => file.name);
+  }
 
   #file(source) {
     const key = JSON.stringify([source.sourceKey, source.fileIndex]);
-    if (!this.#files.has(key)) this.#files.set(key, { key, parts: [], owners: new Set() });
+    if (!this.#files.has(key)) this.#files.set(key, { key, name: `${source.sourceKey}:${source.fileIndex}`, parts: [], owners: new Set() });
     return this.#files.get(key);
   }
 
@@ -38,13 +69,9 @@ export class OriginalInputStore {
 
   /** Unused common bytes are wanted, never required, and can leave for room. */
   trim(limit) {
-    let bytes = this.bytes;
-    for (const part of this.#parts) {
-      if (bytes <= limit) break;
-      if (part.refs || part.loading) continue;
-      bytes -= part.charged ? sizeOf(part) : 0;
-      this.#discard(part);
-    }
+    const discarded = partsToTrim(this.#parts, limit,
+      { bytesOf: part => part.charged ? sizeOf(part) : 0, inUse: part => part.pins.length > 0 || part.loading });
+    for (const part of discarded) this.#discard(part);
   }
 
   #prune(file) {
@@ -63,17 +90,25 @@ export class OriginalInputStore {
   }
 
   #discardUnused(part) {
-    if (part.refs || part.loading) return;
-    if (!part.failed && part.buffer && part.common && part.file.owners.size) return;
+    if (part.pins.length) return;
+    if (keptUnpinned({ loading: part.loading, common: part.common, whole: !part.failed && Boolean(part.buffer),
+      owned: part.file.owners.size > 0 })) return;
     this.#discard(part);
   }
 
-  #unpin(parts) {
+  #pin(parts, pin) {
+    for (const part of parts) part.pins.push(pin);
+  }
+
+  #unpin(parts, pin) {
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      for (const part of parts) { part.refs--; this.#discardUnused(part); }
+      for (const part of parts) {
+        part.pins.splice(part.pins.indexOf(pin), 1);
+        this.#discardUnused(part);
+      }
     };
   }
 
@@ -85,8 +120,8 @@ export class OriginalInputStore {
         if (source.input.ranges.some(([start, end]) => start <= part.end && end >= part.start)) parts.add(part);
       }
     }
-    for (const part of parts) part.refs++;
-    return this.#unpin(parts);
+    this.#pin(parts, TRANSIENT);
+    return this.#unpin(parts, TRANSIENT);
   }
 
   available(source) {
@@ -95,20 +130,7 @@ export class OriginalInputStore {
   }
 
   #missing(source) {
-    const file = this.#file(source);
-    const missing = [];
-    for (const [start, end] of source.input.ranges) {
-      let at = start;
-      for (const part of file.parts) {
-        if (part.end < at || part.failed) continue;
-        if (part.start > end) break;
-        if (at < part.start) missing.push([at, Math.min(end, part.start - 1)]);
-        at = Math.max(at, part.end + 1);
-        if (at > end) break;
-      }
-      if (at <= end) missing.push([at, end]);
-    }
-    return missing;
+    return missingRanges(source.input.ranges, this.#file(source).parts.filter(part => !part.failed).map(part => [part.start, part.end]));
   }
 
   bytesNeeded(sources) { return sources.reduce((sum, source) => sum + this.#missing(source).reduce((n, [start, end]) => n + end - start + 1, 0), 0); }
@@ -117,6 +139,8 @@ export class OriginalInputStore {
   acquire(sources, room, { readRanges, now = Date.now }) {
     const additionalBytes = this.bytesNeeded(sources);
     if (additionalBytes > room) return null;
+    this.#leases += 1;
+    const id = `lease:${this.#leases}`;
     const parts = new Set();
     const owned = new Set();
     const stats = { copiedBytes: 0, sharedBytes: 0, copyMs: 0 };
@@ -124,16 +148,8 @@ export class OriginalInputStore {
       const file = this.#file(source);
       for (const [start, end] of this.#missing(source)) {
         // A common prefix must never retain the rest of a large media buffer.
-        const cuts = new Set([start, end + 1]);
-        for (const [first, last] of source.input.commonRanges ?? []) {
-          if (first > start && first <= end) cuts.add(first);
-          if (last >= start && last < end) cuts.add(last + 1);
-        }
-        const offsets = [...cuts].sort((a, b) => a - b);
-        for (let i = 1; i < offsets.length; i++) {
-          const first = offsets[i - 1], last = offsets[i] - 1;
-          const part = { file, source, start: first, end: last, refs: 0, charged: true,
-            common: (source.input.commonRanges ?? []).some(([a, b]) => a <= first && b >= last),
+        for (const { first, last, common } of partsOfRange(start, end, source.input.commonRanges ?? [])) {
+          const part = { file, source, start: first, end: last, pins: [], charged: true, common,
             buffer: null, loading: false, failed: false, promise: null, ensure: null };
           file.parts.push(part);
           this.#parts.add(part);
@@ -150,9 +166,9 @@ export class OriginalInputStore {
         }
       }
     }
-    for (const part of parts) part.refs++;
+    this.#pin(parts, id);
     let released = false;
-    const unpin = this.#unpin(parts);
+    const unpin = this.#unpin(parts, id);
     const copy = async (source, ranges) => {
       const selected = [...parts].filter(part => part.file.key === JSON.stringify([source.sourceKey, source.fileIndex]) &&
         ranges.some(([start, end]) => start <= part.end && end >= part.start));
@@ -189,6 +205,8 @@ export class OriginalInputStore {
     };
     for (const part of owned) part.ensure = () => copy(part.source, [[part.start, part.end]]);
     return {
+      // The hold this lease is named by in the memory ledger.
+      id,
       stats, additionalBytes,
       copy,
       endOf(source, start) {
@@ -204,11 +222,12 @@ export class OriginalInputStore {
         if (selected.some(part => !part.buffer || part.failed)) return null;
         const buffers = selected.map(part => part.buffer.subarray(Math.max(start, part.start) - part.start, Math.min(end, part.end) - part.start + 1));
         if (buffers.reduce((sum, buffer) => sum + buffer.length, 0) !== end - start + 1) return null;
-        if (pin) for (const part of selected) part.refs++;
+        if (pin) this.pinParts(selected);
         return { buffers, release: pin ? this.releaseParts(selected) : () => {} };
       },
       // Bound separately because slices' `this` is the lease, not the store.
-      releaseParts: selected => this.#unpin(selected),
+      pinParts: selected => this.#pin(selected, TRANSIENT),
+      releaseParts: selected => this.#unpin(selected, TRANSIENT),
       release() { if (!released) { released = true; unpin(); } }
     };
   }

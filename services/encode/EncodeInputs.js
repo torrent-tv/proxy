@@ -2,8 +2,10 @@ import { unionInclusive } from "../../utils/byte-ranges.js";
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { medianOf } from "../../utils/median.js";
 import { admitInput } from "./AdmittedInput.js";
+import { admitClaim, releaseHold } from "./memory-ledger.js";
 import { admitOriginalInput, copySplitOf, originalInputBytes } from "./OriginalInput.js";
 import { OriginalInputStore } from "./OriginalInputStore.js";
+import { pcmNormalization } from "./pcm-normalization.js";
 
 /**
  * How many recent readings a learned figure here is taken from: long enough
@@ -33,17 +35,24 @@ export class EncodeInputs {
   #original = new WeakMap();
   /**
    * What an output's last resolved input is made of, for the start forecast:
-   * its path and, for a copied original file, the ranges its container states
-   * of its layout, per source (`copySplitAt`).
+   * its path; for a copied original file, the ranges its container states of
+   * its layout, per source (`copySplitAt`, null where any source states none,
+   * and `sourceCommon`, each source's or null), and the sources opened whole
+   * from disk; for packets, whether a track's packets are converted
+   * (`pcmNormalized`), which makes the input's bytes unknown before it is
+   * resolved.
    *
-   * @type {WeakMap<object, { path: string, commonRanges: Map<string, Array<[number, number]>> | null }>}
+   * @type {WeakMap<object, { path: string, commonRanges: Map<string, Array<[number, number]>> | null,
+   *   sourceCommon: Map<string, Array<[number, number]> | null>, diskSources: Set<string>, pcmNormalized: boolean }>}
    */
   #terms = new WeakMap();
   #revision = 0;
   /** Output → how long its last input took to be ready, ms. @type {WeakMap<object, number>} */
   #preparedIn = new WeakMap();
   #memoryRevision = 0;
-  #held = 0;
+  /** Every whole reservation `#hold` made, by its hold id (`hold:<n>`): the memory ledger's `wholes`. */
+  #wholes = new Map();
+  #holds = 0;
   #shared = new OriginalInputStore({ changed: () => queueMicrotask(() => this.memoryChanged()) });
   #allowed = 0;
   /** What each preparing request asks of memory: all it would use, and the least it can run with. */
@@ -160,10 +169,13 @@ export class EncodeInputs {
     }
   }
 
-  held() { return this.#held + this.#shared.bytes; }
+  /** The bytes of every whole reservation. */
+  #wholeBytes() { return [...this.#wholes.values()].reduce((sum, bytes) => sum + bytes, 0); }
+
+  held() { return this.#wholeBytes() + this.#shared.bytes; }
   wanted() { return this.held() + [...this.#wanted.values()].reduce((sum, asked) => sum + asked.wanted, 0); }
   required() {
-    let bytes = this.#held + this.#shared.required;
+    let bytes = this.#wholeBytes() + this.#shared.required;
     for (const [key, asked] of this.#wanted) {
       // The encode plan already chose this finite input. Its least runnable
       // part must fit before production can advance, even when playback has
@@ -177,7 +189,7 @@ export class EncodeInputs {
   allow(bytes) {
     const changed = this.#allowed !== Math.max(0, bytes);
     this.#allowed = Math.max(0, bytes);
-    this.#shared.trim(this.#allowed - this.#held);
+    this.#shared.trim(this.#allowed - this.#wholeBytes());
     if (changed) this.memoryChanged();
   }
 
@@ -240,11 +252,15 @@ export class EncodeInputs {
    * @returns {{ path: "packets" | "original-copy" | "original-file" | null,
    *   copySplitAt: (stretch: Array<{ sourceId: string, first: number, last: number }>) => object | null,
    *   copyBytesPerSecond: number | null, copyResource: string, stretchBytes: number | null,
-   *   prepared: Array<{ from: number, to: number | null, copyRemainingMs: number | null, heldBytes: number | null }>,
+   *   claimOf: (stretch: Array<{ sourceId: string, first: number, last: number }>, sourceBytes: number) =>
+   *     import("./memory-ledger.js").MemoryClaim | { unavailable: string },
+   *   prepared: Array<{ from: number, to: number | null, copyRemainingMs: number | null, hold: string | null }>,
    *   pendingMemory: Array<{ from: number, to: number, minimumBytes: number | null }> }}
    *   `copyBytesPerSecond` is the copy service's capacity, `copyResource` the
-   *   service the copies are made on; `heldBytes` what a prepared stretch holds
-   *   and `minimumBytes` the least a request refused for memory could run on.
+   *   service the copies are made on; `claimOf` what a run over a stretch would
+   *   claim of memory; `hold` the name of a prepared stretch's memory in the
+   *   ledger (`memoryOf`) and `minimumBytes` the least a request refused for
+   *   memory could run on.
    */
   admissionOf(output) {
     const terms = this.#terms.get(output);
@@ -258,22 +274,31 @@ export class EncodeInputs {
         minimumBytes: this.#wanted.get(request.key)?.required ?? null });
       // A packets input has no end: the run that takes it reads packets on from `from`.
       else if (result?.kind === "result") prepared.push({ from: result.from, to: result.original === true ? result.to : null,
-        copyRemainingMs: copyRemainingMs(result, rate, this.#now()), heldBytes: result.bytes ?? null });
+        copyRemainingMs: copyRemainingMs(result, rate, this.#now()), hold: result.hold ?? null });
     }
     return { path: terms?.path ?? null, copySplitAt: stretch => this.copySplitAt(output, stretch),
+      claimOf: (stretch, sourceBytes) => claimOf(terms, stretch, sourceBytes),
       copyBytesPerSecond: rate === null ? null : rate * 1000, copyResource: COPY_SERVICE,
       stretchBytes: this.targetInputBytes(output), prepared, pendingMemory };
   }
 
   /**
-   * What encoder inputs may hold and hold now, for the start forecast's memory
-   * admission: the allowance and the bytes held, shared bytes included
-   * (`held()`). Read-only, like `admissionOf`.
+   * The memory of encoder inputs as a plain ledger, and the rule over it that
+   * answers what an admission is charged and what a hold frees
+   * (`memory-ledger.js`): the allowance, the policy's capacity, every whole
+   * reservation by its hold, every part of the shared store with the holds that
+   * pin it, and the files with an owner. The start forecast schedules its runs
+   * on it and adds no byte of its own (torrent-tv/meta#257). Read-only, like
+   * `admissionOf`.
    *
-   * @returns {{ allowedBytes: number, heldBytes: number }}
+   * @returns {{ ledger: import("./memory-ledger.js").MemoryLedger, admit: typeof admitClaim, release: typeof releaseHold }}
    */
   memoryOf() {
-    return { allowedBytes: this.#allowed, heldBytes: this.held() };
+    const capacity = this.#capacity();
+    return { ledger: { allowedBytes: this.#allowed, capacityBytes: Number.isFinite(capacity) ? capacity : null,
+      wholes: [...this.#wholes].map(([hold, bytes]) => ({ hold, bytes })),
+      parts: this.#shared.ledgerParts(), ownedFiles: this.#shared.ownedFiles() },
+    admit: admitClaim, release: releaseHold };
   }
 
   /**
@@ -585,7 +610,9 @@ export class EncodeInputs {
       if (resolved.kind === "result") {
         const original = resolved.sources?.every(source => source.input.original === true) === true;
         this.#original.set(request.output, original);
-        if (!original) this.#terms.set(request.output, { path: "packets", commonRanges: null });
+        if (!original) this.#terms.set(request.output, { path: "packets", commonRanges: null, sourceCommon: new Map(),
+          diskSources: new Set(), pcmNormalized: resolved.sources.some(source =>
+            (source.input.tracks ?? []).some(input => pcmNormalization(input.track))) });
       }
       if (this.#requests.get(request.key) !== request) return;
       let result;
@@ -702,20 +729,27 @@ export class EncodeInputs {
     };
   }
 
-  /** Take `bytes` of the allowance for this request now, or answer null. */
+  /**
+   * Take `bytes` of the allowance for this request now, or answer null. The
+   * release it answers carries the reservation's `hold`, its name in the memory
+   * ledger.
+   */
   #hold(request, bytes) {
     if (this.#requests.get(request.key) !== request) return null;
-    this.#shared.trim(this.#allowed - this.#held - bytes);
+    this.#shared.trim(this.#allowed - this.#wholeBytes() - bytes);
     if (this.#allowed - this.held() < bytes) return null;
     this.#wanted.delete(request.key);
-    this.#held += bytes;
+    this.#holds += 1;
+    const hold = `hold:${this.#holds}`;
+    this.#wholes.set(hold, bytes);
     let released = false;
-    return () => {
+    return Object.assign(() => {
       if (!released) {
-        released = true; this.#held -= bytes;
+        released = true;
+        this.#wholes.delete(hold);
         queueMicrotask(() => this.memoryChanged());
       }
-    };
+    }, { hold });
   }
 
   /**
@@ -980,9 +1014,40 @@ export class EncodeInputs {
  */
 function originalTermsOf(sources, files) {
   const known = sources.every(source => Array.isArray(source.input.commonRanges));
+  const nameOf = source => `${source.sourceKey}:${source.fileIndex}`;
   return { path: sources.every(source => files.has(source.fileIndex)) ? "original-file" : "original-copy",
-    commonRanges: known ? new Map(sources.map(source =>
-      [`${source.sourceKey}:${source.fileIndex}`, source.input.commonRanges])) : null };
+    commonRanges: known ? new Map(sources.map(source => [nameOf(source), source.input.commonRanges])) : null,
+    sourceCommon: new Map(sources.map(source => [nameOf(source),
+      Array.isArray(source.input.commonRanges) ? source.input.commonRanges : null])),
+    diskSources: new Set(sources.filter(source => files.has(source.fileIndex)).map(nameOf)), pcmNormalized: false };
+}
+
+/**
+ * What a run over `stretch` would claim of the memory of encoder inputs, read
+ * from the output's last resolved input: a packets input its piece's source
+ * bytes as one whole reservation; a copied original, per source not opened
+ * from disk, the stretch's range joined with the container's common ranges,
+ * charged by the shared store only where no part holds it. A term that cannot
+ * be stated is named: the converted packets' bytes, a source's common ranges,
+ * or an input not resolved yet.
+ *
+ * @param {ReturnType<typeof originalTermsOf> | { path: "packets" } | undefined} terms
+ * @param {Array<{ sourceId: string, first: number, last: number }>} stretch - Inclusive, per source.
+ * @param {number} sourceBytes - The bytes the stretch's pieces read.
+ * @returns {import("./memory-ledger.js").MemoryClaim | { unavailable: "common-ranges" | "pcm-normalization" | "input-path" }}
+ */
+function claimOf(terms, stretch, sourceBytes) {
+  if (!terms) return { unavailable: "input-path" };
+  if (terms.path === "packets") return terms.pcmNormalized ? { unavailable: "pcm-normalization" } : { kind: "whole", bytes: sourceBytes };
+  const bySource = new Map();
+  for (const { sourceId, first, last } of stretch) {
+    if (terms.diskSources.has(sourceId)) continue;
+    const common = terms.sourceCommon.get(sourceId);
+    if (!Array.isArray(common)) return { unavailable: "common-ranges" };
+    bySource.set(sourceId, [...(bySource.get(sourceId) ?? common), [first, last]]);
+  }
+  return { kind: "shared", files: [...bySource].map(([file, ranges]) => ({ file, ranges: unionInclusive(ranges),
+    commonRanges: terms.sourceCommon.get(file) })) };
 }
 
 /**

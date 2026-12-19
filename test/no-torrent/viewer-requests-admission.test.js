@@ -208,7 +208,7 @@ const reading = (speed, at, scopeOutputs) => ({ speed, at, ...(scopeOutputs === 
   captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
   captureStartedAtMonotonic: at - 20, captureCompletedAtMonotonic: at - 10 });
 
-test("a track's rate is the summary of the newest scoped reading's scope alone, with that scope", { todo: "AC-3" }, () => {
+test("a track's rate is the summary of the newest scoped reading's scope alone, with that scope", () => {
   const alone = reading(2, 100, ["video"]);
   const together = reading(1.28, 200, ["audio", "video"]);
   const unscoped = reading(1.3, 300, null);
@@ -217,7 +217,7 @@ test("a track's rate is the summary of the newest scoped reading's scope alone, 
   assert.deepEqual(rate.scope, { outputs: ["audio", "video"] });
 });
 
-test("readings of the same set stated in another order, or twice, are one scope; a different count of one output is not", { todo: "AC-3" }, () => {
+test("readings of the same set stated in another order, or twice, are one scope; a different count of one output is not", () => {
   const first = reading(1.2, 100, ["audio", "video"]);
   const reordered = reading(1.4, 200, ["video", "audio"]);
   const doubled = reading(3, 150, ["video", "video", "audio"]);
@@ -226,7 +226,7 @@ test("readings of the same set stated in another order, or twice, are one scope;
   assert.deepEqual([...rate.scope.outputs].sort(), ["audio", "video"]);
 });
 
-test("a track whose readings have no scope has no measured rate: the projected seed, and no scope", { todo: "AC-3" }, () => {
+test("a track whose readings have no scope has no measured rate: the projected seed, and no scope", () => {
   const rate = trackRateReadings([reading(1.3, 100, null), reading(1.4, 200)], { predicted: null, projected: 1.75 }, 400, readiness);
   const seed = new RateTrend();
   seed.add(400, 1.75);
@@ -234,7 +234,7 @@ test("a track whose readings have no scope has no measured rate: the projected s
   assert.equal(rate.scope, null);
 });
 
-test("a track with no reading at all has the seed and no scope", { todo: "AC-3" }, () => {
+test("a track with no reading at all has the seed and no scope", () => {
   const rate = trackRateReadings([], { predicted: 2.25, projected: 9 }, 400, readiness);
   assert.equal(rate.scope, null);
 });

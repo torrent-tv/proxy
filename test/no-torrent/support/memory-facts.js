@@ -61,11 +61,8 @@ const bytesOf = ranges => ranges.reduce((sum, [first, last]) => sum + last - fir
  * Memory without bound and nothing held, for a fixture that is not about
  * memory. Its rule charges what a claim names, frees nothing, and gives the
  * copy split a claim carries as `fixtureSplit` (see {@link fixtureClaimOf}).
- * It also states the allowance and holdings the code before the ledger read
- * (`allowedBytes`, `heldBytes`), so that a fixture of another subject keeps its
- * meaning until the ledger is read; the ledger rule ignores them.
  *
- * @returns {{ ledger: object, admit: Function, release: Function, allowedBytes: number, heldBytes: number }}
+ * @returns {{ ledger: object, admit: Function, release: Function }}
  */
 export function unboundedMemory() {
   return { ledger: ledgerOf({ allowedBytes: UNBOUNDED }),
@@ -74,8 +71,7 @@ export function unboundedMemory() {
         : claim.files.reduce((sum, file) => sum + bytesOf(file.ranges), 0);
       return { ledger, chargedBytes, copy: claim.fixtureSplit ?? { headerBytes: 0, deferredBytes: chargedBytes } };
     },
-    release: ledger => ({ ledger, freedBytes: 0 }),
-    allowedBytes: UNBOUNDED, heldBytes: 0 };
+    release: ledger => ({ ledger, freedBytes: 0 }) };
 }
 
 /**

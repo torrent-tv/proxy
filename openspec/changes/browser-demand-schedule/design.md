@@ -403,6 +403,94 @@ the all-released demand of the shared helper. #256 migrates 11 files to its
 track fields in the same fixtures; the test writer starts from the tip after
 #256 (§10).
 
+### 9.1 Test plan, written by the test writer (2026-12-19)
+
+**Scope and risk.** In scope: `link-schedule.js` (high risk: the forecast's
+numbers), `request-demand.js` (high: parses an untrusted page report),
+`Viewer.js` intake and logs (medium), `ViewerRequests` input and readiness line
+(medium), `playback-readiness.js` job assembly, new reasons and tail merge
+(high). Out of scope: `server` page code (its own change), `net-report/post.js`
+(a pass-through of one field, covered by the `Viewer` report tests),
+`support/whole-film-forecast.js` (a separate copy of the forecast that does not
+read `requestDemand`). Nothing here touches torrent startup: every test passes
+plain values or uses the fake-host manager of `viewer-forecast-parity.test.js`.
+
+**Levels and commands.** Unit: `link-schedule`, `request-demand`,
+`viewer-report-request-demand`; integration: `playback-readiness-demand`
+(`predictPlaybackReadiness`), `viewer-requests-request-demand` (manager of its
+own store, progress route). Each file:
+`node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js`.
+Exit: the command at the top of this section. The five new files import the
+two new modules inside each test (`await import`), so before the code exists
+each `todo` test fails with `ERR_MODULE_NOT_FOUND` or, where the module exists,
+with the missing field, and the file exits 0.
+
+**Cases.** Positive: every numeric scenario of the spec (AC-1 2 s / 11 s, 11.5 s;
+AC-2 1.5 s / 6 s and 1 s / 2 s / 3 s; AC-3 6 s / 9 s, 6 s / 9 s, 9 s / 10 s,
+playlist 1 s / 2 s, probe 1 s / 2 s, control 1 s / 2 s / 3 s; AC-4 1 / 3 / 11 / 13 s).
+Negative: every reason of §8 (`request-demand-unavailable`, `-invalid`,
+`-inconsistent`, `request-release-unavailable`, `init-size-unavailable`,
+`playlist-release-unavailable`, `competing-demand-size-unavailable`), malformed
+reports, a stale or reordered capture, a report of an earlier viewing, a path
+with a line break. Boundary: 64 and 65 entries, a 200 and a 201 character path,
+5 of 10 bytes received, 11 of 10 bytes received, a forward limit equal to, above
+and absent from the near window. Invariants: 200 seeded job sets (seed 259) for
+`scheduleLink`: no overlap, start = max(link free, eligibility), served in
+(eligibility, release, order). Not covered: the `chained` release class's
+processing end (#260's `browserSeconds`, tested in `readiness-browser-processing`),
+release at a positive time through `predictPlaybackReadiness` (an open request
+is never released in the future; tested in `link-schedule`), a numeric
+13 s tail through `predictPlaybackReadiness` (the fixture needs the whole tail
+production state; the numbers are in `link-schedule`, the merge edge in
+`playback-readiness-demand`).
+
+**Shapes the tests fix** (the spec leaves them open; the implementer follows
+them, a change is a change of the tests):
+
+1. `demandJobsOf({ report, capture, tracks, positionSeconds, generation, now,
+   receivedAtAgeMs })` returns `{ jobs, streams, unmodeled, unavailable, summary }`;
+   a job is `{ id, kind, stream, track, segment, order, sizeBits, readyAt,
+   release: { kind, at?, after? }, after?, completeAfter?, competing, linkId }`.
+   `id` of a reported request is its `id`; a media job's `stream` is the track
+   `id`; the media jobs returned are the next required fragment per stream.
+   `summary` has `futureDemand`, `unmodeled`, `init`.
+2. `tracks[i].initFacts` is `{ alternative, bytes: number | null, readyAtSeconds }`;
+   `tracks[i].playlistBytes` a number; `outputs[i]` of the forecast input is
+   `{ sessionId, initFacts, playlistBytes }`, in track order, `sessionId` the
+   `:sessionId` of the path.
+3. `unavailable` is `{ reason, ... }`; for `init-size-unavailable` it carries
+   `alternative` and `readyAtSeconds`; the forecast result carries
+   `unavailableDemand: { track, state, ... }` for `request-release-unavailable`.
+4. `demandOfPath(path, outputs)` takes `outputs` as `[{ sessionId }]` and
+   returns `trackIndex` as the position in it; only `/transcode/:sessionId/:fileName`
+   and `/api/...` paths are tested (the `/v/` and `/a/` routes are not pinned).
+5. A path without `generation` belongs to the current viewing; a path with an
+   older `generation` than the capture's is competing demand.
+6. Forecast `demand` is `{ jobs: { released, gated, ... }, linkId, init: [{ track,
+   alternative, bytes, readyAtSeconds }], futureDemand, unmodeled, tail:
+   { mergedUntilSeconds: number | null, gatedFromSeconds } }`, `track` the
+   forecast's track id; `mergedUntilSeconds` is `null` when no tail is merged.
+7. `Viewer` stores `netReport.requestDemand` and `requestDemandReceivedAt`; its
+   log lines are `request demand <session> consumer=<id>: opened <id>
+   releasedAgeMs=<n>` and `... closed <id> outcome=<o> bytes=<n>`.
+8. `scheduleLink` returns `transfers` in service order.
+9. The validator `requestDemandSnapshot` returns `null` for a report over the
+   entry cap (64) or a path over 200 characters; a duplicate id is not its
+   concern (`demandJobsOf` reports `request-demand-invalid`).
+
+**Fixtures.** `test/no-torrent/support/request-demand.js` builds reports, the
+80 bit/s link and `predictWithReleasedDemand`: the forecast fixtures written
+before this change (`playback-readiness`, `forecast-tail`,
+`playback-start-regressions`, `source-service`, `audio-buffer-continuity`
+tests) import it in place of `predictPlaybackReadiness`; it states no forward
+limit, so the whole tail stays gated and their results do not change.
+
+**Expected failure.** `link-schedule` and `request-demand` tests:
+`ERR_MODULE_NOT_FOUND` for the module; `viewer-report-request-demand`:
+`requestDemand` is `undefined` on `netReport`; `playback-readiness-demand` and
+`viewer-requests-request-demand`: `demand` is `undefined` on the result, or the
+reason is `minimum-safe-delay` where the spec names a new reason.
+
 ## 10. Order, overlap and conflict avoidance
 
 | Item | State read | Overlap with this change | Rule |

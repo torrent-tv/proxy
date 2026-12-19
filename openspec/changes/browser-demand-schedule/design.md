@@ -208,7 +208,12 @@ net-report,release,fragment-far}`; the URL grammar has one owner (the proxy).
 Kinds: `media`, `init`, `playlist`, `probe`, `control`, `other`.
 
 **Release classes** of a media job of stream `s`, segment `k` (the next
-required fragment of the stream not held by the page):
+required fragment of the stream not held by the page). `k` per track comes from
+the forecast's own reading (pieces placed by `clockOffsetSeconds` against
+`state.clientRanges`), which `predictPlaybackReadiness` passes to `demandJobsOf`;
+`demandJobsOf` does not derive it again from the page's ranges and the nominal
+segment boundaries, because a fragment's timestamps extend past its nominal
+boundary (coordinator amendment 2026-12-19, review round 1 of proxy#109):
 
 | Class | Condition (page fact → proxy reading) | Release time |
 |---|---|---|
@@ -229,9 +234,12 @@ segment); a `gated` job is not placed and is named in `summary.futureDemand`.
 (`segmentSizesBytes` exact, else bitrate × seconds) minus `receivedBytes` of its
 open request; `receivedBytes` greater than the size makes the capture
 `request-demand-inconsistent`. Init: `initFacts.bytes` (retained size); playlist:
-`playlistBytes`; probe: `bytes` in its path; control and `other`: the
+`playlistBytes`, which `ViewerRequests` gives as the byte length of the output's
+synthetic playlist text and as `null` when the output serves ffmpeg's own
+playlist file (`useSyntheticPlaylist` false: its size is unknown, never 0); probe: `bytes` in its path; control and `other`: the
 `receivedBytes` of the newest `closed` request of the same kind and route in
-this epoch, else unknown. Bytes that arrived after the snapshot are not known;
+this epoch with outcome `completed`, 0 included (a 204 answer is a measured size
+of 0), else unknown. Bytes that arrived after the snapshot are not known;
 the remaining size is an upper bound (§11 A4).
 
 **Required and competing demand.** Required: media of the tracks the viewer
@@ -244,8 +252,15 @@ its bytes still travel). An unknown size of a required job →
 `competing-demand-size-unavailable`; the forecast is unavailable with the
 reason and `unavailableDemand: { id, kind, track }`. Future competing demand
 (the next poll, report or probe) has no release fact in the report: it is not
-scheduled and it is named, `summary.unmodeled: [{ kind: "control-future",
+scheduled and it is always named, whether or not a competing request is open,
+`summary.unmodeled: [{ kind: "control-future",
 reason: "release-by-timer-not-reported" }]`.
+
+**A report that is not used.** When `Viewer` drops a report's `requestDemand`
+(malformed, or its epoch differs from the capture's), it logs one line on the
+edge, when the state turns from used to dropped or the reason changes:
+`request demand <session> consumer=<id>: dropped reason=<invalid|epoch-mismatch>`;
+`docs/logs.md` names the line.
 
 **Init alternatives** (`initFacts`, from `ViewerRequests`):
 

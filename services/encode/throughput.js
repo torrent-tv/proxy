@@ -1,6 +1,7 @@
 /**
  * @file How fast a calibrated encoding mode runs at a given frame size, from
- * the readings the startup calibration took (`encode/calibration.js`).
+ * the readings the startup calibration took (`encode/calibration.js`), or an
+ * earlier start's, restored by `HostCalibrationStore`.
  *
  * Pure arithmetic over measured figures, kept apart from the calibration so
  * that everything which prices an encode can read it without reaching the code

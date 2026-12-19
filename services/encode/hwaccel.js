@@ -516,6 +516,19 @@ const CALIBRATION_SETS = {
     "cal-av1-480-lo.mp4"
   ]
 };
+
+/** The families `benchmarkDecodeCost` fits: a decode model that lacks one is not complete. */
+export const CALIBRATED_FAMILIES = Object.freeze(Object.keys(CALIBRATION_SETS));
+
+/**
+ * The decode cost model of a set of fitted families: the families, and the
+ * H.264 terms beside them for everything that has always read them there.
+ *
+ * @param {Record<string, { pixelTerm: number, bitrateTerm: number, constantTerm: number }>} families
+ */
+export function decodeCostModelFrom(families) {
+  return { families, ...families.h264 };
+}
 /**
  * The footage every encode reading is taken on: 3 s of Netflix Open Content
  * "Chimera" (CC BY 4.0), from the middle of that film by how hard it is to
@@ -587,9 +600,10 @@ function parseClipCharacteristics(stderr) {
  * benchmark said the host cleared the bar 2.5× over. With the decode term the
  * same file predicts within 4.8 %; without it the error on that rung was 209 %.
  *
- * The constants are properties of the HOST, so this runs once at startup (about
- * 5 s on a CM4) and any source is then priced from figures the probe already
- * has — nothing is added to a session's cold start.
+ * The constants are properties of the HOST, so this runs at startup (about 5 s on
+ * a CM4), and is skipped when `HostCalibrationStore` holds a record of this proxy
+ * version made on this host. Any source is then priced from figures the probe
+ * already has — nothing is added to a session's cold start.
  *
  * They are also properties of the CODEC, and the clips are H.264: HEVC, AV1 and
  * 10-bit decode dearer per pixel on the same machine, and a source that has to
@@ -741,7 +755,7 @@ export async function benchmarkDecodeCost({ ffmpegBin, logger, clipsDir = CALIBR
       "; every other codec is priced as H.264" +
       ` (in ${((Date.now() - startedAllAt) / 1000).toFixed(1)}s)`
   );
-  return { families, ...families.h264 };
+  return decodeCostModelFrom(families);
 }
 
 /**

@@ -1,6 +1,7 @@
 /**
  * @file Which encoding modes this machine may use, and what each costs at
- * every size it may be asked for — measured at startup, before any viewer
+ * every size it may be asked for — measured at startup, before any viewer,
+ * unless `HostCalibrationStore` holds this proxy version's record for this host
  * (roadmap item 97, step 14).
  *
  * A MODE is one encoder at one of the settings the proxy can actually select:

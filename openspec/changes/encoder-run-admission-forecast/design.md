@@ -168,9 +168,11 @@ Amended 2026-12-19 after review round 1 of PR #108 (§4). `headerBytes` and
    `sourceBytesOf` `:1428–1440`). `preCopy = headerBytes / copy`,
    `deferred = deferredBytes / copy`; the deferred range can be a common range
    larger than the stretch, as `admitOriginalInput` would defer it.
-   `copySplitAt` null, null result, or a piece of the run with no mapped source
-   input (no address to name) → `"copy-service-unavailable"` with
-   `unavailableRun: { trackId, segmentIndex, term: "header-bytes" }`.
+   A tail run whose pieces have no mapped source input takes its range from
+   the tail's unresolved-work estimate (§3.6, amended 2026-12-19).
+   `copySplitAt` null or a null result → `"copy-service-unavailable"` with
+   `unavailableRun: { trackId, segmentIndex, term: "header-bytes" }`; this is the
+   only case of that term (the layout is not known).
    `copyBytesPerSecond` null keeps `"copy-service-unavailable"` without a term.
 
 ### 3.3 `services/server/wire-outputs.js`
@@ -281,6 +283,38 @@ by the same `#admitStretch` rule and only skips the copy
 series (one run after another on the track, as in the near window). The same
 unknowns give the same reasons. Keep the reference
 `test/no-torrent/support/whole-film-forecast.js` in step (test writer).
+
+#### 3.6.1 An unmapped tail run's byte range (amended 2026-12-19)
+
+Coordinator decision of 2026-12-19: the rule "Missing distant addresses alone
+do not make the forecast noncomputable" (`docs/playback-start-forecast.md`,
+ec74554c, torrent-tv/meta#245) holds. The tail already prices unresolved
+source work with `estimateUnmappedSourceBytes` (`playback-readiness.js:1906–1919`),
+called for the tail's copy bytes with an empty coverage (`:1572`), so it gives
+`density × mediaSeconds` with no held-fraction scaling. The density is the one
+at `:1908–1909`: `source.bytesPerMediaSecond`, else `fileLength / durationSeconds`.
+That estimate is a byte count with no position. A tail run whose pieces carry
+no `sourceInputs` gets, per source id of `state.track.sourceIds`, a range
+from the same density and the run's own media times, with nothing added:
+
+```text
+first = floor(density × runStartSeconds)
+last  = min(fileLength, ceil(density × runEndSeconds)) − 1
+```
+
+`runStartSeconds`/`runEndSeconds` are the start of the run's first tail piece
+and the end of its last (`tailSegments[].startSeconds`/`endSeconds`, the pieces
+`tailRunsCost` cuts into runs). The run's bytes, `last − first + 1`, equal the
+estimate the tail already uses for that run when the run is whole pieces. Put
+the arithmetic in one helper beside `estimateUnmappedSourceBytes`
+(`estimatedSourceRange(source, fromSeconds, toSeconds, durationSeconds)`, which
+reads the density through the same expression; extract that expression into
+`sourceDensityOf(source, durationSeconds)` and call it from both). The range is
+used only to ask `copySplitAt` which common ranges the run's range touches; it
+is never put into residence, arrivals or download demand, so the forecast still
+treats no guessed byte as held. A source with no density (`null` from the
+estimate) keeps today's reason for that source (`download-rate-unavailable` /
+`source-input-ranges-unavailable` as the tail gives it), not `header-bytes`.
 
 ### 3.7 Log line
 

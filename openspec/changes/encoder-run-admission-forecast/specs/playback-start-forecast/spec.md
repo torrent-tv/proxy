@@ -149,6 +149,21 @@ no bound it SHALL hold one segment.
   `copy-service-unavailable`, `unavailableRun`
   `{ trackId: "video", segmentIndex: 1, term: "header-bytes" }`
 
+#### Scenario: An unmapped tail run asks for the split at its estimated range (AC-3)
+- **GIVEN** a source of `fileLength` 60 000 000 bytes, no `bytesPerMediaSecond`,
+  a film of 60 s (density 1 000 000 bytes per media second), a copied input with
+  copy rate 1 MB/s, stretch bound 4 MB, open 5 s, processing 10x, and a tail
+  whose only unproduced pieces are 40–42 s and 42–44 s with no `sourceInputs`,
+  outside every live run; `copySplitAt` records its argument and answers as the
+  real one would for `commonRanges` `[[0, 999999], [59500000, 59999999]]`:
+  `{ headerBytes: 1500000, deferredBytes: 4000000, singleRange: false }`
+- **THEN** the tail has one run; `copySplitAt` was called with
+  `[{ sourceId: "source", first: 40000000, last: 43999999 }]`; the run costs
+  1.5 s + max(5 s, 4 s) = 6.5 s and the tail's production finishes
+  6.5 s + 4 s / 10 = 6.9 s after the track's previous production
+- **AND GIVEN** the same with `copySplitAt` answering null
+- **THEN** reason `copy-service-unavailable`, `unavailableRun.term` `header-bytes`
+
 Forecast-level scenarios above that state a header range or `headerBytes`
 (the 1 MB header, the stretch bound, the tail) give `copySplitAt` a fake that
 answers those figures: header bytes as stated, the stretch as `deferredBytes`.

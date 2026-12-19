@@ -33,7 +33,7 @@ Lines are those of the checkout this change was written against (found with
 - [x] 6. The delta spec `specs/tunnel-connection/spec.md` of this change (a new
       capability: no main spec states the tunnel headers, design.md fact 4).
       AC-7.
-- [ ] 7. The test writer, in the test commit (the implementer edits no test):
+- [x] 7. The test writer, in the test commit (the implementer edits no test):
       `test/no-torrent/tunnel-move.test.js:68,84` (asserts the header; becomes
       "the header is absent" on both connections),
       `test/no-torrent/tunnel-identity.test.js:223` (passes `name`); new cases for

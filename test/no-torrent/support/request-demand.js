@@ -154,7 +154,7 @@ export function withResourceFacts(input) {
         ...(track.input ? { input: { ...track.input, copyResource: track.input.copyResource ?? COPY_RESOURCE,
           prepared: (track.input.prepared ?? []).map(stretch => ({ heldBytes: 0, ...stretch })),
           pendingMemory: (track.input.pendingMemory ?? []) } } : {}),
-        ...(Array.isArray(track.runs) ? { runs: track.runs.map(run => ({ heldBytes: 0, ...run })) } : {}) };
+        ...(Array.isArray(track.runs) ? { runs: track.runs.map(run => ({ ...(run.heldInputs ? {} : { heldBytes: 0 }), ...run })) } : {}) };
     }) };
 }
 

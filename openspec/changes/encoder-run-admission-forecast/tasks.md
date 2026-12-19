@@ -63,6 +63,12 @@ CI runs the full no-torrent suite.
    first, then §3.1–§3.8 in order; the pass/fail command exits 0; removes each
    `todo` it makes pass. One commit
    `feat(forecast): schedule each run's admission, copy and one opening #ttv-256`.
+   Round 2 (after review round 1 of PR #108): design §3.2.1, §3.4 and §4 as
+   amended; `docs/playback-start-forecast.md` lines 59-60 ("the estimate never
+   creates a byte address") are reworded in the same commit to say that the
+   estimate creates no address for held bytes, arrivals or download demand, and
+   that the tail derives a run's byte range from the same density only to split
+   its copy into header and stretch (design §3.2.1).
 4. [ ] Reviewer: one reviewer, every lens; design §3 against the diff; no new
    dependency expected (A03).
 5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), result on the issue.

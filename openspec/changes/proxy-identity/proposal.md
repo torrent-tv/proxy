@@ -31,7 +31,7 @@ id. - можно так.", "Доказательство при подключе
    challenge.
 4. The proxy stops calling `POST /api/proxy-clients/register`:
    `registerWithRetry`, `registerClientSafe` and `registry-api.js` are removed.
-   Name and base URL already travel in the tunnel headers.
+   The base URL already travels in the tunnel headers.
 5. The private key is never sent and never logged.
 
 ## Impact

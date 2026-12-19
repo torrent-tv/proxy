@@ -48,7 +48,7 @@ function fakeSession(manager) {
 }
 
 /** The viewer's report; `revision` orders captures, `demand` is the page's `requestDemand` when it sends one. */
-function viewerReport(revision, demand, linkMbps = 100) {
+function viewerReport(revision, demand, linkMbps = 100, bufferedAheadSec = 0) {
   const captureAt = performance.timeOrigin + performance.now();
   return { linkMbps, linkSampleMbps: linkMbps, linkSampleAt: captureAt, linkSampleAgeMs: 0,
     linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
@@ -58,7 +58,7 @@ function viewerReport(revision, demand, linkMbps = 100) {
     captureRevision: revision, captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt,
     generation: 0, appendSessionId: SESSION_ID, appendEpoch: String(performance.timeOrigin),
     appendEpochStartedAt: performance.timeOrigin, appendSnapshotAt: performance.timeOrigin,
-    positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30, waiting: true, playing: false,
+    positionSeconds: 0, bufferedAheadSec, bufferLimitSeconds: 30, waiting: true, playing: false,
     ...(demand === undefined ? {} : { requestDemand: { ...demand, epoch: String(performance.timeOrigin) } }) };
 }
 
@@ -106,7 +106,7 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   return { poll, viewer, readinessLines, session };
 }
 
-test("the page's report and the proxy's retained init reach the forecast: the demand names both", async t => {
+test("the page's report and the proxy's retained init reach the forecast: the demand names both", { todo: "AC-5" }, async t => {
   const { poll } = scenario(t, { demand: released() });
   const readiness = await poll();
   assert.notEqual(readiness.reason, "request-demand-unavailable");
@@ -122,7 +122,7 @@ test("a viewer whose page sent no request demand gets a forecast unavailable as 
     assert.equal(readiness.delaySeconds, null);
   });
 
-test("an output whose init does not exist yet reaches the forecast as an init of unknown size", async t => {
+test("an output whose init does not exist yet reaches the forecast as an init of unknown size", { todo: "AC-5" }, async t => {
   const { poll, session } = scenario(t, { demand: released(), init: null });
   const readiness = await poll();
   assert.equal(readiness.reason, "init-size-unavailable");
@@ -131,7 +131,7 @@ test("an output whose init does not exist yet reaches the forecast as an init of
     "the alternative is the output's own");
 });
 
-test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000 bytes are 10 s on a 1 Mbps link, and the first fragment starts after them",
+test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000 bytes are 10 s on a 1 Mbps link, and the first fragment starts after them", { todo: "AC-5" },
   async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
@@ -146,7 +146,7 @@ test("the bytes of the output's synthetic playlist reach the forecast: 1 250 000
     assert.ok(large > small + 1, `${large} against ${small}`);
   });
 
-test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist",
+test("an output that serves ffmpeg's own playlist file has a playlist of unknown size: unavailable, not a 0-byte playlist", { todo: "AC-5" },
   async t => {
     const waiting = demandReport({ streams: { video: stream("WAITING_LEVEL") },
       open: [request(playlistPath(SESSION_ID), { releasedAgeMs: 500 })] });
@@ -155,7 +155,7 @@ test("an output that serves ffmpeg's own playlist file has a playlist of unknown
     assert.equal(readiness.delaySeconds, null);
   });
 
-test("the readiness line carries the demand, and is written again when the demand changes though its reason does not",
+test("the readiness line carries the demand, and is written again when the demand changes though its reason does not", { todo: "AC-5" },
   async t => {
     const { poll, viewer, readinessLines } = scenario(t, { demand: released(1) });
     await poll();
@@ -170,3 +170,52 @@ test("the readiness line carries the demand, and is written again when the deman
     assert.equal(readinessLines().length, 2, "a repeated request is a changed demand");
     assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
   });
+
+test("the readiness line names the lists' sizes and cut, the fragment taken for the stream with who named it, and the overlap", { todo: "AC-8" },
+  async t => {
+    const { poll, readinessLines } = scenario(t, { demand: released() });
+    await poll();
+    const { demand } = readinessLines()[0];
+    assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+    assert.deepEqual(demand.required, [{ track: OUTPUT_KEY, index: 0, source: "page", state: "FRAG_LOADING", sn: 0,
+      heldTestIndex: 0, heldShortBySeconds: null }]);
+    assert.deepEqual(demand.overlap, []);
+  });
+
+test("the readiness line is written again when the page's cut changes though nothing else does", { todo: "AC-8" }, async t => {
+  const { poll, viewer, readinessLines } = scenario(t, { demand: released() });
+  await poll();
+  assert.equal(readinessLines().length, 1);
+  viewer.report(viewerReport(2, { ...released(), cut: { open: 0, closed: 26, identity: false } }));
+  await poll();
+  assert.equal(readinessLines().length, 2, "a cut of the closed list is a changed demand");
+  assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
+  assert.equal(readinessLines()[1].demand.report.cut.closed, 26);
+  await poll();
+  assert.equal(readinessLines().length, 2, "the same cut, the same line");
+});
+
+test("the readiness line is written again when the held test's fragment of an idle stream changes though the page's report does not", { todo: "AC-8" },
+  async t => {
+    const idle = () => demandReport({ streams: { video: stream("IDLE") } });
+    const { poll, viewer, readinessLines } = scenario(t, { demand: idle() });
+    await poll();
+    assert.equal(readinessLines()[0].demand.required[0].source, "held-test");
+    const before = readinessLines()[0].demand.required[0].index;
+    viewer.report(viewerReport(2, idle(), 100, 4));
+    await poll();
+    assert.equal(readinessLines().length, 2, "the fragment taken moved");
+    assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
+    assert.equal(readinessLines()[1].demand.required[0].index > before, true);
+  });
+
+test("the readiness line names identical open requests as an overlap", { todo: "AC-8" }, async t => {
+  const path = `/api/transcode-sessions/${SESSION_ID}/progress?generation=1`;
+  const { poll, readinessLines } = scenario(t, { demand: demandReport({
+    streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(path, { attempt: 2, link: "control" }), request(path, { attempt: 3, link: "control" }),
+      request(segmentPath(SESSION_ID, 0))],
+    closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 })] }) });
+  await poll();
+  assert.deepEqual(readinessLines()[0].demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
+});

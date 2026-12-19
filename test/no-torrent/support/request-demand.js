@@ -31,11 +31,14 @@ export function request(path, { method = "GET", attempt = 1, link = "media", rel
   return entry;
 }
 
-/** A page's `requestDemand`; every field a scenario does not name is the idle default. */
+/** What the page left out of its lists: nothing. */
+export const NO_CUT = Object.freeze({ open: 0, closed: 0, identity: false });
+
+/** A page's `requestDemand`; every field a scenario does not name is the idle default (nothing cut). */
 export function demandReport({ open = [], closed = [], streams = {}, forwardLimitSeconds = 30,
-  truncated = false, epoch = "page-one", snapshotAt = 1_000_000 } = {}) {
+  cut = NO_CUT, epoch = "page-one", snapshotAt = 1_000_000 } = {}) {
   return { available: true, epoch, snapshotAt, forwardLimitSeconds,
-    streams: { video: null, audio: null, ...streams }, open, closed, truncated };
+    streams: { video: null, audio: null, ...streams }, open, closed, cut: { ...cut } };
 }
 
 export function stream(state, sn = null, releasedAgeMs = null) { return { state, sn, releasedAgeMs }; }
@@ -76,7 +79,7 @@ function heldRangesOf(track, positionSeconds, bufferedAheadSeconds) {
  * the one asked for (hls.js asks for the fragment that contains the position). A segment without placed ranges (`mediaRanges`) is read by its
  * nominal bounds.
  */
-function nextRequiredIndex(track, positionSeconds, bufferedAheadSeconds) {
+export function nextRequiredIndex(track, positionSeconds, bufferedAheadSeconds) {
   const held = heldRangesOf(track, positionSeconds, bufferedAheadSeconds);
   const inside = (start, end) => held.some(range => range.start <= start && range.end >= end);
   const clock = Number.isFinite(track.clockOffsetSeconds) ? track.clockOffsetSeconds : 0;

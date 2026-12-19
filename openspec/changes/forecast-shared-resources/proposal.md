@@ -41,6 +41,17 @@ without looking at the memory encoder inputs already hold:
    makes the forecast unavailable (`:1729`) although the release that would
    admit it may be in the same schedule.
 
+### Round 3: the field check of 2026-12-19
+
+Proxy 2.108.23 on the Home Assistant host (design §1.3): three held lines
+gave delays of 533–2602 s while playback ran without a stop. Each was the
+soundtrack's tail, labelled with the near window's last piece; its tail was
+slowed by the picture's own handoff runs, counted as background through the
+whole schedule. The held lines said nothing of the tail's processor, the log
+did not state the background or the reading scopes, and the start and the
+seek release were answered on the whole machine where the encoders' share was
+unknown.
+
 ## What changes
 
 1. One pure scheduler, `services/viewer/resource-schedule.js`, serves every
@@ -69,6 +80,18 @@ without looking at the memory encoder inputs already hold:
    unavailable term (`unavailableResource`), never 0.
 8. The holding line names the processor service of the piece holding the
    start and the memory wait of its run.
+9. Round 3: background runs are only other outputs' runs; each live run of
+   a track that makes a near-window piece is a chain of that track and
+   leaves the running set when its last piece is made.
+10. Round 3: a hold says whether the window or the tail holds it; a tail hold
+    names the tail's first piece not made and its processing stage (work,
+    start, finish, model, speed, running count, background).
+11. Round 3: the readiness line states the background, each track's reading
+    scope with its readings counted by scope, and the seconds each processor
+    model served.
+12. Round 3: an unknown share of the machine is named
+    (`processor-allocation-unavailable`, term `capacity`) where an interval
+    needs it, from `ProcessorBudget.leftKnown()`; `left()` is unchanged.
 
 ## Impact
 
@@ -76,8 +99,8 @@ without looking at the memory encoder inputs already hold:
   `services/server/ViewerRequests.js`, `services/server/wire-outputs.js`,
   `services/encode/quality/EncodeCost.js`, `services/encode/EncodeInputs.js`,
   `services/encode/EncodeOrchestrator.js`, `services/encode/EncodeRuns.js`,
-  `services/encode/SpeedReadings.js`, `docs/playback-start-forecast.md`, a
-  `patch` changeset.
+  `services/encode/SpeedReadings.js`, `services/encode/ProcessorBudget.js`
+  (round 3), `docs/playback-start-forecast.md`, a `patch` changeset.
 - No contract with the server or the browser changes: new reasons travel in
   the existing unavailable-forecast `reason` field.
 - Out of scope: the container's per-file read queue (no forecast job reads

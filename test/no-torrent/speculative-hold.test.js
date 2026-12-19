@@ -22,6 +22,7 @@ import { Output } from "../../services/encode/output/Output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
+import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
 
 function wired(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), "speculative-hold-"));
@@ -39,13 +40,18 @@ function wired(t) {
 
 const SHORT = { address: "picture", speed: { middle: 1.0, scatter: 0.1 }, seconds: 5 };
 
-function viewerReading(actionId, positionSeconds) {
+function viewerReading(actionId, positionSeconds, requestedSegment = 0) {
   const at = performance.timeOrigin + performance.now();
   const capture = { owner: "browser", clock: "performance", clockEpoch: performance.timeOrigin,
     startedAt: at, completedAt: at, actionId, generation: null, revision: 1,
     epoch: "speculative-hold", epochStartedAt: performance.timeOrigin, validity: "valid", unknownReason: null };
   return { linkMbps: 100, linkSampleMbps: 100, linkSampleMeasuredAt: Date.now(), positionSeconds,
-    bufferedAheadSec: 0, linkCapture: capture, bufferCapture: capture };
+    bufferedAheadSec: 0, linkCapture: capture, bufferCapture: capture,
+    // The page reports its request demand: the request for the next fragment is open.
+    requestDemand: demandReport({ epoch: capture.epoch, snapshotAt: at,
+      streams: { video: stream("FRAG_LOADING", requestedSegment, 1000) },
+      open: [request(segmentPath(actionId, requestedSegment))] }),
+    requestDemandReceivedAt: Date.now() };
 }
 
 test("short of the processor with a viewer waiting, and a swarm faster than the film: held", (t) => {
@@ -128,6 +134,7 @@ test("a viewer the start forecast holds for an encoder's piece is told to whoeve
   const { parts } = wired(t);
   const OUTPUT = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
   const session = surfaceOutput(parts, { id: "aaaaaaaabbbbcccc", key: OUTPUT, dirPath: path.join(os.tmpdir(), "speculative-hold-does-not-exist") });
+  parts.segmentStore.keepInit(OUTPUT, Buffer.alloc(100, 1));
   // A viewer at the start over a fast link; nothing is made; the encoder is
   // predicted at 0.5x and each piece reads its own 10 MB of a file still
   // downloading at 50 MB/s.
@@ -164,7 +171,8 @@ test("the start forecast includes an unread segment ending within the seek toler
   const { parts } = wired(t);
   const outputKey = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
   const session = surfaceOutput(parts, { id: "bbbbbbbbccccdddd", key: outputKey, dirPath: path.join(os.tmpdir(), "speculative-hold-boundary-does-not-exist") });
-  const viewer = { linkReading: () => viewerReading(session.id, 8.033) };
+  parts.segmentStore.keepInit(outputKey, Buffer.alloc(100, 1));
+  const viewer = { linkReading: () => viewerReading(session.id, 8.033, 2) };
   parts.viewers.get = () => viewer;
   parts.encodeCost.projectedSpeedOf = () => 0.5;
   parts.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",

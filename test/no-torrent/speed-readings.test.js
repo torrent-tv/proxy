@@ -78,7 +78,7 @@ test("a reading older than the horizon is not kept, and other outputs are their 
   assert.equal(rateSummaryOf([]), null);
 });
 
-test("a reading keeps the running set it was taken in, or none when that set changed during it", { todo: "AC-3" }, () => {
+test("a reading keeps the running set it was taken in, or none when that set changed during it", () => {
   const readings = new SpeedReadings(120);
   const output = {};
   readings.note(output, { speed: 2, at: 1000, scopeOutputs: ["audio", "video"] });
@@ -92,7 +92,7 @@ test("a reading keeps the running set it was taken in, or none when that set cha
   assert.equal(Array.isArray(unsaid.scopeOutputs), false, "a reading that states no set has none");
 });
 
-test("a reading's scope is the set at the time, not the caller's array as it later changes", { todo: "AC-3" }, () => {
+test("a reading's scope is the set at the time, not the caller's array as it later changes", () => {
   const readings = new SpeedReadings(120);
   const output = {};
   const running = ["video"];

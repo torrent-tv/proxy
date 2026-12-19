@@ -217,6 +217,9 @@ export class EncodeRuns {
    * @param {object} host - `logger`, `viewerSecondsOn`, `noteRunSpeedMeasured`, `inputOf`, `producedNumbers`, `servesAudioSeparately`, `disposeSession`, `contentionPenalties`, `encodeCost`, `encodeOrchestrator`, `encoders`, `ffmpegBin`, `outputTimes`, `outputs`, `priority`, `segmentDurationSec`, `segmentFiles`, `videoEncoder`
    * @param {(session: object, run: object) => void} [host.noteRunSpeedMeasured] -
    *   A run of this output has measured its processing speed.
+   * @param {() => string[]} [host.runningOutputs] - The output of every encoder
+   *   running, one entry per run (`EncodeOrchestrator.runningOutputs`): a speed
+   *   reading's scope.
    * @param {(session: object, runToken: number) => object} host.inputOf - The
    *   addresses a run reads; `runToken` marks them as that run's.
    * @param {SegmentFiles} host.segmentFiles - The storage operations used to
@@ -1204,6 +1207,10 @@ export class EncodeRuns {
     // Told when this run closes its first piece; see the next stretch below.
     let atFirstPiece = null;
     const observedStart = performance.now();
+    // The encoders running as this run's clock starts, itself included: whoever
+    // asked for it adopts it before it can say a word (`EncodeOrchestrator`
+    // pushes the run it is handed in the same turn).
+    const runningAtStart = this.#host.runningOutputs?.() ?? null;
     const run = new EncodeRun({
       address: session.outputKey ?? session.id,
       encoder: this.#host.videoEncoder,
@@ -1346,7 +1353,15 @@ export class EncodeRuns {
       // there cannot make.
       onTail: (name) => this.#keepLeadingPictures(session, admittedInput, name),
       onSpeedMeasured: (reading) => {
-        this.#speedReadings.note(session, reading);
+        // WHAT ELSE RAN WHILE IT WAS TAKEN. A reading is a wall rate beside the
+        // encoders running then; the forecast uses it as it was measured only
+        // while that same set runs, and prices the machine by cost otherwise.
+        // The set is compared at the run's start and at each reading: one that
+        // changed in between is a reading of no known set (torrent-tv/meta#257).
+        const running = this.#host.runningOutputs?.() ?? null;
+        const scopeOutputs = running && run.scopeAtLastReading && sameMultiset(run.scopeAtLastReading, running) ? running : null;
+        run.scopeAtLastReading = running;
+        this.#speedReadings.note(session, { ...reading, scopeOutputs });
         this.#host.noteRunSpeedMeasured?.(session, run);
       },
       onEnded: (ended) => {
@@ -1378,6 +1393,7 @@ export class EncodeRuns {
         this.#host.encodersChanged?.();
       }
     });
+    run.scopeAtLastReading = runningAtStart ? [...runningAtStart, run.address] : null;
     const f1Process = session.spec.carries === "audio-only" ? "F1.a" : "F1.v";
     const f1StartedAt = performance.now();
     run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt };
@@ -1991,4 +2007,23 @@ function describeTaken(answers, startedAt, firstNamedMs) {
     `largest jump back ${answers.largestBackBytes} bytes, ${answers.rewritten} bytes taken twice` +
     (opened ? `; before the first piece was named ${opened.length} answer(s), ` +
       `${opened.reduce((sum, answer) => sum + answer.written, 0)} bytes` : "");
+}
+
+/**
+ * Whether two lists name the same outputs the same number of times, in any order.
+ *
+ * @param {string[]} left
+ * @param {string[]} right
+ * @returns {boolean}
+ */
+function sameMultiset(left, right) {
+  if (left.length !== right.length) return false;
+  const counts = new Map();
+  for (const entry of left) counts.set(entry, (counts.get(entry) ?? 0) + 1);
+  for (const entry of right) {
+    const count = counts.get(entry);
+    if (!count) return false;
+    counts.set(entry, count - 1);
+  }
+  return true;
 }

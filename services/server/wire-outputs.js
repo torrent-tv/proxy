@@ -324,6 +324,8 @@ export function wireOutputs({
     noteRunSpeedMeasured: (session, run) => {
       void parts.encodeCost.learnFrom(session, run);
     },
+    // The encoders running beside a reading: its scope (torrent-tv/meta#257).
+    runningOutputs: () => parts.encodeOrchestrator.runningOutputs(),
     // What an admitted encode was seen to do, filed under its configuration.
     observeEncodeEnded: (session) => {
       if (!parts.localObservations || !session?.spec?.video?.encode) {

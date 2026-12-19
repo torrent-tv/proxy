@@ -16,7 +16,8 @@
 export class SpeedReadings {
   /** @type {WeakMap<object, Array<{ speed: number, at: number, workSeconds?: number, workingSeconds?: number,
    * captureOwner?: string, captureClock?: string, captureClockEpoch?: number,
-   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean }>>} */
+   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean,
+   * scopeOutputs?: string[] | null }>>} */
   #byOutput = new WeakMap();
   #keepMs;
 
@@ -29,7 +30,9 @@ export class SpeedReadings {
    * @param {object} output
    * @param {{ speed: number, at: number, workSeconds?: number, workingSeconds?: number,
    * captureOwner?: string, captureClock?: string, captureClockEpoch?: number,
-   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean } | null} reading
+   * captureStartedAtMonotonic?: number, captureCompletedAtMonotonic?: number, fromClosedPiece?: boolean,
+   * scopeOutputs?: string[] | null } | null} reading - `scopeOutputs` is the outputs running while it was taken,
+   *   one entry per run, or null when that set changed during it (torrent-tv/meta#257).
    */
   note(output, reading) {
     if (!output || !(reading?.speed > 0) || !Number.isFinite(reading.at)) return;
@@ -43,6 +46,9 @@ export class SpeedReadings {
       if (reading[key] !== undefined) sample[key] = reading[key];
     }
     if (typeof reading.fromClosedPiece === "boolean") sample.fromClosedPiece = reading.fromClosedPiece;
+    // The set as it was: a copy, so the caller's array changing later does not change the reading.
+    if (Array.isArray(reading.scopeOutputs)) sample.scopeOutputs = reading.scopeOutputs.map(String);
+    else if (reading.scopeOutputs === null) sample.scopeOutputs = null;
     if (Number.isFinite(reading.workSeconds) && reading.workSeconds > 0 &&
         Number.isFinite(reading.workingSeconds) && reading.workingSeconds > 0) {
       Object.assign(sample, { workSeconds: reading.workSeconds, workingSeconds: reading.workingSeconds });

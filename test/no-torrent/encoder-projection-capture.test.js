@@ -41,7 +41,7 @@ test("offer-time prediction precedes the current-cost projection without acquiri
 });
 
 test("a measured encoder reading takes precedence and preserves its original capture", () => {
-  const reading = { speed: 1.2, at: 470, captureOwner: "proxy-encoder", captureClock: "performance",
+  const reading = { speed: 1.2, at: 470, scopeOutputs: ["video"], captureOwner: "proxy-encoder", captureClock: "performance",
     captureClockEpoch: performance.timeOrigin, captureStartedAtMonotonic: 430,
     captureCompletedAtMonotonic: 465 };
   const track = trackRateReadings([reading], { predicted: 2.25, projected: 9 }, NOW, readiness);

@@ -230,7 +230,7 @@ async function memoryScene({ audio = {}, held = 6 * MB, allowed = 10 * MB } = {}
   { filmSeconds: 2, resources: { memory: await memoryWithHeld(["source-video"], { allowedBytes: allowed, wholes: [{ hold: "run:audio", bytes: held }] }) } });
 }
 
-test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", { todo: "AC-2" }, async () => {
+test("a run waits for memory that the soundtrack's run releases when its last piece is made: admitted at 1 s, made at 2.5 s", async () => {
   const forecast = forecastOf(await memoryScene());
   assert.equal(forecast.reason, "minimum-safe-delay");
   near(stageOf(forecast, "audio").productionCompleteSeconds, 0.5, "the soundtrack's first piece: 1 s of work at 2x");
@@ -240,7 +240,7 @@ test("a run waits for memory that the soundtrack's run releases when its last pi
   near(video.productionCompleteSeconds, 2.5, "1 s of work at 2x");
 });
 
-test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", { todo: "AC-2" }, async () => {
+test("a packets run holds the input of the piece it writes and of the piece after it: 8 MB until 0.5 s, so the soundtrack's 3 MB are admitted at 1 s, not at 0 s", async () => {
   // Pieces of 4 MB and 1 s of work at 2x (0.5 s each): inputs `in0` and `in1` are held from 0 s; piece 1 starts at 0.5 s, `in0` is given
   // back in that instant and `in2` taken (one exchange), so `in1` and `in2` are held (8 MB, 2 MB of 10 free); at 1 s piece 1 is made, `in1`
   // is given back and piece 2's `in2` is held alone (4 MB, 6 free), which holds the soundtrack's 3 MB. The 8 MB held at the snapshot are
@@ -254,7 +254,7 @@ test("a packets run holds the input of the piece it writes and of the piece afte
   near(stageOf(forecast, "audio").runAdmissionSeconds, 1, "a hold of one piece (4 MB, 6 free) would admit it at 0 s");
 });
 
-test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", { todo: "AC-2" }, async () => {
+test("an input ahead that does not fit when its piece before starts is taken when due, by the same run with no opening: piece 1 is made from 0.5 s to 2.5 s", async () => {
   // Allowance 10 MB, 5 MB held by `other` and the picture run's input of piece 0 (`in0`, 4 MB): 1 MB free, so piece 1's input
   // (4 MB) waits. Piece 0 (1 s of film, 0.5 s of work) is made at 0.5 s, `in0` is released (5 MB free) and piece 1's input is
   // taken then; piece 1 (4 s of film, 2 s of work) ends at 2.5 s, 1.5 s after the 1 s of media before it.
@@ -267,7 +267,7 @@ test("an input ahead that does not fit when its piece before starts is taken whe
   near(forecast.delaySeconds, 1.5, "a new run with its opening of 0.5 s would end piece 1 at 3 s and give 2 s");
 });
 
-test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", { todo: "AC-2" }, async () => {
+test("a stretch the soundtrack holds as a prepared input releases its memory after its last piece, as a live run does", async () => {
   const prepared = [{ start: 0, end: 2, copyRemainingSeconds: 0, hold: "run:audio" }];
   const forecast = forecastOf(await memoryScene({ audio: { runs: [], input: { ...copied({ rate: MB }), prepared } } }));
   const video = stageOf(forecast, "video");
@@ -275,7 +275,7 @@ test("a stretch the soundtrack holds as a prepared input releases its memory aft
   near(video.productionCompleteSeconds, 2.5);
 });
 
-test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", { todo: "AC-2" }, async () => {
+test("memory only an output outside the forecast holds is never released by the schedule: named, with the track", async () => {
   const forecast = forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 5 * MB, stretchBytes: 5 * MB, common: COMMON }) })],
   { resources: { memory: await memoryWithHeld(["source-video"], { allowedBytes: 10 * MB, wholes: [{ hold: "other", bytes: 6 * MB }] }) } }));
@@ -286,7 +286,7 @@ test("memory only an output outside the forecast holds is never released by the 
   assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
-test("a live run that names no hold, and a live packets run that names no inputs, keep what they hold in the ledger for good: named, with the track", { todo: "AC-2" }, async () => {
+test("a live run that names no hold, and a live packets run that names no inputs, keep what they hold in the ledger for good: named, with the track", async () => {
   // Design 4.2.3, item 5: a hold the schedule cannot name is never released by it, so an admission only its release could give is unknown.
   const held = await memoryWithHeld(["source-video"], { allowedBytes: 10 * MB, wholes: [{ hold: "run:audio", bytes: 6 * MB }] });
   const unnamed = forecastOf(await memoryScene({ audio: { runs: [producing(0, 2, { hold: null })] } }));
@@ -299,7 +299,7 @@ test("a live run that names no hold, and a live packets run that names no inputs
   assert.equal(packets.unavailableResource.term, "release");
 });
 
-test("a room that holds the first piece exactly admits it at once, and one byte less does not", { todo: "AC-2" }, async () => {
+test("a room that holds the first piece exactly admits it at once, and one byte less does not", async () => {
   const only = async held => forecastOf(scene([picture({ pieces: [1], pieceBytes: 5 * MB, cost: 0.5,
     input: copied({ rate: 5 * MB, stretchBytes: 5 * MB, common: COMMON }) })],
   { resources: { memory: await memoryWithHeld(["source-video"], { allowedBytes: 10 * MB, wholes: [{ hold: "other", bytes: held }] }) } }));
@@ -309,7 +309,7 @@ test("a room that holds the first piece exactly admits it at once, and one byte 
   assert.equal((await only(5 * MB + 1)).reason, "encoder-memory-release-unknown");
 });
 
-test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", { todo: "AC-2" }, async () => {
+test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece, the second piece's run is admitted when the first's is released", async () => {
   // The first run's claim of pieces 0 and 1 is 6 MB against 4: it takes piece 0 (3 MB) and its part [0, 3 MB) is pinned by it;
   // at its release (1.5 s) the part is discarded (no common range, no owner needed), 3 MB come back, and piece 1's run is admitted.
   const forecast = forecastOf(scene([picture({ pieces: [1, 1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
@@ -321,7 +321,7 @@ test("a run's stretch is the pieces that fit the room: 4 MB hold one 3 MB piece,
   near(forecast.delaySeconds, 2, "3 s with 1 s of media before it");
 });
 
-test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", { todo: "AC-2" }, async () => {
+test("a request refused for memory with a stated minimum is scheduled as a new run once the room holds the minimum", async () => {
   const pending = [{ start: 0, end: 1, minimumBytes: 3 * MB }];
   const picturePending = () => picture({ pieces: [1], pieceBytes: 3 * MB, cost: 0.5, open: 0.5,
     input: copied({ rate: 3 * MB, pendingMemory: pending, common: COMMON }) });
@@ -336,7 +336,7 @@ test("a request refused for memory with a stated minimum is scheduled as a new r
 });
 
 // The ledger's rule decides what an admission is charged and what a release frees (design 4.2.3); the forecast adds no byte.
-test("a second run on a file whose header is held is charged only its own 7 MB: admitted at 0 s, copy done at 1 s, piece made at 1.5 s", { todo: "AC-2" }, async () => {
+test("a second run on a file whose header is held is charged only its own 7 MB: admitted at 0 s, copy done at 1 s, piece made at 1.5 s", async () => {
   // Allowance 10 MB; file f's common range [0, 2 MB) is held, pinned by no hold, f owned by `video`. The run reads that common range
   // and its own range [3 MB, 10 MB) (7 MB). Rule: a range a part already holds is not charged again (fact 3): charged 7 MB, room 10 - 2 = 8 MB.
   // The common range is held, so nothing is copied before the answer; the 7 MB are copied while the run opens (0 s): 7 MB at 7 MB/s = 1 s;
@@ -352,7 +352,7 @@ test("a second run on a file whose header is held is charged only its own 7 MB: 
   near(video.productionCompleteSeconds, 1.5);
 });
 
-test("a file two outputs own frees only the range no other hold pins: the picture's run is admitted at 2 s, not at 1 s", { todo: "AC-2" }, async () => {
+test("a file two outputs own frees only the range no other hold pins: the picture's run is admitted at 2 s, not at 1 s", async () => {
   // Allowance 10 MB; picture and soundtrack read file f, owned by both. The ledger holds f's common range [0, 2 MB) and its range S
   // [2 MB, 6 MB), each pinned by `L1` (the picture's live run) and `L2` (the soundtrack's): 6 MB held, 4 MB of room.
   // Picture piece 0 (1 s of work) and soundtrack piece 0 (3 s), costs 0.5 and 0.5, share the processor at 1x: the picture's piece is made at 1 s.
@@ -376,7 +376,7 @@ test("a file two outputs own frees only the range no other hold pins: the pictur
   near(forecast.holdingBy.atSeconds, 3.5, "piece 1: asked at 1 s, admitted at 2 s when `L2` frees S, copied by 3 s, made at 3.5 s; admitted at 1 s it would be made at 2.5 s");
 });
 
-test("a prepared packets input is given back with its piece, not at the chain's end: the soundtrack is admitted at 0.5 s and made at 2 s, the picture's piece 1 at 3.5 s", { todo: "AC-2" }, async () => {
+test("a prepared packets input is given back with its piece, not at the chain's end: the soundtrack is admitted at 0.5 s and made at 2 s, the picture's piece 1 at 3.5 s", async () => {
   // Allowance 10 MB; the picture's prepared input for piece 0 (`p0`, 4 MB, no copy left) is held. Piece 0 is made at 0.5 s (1 s of work at
   // 2x: the soundtrack waits for memory, so the picture is alone) and `p0` is released then (rule: a packets input comes back with its
   // piece): room 10 MB, so the soundtrack's 7 MB claim is admitted at 0.5 s. Its copy of 7 MB at 7 MB/s ends at 1.5 s (opening 0 s),
@@ -398,7 +398,7 @@ test("a prepared packets input is given back with its piece, not at the chain's 
 });
 
 // A claim that cannot be stated is named, never taken for 0 (design 4.2.3, item 5).
-test("a claim the input cannot state is named with its term: a packets input that converted a PCM track", { todo: "AC-4" }, () => {
+test("a claim the input cannot state is named with its term: a packets input that converted a PCM track", () => {
   const converted = { ...packetRunFacts().input, claimOf: () => ({ unavailable: "pcm-normalization" }) };
   const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5, input: converted })]));
   assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
@@ -408,7 +408,7 @@ test("a claim the input cannot state is named with its term: a packets input tha
   assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
-test("a copied original whose sources state no common ranges names that term for its claim", { todo: "AC-4" }, () => {
+test("a copied original whose sources state no common ranges names that term for its claim", () => {
   const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5,
     input: { ...copied({ rate: MB }), claimOf: () => ({ unavailable: "common-ranges" }) } })]));
   assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
@@ -478,7 +478,7 @@ function holdingPiece(id, options = {}) {
 }
 const arriving = (...ids) => Object.fromEntries(ids.map(id => [id, 0.5]));
 
-test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", { todo: "AC-2" }, async () => {
+test("the piece that holds the start says how long its run waited for memory: 0.5 s, from its source's arrival at 0.5 s to its admission at 1 s", async () => {
   // The soundtrack's live run (hold `run:audio`, pieces of 1 s at 2x) holds 6 MB of the 10 MB and gives them back at 1 s.
   const forecast = forecastOf(scene([
     holdingPiece("video", { cost: 0.5, open: 0.5, pieceBytes: 5 * MB, input: copied({ rate: 5 * MB, stretchBytes: 5 * MB, common: COMMON }) }),

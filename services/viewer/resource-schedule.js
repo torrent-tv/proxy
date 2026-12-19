@@ -10,8 +10,11 @@
  * stage completes, a release date passes, memory is released) the division is
  * computed again, so a job that ends hands its capacity to the jobs still
  * running. Memory is a renewable resource used for admission only, as in
- * resource-constrained project scheduling: an admission starts when the room
- * holds it, and the room is restored by the release of the run that held it.
+ * resource-constrained project scheduling: an admission starts when the memory
+ * admits its claim, and what a hold frees comes back when it is released. What
+ * a claim is charged and what a release frees are answered by the memory's one
+ * owner (`EncodeInputs.memoryOf`, its ledger and rule): the schedule keeps the
+ * ledger the rule answers and never reads inside it.
  *
  * The processor serves an interval in one of two ways, never both:
  *
@@ -37,15 +40,22 @@
 /**
  * @typedef {{ kind: "until", at: number }
  *   | { kind: "delay", seconds: number }
- *   | { kind: "admit", choose: (roomBytes: number, at: number) => ({ bytes: number, value: any } | null) }
- *   | { kind: "release", bytes: number }
+ *   | { kind: "admit", releasing?: string[], choose: (fits: (hold: string, claim: object) =>
+ *       ({ chargedBytes: number, copy: { headerBytes: number, deferredBytes: number } } | null), at: number) =>
+ *       ({ hold?: string, claim?: object, value: any } | null) }
+ *   | { kind: "release", hold: string }
  *   | { kind: "work", resource: "processor" | "copy", key?: string, amount: number }
  *   | { kind: "all", stages: Stage[] }
  *   | { kind: "after", chain: string }} Stage
  * `until` completes at a release date; `delay` after a measured time on no
- * shared resource; `admit` when `choose`, asked with the room left at once and
- * again after every release, grants an admission; `release` gives bytes back
- * at once; `work` is film seconds on the processor or bytes on copy resource
+ * shared resource; `admit` when `choose`, asked at once and again after every
+ * release, grants an admission: the holds in `releasing` are released first,
+ * in the same instant and with no other admission between, then `choose` is
+ * given `fits`, which answers what the memory's rule would charge a claim
+ * under a hold, or null, and commits nothing but the trim of a refused claim;
+ * a granted choice that names a claim takes it under its hold, and one that
+ * names none takes no memory. `release` gives back what the rule says its hold
+ * frees, at once; `work` is film seconds on the processor or bytes on copy resource
  * `key`; `all` completes when each of its branches has; `after` when chain
  * `chain` has finished.
  */
@@ -59,7 +69,13 @@
  * @property {number[]} [branches] - When each branch of an `all` completed, in its order.
  */
 
-/** Relative tolerance for a work stage completing at an event computed from another. */
+/**
+ * Relative tolerance for a work stage completing at an event computed from
+ * another. Chosen, not measured: it absorbs the rounding of
+ * `remaining − rate × Δ` over successive events, so a stage whose computed end
+ * is the next event completes there instead of leaving a remainder of a few
+ * ulps that would make an event of its own.
+ */
 const SAME_TIME = 1e-12;
 
 /**
@@ -84,7 +100,8 @@ export function runningSetKey(outputs) {
  *   background: { outputs: string[], costSecondsPerSecond: number | null } } | null} params.processor
  * @param {Map<string, { effective: number | null, scopeKey: string | null, cost: number | null }>} params.service
  *   Per chain id: its effective work rate, the key of that rate's scope ({@link runningSetKey}), its intrinsic cost.
- * @param {{ roomBytes: number | null }} params.memory - The allowance less what is held, at the snapshot.
+ * @param {{ ledger: object, admit: Function, release: Function } | null} params.memory - The memory owner's
+ *   ledger at the snapshot and its rule (`services/encode/memory-ledger.js`); null where nobody states it.
  * @param {Map<string, number>} params.copyCapacity - Bytes per second of each copy resource.
  * @returns {{ unavailable: { reason: string, resource: string, term: string, chainId?: string, outputs?: string[] } | null,
  *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, maxMachineShare: number | null },
@@ -95,8 +112,9 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
   const byId = new Map(states.map(state => [state.id, state]));
   const summary = { intervals: 0, effectiveIntervals: 0, intrinsicIntervals: 0, maxMachineShare: null };
   let penaltyMeasured = true;
-  let room = memory?.roomBytes ?? null;
-  /** Admissions waiting for room, in the order they asked. */
+  /** The memory's ledger now: the snapshot's, as each admission and release the rule answered left it. */
+  let ledger = memory?.ledger ?? null;
+  /** Admissions waiting for memory, in the order they asked. */
   const waiting = [];
   let unavailable = null;
   let t = 0;
@@ -112,13 +130,24 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
         remaining: Math.max(0, stage.amount), models: new Set(), running: null };
       case "admit": {
         const node = { kind: "admit", choose: stage.choose, chain, askedAt: t, granted: false, value: undefined };
-        if (room === null) name("encoder-memory-unavailable", "memory", "capacity", { chainId: chain.id });
-        else if (!admit(node)) waiting.push(node);
+        if (memory === null) {
+          name("encoder-memory-unavailable", "memory", "capacity", { chainId: chain.id });
+          return node;
+        }
+        // The exchange: what this admission gives back is free for it before
+        // any admission waiting is asked again.
+        const released = stage.releasing ?? [];
+        for (const hold of released) ledger = memory.release(ledger, hold).ledger;
+        if (!admit(node)) waiting.push(node);
+        if (released.length > 0) retryAdmissions();
         return node;
       }
       case "release":
-        room += stage.bytes;
-        retryAdmissions();
+        // An unknown ledger stays unknown: nothing is given back to it.
+        if (memory !== null) {
+          ledger = memory.release(ledger, stage.hold).ledger;
+          retryAdmissions();
+        }
         return { kind: "release" };
       case "after":
         if (!byId.has(stage.chain)) throw new Error(`resource schedule: chain ${chain.id} waits for ${stage.chain}, which is not a chain`);
@@ -127,10 +156,24 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
       default: throw new Error(`resource schedule: chain ${chain.id} yielded a stage of no kind`);
     }
   };
+  // What the rule would charge a claim, committing nothing but the trim a
+  // refused claim makes, as the memory's owner trims before it refuses.
+  const fits = (hold, claim) => {
+    const answer = memory.admit(ledger, hold, claim);
+    if (answer.refused) {
+      ledger = answer.ledger;
+      return null;
+    }
+    return { chargedBytes: answer.chargedBytes, copy: answer.copy };
+  };
   const admit = node => {
-    const choice = node.choose(room, t);
+    const choice = node.choose(fits, t);
     if (!choice) return false;
-    room -= choice.bytes;
+    if (choice.claim !== undefined) {
+      const answer = memory.admit(ledger, choice.hold, choice.claim);
+      ledger = answer.ledger;
+      if (answer.refused) return false;
+    }
     node.granted = true;
     node.value = choice.value;
     return true;

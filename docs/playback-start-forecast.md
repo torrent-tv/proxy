@@ -288,23 +288,36 @@ its capacity is every byte copied whole over each busy period of the service
 each read half of it; the `stretch copied` line says `beside <k>`, the most
 copies in flight during that copy.
 
-Memory is admission only. A new run is admitted when the room left (the
-allowance less what is held, plus what this schedule's runs have given back)
-holds its first piece; its stretch is the pieces that fit that room. The
-memory a run or a prepared stretch holds comes back when its last piece is
-made; a request refused for memory that states the least it could run on is
-scheduled the same way. A run fed packet by packet holds the input of the
-piece it writes and of the piece after it, which is prepared as soon as a
-piece is taken (`next-packet-input.js`): the input ahead is admitted when a
-piece starts if the room holds it, the input of the piece made just before
-being given back in the same instant; otherwise it is taken when its own piece
-is due, and if the room does not hold it then either, the run ends there, as
+Memory is admission only, and its one owner answers it. `EncodeInputs` states
+the memory of encoder inputs as a ledger (`memoryOf`: the allowance, the
+policy's capacity, every whole reservation by its hold, every part of the
+shared store of original inputs with the holds that pin it, the files with an
+owner) beside its rule (`services/encode/memory-ledger.js`), and the schedule
+carries that ledger and adds no byte of its own. The rule charges an admission
+only the ranges no part holds yet, none for a file read from disk, and a
+packets input its piece's bytes after the unused shared parts are trimmed;
+what a hold frees when it ends is what no other hold still pins, and the
+common ranges of a file stay while the file has an owner. A new run is
+admitted under a hold of its own when the rule admits the claim of its first
+piece (`admissionOf(output).claimOf`); its stretch is the pieces whose claim
+the rule still admits, and its copy reads before the answer and while it opens
+what the rule's answer says is not held yet. The hold of a run or a prepared
+stretch is given back when its last piece is made; a request refused for
+memory that states the least it could run on is scheduled the same way. A run
+fed packet by packet holds the input of the piece it writes and of the piece
+after it, each under its own hold, the next prepared as soon as a piece is
+taken (`next-packet-input.js`): the input ahead is admitted when a piece
+starts if the rule admits it, the input of the piece made just before being
+given back in the same instant; otherwise it is taken when its own piece is
+due, and if the rule does not admit it then either, the run ends there, as
 `nextPacketInputs.next` answers null, and the piece begins a new run with its
-opening. Each input comes back when its piece is made. A live packets run
-states each input it holds now with its piece (`heldInputs`, from
-`EncodeRuns`), its own memory. Memory held by anything else, and the other encoders
-running, go on through the forecast: an admission only their end could
-answer is `encoder-memory-release-unknown`, not a guessed time.
+opening. Each input comes back when its piece is made, a prepared packets
+input included. A live run names the hold of its input, and a live packets
+run each input it holds now with its piece and hold (`heldInputs`, from
+`EncodeRuns`). Memory held by anything else, or under a hold nobody names, and
+the other encoders running, go on through the forecast: an admission only
+their end could answer is `encoder-memory-release-unknown`, not a guessed
+time.
 
 A term the schedule needs and is not given is named in `unavailableResource`
 with the resource, the term and the track, and never taken as 0:
@@ -314,7 +327,9 @@ rate in scope nor a price, `background-cost` with the other encoders'
 penalty for a count of jobs), `copy-resource-unavailable` (term
 `resource-identity`: two copies at once, one of no copy service),
 `copy-service-unavailable` (a copy service with no capacity),
-`encoder-memory-unavailable` (no allowance known) and
+`encoder-memory-unavailable` (no memory ledger stated, also after a release),
+`encoder-memory-charge-unavailable` (a claim the input cannot state, with its
+term: `common-ranges`, `pcm-normalization` or `input-path`) and
 `encoder-memory-release-unknown`; `resource-facts-unavailable` when the
 forecast is given no resource facts at all. The result says
 `resourceAllocation` (intervals of each kind and the machine's largest use),

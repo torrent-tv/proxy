@@ -461,7 +461,7 @@ const HEADER = [[100 * MB, 101 * MB - 1]];
 const copiedPiece = (fields = {}) => admission({ path: "original-copy", copySplitAt: splitting(), copyBytesPerSecond: MB,
   stretchBytes: 4 * MB, claimOf: sharedClaimOf(HEADER), ...fields });
 
-test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", { todo: "AC-2" }, async t => {
+test("the memory the encoder inputs may hold reaches the forecast: a room of 4 MB cannot admit a run of 5 MB, one of 5 MB can", async t => {
   const refused = await pollForecast(t, { segmentBytes: 4 * MB, input: copiedPiece(),
     memory: await realMemory({ allowedBytes: 4 * MB }) });
   assert.equal(refused.reason, "encoder-memory-release-unknown");
@@ -471,7 +471,7 @@ test("the memory the encoder inputs may hold reaches the forecast: a room of 4 M
   assert.equal(fits.reason, "minimum-safe-delay");
 });
 
-test("a live run's hold is the track's own, given back when its last piece is made; a run that names none holds memory that is another output's and never given back", { todo: "AC-2" }, async t => {
+test("a live run's hold is the track's own, given back when its last piece is made; a run that names none holds memory that is another output's and never given back", async t => {
   const holding = async hold => pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: copiedPiece(),
     runs: [liveRun({ from: 0, to: 1, state: "PRODUCING", processedSeconds: 0.5, hold })],
     memory: await realMemory({ allowedBytes: 10 * MB, wholes: [{ hold: "run:0", bytes: 6 * MB }] }) });
@@ -481,7 +481,7 @@ test("a live run's hold is the track's own, given back when its last piece is ma
   assert.equal(foreign.reason, "encoder-memory-release-unknown");
 });
 
-test("a prepared stretch's hold reaches the forecast and is given back after its last piece", { todo: "AC-2" }, async t => {
+test("a prepared stretch's hold reaches the forecast and is given back after its last piece", async t => {
   // The prepared stretch is pieces 0 and 1 (hold `prepared:0`, 6 MB of 10); the third piece's run claims 5 MB, 4 MB of room.
   const prepared = hold => copiedPiece({ prepared: [{ from: 0, to: 1, copyRemainingMs: 0, hold }] });
   const own = await pollForecast(t, { segments: 3, segmentBytes: 4 * MB, input: prepared("prepared:0"),
@@ -492,7 +492,7 @@ test("a prepared stretch's hold reaches the forecast and is given back after its
   assert.equal(unnamed.reason, "encoder-memory-release-unknown", "a prepared stretch that names no hold is never released by the schedule");
 });
 
-test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", { todo: "AC-2" }, async t => {
+test("a request refused for memory is scheduled with the least it could run on: 5 MB of room admit the run of 5 MB it asked for", async t => {
   const forecast = await pollForecast(t, { segmentBytes: 4 * MB,
     input: copiedPiece({ pendingMemory: [{ from: 0, to: 0, minimumBytes: 5 * MB }] }),
     memory: await realMemory({ allowedBytes: 5 * MB }) });
@@ -557,7 +557,7 @@ test("the holding line says no memory wait where there was none", async t => {
   assert.ok(held && !held.includes("memory admission waited"), held);
 });
 
-test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", { todo: "AC-2" }, async t => {
+test("the holding line says how long the run waited for memory: 1.00s, from its source's arrival at 0.5 s to the soundtrack's release at 1.5 s", async t => {
   // Allowance 10 MB, 6 MB held (hold `run:audio`) by the soundtrack's live original-copy run over its two pieces (1 s of work each at 2x, from the
   // arrival of their source at 0.5 s): it gives them back at 1.5 s. The picture's run needs 10 MB for its two pieces of
   // 5 MB, the first of which does not fit the 4 MB of room: it asks at 0.5 s and is admitted at 1.5 s.

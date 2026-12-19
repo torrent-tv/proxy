@@ -246,9 +246,19 @@ names none:
    (`source: "held-test"`, §8).
 4. A fragment the page names is pending whatever the held test says of it (it is
    on the link, with its remaining bytes), and a fragment of the stream with an
-   index below it is not pending: the loader passed it, the stream asks in order
-   and holds one request. The schedule loop skips such pieces as it skips held
-   ones, and `predictPlaybackReadiness` takes the page's `k` before the loop,
+   index below it is held: the loader passed it, the stream asks in order
+   and holds one request, so the page has its bytes. Such a piece is no job, and
+   its served ranges join what the page holds at time 0, as a held piece's do, so
+   the continuity test sees no hole where the page's range ends short of the
+   piece's served end (the field case of §14 D2: 0.104 s short at segment 4). The
+   one exception is the round-3 rule: a piece ending within the player's seek
+   tolerance of the position is still priced. Competing jobs (two progress
+   polls, a poll and a fragment) start on the link in the order of their
+   reported release time, ties by job order, as the link serves the earliest
+   released request when it becomes free. (Coordinator amendment 2026-12-19:
+   the test writer showed that "not pending" alone left those ranges out and gave
+   `media-continuity-unavailable` in the field case.) The schedule loop skips such
+   pieces as it skips held ones, and `predictPlaybackReadiness` takes the page's `k` before the loop,
    from one pure function of `request-demand.js` that `demandJobsOf` also uses,
    so the two never read the report twice.
 

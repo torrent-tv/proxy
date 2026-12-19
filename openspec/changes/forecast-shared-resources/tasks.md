@@ -39,7 +39,8 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
   test/no-torrent/speed-reading-scope.test.js \
   test/no-torrent/manager-surface.test.js \
   test/no-torrent/readiness-browser-processing.test.js \
-  test/no-torrent/speculative-hold.test.js
+  test/no-torrent/speculative-hold.test.js \
+  test/no-torrent/source-arrivals.test.js
 ```
 
 The first two files are new; the rest are the existing tests of the touched

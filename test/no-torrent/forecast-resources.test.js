@@ -598,7 +598,7 @@ function tailHoldScene({ mapped = true } = {}) {
   { lookaheadSeconds: 2, reserveSeconds: 1, resources: { capacityShare: 0.25 } });
 }
 
-test("a tail hold names the tail: the soundtrack's, from its first piece not made (#2), with the tail's stage and no window piece's run", { todo: "AC-L" }, () => {
+test("a tail hold names the tail: the soundtrack's, from its first piece not made (#2), with the tail's stage and no window piece's run", () => {
   // Rule 4.6 item 1: one chain active, 0.25 / (1 x 0.5) = 0.5x on 14 - 2 = 12 s of work: from 0 s to 24 s. Delay: 24 - max(0, 14 - 1) = 11 s.
   const forecast = forecastOf(tailHoldScene());
   near(forecast.delaySeconds, 11);
@@ -615,7 +615,7 @@ test("a tail hold names the tail: the soundtrack's, from its first piece not mad
   assert.equal(forecast.holdingRun, undefined, "a tail hold is no run of a window piece");
 });
 
-test("a tail hold with no tail piece mapped has no segment", { todo: "AC-L" }, () => {
+test("a tail hold with no tail piece mapped has no segment", () => {
   // The sources are complete (held whole): no address of a tail piece is needed, and the forecast still has the tail's work and its processing.
   const input = tailHoldScene({ mapped: false });
   for (const source of input.sources) source.complete = true;
@@ -626,7 +626,7 @@ test("a tail hold with no tail piece mapped has no segment", { todo: "AC-L" }, (
   assert.equal(forecast.holdingRun, undefined);
 });
 
-test("a hold by a piece of the window says it is the window's, with its run and no tail", { todo: "AC-L" }, () => {
+test("a hold by a piece of the window says it is the window's, with its run and no tail", () => {
   // The same film with the soundtrack's piece 1 not made and its run producing it (look-ahead 2 s: the window's last piece); the tail is made. Its source
   // arrives at 0.5 s, so the viewer's reserve (1 s) is charged against its production, which then holds the start (a tie with the delivery keeps the delivery).
   // The run starts at 0.5 s: 1 s of work at 0.25 / 0.5 = 0.5x, made at 2.5 s; 1 s of media before it, the reserve 1 s: 2.5 - (1 - 1) = 2.5 s.

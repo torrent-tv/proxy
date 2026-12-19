@@ -161,6 +161,9 @@ forecast.
 `request-demand.js` reads the page's reported requests (`Viewer` keeps what it validates) into the jobs the
 forecast puts on that link, or says why it cannot (pure). `link-schedule.js` serves the viewer's transfers on the one link that carries
 them (pure; the forecast hands it the jobs and the link's service curve).
+`resource-schedule.js` schedules the forecast's chains of work, one per track, on the processor, the copy
+service and the memory of encoder inputs they share (pure; the forecast hands it the chains and the facts
+`ViewerRequests` reads from their owners).
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 

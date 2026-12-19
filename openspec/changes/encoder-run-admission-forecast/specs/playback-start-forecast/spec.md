@@ -212,7 +212,8 @@ For a copied original input the forecast SHALL ask `copySplitAt` for the run's
 own bytes as a set: every range its pieces read, as stated, several per source,
 and the ranges of the pieces its stretch passes over (made, with no work, or,
 in the tail, held by a live run, between the run's first and last piece; the
-near window's run stops at a live run's piece, so none lies inside it there). `copySplitAt` SHALL unite them with the
+near window's run stops at a live run's piece still to make, so a piece inside
+it there is a made one or one with no work). `copySplitAt` SHALL unite them with the
 container's common ranges, as the container builds the input it hands to the
 run (`unionInclusive` of the common ranges and the stretch's range), and split
 the union (`copySplitOf`). The forecast SHALL NOT replace a piece's ranges by

@@ -3,9 +3,10 @@
  * encoder, what decoding and a second job cost, the calibrated modes, the copy
  * speed, audio, a start and a stop, and tone-mapping.
  *
- * Moved out of `server.js` verbatim (torrent-tv/meta#280): the same awaits in
- * the same order. `measures` defaults to the real functions; a test passes
- * fakes so that no ffmpeg runs.
+ * Moved out of `server.js` (torrent-tv/meta#280) with the same measurements and
+ * arguments, in the same order until torrent-tv/meta#524 moved the fingerprint
+ * read before the decode benchmark (below). `measures` defaults to the real
+ * functions; a test passes fakes so that no ffmpeg runs.
  *
  * KEPT BETWEEN STARTS (torrent-tv/meta#524): the decode cost model and the
  * calibration of each encoder kind belong to the host and the installed ffmpeg,
@@ -13,9 +14,12 @@
  * before it measures: a record of the running version whose fingerprint parts
  * equal the host's now is used and the measurement does not run; otherwise it
  * runs and a complete result is kept. The fingerprint is read before the decode
- * benchmark for that reason, and for nothing else. Every other measurement is a
- * raw reading of the moment and runs on each start. Without a store every
- * measurement runs, as before.
+ * benchmark for that reason, and for nothing else. Every other step runs on each
+ * start: encoder detection and the fingerprint choose what the store is asked
+ * for, contention, copy speed, audio and start and stop are raw readings of the
+ * moment (design.md facts 6 and 7 of the change), and tone-mapping support is a
+ * list ffmpeg gives with no waiting. Without a store every measurement runs, as
+ * before.
  */
 
 import {
@@ -64,12 +68,34 @@ function whatCalibrationLacks({ modes, refused, assessmentComplete }) {
 }
 
 /**
+ * Run one call to the store. The store reports a file it cannot use and does not
+ * throw for it, but the start does not rest on that: whatever the call throws is
+ * logged as a warning and the start goes on as it would without the store.
+ *
+ * @param {{ warn: Function }} logger
+ * @param {string} failure - What failed, for the warning: `<section> could not be restored`.
+ * @param {() => any} call
+ * @returns {any} What the call returns, or `undefined` when it threw.
+ */
+function guarded(logger, failure, call) {
+  try {
+    return call();
+  } catch (error) {
+    logger.warn(`host calibration: ${failure}: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/**
  * A kept measurement: what the store holds for it, else what `measure` returns,
  * which is then handed to the store. A measurement that was aborted is not
- * handed over.
+ * handed over. A store call that throws costs the keeping, not the start; the
+ * `measure` call is outside the guard, so a measurement that throws still fails
+ * the start.
  *
  * @param {object} params
  * @param {import("./HostCalibrationStore.js").HostCalibrationStore | null} params.store
+ * @param {{ warn: Function }} params.logger
  * @param {string} params.section
  * @param {Record<string, string | number> | null} params.parts - The host's parts for the section; null without a store.
  * @param {AbortSignal | undefined} params.signal
@@ -77,15 +103,18 @@ function whatCalibrationLacks({ modes, refused, assessmentComplete }) {
  * @param {(measured: any) => { results: unknown, incomplete?: string | null }} params.keepOf - What of the measurement is kept.
  * @returns {Promise<{ restored: unknown } | { measured: any }>} `restored` is the kept results.
  */
-async function keptOrMeasured({ store, section, parts, signal, measure, keepOf }) {
-  const answer = store?.restore(section, parts);
+async function keptOrMeasured({ store, logger, section, parts, signal, measure, keepOf }) {
+  const answer = store && guarded(logger, `${section} could not be restored`, () => store.restore(section, parts));
   if (answer && "results" in answer) {
     return { restored: answer.results };
   }
   const startedAt = performance.now();
   const measured = await measure();
   signal?.throwIfAborted();
-  store?.save(section, { parts, ...keepOf(measured), measuredSeconds: (performance.now() - startedAt) / 1000 });
+  if (store) {
+    const entry = { parts, ...keepOf(measured), measuredSeconds: (performance.now() - startedAt) / 1000 };
+    guarded(logger, `${section} could not be kept`, () => store.save(section, entry));
+  }
   return { measured };
 }
 
@@ -142,6 +171,7 @@ export async function measureHost({
     if (transcode) {
       const decoded = await keptOrMeasured({
         store,
+        logger,
         section: "decodeCost",
         parts: store && decodeCostPartsOf(fingerprint),
         signal,
@@ -175,6 +205,7 @@ export async function measureHost({
     const calibrated = async (encoder, measure) => {
       const kept = await keptOrMeasured({
         store,
+        logger,
         section: `calibration:${encoder.kind}`,
         parts: store && hostPartsOf(fingerprint, encoder),
         signal,

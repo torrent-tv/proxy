@@ -816,7 +816,8 @@ export function planEncoders({
  * @param {WantedSpan[]} wanted
  * @param {(index: number) => number} untilNeeded
  * @param {number} rate - Segments per second. Always a real figure: this host
- *   measures what it encodes at on startup, before any viewer exists, and every
+ *   measures what it encodes at on startup (or restores an earlier start's
+ *   figure), before any viewer exists, and every
  *   run that works then refines it. There is no "unmeasured" case to answer.
  * @param {number} refetchSecPerSegment
  * @param {number} segmentSeconds

@@ -1,6 +1,7 @@
 /**
  * @file libx264 — the encoder every host has and the only one whose ladder of
- * speed settings is measured at startup.
+ * speed settings is measured at startup (or restored from an earlier start's
+ * record, `HostCalibrationStore`).
  */
 
 import { Encoder } from "./Encoder.js";
@@ -37,8 +38,9 @@ export class SoftwareEncoder extends Encoder {
       values: PRESETS,
       measured: true,
       note:
-        "Measured on every host at startup by `calibrateEncoder`, in " +
-        "pixels per second per preset, and chosen from by `pickSoftwarePreset`."
+        "Measured on every host at startup by `calibrateEncoder` (or restored from " +
+        "an earlier start's record), in pixels per second per preset, and chosen " +
+        "from by `pickSoftwarePreset`."
     };
   }
 

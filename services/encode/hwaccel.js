@@ -600,9 +600,10 @@ function parseClipCharacteristics(stderr) {
  * benchmark said the host cleared the bar 2.5× over. With the decode term the
  * same file predicts within 4.8 %; without it the error on that rung was 209 %.
  *
- * The constants are properties of the HOST, so this runs once at startup (about
- * 5 s on a CM4) and any source is then priced from figures the probe already
- * has — nothing is added to a session's cold start.
+ * The constants are properties of the HOST, so this runs at startup (about 5 s on
+ * a CM4), and is skipped when `HostCalibrationStore` holds a record of this proxy
+ * version made on this host. Any source is then priced from figures the probe
+ * already has — nothing is added to a session's cold start.
  *
  * They are also properties of the CODEC, and the clips are H.264: HEVC, AV1 and
  * 10-bit decode dearer per pixel on the same machine, and a source that has to

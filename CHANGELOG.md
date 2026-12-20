@@ -1,5 +1,17 @@
 # @torrent-tv/proxy
 
+## 2.108.37
+
+### Patch Changes
+
+- The pre-push and pull request check now also refuses a commit that holds only OpenSpec or changeset files, so a spec or an archive is folded into the commit of its change.
+
+## 2.108.36
+
+### Patch Changes
+
+- A pull request whose commit carries no changeset is now refused, so no change reaches a release without its note.
+
 ## 2.108.35
 
 ### Patch Changes

@@ -356,6 +356,9 @@ jobs:
       - name: Changesets of the pull request are plain text without markers
         if: github.event_name == 'pull_request' && matrix.head
         run: bash scripts/check.sh changeset-format origin/main "$HEAD_SHA"
+      - name: Every commit of the pull request adds a changeset and holds more than openspec/ or changeset files
+        if: github.event_name == 'pull_request' && matrix.head
+        run: bash scripts/check.sh commit-changesets origin/main "$HEAD_SHA"
       - name: Commits do not change an existing changeset
         # The rewrite replays each commit onto a parent that already lost the
         # changesets of the commits before it; a later edit of one would conflict.

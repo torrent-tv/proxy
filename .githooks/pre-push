@@ -1,0 +1,27 @@
+#!/bin/sh
+# Refuses, before anything is sent, a push of a branch with a commit that adds no changeset
+# or holds only openspec/ or changeset files
+# (torrent-tv/meta#546, OpenSpec change atomic-commits-one-changeset;
+# ../AGENTS.md, "Process" rule 3). Checks runs the same check on every pull request and is
+# the gate; this is earlier feedback. Branch deletions and tags pass.
+# Enabled by core.hooksPath .githooks (meta/scripts/setup-agents.sh). git passes the remote
+# name and URL as $1 and $2, and one line per ref on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# Every copy changes together.
+remote=$1
+zeros=0000000000000000000000000000000000000000
+main=
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case $remote_ref in refs/heads/*) ;; *) continue ;; esac
+  [ "$local_sha" = "$zeros" ] && continue
+  if [ -z "$main" ]; then
+    # Once per push. stdin stays with the ref list: a transport such as ssh would read it.
+    if ! out=$(git fetch --quiet "$remote" refs/heads/main 2>&1 </dev/null) || ! main=$(git rev-parse --verify --quiet FETCH_HEAD); then
+      echo "pre-push: could not fetch main from $remote${out:+: $out}" >&2
+      exit 1
+    fi
+  fi
+  bash scripts/check.sh commit-changesets "$main" "$local_sha" </dev/null >&2 || status=1
+done
+exit $status

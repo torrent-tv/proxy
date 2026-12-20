@@ -219,3 +219,46 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    - [ ] AC-10 checks of part 2.4, run by the reviewer on the pull request.
 4. Exit: `npm test` (lint plus every `no-torrent` test), run by CI as `Required checks`. The test
    writer runs only the three files above and `npm run lint`.
+
+## Test plan, round 2 (review findings F1, F2, F3, F5)
+
+Supersedes part 3, item 9 (the line of an ignored hint) and part 3, item 1.1 (the text of the line
+of the terminated connection). Same files, same commands as part 2.1 and 2.2. The decisions are in
+`design.md`, "The replacement" and "The hint", and in `specs/tunnel-liveness/spec.md`.
+
+1. Changed and new tests, each with its AC. A test the PR-head code fails is marked `todo` with
+   its AC (measured on the PR head 649ee00a, with the test files of this round):
+   1. F1, AC-7, `tunnel-hint.test.js`, `todo`:
+      1. a thousand hints with no live tunnel write one line: fails with 1000 lines written.
+      2. a thousand hints while a ping waits write one line and start no second ping: fails with
+         1000 lines written.
+      3. an ignored hint writes its line again exactly at one keepalive interval after the previous
+         such line, not one millisecond before: fails with a second line inside the interval.
+      4. the two ignored forms share one timestamp: fails with a "joined" line written inside the
+         interval of the "no live tunnel" line.
+   2. F1, AC-9, `tunnel-hint.test.js`, `todo`: the hints that wrote no line are counted and the
+      count is on the next hint-started ping's line, then starts again: fails because that line
+      carries no count (1000 hints before the tunnel opens: "999 earlier hint(s) started nothing").
+   3. F2, AC-9, `tunnel-dead-replaced.test.js`, `todo`: the line of the terminated connection reads
+      "...the replacement is established": fails with "...the replacement is open".
+   4. F2, AC-5, `tunnel-dead-replaced.test.js`, `todo`: a keyed proxy whose replacement is open and
+      has sent no proof: the dead connection is still open, and is terminated (code 1006) once the
+      proof was sent: fails because the dead connection is terminated at `open`.
+   5. The AC-1 replacement test keeps its order of lines (verdict, connecting, connected,
+      terminated) and no longer fixes the text of the last one (item 3 does): it passes before and
+      after, so it is not marked.
+   6. F3, AC-5, `tunnel-dead-replaced.test.js`, not marked (the PR head already does it):
+      `disconnect()` with a dead connection awaiting its replacement, whose peer does not read,
+      resolves and the connection ends with 1006; a `close()` would wait for the 30 s bound of ws and
+      fail on the test's own `timeout`.
+   7. F5, AC-3, `tunnel-dead-replaced.test.js`, not marked (the PR head already does it): a reply
+      read after the timer fired and before the deferred verdict is alive and the next verdict
+      names deadline 55 ms and slowest reply 55 ms. The reply watch's own test of this case
+      (`watchRaisedTo`) already exists and is unchanged.
+2. Case reasons: the boundary of item 1.3 uses a flood of hints with no tunnel, since the clock
+   moves without a connection; the flood while a ping waits uses a deaf registry; the count of
+   item 1.2 uses a hint count of 1000, the number of the flood scenario of the spec.
+3. Not covered, with the reason: the ignored line carries no count (spec "Log lines" 3 puts the
+   count on the hint line only), so no test fixes whether an ignored line may carry one.
+4. Mutation testing of the new and changed tests, with a scratch reference of the intended code:
+   13 mutants, 13 killed (listed in the test writer's report).

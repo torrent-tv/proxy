@@ -103,6 +103,7 @@ Receives JSON `request` messages over the data channel and forwards them to the 
 | Proxy → Browser | `response-error` | `requestId`, `error` |
 | Browser → Proxy | `ping` | `id` |
 | Proxy → Browser | `pong` | `id` |
+| Browser → Proxy | `tunnel-unseen` | none read: the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
 
 ### HealthCollector
 

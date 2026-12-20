@@ -691,7 +691,11 @@ async function startProxy() {
           const message = error instanceof Error ? error.message : String(error);
           logger.warn(`could not let go of viewer ${consumerId}: ${message}`);
         });
-    }
+    },
+    // A viewer's page found the server not listing this proxy: the tunnel
+    // client checks it. `tunnelClient` is cleared at shutdown, so a hint that
+    // arrives then does nothing.
+    onTunnelUnseen: (tag) => tunnelClient?.verify(tag)
   });
 
   webRtcManager = createWebRtcManager({

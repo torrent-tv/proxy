@@ -50,7 +50,7 @@ change merges after the add-on release that carries this one.
          drop the sentence that the server sends no acknowledgement of a registration and a gap of
          about one transit remains, and say that the first `rtt-probe` of the replacement is the
          acknowledgement, because the server answers a ping only on a registered connection.
-- [ ] 9. Review round 4, the probe on the live connection ends the dead one (`design.md`, "The
+- [x] 9. Review round 4, the probe on the live connection ends the dead one (`design.md`, "The
       replacement" item 4; `specs/tunnel-liveness/spec.md`). In the `rtt-probe` branch of
       `services/transport/tunnel-client.js` the termination counts only a probe on the live
       connection, `connection === socket`, that is not dead; a probe on an older connection that

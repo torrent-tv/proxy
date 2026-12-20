@@ -540,7 +540,7 @@ test("an rtt-probe read on a connection judged dead terminates nothing while the
 for (const keyed of [false, true]) {
   const who = keyed ? "a proxy with a key" : "a proxy without a key";
 
-  test(`an rtt-probe read on an older connection that is not the live one terminates no dead connection; ${who} ends it when a later replacement answers`, { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  test(`an rtt-probe read on an older connection that is not the live one terminates no dead connection; ${who} ends it when a later replacement answers`, { timeout: BOUND }, async (t) => {
     const { bench, old, live } = await moveWithDeadLive(t, keyed);
     assert.deepEqual(
       bench.events,
@@ -575,7 +575,7 @@ for (const keyed of [false, true]) {
     );
   });
 
-  test(`an rtt-probe read on an older connection that is not the live one does not write the line that the replacement answered a ping, ${who}`, { timeout: BOUND, todo: "AC-9" }, async (t) => {
+  test(`an rtt-probe read on an older connection that is not the live one does not write the line that the replacement answered a ping, ${who}`, { timeout: BOUND }, async (t) => {
     const { bench, old } = await moveWithDeadLive(t, keyed);
 
     bench.probe(old);

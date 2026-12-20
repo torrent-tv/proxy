@@ -23,11 +23,12 @@
  * verdict that the connection is dead. The replacement opens first. A proxy
  * without a key terminates the dead connection once the replacement is open. A
  * proxy with a key sends a ping on the replacement as soon as its proof is sent,
- * and terminates the dead connection when the first `rtt-probe` of the
- * replacement arrives: the server answers a ping only on a registered
+ * and terminates the dead connection on the first `rtt-probe` read on the live
+ * connection that is not dead: the server answers a ping only on a registered
  * connection, so that first probe is the acknowledgement of the registration,
  * and the dead connection is not terminated before the replacement is known to
- * carry the tunnel. A replacement that closes first leaves the dead connection
+ * carry the tunnel. A probe on an older connection that is not the live one
+ * terminates nothing. A replacement that closes first leaves the dead connection
  * open; one that stays silent is judged dead by its own watch. The planned
  * renewal needs none of this, because the server closes the old connection
  * itself when the new one registers. A viewer's hint (`verify`) only starts a
@@ -206,8 +207,9 @@ export function createTunnelClient({
   /**
    * What each open connection's liveness is: its reply watch, whether it is
    * established (open and, for a proxy with a key, its proof sent: the server
-   * registers the connection on the proof and answers no ping before that), whether it was judged dead, and whether its
-   * outstanding ping was started by a viewer's hint.
+   * registers the connection on the proof and answers no ping before that),
+   * whether it was judged dead, and whether its outstanding ping was started by
+   * a viewer's hint.
    *
    * @type {Map<WebSocket, { watch: ReturnType<typeof createReplyWatch>, established: boolean, dead: boolean, hintPing: boolean }>}
    */
@@ -215,10 +217,11 @@ export function createTunnelClient({
   /**
    * Live connections judged dead whose replacement has not answered yet. They
    * stay open, so the tunnel is not left without one. A proxy without a key
-   * terminates them when a replacement is open; a proxy with a key, when a
-   * connection that is not dead answers a ping (`rtt-probe`): the server answers
-   * only on a registered connection, so that probe is the replacement's
-   * registration acknowledged.
+   * terminates them when a replacement is open; a proxy with a key, on the
+   * first `rtt-probe` read on the live connection when it is not dead: the
+   * server answers only on a registered connection, so that probe is the
+   * replacement's registration acknowledged. A probe on an older connection
+   * that is not the live one terminates nothing.
    *
    * @type {Set<WebSocket>}
    */
@@ -387,10 +390,11 @@ export function createTunnelClient({
       if (message.type === "rtt-probe") {
         // Read first: the watch measures the arrival, not the echo.
         noteReply(connection);
-        // A probe on a connection that is not dead is the registration of that
-        // connection acknowledged: the connections judged dead have nothing left
-        // to hand over. A late probe on a dead connection terminates nothing.
-        if (liveness.get(connection)?.dead === false) {
+        // A probe on the live connection, when it is not dead, is the
+        // registration of that connection acknowledged: the connections judged
+        // dead have nothing left to hand over. A probe on a dead connection, or
+        // on an older connection that is not the live one, terminates nothing.
+        if (connection === socket && liveness.get(connection)?.dead === false) {
           terminateUnanswered("the replacement answered a ping (registered)");
         }
         send({ type: "rtt-echo", sentAt: message.sentAt }, connection);
@@ -585,9 +589,9 @@ export function createTunnelClient({
    * A connection's ping got no `rtt-probe` for longer than its deadline. The
    * live connection is replaced: the new one opens first, and this one is kept
    * until the replacement is known to carry the tunnel: at its `open` for a proxy
-   * without a key, at its first `rtt-probe` for a proxy with one (the server
-   * answers a ping only on a registered connection, so that probe is the
-   * acknowledgement of the registration). A replacement that closes leaves this
+   * without a key, at the first `rtt-probe` on the live connection for a proxy with
+   * one (the server answers a ping only on a registered connection, so that
+   * probe is the acknowledgement of the registration). A replacement that closes leaves this
    * connection open. A connection that is no longer the live one is only
    * terminated: the connection that replaced it carries the tunnel.
    *

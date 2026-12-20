@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.36
+
+### Patch Changes
+
+- A pull request whose commit carries no changeset is now refused, so no change reaches a release without its note.
+
 ## 2.108.35
 
 ### Patch Changes

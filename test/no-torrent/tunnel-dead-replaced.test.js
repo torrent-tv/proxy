@@ -89,6 +89,57 @@ const CONNECTED = /^Tunnel connected\.$/;
 const TERMINATED = /^Tunnel: the unanswered connection is terminated; the replacement is /;
 /** The client's note that a newer connection ended while an older one is still open. */
 const KEPT = /while the previous one is still open/;
+/** Any line that says a dead connection was terminated, whatever the replacement did. */
+const TERMINATED_ANY = /^Tunnel: the unanswered connection is terminated/;
+/** The line that says the replacement answered a ping: the registration acknowledged. */
+const REGISTERED = /the replacement answered a ping \(registered\)/;
+/** The client's note of a reply that came after the verdict of its connection. */
+const LATE = /after its verdict/;
+
+/**
+ * A server move left connection 0 open and answering by hand only; connection 1,
+ * the move's successor, is the live one and has been judged dead; its replacement
+ * is refused (the upgrade of a proxy without a key, the proof of a proxy with one),
+ * so connection 1 carries the tunnel again, dead and awaiting a replacement that
+ * has not answered. The bench has no `supersede`: the server of the move does not
+ * close connection 0.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {boolean} keyed
+ */
+async function moveWithDeadLive(t, keyed) {
+  // The client's reconnect delay is a global timer, moved here; the keepalive and the watch are on the injected clock.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bench = await startBench(t, {
+    // Connection 0 has a deadline far from the manual probe, so its own watch judges nothing.
+    handshakeMs: (attempt) => [1_000, 40][attempt] ?? 40,
+    keyed,
+    silent: (index) => index <= 1,
+    refuse: (attempt) => !keyed && attempt === 2,
+    refuseProof: (index) => keyed && index === 2
+  });
+  bench.client.connect();
+  await bench.connected(1);
+  const [old] = bench.accepted;
+  if (keyed) {
+    await bench.listed(old);
+  }
+  bench.moving(old);
+  await bench.connected(2);
+  const live = bench.accepted[1];
+  if (keyed) {
+    await bench.listed(live);
+  }
+  bench.client.verify("ping-now");
+  await bench.pinged(live, 1);
+  bench.clock.advance(40);
+  await bench.waitFor(() => bench.events.includes(keyed ? "close:2:1008" : "refuse:2"), "the replacement to be refused");
+  await bench.waitFor(() => bench.linesMatching(KEPT).length === 1, "the client to note that the refused connection ended");
+  assert.equal(bench.linesMatching(VERDICT).length, 1, "the live connection was not judged dead");
+  assert.equal(live.closed, false);
+  assert.equal(bench.linesMatching(TERMINATED_ANY).length, 0, "the dead connection was terminated before any probe");
+  return { bench, old, live };
+}
 
 // The reply watch: the deadline.
 
@@ -482,6 +533,96 @@ test("an rtt-probe read on a connection judged dead terminates nothing while the
   bench.release(second);
   await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first rtt-probe of the replacement");
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
+});
+
+// The tunnel client: which probe ends a dead connection.
+
+for (const keyed of [false, true]) {
+  const who = keyed ? "a proxy with a key" : "a proxy without a key";
+
+  test(`an rtt-probe read on an older connection that is not the live one terminates no dead connection; ${who} ends it when a later replacement answers`, { timeout: BOUND, todo: "AC-5" }, async (t) => {
+    const { bench, old, live } = await moveWithDeadLive(t, keyed);
+    assert.deepEqual(
+      bench.events,
+      keyed
+        ? ["accept:0", "register:0", "accept:1", "register:1", "accept:2", "refuse-proof:2", "close:2:1008"]
+        : ["accept:0", "accept:1", "refuse:2"]
+    );
+
+    // The old connection is not dead and is not the live one: its probe does not say that the replacement is registered.
+    bench.probe(old);
+    await bench.echoed(old, 1);
+    assert.equal(bench.linesMatching(TERMINATED_ANY).length, 0, `the probe of the older connection terminated the dead live connection:\n${bench.lines.join("\n")}`);
+    await bench.barrier(live);
+    assert.equal(live.closed, false);
+    assert.equal(old.closed, false);
+
+    // The retry is the replacement: it ends the dead connection when it is open (no key) or has answered a ping (key).
+    t.mock.timers.tick(4_999);
+    await bench.barrier(live);
+    assert.equal(bench.registry.attempts, 3, "a retry came before the reconnect delay");
+    t.mock.timers.tick(1);
+    await bench.connected(keyed ? 4 : 3);
+    await bench.waitFor(() => live.closed, "the dead connection to be terminated by the retry");
+
+    assert.equal(live.closeCode, 1006);
+    assert.equal(old.closed, false, "the older connection that answered was ended");
+    assert.deepEqual(
+      bench.events,
+      keyed
+        ? ["accept:0", "register:0", "accept:1", "register:1", "accept:2", "refuse-proof:2", "close:2:1008", "accept:3", "register:3", "close:1:1006"]
+        : ["accept:0", "accept:1", "refuse:2", "accept:2", "close:1:1006"]
+    );
+  });
+
+  test(`an rtt-probe read on an older connection that is not the live one does not write the line that the replacement answered a ping, ${who}`, { timeout: BOUND, todo: "AC-9" }, async (t) => {
+    const { bench, old } = await moveWithDeadLive(t, keyed);
+
+    bench.probe(old);
+    await bench.echoed(old, 1);
+
+    assert.deepEqual(bench.linesMatching(REGISTERED), [], "the log says the replacement answered a ping that no replacement answered");
+  });
+
+  test(`an rtt-probe read on the dead connection that carries the tunnel again after a refused replacement terminates nothing, ${who}`, { timeout: BOUND }, async (t) => {
+    const { bench, live } = await moveWithDeadLive(t, keyed);
+
+    // The connection judged dead is the live one again (the survivor rule) and answers late.
+    bench.clock.skip(60);
+    bench.probe(live);
+    await bench.waitFor(() => bench.linesMatching(LATE).length === 1, "the client to read the late reply");
+
+    assert.equal(bench.linesMatching(TERMINATED_ANY).length, 0, `the late probe ended the connection that carries the tunnel:\n${bench.lines.join("\n")}`);
+    await bench.barrier(live);
+    assert.equal(live.closed, false);
+  });
+}
+
+test("a server that closes the old connection when the replacement registers leaves the registry never empty, and the client reports the handover of the dead connection", { timeout: BOUND }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, supersede: true, silent: (index) => index === 0 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  bench.registry.holdProofs = true;
+  const second = await judgeFirstDead(bench);
+  await bench.proved(second);
+  await bench.barrier(second);
+  assert.equal(first.closed, false, "the dead connection ended before the server listed the replacement");
+
+  // The server lists the replacement and closes the old connection; its answer to the ping is still on its way.
+  bench.registry.autoAnswer = false;
+  bench.release(second);
+  await bench.waitFor(() => first.closed, "the server to close the old connection");
+  await bench.waitFor(() => bench.linesMatching(/^Tunnel handed over \(code=1000\); the replacement is already carrying it\.$/).length === 1, "the client to report the handover");
+  bench.probe(second);
+  await bench.echoed(second, 1);
+
+  assert.equal(first.closeCode, 1000, "the client ended the connection before the server did");
+  assert.equal(bench.registry.everEmpty, false);
+  assert.equal(bench.registered(), 1);
+  assert.equal(bench.linesMatching(TERMINATED_ANY).length, 0, "the probe on the live connection found a connection to terminate that the server had closed");
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1000"]);
 });
 
 test("the verdict line names the time waited, the deadline, the handshake, the slowest reply and that the connection is the live one", { timeout: BOUND }, async (t) => {

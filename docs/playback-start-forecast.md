@@ -452,8 +452,39 @@ The polling time therefore appears only in the trend calculation; it does not
 become an encoder capture mark. A later measured reading replaces the projected
 rate and carries its own original capture marks.
 
-The forecast is answered on every progress poll of a waiting viewer, on the
-proxy's main thread, so it avoids repeating work (torrent-tv/meta#178). A piece
+The forecast runs on the proxy's main thread, so it avoids repeating work
+(torrent-tv/meta#178, torrent-tv/meta#539). It is computed for a viewer only
+while that viewer waits (a viewer who plays or has paused is answered
+`viewer-not-waiting`), and by one run at a time for each viewer and output: a
+progress request that arrives while the run computes is answered
+`forecast-running` and starts none. The last result that is `ready: false` with a
+stated wait is kept with its MARKS. THE READ RULE: a leaf of the forecast's input is a
+mark only if `predict` and the code it calls read it and its value changes by an event
+(the position, the buffer, the segments, which source pieces have an arrival time, the
+runs, the page's demand by the identity of its requests and its loader's fragment, the
+chosen subtitle). Every other leaf is NOISE, in one of three classes: not read by
+`predict` (the page's capture revision and times, the snapshot time, the attempt of a
+request, the buffer limit); a clock age of an event the marks identify (the age of the
+page's report, of an open request, of the loader's fragment, of a service sample); and a
+progress or rate the forecast carries forward in its stated wait (the clock, the link and
+source rate readings, the encoder's speed, processed seconds and range ends, the bytes
+of an open request received, the arrival times). The pieces the encoder has made are
+compared append-only: a piece added in the encoder's order does not end a kept result, a
+piece lost, resized or added below the highest kept does. The table, each rule with its
+class and the line of the code that settles it, is `NOISE_RULES` in
+`services/viewer/stored-forecast.js`; a leaf no rule names is a mark. A later request
+whose marks are equal and whose stated wait has not passed is answered from the kept
+result, with the wait that remains and `stored: { ageMs }`, and calls no forecast. A field
+the input gains later ends a kept result and nothing untrue is served. A kept
+result never says ready: the release comes from a run. The stock the start has to hold
+(`cushionBytes`, with `storageBytes` and `tail` beside it) is the proxy's own: the forecast
+computes with the room (`sourceStorageBytes`: the machine budget's limit minus the stock
+other viewers' starts reserve) and notes the stock it asks for as the viewer's reserve, but
+none of the three leaves the proxy. When the stock is larger than the room the forecast's
+reason is `cushion-exceeds-storage`, no wait makes the start safe, and the progress request
+is refused `409` `no-capacity` (`figures: null`, no `playbackReadiness`) on every request
+that finds it, in every wait; the viewer is not released and no result is kept for it
+(`browser-proxy-contract.md`). A piece
 already played that was never read and is not made is left out before anything
 is converted: it is not scheduled, not where a track starts, places no unread
 piece and lends no frame to what the page holds. The exact edges of a piece are

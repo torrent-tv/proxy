@@ -237,6 +237,9 @@ export class Viewer {
   /** Why the last report's request demand was not used (`invalid`, `epoch-mismatch`), or null; for the edge line. */
   #droppedReason = null;
 
+  /** Told when a report takes this viewer out of the waiting phase; passed in, as this layer imports nothing above itself. */
+  #onLeftWaiting;
+
   /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
@@ -244,9 +247,12 @@ export class Viewer {
    *   viewer counts as watching from the instant they are known.
    * @param {object} [params]
    * @param {(line: string) => void} [params.log] - Takes one log line. Without it nothing is written.
+   * @param {(viewer: Viewer) => void} [params.onLeftWaiting] - Called once when a report takes the viewer out of
+   *   the phase in which the start forecast is needed: it plays, or has paused.
    */
-  constructor(id, now = Date.now(), { log } = {}) {
+  constructor(id, now = Date.now(), { log, onLeftWaiting } = {}) {
     this.#log = typeof log === "function" ? log : () => {};
+    this.#onLeftWaiting = typeof onLeftWaiting === "function" ? onLeftWaiting : () => {};
     this.id = String(id ?? "");
     /**
      * Which soundtrack this viewer is listening to and whether their browser
@@ -436,6 +442,9 @@ export class Viewer {
     // the instant they arrive, without the position ever being invented.
     this.playing = false;
     this.waiting = true;
+    // The viewing the report that last stated `playing` and `waiting` was made in. A viewer that has stated them
+    // in no viewing, or only in an earlier one, is taken as waiting (`forecastNeeded`).
+    this.phaseGeneration = null;
     /** When explicit paused state began; waiting for media is not a pause. */
     this.pausedAt = null;
     // Whether the page carrying this viewer is ON SCREEN, and whether the
@@ -809,7 +818,9 @@ export class Viewer {
         this.bufferReadings = this.bufferReadings.slice(start);
       }
     }
+    const neededBefore = this.forecastNeeded(this.assignments.generation);
     this.playing = playing === true;
+    this.phaseGeneration = Number.isInteger(generation) ? generation : this.assignments.generation;
     // A page that states `playing` and not `waiting` is one release behind this
     // proxy, which is the ordinary state of a rolling pool — the proxy ships
     // first by rule. It says `false` for both a viewer who stopped the picture
@@ -827,6 +838,22 @@ export class Viewer {
     this.inPictureInPicture = inPictureInPicture === undefined ? false : Boolean(inPictureInPicture);
     this.onScreen = onScreen === undefined ? true : Boolean(onScreen);
     this.seen(now);
+    if (neededBefore && !this.forecastNeeded(this.assignments.generation)) this.#onLeftWaiting(this);
+  }
+
+  /**
+   * Whether the start forecast is needed for this viewer: it is while they wait
+   * (the start, a seek landing, a stall) and while they have not stated their
+   * phase in the viewing `generation`, which is the case before their first
+   * report and after a seek until the first report of the new viewing. While
+   * they play or have paused nothing reads the forecast. The phase is the
+   * viewer's own statement and can be one report old.
+   *
+   * @param {number | null} generation - The viewing the request is made in.
+   * @returns {boolean}
+   */
+  forecastNeeded(generation) {
+    return this.waiting === true || this.phaseGeneration !== generation;
   }
 
   /**

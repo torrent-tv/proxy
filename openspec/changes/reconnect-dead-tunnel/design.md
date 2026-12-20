@@ -44,7 +44,8 @@ On one connection, on the monotonic clock (`performance.now()`):
   resolution, the TCP connect, the TLS handshake and the HTTP upgrade: several sequential
   round trips of the path the ping then uses.
 - `slowestReplyMs`: the largest `rtt-probe` arrival time minus the ping's send time among
-  replies on this connection that arrived before their own deadline.
+  replies on this connection that were read before the verdict on their ping (a reply read after
+  the deadline timer fired but before the deferred verdict is such a reply, AC-3).
 - `deadlineMs = max(handshakeMs, slowestReplyMs)`.
 
 A reply later than everything this connection has shown while healthy is the evidence of a
@@ -87,25 +88,31 @@ ordering with a fake `defer`, and the first field verdict line shows the waited 
 
 ## The replacement
 
-`replaceDead(connection)` in the tunnel client, called by the verdict of a connection:
+`judgeDead(connection, ...)` in the tunnel client, called by the verdict of a connection:
 
 1. Mark the connection dead (no second verdict, no more pings on it).
-2. If it is not the live `socket`: terminate it and stop (the server of a move closes its
+2. If it is not the live `socket`: terminate it at once and stop (the server of a move closes its
    connections itself; a dead one never will).
 3. Otherwise `connect()`, which makes the new connection the live `socket`. The dead one
-   stays in `connections`.
-4. In the `open` listener of any connection, after `onConnect()`: terminate every connection in
-   `connections` that is marked dead, logging that the unanswered connection is closed because
-   the replacement is open.
+   stays in `connections` and is put in the set `awaitingReplacement`.
+4. When a connection becomes established (the `open` listener for a proxy without a key; for a
+   proxy with a key, the moment its proof has been sent), after `onConnect()`: terminate every
+   connection in `awaitingReplacement`, logging that the unanswered connection is terminated
+   because the replacement is established. The server sends no acknowledgement of a
+   registration, so the proof sent is the latest event the proxy can see; a gap of about one
+   transit of the proof remains between the termination and the registration of the new
+   connection (the planned renewal has none because the server closes the old connection
+   itself when the new one registers). A proof the server refuses ends the replacement as in
+   item 5 and the dead connection is already gone.
 5. If the new connection closes before it opens, the existing survivor rule keeps the dead one
    as `socket` (it is still `OPEN`) and `scheduleReconnect()` retries every 5 s
    (`RECONNECT_DELAY_MS`, `:85`). A dead connection is never pinged again, so there is one
    verdict per connection.
 
-The new connection is opened before the old one is closed, as the planned renewal does
-(`:99-104`): when the verdict was wrong the server supersedes the old connection when the new
-one registers, and there is no moment without a registered connection. When the verdict was
-right the old connection is terminated, not closed: `close()` would wait 30 s (fact 4).
+The new connection is opened before the old one is terminated, as the planned renewal opens
+its replacement first (`:99-104`). When the verdict was right the old connection is terminated,
+not closed: `close()` would wait 30 s (fact 4). `disconnect()` also terminates the connections in
+`awaitingReplacement` instead of closing them, so a shutdown does not wait for that bound.
 
 An established connection is one that is open and, for a proxy with a key, has sent its proof
 (fact 8). No ping goes out and no verdict is taken before that.
@@ -120,13 +127,20 @@ already used in its log lines). It reads no other field and keeps nothing.
 
 `tunnel-client.js`: `verify(tag)` (a new method of the client object):
 
-1. No live established connection: log "hint ignored: no live tunnel", return.
-2. A ping is outstanding on it: log "hint joined the ping already waiting", return.
-3. A hint-started ping was sent less than `KEEPALIVE_INTERVAL_MS` ago: count it and return.
+1. No live established connection: a hint that starts nothing (see below), return.
+2. A ping is outstanding on it: a hint that starts nothing, return.
+3. A hint-started ping was sent less than `KEEPALIVE_INTERVAL_MS` ago: a hint that starts nothing, return.
    One value (`lastHintPingAt`) for the whole proxy; nothing per viewer. The interval is the
    keepalive's own period, so hints can at most double the ping rate; it is not a new number.
 4. Otherwise send a ping now through the same path as the keepalive (so the same timer and
    deadline) and log the hint, the session tag and the count of hints that started nothing.
+
+A hint that starts nothing is counted in `hintsStartedNothing`, except that the first one after
+`KEEPALIVE_INTERVAL_MS` since the previous line about such a hint writes its line ("hint ignored: no
+live tunnel" or "hint joined the ping already waiting"; the rate-limited form has no line) and is
+not counted. One timestamp (`lastIgnoredLineAt`) for the whole proxy, nothing per viewer, so the
+log lines written for hints are at most one per `KEEPALIVE_INTERVAL_MS` plus one per started ping,
+whatever a viewer sends. The count is reported on the next hint line (log line 3).
 
 The verdict of that ping is the same function as the keepalive's. The outcome is logged at its
 edge: reply (time, deadline) or the verdict.
@@ -162,8 +176,8 @@ fakes and never sleeps.
 ## Log lines (the field proof; the tests fix the exact text)
 
 1. `Tunnel: no rtt-probe for <waited>ms (deadline <d>ms = max(handshake <h>ms, slowest reply <s>ms)); judging this connection dead[, it is the live one: connecting a replacement first]`
-2. `Tunnel: the unanswered connection is terminated; the replacement is open`
-3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms that write a line (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`); a hint refused by the rate limit writes no line and is counted for the next hint line
+2. `Tunnel: the unanswered connection is terminated; the replacement is established`
+3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`), each written at most once per `KEEPALIVE_INTERVAL_MS` for the whole proxy; every other hint that starts nothing writes no line and is counted for the next hint line
 4. `Tunnel: the server answers this proxy (reply <r>ms, deadline <d>ms); the viewer's hint did not find a dead tunnel`
 5. `Tunnel: the reply came <r>ms after its verdict (deadline was <d>ms); the verdict was late`
 

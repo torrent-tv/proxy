@@ -14,8 +14,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
-import { browserServices, waitingViewerScene } from "./support/forecast-state-scene.js";
+// `captured-input.js` registers the seam of `predict` before the forecast's module is loaded, so the forecast and the scene are
+// imported after it, dynamically (see its header).
+import { capturedScene, copyOf, leavesOf, recording } from "./support/captured-input.js";
+
+const { RateTrend, SessionRate } = await import("../../services/viewer/playback-readiness.js");
+const { browserServices, waitingViewerScene } = await import("./support/forecast-state-scene.js");
 
 const READINESS = { RateTrend, SessionRate };
 
@@ -819,7 +823,7 @@ test("a kept result that ends by its stated wait or by a new action says which",
     scene.lines.join("\n"));
 });
 
-test("no overlap, no kept result: requests that each compute log no forecast run line and no forecast kept line", async t => {
+test("no overlap, nothing kept: requests that each compute log no forecast run line and no forecast kept line", async t => {
   const scene = waitingViewerScene(t, { speed: 100 });
   bufferReport(scene, { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
   for (let step = 0; step < 3; step++) {
@@ -830,11 +834,404 @@ test("no overlap, no kept result: requests that each compute log no forecast run
   assert.deepEqual(scene.linesMatching(/^forecast (run|kept) /), [], "nothing was told to wait and nothing was served");
 });
 
-test("a kept result that served nothing logs nothing when a mark ends it", async t => {
+test("a kept result that served nothing says so when a mark ends it: one line with 0 request(s) and the mark's name", async t => {
   const { scene } = await keptScene(t);
   bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
   scene.advance(1_000);
   await scene.ask();
   assert.equal(scene.forecasts.length, 2, "the mark changed and the request computed");
-  assert.deepEqual(scene.linesMatching(/^forecast (run|kept) /), []);
+  const lines = scene.linesMatching(/^forecast (run|kept) /);
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0], new RegExp(`^forecast kept ${scene.session.id} consumer=viewer: ended after \\d+ms and 0 request\\(s\\) answered from it; ` +
+    "a mark changed: bufferedAheadSeconds$"));
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// kept-result-page-traffic (torrent-tv/meta#539, follow-up): the page's own requests and the kept result
+// ---------------------------------------------------------------------------------------------------------------
+
+const LOG_ROUTE = "/api/client-logs";
+const segmentOf = (scene, index) => `/transcode/${scene.session.id}/segment-${String(index).padStart(5, "0")}.mp4`;
+const netReportRoute = scene => `/api/transcode-sessions/${scene.session.id}/net-report`;
+const progressRoute = scene => `/api/transcode-sessions/${scene.session.id}/progress?generation=0`;
+
+/** An open request as the page's ledger reports it. */
+const openRequest = (method, path, attempt, { link = "control", releasedAgeMs = 400, receivedBytes = 0 } = {}) =>
+  ({ id: `${method} ${path} #${attempt}`, path, method, link, attempt, releasedAgeMs, receivedBytes });
+
+/** A finished request as the page's ledger reports it. */
+const closedRequest = (method, path, attempt, { link = "control", outcome = "completed", closedAgeMs = 500, receivedBytes = 0 } = {}) =>
+  ({ ...openRequest(method, path, attempt, { link, receivedBytes }), outcome, closedAgeMs });
+
+const logPost = (attempt, over) => openRequest("POST", LOG_ROUTE, attempt, over);
+const netReportPost = (scene, attempt, over) => openRequest("POST", netReportRoute(scene), attempt, over);
+
+/**
+ * The finished requests of the field run (`proxy-window.log`, the consumer's 9 requests in 31 s: the closed list grew from 10 to 39):
+ * the page's log posts, its net reports and its progress polls, each with its own attempt and age. The first net report is the
+ * newest completed one of its route.
+ */
+function fieldClosed(scene, count = 39) {
+  return Array.from({ length: count }, (_, index) => {
+    const closedAgeMs = 1_000 + index * 50;
+    return [closedRequest("POST", LOG_ROUTE, index + 1, { closedAgeMs }),
+      closedRequest("POST", netReportRoute(scene), index + 1, { closedAgeMs }),
+      closedRequest("GET", progressRoute(scene), index + 1, { closedAgeMs })][index % 3];
+  });
+}
+
+/** The page's report of `open` (besides the first fragment's own request) and `closed`, as a real report of the page carries them. */
+function pageReport(scene, { open = [], closed = [], cut = {}, link = 100, fields = {}, demand = {} } = {}) {
+  const base = demandOf(scene, demand);
+  return bufferReport(scene, { requestDemand: { ...base, open: [...base.open, ...open], closed,
+    cut: { ...base.cut, ...cut } }, ...fields }, { link, now: Date.now() });
+}
+
+const forecastLines = scene => scene.lines.filter(line => /^forecast /.test(line)).join("\n");
+/** The closed list as a line names it: the list when it changed length, else the first differing leaf of its entry. */
+const CLOSED_LIST = "requestDemand\\.report\\.closed\\[\\](\\.[a-zA-Z]+)?";
+const endedLines = scene => scene.linesMatching(/^forecast kept .*: ended /);
+const endedBy = (scene, mark, served = "\\d+") => scene.linesMatching(new RegExp(
+  `^forecast kept ${scene.session.id} consumer=viewer: ended after \\d+ms and ${served} request\\(s\\) answered from it; a mark changed: ${mark}$`));
+
+/** The scene's first answer from a report; it is kept (not ready, with a stated wait). */
+async function keptWith(t, first, facts) {
+  const scene = waitingViewerScene(t, facts);
+  first(scene);
+  const answer = await scene.ask();
+  assert.equal(answer.playbackReadiness.ready, false, answer.playbackReadiness.reason);
+  assert.ok(answer.playbackReadiness.delaySeconds > 0, `the film states a wait: ${answer.playbackReadiness.reason}`);
+  assert.equal(scene.forecasts.length, 1);
+  return scene;
+}
+
+/** The scene's request after `change`, one second later. */
+async function askAfter(scene, change) {
+  change(scene);
+  scene.advance(1_000);
+  return scene.ask();
+}
+
+// AC-2: the answer does not depend on the page's other requests.
+
+/** The inputs of `predict` as the scene's request hands them: the leaves without the functions, comparable by value. */
+const inputLeaves = input => leavesOf(input).filter(leaf => typeof leaf.value !== "function")
+  .map(({ path, value }) => [path.join("."), value]);
+
+test("the same waiting viewer asked with the report of a field run and with a report without the page's log posts and unread closed requests: the same input and the same answer in every field", async t => {
+    const runs = {};
+    for (const [name, traffic] of [["with the page's other requests", true], ["without them", false]]) {
+      await t.test(name, async s => {
+        const { scene, calls, predict } = capturedScene(s, { fixedClock: true });
+        captureRevision = 500;
+        const closed = fieldClosed(scene);
+        const twin = closed.find(request => request.path === netReportRoute(scene));
+        pageReport(scene, traffic
+          ? { open: [logPost(40), netReportPost(scene, 41), logPost(42), netReportPost(scene, 43)], closed }
+          : { open: [netReportPost(scene, 41), netReportPost(scene, 43)], closed: [twin] });
+        const answer = await scene.ask();
+        const stored = scene.viewer.linkReading().requestDemand;
+        runs[name] = { input: calls.at(-1), answer: answer.playbackReadiness, calls: calls.length, predict,
+          stored: { open: stored.open.length, closed: stored.closed.length } };
+      });
+    }
+    const [loud, quiet] = Object.values(runs);
+    assert.deepEqual([loud.stored, quiet.stored], [{ open: 5, closed: 39 }, { open: 3, closed: 1 }],
+      "the page stored the two reports as they are: the viewer's report is not cut");
+    assert.deepEqual([loud.calls, quiet.calls], [1, 1], "each request called the forecast once");
+    assert.equal(loud.answer.ready, false);
+    assert.ok(loud.answer.delaySeconds > 0, `the film states a wait: ${loud.answer.reason}`);
+    assert.deepEqual(inputLeaves(loud.input), inputLeaves(quiet.input), "the input of the forecast is the same");
+    assert.deepEqual(loud.answer, quiet.answer, "so is the answer, in every field, `demand` included");
+    assert.deepEqual(loud.answer.demand.report.open, 3);
+  });
+
+test("the input of the forecast holds no request of the page's own log posts, and the recording shows the forecast reads the report of that shape", async t => {
+    const { scene, calls, predict } = capturedScene(t);
+    pageReport(scene, { open: [logPost(40), netReportPost(scene, 41), logPost(42)], closed: fieldClosed(scene) });
+    await scene.ask();
+    const { report } = calls[0].requestDemand;
+    assert.deepEqual(report.open.map(request => request.path), [segmentOf(scene, 0), netReportRoute(scene)],
+      "the first fragment and the net report: the log posts are out, in the page's order");
+    assert.deepEqual(report.closed.map(request => request.path), [netReportRoute(scene)], "the one completed twin the net report is sized from");
+    assert.deepEqual(report.cut, { open: 0, closed: 0, identity: false });
+    const reads = new Set();
+    predict(recording(copyOf(calls[0]), reads));
+    for (const leaf of ["requestDemand.report.open[].path", "requestDemand.report.open[].id", "requestDemand.report.closed[].outcome"]) {
+      assert.ok(reads.has(leaf), `${leaf} is read by the forecast: the shape of the input is the one it reads`);
+    }
+  });
+
+// AC-3: an `other` request opening or closing does not end the kept result, a `control` request does.
+
+test("log posts opened and closed between two requests do not end the kept result: the forecast is called once and the answers are served", async t => {
+    const scene = await keptWith(t, first => pageReport(first, { open: [logPost(101)], closed: fieldClosed(first, 10) }));
+    for (const [open, count] of [[[logPost(101), logPost(102), logPost(103), logPost(104)], 25], [[], 39], [[logPost(105)], 39]]) {
+      const answer = await askAfter(scene, () => pageReport(scene, { open, closed: fieldClosed(scene, count) }));
+      assert.ok(answer.playbackReadiness.stored, `served with ${open.length} log posts open and ${count} closed`);
+    }
+    assert.equal(scene.forecasts.length, 1, "the forecast was called once");
+    assert.deepEqual(endedLines(scene), []);
+  });
+
+test("an open net report appearing ends the kept result, and the line names the open list", async t => {
+    const logTwin = closedRequest("POST", LOG_ROUTE, 1);
+    const scene = await keptWith(t, first => pageReport(first, { open: [logPost(101)], closed: [logTwin] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [logPost(101), netReportPost(scene, 102)],
+      closed: [logTwin, closedRequest("POST", netReportRoute(scene), 1)] }));
+    assert.equal(scene.forecasts.length, 2, "the request calls the forecast");
+    assert.equal(answer.playbackReadiness.stored, undefined);
+    assert.equal(endedBy(scene, "requestDemand\\.report\\.open\\[\\]", "0").length, 1, forecastLines(scene));
+  });
+
+// AC-4: an open `media`, `init`, `playlist`, `probe` or `control` request appearing or leaving ends it.
+
+const KINDS = [
+  // A second fragment of the output's own stream is a contradiction of the page; the demand of a session that is no output is not.
+  ["media", () => ({ open: [openRequest("GET", "/transcode/ffffeeeedddd0000/segment-00001.mp4", 3, { link: "media" })],
+    closed: [closedRequest("GET", "/transcode/ffffeeeedddd0000/segment-00001.mp4", 1, { link: "media", receivedBytes: 10 })] })],
+  ["init", scene => ({ open: [openRequest("GET", `/transcode/${scene.session.id}/init.mp4`, 1, { link: "media" })] })],
+  ["playlist", scene => ({ open: [openRequest("GET", `/transcode/${scene.session.id}/index.m3u8`, 1, { link: "media" })] })],
+  ["probe", () => ({ open: [openRequest("GET", "/api/link-probe?bytes=5", 1, { link: "media" })] })],
+  ["control", scene => ({ open: [netReportPost(scene, 2)], closed: [closedRequest("POST", netReportRoute(scene), 1)] })]
+];
+
+for (const [kind, requests] of KINDS) {
+  test(`an open ${kind} request appearing ends the kept result: the forecast is called again and the line names the open list`, async t => {
+      const scene = await keptWith(t, first => pageReport(first));
+      assert.ok((await askAfter(scene, () => pageReport(scene))).playbackReadiness.stored, "served before the request appears");
+      const answer = await askAfter(scene, () => pageReport(scene, requests(scene)));
+      assert.equal(scene.forecasts.length, 2, `${kind}: the request calls the forecast`);
+      assert.equal(answer.playbackReadiness.stored, undefined);
+      assert.equal(endedBy(scene, "requestDemand\\.report\\.open\\[\\]", "1").length, 1, forecastLines(scene));
+    });
+
+  test(`an open ${kind} request leaving ends the kept result: the forecast is called again and the line names the open list`, async t => {
+      const scene = await keptWith(t, first => pageReport(first, requests(first)));
+      assert.ok((await askAfter(scene, () => pageReport(scene, requests(scene)))).playbackReadiness.stored, "served while it is open");
+      const answer = await askAfter(scene, () => pageReport(scene));
+      assert.equal(scene.forecasts.length, 2, `${kind}: the request calls the forecast`);
+      assert.equal(answer.playbackReadiness.stored, undefined);
+      assert.equal(endedBy(scene, "requestDemand\\.report\\.open\\[\\]", "1").length, 1, forecastLines(scene));
+    });
+}
+
+// AC-5: a closed request that sizes no open request is not in the input.
+
+const CLOSED_KINDS = [
+  ["media", scene => closedRequest("GET", segmentOf(scene, 0), 7, { link: "media", receivedBytes: 100 })],
+  ["init", scene => closedRequest("GET", `/transcode/${scene.session.id}/init.mp4`, 1, { link: "media", receivedBytes: 100 })],
+  ["playlist", scene => closedRequest("GET", `/transcode/${scene.session.id}/index.m3u8`, 1, { link: "media", receivedBytes: 40 })],
+  ["other", () => closedRequest("POST", LOG_ROUTE, 1)],
+  ["control of a route no request is open on", scene => closedRequest("GET", progressRoute(scene), 1)]
+];
+
+for (const [kind, finished] of CLOSED_KINDS) {
+  test(`a closed ${kind} request added is served from the kept result: it sizes no open request`, async t => {
+    const scene = await keptWith(t, first => pageReport(first, { closed: [closedRequest("POST", LOG_ROUTE, 90)] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { closed: [closedRequest("POST", LOG_ROUTE, 90), finished(scene)] }));
+    assert.ok(answer.playbackReadiness.stored, "served");
+    assert.equal(scene.forecasts.length, 1);
+    assert.deepEqual(endedLines(scene), []);
+  });
+}
+
+test("a closed request of another route added while a net report is open is served: only the open request's own twin is read", async t => {
+    const twin = scene => closedRequest("POST", netReportRoute(scene), 1);
+    const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 2)], closed: [twin(first)] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 2)],
+      closed: [twin(scene), closedRequest("GET", progressRoute(scene), 1, { closedAgeMs: 100 }), closedRequest("POST", LOG_ROUTE, 1, { closedAgeMs: 50 })] }));
+    assert.ok(answer.playbackReadiness.stored, "served");
+    assert.equal(scene.forecasts.length, 1);
+  });
+
+test("the newest completed twin of an open net report replaced by a newer one ends the kept result, and the line names the closed list", async t => {
+    const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 5)],
+      closed: [closedRequest("POST", netReportRoute(first), 1, { closedAgeMs: 2_000 })] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 5)],
+      closed: [closedRequest("POST", netReportRoute(scene), 1, { closedAgeMs: 2_000 }),
+        closedRequest("POST", netReportRoute(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
+    assert.equal(scene.forecasts.length, 2, "the request calls the forecast");
+    assert.equal(answer.playbackReadiness.stored, undefined);
+    assert.equal(endedBy(scene, CLOSED_LIST, "0").length, 1, forecastLines(scene));
+  });
+
+test("an older completed twin of an open net report added does not end the kept result: the forecast takes the newest", async t => {
+  const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 5)],
+    closed: [closedRequest("POST", netReportRoute(first), 2, { closedAgeMs: 100 })] }));
+  const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 5)],
+    closed: [closedRequest("POST", netReportRoute(scene), 2, { closedAgeMs: 100 }),
+      closedRequest("POST", netReportRoute(scene), 1, { closedAgeMs: 9_000 })] }));
+  assert.ok(answer.playbackReadiness.stored, "served");
+  assert.equal(scene.forecasts.length, 1);
+});
+
+test("a completed closed twin of an open media request of a session that is no output, added, ends the kept result and the line names the closed list", async t => {
+    const path = "/transcode/ffffeeeedddd0000/segment-00001.mp4";
+    const foreign = attempt => openRequest("GET", path, attempt, { link: "media" });
+    const twin = (scene, attempt, closedAgeMs, receivedBytes) => closedRequest("GET", path, attempt, { link: "media", closedAgeMs, receivedBytes });
+    const scene = await keptWith(t, first => pageReport(first, { open: [foreign(3)], closed: [twin(first, 1, 2_000, 10)] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [foreign(3)], closed: [twin(scene, 1, 2_000, 10), twin(scene, 2, 100, 20)] }));
+    assert.equal(scene.forecasts.length, 2, "the request calls the forecast");
+    assert.equal(answer.playbackReadiness.stored, undefined);
+    assert.equal(endedBy(scene, CLOSED_LIST, "0").length, 1, forecastLines(scene));
+  });
+
+test("an open net report with no completed twin is unavailable as competing-demand-size-unavailable, with the cut and without it",
+  async t => {
+    const answers = [];
+    for (const closedCut of [0, 26]) {
+      const scene = waitingViewerScene(t);
+      pageReport(scene, { open: [logPost(5), netReportPost(scene, 6)], closed: [closedRequest("POST", LOG_ROUTE, 1), closedRequest("GET", progressRoute(scene), 1)],
+        cut: { closed: closedCut } });
+      answers.push((await scene.ask()).playbackReadiness);
+    }
+    for (const answer of answers) {
+      assert.equal(answer.reason, "competing-demand-size-unavailable");
+      assert.equal(answer.delaySeconds, null);
+    }
+    assert.equal(answers[0].unavailableDemand.closedCut, undefined, "nothing cut: no cut named");
+    assert.equal(answers[1].unavailableDemand.closedCut, 26, "the cut is named as before");
+    assert.equal(answers[0].unavailableDemand.id.startsWith("POST /api/transcode-sessions/"), true, "the net report is the request named, not the log post");
+  });
+
+// AC-9: validation, and the one leaf of the list cap.
+
+test("a repeated id of the page's log posts does not make the demand invalid: the answer is the one of the report without the repeat", async t => {
+    const answers = [];
+    for (const open of [[], [logPost(7), logPost(7)]]) {
+      const scene = waitingViewerScene(t, { fixedClock: true });
+      captureRevision = 500;
+      pageReport(scene, { open, closed: [closedRequest("POST", LOG_ROUTE, 7), closedRequest("POST", LOG_ROUTE, 7)] });
+      answers.push((await scene.ask()).playbackReadiness);
+    }
+    assert.equal(answers[1].reason, "minimum-safe-delay", "the forecast states its wait");
+    assert.deepEqual(answers[1], answers[0]);
+  });
+
+test("the page's cut of its closed list changing, 0 to 1 to 2, does not end the kept result", async t => {
+  const scene = await keptWith(t, first => pageReport(first));
+  for (const closed of [1, 2, 26]) {
+    const answer = await askAfter(scene, () => pageReport(scene, { cut: { closed } }));
+    assert.ok(answer.playbackReadiness.stored, `served with ${closed} closed requests cut`);
+  }
+  assert.equal(scene.forecasts.length, 1);
+  assert.deepEqual(endedLines(scene), []);
+});
+
+test("the page's cut of its open list ends the kept result, and the line names the cut", async t => {
+  const scene = await keptWith(t, first => pageReport(first));
+  const answer = await askAfter(scene, () => pageReport(scene, { cut: { open: 1 } }));
+  assert.equal(scene.forecasts.length, 2);
+  assert.equal(answer.playbackReadiness.reason, "request-demand-invalid");
+  assert.equal(endedBy(scene, "requestDemand\\.report\\.cut\\.open", "0").length, 1, forecastLines(scene));
+});
+
+// AC-7: the readiness line is not rewritten by the page's other requests alone.
+
+test("the playback readiness line is not written again when only the page's log posts and unread finished requests changed", async t => {
+    const scene = waitingViewerScene(t, { speed: 100 });
+    for (const [open, count] of [[[logPost(101)], 3], [[logPost(101), logPost(102), logPost(103)], 12], [[], 39]]) {
+      pageReport(scene, { open, closed: fieldClosed(scene, count), fields: { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } } });
+      scene.advance(500);
+      assert.equal((await scene.ask()).playbackReadiness.ready, true);
+    }
+    assert.equal(scene.forecasts.length, 3, "each request computed");
+    assert.equal(scene.linesMatching(/^playback readiness /).length, 1, "the line is written once: the forecast read the same report");
+  });
+
+test("the playback readiness line names no overlap of log posts and counts the requests the forecast read", async t => {
+  const scene = waitingViewerScene(t);
+  pageReport(scene, { open: [logPost(101), logPost(102), logPost(103)], closed: [closedRequest("POST", LOG_ROUTE, 9)] });
+  await scene.ask();
+  const [line] = scene.linesMatching(/^playback readiness /);
+  const { demand } = JSON.parse(line.slice(line.indexOf("{")));
+  assert.deepEqual(demand.overlap, []);
+  assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+});
+
+// AC-8: the ended line of a kept result.
+
+test("a kept result that served a request and is found untrue by two requests, the first of which failed before it computed, is said once", async t => {
+  const { scene, predict: _predict } = capturedScene(t);
+  const seen = globalThis.__predictSeen;
+  const failure = { armed: false };
+  globalThis.__predictSeen = (forecast, input) => {
+    if (failure.armed) { failure.armed = false; throw new Error("the forecast failed"); }
+    return seen(forecast, input);
+  };
+  assert.equal((await scene.ask()).playbackReadiness.ready, false);
+  assert.equal(scene.forecasts.length, 1);
+  scene.advance(1_000);
+  assert.ok((await scene.ask()).playbackReadiness.stored, "served once");
+  bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
+  scene.advance(1_000);
+  failure.armed = true;
+  await assert.rejects(scene.ask(), /the forecast failed/);
+  assert.equal(endedBy(scene, "bufferedAheadSeconds", "1").length, 1, "the first request that found it untrue said so");
+  scene.advance(1_000);
+  const next = await scene.ask();
+  assert.equal(next.playbackReadiness.stored, undefined, "the next request computed");
+  assert.equal(endedLines(scene).length, 1, `the untrue result was found twice and said once:\n${scene.lines.filter(line => /^forecast /.test(line)).join("\n")}`);
+});
+
+test("a kept result found untrue by two requests, the first of which failed, is said once also when it served none", async t => {
+  const { scene } = capturedScene(t);
+  const seen = globalThis.__predictSeen;
+  const failure = { armed: false };
+  globalThis.__predictSeen = (forecast, input) => {
+    if (failure.armed) { failure.armed = false; throw new Error("the forecast failed"); }
+    return seen(forecast, input);
+  };
+  assert.equal((await scene.ask()).playbackReadiness.ready, false);
+  bufferReport(scene, { positionSeconds: 8 });
+  scene.advance(1_000);
+  failure.armed = true;
+  await assert.rejects(scene.ask(), /the forecast failed/);
+  scene.advance(1_000);
+  await scene.ask();
+  assert.equal(endedBy(scene, "positionSeconds", "0").length, 1, forecastLines(scene));
+  assert.equal(endedLines(scene).length, 1);
+});
+
+/**
+ * The name of the first differing mark, by case: each case is a kept result, one change and the leaf the line names. A list that
+ * changed length is named by the list; the made pieces are `tracks[].made.ready` and `.sizes`.
+ */
+const NAMES = [
+  ["the reported position", "positionSeconds", scene => bufferReport(scene, { positionSeconds: 8 })],
+  ["the reported buffered seconds", "bufferedAheadSeconds",
+    scene => bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } })],
+  ["an open request appearing", "requestDemand\\.report\\.open\\[\\]",
+    scene => pageReport(scene, { open: [openRequest("GET", "/api/link-probe?bytes=5", 1, { link: "media" })] })],
+  ["the loader fragment's state", "requestDemand\\.report\\.streams\\.video\\.state", scene => realReport(scene, 100, { state: "FRAG_LOADED" })],
+  ["the loader fragment's number", "requestDemand\\.report\\.streams\\.video\\.sn", scene => realReport(scene, 100, { sn: 1 })],
+  ["a made piece lost", "tracks\\[\\]\\.made\\.ready", scene => scene.madeSizes(new Map([[0, 100], [1, 100], [2, 100]])),
+    scene => scene.madeSizes(new Map([[0, 100], [1, 100], [2, 100], [3, 100]]))],
+  ["the chosen subtitle track", "subtitles", scene => { scene.manager.viewers.selectsSubtitle("viewer", "torrent:abc", 0, 1); }]
+];
+
+for (const [name, mark, change, before] of NAMES) {
+  // A top-level field is named as it was; only the path of a leaf below one is new.
+  test(`${name} ends the kept result and the line names ${mark.replaceAll("\\", "")}`, async t => {
+    const scene = waitingViewerScene(t);
+    before?.(scene);
+    assert.equal((await scene.ask()).playbackReadiness.ready, false);
+    scene.advance(1_000);
+    assert.ok((await scene.ask()).playbackReadiness.stored, "served before the change");
+    change(scene);
+    scene.advance(1_000);
+    await scene.ask();
+    assert.equal(scene.forecasts.length, 2, `${name}: the request calls the forecast`);
+    assert.equal(endedBy(scene, mark, "1").length, 1, forecastLines(scene));
+  });
+}
+
+test("a kept result that served none and ends with its viewer or its output says nothing", async t => {
+  for (const end of [scene => scene.manager.lifecycle.viewerLeaves(scene.session, "viewer"),
+    scene => scene.manager.lifecycle.disposeSession(scene.session.id)]) {
+    const { scene } = await keptScene(t);
+    await end(scene);
+    assert.deepEqual(scene.linesMatching(/^forecast kept /), []);
+  }
 });

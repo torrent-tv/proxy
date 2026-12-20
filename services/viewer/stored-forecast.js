@@ -48,29 +48,34 @@ export function keepable(predicted) {
  * `leaf` is the leaf's path from the input's root: `[]` for an array index, `*` for any one name; a rule covers its
  * leaf and everything below it, and a rule that names an array covers its entries. The pieces the encoder has made
  * (`tracks[].readySegmentIndices`, `tracks[].segmentSizesBytes`) are `progress` and compared append-only (`madeOf`).
+ *
+ * The table lists leaves of the input as it is built. The page's own `other` requests (its log posts) and the closed
+ * requests that size no open request are not in the input (`forecastReportOf` of request-demand.js): what the forecast
+ * does not read is not given to it, so it is no leaf to list.
  */
 export const NOISE_RULES = [
   { leaf: "now", class: "progress", anchor: "the clock: the horizon of every rate; the stated wait covers it" },
   { leaf: "linkReadings", class: "progress", anchor: "the viewer's link samples: a measured rate, one new sample per request (playback-readiness.js:473)" },
   { leaf: "bufferLimitSeconds", class: "not-read", anchor: "not read by predict: named only in the JSDoc (playback-readiness.js:251)" },
-  { leaf: "requestDemand.capture.revision", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:349)" },
-  { leaf: "requestDemand.capture.startedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:349)" },
-  { leaf: "requestDemand.capture.completedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:349)" },
-  { leaf: "requestDemand.receivedAtAgeMs", class: "age", anchor: "how long ago the page's report arrived: `releaseAt` adds it to every age (request-demand.js:376)" },
-  { leaf: "requestDemand.report.snapshotAt", class: "not-read", anchor: "not read by predict: validated where the snapshot is made (request-demand.js:105)" },
-  { leaf: "requestDemand.report.open[].attempt", class: "not-read", anchor: "not read by predict: validated with the request's id, which names the attempt (request-demand.js:70)" },
-  { leaf: "requestDemand.report.open[].releasedAgeMs", class: "age", anchor: "an open request's age since the page released it, of the request its id and path name (request-demand.js:431)" },
-  { leaf: "requestDemand.report.open[].receivedBytes", class: "progress", anchor: "the bytes of an open request received so far, which the transfer extrapolates (request-demand.js:430, :537)" },
-  { leaf: "requestDemand.report.closed[].attempt", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:524)" },
-  { leaf: "requestDemand.report.closed[].link", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:524)" },
-  { leaf: "requestDemand.report.closed[].releasedAgeMs", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:524)" },
-  { leaf: "requestDemand.report.closed[].closedAgeMs", class: "age", anchor: "only the order of the closed requests by age is read, to pick the newest of a route (request-demand.js:526)" },
-  { leaf: "requestDemand.report.streams.*.releasedAgeMs", class: "age", anchor: "the age of the loader's fragment, identified by the stream's state and `sn` (request-demand.js:435)" },
+  { leaf: "requestDemand.capture.revision", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:398)" },
+  { leaf: "requestDemand.capture.startedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:398)" },
+  { leaf: "requestDemand.capture.completedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:398)" },
+  { leaf: "requestDemand.receivedAtAgeMs", class: "age", anchor: "how long ago the page's report arrived: `releaseAt` adds it to every age (request-demand.js:428)" },
+  { leaf: "requestDemand.report.snapshotAt", class: "not-read", anchor: "not read by predict: validated where the snapshot is made (request-demand.js:109)" },
+  { leaf: "requestDemand.report.open[].attempt", class: "not-read", anchor: "not read by predict: validated with the request's id, which names the attempt (request-demand.js:74)" },
+  { leaf: "requestDemand.report.open[].releasedAgeMs", class: "age", anchor: "an open request's age since the page released it, of the request its id and path name (request-demand.js:483)" },
+  { leaf: "requestDemand.report.open[].receivedBytes", class: "progress", anchor: "the bytes of an open request received so far, which the transfer extrapolates (request-demand.js:482, :587)" },
+  { leaf: "requestDemand.report.closed[].attempt", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:196)" },
+  { leaf: "requestDemand.report.closed[].link", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:196)" },
+  { leaf: "requestDemand.report.closed[].releasedAgeMs", class: "not-read", anchor: "not read by predict: a closed request is read for its outcome, route, bytes and age order only (request-demand.js:196)" },
+  { leaf: "requestDemand.report.closed[].closedAgeMs", class: "age", anchor: "only the order of the closed requests by age is read, to pick the newest of a route (request-demand.js:198)" },
+  { leaf: "requestDemand.report.cut.closed", class: "not-read", anchor: "not read by predict to compute the kept answer: it words `closedCut` of an unavailable answer, which is never kept (request-demand.js:584), and is echoed in the evidence `demand.report.cut`" },
+  { leaf: "requestDemand.report.streams.*.releasedAgeMs", class: "age", anchor: "the age of the loader's fragment, identified by the stream's state and `sn` (request-demand.js:487)" },
   { leaf: "sources[].downloadRateReadings", class: "progress", anchor: "the swarm's measured rate: a new reading on every request (playback-readiness.js:461)" },
   { leaf: "sources[].tailRateReadings", class: "progress", anchor: "the swarm's measured rate of the tail: a new reading on every request (playback-readiness.js:461)" },
-  { leaf: "sources[].downloadRateSummaries", class: "not-read", anchor: "not read by predict: the rate is read from the readings (playback-readiness.js:461); the summaries are built beside them (ViewerRequests.js:1240) and only logged (ViewerRequests.js:1534)" },
+  { leaf: "sources[].downloadRateSummaries", class: "not-read", anchor: "not read by predict: the rate is read from the readings (playback-readiness.js:461); the summaries are built beside them (ViewerRequests.js:1240) and only logged (ViewerRequests.js:1540)" },
   { leaf: "sources[].capture", class: "not-read", anchor: "not read by predict: no read of a source's `capture` in playback-readiness.js (only the page's demand capture, :492 and :802); set at ViewerRequests.js:1258" },
-  { leaf: "sources[].downloadForecast.measuredAt", class: "not-read", anchor: "not read by predict: only the log reads it (ViewerRequests.js:1530); the arrival times it dates are `availableAt`" },
+  { leaf: "sources[].downloadForecast.measuredAt", class: "not-read", anchor: "not read by predict: only the log reads it (ViewerRequests.js:1536); the arrival times it dates are `availableAt`" },
   { leaf: "sources[].downloadForecast.capture", class: "not-read", anchor: "not read by predict: no read of a forecast's `capture` in playback-readiness.js; set at ViewerRequests.js:1258" },
   { leaf: "sources[].downloadForecast.ranges[].availableAt", class: "progress", anchor: "when a piece arrives is the swarm's estimate; whether it has a time is a mark (`ARRIVAL`) (playback-readiness.js:646)" },
   { leaf: "tracks[].appendService.snapshotAt", class: "not-read", anchor: "not read by predict: the page's snapshot time; playback-readiness.js:1003 reads only `service?.[kind]?.samples`; built at ViewerRequests.js:1288" },
@@ -186,14 +191,48 @@ function onlyGrown(kept, now) {
   return now.every(([index]) => had.has(index) || index > highest);
 }
 
-/** Whether the tracks' marks are equal, the made pieces compared by `onlyGrown`. */
-function sameTracks(kept, now) {
-  return Array.isArray(kept) && Array.isArray(now) && kept.length === now.length && kept.every((track, index) => {
-    const { made: keptMade, ...keptRest } = track ?? {};
+/**
+ * The path of the first leaf of `now` that differs from the kept one, written as the noise table writes a leaf (`[]`
+ * for an array entry). A list that gained or lost an entry is named by the list.
+ *
+ * @param {unknown} kept
+ * @param {unknown} now
+ * @param {string} notation - Where the values are.
+ * @returns {string | null} Null when they are equal.
+ */
+function firstDifference(kept, now, notation) {
+  if (isDeepStrictEqual(kept, now)) return null;
+  if (Array.isArray(kept) && Array.isArray(now)) {
+    if (kept.length !== now.length) return `${notation}[]`;
+    for (let index = 0; index < now.length; index += 1) {
+      const found = firstDifference(kept[index], now[index], `${notation}[]`);
+      if (found !== null) return found;
+    }
+  } else if (isPlain(kept) && isPlain(now)) {
+    for (const key of new Set([...Object.keys(now), ...Object.keys(kept)])) {
+      const named = nameOf(notation, key);
+      if (!Object.hasOwn(kept, key) || !Object.hasOwn(now, key)) return named;
+      const found = firstDifference(kept[key], now[key], named);
+      if (found !== null) return found;
+    }
+  }
+  return notation;
+}
+
+/** The first differing leaf of the tracks' marks, the made pieces compared by `onlyGrown`; null when they are equal. */
+function firstTrackDifference(kept, now) {
+  if (!Array.isArray(kept) || !Array.isArray(now)) return "tracks";
+  if (kept.length !== now.length) return "tracks[]";
+  for (let index = 0; index < now.length; index += 1) {
+    const { made: keptMade, ...keptRest } = kept[index] ?? {};
     const { made: nowMade, ...nowRest } = now[index] ?? {};
-    return isDeepStrictEqual(keptRest, nowRest) && Boolean(keptMade) === Boolean(nowMade) &&
-      (!keptMade || (onlyGrown(keptMade.ready, nowMade.ready) && onlyGrown(keptMade.sizes, nowMade.sizes)));
-  });
+    const found = firstDifference(keptRest, nowRest, "tracks[]");
+    if (found !== null) return found;
+    if (Boolean(keptMade) !== Boolean(nowMade)) return "tracks[].made";
+    if (keptMade && !onlyGrown(keptMade.ready, nowMade.ready)) return "tracks[].made.ready";
+    if (keptMade && !onlyGrown(keptMade.sizes, nowMade.sizes)) return "tracks[].made.sizes";
+  }
+  return null;
 }
 
 /**
@@ -201,11 +240,13 @@ function sameTracks(kept, now) {
  *
  * @param {Record<string, unknown>} kept
  * @param {Record<string, unknown>} now
- * @returns {string | null} Null when every mark is equal.
+ * @returns {string | null} The path of the first differing leaf; null when every mark is equal.
  */
 function changedMark(kept, now) {
-  for (const name of [...Object.keys(now), ...Object.keys(kept)]) {
-    if (!(name === "tracks" ? sameTracks(kept[name], now[name]) : isDeepStrictEqual(kept[name], now[name]))) return name;
+  for (const name of new Set([...Object.keys(now), ...Object.keys(kept)])) {
+    if (!Object.hasOwn(kept, name) || !Object.hasOwn(now, name)) return name;
+    const found = name === "tracks" ? firstTrackDifference(kept[name], now[name]) : firstDifference(kept[name], now[name], name);
+    if (found !== null) return found;
   }
   return null;
 }

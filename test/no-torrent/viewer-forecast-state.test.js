@@ -449,7 +449,7 @@ function forecastInput() {
  */
 function isNoise(path, before, after) {
   const at = path.join(".");
-  return at === "now" || at === "requestDemand.receivedAtAgeMs" || path[0] === "linkReadings" || at === "bufferLimitSeconds" ||
+  return at === "now" || at === "requestDemand.receivedAtAgeMs" || at === "requestDemand.report.cut.closed" || path[0] === "linkReadings" || at === "bufferLimitSeconds" ||
     /^requestDemand\.capture\.(revision|startedAt|completedAt)$/.test(at) || at === "requestDemand.report.snapshotAt" ||
     /^requestDemand\.report\.(open|closed)\.\d+\.attempt$/.test(at) || /^requestDemand\.report\.closed\.\d+\.(link|releasedAgeMs|closedAgeMs)$/.test(at) ||
     /^requestDemand\.report\.open\.\d+\.(releasedAgeMs|receivedBytes)$/.test(at) ||
@@ -581,8 +581,10 @@ test("the pieces the encoder has made are an append-only mark: a piece added is 
   const lost = await verdict(kept.slice(0, 3));
   assert.equal(lost.ok, false, "a piece is lost");
   assert.equal(lost.cause, "marks");
-  assert.equal(lost.mark, "tracks");
-  assert.equal((await verdict(kept.map(([index, bytes]) => [index, index === 3 ? bytes + 1 : bytes]))).ok, false, "a piece has another size");
+  assert.equal(lost.mark, "tracks[].made.ready");
+  const resized = await verdict(kept.map(([index, bytes]) => [index, index === 3 ? bytes + 1 : bytes]));
+  assert.equal(resized.ok, false, "a piece has another size");
+  assert.equal(resized.mark, "tracks[].made.sizes", "the sizes of the made pieces are named, the ready list being the same");
   assert.equal((await verdict(kept.filter(([index]) => index !== 1))).ok, false, "a piece in the middle is lost");
   const gap = await stillTrueFor(madeInput(new Map(kept.slice(1))), madeInput(new Map(kept)));
   assert.equal(gap.ok, false, "piece 1 appears below the highest kept one (piece 4)");
@@ -614,3 +616,44 @@ test("a leaf that no list names is a mark: a field the input gains later ends th
   inSource.sources[0].yetAnotherFutureFact = false;
   assert.ok(!isDeepStrictEqual(base, forecastMarks(inSource)), "a new leaf of a source");
 });
+
+/** The name of the first mark of `now` that differs from the kept one, one change at a time. */
+const MARK_NAMES = [
+  ["the position", "positionSeconds", input => { input.positionSeconds += 1; }],
+  ["the buffered seconds", "bufferedAheadSeconds", input => { input.bufferedAheadSeconds += 1; }],
+  ["the position and the buffer together: the first in the input's order", "positionSeconds",
+    input => { input.bufferedAheadSeconds += 1; input.positionSeconds += 1; }],
+  ["an open request that comes", "requestDemand.report.open[]", input => { input.requestDemand.report.open.push({
+    ...input.requestDemand.report.open[0], id: "GET /transcode/aaaa/segment-00003.mp4 #1", path: "/transcode/aaaa/segment-00003.mp4" }); }],
+  ["an open request that goes", "requestDemand.report.open[]", input => { input.requestDemand.report.open.pop(); }],
+  ["a closed request that comes", "requestDemand.report.closed[]", input => { input.requestDemand.report.closed.push(
+    { ...input.requestDemand.report.closed[0], id: "GET /transcode/aaaa/segment-00005.mp4 #1" }); }],
+  ["a closed request replaced by another", "requestDemand.report.closed[].id", input => { input.requestDemand.report.closed[0].id += "x"; }],
+  ["an open request's route", "requestDemand.report.open[].path", input => { input.requestDemand.report.open[0].path += "x"; }],
+  ["a stream's state", "requestDemand.report.streams.video.state", input => { input.requestDemand.report.streams.video.state = "FRAG_LOADED"; }],
+  ["a stream's fragment", "requestDemand.report.streams.video.sn", input => { input.requestDemand.report.streams.video.sn += 1; }],
+  ["the page's cut of its open list", "requestDemand.report.cut.open", input => { input.requestDemand.report.cut.open = 1; }],
+  ["the epoch of the capture", "requestDemand.capture.epoch", input => { input.requestDemand.capture.epoch = "another"; }],
+  ["a made piece lost", "tracks[].made.ready", input => { input.tracks[0].readySegmentIndices.pop(); }],
+  ["a made piece resized", "tracks[].made.sizes", input => { input.tracks[0].segmentSizesBytes.set(2, 121); }],
+  ["a track that comes", "tracks[]", input => { input.tracks.push({ ...input.tracks[0], id: "audio" }); }],
+  ["a run that goes", "tracks[].runs[]", input => { input.tracks[0].runs.pop(); }],
+  ["a run's state", "tracks[].runs[].state", input => { input.tracks[0].runs[0].state = "STARTING"; }],
+  ["a source piece that goes", "sources[].downloadForecast.ranges[]", input => { input.sources[0].downloadForecast.ranges.pop(); }],
+  ["a source piece that loses its arrival time", "sources[].downloadForecast.ranges[].availableAt",
+    input => { input.sources[0].downloadForecast.ranges[0].availableAt = null; }],
+  ["a source that comes", "sources[]", input => { input.sources.push({ ...input.sources[0], id: "torrent:abc:1" }); }],
+  ["a source's completeness", "sources[].complete", input => { input.sources[0].complete = true; }]
+];
+
+for (const [name, mark, change] of MARK_NAMES) {
+  test(`${name} ends the kept result and is named ${mark}`, async () => {
+    const { forecastMarks, stillTrue } = await stored();
+    const input = forecastInput();
+    change(input);
+    const verdict = stillTrue({ beganAt: 0, marks: forecastMarks(forecastInput()), predicted: { delaySeconds: 100 } }, forecastMarks(input), 1_000);
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.cause, "marks");
+    assert.equal(verdict.mark, mark);
+  });
+}

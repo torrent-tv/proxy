@@ -1355,6 +1355,12 @@ export class ViewerRequests {
       return Number.isFinite(segmentSeconds) && segmentSeconds > 0 ? segmentSeconds : 0;
     }));
 
+    // The outputs as the page's paths are read: a soundtrack's files are served under its picture's session at `a/<track>/`.
+    const demandOutputs = outputs.map(output => ({
+      sessionId: session.id,
+      audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
+      segmentFormat: output.segmentFormat
+    }));
     const input = {
       now,
       positionSeconds,
@@ -1367,21 +1373,21 @@ export class ViewerRequests {
       sourceStorageBytes: this.#host.sourceStorageBytes?.(session.outputKey ?? session.id) ?? null,
       requiredAudio: requiresSeparateAudio,
       // The page's requests and the proxy's own facts of each output (torrent-tv/meta#259). The page's
-      // report counts only with the capture it came in: one the forecast does not trust is none.
+      // report counts only with the capture it came in: one the forecast does not trust is none. The forecast
+      // reads the report without the page's own `other` requests and the closed requests that size nothing
+      // (`forecastReportOf`): what it does not read is not in its input, so it is not a mark of a kept result.
       requestDemand: {
         capture: rawBufferCapture,
-        report: bufferCaptureValid && viewerReading?.requestDemand ? viewerReading.requestDemand
-          : { available: false, reason: "no-report" },
+        report: this.#host.playbackReadiness.forecastReportOf(
+          bufferCaptureValid && viewerReading?.requestDemand ? viewerReading.requestDemand
+            : { available: false, reason: "no-report" }, demandOutputs),
         receivedAtAgeMs: Number.isFinite(viewerReading?.requestDemandReceivedAt)
           ? Math.max(0, now - viewerReading.requestDemandReceivedAt) : 0,
-        outputs: outputs.map(output => ({
-          // A soundtrack's files are served under its picture's session at `a/<track>/`.
-          sessionId: session.id,
-          audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
-          segmentFormat: output.segmentFormat,
-          initFacts: this.#initFactsOf(output),
+        outputs: demandOutputs.map((output, index) => ({
+          ...output,
+          initFacts: this.#initFactsOf(outputs[index]),
           // An output serving ffmpeg's own playlist file has a playlist of unknown size, never 0.
-          playlistBytes: output.useSyntheticPlaylist === true ? Buffer.byteLength(output.playlistText ?? "") : null
+          playlistBytes: outputs[index].useSyntheticPlaylist === true ? Buffer.byteLength(outputs[index].playlistText ?? "") : null
         }))
       },
       sources: [...sourceMeasurements.values()],
@@ -1399,7 +1405,7 @@ export class ViewerRequests {
       subtitles: subtitle ? { fileIndex: subtitle.fileIndex, trackIndex: subtitle.trackIndex } : null };
     const startedAt = performance.now();
     const kept = this.#host.viewerPlaybackState.keptStillTrue(viewer, session, run, marks, startedAt);
-    if (kept?.served > 0 && kept.ended) {
+    if (kept?.ended && !kept.said) {
       this.#sayKeptEnded(session, consumerId, kept, kept.ended === "marks" ? `a mark changed: ${kept.mark}`
         : kept.ended === "wait" ? "its stated wait passed" : "the action changed");
     }

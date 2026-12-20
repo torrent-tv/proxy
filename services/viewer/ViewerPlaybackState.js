@@ -116,8 +116,12 @@ export class ViewerPlaybackState {
    * Whether the kept result of this output is still true for the request's own
    * marks, and the answer it gives if it is.
    *
-   * A kept result that served requests and ends here is reported once, with
-   * how many it served; one that served none ends unsaid.
+   * A kept result that a request finds untrue is reported once, with how many
+   * it served (none included): the first request that finds it untrue gets
+   * `said: false` and marks the result as said, so a later request that finds
+   * the same result untrue (the first one threw, and the result stays held)
+   * gets `said: true`. A result that ends with its viewer or output without
+   * having served ends unsaid (`servicesEnding`).
    *
    * @param {object | null | undefined} viewer
    * @param {object} output
@@ -125,7 +129,7 @@ export class ViewerPlaybackState {
    * @param {Record<string, unknown>} marks - `forecastMarks` of the request's input.
    * @param {number} nowMs - `performance.now()`.
    * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number }
-   *   | { ended: "generation" | "marks" | "wait", mark?: string, served: number, lifeMs: number }
+   *   | { ended: "generation" | "marks" | "wait", mark?: string, served: number, lifeMs: number, said: boolean }
    *   | null} Null when nothing is kept.
    */
   keptStillTrue(viewer, output, run, marks, nowMs) {
@@ -134,9 +138,10 @@ export class ViewerPlaybackState {
     const verdict = kept.generation !== run.generation ? { ok: false, cause: "generation" }
       : stillTrue(kept, marks, nowMs);
     if (!verdict.ok) {
-      const { served } = kept;
+      const { served, said } = kept;
       kept.served = 0;
-      return { ended: verdict.cause, mark: verdict.mark, served, lifeMs: nowMs - kept.finishedAt };
+      kept.said = true;
+      return { ended: verdict.cause, mark: verdict.mark, served, lifeMs: nowMs - kept.finishedAt, said: said === true };
     }
     kept.served += 1;
     return { answer: servedFrom(kept, verdict.remainingSeconds, verdict.ageMs), ageMs: verdict.ageMs,

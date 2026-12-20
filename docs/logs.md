@@ -245,10 +245,14 @@ report that is malformed (a path with a control character, more than 64 entries,
 
 The `playback readiness` line carries the forecast's `demand`: `jobs` (per release class), `init`, `futureDemand`,
 `unmodeled`, `tail`, and
-- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists the forecast used and
-  what the page cut from them. A cut of `closed` leaves the forecast valid; a cut of `open` or of the identity map
-  makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries` and `cut`, or
-  `identity-cut`).
+- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists as the forecast read
+  them (`forecastReportOf`: without the page's own `other` requests, such as its `POST /api/client-logs`, and with, of
+  the closed requests, only the newest completed twin of each open `control` request and of each open `media` request
+  of a session that is no output) and what the page cut from them. The `request demand ... opened/closed` lines of
+  `Viewer` still log every request the page reported. A cut of `closed` leaves the forecast valid; a cut of `open` or of
+  the identity map makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
+  and `cut`, or `identity-cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
+  told, is `request-demand-invalid`, `unavailableDemand.detail` `other-in-report`, with its `id`; two open `other` requests of one route answer `open-route-twice`, which is checked first.
 - `required`: one row per track, `{ track, index, source, state, sn, heldTestIndex, heldShortBySeconds }`. `index` is the
   fragment taken as the stream's next (null when the page holds the rest); `source` is `page` when the page's loader
   named it (the open media request's index, else the `sn` of a `FRAG_LOADING`, `PARSING` or `PARSED` stream) and
@@ -256,16 +260,18 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
   reported; `heldTestIndex` is the held test's reading, always computed; `heldShortBySeconds` is, when `source` is
   `page` and `heldTestIndex` is below `index`, how far the page's range that contains the start of the held test's
   fragment ends short of that fragment's served end (null when no range contains the start or the two agree).
-- `overlap`: `[{ kind, route, open }]`, one row per `<method> <path with query>` of kind `control`, `probe` or `other`
-  that the page has open more than once, with how many are open.
+- `overlap`: `[{ kind, route, open }]`, one row per `<method> <path with query>` of kind `control` or `probe`
+  that the page has open more than once, with how many are open (the forecast read no `other` request).
 
 `unavailableDemand` of `request-release-unavailable` names `track`, `state`, `sn`, `segment`, `openIndex` and `heldTestIndex`;
 with detail `loader-disagrees` it names `pageSn` and `openIndex` and no segment (the open request and the stream's `sn`
 name different fragments); with detail `loader-fragment-unknown` it names the `segment` the page names that the playlist
 does not list or the forecast does not place (behind the near window); with detail `loader-ahead-of-page` it names
 the first `segment` the loader has passed that is still ahead of the position and that none of the page's ranges
-overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
-written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes.
+overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` is said for an open `control`, `media`, `init`, `playlist` or `probe` request whose size
+cannot be had, never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
+written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes; a change of the page's
+`other` requests alone does not rewrite it, a `control` request coming or going does.
 
 ## Forecast run lines
 
@@ -288,10 +294,14 @@ used; a sixth says a request was refused:
   says nothing at all.
 - `forecast kept <session> consumer=<id>: answered from the run of <n>ms ago (reason <r>, wait <s>s)`: the first request
   answered from a kept result, `<n>` the age of the run that made it and `<s>` the wait that remains.
-- `forecast kept <session> consumer=<id>: ended after <n>ms and <k> request(s) answered from it; <cause>`: the
-  kept result that answered `k` requests ended, `<n>` after the run finished, by `a mark changed: <name>` (the first
-  differing field of the forecast's input, or `subtitles`), `its stated wait passed`, `the action changed`, or the end of
-  its state (`the viewer left`, `the viewer left the waiting phase`, `the output ended`).
+- `forecast kept <session> consumer=<id>: ended after <n>ms and <k> request(s) answered from it; <cause>`: a request
+  found the kept result untrue, or its state ended after it had answered a request; `k` is the number of requests it
+  answered, 0 included (a result no request used), `<n>` is the time after the run finished, and `<cause>` is
+  `a mark changed: <name>` (`<name>` is the path of the first leaf of the forecast's input that differs, `[]` standing
+  for an array entry: `bufferedAheadSeconds`, `requestDemand.report.open[]`, `tracks[].made.ready`; a list that gained or
+  lost an entry is named by the list; or `subtitles`), `its stated wait passed`, `the action changed`, or the end of its
+  state (`the viewer left`, `the viewer left the waiting phase`, `the output ended`; said only for a result that answered a
+  request). A second request that finds the same untrue result writes nothing.
 - `progress refused <session> consumer=<id>: no-capacity, the start's stock does not fit the room; the viewer stays on the
   output until the page releases it`: a request whose forecast found the stock the start holds larger than the room the
   proxy has for it; one line for each such request, answered `409` `no-capacity`. The `playback readiness` line before it

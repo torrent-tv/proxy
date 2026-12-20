@@ -55,7 +55,7 @@ built from the documents the design cites (AV1 §5.5.1 and §5.5.3; ISO/IEC 1449
 
 One commit per group, each passing the files of section 1 that cover it.
 
-- [ ] 2.1 Codec headers and sources: `services/media/container/av1-configuration.js` (new),
+- [x] 2.1 Codec headers and sources: `services/media/container/av1-configuration.js` (new),
   `vc1-configuration.js` (new), `mpeg4-picture-timing.js` (`mpeg4VolRate`, shared with
   `resolutionOf`), `services/media/container/picture-rate.js` (new: `rateFromPresentationTimes`,
   `gapBoundOf(track)`, the `fpsSource` names), `services/media/tracks/VideoTrack.js` (`fpsSource`);
@@ -63,25 +63,25 @@ One commit per group, each passing the files of section 1 that cover it.
   new headers; `fpsSource` set in every reader beside `fps` (`AviContainer.js:318`,
   `AsfContainer.js:155`, `MpegTsContainer.js:147`, `MpegPsContainer.js:108`,
   `h264-elementary-index.js:90`, `hevc-elementary-index.js`, `FfprobeContainer.js:84`).
-- [ ] 2.2 Measured sources in the readers: `matroska-work-tags.js` statistics and
+- [x] 2.2 Measured sources in the readers: `matroska-work-tags.js` statistics and
   `MatroskaContainer.#readTrackRates`; `MatroskaContainer.readMediaInfo` and `blockTimesOf` beside
   `firstBlockTimes`; `Mp4Container.readTracks` first fragment; `FfprobeContainer.js` and
   `services/media/probe-packets.js` `avg_frame_rate`.
-- [ ] 2.3 The index: `PacketIndex.frameCountOf`; `read-playback-declarations.js` and `server.js`
+- [x] 2.3 The index: `PacketIndex.frameCountOf`; `read-playback-declarations.js` and `server.js`
   (`:651-655`); `H264ElementaryIndex.complete` and `HevcElementaryIndex.complete`.
-- [ ] 2.4 No refusal for a rate: `SourceFile.js` `missingDecodeInputs`; `playback-declarations.js`
+- [x] 2.4 No refusal for a rate: `SourceFile.js` `missingDecodeInputs`; `playback-declarations.js`
   (`fpsSource` with `video`); `playback-planner.js` plan line; `docs/container-architecture.md`
   (the table of design, "Sources per reader", the estimator, "Where no timing exists"),
   `docs/logs.md` (plan line, the index line, the refusal reasons without `frame rate`);
-  `openspec/changes/source-picture-rate/` scenarios amended (design, "Pricing and log lines");
+  `openspec/specs/source-picture-rate/` scenarios amended (design, "Pricing and log lines");
   `.changeset/fix-ttv-520-timestamp-picture-rate.md` (patch).
 
 ## 3. Verification
 
-- [ ] 3.1 The files of section 1 and the existing tests of the changed files, each under `timeout`;
+- [x] 3.1 The files of section 1 and the existing tests of the changed files, each under `timeout`;
   `npm test` once by the implementer.
-- [ ] 3.2 Home Assistant check (AC-19, skill `ha-field-check`) after the proxy and add-on releases are
-  installed and the installed proxy version read back.
+- [x] 3.2 Home Assistant check (AC-19, skill `ha-field-check`) after the proxy and add-on releases are
+  installed and the installed proxy version read back. Passed 2026-12-20 (AC-19): https://github.com/torrent-tv/meta/issues/520#issuecomment-7889740428
 
 ### Test plan
 

@@ -169,11 +169,11 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
 
 ## 3. Verification
 
-- [ ] 3.1 The new and changed test files and the classes of the changed files, each under
+- [x] 3.1 The new and changed test files and the classes of the changed files, each under
   `timeout`, no torrent; never the full suite locally beyond `npm test` once.
-- [ ] 3.2 Home Assistant check (skill `ha-field-check`), after the proxy and add-on releases are
+- [x] 3.2 Home Assistant check (skill `ha-field-check`), after the proxy and add-on releases are
   installed and the installed proxy version read back: Laputa_the_Castle_in_the_Sky.mkv opens in
   Chrome Canary, player muted; page log `playback is live`; proxy log has the plan line `picture
   720x480 at <fps> fps`, an encode-choice line with a priced speed (not `unpriced`) and `decoding
   priced from the startup model`, no `no output suits this viewer` for the file; `currentTime`
-  passes 10 s. Logs attached to meta#520; tab closed; host cleaned.
+  passes 10 s. Logs attached to meta#520; tab closed; host cleaned. Passed 2026-12-19 (AC-8): https://github.com/torrent-tv/meta/issues/520#issuecomment-7875725574

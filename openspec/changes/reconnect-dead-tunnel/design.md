@@ -163,7 +163,7 @@ fakes and never sleeps.
 
 1. `Tunnel: no rtt-probe for <waited>ms (deadline <d>ms = max(handshake <h>ms, slowest reply <s>ms)); judging this connection dead[, it is the live one: connecting a replacement first]`
 2. `Tunnel: the unanswered connection is terminated; the replacement is open`
-3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the three ignored forms
+3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms that write a line (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`); a hint refused by the rate limit writes no line and is counted for the next hint line
 4. `Tunnel: the server answers this proxy (reply <r>ms, deadline <d>ms); the viewer's hint did not find a dead tunnel`
 5. `Tunnel: the reply came <r>ms after its verdict (deadline was <d>ms); the verdict was late`
 

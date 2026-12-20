@@ -1,6 +1,6 @@
 /**
  * @file `scripts/check.sh commit-changesets` and `.githooks/pre-push` refuse a commit that
- * adds no changeset (torrent-tv/meta#546, OpenSpec change
+ * adds no changeset or holds only openspec/ or changeset files (torrent-tv/meta#546, OpenSpec change
  * atomic-commits-one-changeset, AC-2, AC-4, AC-5).
  *
  * Every case runs git and bash in a scratch repository under the system temp directory, with a
@@ -167,6 +167,90 @@ test("a spec-only commit before a commit with code and changeset fails, naming o
   assert.ok(!f.errors(r.out).some((line) => line.includes(code.slice(0, 7))), r.out);
 });
 
+// A commit whose every path is under openspec/ or a .changeset/ folder is a role split, not an
+// atomic change (torrent-tv/meta#546): the spec and the archive belong to the commit of the change.
+
+const SPEC_ONLY = "holds only openspec/ and changeset files; fold it into the commit of the change it belongs to";
+
+test("an archive-only commit with a changeset fails and is named with the remedy", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("openspec/changes/archive/2026-12-20-x/proposal.md", "# x\n");
+  f.note("archive");
+  const bad = f.commit("docs(openspec): archive x #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 1, r.out);
+  naming(f, r.out, bad);
+  assert.ok(f.errors(r.out).some((line) => line.includes(SPEC_ONLY)), r.out);
+});
+
+test("a spec-only commit with a changeset fails and is named with the remedy", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("openspec/specs/x/spec.md", "# x\n");
+  f.note("spec");
+  const bad = f.commit("docs(openspec): spec x #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 1, r.out);
+  naming(f, r.out, bad);
+  assert.ok(f.errors(r.out).some((line) => line.includes(SPEC_ONLY)), r.out);
+});
+
+test("an atomic commit with code, spec, archive and changeset passes", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("src/a.js", "export const a = 1;\n");
+  f.write("openspec/specs/x/spec.md", "# x\n");
+  f.write("openspec/changes/archive/2026-12-20-x/proposal.md", "# x\n");
+  f.note("whole");
+  f.commit("feat(x): add a #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 0, r.out);
+  assert.ok(r.out.includes(OK_LINE), r.out);
+});
+
+test("a docs-only commit with a changeset passes", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("README.md", "docs\n");
+  f.note("docs");
+  f.commit("docs(x): describe the proxy #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 0, r.out);
+  assert.ok(r.out.includes(OK_LINE), r.out);
+});
+
+test("a commit that holds only a changeset fails, also in a nested .changeset folder", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  // The ha-addon copy of the block differs only in CHANGESET_DIR (addon/.changeset).
+  const nested = readFileSync(CHECK_SH, "utf8").replace(/^CHANGESET_DIR=.*$/m, "CHANGESET_DIR=addon/.changeset");
+  assert.notEqual(nested, readFileSync(CHECK_SH, "utf8"));
+  writeFileSync(path.join(f.work, "scripts/check.sh"), nested);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("addon/.changeset/x.md", '---\n"@torrent-tv/proxy": patch\n---\n\nDescribe x.\n');
+  const bad = f.commit("chore(x): a changeset alone #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 1, r.out);
+  naming(f, r.out, bad);
+  assert.ok(f.errors(r.out).some((line) => line.includes(SPEC_ONLY)), r.out);
+});
+
+test("a non-ASCII path under openspec/ with a changeset fails; one outside openspec/ passes", { timeout: BOUND_MS }, (t) => {
+  const f = fixture(t);
+  f.must("switch", "-q", "-c", "feature");
+  f.write("openspec/specs/спека.md", "# x\n");
+  f.note("spec");
+  const bad = f.commit("docs(openspec): spec x #ttv-1");
+  f.write("docs/спека.md", "# x\n");
+  f.note("docs");
+  const good = f.commit("docs(x): describe x #ttv-1");
+  const r = f.check("main", "HEAD");
+  assert.equal(r.status, 1, r.out);
+  naming(f, r.out, bad);
+  assert.ok(f.errors(r.out).some((line) => line.includes(SPEC_ONLY)), r.out);
+  assert.ok(!f.errors(r.out).some((line) => line.includes(good.slice(0, 7))), r.out);
+});
+
 test("every commit that adds no changeset is named in one run, a commit with two is not", { timeout: BOUND_MS }, (t) => {
   const f = fixture(t);
   f.must("switch", "-q", "-c", "feature");
@@ -286,8 +370,8 @@ test("job checks runs the check on pull requests after the changeset format step
   const lines = readFileSync(WORKFLOW, "utf8").split("\n");
   const stepStarts = lines.flatMap((line, i) => (line.startsWith("      - name: ") ? [i] : []));
   const at = (name) => stepStarts.find((i) => lines[i] === `      - name: ${name}`);
-  const step = at("Every commit of the pull request adds a changeset");
-  assert.notEqual(step, undefined, "step 'Every commit of the pull request adds a changeset' is missing");
+  const step = at("Every commit of the pull request adds a changeset and holds more than openspec/ or changeset files");
+  assert.notEqual(step, undefined, "step 'Every commit of the pull request adds a changeset and holds more than openspec/ or changeset files' is missing");
   const next = stepStarts.find((i) => i > step) ?? lines.length;
   const body = lines.slice(step + 1, next).filter((line) => !line.trim().startsWith("#"));
   assert.ok(body.includes("        if: github.event_name == 'pull_request' && matrix.head"), body.join("\n"));

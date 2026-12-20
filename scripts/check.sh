@@ -251,9 +251,11 @@ changeset_format() {
 commit_changesets() {
   # commit_changesets <base> <head>: every commit of <base>..<head> adds at least one changeset
   # (changeset_files): no commit reaches main without one, and each carries its whole change
-  # (../AGENTS.md, "Process" rule 3; torrent-tv/meta#546). A merge commit fails as a merge: main is
-  # linear, so the branch is rebased instead.
-  local base=$1 head=$2 status=0 commit count
+  # (../AGENTS.md, "Process" rule 3; torrent-tv/meta#546). A commit whose every path is under
+  # openspec/ or a .changeset/ folder fails too: the spec and the archive belong to the commit of
+  # the change, never to one of their own. A merge commit fails as a merge: main is linear, so the
+  # branch is rebased instead.
+  local base=$1 head=$2 status=0 commit count other
   revisions_readable "$base" "$head" || return 1
   while read -r commit; do
     if [ "$(git rev-list --no-walk --count --min-parents=2 "$commit")" -ne 0 ]; then
@@ -265,10 +267,20 @@ commit_changesets() {
     if [ "$count" -eq 0 ]; then
       echo "::error::$(git log -1 --format='%h %s' "$commit"): adds no changeset"
       status=1
+      continue
+    fi
+    # -z: git prints each path as is, NUL-separated, never quoted. tr turns the NUL into \001, a
+    # record separator awk reads on macOS (BSD awk reads RS='\0' as paragraph mode) and in GNU awk;
+    # a newline inside a path stays inside its record.
+    other=$(git diff-tree -z --root -r --no-commit-id --no-renames --name-only "$commit" | tr '\0' '\001' |
+      awk -v RS='\001' '$0 !~ /^(openspec\/|(.*\/)?\.changeset\/)/ { n++ } END { print n + 0 }')
+    if [ "$other" -eq 0 ]; then
+      echo "::error::$(git log -1 --format='%h %s' "$commit"): holds only openspec/ and changeset files; fold it into the commit of the change it belongs to"
+      status=1
     fi
   done < <(git rev-list --reverse "$base..$head")
   if [ "$status" -ne 0 ]; then
-    echo "Fold the task's work commits into atomic commits, each with its changeset, before the push (../AGENTS.md, \"Process\" rule 3). A merge commit: git rebase --fork-point origin/main. A commit that main already holds under another hash: git fetch origin && git rebase --fork-point origin/main"
+    echo "Fold the task's work commits into atomic commits, each with its changeset and its OpenSpec files, before the push (../AGENTS.md, \"Process\" rule 3). A merge commit: git rebase --fork-point origin/main. A commit that main already holds under another hash: git fetch origin && git rebase --fork-point origin/main"
   else
     echo "every commit of the pull request adds a changeset"
   fi
@@ -395,6 +407,8 @@ changesets_selftest() (
   commit 2026-11-10T22:10:00+00:00 "fix(open): no changeset #ttv-4"
   expect fail "a commit without a changeset" commit_changesets origin/main HEAD
   git checkout -q -b two-notes origin/main
+  printf 'a\n' > a.txt
+  git add -A
   note first-note "A film opens faster."
   note second-note "A film starts sooner."
   commit 2026-11-10T22:11:00+00:00 "fix(open): two changesets #ttv-4"
@@ -405,14 +419,69 @@ changesets_selftest() (
   git add -A
   commit 2026-11-10T22:12:00+00:00 "docs(openspec): a spec #ttv-4"
   printf 'code\n' > code.txt
+  git add -A
   note role-code "A film opens faster."
   commit 2026-11-10T22:13:00+00:00 "fix(open): code #ttv-4"
   expect fail "a spec-only commit before a commit with code and a changeset" commit_changesets origin/main HEAD
+  # A commit whose every path is under openspec/ or a .changeset/ folder is a role split, not an
+  # atomic change (torrent-tv/meta#546): it fails even with a changeset.
+  git checkout -q -b archive-only origin/main
+  mkdir -p openspec/changes/archive/2026-12-20-x
+  printf 'archive\n' > openspec/changes/archive/2026-12-20-x/proposal.md
+  git add -A
+  note archive-note "A film opens faster."
+  commit 2026-11-10T22:30:00+00:00 "docs(openspec): archive x #ttv-4"
+  expect fail "an archive-only commit with a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b spec-only-note origin/main
+  mkdir -p openspec/specs/x
+  printf 'spec\n' > openspec/specs/x/spec.md
+  git add -A
+  note spec-note "A film opens faster."
+  commit 2026-11-10T22:31:00+00:00 "docs(openspec): spec x #ttv-4"
+  expect fail "a spec-only commit with a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b whole-change origin/main
+  printf 'code\n' > code.txt
+  mkdir -p openspec/specs/x openspec/changes/archive/2026-12-20-x
+  printf 'spec\n' > openspec/specs/x/spec.md
+  printf 'archive\n' > openspec/changes/archive/2026-12-20-x/proposal.md
+  git add -A
+  note whole-note "A film opens faster."
+  commit 2026-11-10T22:32:00+00:00 "fix(open): code, spec and archive #ttv-4"
+  expect pass "an atomic commit with code, spec, archive and a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b utf8-spec origin/main
+  mkdir -p openspec/specs
+  printf 'spec\n' > "openspec/specs/спека.md"
+  git add -A
+  note utf8-spec-note "A film opens faster."
+  commit 2026-11-10T22:35:00+00:00 "docs(openspec): a spec with a non-ASCII name #ttv-4"
+  expect fail "a non-ASCII path under openspec/ with a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b utf8-docs origin/main
+  mkdir -p docs
+  printf 'docs\n' > "docs/спека.md"
+  git add -A
+  note utf8-docs-note "A film opens faster."
+  commit 2026-11-10T22:36:00+00:00 "docs(open): a doc with a non-ASCII name #ttv-4"
+  expect pass "a non-ASCII path outside openspec/ with a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b docs-note origin/main
+  printf 'docs\n' > README.md
+  git add -A
+  note docs-note "A film opens faster."
+  commit 2026-11-10T22:33:00+00:00 "docs(open): describe it #ttv-4"
+  expect pass "a docs-only commit with a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b nested-note origin/main
+  mkdir -p addon/.changeset
+  printf -- '---\n"selftest": patch\n---\n\nA film opens faster.\n' > addon/.changeset/x.md
+  git add -A
+  commit 2026-11-10T22:34:00+00:00 "chore(open): a changeset alone #ttv-4"
+  CHANGESET_DIR=addon/.changeset expect fail "a commit that holds only a changeset in a nested .changeset folder" commit_changesets origin/main HEAD
   git checkout -q -b with-merge origin/main
+  printf 'main\n' > main.txt
+  git add -A
   note merge-note "A film opens faster."
   commit 2026-11-10T22:14:00+00:00 "fix(open): before the merge #ttv-4"
   git checkout -q -b merged-side origin/main
   printf 'side\n' > side.txt
+  git add -A
   note side-note "A film starts sooner."
   commit 2026-11-10T22:15:00+00:00 "chore: side #ttv-4"
   git checkout -q with-merge
@@ -423,8 +492,12 @@ changesets_selftest() (
   expect fail "an unresolvable base of the copy check" copies origin/nonexistent HEAD
   expect fail "an unresolvable base of the format check" changeset_format origin/nonexistent HEAD
   git checkout -q -b atomic origin/main
+  printf 'one\n' > one.txt
+  git add -A
   note atomic-one "A film opens faster."
   commit 2026-11-10T22:16:00+00:00 "fix(open): one #ttv-4"
+  printf 'two\n' > two.txt
+  git add -A
   note atomic-two "A film starts sooner."
   commit 2026-11-10T22:17:00+00:00 "fix(open): two #ttv-4"
   expect pass "two commits that each add one changeset" commit_changesets origin/main HEAD
@@ -470,9 +543,12 @@ changesets_selftest() (
     git add -A
     commit 2026-11-10T23:01:00+00:00 "docs(openspec): a spec #ttv-4"
     printf 'code\n' > code.txt
+    git add -A
     note hook-code "A film opens faster."
     commit 2026-11-10T23:02:00+00:00 "fix(open): code #ttv-4"
     git checkout -q -b good main
+    printf 'good\n' > good.txt
+    git add -A
     note hook-good "A film opens faster."
     commit 2026-11-10T23:03:00+00:00 "fix(open): good #ttv-4"
   )

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Refuses, before anything is sent, a push of a branch with a commit that adds no changeset
+# or holds only openspec/ or changeset files
 # (torrent-tv/meta#546, OpenSpec change atomic-commits-one-changeset;
 # ../AGENTS.md, "Process" rule 3). Checks runs the same check on every pull request and is
 # the gate; this is earlier feedback. Branch deletions and tags pass.

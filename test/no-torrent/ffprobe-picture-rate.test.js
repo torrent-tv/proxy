@@ -27,13 +27,13 @@ async function pictureOf(video) {
   return (await container.readTracks()).find((track) => track.type === "video");
 }
 
-test("a stream whose r_frame_rate is 0/0 takes its rate from avg_frame_rate", { todo: "AC-15" }, async () => {
+test("a stream whose r_frame_rate is 0/0 takes its rate from avg_frame_rate", async () => {
   const video = await pictureOf({ r_frame_rate: "0/0", avg_frame_rate: "24000/1001" });
   assert.equal(video.fps, 24000 / 1001);
   assert.equal(video.fpsSource, "ffprobe");
 });
 
-test("a stream whose r_frame_rate states a rate keeps it over avg_frame_rate", { todo: "AC-15" }, async () => {
+test("a stream whose r_frame_rate states a rate keeps it over avg_frame_rate", async () => {
   const video = await pictureOf({ r_frame_rate: "25/1", avg_frame_rate: "24000/1001" });
   assert.equal(video.fps, 25);
   assert.equal(video.fpsSource, "ffprobe");
@@ -57,11 +57,11 @@ test("a stream with an avg_frame_rate that has a zero numerator or a zero denomi
   assert.equal((await pictureOf({ r_frame_rate: "0/0", avg_frame_rate: "30/0" })).fps, null);
 });
 
-test("a stream that states no rate has no rate source", { todo: "AC-15" }, async () => {
+test("a stream that states no rate has no rate source", async () => {
   assert.equal((await pictureOf({ r_frame_rate: "0/0", avg_frame_rate: "0/0" })).fpsSource, null);
 });
 
-test("the streams probe asks ffprobe for avg_frame_rate beside r_frame_rate", { todo: "AC-15" }, async () => {
+test("the streams probe asks ffprobe for avg_frame_rate beside r_frame_rate", async () => {
   const calls = [];
   const spawnProcess = (binary, args) => {
     calls.push({ binary, args });

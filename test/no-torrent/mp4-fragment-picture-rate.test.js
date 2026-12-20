@@ -68,7 +68,7 @@ test("a fragmented track whose default sample duration is 0 and which has no fra
   assert.equal(await rateOf(bytes), null);
 });
 
-test("a fragmented track whose default sample duration is 0 reads its first fragment's default sample duration", { todo: "AC-13" }, async () => {
+test("a fragmented track whose default sample duration is 0 reads its first fragment's default sample duration", async () => {
   const bytes = fragmented({ tracks: [emptyVideo({ codec: "vp09" })], trexes: [[1, 0]],
     fragments: [movieFragment({ runs: [{ id: 1, samples: 24, defaultDuration: SAMPLE_DURATION }] })] });
   const video = await videoOf(bytes);
@@ -76,7 +76,7 @@ test("a fragmented track whose default sample duration is 0 reads its first frag
   assert.equal(video.fpsSource, "frame timestamps");
 });
 
-test("a fragmented track reads the rate of its first fragment's per-sample durations 1001, 1001, 1002", { todo: "AC-13" }, async () => {
+test("a fragmented track reads the rate of its first fragment's per-sample durations 1001, 1001, 1002", async () => {
   const bytes = fragmented({ tracks: [emptyVideo({ codec: "vp09" })], trexes: [[1, 0]],
     fragments: [movieFragment({ runs: [{ id: 1, samples: 3, durations: [1001, 1001, 1002] }] })] });
   const video = await videoOf(bytes);
@@ -84,7 +84,7 @@ test("a fragmented track reads the rate of its first fragment's per-sample durat
   assert.equal(video.fpsSource, "frame timestamps");
 });
 
-test("a fragmented track whose first fragment holds only the soundtrack reads the rate of the first fragment that holds the picture", { todo: "AC-13" }, async () => {
+test("a fragmented track whose first fragment holds only the soundtrack reads the rate of the first fragment that holds the picture", async () => {
   const bytes = fragmented({
     tracks: [emptyVideo({ codec: "vp09" }), { id: 2, kind: "audio", timescale: 48000, durations: [] }],
     trexes: [[1, 0], [2, 1024]],
@@ -96,7 +96,7 @@ test("a fragmented track whose first fragment holds only the soundtrack reads th
   near(await rateOf(bytes), TIMESCALE / SAMPLE_DURATION);
 });
 
-test("a fragmented track reads only the first fragment that holds its samples", { todo: "AC-13" }, async () => {
+test("a fragmented track reads only the first fragment that holds its samples", async () => {
   const bytes = fragmented({ tracks: [emptyVideo({ codec: "vp09" })], trexes: [[1, 0]],
     fragments: [
       movieFragment({ sequence: 1, runs: [{ id: 1, samples: 24, defaultDuration: SAMPLE_DURATION }] }),
@@ -105,7 +105,7 @@ test("a fragmented track reads only the first fragment that holds its samples", 
   near(await rateOf(bytes), TIMESCALE / SAMPLE_DURATION);
 });
 
-test("a fragmented track with no sample in any fragment has no rate and no rate source", { todo: "AC-13" }, async () => {
+test("a fragmented track with no sample in any fragment has no rate and no rate source", async () => {
   const bytes = fragmented({ tracks: [emptyVideo({ codec: "vp09" }), { id: 2, kind: "audio", timescale: 48000, durations: [] }], trexes: [[1, 0], [2, 1024]],
     fragments: [movieFragment({ runs: [{ id: 2, samples: 4 }] })] });
   const video = await videoOf(bytes);
@@ -113,7 +113,7 @@ test("a fragmented track with no sample in any fragment has no rate and no rate 
   assert.equal(video.fpsSource, null);
 });
 
-test("a fragmented picture that is not track 1 reads the samples of its own track, not of track 1", { todo: "AC-13" }, async () => {
+test("a fragmented picture that is not track 1 reads the samples of its own track, not of track 1", async () => {
   const bytes = fragmented({
     tracks: [{ id: 1, kind: "audio", timescale: 48000, durations: [] }, emptyVideo({ id: 2, codec: "vp09" })],
     trexes: [[1, 0], [2, 0]],
@@ -131,7 +131,7 @@ const mpegAudioEsds = () => {
   return fullBox("esds", descriptor(0x03, Buffer.concat([Buffer.from([0, 1, 0]), decoderConfig, descriptor(0x06, Buffer.from([2]))])));
 };
 
-test("a fragmented file whose picture states no rate and whose MPEG audio codec is in a later fragment reads both", { todo: "AC-13" }, async () => {
+test("a fragmented file whose picture states no rate and whose MPEG audio codec is in a later fragment reads both", async () => {
   // The first fragment holds the picture only; the soundtrack's first frame header, which names its codec, is in the second.
   const frameHeader = Buffer.from([0xff, 0xfb, 0x90, 0x64]);
   const bytes = fragmented({

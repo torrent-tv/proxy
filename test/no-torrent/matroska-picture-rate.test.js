@@ -158,7 +158,7 @@ test("a video track with neither a codec rate nor DefaultDuration reads no rate 
   assert.equal(await rateOf(videoEntry({ codecId: "V_VP9" })), null);
 });
 
-test("a video track with neither a codec rate nor DefaultDuration has no rate before readMediaInfo and one from its first blocks after", { todo: "AC-12" }, async () => {
+test("a video track with neither a codec rate nor DefaultDuration has no rate before readMediaInfo and one from its first blocks after", async () => {
   const { file } = buildMatroska({ tracks: [videoEntry({ codecId: "V_VP9" })],
     clusters: [cluster({ ticks: 0, blocks: blocksAt([0, 40, 80, 120, 160, 200]) })], cues: null });
   const container = new MatroskaContainer({ fileSize: file.length, readRange: async (start, end) => file.subarray(start, end + 1) });

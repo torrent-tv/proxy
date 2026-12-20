@@ -69,7 +69,7 @@ for (const [name, streamType, accessUnits, refusal, declaredFps] of CODECS) {
     assert.ok(video.fps > 0, "the SPS states a rate");
   });
 
-  test(`${name}: an SPS that states its timing names a codec header as the source of the rate`, { todo: "AC-10" }, async () => {
+  test(`${name}: an SPS that states its timing names a codec header as the source of the rate`, async () => {
     const bytes = transportStream(streamType, accessUnits({ count: ACCESS_UNITS, timing: true }));
     const container = new MpegTsContainer(readerOf(bytes));
     const [video] = await container.readTracks();
@@ -77,8 +77,7 @@ for (const [name, streamType, accessUnits, refusal, declaredFps] of CODECS) {
     assert.equal(video.fpsSource, "codec header");
   });
 
-  test(`${name}: an SPS with no timing is indexed, the last access unit lasting the decode step before it`,
-    { todo: "AC-14" }, async () => {
+  test(`${name}: an SPS with no timing is indexed, the last access unit lasting the decode step before it`, async () => {
       const bytes = transportStream(streamType, accessUnits({ count: ACCESS_UNITS, timing: false }));
       const container = new MpegTsContainer(readerOf(bytes));
       const index = await container.readPacketIndex();
@@ -86,8 +85,7 @@ for (const [name, streamType, accessUnits, refusal, declaredFps] of CODECS) {
       near(bounds.end - bounds.start, (ACCESS_UNITS * STEP_TICKS) / CLOCK, "the span of the 50 frames");
     });
 
-  test(`${name}: an SPS with no timing and 50 access units 3600 ticks apart is planned at 25 fps from its frame count`,
-    { todo: "AC-14" }, async () => {
+  test(`${name}: an SPS with no timing and 50 access units 3600 ticks apart is planned at 25 fps from its frame count`, async () => {
       const bytes = transportStream(streamType, accessUnits({ count: ACCESS_UNITS, timing: false }));
       const value = await declared(bytes);
       const video = value.tracks.find((track) => track.type === "video");
@@ -96,7 +94,7 @@ for (const [name, streamType, accessUnits, refusal, declaredFps] of CODECS) {
       near(playbackDeclarations({ ...value, fileBytes: bytes.length }).fps, 25, "the plan's rate");
     });
 
-  test(`${name}: an SPS with no timing states no rate and names no source of one`, { todo: "AC-10" }, async () => {
+  test(`${name}: an SPS with no timing states no rate and names no source of one`, async () => {
     const bytes = transportStream(streamType, accessUnits({ count: ACCESS_UNITS, timing: false }));
     const container = new MpegTsContainer(readerOf(bytes));
     const [video] = await container.readTracks();

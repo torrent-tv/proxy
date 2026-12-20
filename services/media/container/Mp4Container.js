@@ -25,9 +25,13 @@ import { TextSubtitleTrack, TEXT_FORMATS_MP4 } from "../tracks/TextSubtitleTrack
 import { ImageSubtitleTrack } from "../tracks/ImageSubtitleTrack.js";
 import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { isUnavailable } from "./unavailable.js";
+import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { PacketIndex } from "./PacketIndex.js";
 import { h264Configuration } from "./h264-configuration.js";
 import { hevcConfiguration } from "./hevc-configuration.js";
+import { av1SequenceRate } from "./av1-configuration.js";
+import { mpeg4VolRate } from "./mpeg4-picture-timing.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 import { mpegAudioFrame } from "./mpeg-audio-frame.js";
 import { readMp4Fragments } from "./mp4-fragments.js";
 import { workFromMoov } from "./mp4-work-tags.js";
@@ -470,18 +474,53 @@ export class Mp4Container extends Container {
       // but increments declaredIndex, so alignment holds: we don't need extra placeholders.
     }
     const pendingAudio = tracks.filter(track => track.codecId === "mpeg_audio");
+    // A fragmented file's picture that nothing in the `moov` gives a rate is measured on its first fragment.
+    const picture = held && childOf(held.moov, held.header, held.moov.length, "mvex")
+      ? ContainerTrack.firstUsable(tracks, "video") : null;
+    const unrated = picture?.fps === null ? picture : null;
     if (pendingAudio.length) {
       this.fragmentState ??= {};
       await readMp4Fragments({ readRange: this.readRange, fileSize: this.fileSize,
         tracks: fragmentTracks(held, tracks), memory: this.packetMemory, state: this.fragmentState,
-        firstTrackIds: pendingAudio.map(track => track.trackNumber) });
+        firstTrackIds: [...pendingAudio, ...(unrated ? [unrated] : [])].map(track => track.trackNumber) });
       for (const track of pendingAudio) {
         if (track.codecId !== "mpeg_audio") continue;
         throw new Error("MP4 MPEG audio has no addressed sample declaring its codec.");
       }
+      if (unrated) Object.assign(unrated, firstFragmentRate(this.fragmentState.frames?.get(unrated.trackNumber)));
+    } else if (unrated) {
+      Object.assign(unrated, await this.#measureFirstFragment(held, tracks, unrated));
     }
     this.#tracks = tracks;
     return tracks;
+  }
+
+  /**
+   * The rate of the first fragment that holds samples of a fragmented file's picture (torrent-tv/meta#520).
+   *
+   * The fragment is read into a state of its own and its records are released before this returns, so a
+   * track table holds no packet memory beyond its declarations: the packet index reads the fragment again, and
+   * its memory is admitted there. A byte or an allocation that is not there throws, and keeps nothing; any other
+   * failure of the read costs the picture its rate and nothing else, because the packet index refuses the same
+   * fragment with its own reason when it is read.
+   *
+   * @param {{ moov: Buffer, header: number }} held
+   * @param {import("../tracks/index.js").ContainerTrack[]} tracks
+   * @param {{ trackNumber: number }} picture
+   * @returns {Promise<{ fps: number | null, fpsSource: string | null }>}
+   */
+  async #measureFirstFragment(held, tracks, picture) {
+    const state = {};
+    try {
+      await readMp4Fragments({ readRange: this.readRange, fileSize: this.fileSize, tracks: fragmentTracks(held, tracks),
+        memory: this.packetMemory, state, firstTrackIds: [picture.trackNumber] });
+      return firstFragmentRate(state.frames?.get(picture.trackNumber));
+    } catch (error) {
+      if (isUnavailable(error) || error instanceof IndexMemoryUnavailable) throw error;
+      return { fps: null, fpsSource: null };
+    } finally {
+      for (const frames of state.frames?.values() ?? []) frames.dispose();
+    }
   }
 
   /**
@@ -825,6 +864,7 @@ export class Mp4Container extends Container {
         // stsd format for codecId
         let codecId = "";
         let codecPrivateB64 = "";
+        let codecHeaderRate = null;
         const displayWidth = width;
         const displayHeight = height;
         const minf = childOf(moov, mdia.dataOffset, mdia.end, "minf");
@@ -842,6 +882,7 @@ export class Mp4Container extends Container {
               const configuration = childOf(moov, first.dataOffset + 78, first.end, name);
               if (configuration) codecPrivateB64 = moov.subarray(configuration.dataOffset, configuration.end).toString("base64");
             }
+            codecHeaderRate = visualCodecHeaderRate(moov, first, codecPrivateB64);
           }
         }
         const configuration = codecPrivateB64 && ["avc1", "avc3"].includes(codecId)
@@ -864,7 +905,7 @@ export class Mp4Container extends Container {
           height: configuration?.height ?? height,
           displayWidth,
           displayHeight,
-          fps: configuration?.fps ?? videoSampleRate(moov, mdhd, stbl) ?? fragmentSampleRate(moov, moovContentStart, mdhd, trackId),
+          ...pictureRateOf(configuration?.fps ?? codecHeaderRate, () => videoSampleRate(moov, mdhd, stbl) ?? fragmentSampleRate(moov, moovContentStart, mdhd, trackId)),
           bitDepth: configuration?.bitDepth ?? null,
           bitrateKbps: trackBitrateKbps(moov, mdhd, stbl)
         });
@@ -998,6 +1039,49 @@ function trackBitrateKbps(bytes, mdhd, stbl) {
   }
   const seconds = scale > 0 && Number.isSafeInteger(duration) ? duration / scale : 0;
   return total > 0 && seconds > 0 ? total * 8 / seconds / 1000 : null;
+}
+
+/**
+ * The rate a video sample entry's codec header states (torrent-tv/meta#520): an `av01` entry's `av1C` sequence header,
+ * an `mp4v` entry's VOL in the `esds` DecoderSpecificInfo. Null for any other codec, a header that is absent or invalid,
+ * and an `esds` whose descriptors overrun their box: none of these fails the track table.
+ *
+ * @param {Buffer} moov
+ * @param {{ type: string, dataOffset: number, end: number }} entry - The sample entry.
+ * @param {string} codecPrivateB64 - The `avcC`, `hvcC` or `av1C` configuration box, if the entry has one.
+ */
+function visualCodecHeaderRate(moov, entry, codecPrivateB64) {
+  if (entry.type === "av01") return codecPrivateB64 ? av1SequenceRate(Buffer.from(codecPrivateB64, "base64")) : null;
+  if (entry.type !== "mp4v") return null;
+  const esds = childOf(moov, entry.dataOffset + 78, entry.end, "esds");
+  if (!esds) return null;
+  try {
+    const decoderConfig = decoderSpecificInfoOf(moov, esds.dataOffset + 4, esds.end)?.decoderConfig;
+    return decoderConfig ? mpeg4VolRate(decoderConfig) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A picture rate and where it came from: the codec header's if it has one, else the container's, else none. */
+function pictureRateOf(codecRate, containerRate) {
+  if (codecRate > 0) return { fps: codecRate, fpsSource: FPS_SOURCE.CODEC_HEADER };
+  const fps = containerRate();
+  return fps > 0 ? { fps, fpsSource: FPS_SOURCE.CONTAINER_HEADER } : { fps: null, fpsSource: null };
+}
+
+/**
+ * The rate of the samples a fragmented file's first fragments hold for one track: their count over the sum of their
+ * durations. A sample's duration is the step to the next one's decode time (`tfhd` default or `trun` per sample), so
+ * every sample of a run is counted and no frame lies between two: the mean is exact, B-frames or not.
+ *
+ * @param {import("./PacketRecords.js").PacketRecords | undefined} frames
+ * @returns {{ fps: number | null, fpsSource: string | null }}
+ */
+function firstFragmentRate(frames) {
+  let seconds = 0;
+  for (let at = 0; at < (frames?.length ?? 0); at++) seconds += frames.durationAt(at);
+  return seconds > 0 ? { fps: frames.length / seconds, fpsSource: FPS_SOURCE.FRAME_TIMESTAMPS } : { fps: null, fpsSource: null };
 }
 
 function mediaTimescale(bytes, mdhd) {

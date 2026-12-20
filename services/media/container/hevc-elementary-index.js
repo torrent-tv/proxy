@@ -2,6 +2,7 @@ import { hevcConfigurationFromUnits } from "./hevc-configuration.js";
 import { HevcPictureOrder } from "./hevc-picture-order.js";
 import { CadencedPictureOrder } from "./CadencedPictureOrder.js";
 import { ElementaryAddresses } from "./ElementaryAddresses.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 
 /** HEVC access units keep exact source addresses and the PES presentation/decode clocks. */
 export class HevcElementaryIndex {
@@ -18,6 +19,8 @@ export class HevcElementaryIndex {
   #order = null;
   #anchor = null;
   #cadenced = null;
+  // The duration the last access unit closed with: the decode step before the access unit that is still open.
+  #lastDuration = null;
 
   constructor(track, index) {
     this.#track = track; this.#index = index;
@@ -50,8 +53,11 @@ export class HevcElementaryIndex {
   complete() {
     if (this.#nal) this.#finishNal(this.#position - this.#zeroes);
     if (this.#frame) {
-      if (!(this.#track.fps > 0) || this.#track.fieldSequence) throw new Error("HEVC final frame timing is not declared.");
-      this.#close(this.#position - this.#zeroes, 1 / this.#track.fps);
+      // With no rate declared the last access unit lasts the decode step before it (torrent-tv/meta#520). A field
+      // sequence's final unit is not told by either: its refusal stays.
+      const finalDuration = this.#track.fps > 0 ? 1 / this.#track.fps : this.#lastDuration;
+      if (!(finalDuration > 0) || this.#track.fieldSequence) throw new Error("HEVC final frame timing is not declared.");
+      this.#close(this.#position - this.#zeroes, finalDuration);
     }
     this.#cadenced?.finish();
     this.#index.complete(this.#track.trackNumber);
@@ -68,6 +74,7 @@ export class HevcElementaryIndex {
       this.#sets.set(nal.type, bytes);
       if ([32, 33, 34].every(type => this.#sets.has(type))) {
         Object.assign(this.#track, hevcConfigurationFromUnits(this.#sets.get(32), this.#sets.get(33), this.#sets.get(34)));
+        this.#track.fpsSource = this.#track.fps > 0 ? FPS_SOURCE.CODEC_HEADER : null;
         this.#order ??= new HevcPictureOrder(this.#track, this.#sets.get(34));
       }
     }
@@ -114,6 +121,7 @@ export class HevcElementaryIndex {
 
   #close(end, duration) {
     const { start, pictureOrder, orderReset, ...timing } = this.#frame;
+    this.#lastDuration = duration;
     const ranges = this.#addresses.ranges(start, end);
     if (this.#cadenced) this.#cadenced.push({ ...timing, duration, ranges }, pictureOrder, orderReset);
     else this.#index.append(this.#track.trackNumber, { ...timing, duration, ranges });

@@ -54,8 +54,9 @@ both call. A `trex` duration of 0 gives null (the durations are then only in the
 ## The unpriced decode
 
 `SourceFile.js` gains `missingDecodeInputs(mediaInfo)`: the names, in this order, of `size` (width
-or height not greater than 0), `frame rate`, `bitrate`, each not stated. `sourceDecodeCharacteristics`
-returns null exactly when that list is not empty.
+or height not greater than 0) and `bitrate`, each not stated (`frame rate` was named here until
+`picture-rate-from-timing`: every video track now has a rate). `sourceDecodeCharacteristics`
+returns null when that list is not empty, and for a declaration with no rate.
 
 `canSustainOutput`: where it answers `{ speed: null, sustainable: true }` for a calibrated host
 whose decode is not priced and has no observation (`hwaccel.js:1331-1335`), it answers
@@ -92,8 +93,8 @@ re-encode whose decode is not priced on every path (`EncodeCost.js:605-606`; `#p
 ## Log lines
 
 - Plan line (`playback-planner.js:661-664`): after the codecs, ` picture <w>x<h> at <fps> fps`
-  (`fps` with three decimals) or ` picture <w>x<h>, frame rate not stated`; nothing when no video
-  track is declared. The line moves after `videoFacts` (`:668`) is computed; its text before the
+  (`fps` with three decimals) and, after `picture-rate-from-timing`, ` (<fpsSource>)`; ` picture <w>x<h>`
+  for a declaration with no rate; nothing when no video track is declared. The line moves after `videoFacts` (`:668`) is computed; its text before the
   codecs is unchanged.
 - Encode-choice line (`EncodeCost.js:1302-1305`): `decoding from the startup model` becomes
   `decoding priced from the startup model at <Mpx/s> Mpx/s and <Mbit/s> Mbit/s` (two decimals, from

@@ -55,18 +55,18 @@ const near = (actual, expected) => assert.ok(typeof actual === "number" && Math.
 
 const FRAMES = { NUMBER_OF_FRAMES: "2400", DURATION: "00:01:40.100000000" };
 
-test("a track that states no rate takes the frames of its statistics over their duration", { todo: "AC-11" }, async () => {
+test("a track that states no rate takes the frames of its statistics over their duration", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, FRAMES)]);
   near(video.fps, 2400 / 100.1);
   assert.equal(video.fpsSource, "frame count");
 });
 
-test("the duration's hours and minutes count: 90000 frames in 01:02:30 are 24 a second", { todo: "AC-11" }, async () => {
+test("the duration's hours and minutes count: 90000 frames in 01:02:30 are 24 a second", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "90000", DURATION: "01:02:30.000000000" })]);
   near(video.fps, 24);
 });
 
-test("a statistics tag with a bit rate gives the rate and the frame count both", { todo: "AC-11" }, async () => {
+test("a statistics tag with a bit rate gives the rate and the frame count both", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, { BPS: "4812345", NUMBER_OF_BYTES: "123", ...FRAMES })]);
   assert.equal(video.bitrateKbps, 4812.345);
   near(video.fps, 2400 / 100.1);
@@ -109,13 +109,13 @@ test("a file with no statistics tag gives no rate", async () => {
   assert.equal(video.fps, null);
 });
 
-test("DefaultDuration wins over the statistics", { todo: "AC-11" }, async () => {
+test("DefaultDuration wins over the statistics", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: "00:01:40.000000000" })], { picture: { defaultDuration: 40_000_000 } });
   near(video.fps, 25);
   assert.equal(video.fpsSource, "container header");
 });
 
-test("a codec header's rate wins over the statistics", { todo: "AC-11" }, async () => {
+test("a codec header's rate wins over the statistics", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, FRAMES)], { picture: { codecId: "V_MPEG4/ISO/AVC", codecPrivate: avcConfiguration() } });
   assert.equal(video.fps, 25, "the SPS fixes 25 frames a second");
   assert.equal(video.fpsSource, "codec header");

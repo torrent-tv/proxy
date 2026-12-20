@@ -105,13 +105,13 @@ are split by that property:
 
 1. `test/no-torrent/` — every check that does not need a real torrent. `npm test`
    runs `biome lint .` and then only `test/no-torrent/**/*.test.js`, in CI and on
-   a development machine. Two guards keep them from a torrent:
-   `scripts/check-tests-start-no-torrent.mjs` (run by CI before the tests)
-   refuses a line that constructs `TorrentPool`, WebTorrent or the torrent
-   worker, imports WebTorrent, or names the proxy entry point; and
-   `test/no-torrent/support/refuse-torrent.cjs`, loaded with `--require`, makes
-   WebTorrent throw on construction and refuses DHT, tracker and
-   local-discovery packages in every test process and worker thread.
+   a development machine. Two guards keep them from a torrent: the hook of the
+   agents (`bots/claude-hook.mjs` in `meta`, Claude Code and Codex) refuses an
+   edit of a test, and a test command, that would construct `TorrentPool`,
+   WebTorrent or the torrent worker, import WebTorrent, or name the proxy entry
+   point; and `test/no-torrent/support/refuse-torrent.cjs`, loaded with
+   `--require`, makes WebTorrent throw on construction and refuses DHT, tracker
+   and local-discovery packages in every test process and worker thread.
    `test/no-torrent/refuse-torrent.test.js` fails if the guard is not loaded.
 2. `test/with-torrent/` — checks that need a real torrent. Nothing loads them in
    CI or locally; they run only on the Home Assistant host. The folder holds no
@@ -132,19 +132,16 @@ are split by that property:
 
 ## Checks scripts, changesets and release path
 
-`scripts/check.sh` runs the same checks as CI one by one: `tools` (Node and npm
-are the versions of `.node-version` and `packageManager`), `pins` (every
-dependency, dev dependency and override is an exact version), `install`
-(`npm ci` with its install scripts, retried), `guard` (the no-torrent guard),
-`test` (`npm test`), `image` (`docker build`), `copies` and `changeset-format` (a
-pull request carries no copy of a commit on `main` and every changeset it adds is plain text), `commit-changesets` (refuses a commit of a pull request that adds no changeset, a commit whose paths are all under `openspec/` or a `.changeset/` folder, and a merge commit; `.githooks/pre-push` runs it before a push, `Checks` runs it on every pull request), `changesets-selftest` (all three and the hook on bad input), `workflow-pins` (every action, image, Node version and npm or docker install in a workflow is an exact
-version), `workflow-tokens` (the dependency job `update` gives no token to package code, and each job
-that pushes holds the App token with the permissions it needs, listed in `WORKFLOW_PUSHES`; it reads the
-workflows with the yq that `yq-install` installs at `YQ_VERSION`, its SHA-256 checked against the digest in
-`check.sh`), `commit-msg-bot` (the dependency job runs the commit-msg hook on each commit
-it prepares), `workflow-refs` (the checkouts of the dependency job `update` are at `main`, so a run
-queued behind another starts from the tip of `main`), `workflow-selftest` (all four on bad input) and `all`, which
-`dependencies.yml` runs on every commit it prepares. `install`, `test` and
+`scripts/check.sh` runs the product checks of CI one by one: `tools` (Node and npm
+are the versions of `.node-version` and `packageManager`), `install`
+(`npm ci` with its install scripts, retried), `test` (`npm test`), `image`
+(`docker build`) and `all`, which runs the four in that order. The process is not
+checked here: GitHub rulesets refuse a branch name or a commit message that breaks the
+rules, and the hooks of the agents check atomic commits, changesets and exact versions
+(`meta`, `bots/claude-hook.mjs`). The one process check that stays is
+`scripts/commit-msg.sh`, which `dependencies.yml` runs on the message of each commit
+the release App prepares, because the App bypasses the rulesets. `all` is run by
+`dependencies.yml` on every commit it prepares. `install`, `test` and
 `image` run under `timeout` with a limit named at the top of the script, and
 say so when they stop one: `node --test` gives its test processes no limit, so a
 test that waits for an event that never comes holds the run for ever.

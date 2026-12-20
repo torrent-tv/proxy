@@ -74,8 +74,8 @@ Each line is `file:line` on 7a92ec44, found by reading the code.
    (`media/container/ContainerFactory.js:20-40`, `biome.json` message of the media rule).
 8. `CHANGELOG.md` has no `## Unreleased` any more. The release rewrites it from changesets
    (`.changeset/config.json` uses `@changesets/changelog-git`; `AGENTS.md` "Checks scripts, changesets
-   and release path"; `scripts/check.sh` `changeset-format`). A CHANGELOG entry is a changeset file.
-9. `check-tests-start-no-torrent.mjs` refuses `new TorrentPool(`, `new WebTorrent(` and imports of
+   and release path"). A CHANGELOG entry is a changeset file.
+9. The hook of the agents (`bots/claude-hook.mjs` in `meta`) refuses `new TorrentPool(`, `new WebTorrent(` and imports of
    `webtorrent` in tests. `torrent-pool.js` exports pure helpers that tests import directly
    (`describeSwarmReach`, `decideUploadLimit` and others, `torrent-pool.js:179-1241`).
 
@@ -270,7 +270,7 @@ object (fact 9). They are written first, expected to fail (`todo` with the AC id
      source check like `composition-root-states-no-facts.test.js`, because a runtime allocation count is not
      measurable without a torrent.
 5. Biome (`npm test` runs `biome lint .`) covers the layer imports; no extra test.
-6. AC 4 (CI green, changeset) is the pipeline: `changeset-format` runs on the pull request.
+6. AC 4 (CI green, changeset) is the pipeline: `Pull request adds a changeset` runs on the pull request.
 
 7. Commands, AC marks and the expected red state (the test writer, 2026-12-18). Each file runs as
    `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js`; the exit command is
@@ -287,7 +287,7 @@ object (fact 9). They are written first, expected to fail (`todo` with the AC id
 
 Mutation testing: by the test writer, on these new tests only.
 
-## Order of commits (each builds and passes `node scripts/check-tests-start-no-torrent.mjs && npm test`)
+## Order of commits (each builds and passes `npm test`)
 
 1. `refactor(proxy)`: `pieces.js` helpers + their tests; no caller changes.
 2. `fix(proxy)`: `fileDownloadedBytes` rewrite and export, residence on the store only, with the changeset.

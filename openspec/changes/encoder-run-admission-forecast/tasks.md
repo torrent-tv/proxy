@@ -265,7 +265,7 @@ section 7 only.
    `copySplitAt` grouping is high risk (a wrong sum is the 63 392 s of the
    field); `copySplitOf` and the holding line are low (the positive case and a
    negative). Nothing here touches torrent startup: every boundary is a fake and
-   `scripts/check-tests-start-no-torrent.mjs` passes.
+   the hook of the agents (`bots/claude-hook.mjs` in `meta`) accepts it.
 
 ### 2. Types and levels
 

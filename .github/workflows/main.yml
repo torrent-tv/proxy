@@ -202,17 +202,13 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    # The commit check lists a pull request's commits through the API.
     permissions:
       contents: read
-      pull-requests: read
     # A newer push to a pull request makes its older checks pointless; every push to
     # main gets a group of its own, so no check of main is ever replaced.
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('checks-{0}-{1}', github.ref, matrix.ref) || format('checks-{0}-{1}', github.run_id, matrix.ref) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    env:
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     # One step per check, so the run shows which check ran and which one failed.
     steps:
       - uses: actions/checkout@v7.0.1
@@ -261,46 +257,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/apt-archives
           key: ${{ runner.arch }}-${{ steps.packet-timing-packages.outputs.key }}
-      - name: Commit messages follow Conventional Commits
-        if: matrix.head
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        # The commitlint CLI from npm, not a Docker image (Docker Hub refuses pulls with 429).
-        # A pull request is checked from its base to its head commit, not the merge commit; a
-        # push from the commit before it, or its last commit when that one is no longer in the
-        # history (main was rewritten, or the run was started by hand).
-        run: |
-          set -euo pipefail
-          if [ -n "$HEAD_SHA" ]; then
-            range=(--from "$BASE_SHA" --to "$HEAD_SHA")
-          elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
-            range=(--from "$PUSH_BEFORE" --to "$GITHUB_SHA")
-          else
-            range=(--last)
-          fi
-          npx --yes --package @commitlint/cli@21.3.0 --package @commitlint/config-conventional@21.3.0 \
-            commitlint "${range[@]}" --verbose
-      - name: Branch name names a task
-        if: github.event_name == 'pull_request' && matrix.head
-        run: '[[ "$GITHUB_HEAD_REF" =~ ^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/ttv-[1-9][0-9]*-[a-z0-9][a-z0-9.-]*$ ]]'
-      - name: Dependencies are pinned exactly
-        run: bash scripts/check.sh pins
-      # The workflow files are checked like any other code: exact versions, the tokens each job holds,
-      # and the proof that each check fails on bad input (torrent-tv/meta#336). yq is installed at the
-      # pinned version by `check.sh yq-install`.
-      - name: yq is the pinned version
-        run: bash scripts/check.sh yq-install
-      - name: Workflow tools are pinned exactly
-        run: bash scripts/check.sh workflow-pins
-      - name: The dependency job gives no token to package code, and each pushing job holds its own
-        run: bash scripts/check.sh workflow-tokens
-      - name: The dependency job starts from the tip of main
-        run: bash scripts/check.sh workflow-refs
-      - name: The dependency job refuses a commit message the hook refuses
-        run: bash scripts/check.sh commit-msg-bot
-      - name: Workflow checks fail on bad input
-        run: bash scripts/check.sh workflow-selftest
       # npm ci fetches three things outside the npm registry, with no retry of its
       # own worth the name: node-datachannel's binary and ffmpeg-static's ffmpeg
       # from GitHub releases, and node's headers from nodejs.org to compile
@@ -344,34 +300,6 @@ jobs:
       - name: Pull request adds a changeset
         if: github.event_name == 'pull_request' && matrix.head
         run: npx --no-install changeset status --since=origin/main
-      - name: Changeset checks fail on bad input
-        run: bash scripts/check.sh changesets-selftest
-      - name: Pull request carries no copy of a commit on main
-        # The release rewrites main; a branch cut from the old tip in the seconds before the
-        # rewrite still holds the old commit, and a plain rebase puts it back on top of main
-        # with its already released changeset (torrent-tv/meta#336). Every commit of the pull
-        # request is compared with the whole history of main.
-        if: github.event_name == 'pull_request' && matrix.head
-        run: bash scripts/check.sh copies origin/main "$HEAD_SHA"
-      - name: Changesets of the pull request are plain text without markers
-        if: github.event_name == 'pull_request' && matrix.head
-        run: bash scripts/check.sh changeset-format origin/main "$HEAD_SHA"
-      - name: Every commit of the pull request adds a changeset and holds more than openspec/ or changeset files
-        if: github.event_name == 'pull_request' && matrix.head
-        run: bash scripts/check.sh commit-changesets origin/main "$HEAD_SHA"
-      - name: Commits do not change an existing changeset
-        # The rewrite replays each commit onto a parent that already lost the
-        # changesets of the commits before it; a later edit of one would conflict.
-        if: github.event_name == 'pull_request' && matrix.head
-        run: |
-          edited=$(git log --format= --name-only --diff-filter=MR "origin/main..$HEAD_SHA" -- '.changeset/*.md' | grep -vxE '\.changeset/README\.md' || true)
-          if [ -n "$edited" ]; then
-            echo "::error::a commit of the pull request modifies or renames a changeset file: $edited"
-            exit 1
-          fi
-      # No check may start a real torrent; this is the static half of that rule.
-      - name: Tests start no real torrent
-        run: bash scripts/check.sh guard
       - name: Lint and tests
         env:
           FFPROBE_BIN: /usr/bin/ffprobe

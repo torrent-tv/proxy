@@ -521,7 +521,7 @@ npm run lint && node --require ./test/no-torrent/support/refuse-torrent.cjs --te
 ```
 
 All of it is pure values and fakes; no file starts a torrent (checked
-statically by `scripts/check-tests-start-no-torrent.mjs`, which CI runs). The
+statically by the hook of the agents (`bots/claude-hook.mjs` in `meta`)). The
 whole `npm test` is CI only; every file above also runs locally under the
 no-torrent guard (`--require refuse-torrent.cjs`) when the owner permits a run
 of these classes; the `test` plan stage runs none (this stage ran none).

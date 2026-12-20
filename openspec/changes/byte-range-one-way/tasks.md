@@ -24,7 +24,7 @@ Files in scope and the tests that cover each:
 | `services/server/byte-range-reply.js` | covered through the routes in `byte-range-routes.test.js` (integration, new); no separate unit file |
 | `routes/stream/get.js`, `routes/media/get.js`, `routes/encode-input/get.js` | `test/no-torrent/byte-range-routes.test.js` (integration, new); existing route tests stay green |
 
-Out of scope: `server.js` (not imported: `scripts/check-tests-start-no-torrent.mjs`
+Out of scope: `server.js` (not imported: the hook of the agents (`bots/claude-hook.mjs` in `meta`)
 refuses it; the test registers the handlers itself, with `@fastify/cors`
 `{ origin: true }` and the same `onRequest` private-network hook as
 `server.js:~167`); the whole-file continuation in `/stream` (unchanged; its

@@ -81,7 +81,7 @@ change only. The figures are the field figures of design §1.
       clock and fakes at the input boundary; `EncodeRuns` is built over an
       encoder path that names no program, as in
       `run-starts-inside-its-input.test.js`. `npm test` runs under
-      `refuse-torrent.cjs` and `scripts/check-tests-start-no-torrent.mjs`.
+      `refuse-torrent.cjs` and the hook of the agents (`bots/claude-hook.mjs` in `meta`).
 
 ### 2. Types and levels, with commands
 

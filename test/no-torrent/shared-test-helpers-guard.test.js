@@ -45,7 +45,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -60,7 +59,6 @@ const TESTS = path.join(PROXY, "test", "no-torrent");
  */
 const ABOUT_A_RUNTIME_DIRECTORY = new Set([
   "atomic-json.test.js", // the state directory: no temporary file left behind
-  "check-yq-install.test.js", // the directory yq-install installs into: no yq or yq.part left behind
   "client-log-file.test.js", // the client log directory: its files by name
   "even-grid-cut-by-list.test.js", // the encode directory: what a cut removes
   "host-calibration-store.test.js", // the state directory: the one store file and no temporary file left behind
@@ -145,11 +143,6 @@ test("the byte builders import nothing of the proxy: they stay the oracle, indep
     const outside = specifiers.filter((specifier) => !specifier.startsWith("node:") && !/^\.\/[\w-]+\.js$/.test(specifier));
     assert.deepEqual(outside, [], `helpers/${name} reaches into the proxy; a builder that imports a writer agrees with it by construction`);
   }
-});
-
-test("every helper module starts no torrent (the check that runs before the tests)", () => {
-  const run = spawnSync(process.execPath, ["scripts/check-tests-start-no-torrent.mjs"], { cwd: PROXY, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stdout + run.stderr);
 });
 
 /** @returns {Promise<Array<{ file: string, text: string }>>} every file under test/no-torrent, read as bytes (a test file that `file` calls binary is read the way `grep -a` reads it) */

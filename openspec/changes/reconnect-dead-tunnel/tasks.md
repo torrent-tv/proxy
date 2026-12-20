@@ -26,21 +26,26 @@ change merges after the add-on release that carries this one.
 ## Test plan (proxy)
 
 Procedure: skill `writing-tests`. Tests are marked `{ todo: "AC-n" }` until the code exists.
-Every test goes through the two public factories, `createTunnelClient` and
-`createDataChannelHandler`, so the new module `tunnel-liveness.js` is an implementation detail
-that no test names.
+The tunnel client and the data-channel handler are tested through their public factories,
+`createTunnelClient` and `createDataChannelHandler`. The reply watch is the one place the deadline
+lives (`design.md`, "Module layout": "tested with fake timing alone"), so its boundaries are
+tested directly on `createReplyWatch` from the new `services/transport/tunnel-liveness.js`, and
+the client's own tests then show the watch wired in. The shared helper
+`test/no-torrent/helpers/tunnel-bench.js` holds the fake clock (`fakeTiming`) and the `ws`
+registry with the client (`startBench`).
 
 ### 1. Scope and risk
 
 1. In scope and the tests covering each:
    1. `services/transport/tunnel-client.js` and `tunnel-liveness.js` (verdict, derived deadline,
       replacement, hint, bounds, logs): `test/no-torrent/tunnel-dead-replaced.test.js`
-      (AC-1 to AC-5, AC-9) and `test/no-torrent/tunnel-hint.test.js` (AC-6, AC-7, AC-9). High
+      (AC-1 to AC-5, AC-9; 17 tests on the watch, 17 on the client) and
+      `test/no-torrent/tunnel-hint.test.js` (AC-6, AC-7, AC-9; 13 tests). High
       risk: a wrong verdict closes a healthy tunnel (one extra connection) and a missing one
       leaves the proxy out of the pool.
    2. `services/transport/data-channel-handler.js` (`tunnel-unseen` branch): in
-      `test/no-torrent/data-channel-tunnel-unseen.test.js`, with the tunnel client wired as
-      `bin/cli.js` wires it (AC-6, AC-7, AC-8). Medium risk: the message comes from a viewer.
+      `test/no-torrent/data-channel-tunnel-unseen.test.js` (6 tests), with the tunnel client wired
+      as `bin/cli.js` wires it (AC-6, AC-7, AC-8). Medium risk: the message comes from a viewer.
    3. `bin/cli.js` (the callback line): not tested directly; the test wires the same two
       callbacks (see out of scope 2).
    4. AC-10 (docs, changeset): commands in part 2.4.
@@ -72,6 +77,12 @@ that no test names.
    Commands, one file each:
    - `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/tunnel-dead-replaced.test.js`
    - `node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/tunnel-hint.test.js`
+
+   The registry's 127.0.0.1 port is 0 (the system picks it). The client's renewal timer and its
+   reconnect delay are not on the injected clock (`design.md`, "The timing seam"): the renewal
+   timer is armed with `connectionLifetimeMs` (60 s in the helper) and is cleared by `disconnect`
+   when the test ends, long before it could fire; the one test that needs the 5 s reconnect delay
+   moves it with `t.mock.timers`.
 2. Integration: `test/no-torrent/data-channel-tunnel-unseen.test.js`: the real
    `createDataChannelHandler` with a fake channel (the shape of `data-channel-viewer-lifecycle.test.js`
    and `data-channel-loopback.test.js`) and the real tunnel client with the registry above, wired
@@ -96,14 +107,16 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
       reply; advance past the deadline; a second connection opens and registers, the first is
       terminated after the second is open (the registry sees the first close with code 1006),
       `onConnect` ran for both.
-   2. negative: the registry answers every ping for one whole connection lifetime
-      (`connectionLifetimeMs / KEEPALIVE` = 180 pings with a reply time under the deadline):
-      one connection, no verdict. A tunnel that answers is never replaced by this code.
+   2. negative: the registry answers 100 consecutive pings (the "hundred healthy pings" of AC-9):
+      one connection, no verdict, and no verdict, replacement, hint or late line in the log.
+      A tunnel that answers is never replaced by this code.
    3. negative: the second connection cannot open (the registry refuses the next upgrade):
       the first is kept, a new attempt follows at `RECONNECT_DELAY_MS`, the first is terminated
       only when an attempt opens; there is one verdict, not one per keepalive.
    4. a connection that is not the live one (opened by `server-moving`) that stops answering is
       terminated and no connection is opened for it.
+   5. a connection that closes while its ping waits is never judged (its watch is stopped).
+   6. a dead connection that answers late is not pinged again and not judged a second time.
 2. AC-2 (deadline), same file:
    1. handshake 40 ms, first ping unanswered: the verdict falls at 40 ms after the ping, not at
       39 (boundary below), and a reply at exactly 40 ms is alive (boundary: exactly at the deadline).
@@ -116,12 +129,15 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    6. the replacement connection starts from its own handshake (handshake 25): deadline 25.
    7. zero: handshake 0 on the fake clock is a real value; the verdict then falls at the first
       moment the deferred check runs after a missing reply, not before the ping is sent.
+   8. a reply that no ping waits for (none sent, or the one for it already answered late) is not
+      learned from and is not reported late twice.
 3. AC-3 (verdict after queued reads), same file: the deadline timer fires, the fake `defer` holds
    the verdict, the registry's `rtt-probe` is delivered and read, then `defer` runs: alive. A second
    case: nothing arrives before `defer` runs: dead.
 4. AC-4 (established connection), same file: a proxy with a key whose server sends a challenge
    late: no ping goes out on the connection and no verdict falls until the proof was sent; after
-   it, pings and verdicts as usual. A proxy without a key is established at `open`.
+   it, pings and verdicts as usual. A proxy without a key is established at `open`: every other
+   client test is that case, and no test of its own is written for it.
 5. AC-5 (seamless), same file: the old connection is alive when it is judged (the registry answers
    late, after the deadline); the registry, which supersedes the old one when the new one registers
    as the real server does, is never without a registered connection (the `everEmpty` check of
@@ -134,12 +150,22 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    3. the hint alone never replaces: with an answering registry any number of hints (inside the
       bound) leaves one connection.
 7. AC-7 (bounds):
-   1. 1 000 hints from 1 000 fake sessions in one keepalive interval start one ping; the line of
-      its outcome says 999 started nothing. At exactly KEEPALIVE after the first hint-ping a
-      hint starts the next ping; at KEEPALIVE minus 1 ms it does not.
+   1. 1 000 hints from 1 000 fake sessions in one keepalive interval start one ping and write one
+      hint line (a hint that starts nothing writes no line of its own: `design.md`, "The hint",
+      step 3, "count it and return"). The count appears on the hint line of the next hint-started
+      ping, which names the earlier hints that started nothing, and starts again after it
+      (AC-9: "the hint and its count of earlier ignored hints"). At exactly KEEPALIVE after the
+      previous hint-started ping a hint starts the next ping; at KEEPALIVE minus 1 ms it does not.
+      Contradictions of the specification that this resolves: `design.md`, "Log lines" 3 speaks of
+      "the three ignored forms" as lines, but "The hint" step 3 counts the third form without a
+      line; and `specs/tunnel-liveness/spec.md`, scenario "Many hints", puts the count "with the
+      outcome of that ping", but "The hint" step 4 and `spec.md`, "The recovery is logged", put it
+      on the hint line. The tests follow "The hint" steps 3 and 4 and AC-9.
    2. a hint while a ping is outstanding starts no second ping and joins it.
-   3. a hint while no live connection exists (before the first open, after a `disconnect`) sends
-      nothing and logs why; no exception.
+   3. a hint while no live connection exists (before the first open, after a `disconnect`, on a
+      keyed connection before its proof, while the live connection is judged dead and its
+      replacement is not open) sends nothing and logs why; no exception; such a hint does not use
+      up the interval.
    4. a hint with extra fields (`{ type, consumerId, anything }`), a hint with the wrong type of
       `type`, and a message type the handler does not know: only the first is a hint, the
       others are ignored as before; the callback receives the session tag and nothing else (its
@@ -150,24 +176,43 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    request in flight; the tunnel is replaced (dead verdict); the channel's close handler never
    runs, the request is answered, a viewer on it is still present.
 9. AC-9 (logs): the exact lines of `design.md` for a verdict (live and not live), the replacement,
-   a hint (with its count), the three ignored hints, the outcome of a hint ping, a late reply;
+   a hint (with its count), the two ignored hints that write a line, the outcome of a hint ping
+   (written for a hint's ping only, not for the keepalive ping after it), a late reply (once);
    a line is written once per edge, not per ping (a hundred healthy pings write none of them).
-10. Not covered, with the reason: real Cloudflare behaviour, a real half-open socket and the real
+10. Not covered, with the reason: the handler's default `onTunnelUnseen` (a no-op when no callback
+    is handed in): a test of it passes before the code exists too, because the old handler ignores
+    the type, so it cannot follow the rule that every new test fails first, and `bin/cli.js` always
+    hands the callback in; real Cloudflare behaviour, a real half-open socket and the real
     event-loop order (AC-15 and AC-16 on the Home Assistant host); the WebRTC session itself (out
     of scope 1).
 
 ### 4. Rules and exit
 
-1. Before the code exists every test fails for its AC's reason: the client ignores `timing` and
-   replaces nothing, so the tests of AC-1 to AC-5 end on their bound with `gave up waiting for the
-   replacement connection`; `client.verify` is not a function (AC-6, AC-7: assertion on the missing
-   ping, before it is called); the handler ignores `tunnel-unseen` (AC-6, AC-7, AC-8: the callback
-   is never called); the log lines are absent (AC-9). Each appears under "failing tests" with
-   its `# AC-n`, with the three commands of part 2.
+1. Before the code exists every test fails for its AC's reason, and each appears under "failing
+   tests" with its `# AC-n` when the three commands of part 2 are run. Measured on the worktree
+   head, 53 tests, 53 failing, none passing (a `todo` test that fails does not change the exit
+   code, which stays 0):
+   1. The 17 watch tests of `tunnel-dead-replaced.test.js` fail with `ERR_MODULE_NOT_FOUND` for
+      `services/transport/tunnel-liveness.js`: the module that the design names as the home of
+      the derivation does not exist yet.
+   2. The 17 client tests of that file fail with `gave up after 3000 ms waiting for 1 ping(s)`
+      (or `1 echo(es)`) `on connection 0`: the client ignores the `timing` option, so its
+      keepalive is not on the fake clock and no ping goes out when the clock moves. That is the
+      missing seam of AC-1 to AC-5 and AC-9, not a typo.
+   3. In `tunnel-hint.test.js`, 10 tests fail with `bench.client.verify is not a function` or
+      `Got unwanted exception` for the same call, and 3 fail on the keepalive wait as above.
+   4. In `data-channel-tunnel-unseen.test.js`, the 3 handler tests fail on their assertion that
+      the callback received the session tag (it is never called), and the 3 tests with a tunnel
+      fail on the keepalive wait as above.
+   A failing run is slower than a passing one only because each wait on a missing event ends on
+   its backstop (3 s): measured 56 s, 10 s and 9 s; the same files pass against a reference in
+   under 1 s each.
 2. No real timers in the cases above (the fake `timing`); the registry is on `127.0.0.1`; a test
-   waits for the event it is about (a registration, a close) and shows that something did NOT
-   happen by advancing the fake clock past the moment it would have happened; every test has a
-   `timeout` bound as a backstop (5 s).
+   waits for the event it is about (a registration, a close, a log line) and shows that something
+   did NOT happen by advancing the fake clock past the moment it would have happened. Two
+   backstops, chosen and not measured, only turn a wait that never ends into a failure that names
+   it and are never waited for: the runner's `timeout` of 10 000 ms on each test and a limit of
+   3 000 ms in the helper's `waitFor`.
 3. Test tasks:
    - [ ] AC-1 to AC-5 and AC-9 tests written, each failing for its AC's reason, mutation tested.
    - [ ] AC-6 to AC-8 tests written, each failing for its AC's reason, mutation tested.

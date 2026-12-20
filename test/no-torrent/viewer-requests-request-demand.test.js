@@ -188,11 +188,10 @@ test("the readiness line is written again when the page's cut changes though not
   const { poll, viewer, readinessLines } = scenario(t, { demand: released() });
   await poll();
   assert.equal(readinessLines().length, 1);
-  viewer.report(viewerReport(2, { ...released(), cut: { open: 0, closed: 26, identity: false } }));
+  viewer.report(viewerReport(2, { ...released(), cut: { open: 1, closed: 0, identity: false } }));
   await poll();
-  assert.equal(readinessLines().length, 2, "a cut of the closed list is a changed demand");
-  assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
-  assert.equal(readinessLines()[1].demand.report.cut.closed, 26);
+  assert.equal(readinessLines().length, 2, "a cut of the open list is a changed demand");
+  assert.equal(readinessLines()[1].reason, "request-demand-invalid", "the page's cut of its open list makes the demand unavailable");
   await poll();
   assert.equal(readinessLines().length, 2, "the same cut, the same line");
 });
@@ -220,6 +219,37 @@ test("the readiness line names identical open requests as an overlap", async t =
     closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 })] }) });
   await poll();
   assert.deepEqual(readinessLines()[0].demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
+});
+
+test("the readiness line names no overlap of the page's log posts and counts only the requests the forecast read", async t => {
+  const path = "/api/client-logs";
+  const { poll, readinessLines } = scenario(t, { demand: demandReport({
+    streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(path, { method: "POST", attempt: 2, link: "control" }), request(path, { method: "POST", attempt: 3, link: "control" }),
+      request(segmentPath(SESSION_ID, 0))],
+    closed: [request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 3, closedAgeMs: 2000 })] }) });
+  await poll();
+  const [line] = readinessLines();
+  assert.deepEqual(line.demand.overlap, []);
+  assert.deepEqual(line.demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+  assert.equal(line.demand.jobs.open, 1);
+});
+
+test("the readiness line is not written again when only the page's log posts and unread finished requests change", async t => {
+  const path = "/api/client-logs";
+  const withLogs = (logs, finished) => demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [...Array.from({ length: logs }, (_, index) => request(path, { method: "POST", attempt: 100 + index, link: "control" })),
+      request(segmentPath(SESSION_ID, 0))],
+    closed: Array.from({ length: finished }, (_, index) => request(path, { method: "POST", attempt: index + 1, link: "control",
+      outcome: "completed", receivedBytes: 3, closedAgeMs: 100 + index })) });
+  const { poll, viewer, readinessLines } = scenario(t, { demand: withLogs(1, 2) });
+  await poll();
+  assert.equal(readinessLines().length, 1);
+  viewer.report(viewerReport(2, withLogs(3, 9)));
+  await poll();
+  viewer.report(viewerReport(3, withLogs(0, 20)));
+  await poll();
+  assert.equal(readinessLines().length, 1, "the forecast read the same report");
 });
 
 test("the readiness parts line carries the cost of the start forecast in whole milliseconds, the cost the minute line is given",

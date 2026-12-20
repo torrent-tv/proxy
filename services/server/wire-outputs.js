@@ -44,6 +44,8 @@ import {
 } from "../viewer/choices.js";
 import { viewerSecondsOn, viewerSegmentsOn } from "../viewer/positions.js";
 import { Viewers } from "../viewer/Viewers.js";
+import { forecastMarks } from "../viewer/stored-forecast.js";
+import { forecastReportOf } from "../viewer/request-demand.js";
 import { OutputRetention } from "../encode/output/index.js";
 import { OutputCatalog } from "../encode/output/OutputCatalog.js";
 import { ViewerRequests } from "./ViewerRequests.js";
@@ -141,6 +143,11 @@ function buildHttpBaseUrl(host, port) {
  * @property {number}  [startupWaitMs]      - Max time to wait for the first playlist file.
  * @property {string}  [segmentFormatId]    - Output container: "fmp4" (default)
  *   or "mpegts". See `../segment-formats/index.js`.
+ * @property {(event: { consumerId: string, sessionId: string, requestedHeight: number, requestedUrgent: boolean,
+ *   minimumBufferSeconds: number | null, servingVerdict: object | null }) => void} [onViewingAdvice] -
+ *   The advice a viewer's page is told when it changes (`viewing-advice`).
+ * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] -
+ *   A session the viewer was on has ended (`session-gone`).
  */
 
 /**
@@ -161,6 +168,10 @@ function buildHttpBaseUrl(host, port) {
  */
 export function wireOutputs({
     observeWait = null,
+    // Told when a viewer's advice or a session's end is for the page: the transport carries them
+    // (`publishViewingAdvice`, `publishSessionGone`); this layer says what and to whom.
+    onViewingAdvice = null,
+    onSessionGone = null,
     enabled,
     ffmpegBin,
     localBindHost,
@@ -383,7 +394,8 @@ export function wireOutputs({
     parts.lifecycle.observeUse();
     parts.encodeRuns.planEncodersSoon();
     parts.viewerChanges.emit("change");
-  }, log: line => logger.info(line) });
+  }, log: line => logger.info(line),
+  onLeftWaiting: viewer => parts.viewerRequests.viewerLeftWaiting(viewer) });
   // What encoding and the requests of a viewer are told about a person: values
   // and names, never the viewer itself (`viewer/choices.js`).
   const viewerRelations = viewerRelationsFor(parts.viewers);
@@ -526,6 +538,8 @@ export function wireOutputs({
     clearWaits: () => waits.clear(),
     forgetForecastOutput: (output) => parts.viewerRequests.outputDisposed(output),
     viewerDeparted: (viewer) => parts.viewerRequests.viewerDeparted(viewer),
+    ...(onSessionGone && { noteSessionGone: (viewer, output) =>
+      onSessionGone({ consumerId: viewer.id, sessionId: output.id }) }),
     outputViewerDeparted: (viewer, output) => parts.viewerRequests.outputViewerDeparted(viewer, output),
     segmentFormatOfKey,
     // Where the viewers of one output stand, in its segments: what the store
@@ -586,6 +600,7 @@ export function wireOutputs({
   // What a viewer asks for: an output of a file, a position, a report of progress.
   parts.viewerRequests = new ViewerRequests({
     observeWait,
+    onViewingAdvice,
     viewerPlaybackState: parts.viewerPlaybackState,
     outputForecastGeometry: parts.outputForecastGeometry,
     noteForecast: (...args) => parts.forecastDiagnostics.note(...args),
@@ -610,7 +625,7 @@ export function wireOutputs({
     get encodeRuns() { return parts.encodeRuns; },
     // When this viewer's playback can start and run to the end: the viewer
     // component's forecast, which models the viewer's browser.
-    playbackReadiness: { predict: predictPlaybackReadiness, forecastRate, rateSummaryOf, RateTrend, SessionRate,
+    playbackReadiness: { predict: predictPlaybackReadiness, forecastMarks, forecastReportOf, forecastRate, rateSummaryOf, RateTrend, SessionRate,
       endsWithinPlayerSeekTolerance },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.
@@ -1258,6 +1273,7 @@ export function wireOutputs({
       speed: parts.encodeCost.speedForOutput(output?.outputKey ?? "")
     }),
     dropAskOf: (output, consumerId) => dropAskOf(parts.viewers, output, consumerId),
+    noteViewingAdvice: (sessionId, consumerId) => parts.viewerRequests.tellViewingAdvice(sessionId, consumerId),
     // EACH viewer's own link and who is present: a thin link decides for the
     // person on it and for nobody else (roadmap item 97, step 11), so the
     // budget asks per viewer instead of taking the worst over all of them.

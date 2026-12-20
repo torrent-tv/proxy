@@ -245,10 +245,14 @@ report that is malformed (a path with a control character, more than 64 entries,
 
 The `playback readiness` line carries the forecast's `demand`: `jobs` (per release class), `init`, `futureDemand`,
 `unmodeled`, `tail`, and
-- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists the forecast used and
-  what the page cut from them. A cut of `closed` leaves the forecast valid; a cut of `open` or of the identity map
-  makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries` and `cut`, or
-  `identity-cut`).
+- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists as the forecast read
+  them (`forecastReportOf`: without the page's own `other` requests, such as its `POST /api/client-logs`, and with, of
+  the closed requests, only the newest completed twin of each open `control` request and of each open `media` request
+  of a session that is no output) and what the page cut from them. The `request demand ... opened/closed` lines of
+  `Viewer` still log every request the page reported. A cut of `closed` leaves the forecast valid; a cut of `open` or of
+  the identity map makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
+  and `cut`, or `identity-cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
+  told, is `request-demand-invalid`, `unavailableDemand.detail` `other-in-report`, with its `id`; two open `other` requests of one route answer `open-route-twice`, which is checked first.
 - `required`: one row per track, `{ track, index, source, state, sn, heldTestIndex, heldShortBySeconds }`. `index` is the
   fragment taken as the stream's next (null when the page holds the rest); `source` is `page` when the page's loader
   named it (the open media request's index, else the `sn` of a `FRAG_LOADING`, `PARSING` or `PARSED` stream) and
@@ -256,16 +260,62 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
   reported; `heldTestIndex` is the held test's reading, always computed; `heldShortBySeconds` is, when `source` is
   `page` and `heldTestIndex` is below `index`, how far the page's range that contains the start of the held test's
   fragment ends short of that fragment's served end (null when no range contains the start or the two agree).
-- `overlap`: `[{ kind, route, open }]`, one row per `<method> <path with query>` of kind `control`, `probe` or `other`
-  that the page has open more than once, with how many are open.
+- `overlap`: `[{ kind, route, open }]`, one row per `<method> <path with query>` of kind `control` or `probe`
+  that the page has open more than once, with how many are open (the forecast read no `other` request).
 
 `unavailableDemand` of `request-release-unavailable` names `track`, `state`, `sn`, `segment`, `openIndex` and `heldTestIndex`;
 with detail `loader-disagrees` it names `pageSn` and `openIndex` and no segment (the open request and the stream's `sn`
 name different fragments); with detail `loader-fragment-unknown` it names the `segment` the page names that the playlist
 does not list or the forecast does not place (behind the near window); with detail `loader-ahead-of-page` it names
 the first `segment` the loader has passed that is still ahead of the position and that none of the page's ranges
-overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` names `closedCut` when the page cut its `closed` list. The line is
-written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes.
+overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` is said for an open `control`, `media`, `init`, `playlist` or `probe` request whose size
+cannot be had, never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
+written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes; a change of the page's
+`other` requests alone does not rewrite it, a `control` request coming or going does.
+
+## Forecast run lines
+
+Written by `ViewerRequests` for one viewer's start forecast on one output (torrent-tv/meta#539,
+`playback-start-forecast.md`). A forecast is one RUN at a time for each viewer and output; the result of a run that is
+`ready: false` with a stated wait is KEPT and answers later requests while it is still true. Five lines say what a
+request found or what ended a run, and nothing is written for a run or a kept result that no request overlapped or
+used; a sixth says a request was refused:
+
+- `forecast run <session> consumer=<id>: running for <n>ms; a progress request that arrives meanwhile is answered
+  "forecast-running" and starts no run`: the first request that found the run computing; `<n>` is how long the run had
+  been running.
+- `forecast run <session> consumer=<id>: ended after <n>ms; <k> progress request(s) were told to wait while it ran`:
+  the run ended with `k` requests (one or more) answered `forecast-running`. A run with the first line and neither this
+  line nor the next is still computing; a hung statistics call shows as a first line whose run stays computing.
+- `forecast run <session> consumer=<id>: dropped after <n>ms; <k> progress request(s) were told to wait while it ran;
+  <cause>`: a run that told `k` requests (one or more) to wait ended with no result of its own, at the event that ended
+  it: `the action changed` (a seek began a run of its own), `the viewer left the waiting phase`, `the viewer left` (the
+  viewer departed or left the output) or `the output ended`. The run's own late end says nothing; a run that told none
+  says nothing at all.
+- `forecast kept <session> consumer=<id>: answered from the run of <n>ms ago (reason <r>, wait <s>s)`: the first request
+  answered from a kept result, `<n>` the age of the run that made it and `<s>` the wait that remains.
+- `forecast kept <session> consumer=<id>: ended after <n>ms and <k> request(s) answered from it; <cause>`: a request
+  found the kept result untrue, or its state ended after it had answered a request; `k` is the number of requests it
+  answered, 0 included (a result no request used), `<n>` is the time after the run finished, and `<cause>` is
+  `a mark changed: <name>` (`<name>` is the path of the first leaf of the forecast's input that differs, `[]` standing
+  for an array entry: `bufferedAheadSeconds`, `requestDemand.report.open[]`, `tracks[].made.ready`; a list that gained or
+  lost an entry is named by the list; or `subtitles`; or `sourceStorageBytes`, which means the proxy's room no longer
+  holds the stock the kept result stored, with no figure: a mark that differs with it is named instead), `its stated wait passed`, `the action changed`, or the end of its
+  state (`the viewer left`, `the viewer left the waiting phase`, `the output ended`; said only for a result that answered a
+  request). A second request that finds the same untrue result writes nothing.
+- `progress refused <session> consumer=<id>: no-capacity, the start's stock does not fit the room; the viewer stays on the
+  output until the page releases it`: a request whose forecast found the stock the start holds larger than the room the
+  proxy has for it; one line for each such request, answered `409` `no-capacity`. The `playback readiness` line before it
+  carries the reason `cushion-exceeds-storage` and the figures (`storageBytes`, `cushionBytes`, `tail`), which only the
+  log has.
+
+In `readiness parts`, `start forecast 0ms (kept)` is a request answered from a kept result. A request that finds a
+kept result already ended calls the forecast and its `playback readiness` line is the fresh one.
+
+`viewing advice <session> consumer=<id>: requested <h>p urgent=<b>, cushion <s>s, verdict <v>` is written by
+`ViewerRequests` each time the proxy sends the page the `viewing-advice` message (`browser-proxy-contract.md`, "Viewing
+advice and session end"): after a judgement of the viewer's report that changed one of the four values, and once when the
+viewer is named on a connection. `<h>` is `0` when no quality is asked for.
 
 ## Picture rate and decode pricing lines
 

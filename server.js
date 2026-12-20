@@ -123,6 +123,8 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {() => boolean} [isShuttingDown] - Whether process shutdown has started.
  * @property {() => void} [onManagedStartup] - Called before allocating resources that shutdown must close.
  * @property {(code: number) => void} [onWorkerEnded] - Notified of an unplanned worker exit.
+ * @property {(event: object) => void} [onViewingAdvice] - A viewer's quality advice changed (`viewing-advice` on its channel).
+ * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] - A session a viewer was on ended (`session-gone`).
  * @property {(filename: string, options: import("node:worker_threads").WorkerOptions) => import("node:worker_threads").Worker} [createWorker]
  */
 
@@ -133,7 +135,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
  */
 export async function startProxyServer({
-  host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, diagnostics, budgetPolicy,
+  host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -400,6 +402,8 @@ export async function startProxyServer({
     log: line => logger.info(line), warn: line => logger.warn(line)
   });
   const outputParts = wireOutputs({
+    onViewingAdvice,
+    onSessionGone,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     pinnedPreset,
     indexMemory,

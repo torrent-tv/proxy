@@ -121,8 +121,10 @@ production is served from its release. The jobs of one viewer share one link
 whichever channel they left on: the stream's init (readable when the proxy
 keeps it, when the run opens or when its first piece is made, and shared with
 its fragment rather than before it), the playlist a stream waits for, an open
-link probe, control request or other request (sized by its path or by the
-newest completed request of its route, 0 bytes included). The tail up to
+link probe or control request (sized by its path or by the newest completed
+request of its route, 0 bytes included). The page's own other requests (its log
+posts, and any path the proxy's grammar names no kind for) are no demand of the
+link of the viewing: the forecast does not read them. The tail up to
 `position + forwardLimitSeconds` is chained per stream after that stream's last
 near fragment on the same schedule; the tail beyond it, a stream idle at the
 limit are not scheduled as released: they are priced after the schedule's last
@@ -164,8 +166,15 @@ them. The page states what it left out of its lists
 the capture invalid (`request-demand-invalid`, detail `open-cut` or `identity-cut`),
 a cut of `closed` is history trimmed and only removes a size a control request
 could have taken from it (`competing-demand-size-unavailable`, naming `closedCut`).
-Identical open requests of a control, probe or other route are separate jobs, named
-in `demand.overlap`. What the page did
+The forecast reads the page's report through `forecastReportOf` of `request-demand.js`:
+without the open requests of kind `other` and, of the closed requests, only the newest
+completed twin (the same method, path without its query and kind) of each open `control`
+request and of each open `media` request of a session that is no output, the one twin
+`demandJobsOf` sizes from (`newestCompletedTwin`); the report the viewer stored is
+unchanged. An open `other` request that reaches `demandJobsOf` uncut, or one whose kind
+cannot be told, makes the capture invalid (`request-demand-invalid`, detail
+`other-in-report`; two open `other` requests of one route answer `open-route-twice`, checked first). Identical open requests of a control or probe route are separate jobs,
+named in `demand.overlap`. What the page did
 not report is never zero: no `requestDemand` or one the page says it lacks makes the
 forecast unavailable (`request-demand-unavailable`), as do a contradictory
 capture (`request-demand-invalid`), more bytes received than the fragment holds
@@ -176,12 +185,13 @@ a competing request of unknown size (`init-size-unavailable`,
 `competing-demand-size-unavailable`) and a stream waiting for a playlist nobody
 asked for or whose size is unknown because ffmpeg serves its own playlist file
 (`playlist-release-unavailable`). The result's `demand` says what it
-used: the sizes of the page's lists and what it cut (`report`), for each stream the
+used: the sizes of the page's lists as the forecast read them and what the page cut (`report`), for each stream the
 fragment taken, who named it (`page` or `held-test`), the page's state and `sn`, the
 held test's fragment and how many seconds the page's range that contains the start
 of that fragment ends short of its served end (`required`), and the identical open
-requests (`overlap`). The readiness line carries it, rewritten when the demand
-changes, the page's cut or the fragment taken included.
+requests of a control or probe route (`overlap`). The readiness line carries it,
+rewritten when the demand changes, the page's cut or the fragment taken included; a change
+of the page's other requests alone does not rewrite it.
 
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow
@@ -452,8 +462,55 @@ The polling time therefore appears only in the trend calculation; it does not
 become an encoder capture mark. A later measured reading replaces the projected
 rate and carries its own original capture marks.
 
-The forecast is answered on every progress poll of a waiting viewer, on the
-proxy's main thread, so it avoids repeating work (torrent-tv/meta#178). A piece
+The forecast runs on the proxy's main thread, so it avoids repeating work
+(torrent-tv/meta#178, torrent-tv/meta#539). It is computed for a viewer only
+while that viewer waits (a viewer who plays or has paused is answered
+`viewer-not-waiting`), and by one run at a time for each viewer and output: a
+progress request that arrives while the run computes is answered
+`forecast-running` and starts none. The last result that is `ready: false` with a
+stated wait is kept with its MARKS. THE READ RULE: a leaf of the forecast's input is a
+mark only if `predict` and the code it calls read it and its value changes by an event
+(the position, the buffer, the segments, which source pieces have an arrival time, the
+runs, the page's demand by the identity of the requests the forecast reads and its loader's
+fragment, the chosen subtitle). The page's own `other` requests (its log posts) and the
+closed requests that size no open request are not in the input (`forecastReportOf`), so
+they are no marks: a request that opens or finishes among them does not end a kept result,
+and an open `media`, `init`, `playlist`, `probe` or `control` request that comes or goes
+does. Every other leaf is NOISE, in one of four classes: not read by
+`predict` (the page's capture revision and times, the snapshot time, the attempt of a
+request, the buffer limit, the count `cut.closed` of closed requests the page left out, which only words the
+detail of an answer that is never kept); a clock age of an event the marks identify (the age of the
+page's report, of an open request, of the loader's fragment, of a service sample); and a
+progress or rate the forecast carries forward in its stated wait (the clock, the link and
+source rate readings, the encoder's speed, processed seconds and range ends, the bytes
+of an open request received, the arrival times); and a bound, the proxy's room
+(`sourceStorageBytes`), which the forecast reads only to compare with the stock of its own
+result: the room is no mark, the kept result stores that stock beside the result (in no
+answer) and is untrue when the room no longer holds it. The pieces the encoder has made are
+compared append-only: a piece added in the encoder's order does not end a kept result, a
+piece lost, resized or added below the highest kept does. The table, each rule with its
+class and the line of the code that settles it, is `NOISE_RULES` in
+`services/viewer/stored-forecast.js`; a leaf no rule names is a mark. A later request
+whose marks are equal and whose stated wait has not passed is answered from the kept
+result, with the wait that remains and `stored: { ageMs }`, and calls no forecast. A field
+the input gains later ends a kept result and nothing untrue is served. A request that finds a
+kept result untrue writes one line, `forecast kept ... ended after ... and <k> request(s)
+answered from it; a mark changed: <name>`, `k` being 0 for a result no request used and
+`<name>` the path of the first differing leaf, or `sourceStorageBytes` when the room alone no
+longer holds the stored stock (a name, no figure; the marks are compared first, then the
+room, then the stated wait) (`logs.md`, "Forecast run lines"). A kept
+result never says ready: the release comes from a run. The stock the start has to hold
+(`cushionBytes`, with `storageBytes` and `tail` beside it) is the proxy's own: the forecast
+computes with the room (`sourceStorageBytes`: the machine budget's limit minus the stock
+other viewers' starts reserve) and notes the stock it asks for as the viewer's reserve, but
+none of the three leaves the proxy. A kept result ends when the room falls below its stored
+stock (`stockFitsRoom`, the forecast's own comparison, strict and with no tolerance); a room
+that rises, or falls and still holds the stock, leaves it, and a result with no stock has no
+room condition. When the stock is larger than the room the forecast's
+reason is `cushion-exceeds-storage`, no wait makes the start safe, and the progress request
+is refused `409` `no-capacity` (`figures: null`, no `playbackReadiness`) on every request
+that finds it, in every wait; the viewer is not released and no result is kept for it
+(`browser-proxy-contract.md`). A piece
 already played that was never read and is not made is left out before anything
 is converted: it is not scheduled, not where a track starts, places no unread
 piece and lends no frame to what the page holds. The exact edges of a piece are

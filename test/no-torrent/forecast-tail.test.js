@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
+import * as readiness from "../../services/viewer/playback-readiness.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
 import { packetRunFacts } from "./support/run-facts.js";
@@ -247,6 +248,36 @@ test("a start whose stock cannot be kept on this proxy says so and keeps waiting
   const roomy = predictPlaybackReadiness(despicableMe3({ storage: 60_000_000_000 }));
   assert.equal(roomy.reason, "minimum-safe-delay");
   assert.equal(roomy.cushionBytes, short.cushionBytes, "the forecast exposes its stock requirement even when storage can hold it");
+});
+
+/** The film of Despicable Me 3 with the room `sourceStorageBytes` as the input states it: absent, null or a number. */
+const withRoom = room => ({ ...despicableMe3(), sourceStorageBytes: room });
+
+test("the room decides at its boundary: a room equal to the stock does not refuse, one byte below does; a null room reads as 0, no room stated is none (holds today)", () => {
+  const stock = predictPlaybackReadiness(despicableMe3({ storage: 60_000_000_000 })).cushionBytes;
+  assert.ok(stock > 0, `a stock of ${stock} bytes`);
+  const at = predictPlaybackReadiness(withRoom(stock));
+  assert.equal(at.reason, "minimum-safe-delay", "a room equal to the stock holds it");
+  assert.equal(at.cushionBytes, stock);
+  const below = predictPlaybackReadiness(withRoom(stock - 1));
+  assert.equal(below.reason, "cushion-exceeds-storage", "a room one byte below does not");
+  assert.equal(below.cushionBytes, stock);
+  assert.equal(below.storageBytes, stock - 1);
+  assert.equal(predictPlaybackReadiness(withRoom(null)).reason, "cushion-exceeds-storage", "a null room reads as 0");
+  assert.equal(predictPlaybackReadiness(withRoom(0)).reason, "cushion-exceeds-storage");
+  assert.equal(predictPlaybackReadiness(despicableMe3()).reason, "minimum-safe-delay", "no room stated: no refusal");
+  assert.equal(predictPlaybackReadiness(withRoom(undefined)).reason, "minimum-safe-delay", "an undefined room: no refusal");
+  assert.equal(predictPlaybackReadiness(withRoom(Number.NaN)).reason, "minimum-safe-delay", "a NaN room: no refusal");
+  assert.equal(predictPlaybackReadiness(withRoom(-1)).reason, "minimum-safe-delay", "a negative room: no refusal");
+});
+
+test("the forecast refuses a start for a room exactly when stockFitsRoom says the stock of its own answer does not fit it", () => {
+  assert.equal(typeof readiness.stockFitsRoom, "function", "playback-readiness.js exports no stockFitsRoom: the kept check has no way to ask what the forecast asks");
+  const stock = predictPlaybackReadiness(despicableMe3({ storage: 60_000_000_000 })).cushionBytes;
+  for (const room of [stock, stock - 1, stock + 1, 0, null, undefined, Number.NaN, -1, 2 * stock, Number.POSITIVE_INFINITY]) {
+    const refused = predictPlaybackReadiness(withRoom(room)).reason === "cushion-exceeds-storage";
+    assert.equal(readiness.stockFitsRoom(stock, room), !refused, `a room of ${String(room)}`);
+  }
 });
 
 test("a film supplied faster than it plays does not wait for the rest of it", () => {

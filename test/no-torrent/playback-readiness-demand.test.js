@@ -707,6 +707,17 @@ test("two progress polls in flight are two competing jobs started by release tim
     assert.deepEqual(forecast.demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
   });
 
+test("an uncut open request of kind other makes the forecast request-demand-invalid and gives no delay: it is not a job and has no size to miss", () => {
+    const log = request("/api/client-logs", { method: "POST", link: "control" });
+    for (const cut of [{ open: 0, closed: 0, identity: false }, { open: 0, closed: 26, identity: false }]) {
+      const forecast = cutForecast(cut, { open: [log] });
+      assert.equal(forecast.reason, "request-demand-invalid", JSON.stringify(cut));
+      assert.equal(forecast.delaySeconds, null);
+      assert.equal(forecast.unavailableDemand.detail, "other-in-report");
+      assert.equal(forecast.unavailableDemand.id, log.id);
+    }
+  });
+
 test("two open requests of one segment path stay an invalid capture", () => {
   const forecast = predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
     demandOf(demandReport({

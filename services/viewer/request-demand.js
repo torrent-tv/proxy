@@ -9,6 +9,10 @@
  * ready, and a required job with no release or no size makes the demand
  * unavailable, named, never zero.
  *
+ * The forecast reads the page's report through {@link forecastReportOf}: the page's own `other` requests (its log
+ * posts) are no demand of the link and are not in it, so they are neither jobs nor marks of a kept result; `control`
+ * and `probe` requests are jobs (torrent-tv/meta#259, criterion 3).
+ *
  * Pure: plain values in, jobs for {@link ./link-schedule.js} out.
  */
 
@@ -174,6 +178,51 @@ export function demandOfPath(path, outputs = []) {
   }
   if (fileName.endsWith(".m3u8")) return { ...other, kind: "playlist", trackIndex: known };
   return fileName === "warm" ? { ...other, kind: "control" } : other;
+}
+
+/**
+ * The completed closed request a competing open request of `kind` is sized from: the newest (smallest
+ * `closedAgeMs`) of its method, path without its query and kind. The one selection of {@link demandJobsOf}'s
+ * final sizing branch and of {@link forecastReportOf}, so the closed request kept is the one the forecast takes.
+ *
+ * @param {object[]} closed - The report's closed requests.
+ * @param {{ method: string, path: string }} request - The open request.
+ * @param {string} kind - The open request's kind.
+ * @param {object[]} outputs - The forecast's outputs, for the kind of each closed request.
+ * @returns {object | null}
+ */
+export function newestCompletedTwin(closed, request, kind, outputs) {
+  const route = `${request.method} ${request.path.split("?")[0]}`;
+  return closed.filter(item => item.outcome === "completed" &&
+    `${item.method} ${item.path.split("?")[0]}` === route && demandOfPath(item.path, outputs)?.kind === kind)
+    .reduce((best, item) => !best || item.closedAgeMs < best.closedAgeMs ? item : best, null);
+}
+
+/**
+ * The page's report as the forecast reads it (torrent-tv/meta#539, "kept-result-page-traffic"): without the open
+ * requests of kind `other` (the page's log posts and any path the proxy's grammar does not name), and with, of the
+ * closed requests, only the newest completed twin of each retained open request that {@link demandJobsOf} sizes
+ * from the closed list (kind `control`, or `media` of a session that is none of the outputs). A request whose
+ * kind cannot be told stays: the forecast answers it as invalid. Pure: a new report, the argument unchanged, so the
+ * stored report and the lines that log it keep every request.
+ *
+ * @param {object} report - A report as {@link requestDemandSnapshot} kept it.
+ * @param {Array<{ sessionId: string, audioTrackIndex?: number | null, segmentFormat?: object }>} outputs - The
+ *   forecast's outputs in track order, as {@link demandOfPath} reads them.
+ * @returns {object} The report as it is when it is not available, else a report of the same fields with the cut
+ *   `open` and `closed`.
+ */
+export function forecastReportOf(report, outputs = []) {
+  if (report?.available !== true) return report;
+  const open = report.open.filter(request => demandOfPath(request.path, outputs)?.kind !== "other");
+  const twins = new Set();
+  for (const request of open) {
+    const path = demandOfPath(request.path, outputs);
+    if (path?.kind === "control" || path?.kind === "media" && path.trackIndex === null) {
+      twins.add(newestCompletedTwin(report.closed, request, path.kind, outputs));
+    }
+  }
+  return { ...report, open, closed: report.closed.filter(item => twins.has(item)) };
 }
 
 /**
@@ -357,7 +406,8 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
   const requests = open.map(request => ({ request, path: demandOfPath(request.path, outputs) }));
   // Two open requests of one method and path: a media, init or playlist request is made again only after the
   // earlier attempt ended, so two open are a capture that contradicts itself; the page's independent loops make
-  // two control, probe or other requests at once, each its own job (design, section 14, D3).
+  // two control or probe requests at once, each its own job (design, section 14, D3). An `other` request is no
+  // job: the forecast's report has none (`forecastReportOf`), and one that arrives is said, after the route check.
   const openByRoute = new Map();
   for (const { request, path } of requests) {
     const route = `${request.method} ${request.path}`;
@@ -365,12 +415,14 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     const seen = openByRoute.get(route);
     if (!seen) {
       openByRoute.set(route, { kind, open: 1 });
-    } else if (kind === "control" || kind === "probe" || kind === "other") {
+    } else if (kind === "control" || kind === "probe") {
       seen.open += 1;
     } else {
       return unavailable("request-demand-invalid", { detail: "open-route-twice", id: request.id });
     }
   }
+  const unread = requests.find(({ path }) => (path?.kind ?? "other") === "other");
+  if (unread) return unavailable("request-demand-invalid", { detail: "other-in-report", id: unread.request.id });
   summary.overlap = [...openByRoute].filter(([, row]) => row.open > 1).map(([route, { kind, open: count }]) =>
     ({ kind, route, open: count }));
   const releaseAt = ageMs => 0 - (ageMs + Math.max(0, receivedAtAgeMs)) / 1000;
@@ -502,8 +554,8 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
   const competing = [];
   for (const { request, path } of requests) {
     if (claimed.has(request.id)) continue;
-    const kind = path?.kind ?? "other";
-    const track = tracks[path?.trackIndex ?? -1] ?? null;
+    const kind = path.kind;
+    const track = tracks[path.trackIndex ?? -1] ?? null;
     let bits = null;
     let exact = true;
     let fromClosed = false;
@@ -520,10 +572,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       bits = positiveBytes(path.bytes) === null ? null : path.bytes * 8;
     } else {
       // The newest completed request of the same route is this one's size, an upper bound.
-      const route = `${request.method} ${request.path.split("?")[0]}`;
-      const newest = closed.filter(item => item.outcome === "completed" &&
-        `${item.method} ${item.path.split("?")[0]}` === route && demandOfPath(item.path, outputs)?.kind === kind)
-        .reduce((best, item) => !best || item.closedAgeMs < best.closedAgeMs ? item : best, null);
+      const newest = newestCompletedTwin(closed, request, kind, outputs);
       // 0 bytes is a measured size: net-report, seek and release answer 204.
       bits = newest ? newest.receivedBytes * 8 : null;
       exact = false;
@@ -536,7 +585,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     }
     if (exact && request.receivedBytes * 8 > bits) return unavailable("request-demand-inconsistent", named);
     const remaining = Math.max(0, bits - request.receivedBytes * 8);
-    competing.push({ id: request.id, kind, stream: null, track: track?.id ?? null, segment: path?.index ?? null,
+    competing.push({ id: request.id, kind, stream: null, track: track?.id ?? null, segment: path.index ?? null,
       order: 0, sizeBits: remaining, readyAt: 0, release: { kind: "released", at: releaseAt(request.releasedAgeMs) },
       ...(remaining === 0 ? { delivered: true } : {}), competing: true, linkId: LINK_ID, link: request.link });
   }

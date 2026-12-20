@@ -1,0 +1,553 @@
+# playback-start-forecast Specification
+
+## Purpose
+TBD - created by archiving change forecast-state. Update Purpose after archive.
+
+Terms: a *run* is one computation of the start forecast for one viewer on one output, from the read of
+the viewer's report to the forecast's result (`ViewerRequests.#playbackReadinessFor`). A *request* is a
+progress request (`GET /api/transcode-sessions/:id/progress`) that names the viewer. An *action* is the
+viewer's generation (`generationOfRequest`), or none for a viewer with no assignments. The *input* is the
+object the forecast's `predict` is called with. A *mark* is a leaf of the input that
+`predictPlaybackReadiness` (and the code it calls) reads to compute `ready`, `delaySeconds` or `reason`, and whose value is a fact of the
+viewing, changed by an event; *noise* is a leaf it does not read, or reads only as a clock age of an identified event or as a progress or
+rate it extrapolates in time (the read rule, design.md "The forecast's inputs"). A
+*kept result* is the forecast's result the proxy stores for a viewer's output. The *phase* is `waiting`, `playing` or paused, as the viewer's report states it.
+
+## Requirements
+
+### Requirement: One run at a time for a viewer's output and action
+
+While a run is in progress for a viewer, an output and an action, a request for the same viewer, output and
+action SHALL NOT read the source statistics, SHALL NOT call the forecast and SHALL NOT change any measurement
+the run reads. It SHALL be answered `200` with the progress the proxy states without the forecast, and with
+`playbackReadiness` equal to `{ version: 1, ready: false, delaySeconds: null, bufferedSeconds: null,
+reserveSeconds: null, neededSeconds: null, reason: "forecast-running", preparedSegments: null,
+bufferedAtStartSeconds: null, subtitles }`, where `subtitles` is the term the forecast states for the viewer's
+chosen subtitle. That answer SHALL carry no snapshot mark and no `inputCaptures`, and SHALL NOT authorise
+playback. A request that finds no run SHALL begin one. A request that names no viewer, or a viewer the proxy
+does not hold, SHALL compute as it does now and keep no state.
+
+#### Scenario: A request arrives while a run waits for the source statistics
+
+- **GIVEN** a viewer on a picture output whose `getSourceStats` does not answer until released
+- **WHEN** a request is made, and a second request for the same viewer and output is made before the
+  statistics are released
+- **THEN** the second is answered at once with `reason: "forecast-running"`, `ready: false`, `version: 1`,
+  `delaySeconds: null`, and the cheap fields of the progress (`state`, `processedSeconds`, `inputBytes`,
+  `outputMbps`)
+- **AND** `getSourceStats` was called once for the picture and the forecast has not been called
+- **WHEN** the statistics are released
+- **THEN** the first request is answered with the forecast's own `playbackReadiness`, which has a
+  `snapshotAtProxyMs`, and the forecast was called once
+
+#### Scenario: Another viewer of the same output
+
+- **GIVEN** a run in progress for viewer A on an output
+- **WHEN** viewer B, on the same output, makes a request
+- **THEN** B's request begins B's own run and is answered with B's forecast
+
+#### Scenario: The soundtrack is part of its viewer's run
+
+- **GIVEN** an output whose soundtrack is delivered separately, and a run in progress for the viewer
+- **WHEN** the viewer's request is made
+- **THEN** it is answered `forecast-running`; the soundtrack's statistics are not read again
+
+#### Scenario: A request that names no viewer
+
+- **WHEN** two overlapping requests name no consumer
+- **THEN** each computes as before and no state is kept after either ends
+
+### Requirement: A reading that arrives during a run enters the next run
+
+A report the viewer sends while a run is in progress SHALL NOT change the link readings of that run, which are
+those of the report it read at its start, and SHALL enter the run that begins after it ends, as the newest
+report at that run's start.
+
+#### Scenario: A link sample arrives during a run
+
+- **GIVEN** a run in progress that read the viewer's report with link sample S1
+- **WHEN** the viewer reports a link sample S2, and the run ends, and a request begins the next run
+- **THEN** the first run's `linkReadings` hold S1 and not S2, and the next run's hold S2
+
+### Requirement: A run ends however it ends
+
+A run SHALL leave no run state when it returns a result, when it throws and when it returns null (the progress
+is no longer the viewer's, or its action was replaced). A run that throws SHALL give its error to the request
+that began it and to no other request, and the next request SHALL begin a new run.
+
+#### Scenario: The forecast throws
+
+- **GIVEN** a forecast that throws on its first call and answers on its second
+- **WHEN** a request is made, then another request after it ended
+- **THEN** the first request is rejected with the error, the state holds no run, and the second request is
+  answered with the forecast's result
+
+#### Scenario: The progress stops being the viewer's during the run
+
+- **GIVEN** a run waiting for the source statistics
+- **WHEN** the output is disposed, then the statistics are released
+- **THEN** the request is answered as it is today (no progress), and the state holds nothing for the viewer or
+  the output
+
+### Requirement: A finished not-ready result with a stated wait is kept
+
+When a run computes a result with `ready === false` and a `delaySeconds` that is a positive finite number, the
+proxy SHALL keep it for the viewer, output and action, with the marks of the input it was computed from and the
+time the run began. It SHALL NOT keep a result with `ready === true`, nor one whose `delaySeconds` is null. A new
+kept result SHALL replace the old; a result that is not kept SHALL clear it.
+
+#### Scenario: Only a not-ready result with a stated wait is kept
+
+- **WHEN** a run computes a result with `ready: false` and `delaySeconds: 40`, then a request finds the marks
+  unchanged
+- **THEN** the second request is answered from the kept result
+- **WHEN** a run computes `ready: true`, and then another request is made
+- **THEN** that request calls the forecast
+- **WHEN** a run computes `ready: false` with `delaySeconds: null`, and then another request is made
+- **THEN** that request calls the forecast
+
+### Requirement: A kept result is served while it is true
+
+A request that finds a kept result for its viewer, output and action SHALL build its input as every request does
+(read the statistics, add the report's link sample and the source rate readings) and SHALL NOT call the forecast
+when all three hold: the marks of its input equal the marks of the kept result, the room the proxy has now still holds the stock the
+kept result stored (the next requirement), and the wait the kept result stated has not passed, measured from the time the run that made it
+began. It SHALL be answered with the kept result in
+which `delaySeconds` is the stated wait that remains, `subtitles` is the term the forecast states for the
+viewer's chosen subtitle now, `snapshotAtProxyMs`, `snapshotClockEpoch` and `inputCaptures` are absent, and
+`stored: { ageMs }` is present, `ageMs` being the age of the run that made it. A fresh answer SHALL NOT carry
+`stored`.
+
+A leaf is a mark when the forecast reads it and its value is a fact of the viewing; every other leaf is noise, in one of four
+classes. Class "not read": the forecast never reads it (the report's `capture.revision`, `capture.startedAt`, `capture.completedAt`,
+`report.snapshotAt`, the requests' `attempt`, `bufferLimitSeconds`, `requestDemand.report.cut.closed`, which only words the detail of an unavailable answer, never kept, and is echoed as evidence). Class "age": a clock age of an event that another mark identifies
+(`requestDemand.receivedAtAgeMs`, `releasedAgeMs`, `closedAgeMs`, the browser services' sample ages). Class "progress": a progress or rate
+the forecast extrapolates in time (`now`, the link and source rate readings and summaries, the arrival times of source pieces (whether a
+piece has one is a mark), the processed-seconds figures, the received bytes of an open request, and the pieces the encoder has made, which
+only grow). Class "bound": a leaf the forecast reads only to compare it with a quantity of its own result, so that the kept result is true
+while the comparison gives what it gave (`sourceStorageBytes`, the proxy's room, compared with the stock the start holds). An input leaf that
+is in no class SHALL be a mark. Every noise entry in `stored-forecast.js` SHALL carry its class and, for
+"not read", the comment «not read by predict» with the place it is validated or last passed; a test SHALL fail for a "not read" entry
+whose leaf, changed alone, changes the forecast's answer or is read, and for a "bound" entry whose leaf, changed to a value that leaves the
+comparison as it was, changes the forecast's answer.
+
+#### Scenario: A page report with a new revision does not end the kept result
+
+- **GIVEN** a kept result and a request whose report carries a new `captureRevision` and `snapshotAt`, aged `releasedAgeMs` and
+  `receivedBytes` of an open request, and the same position, buffer, loader fragment and pieces
+- **WHEN** the request is answered
+- **THEN** the kept result serves it and the forecast is not called
+
+#### Scenario: A made piece does not end it, a lost one does
+
+- **GIVEN** a kept result for a track with ready pieces 1 to 4
+- **WHEN** a request finds the pieces 1 to 5
+- **THEN** the kept result serves it
+- **WHEN** a request finds the pieces 1 to 3, or piece 4 with another size
+- **THEN** the forecast is called and the log names the changed mark
+
+#### Scenario: A request finds a true kept result
+
+- **GIVEN** a run that ended with `ready: false`, `delaySeconds: 40`, and whose marks are unchanged 5 s later
+- **WHEN** a request is made
+- **THEN** the forecast is not called again, `getSourceStats` is called once for that request, and the answer
+  has `ready: false`, `stored.ageMs` near 5,000, and `delaySeconds` equal to 40 minus the age in seconds
+- **AND** the answer carries no `snapshotAtProxyMs` and no `inputCaptures`, and keeps `operations`
+
+#### Scenario: Noise does not end the kept result
+
+- **GIVEN** a kept result
+- **WHEN** a request arrives whose input differs from the run's only in the link sample, the source download
+  rate readings, `processedSeconds` and the clock
+- **THEN** the answer is served from the kept result
+
+#### Scenario: The page's own traffic does not end the kept result
+
+- **GIVEN** a kept result and a request whose report differs from the run's only in open requests of kind `other` that came or went (the
+  page's log posts) and in closed requests that no open request of the input is sized from
+- **WHEN** the request is answered
+- **THEN** the kept result serves it and the forecast is not called
+
+#### Scenario: A room that moves and still holds the stock does not end the kept result
+
+- **GIVEN** a kept result whose stored stock is C and a request whose room is any value not below C, larger or smaller than the room at the run
+- **WHEN** the request is answered
+- **THEN** the kept result serves it and the forecast is not called
+
+#### Scenario: Each mark ends the kept result
+
+- **GIVEN** a kept result
+- **WHEN**, one at a time, the reported position, the reported buffered seconds, a segment becoming ready, a
+  source piece changing between having and not having an arrival time, the source's completeness, the chosen
+  subtitle track, an open media, init, playlist, probe or control request appearing or leaving, the loader's fragment or the action changes
+- **THEN** the request calls the forecast and the answer has no `stored` field
+
+#### Scenario: The stated wait passes
+
+- **GIVEN** a kept result with `delaySeconds: 2` and unchanged marks
+- **WHEN** a request arrives 2 s after the run began
+- **THEN** the request calls the forecast
+
+### Requirement: A kept result is true of its stock while the room still holds it
+
+The raw room SHALL NOT be a mark of a kept result. The forecast reads the room in one place only, to refuse a start whose stock does not fit
+(`cushion-exceeds-storage`). So a kept result SHALL store, apart from the answer it serves, the stock its forecast computed (null when the
+forecast computed none: no tail part, or no finite wait), and SHALL be untrue when the room of the request does not hold that stock. "Does
+not hold" SHALL be decided by the forecast's own comparison, one function that the forecast and this check both call: the stock is a finite
+number, the room read as the forecast reads it (`Number(sourceStorageBytes)`, so null is 0) is a finite number not below zero, and the
+stock is strictly greater than the room, with no tolerance. A result stored with no stock SHALL have no room condition. A room that is
+larger, or smaller but not below the stock, SHALL NOT end the kept result. The stock SHALL NOT be part of any answer, message or log line:
+the stored stock is in the kept record only, `servedFrom` does not carry it, and the ended line names the room by name only,
+`a mark changed: sourceStorageBytes`, with no number. When the result is untrue by the room, the request SHALL compute, and a stock larger
+than the room is refused as `no-capacity` exactly as without the kept result. When a mark and the room both differ, the ended line SHALL
+name the mark (the marks are compared first, the room second, the wait last).
+
+#### Scenario: The room falls and still holds the stock
+
+- **GIVEN** a kept result whose stored stock is C, and a request whose room is smaller than at the run but not below C
+- **WHEN** the request is answered
+- **THEN** the kept result serves it and the forecast is not called
+
+#### Scenario: The room rises
+
+- **GIVEN** a kept result whose stored stock is C and a request whose room is larger than at the run
+- **THEN** the kept result serves it
+
+#### Scenario: The room falls below the stock
+
+- **GIVEN** a kept result whose stored stock is C and a request whose room is below C
+- **WHEN** the request is answered
+- **THEN** the forecast is called, and a stock the fresh forecast finds larger than the room is answered `409` `no-capacity` as without the kept result
+- **AND** the log holds one `forecast kept … ended after … ; a mark changed: sourceStorageBytes` line with no figure
+
+#### Scenario: The room is the stock
+
+- **GIVEN** a kept result whose stored stock is C and a request whose room is exactly C
+- **THEN** the kept result serves it
+
+#### Scenario: A result with no stock
+
+- **GIVEN** a kept result stored with no stock
+- **WHEN** the room is any value, or null
+- **THEN** the kept result serves it
+
+#### Scenario: A mark and the room differ together
+
+- **GIVEN** a kept result whose stored stock is C and a request whose room is below C and whose buffered seconds also differ
+- **THEN** the ended line names `bufferedAheadSeconds`
+
+#### Scenario: No figure leaves
+
+- **WHEN** a kept result is stored, served, or ended by the room
+- **THEN** no answer, message or log line of the kept result carries the stock or the room, in any key or text
+
+### Requirement: A kept result never authorises playback
+
+An answer made from a kept result SHALL have `ready: false`. The proxy SHALL NOT set `ready: true` on any
+answer it did not obtain from a call of the forecast in that request's own run.
+
+#### Scenario: The next fresh run would release
+
+- **GIVEN** a kept result with `delaySeconds: 40`
+- **WHEN** a segment becomes ready and the forecast, called again, returns `ready: true`
+- **THEN** the request that sees the new segment calls the forecast and is answered `ready: true`; no request
+  before it was answered `ready: true`
+
+#### Scenario: The logged sequences
+
+- **GIVEN** the fixture of logged answers (`test/no-torrent/fixtures/forecast-kept-replay.json`)
+- **WHEN** the rule is applied to each consecutive pair whose first answer is not ready with a stated wait
+- **THEN** it serves no pair whose second answer is ready
+
+### Requirement: A new action replaces the run and the kept result of an older one
+
+A request for an action other than the action of the run in progress SHALL begin its own run, and the older
+run's end SHALL NOT remove the new run. A kept result of another action SHALL NOT be served.
+
+#### Scenario: A seek during a run
+
+- **GIVEN** a run for generation 0 waiting for the source statistics
+- **WHEN** the viewer's generation becomes 1 and a request for generation 1 is made
+- **THEN** that request begins a run and is not told to wait
+- **WHEN** the first run's statistics are released
+- **THEN** its request is answered as superseded, and the state still holds the run for generation 1
+
+#### Scenario: A seek after a kept result
+
+- **GIVEN** a kept result for generation 0
+- **WHEN** the generation becomes 1 and a request for generation 1 is made
+- **THEN** it calls the forecast and is answered without `stored`
+
+### Requirement: The state ends with its viewer or its output
+
+`forgetViewer`, `forgetViewerOutput` and `forgetOutput` of `ViewerPlaybackState` SHALL drop the run and the kept
+result they concern. A late end of a dropped run SHALL create no state.
+
+#### Scenario: The viewer departs
+
+- **GIVEN** a run in progress, then a kept result
+- **WHEN** the viewer departs
+- **THEN** `viewerCount()` is 0, and a late end of the run creates nothing
+
+### Requirement: The wait and the service of a kept result are logged at their edges
+
+A run that told at least one request to wait SHALL log, once, when it told its first, `forecast run <session>
+consumer=<id>: running for <n>ms; a progress request that arrives meanwhile is answered "forecast-running" and
+starts no run`, and when it ends, `forecast run <session> consumer=<id>: ended after <n>ms; <k> progress
+request(s) were told to wait while it ran`. A run that told at least one request to wait and ends without its own result being logged (it is replaced by a run of a newer action,
+or its viewer leaves the waiting phase or departs, or its output ends) SHALL log, once, at that event, `forecast run <session>
+consumer=<id>: dropped after <n>ms; <k> progress request(s) were told to wait while it ran; <cause>`, the cause being `the action
+changed`, `the viewer left the waiting phase`, `the viewer left` or `the output ended`; the run's own late end then finds no state and logs
+nothing. A run that told no request logs neither line. A kept result that answered a request SHALL log, once, `forecast kept
+<session> consumer=<id>: answered from the run of <n>ms ago (reason <reason>, wait <s>s)`, and when a request finds
+it untrue, whether or not it answered any request, or when its state ends after it answered one, `forecast kept <session>
+consumer=<id>: ended after <n>ms and <k> request(s) answered from it; <cause>`, `k` being 0 for a result that answered none, the cause
+being `a mark changed: <name>`, `its stated wait passed` or `the action changed`, once for each kept result. `<name>` is the path of
+the first leaf of the marks that differs, written as the noise table writes a leaf (`[]` for an array entry: `bufferedAheadSeconds`,
+`requestDemand.report.open[]`, `tracks[].made.ready`), or `subtitles`; a list that gained or lost an entry is named by the list. The
+`readiness parts` line of a request answered from a kept result SHALL read `start forecast 0ms (kept)`.
+
+#### Scenario: Three requests during one run
+
+- **WHEN** three requests overlap a run that then ends
+- **THEN** the log holds one first line and one end line of `forecast run` with `k` = 3, and the `readiness
+  parts` line of that run is logged once
+
+#### Scenario: A kept result serves two requests and ends on a mark
+
+- **WHEN** a kept result answers two requests and a third finds the buffered seconds changed
+- **THEN** the log holds one `forecast kept … answered from` line and one `forecast kept … ended after … and 2
+  request(s) answered from it; a mark changed: bufferedAheadSeconds` line
+
+#### Scenario: A kept result that served none ends on a mark
+
+- **GIVEN** a run that kept a result, and no request answered from it
+- **WHEN** the next request finds an open `media` request that the kept result's marks do not have
+- **THEN** the log holds one `forecast kept … ended after … and 0 request(s) answered from it; a mark changed: requestDemand.report.open[]` line
+- **WHEN** a further request is made while the same untrue result is still held
+- **THEN** that line is not written again
+
+#### Scenario: No overlap, nothing kept
+
+- **WHEN** requests follow one another and each computes a result that is not kept
+- **THEN** no `forecast run` and no `forecast kept` line is logged
+
+### Requirement: The forecast runs only while the viewer waits
+
+The phase of a viewing is the viewer's own statement: `playing`, `waiting` or neither (paused or ended), as its last
+report of the current viewing states them. The proxy SHALL treat the phase as `waiting` when the viewer has not stated
+it in the current viewing: before its first report, and after the viewer's generation has risen until a report made in
+the new generation arrives. A request whose viewer is not in the phase `waiting` SHALL NOT read the source
+statistics, SHALL NOT add a reading to the viewer's measurements, SHALL NOT call the forecast and SHALL NOT call
+`notePlaybackStorageDemand`, `noteForecast` or `noteViewerWaiting`. It SHALL be answered `200` with the progress the
+proxy states without the forecast, `outputMbps: null`, and `playbackReadiness` equal to `{ version: 1, ready: false,
+delaySeconds: null, bufferedSeconds: null, reserveSeconds: null, neededSeconds: null, reason: "viewer-not-waiting",
+preparedSegments: null, bufferedAtStartSeconds: null, subtitles }`. That answer SHALL carry no snapshot mark and no
+`inputCaptures`, and SHALL NOT authorise playback.
+
+#### Scenario: A playing viewer asks for progress
+
+- **GIVEN** a viewer whose last report of the current viewing states `playing: true, waiting: false`
+- **WHEN** a progress request is made for its generation
+- **THEN** `getSourceStats` and the forecast are not called, the answer has `reason: "viewer-not-waiting"`,
+  `ready: false` and the cheap fields (`state`, `processedSeconds`, `inputBytes`, `requestedHeight`,
+  `requestedUrgent`, `minimumBufferSeconds`, `servingVerdict`), and no `readiness parts` line is logged
+
+#### Scenario: A paused viewer asks for progress
+
+- **GIVEN** a viewer whose last report states `playing: false, waiting: false`
+- **WHEN** a progress request is made
+- **THEN** the answer is that of the playing viewer
+
+#### Scenario: A viewer that has not yet stated its phase
+
+- **GIVEN** a viewer with no report
+- **WHEN** a progress request is made
+- **THEN** the forecast is called
+
+#### Scenario: A seek puts the viewer back in the waiting phase
+
+- **GIVEN** a viewer that reported `playing: true` in generation 0
+- **WHEN** its generation becomes 1 and a request for generation 1 is made before any report of generation 1
+- **THEN** the forecast is called
+- **WHEN** the viewer reports `waiting: true` in generation 1, and again `playing: true` in generation 1
+- **THEN** a request after the first is computed and a request after the second is answered `viewer-not-waiting`
+
+#### Scenario: A stall during playback
+
+- **GIVEN** a playing viewer
+- **WHEN** it reports `playing: false, waiting: true` and then makes a progress request
+- **THEN** the forecast is called and the answer carries `playbackReadiness` with the forecast's own fields
+
+#### Scenario: The report that precedes the request has not arrived
+
+- **GIVEN** a viewer whose last report states `playing: true`, which has stalled but not yet reported it
+- **WHEN** a progress request is made
+- **THEN** it is answered `viewer-not-waiting`, and the request made after the report arrives is computed
+
+### Requirement: Leaving the waiting phase clears what the waiting phase said
+
+When a report moves a viewer out of the waiting phase, the proxy SHALL once say `noteViewerWaiting(consumerId, null)`
+and drop the viewer's kept forecast results and any run record. It SHALL NOT call `notePlaybackStorageDemand` again
+while the viewer is outside the waiting phase. The storage demand last noted SHALL stand until the viewer or
+output leaves or a new waiting phase notes another (the owner's decision of 2026-12-20).
+
+#### Scenario: The viewer starts playing
+
+- **GIVEN** a waiting viewer whose forecast noted a storage demand of B bytes and a holding encoder
+- **WHEN** a report states `playing: true`
+- **THEN** `noteViewerWaiting` was called with null once, the kept result is dropped, and
+  `PlaybackStorageDemand.bytes()` is still B
+- **WHEN** progress requests are made while it plays
+- **THEN** `notePlaybackStorageDemand` is not called
+- **WHEN** the viewer leaves
+- **THEN** `PlaybackStorageDemand.bytes()` is 0
+
+### Requirement: The proxy tells the page the quality advice when it changes
+
+The proxy SHALL send the viewer, on the data channel that carries it, `{ type: "viewing-advice", sessionId,
+requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict }`, the values taken from the functions the
+progress answer takes them from, after each judgement of the viewer's report, when and only when the four values differ
+from those last sent for that viewer and session, and once when the viewer is named on a connection (by the `viewer` message of that
+connection, and by no other path: a route that presents the viewer, such as the source or the playback plan, SHALL NOT send it). It SHALL send
+`{ type: "session-gone", sessionId }` to each viewer present on a session the proxy disposes. A viewer with no channel
+at the moment SHALL get the advice again when it is named on a connection.
+
+#### Scenario: The proxy asks for a lower height
+
+- **GIVEN** a viewer in automatic quality with a stated report
+- **WHEN** its judgement sets a standing ask of 720
+- **THEN** one `viewing-advice` message with `requestedHeight: 720` is sent to that viewer
+- **WHEN** the next report is judged with the same ask
+- **THEN** no message is sent
+- **WHEN** the ask is dropped
+- **THEN** a message with `requestedHeight: 0` is sent
+
+#### Scenario: A viewer connects again
+
+- **WHEN** a viewer is named on a new connection
+- **THEN** one `viewing-advice` message with the current values is sent on it
+
+#### Scenario: A route presents the viewer
+
+- **GIVEN** a viewer on a connection that was sent its advice
+- **WHEN** the viewer posts a source or a playback plan, or is otherwise presented by a route
+- **THEN** no `viewing-advice` message is sent, whether or not the four values changed since the naming
+
+#### Scenario: An encoder fails with a viewer present
+
+- **WHEN** the proxy disposes the outputs of a failed encoder while a viewer is on one
+- **THEN** that viewer is sent `session-gone` with the id it addressed, and a viewer on no disposed output is sent none
+
+### Requirement: No figure of the proxy's room leaves the proxy
+
+"Room" is what the proxy may keep pieces in under its limits minus what other viewers' starts require (`sourceStorageBytes`). No answer or
+message the proxy sends to the page or to the server SHALL carry `storageBytes`, `sourceStorageBytes`, `cushionBytes`, the byte figures of the
+forecast's `tail` stock, or any number derived from the room, whatever the reason of the forecast; none SHALL carry the reason
+`cushion-exceeds-storage` or a word of storage, disk, room, stock or space about the room. The forecast SHALL still compute with the figures and
+keep its own reason, and the proxy's own log MAY print them.
+
+#### Scenario: A normal answer
+
+- **GIVEN** a machine budget whose room is S and another output's stock reserve is R
+- **WHEN** a progress request is answered
+- **THEN** no key of `playbackReadiness`, at any depth, is named `storageBytes`, `sourceStorageBytes`, `cushionBytes`, `tail`, `freeBytes` or
+  `capacityBytes`, and the serialised answer contains none of the numbers S, S - R, R
+
+#### Scenario: The start stock does not fit the room
+
+- **GIVEN** a film whose forecast stock C exceeds S - R, and a viewer that is waiting
+- **WHEN** a progress request is answered
+- **THEN** the answer is the refusal of the next requirement, with no key named as above, no value `cushion-exceeds-storage`, and none of S,
+  S - R, R, C
+- **AND** the forecast function itself still returns `cushion-exceeds-storage` (the proxy's own decision and log are unchanged)
+- **AND** `PlaybackStorageDemand.bytes()` holds C for the viewer, as before
+
+#### Scenario: Other messages
+
+- **WHEN** the tunnel `proxy-state` description, the `409` refusals, `/health` and the `viewing-advice` message are built
+- **THEN** none has a key named as above and none contains S, S - R, R
+
+### Requirement: A wait whose start stock does not fit the room is refused as no-capacity
+
+A progress request that is answered from a forecast whose finding is that the stock the start needs exceeds the room SHALL be answered with the
+existing refusal: status `409`, body `{error, outcome: "no-capacity", reason, figures: null}`, with no `playbackReadiness`, no number and no
+word of storage, disk, room, stock or space, `reason` saying only that the film downloads slower than it plays. This holds for every wait that
+asks (start, seek hold, stall wait, reconnect probe) of a viewer the proxy holds. A request that names no viewer has no link reading, so
+its forecast ends at `link-rate-unavailable` before the stock is compared (`playback-readiness.js:477`); it finds no stock, so it SHALL NOT be refused.
+A request answered without a forecast (the stub of a viewer that is not waiting) SHALL NOT be refused. The proxy SHALL NOT let the viewer go at the refusal: its output, its stock reserve and its
+run state stay until the page's release or the closing of its connection. No result SHALL be kept for the finding, and no refusal SHALL authorise
+playback. No answer SHALL carry the reason `download-slower-than-playback`.
+
+#### Scenario: A waiting viewer and a stock that does not fit
+
+- **GIVEN** a waiting viewer and a film whose stock C exceeds the room S - R
+- **WHEN** a progress request of the viewer is answered
+- **THEN** the answer is `409` with `outcome: "no-capacity"`, `figures: null`, a `reason` and an `error` free of numbers and of the words above
+- **AND** the viewer still watches the output, `PlaybackStorageDemand.bytes()` still holds C for it, and the release route has not been called
+
+#### Scenario: The same finding on every request
+
+- **WHEN** the next request of the same wait meets the same finding
+- **THEN** it is refused again, no result is kept and none is served
+
+#### Scenario: A viewer that is not waiting
+
+- **GIVEN** a viewer that reports it is playing, or paused
+- **WHEN** a progress request is answered
+- **THEN** the answer is the stub of the phase rule, not the refusal
+
+#### Scenario: A viewer that stalls while it plays
+
+- **GIVEN** a viewer that was playing and now reports `waiting`
+- **WHEN** the forecast finds the stock not fitting
+- **THEN** the answer is the refusal, and the output it plays from is still served
+
+### Requirement: The forecast's input holds only what the forecast reads of the page's requests
+
+The input of the start forecast SHALL hold, of the page's `requestDemand.report`, every open request except those of kind `other`, and of
+the closed requests only the ones the forecast sizes an open request from: for each open request of the input whose size is read from the
+closed list (kind `control`, and kind `media` of a session that is none of the forecast's outputs), the newest completed closed request of
+the same method, path without its query, and kind. Every other closed request SHALL NOT be in the input. The forecast does not read what the
+input does not hold, and a leaf it does not read is not a mark. An open request whose kind cannot be told SHALL stay in the input. The page's
+report as the viewer stored it, and the lines that log it, SHALL be unchanged: only the input is cut, by a pure function of the stored report
+and the outputs, after the report's own validation and before the forecast, and the closed request kept for an open request SHALL be the one
+the forecast's own sizing picks. The answer's `demand.report`, `demand.jobs.open` and `demand.overlap` SHALL count what the forecast read, which
+no longer includes the open requests of kind `other`. The forecast SHALL NOT make a job of an open `other` request and SHALL NOT answer
+`competing-demand-size-unavailable` for one; an open `other` request that reaches it is answered `request-demand-invalid` with detail
+`other-in-report`. An open `control` request with no completed closed request of its route SHALL be unavailable as before, with or without
+the cut.
+
+#### Scenario: The answer does not depend on the page's other traffic
+
+- **GIVEN** two reports of one viewer that differ only in open `other` requests (a log post) and in closed requests that no open request of the
+  input is sized from
+- **WHEN** the forecast is asked for each
+- **THEN** its input is the same, and its answer is equal in every field, `demand` included
+
+#### Scenario: Demand of the viewing stays
+
+- **WHEN** a report has an open `media`, `init`, `playlist`, `probe` or `control` request (a net report, a progress poll)
+- **THEN** it is in the input, as a job of the schedule and as a mark: it appearing or leaving ends the kept result
+
+#### Scenario: A closed request that sizes an open control request stays
+
+- **GIVEN** an open `control` request and several completed closed requests of its route
+- **THEN** the input holds that open request and the newest completed one of the route, and no other closed request
+- **WHEN** a request finds the newest completed one replaced by another
+- **THEN** the kept result is not served
+
+#### Scenario: A closed request that sizes nothing is not in the input
+
+- **WHEN** a closed request of any kind is added that no open request of the input is sized from
+- **THEN** the input is unchanged and the kept result serves the request
+
+#### Scenario: A control request without a completed twin
+
+- **GIVEN** an open `control` request and no completed closed request of its route
+- **THEN** the demand is unavailable (`competing-demand-size-unavailable`), as without the cut
+
+#### Scenario: The kind cannot be told
+
+- **WHEN** an open request's kind cannot be told
+- **THEN** it stays in the input, its leaves are marks, and the forecast answers `request-demand-invalid` (`other-in-report`), which is not kept

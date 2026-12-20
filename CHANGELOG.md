@@ -1,5 +1,23 @@
 # @torrent-tv/proxy
 
+## 2.108.41
+
+### Patch Changes
+
+- A start forecast that has told the viewer to wait is no longer recomputed on every progress request because the proxy's free room for the film moved a little: it is computed again when that room no longer holds what the start has to keep, and then the start is computed again, and refused as before if it does not fit.
+
+## 2.108.40
+
+### Patch Changes
+
+- A start forecast that has told the viewer to wait is no longer recomputed on every progress request just because the page posted its own logs or finished a request: the proxy now forecasts from the page's requests that load the film, and keeps its finished forecast until one of those changes.
+
+## 2.108.39
+
+### Patch Changes
+
+- While a film is starting, the proxy no longer recomputes the same wait forecast on every progress request, so it answers the page and its other viewers sooner, and a proxy without room for what the start needs refuses the start instead of leaving the viewer waiting.
+
 ## 2.108.38
 
 ### Patch Changes

@@ -159,11 +159,16 @@ of its media fragments (parse and append execution over bytes, both tracks
 together) from the samples the page reports; it is pure and owned by the
 forecast.
 `request-demand.js` reads the page's reported requests (`Viewer` keeps what it validates) into the jobs the
-forecast puts on that link, or says why it cannot (pure). `link-schedule.js` serves the viewer's transfers on the one link that carries
+forecast puts on that link, or says why it cannot (pure); `forecastReportOf` takes the page's own `other` requests out of the report first, so the forecast and the kept result's marks read the same requests. `link-schedule.js` serves the viewer's transfers on the one link that carries
 them (pure; the forecast hands it the jobs and the link's service curve).
 `resource-schedule.js` schedules the forecast's chains of work, one per track, on the processor, the copy
 service and the memory of encoder inputs they share (pure; the forecast hands it the chains and the facts
 `ViewerRequests` reads from their owners).
+`ViewerPlaybackState` keeps, per viewer and output, the rate readings and wait history, the start forecast's RUN
+(the one computation in progress) and its KEPT RESULT (the last not-ready result and the marks it is true of), and the
+advice last sent to the page. `stored-forecast.js` says which result is kept, which facts of the forecast's input are
+marks and whether a kept result is still true (pure;
+[`playback-start-forecast.md`](playback-start-forecast.md)).
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 
@@ -203,7 +208,9 @@ shutdown, adopt what an earlier process left), `MediaReadParams.js`,
 then exit), `startup-process-scope.js` (cancel startup probes and measurements
 through their child process handles and release their pipes), `start-playback.js`
 (viewer changes are subscribed before segments left behind are adopted),
-`PreparationReads.js`, `forwarded-response-log.js` (the
+`PreparationReads.js`, `forecast-stub.js` (the answers of a progress request that
+gets no forecast: one that finds its viewer's run computing, and one of a viewer who is not waiting; and the refusal
+`no-capacity` the route sends when the forecast finds the start stock larger than the room), `forwarded-response-log.js` (the
 `[forecast-http]` and `[http-response]` hooks), `torrent-pool-ports.js`, and
 `controllers/` (`PlaybackController`, `SubtitleController`,
 `ChapterController`). Long-lived facts belong to their owners: the init served

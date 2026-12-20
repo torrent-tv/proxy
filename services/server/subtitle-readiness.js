@@ -19,6 +19,18 @@
  */
 
 /**
+ * The term the answer states for the chosen subtitle.
+ *
+ * @param {{ fileIndex: number, trackIndex: number | null } | null} selection -
+ *   The subtitle this viewer chose, for the file being opened; null for none.
+ * @param {boolean} ready - Whether that subtitle has been read where they stand.
+ * @returns {{ fileIndex: number, trackIndex: number | null, ready: boolean } | null}
+ */
+export function subtitleTerm(selection, ready) {
+  return selection ? { fileIndex: selection.fileIndex, trackIndex: selection.trackIndex, ready: ready === true } : null;
+}
+
+/**
  * @param {object} forecast - What `predictPlaybackReadiness` answered.
  * @param {{ fileIndex: number, trackIndex: number | null } | null} selection -
  *   The subtitle this viewer chose, for the file being opened; null for none.
@@ -26,9 +38,7 @@
  * @returns {object} The forecast, holding for the subtitle where it must.
  */
 export function withSubtitleReadiness(forecast, selection, ready) {
-  const subtitles = selection
-    ? { fileIndex: selection.fileIndex, trackIndex: selection.trackIndex, ready: ready === true }
-    : null;
+  const subtitles = subtitleTerm(selection, ready);
   if (forecast?.ready !== true || !subtitles || subtitles.ready) {
     return { ...forecast, subtitles };
   }

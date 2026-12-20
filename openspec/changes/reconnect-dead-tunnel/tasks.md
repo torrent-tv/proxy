@@ -75,7 +75,7 @@ registry with the client (`startBench`).
 1. In scope and the tests covering each:
    1. `services/transport/tunnel-client.js` and `tunnel-liveness.js` (verdict, derived deadline,
       replacement, hint, bounds, logs): `test/no-torrent/tunnel-dead-replaced.test.js`
-      (AC-1 to AC-5, AC-9; 43 tests: 17 on the watch, 26 on the client) and
+      (AC-1 to AC-5, AC-9; 50 tests: 17 on the watch, 33 on the client) and
       `test/no-torrent/tunnel-hint.test.js` (AC-6, AC-7, AC-9; 18 tests). High
       risk: a wrong verdict closes a healthy tunnel (one extra connection) and a missing one
       leaves the proxy out of the pool.

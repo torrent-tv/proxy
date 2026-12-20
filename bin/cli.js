@@ -419,7 +419,9 @@ async function startProxy() {
     // Late-bound for the same reason: what the connections carry beyond the
     // film is counted by the data-channel handler, built further down.
     onStateChanged: () => void stateReporter.changed(),
-    onChaptersChanged: (event) => dataChannelHandler?.publishChaptersChanged(event)
+    onChaptersChanged: (event) => dataChannelHandler?.publishChaptersChanged(event),
+    onViewingAdvice: (event) => dataChannelHandler?.publishViewingAdvice(event),
+    onSessionGone: (event) => dataChannelHandler?.publishSessionGone(event)
   });
   serverStartupCleanup.track(serverStartup);
   const started = await serverStartup;
@@ -682,8 +684,17 @@ async function startProxy() {
     // Presence, from the one thing that knows it. Late-bound for the same
     // reason as the transport snapshot above: the manager is built inside
     // `startProxyServer`, with this handler already in hand.
+    // Naming a viewer on a connection is also the one place the page is told the advice of each picture it is on
+    // (`viewerNamed`): `present()` is called by routes as well and sends nothing (torrent-tv/meta#539).
     onViewerPresent: (consumerId) => {
-      started?.outputParts?.viewers?.present?.(consumerId);
+      try {
+        const parts = started?.outputParts;
+        const viewer = parts?.viewers?.present?.(consumerId);
+        if (viewer) parts.viewerRequests?.viewerNamed?.(viewer);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(`could not name viewer ${consumerId}: ${message}`);
+      }
     },
     onViewerGone: (consumerId, because) => {
       void started?.outputParts?.lifecycle?.viewerHasGone?.(consumerId, because)

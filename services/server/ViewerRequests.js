@@ -11,7 +11,8 @@ import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
-import { withSubtitleReadiness } from "./subtitle-readiness.js";
+import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
+import { subtitleTerm, withSubtitleReadiness } from "./subtitle-readiness.js";
 
 /** @param {{ spec: { sourceFileIndexes: number[] }, file: { fileIndex: number } }} output */
 export function sourceFileIndexesForOutput(output) {
@@ -272,14 +273,29 @@ export class ViewerRequests {
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
   /**
-   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`
+   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
    */
   constructor(host) {
     this.#host = host;
   }
 
   viewerDeparted(viewer) {
-    if (viewer) this.#host.viewerPlaybackState.forgetViewer(viewer);
+    if (!viewer) return;
+    this.#sayEndings({ viewer }, "the viewer left");
+    this.#host.viewerPlaybackState.forgetViewer(viewer);
+  }
+
+  /**
+   * A report took the viewer out of the waiting phase: what the wait said is cleared, once. The wait the
+   * encoder was told of ends, and the results kept for the wait are dropped. The storage demand the wait noted
+   * stands until the viewer or the output leaves, or a new wait notes another (torrent-tv/meta#539).
+   *
+   * @param {{ id: string }} viewer
+   */
+  viewerLeftWaiting(viewer) {
+    this.#sayEndings({ viewer }, "the viewer left the waiting phase");
+    this.#host.noteViewerWaiting?.(viewer.id, null);
+    this.#host.viewerPlaybackState.forgetForecasts(viewer);
   }
 
   viewerTokenOf(consumerId) {
@@ -289,13 +305,16 @@ export class ViewerRequests {
   outputViewerDeparted(viewer, output) {
     if (!viewer || !output) return;
     if (this.#host.viewers.get(viewer.id) === viewer) {
+      this.#sayEndings({ viewer, output }, "the viewer left");
       this.#host.viewerPlaybackState.forgetViewerOutput(viewer, output);
     } else {
+      this.#sayEndings({ viewer }, "the viewer left");
       this.#host.viewerPlaybackState.forgetViewer(viewer);
     }
   }
 
   outputDisposed(output) {
+    this.#sayEndings({ output }, "the output ended");
     this.#host.viewerPlaybackState.forgetOutput(output);
     this.#host.outputForecastGeometry.forget(output);
   }
@@ -842,16 +861,30 @@ export class ViewerRequests {
     const warmupRemainingSeconds = isWarmupPhase
       ? Math.max(0, warmupTotalSeconds - warmupElapsedSeconds)
       : null;
+    // THE FORECAST IS READ ONLY WHILE THE VIEWER WAITS. One who plays, or has paused, is answered with the
+    // cheap fields of this progress and no stream rate: nothing of theirs reads the forecast then, and what it
+    // costs is the main thread's (torrent-tv/meta#539). A viewer the proxy does not hold has no phase.
+    const waits = !viewer || viewer.forecastNeeded?.(requestGeneration) !== false;
     // Observed output bitrate (Mbit/s) from recently completed segments. The
     // proxy uses it for the viewer-link budget and the readiness forecast.
-    const outputMbps = await this.#host.quality.observedStreamMbps(session);
+    const outputMbps = waits ? await this.#host.quality.observedStreamMbps(session) : null;
     if (!requestGenerationIsCurrent()) return requestGenerationIsStated ? { superseded: true } : null;
     if (!stillOwnsProgress()) return null;
     const progress = this.#host.encodeRuns.progressOf(session);
-    const playbackReadiness = await this.#playbackReadinessFor(session, consumerId, progress, outputMbps,
-      viewer, stillOwnsProgress);
+    const playbackReadiness = waits
+      ? await this.#forecastFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, requestGeneration)
+      : viewerNotWaiting(this.#subtitleTermOf(session, viewer));
     if (!requestGenerationIsCurrent()) return requestGenerationIsStated ? { superseded: true } : null;
     if (!stillOwnsProgress()) return null;
+    // A wait whose start stock does not fit the room is refused, not answered: the page moves the viewer to
+    // another proxy. The proxy does not let the viewer go: the page may find no other proxy and keep waiting
+    // here, which needs the viewer's output, its stock reserve and its run state (torrent-tv/meta#539).
+    if (playbackReadiness?.reason === "cushion-exceeds-storage") {
+      logger.info(`progress refused ${session.id} consumer=${consumerId}: no-capacity, the start's stock does not ` +
+        "fit the room; the viewer stays on the output until the page releases it");
+      return noCapacityRefusal();
+    }
+    const advice = this.#viewingAdviceOf(named, session, consumerId);
     return {
       // The id the caller asked about, not the variant it was answered from —
       // the browser tracks its sessions by the id it was given.
@@ -864,7 +897,7 @@ export class ViewerRequests {
       // hand-chosen 25, which is sixteen seconds of staring at a spinner that
       // nothing had shown to be necessary. Null until the reader has seen two
       // interruptions; the browser keeps its own figure until then.
-      minimumBufferSeconds: this.#host.minimumBufferSecondsFor(session),
+      minimumBufferSeconds: advice.minimumBufferSeconds,
       processedSeconds: progress.processedSeconds,
       // Bytes this session's own reads have received from the swarm.
       //
@@ -921,16 +954,16 @@ export class ViewerRequests {
       // session. Every height is published in the master with its own init, so
       // asking the player to move is the only form of the act that a decoder
       // can follow.
-      requestedHeight: this.#host.quality.standingAskFor(named, consumerId),
+      requestedHeight: advice.requestedHeight,
       // Whether that request is URGENT: this viewer's buffer would run dry
       // before anything else could arrive, so their page switches as soon as
       // the rung is ready instead of waiting for a cushion (roadmap item 98).
-      requestedUrgent: this.#host.quality.standingAskIsUrgent(named, consumerId),
+      requestedUrgent: advice.requestedUrgent,
       // On what the output this viewer is given was judged against THEIR link:
       // `fits` (confirmed), `estimated to fit` (admitted by an average, not
       // confirmed), or `no measurement`. The page says which, so an estimate
       // is never presented as a guarantee.
-      servingVerdict: this.#host.servingVerdictOf(consumerId),
+      servingVerdict: advice.servingVerdict,
       updatedAt: progress.updatedAt,
       error: this.#host.encodeRuns.failureOf(failed ?? session)
     };
@@ -944,7 +977,138 @@ export class ViewerRequests {
       this.#host.activeOutputFor({ base: named, consumerId, outputs: this.#host.outputs }) === session;
   }
 
-  async #playbackReadinessFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress) {
+  /**
+   * The four values the page is advised of: what a progress answer states of the quality the proxy asks for, the
+   * cushion and the verdict on the viewer's link. Read in one place for the answer and for the message of the same
+   * name (`viewing-advice`), so the two cannot differ.
+   *
+   * @param {object} named - The output the page addressed.
+   * @param {object} session - The output on the viewer's screen.
+   * @param {string} consumerId
+   * @returns {{ requestedHeight: number, requestedUrgent: boolean, minimumBufferSeconds: number | null,
+   *   servingVerdict: object | null }}
+   */
+  #viewingAdviceOf(named, session, consumerId) {
+    return {
+      requestedHeight: this.#host.quality.standingAskFor(named, consumerId),
+      requestedUrgent: this.#host.quality.standingAskIsUrgent(named, consumerId),
+      minimumBufferSeconds: this.#host.minimumBufferSecondsFor(session),
+      servingVerdict: this.#host.servingVerdictOf(consumerId)
+    };
+  }
+
+  /**
+   * Tell the viewer's page the advice for this session when it differs from what it was last told. Called after
+   * each judgement of the viewer's report (an event, not a timer); `again` tells it whatever it was told, for a
+   * viewer named on a connection, whose page may not hold the last message.
+   *
+   * @param {string} sessionId - The output the page addressed.
+   * @param {string} consumerId
+   * @param {boolean} [again]
+   */
+  tellViewingAdvice(sessionId, consumerId, again = false) {
+    if (!this.#host.onViewingAdvice) return;
+    const named = this.#host.outputs.get(sessionId);
+    const viewer = this.#host.viewers.get(consumerId);
+    if (!named || !viewer) return;
+    const session = this.#host.activeOutputFor({ base: named, consumerId, outputs: this.#host.outputs });
+    const advice = this.#viewingAdviceOf(named, session, consumerId);
+    if (!this.#host.viewerPlaybackState.noteAdvice(viewer, named, advice, again)) return;
+    logger.info(`viewing advice ${named.id} consumer=${consumerId}: requested ${advice.requestedHeight}p ` +
+      `urgent=${advice.requestedUrgent}, cushion ${advice.minimumBufferSeconds ?? "none"}s, ` +
+      `verdict ${advice.servingVerdict?.verdict ?? "none"}`);
+    this.#host.onViewingAdvice({ consumerId, sessionId: named.id, ...advice });
+  }
+
+  /**
+   * A viewer was named on a connection: it is told the advice of each picture it is on, which its page may not
+   * hold (a reconnect, or an ask made while it had no channel).
+   *
+   * @param {{ id: string, outputs: Set<string> }} viewer
+   */
+  viewerNamed(viewer) {
+    if (!this.#host.onViewingAdvice) return;
+    for (const id of viewer.outputs) {
+      const output = this.#host.outputs.get(id);
+      if (output && output.spec.carries !== "audio-only" && this.#host.outputs.pictureOf(output) === output) {
+        this.tellViewingAdvice(id, viewer.id, true);
+      }
+    }
+  }
+
+  /**
+   * The subtitle this viewer chose inside THIS file. A subtitle FILE beside it is named by its own index and is
+   * fetched whole by the page before it is chosen, so it never matches here.
+   */
+  #chosenSubtitleOf(session, viewer) {
+    return viewer?.subtitle?.sourceKey === session.file.sourceKey &&
+      viewer.subtitle.fileIndex === session.file.fileIndex ? viewer.subtitle : null;
+  }
+
+  /** The term the answer states for the chosen subtitle, as the forecast states it. */
+  #subtitleTermOf(session, viewer) {
+    const subtitle = this.#chosenSubtitleOf(session, viewer);
+    return subtitleTerm(subtitle, subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
+  }
+
+  /**
+   * The start forecast of this viewer's output and action, one run at a time: a request that finds a run is told to
+   * wait, with no statistics read and nothing measured; one that finds none begins a run. A run's result is kept
+   * while it is true (`#playbackReadinessFor`).
+   */
+  async #forecastFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, generation) {
+    const state = this.#host.viewerPlaybackState;
+    const begun = state.beginForecast(viewer, session, generation);
+    if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
+    if (begun.running) {
+      if (begun.running.told === 1) {
+        logger.info(`forecast run ${session.id} consumer=${consumerId}: running for ` +
+          `${Math.round(performance.now() - begun.running.beganAt)}ms; a progress request that arrives meanwhile ` +
+          'is answered "forecast-running" and starts no run');
+      }
+      this.#host.observeWait?.(session.file.sourceKey, "process", { process: "P14", phase: "event",
+        sessionId: session.id, consumerId, at: performance.now(), outcome: "forecast-running" });
+      return forecastRunning(this.#subtitleTermOf(session, viewer));
+    }
+    try {
+      return await this.#playbackReadinessFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
+        begun.run);
+    } finally {
+      this.#sayRunEnded(session, consumerId, state.endForecast(viewer, session, begun.run));
+    }
+  }
+
+  /** The end of a run that told requests to wait, said once. */
+  #sayRunEnded(session, consumerId, ended) {
+    if (!ended?.told) return;
+    logger.info(`forecast run ${session.id} consumer=${consumerId}: ended after ${Math.round(ended.durationMs)}ms; ` +
+      `${ended.told} progress request(s) were told to wait while it ran`);
+  }
+
+  /** The end of the service of a kept result that answered requests, said once with its cause. */
+  #sayKeptEnded(session, consumerId, ended, cause) {
+    logger.info(`forecast kept ${session.id} consumer=${consumerId}: ended after ${Math.round(ended.lifeMs)}ms and ` +
+      `${ended.served} request(s) answered from it; ${cause}`);
+  }
+
+  /** The end of a run that told requests to wait and ends with no result of its own, said once with its cause. */
+  #sayRunDropped(session, consumerId, dropped, cause) {
+    logger.info(`forecast run ${session.id} consumer=${consumerId}: dropped after ${Math.round(dropped.durationMs)}ms; ` +
+      `${dropped.told} progress request(s) were told to wait while it ran; ${cause}`);
+  }
+
+  /** What ends with a viewer's or an output's state, said once each: the runs that told requests to wait and the kept results that served. */
+  #sayEndings(scope, cause) {
+    const state = this.#host.viewerPlaybackState;
+    for (const { viewer, output, served, lifeMs } of state.servicesEnding(scope)) {
+      this.#sayKeptEnded(output, viewer.id, { served, lifeMs }, cause);
+    }
+    for (const { viewer, output, ...dropped } of state.runsEnding(scope)) {
+      this.#sayRunDropped(output, viewer.id, dropped, cause);
+    }
+  }
+
+  async #playbackReadinessFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run) {
     if (!stillOwnsProgress()) return null;
     const waitStartedAt = performance.now();
     const waitFields = { process: "P14", sessionId: session.id, consumerId };
@@ -1225,36 +1389,59 @@ export class ViewerRequests {
       resources: this.#resourcesOf(tracks),
       linkReadings: viewerReading?.linkCapture?.validity === "valid" ? measurement.link.snapshot() : null
     };
-    // A subtitle track chosen inside THIS file is the last input the forecast
-    // waits for. A subtitle FILE beside it is named by its own index and is
-    // fetched whole by the page before it is chosen, so it never matches here.
-    const subtitle = viewer?.subtitle?.sourceKey === session.file.sourceKey &&
-      viewer.subtitle.fileIndex === session.file.fileIndex ? viewer.subtitle : null;
+    const subtitle = this.#chosenSubtitleOf(session, viewer);
+    // THE LAST RESULT, WHILE IT IS TRUE. This request has read the statistics and added its readings as every
+    // request does; what it skips is the synchronous forecast, when the facts the last result took as given are
+    // these and the wait it stated has not passed (`stored-forecast.js`).
+    // The chosen subtitle is a fact the forecast is given beside its input: the result holds for the subtitle
+    // (`withSubtitleReadiness`), so another choice is another result.
+    const marks = { ...this.#host.playbackReadiness.forecastMarks(input),
+      subtitles: subtitle ? { fileIndex: subtitle.fileIndex, trackIndex: subtitle.trackIndex } : null };
     const startedAt = performance.now();
-    const predicted = this.#host.playbackReadiness.predict(input);
-    if (consumerId && viewer && this.#host.viewers.get(consumerId) === viewer && Number.isFinite(predicted.cushionBytes)) {
-      this.#host.notePlaybackStorageDemand?.(session.outputKey ?? session.id, consumerId, predicted.cushionBytes);
+    const kept = this.#host.viewerPlaybackState.keptStillTrue(viewer, session, run, marks, startedAt);
+    if (kept?.served > 0 && kept.ended) {
+      this.#sayKeptEnded(session, consumerId, kept, kept.ended === "marks" ? `a mark changed: ${kept.mark}`
+        : kept.ended === "wait" ? "its stated wait passed" : "the action changed");
     }
-    const predictMs = performance.now() - startedAt;
-    this.#host.noteForecast(predictMs, tracks.map(track => track.geometry?.reason ?? "none"));
+    const served = kept?.answer ?? null;
+    const predicted = served ?? this.#host.playbackReadiness.predict(input);
+    let predictMs = 0;
+    if (served) {
+      if (kept.served === 1) {
+        logger.info(`forecast kept ${session.id} consumer=${consumerId}: answered from the run of ` +
+          `${Math.round(kept.ageMs)}ms ago (reason ${served.reason}, wait ${kept.remainingSeconds.toFixed(1)}s)`);
+      }
+    } else {
+      if (consumerId && viewer && this.#host.viewers.get(consumerId) === viewer && Number.isFinite(predicted.cushionBytes)) {
+        this.#host.notePlaybackStorageDemand?.(session.outputKey ?? session.id, consumerId, predicted.cushionBytes);
+      }
+      predictMs = performance.now() - startedAt;
+      this.#host.noteForecast(predictMs, tracks.map(track => track.geometry?.reason ?? "none"));
+      // The kept copy has none of the disk figures, which no answer carries (the three deleted below).
+      const { cushionBytes, storageBytes, tail, ...withoutDiskFigures } = predicted;
+      this.#sayRunEnded(session, consumerId, this.#host.viewerPlaybackState.finishForecast(viewer, session, run,
+        { marks, predicted: withoutDiskFigures }));
+    }
     logger.info(`readiness parts ${session.id} consumer=${consumerId}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +
-      `start forecast ${Math.round(predictMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
+      `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
     const forecast = withSubtitleReadiness(predicted, subtitle,
       subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
-    forecast.snapshotAtProxyMs = startedAt;
-    forecast.snapshotClockEpoch = performance.timeOrigin;
-    forecast.inputCaptures = {
-      source: [...sourceMeasurements].map(([id, source]) => ({ id, capture: source.capture })),
-      link: { ...(viewerReading?.linkCapture ?? unknownCapture("browser", actionId, generation,
-        "link-capture-unavailable")), rateReadings: measurement.link.captureSnapshot() },
-      encoder: tracks.map(track => ({ id: track.id, capture: track.capture })),
-      buffer: bufferCaptureValid || rawBufferCapture.validity === "unknown" ? rawBufferCapture : {
-        ...rawBufferCapture, validity: "invalid",
-        unknownReason: rawBufferCapture.generation !== generation ? "seek-generation-replaced" :
-          rawBufferCapture.actionId !== session.id ? "viewer-session-replaced" : "viewer-output-cancelled"
-      }
-    };
+    if (!served) {
+      forecast.snapshotAtProxyMs = startedAt;
+      forecast.snapshotClockEpoch = performance.timeOrigin;
+      forecast.inputCaptures = {
+        source: [...sourceMeasurements].map(([id, source]) => ({ id, capture: source.capture })),
+        link: { ...(viewerReading?.linkCapture ?? unknownCapture("browser", actionId, generation,
+          "link-capture-unavailable")), rateReadings: measurement.link.captureSnapshot() },
+        encoder: tracks.map(track => ({ id: track.id, capture: track.capture })),
+        buffer: bufferCaptureValid || rawBufferCapture.validity === "unknown" ? rawBufferCapture : {
+          ...rawBufferCapture, validity: "invalid",
+          unknownReason: rawBufferCapture.generation !== generation ? "seek-generation-replaced" :
+            rawBufferCapture.actionId !== session.id ? "viewer-session-replaced" : "viewer-output-cancelled"
+        }
+      };
+    }
     forecast.operations = outputs.flatMap((output, index) => {
       const common = { speed: this.#host.playbackReadiness.forecastRate(tracks[index].readings, now, 0, "piece"),
         processedSeconds: tracks[index].processedSeconds,
@@ -1361,16 +1548,26 @@ export class ViewerRequests {
         }))
       })}`);
     }
-    this.#sayHolding(session, consumerId, measurement, forecast, input, now);
-    // The encoder this viewer waits for, told to whoever shares the processor
-    // (torrent-tv/meta#180): the forecast knows it before the map's deadlines do.
-    const holding = forecast.holdingBy;
-    this.#host.noteViewerWaiting?.(consumerId || session.id,
-      holding?.kind === "production" ? { address: holding.track, index: holding.segment } : null);
+    // What a run says outside its answer is said by a run: a request answered from the kept result leaves it as
+    // the last run said it (`noteViewerWaiting` keeps the last value, with no clock).
+    if (!served) {
+      this.#sayHolding(session, consumerId, measurement, forecast, input, now);
+      // The encoder this viewer waits for, told to whoever shares the processor
+      // (torrent-tv/meta#180): the forecast knows it before the map's deadlines do.
+      const holding = forecast.holdingBy;
+      this.#host.noteViewerWaiting?.(consumerId || session.id,
+        holding?.kind === "production" ? { address: holding.track, index: holding.segment } : null);
+    }
     delete forecast.firstRequiredStages;
     delete forecast.holdingRun;
     delete forecast.holdingTail;
-    waitOutcome = "forecast-ready";
+    // No figure of the proxy's room leaves the proxy: the stock the start asks for and the room it must fit are the
+    // proxy's own decision, which the log line and the storage demand above have read. A start whose stock exceeds
+    // the room keeps its reason here; `getSessionProgress` turns it into the refusal and sends neither.
+    delete forecast.cushionBytes;
+    delete forecast.storageBytes;
+    delete forecast.tail;
+    waitOutcome = served ? "forecast-kept" : "forecast-ready";
     return forecast;
     } finally {
       const waitEndedAt = performance.now();

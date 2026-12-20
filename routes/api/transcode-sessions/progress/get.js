@@ -1,3 +1,5 @@
+import { replyNoCapacity } from "../../../../services/server/http-responses.js";
+
 /**
  * Return the current encoding progress for an active HLS transcode session.
  *
@@ -24,6 +26,9 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, generation);
   if (progress?.superseded === true) {
     return reply.code(409).send({ error: "Viewer action was superseded." });
+  }
+  if (progress?.noCapacity) {
+    return replyNoCapacity(reply, { reason: progress.noCapacity.reason, figures: null });
   }
   if (!progress) {
     return reply.code(404).send({ error: "Transcode session was not found." });

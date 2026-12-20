@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.39
+
+### Patch Changes
+
+- While a film is starting, the proxy no longer recomputes the same wait forecast on every progress request, so it answers the page and its other viewers sooner, and a proxy without room for what the start needs refuses the start instead of leaving the viewer waiting.
+
 ## 2.108.38
 
 ### Patch Changes

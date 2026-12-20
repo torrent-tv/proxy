@@ -44,22 +44,32 @@ export class Viewers {
   /** @type {((line: string) => void) | undefined} */
   #log;
 
+  /** @type {(viewer: Viewer) => void} */
+  #onLeftWaiting;
+
   /**
    * @param {object} [params]
    * @param {() => void} [params.onChange] - Called after the relation changes:
    *   a viewer joined an output, or left one. Says only that something moved.
    * @param {(line: string) => void} [params.log] - Handed to every viewer made, which writes its lines through it.
+   * @param {(viewer: Viewer) => void} [params.onLeftWaiting] - Handed to every viewer made: called once when a
+   *   report takes the viewer out of the phase in which the start forecast is needed.
    */
-  constructor({ onChange, log } = {}) {
+  constructor({ onChange, log, onLeftWaiting } = {}) {
     this.#onChange = typeof onChange === "function" ? onChange : () => {};
     this.#log = log;
+    this.#onLeftWaiting = typeof onLeftWaiting === "function" ? onLeftWaiting : () => {};
+  }
+
+  #made(consumerId, now) {
+    return new Viewer(consumerId, now, { log: this.#log, onLeftWaiting: viewer => this.#onLeftWaiting(viewer) });
   }
 
   /** Register presence before source metadata or an output exists. */
   present(consumerId, now = Date.now()) {
     if (typeof consumerId !== "string" || !consumerId) throw new TypeError("A viewer needs a name.");
     const known = this.#byId.get(consumerId);
-    const viewer = known ?? new Viewer(consumerId, now, { log: this.#log });
+    const viewer = known ?? this.#made(consumerId, now);
     viewer.seen(now);
     viewer.gone = false;
     this.#byId.set(consumerId, viewer);
@@ -166,7 +176,7 @@ export class Viewers {
       }
       return known;
     }
-    const viewer = this.#byId.get(consumerId) ?? new Viewer(consumerId, now, { log: this.#log });
+    const viewer = this.#byId.get(consumerId) ?? this.#made(consumerId, now);
     viewer.seen(now);
     viewer.gone = false;
     this.#byId.set(consumerId, viewer);

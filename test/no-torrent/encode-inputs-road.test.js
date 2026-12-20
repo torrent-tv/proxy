@@ -27,6 +27,7 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) await setImmediate(); };
 
@@ -54,7 +55,7 @@ function inputsOver({ resolveFrom = (from, to) => stretchOf(from, to) } = {}) {
     readRanges: async (_source, ranges) => ranges.map(([start, end]) => Buffer.alloc(end - start + 1)),
     reviseBudget: async () => inputs.allow(100_000),
     changed: () => {}, failed: (_output, error) => { throw error; },
-    log: line => lines.push(line)
+    logger: recordingLogger(line => lines.push(line))
   });
   return { inputs, lines, resolved };
 }

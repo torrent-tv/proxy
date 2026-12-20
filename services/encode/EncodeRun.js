@@ -247,7 +247,7 @@ export class EncodeRun {
    *   run. Supplied rather than built here: what to map, where to read from and
    *   how to cut belong to whoever knows the source, and this owns the process.
    * @param {(args: string[]) => import("node:child_process").ChildProcess} params.spawn
-   * @param {{ info: (line: string) => void, warn: (line: string) => void, error?: (line: string) => void }} params.logger
+   * @param {import("../../utils/logger.js").ProxyLogger} params.logger
    * @param {() => number} [params.now]
    * @param {() => number} [params.monotonicNow]
    * @param {(ended: RunEnded) => void} [params.onEnded]

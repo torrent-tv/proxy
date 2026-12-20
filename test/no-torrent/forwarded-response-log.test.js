@@ -13,8 +13,7 @@ async function appWith() {
   let clock = 100;
   const app = Fastify();
   installForwardedResponseLog(app, {
-    log: line => lines.info.push(line),
-    warn: line => lines.warn.push(line),
+    logger: { info: line => lines.info.push(line), warn: line => lines.warn.push(line), error() {} },
     now: () => (clock += 5)
   });
   app.post("/api/transcode-sessions", async () => ({ ok: true }));

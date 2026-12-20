@@ -35,6 +35,7 @@ function start(manager, over = {}) {
   const calls = [];
   const warnings = [];
   let preparationRead = 0;
+  const logger = { info() {}, warn: line => warnings.push(line), error() {} };
   const result = startPlayback({
     outputParts: manager,
     downloadMaps: { viewersChanged: async () => { calls.push("maps"); return []; } },
@@ -43,7 +44,7 @@ function start(manager, over = {}) {
       return { refresh: () => { calls.push("preparation"); } };
     },
     onStateChanged: () => calls.push("state"),
-    warn: line => warnings.push(line),
+    logger,
     ...over
   });
   return { calls, warnings, result, reads: () => preparationRead };

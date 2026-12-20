@@ -50,6 +50,7 @@
 
 /** @import { DataChannel } from 'node-datachannel' */
 
+import { escapeLogLine } from "../../utils/logger.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
 import {
   forwardToLoopback,
@@ -65,8 +66,8 @@ import {
  * @property {number} proxyPort
  *   Local port the proxy's Fastify HTTP server is listening on.
  *   Incoming requests are forwarded to `http://127.0.0.1:{proxyPort}`.
- * @property {(message: string) => void} [onLog]
- *   Optional log sink.
+ * @property {import("../../utils/logger.js").ProxyLogger} [logger]
+ *   Optional level-aware log sink.
  * @property {{ maybeCapture: (trigger: {
  *   sessionId: string, tag: string, captureId: string, label: string,
  *   remote: { address: string, port: number } | null,
@@ -169,7 +170,7 @@ export function wedgeIsCertain({ queuedBytes, bytesPerSecond, flatForMs, longest
  * @param {DataChannel} channel
  * @returns {() => void} Stops the watch.
  */
-function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState, onConnectionGone }) {
+function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpState, onConnectionGone }) {
   // Every channel of one connection reads the SAME transport counters — the
   // snapshot describes the peer connection, not the channel — so the heartbeat
   // belongs to the connection and is printed once for it. Printed per channel
@@ -205,7 +206,7 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
       } catch {
         depth = -1;
       }
-      parts.push(`${channelLabel}:${depth}B`);
+      parts.push(`${escapeLogLine(channelLabel)}:${depth}B`);
     }
     return parts.join(" ");
   };
@@ -270,6 +271,7 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
    * @returns {() => void} Stops the watch.
    */
    const watchSendQueue = (sessionId, tag, label, channel) => {
+    const logLabel = escapeLogLine(label);
     let lowestSinceDrain = Number.POSITIVE_INFINITY;
     let stuckSince = 0;
     let previous = null;
@@ -405,11 +407,11 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
             ? snapshot.bytesReceived - connection.previous.bytesReceived
             : null;
           connection.previous = snapshot;
-          log(
+          logger?.info(
             `[dc-transport] ${tag} sent=${snapshot.bytesSent}` +
             `${sent === null ? "" : ` (+${sent})`} received=${snapshot.bytesReceived}` +
             `${received === null ? "" : ` (+${received})`} queued[${queueDepths(connection.channels)}] ` +
-            `rtt=${snapshot.rtt}ms pc=${snapshot.state} ice=${snapshot.iceState} pair=${snapshot.pair}`
+            `rtt=${snapshot.rtt}ms pc=${snapshot.state} ice=${snapshot.iceState} pair=${escapeLogLine(snapshot.pair)}`
           );
         }
       }
@@ -489,7 +491,7 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
       if (!snapshot) {
         if (now - stuckSince >= SEND_QUEUE_STUCK_MS && now - lastStuckLogAt >= 30_000) {
           lastStuckLogAt = now;
-          log(`[dc] Session ${tag} "${label}": send queue stuck at ${queued}B for ` +
+          logger?.warn(`[dc] Session ${tag} "${logLabel}": send queue stuck at ${queued}B for ` +
             `${Math.round((now - stuckSince) / 1000)}s — no transport to ask`);
         }
         return;
@@ -514,12 +516,12 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
       // for one 6 h 50 min wedge, one line per second per channel.
       if (now - stuckSince >= SEND_QUEUE_STUCK_MS && now - lastStuckLogAt >= 30_000) {
         lastStuckLogAt = now;
-        log(
-          `[dc] Session ${tag} "${label}": send queue stuck at ${queued}B for ` +
+        logger?.warn(
+          `[dc] Session ${tag} "${logLabel}": send queue stuck at ${queued}B for ` +
             `${Math.round((now - stuckSince) / 1000)}s — transport ` +
             `sent=${snapshot.bytesSent}${sentDelta === null ? "" : ` (+${sentDelta})`} ` +
             `received=${snapshot.bytesReceived}${recvDelta === null ? "" : ` (+${recvDelta})`} ` +
-            `rtt=${snapshot.rtt}ms pc=${snapshot.state} ice=${snapshot.iceState} pair=${snapshot.pair}`
+            `rtt=${snapshot.rtt}ms pc=${snapshot.state} ice=${snapshot.iceState} pair=${escapeLogLine(snapshot.pair)}`
         );
       }
       // Roadmap item 11: ask for the packet-level truth the moment the wedge is
@@ -543,8 +545,8 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
         : snapshot.bytesReceived > receivedWhenStuck;
       if (verdict.certain && peerStillSending && !wedgeSaid) {
         wedgeSaid = true;
-        log(
-          `[dc] Session ${tag} "${label}": delivery has stopped — ${queued}B queued, ` +
+        logger?.warn(
+          `[dc] Session ${tag} "${logLabel}": delivery has stopped — ${queued}B queued, ` +
           `accepted-byte counter unmoved for ${Math.round(flatForMs / 1000)}s against the ` +
           `${(verdict.needMs / 1000).toFixed(1)}s this queue needs at the ` +
           `${(connection.bytesPerSecond / 1024).toFixed(0)} KB/s last measured here, ` +
@@ -602,7 +604,6 @@ function makeSendQueueWatcher({ log, getTransportSnapshot, witness, usrsctpState
  * @returns {DataChannelHandler}
  */
 import { performance } from "node:perf_hooks";
-import { eventLoopDelay, resetEventLoopDelay } from "../../utils/perf.js";
 
 /**
  * Build one body frame: `[flags(1)][idLen(1)][requestId][payload]`.
@@ -694,9 +695,14 @@ export function bodySender(sendOne, sizeBytes) {
   };
 }
 
+function logProbeField(value) {
+  const type = typeof value;
+  return type === "string" || type === "number" || type === "boolean" ? escapeLogLine(value) : "?";
+}
+
 export function createDataChannelHandler({
   proxyPort,
-  onLog,
+  logger,
   getTransportSnapshot,
   // Who wants pushed subtitle cues for a file, BY NAME. A plain function
   // returning opaque ids: this layer never learns what a viewer is, and the
@@ -756,8 +762,11 @@ export function createDataChannelHandler({
   function publishChaptersChanged(event) {
     for (const [channel, selected] of chapterChannels) {
       if (selected.sourceKey === event.sourceKey && selected.fileIndex === event.fileIndex) {
-        try { send(channel, { type: "chapters-changed", ...event }); }
-        catch (error) { log(`[dc] chapter notification failed: ${error.message}`); }
+        send(channel, { type: "chapters-changed", ...event }, (error) => {
+          if (chapterChannels.has(channel) && channel.isOpen?.() !== false) {
+            logger?.warn(`[dc] chapter notification failed: ${escapeLogLine(error?.message ?? error)}`);
+          }
+        });
       }
     }
   }
@@ -776,8 +785,11 @@ export function createDataChannelHandler({
   function sendToViewer(consumerId, message, what) {
     const channel = channelOfViewer(consumerId);
     if (!channel) return;
-    try { send(channel, message); }
-    catch (error) { log(`[dc] ${what} failed: ${error.message}`); }
+    send(channel, message, (error) => {
+      if (channelOfViewer(consumerId) === channel && channel.isOpen?.() !== false) {
+        logger?.warn(`[dc] ${what} failed: ${escapeLogLine(error?.message ?? error)}`);
+      }
+    });
   }
 
   /**
@@ -864,14 +876,15 @@ export function createDataChannelHandler({
     }
     for (const consumerId of viewers.keys()) {
       const still = connectionsCarrying(consumerId);
+      const logViewer = escapeLogLine(consumerId);
       if (still.length > 0) {
-        onLog?.(
-          `[dc] Session ${sessionId.slice(0, 8)}: viewer ${consumerId} stays — still on ` +
+        logger?.info(
+          `[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
             `${still.map((id) => id.slice(0, 8)).join(", ")} (${because})`
         );
         continue;
       }
-      onLog?.(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${consumerId} left — ${because}`);
+      logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} left — ${because}`);
       try {
         onViewerGone(consumerId, because);
       } catch {
@@ -916,7 +929,7 @@ export function createDataChannelHandler({
   function publishSubtitleCues({ sourceKey, fileIndex, trackIndex, cues, withdrawn = [], language, detectedLanguage, cursor }) {
     const names = viewersWantingCues(sourceKey, fileIndex);
     if (names.length === 0) {
-      log(
+      logger?.info(
         `[dc] subtitle push: ${cues.length} cue(s) for ${sourceKey.slice(0, 8)}:${fileIndex} track ${trackIndex} ` +
         "found nobody who wants them"
       );
@@ -942,7 +955,7 @@ export function createDataChannelHandler({
         // the person and stays; only this delivery is lost.
       }
     }
-    log(
+    logger?.info(
       `[dc] subtitle push: sent ${cues.length} cue(s) for ${sourceKey.slice(0, 8)}:${fileIndex} track ${trackIndex} ` +
       `to ${sent}/${names.length} viewer(s)`
     );
@@ -955,7 +968,7 @@ export function createDataChannelHandler({
 
   // Transport delivery observations used to report link quality.
   const { watchSendQueue, readDelivery, noteBrowserReport } = makeSendQueueWatcher({
-    log: (message) => log(message),
+    logger,
     getTransportSnapshot,
     witness,
     usrsctpState,
@@ -975,22 +988,12 @@ export function createDataChannelHandler({
   // ring was never saved automatically for exactly this reason). So this is
   // wired to the same evidence-gathering as the queue watcher.
   const deliveryProbe = createDeliveryProbe({
-    log: (message) => log(message),
+    logger,
     readDelivery,
     getTransportSnapshot,
     witness,
     usrsctpState
   });
-
-  /**
-   * @param {string} message
-   * @returns {void}
-   */
-  function log(message) {
-    if (typeof onLog === "function") {
-      onLog(message);
-    }
-  }
 
   /**
    * Wire up the `onMessage`, `onClosed`, and `onError` handlers for a channel.
@@ -1002,7 +1005,7 @@ export function createDataChannelHandler({
   function handleChannel(sessionId, channel) {
     const tag = sessionId.slice(0, 8);
     const label = typeof channel.getLabel === "function" ? channel.getLabel() : "?";
-    log(`[dc] Session ${tag}: channel open`);
+    logger?.info(`[dc] Session ${tag}: channel open`);
     const stopWatchdog = watchSendQueue(sessionId, tag, label, channel);
     deliveryProbe.attach(sessionId, tag, label, channel);
 
@@ -1045,7 +1048,7 @@ export function createDataChannelHandler({
       const timer = setTimeout(() => {
         const entry = partials.get(requestId);
         partials.delete(requestId);
-        log(`[dc] Session ${tag}: dropped stale partial request ${requestId.slice(0, 8)} (${entry?.receivedBytes ?? 0}B)`);
+        logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
       }, PARTIAL_REQUEST_TTL_MS);
       partials.set(requestId, {
         meta: { requestId, method, path, query, headers },
@@ -1100,7 +1103,7 @@ export function createDataChannelHandler({
         }
         const body = Buffer.concat(entry.chunks).toString("utf8");
         void handleRequest(channel, { ...entry.meta, body }, true).catch((error) => {
-          log(`[dc] Session ${tag}: request error: ${error?.message ?? error}`);
+          logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
         });
       }
     };
@@ -1123,7 +1126,7 @@ export function createDataChannelHandler({
 
       if (message.type === "request") {
         void handleRequest(channel, message).catch((error) => {
-          log(`[dc] Session ${tag}: request error: ${error?.message ?? error}`);
+          logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
         });
         return;
       }
@@ -1159,7 +1162,7 @@ export function createDataChannelHandler({
         known.set(message.consumerId, channel);
         viewersOnConnection.set(sessionId, known);
         if (isNew) {
-          log(`[dc] Session ${tag}: viewer ${message.consumerId} is on this connection`);
+          logger?.info(`[dc] Session ${tag}: viewer ${escapeLogLine(message.consumerId)} is on this connection`);
         }
         onViewerPresent(message.consumerId);
         return;
@@ -1182,14 +1185,15 @@ export function createDataChannelHandler({
           const report = message.report;
           const channels = report.channels && typeof report.channels === "object"
             ? Object.entries(report.channels)
-                .map(([name, counters]) => `${name}=${counters?.messages ?? "?"}msg/${counters?.bytes ?? "?"}B`)
+                .map(([name, counters]) =>
+                  `${escapeLogLine(name)}=${logProbeField(counters?.messages)}msg/${logProbeField(counters?.bytes)}B`)
                 .join(" ")
             : "";
-          log(
-            `[dc-far] ${tag} visibility=${report.visibility ?? "?"} ` +
-            `loopLag=${report.loopLagMs ?? "?"}ms handler=${report.handlerMaxMs ?? "?"}ms ` +
-            `transportIn=${report.transportBytesReceived ?? "?"} ${channels} ` +
-            `pending=${report.pending ?? "?"} at=${new Date().toISOString()}`
+          logger?.info(
+            `[dc-far] ${tag} visibility=${logProbeField(report.visibility)} ` +
+            `loopLag=${logProbeField(report.loopLagMs)}ms handler=${logProbeField(report.handlerMaxMs)}ms ` +
+            `transportIn=${logProbeField(report.transportBytesReceived)} ${channels} ` +
+            `pending=${logProbeField(report.pending)} at=${new Date().toISOString()}`
           );
         }
         return;
@@ -1206,14 +1210,14 @@ export function createDataChannelHandler({
       for (const controller of requests.values()) controller.abort();
       requests.clear();
       forgetChannel(channel);
-      log(`[dc] Session ${tag}: channel closed`);
+      logger?.info(`[dc] Session ${tag}: channel closed`);
       // One closed data channel does not mean the peer connection is gone:
       // media, control and probe channels can close independently. The shared
       // transport watcher calls `connectionGone` when its last channel closes.
     });
 
     channel.onError((err) => {
-      log(`[dc] Session ${tag}: channel error: ${err}`);
+      logger?.warn(`[dc] Session ${tag}: channel error: ${escapeLogLine(err)}`);
     });
   }
 
@@ -1262,17 +1266,25 @@ export function createDataChannelHandler({
       const fileIndex = rawIndex !== null && /^\d+$/.test(rawIndex) ? Number(rawIndex) : NaN;
       if (Number.isSafeInteger(fileIndex) && fileIndex >= 0) {
         try { chapterChannels.set(channel, { sourceKey: decodeURIComponent(chapterPath[1]), fileIndex }); }
-        catch (error) { log(`[dc] chapter source key cannot be decoded: ${error.message}`); }
+        catch (error) { logger?.warn(`[dc] chapter source key cannot be decoded: ${escapeLogLine(error.message)}`); }
       }
     }
 
 
-    const queryInfo = query ? `?${query}` : "";
+    const logPath = escapeLogLine(query ? `${path}?${query}` : path);
+    const logRequest = `${escapeLogLine(method)} ${logPath}`;
+    const logId = escapeLogLine(requestId);
+    function reportFailure(error) {
+      if (signal.aborted) return;
+      const message = error?.message ?? String(error);
+      logger?.warn(`[dc] ${logRequest} requestId=${logId} → error: ${escapeLogLine(message)}`);
+      send(channel, { type: "response-error", requestId, error: message });
+    }
     const bodyInfo =
       body != null && typeof body === "string" && body.length > 0
         ? ` body=${body.length} bytes${viaChunks ? " (chunked)" : ""}`
         : "";
-    log(`[dc] ${method} ${path}${queryInfo}${bodyInfo}`);
+    logger?.info(`[dc] ${logRequest}${bodyInfo}`);
 
     let response;
     // [net-debug] TEMPORARY: time spent in the local fetch (waiting for the
@@ -1283,7 +1295,7 @@ export function createDataChannelHandler({
       typeof requestId === "string";
     const fetchStartedAtMonotonic = traceSessionResponse ? performance.now() : null;
     if (traceSessionResponse) {
-      log(`[forecast-http] stage=local-fetch-start requestId=${requestId} ` +
+      logger?.info(`[forecast-http] stage=local-fetch-start requestId=${logId} ` +
         `atMs=${fetchStartedAtMonotonic.toFixed(3)}`);
     }
     try {
@@ -1302,20 +1314,18 @@ export function createDataChannelHandler({
         send(channel, { type: "response-error", requestId, error: fetchError.message });
         return;
       }
-      if (signal.aborted) return;
-      log(`[dc] ${method} ${path}${queryInfo} → error: ${fetchError?.message ?? String(fetchError)}`);
-      send(channel, { type: "response-error", requestId, error: fetchError?.message ?? String(fetchError) });
+      reportFailure(fetchError);
       return;
     }
     if (traceSessionResponse) {
       const headersAt = performance.now();
-      log(`[forecast-http] stage=local-fetch-headers requestId=${requestId} ` +
+      logger?.info(`[forecast-http] stage=local-fetch-headers requestId=${logId} ` +
         `atMs=${headersAt.toFixed(3)} elapsedMs=${(headersAt - fetchStartedAtMonotonic).toFixed(3)} ` +
         `status=${response.status}`);
     }
 
     if (response.status !== 200 && response.status !== 206) {
-      log(`[dc] ${method} ${path}${queryInfo} → ${response.status}`);
+      logger?.info(`[dc] ${logRequest} → ${response.status}`);
     }
 
     /** @type {Record<string, string>} */
@@ -1324,15 +1334,16 @@ export function createDataChannelHandler({
       responseHeaders[name] = value;
     }
 
-    send(channel, { type: "response-start", requestId, status: response.status, headers: responseHeaders });
-
-    if (!response.body) {
-      sendChunk(channel, requestId, null, true);
-      return;
-    }
-
-    const reader = response.body.getReader();
+    let reader;
     try {
+      if (signal.aborted) return;
+      // The response header and each binary frame belong to the same transfer.
+      channel.sendMessage(JSON.stringify({ type: "response-start", requestId, status: response.status, headers: responseHeaders }));
+      if (!response.body) {
+        sendChunk(channel, requestId, null, true);
+        return;
+      }
+      reader = response.body.getReader();
       // [net-debug] TEMPORARY: measure transfer size/time and channel buffering.
       // fetchMs = time waiting for the route (incl. ffmpeg segment finalization).
       // ttfbMs  = time from body-read start to the first chunk with data (loopback).
@@ -1351,7 +1362,6 @@ export function createDataChannelHandler({
       let sendMs2 = 0;
       let drainMs = 0;
       const body = bodySender((bytes) => sendChunk(channel, requestId, bytes, false), sendChunkBytes);
-      resetEventLoopDelay();
       while (true) {
         if (signal.aborted) return;
         const readStartedAt = performance.now();
@@ -1364,24 +1374,19 @@ export function createDataChannelHandler({
           const elapsedMs = Date.now() - sendStartedAt;
           let bufferedNow = 0;
           try { bufferedNow = typeof channel.bufferedAmount === "function" ? channel.bufferedAmount() : 0; } catch { /* ignore */ }
-          const loop = eventLoopDelay();
           const mbps = elapsedMs > 0 ? (totalBytes * 8) / (elapsedMs * 1000) : 0;
-          log(
+          logger?.info(
             // The request's own id, so the page's line for the same answer can
             // be read beside this one without comparing two machines' clocks.
-            `[net-debug] sent ${path}${queryInfo} requestId=${requestId} bytes=${totalBytes} fetchMs=${fetchMs} ` +
+            `[net-debug] sent ${logPath} requestId=${logId} bytes=${totalBytes} fetchMs=${fetchMs} ` +
               `ttfbMs=${firstByteMs} sendMs=${elapsedMs} chunks=${chunks} ` +
               // The size of one message, so a reading can be attributed to the
               // size it was taken at rather than to the run it came from.
               `msgBytes=${sendChunkBytes > 0 ? sendChunkBytes : "asread"} ` +
               `maxBuffered=${maxBuffered} bufferedAtEnd=${bufferedNow} ` +
               // Where the time went: reading the body from the local route,
-              // handing chunks to the channel, or waiting for its queue. Plus
-              // the event-loop delay over the same window — a large max here
-              // means the transfer was blocked by synchronous work, not by the
-              // network, and the three figures above will all look inflated.
+              // handing chunks to the channel, or waiting for its queue.
               `readMs=${readMs.toFixed(0)} chanMs=${sendMs2.toFixed(0)} drainMs=${drainMs.toFixed(0)} ` +
-              `loopMean=${loop.meanMs.toFixed(1)} loopP99=${loop.p99Ms.toFixed(1)} loopMax=${loop.maxMs.toFixed(1)} ` +
               `rate=${mbps.toFixed(1)}Mbps`
           );
           break;
@@ -1403,25 +1408,19 @@ export function createDataChannelHandler({
         drainMs += performance.now() - drainStepAt;
       }
     } catch (error) {
+      reportFailure(error);
+      // A failed send leaves the loopback body unread. Release the producer
+      // even when failure happened before acquiring the reader.
       if (!signal.aborted) {
-        send(channel, { type: "response-error", requestId, error: error?.message ?? String(error) });
+        const body = reader ?? response.body;
+        await body?.cancel?.().catch(() => {});
       }
     } finally {
-      if (signal.aborted) await reader.cancel().catch(() => {});
-      reader.releaseLock();
+      if (signal.aborted) await reader?.cancel().catch(() => {});
+      reader?.releaseLock();
     }
   }
 
-  /**
-   * Send a response body frame as a BINARY data-channel message.
-   * Layout: [flags(1)][idLen(1)][requestId(ASCII)][payload].
-   *
-   * @param {DataChannel}            channel
-   * @param {string}                 requestId
-   * @param {Uint8Array | null}      bytes - Body bytes, or null/empty for the done frame.
-   * @param {boolean}                done
-   * @returns {void}
-   */
   /**
    * The request id as bytes, prepared once per request rather than per chunk.
    *
@@ -1445,13 +1444,22 @@ export function createDataChannelHandler({
     return bytes;
   }
 
+  /**
+   * Send a response body frame as a BINARY data-channel message.
+   * Layout: [flags(1)][idLen(1)][requestId(ASCII)][payload].
+   *
+   * @param {DataChannel}            channel
+   * @param {string}                 requestId
+   * @param {Uint8Array | null}      bytes - Body bytes, or null/empty for the done frame.
+   * @param {boolean}                done
+   * @returns {void}
+   */
   function sendChunk(channel, requestId, bytes, done) {
-    try {
-      const frame = encodeFrame(requestIdBytes(requestId), bytes, done);
-      channel.sendMessageBinary(frame);
-    } catch {
-      // Channel closed between check and send — safe to ignore.
-    }
+    const frame = encodeFrame(requestIdBytes(requestId), bytes, done);
+    // libdatachannel returns false both for queuing a frame and for rejecting
+    // it after transport disconnection. Read queue and transport state
+    // separately, and let the request report native exceptions.
+    channel.sendMessageBinary(frame);
   }
 
   /**
@@ -1497,7 +1505,7 @@ export function createDataChannelHandler({
    * already buffered was started that much later (r46, torrent-tv/meta#178).
    * usrsctp's own buffer keeps the wire busy while this loop is away; whether
    * it is deep enough for the rate and this thread's pauses is read from the
-   * `sent` line's rate and event-loop figures, not assumed.
+   * `sent` line's rate and drain time alongside host loop-delay readings.
    *
    * Cancellation ends the wait at once; elapsed time alone never resumes
    * sending, so a wedged channel does not grow a queue (399 MB, field
@@ -1544,19 +1552,20 @@ export function createDataChannelHandler({
 
   /**
    * Serialise `message` to JSON and send it over the data channel.
-   * Errors are silently swallowed — the channel may have closed between
-   * the open check and the actual send.
+   * Best-effort sends can ignore errors from a channel closing after the
+   * open check. Callers that report active-channel failures receive the error.
    *
    * @param {DataChannel} channel
    * @param {object}      message
+   * @param {(error: unknown) => void} [onError]
    * @returns {void}
    */
-  function send(channel, message) {
+  function send(channel, message, onError) {
     try {
       const text = JSON.stringify(message);
       channel.sendMessage(text);
-    } catch {
-      // Channel closed between check and send — safe to ignore.
+    } catch (error) {
+      onError?.(error);
     }
   }
 

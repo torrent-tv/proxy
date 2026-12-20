@@ -14,6 +14,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until } from "./helpers/wait.js";
 
 /**
@@ -66,7 +67,7 @@ test("a move opens a second connection and answers each request where it arrived
     proxyId: "p1",
     token: "t",
     baseUrl: "http://192.168.1.5:9090",
-    onLog: (line) => lines.push(line),
+    ...tunnelLogOptions(lines),
     onCanServeRequest: () => ({ copy: [1080], transcode: [] }),
     // The proxy's WebRTC manager answers an offer through `sendSignal`.
     onSignal: (sessionId) => { client.sendSignal(sessionId, { type: "answer", sdp: "x" }); },
@@ -117,7 +118,6 @@ test("the first connection carries no display name and keeps the other identifyi
     proxyId: "p1",
     token: "t",
     baseUrl: "http://192.168.1.5:9090",
-    onLog: () => {},
     connectionLifetimeMs: 60_000
   });
   t.after(async () => {
@@ -143,7 +143,6 @@ test("the connection opened after server-moving carries no display name either",
     proxyId: "p1",
     token: "t",
     baseUrl: "http://192.168.1.5:9090",
-    onLog: () => {},
     connectionLifetimeMs: 60_000
   });
   t.after(async () => {
@@ -169,7 +168,7 @@ test("a move whose new connection is refused keeps the old one carrying the tunn
     serverUrl: registry.url,
     proxyId: "p2",
     token: "t",
-    onLog: (line) => lines.push(line),
+    ...tunnelLogOptions(lines),
     connectionLifetimeMs: 60_000
   });
   t.after(async () => {
@@ -212,7 +211,7 @@ test("a proxy that is stopping says so, not that a replacement carries its tunne
   /** @type {string[]} */
   const lines = [];
   const client = createTunnelClient({ serverUrl: registry.url, proxyId: "p1", token: "t",
-    onLog: (line) => lines.push(line), connectionLifetimeMs: 60_000 });
+    ...tunnelLogOptions(lines), connectionLifetimeMs: 60_000 });
   t.after(() => registry.close());
   client.connect();
   await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the connection");

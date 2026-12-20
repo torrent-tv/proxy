@@ -95,7 +95,7 @@ export class LocalObservations {
   /** @type {string} */
   #filePath;
 
-  /** @type {{ info: (m: string) => void, warn: (m: string) => void }} */
+  /** @type {import("../../utils/logger.js").ProxyLogger | null} */
   #logger;
   /** @type {(filePath: string, value: unknown) => void} */
   #writeJson;
@@ -116,7 +116,7 @@ export class LocalObservations {
    *   them for this process only.
    * @param {(filePath: string, value: unknown) => void} [params.writeJson] - How
    *   the file is saved; throws on failure. The atomic writer is handed in.
-   * @param {{ info: (m: string) => void, warn: (m: string) => void }} [params.logger]
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    * @param {() => number} [params.now]
    */
   constructor({ fingerprint, filePath, writeJson = writeInPlace, logger = null, now = Date.now }) {
@@ -125,7 +125,7 @@ export class LocalObservations {
     }
     this.#fingerprint = fingerprint;
     this.#filePath = typeof filePath === "string" ? filePath : "";
-    this.#logger = logger ?? { info: () => {}, warn: () => {} };
+    this.#logger = logger;
     this.#writeJson = writeJson;
     this.#now = now;
   }
@@ -187,7 +187,7 @@ export class LocalObservations {
       return; // no file yet, or unreadable: nothing is known, which is the base case
     }
     if (raw?.version !== FILE_VERSION || !raw.entries || typeof raw.entries !== "object") {
-      this.#logger.info(`local observations: ${this.#filePath} is of another shape; starting afresh`);
+      this.#logger?.info(`local observations: ${this.#filePath} is of another shape; starting afresh`);
       return;
     }
     const allowed = new Set(currentConfigurations);
@@ -208,7 +208,7 @@ export class LocalObservations {
         kept += 1;
       }
     }
-    this.#logger.info(
+    this.#logger?.info(
       `local observations: ${kept} key(s) kept from ${this.#filePath}` +
       (dropped > 0 ? `, ${dropped} dropped because they were seen on a configuration this host no longer has` : "")
     );
@@ -388,7 +388,7 @@ export class LocalObservations {
       this.#writeJson(this.#filePath, { version: FILE_VERSION, entries: this.#entries });
     } catch (error) {
       // A read-only install keeps what it learned for this process only.
-      this.#logger.warn(
+      this.#logger?.warn(
         `local observations: could not write ${this.#filePath} (${error instanceof Error ? error.message : String(error)})`
       );
     }

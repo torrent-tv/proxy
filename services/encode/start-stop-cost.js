@@ -49,7 +49,7 @@ const GIVE_UP_AFTER_MS = 30_000;
  * @param {import("./Encoder.js").Encoder} params.encoder - The encoder this
  *   proxy has chosen, so the reading is of the thing that will actually run.
  * @param {number} [params.segmentDurationSec]
- * @param {{ info: Function, warn: Function }} [params.logger]
+ * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
  * @param {() => number} [params.now]
  * @returns {Promise<{ firstByteWaitSec: number, killCostSec: number } | null>}
  *   Null where nothing could be measured, which is said rather than passed off
@@ -63,7 +63,6 @@ export async function measureStartAndStop({
   now = Date.now,
   startupProcesses
 }) {
-  const log = logger ?? { info: () => {}, warn: () => {} };
   const signal = startupProcesses?.signal;
   signal?.throwIfAborted();
   const dir = mkdtempSync(path.join(os.tmpdir(), "tt-startstop-"));
@@ -138,7 +137,7 @@ export async function measureStartAndStop({
       } catch {
         // Already gone.
       }
-      log.warn("hwaccel: a start could not be measured; the plan is told so rather than told zero");
+      logger?.warn("hwaccel: a start could not be measured; the plan is told so rather than told zero");
       return null;
     }
 
@@ -167,7 +166,7 @@ export async function measureStartAndStop({
     signal?.throwIfAborted();
     const firstByteWaitSec = firstPiece / 1000;
     const killCostSec = died === null ? 0 : died / 1000;
-    log.info(
+    logger?.info(
       `hwaccel: a start costs ${firstByteWaitSec.toFixed(2)}s to a first piece and ` +
       `a stop ${killCostSec.toFixed(2)}s on this host — measured before any viewer, ` +
       "because a plan told zero reads it as free and moves an encoder for nothing"
@@ -175,7 +174,7 @@ export async function measureStartAndStop({
     return { firstByteWaitSec, killCostSec };
   } catch (error) {
     signal?.throwIfAborted();
-    log.warn(
+    logger?.warn(
       `hwaccel: a start and a stop could not be measured: ` +
       `${error instanceof Error ? error.message : String(error)}`
     );

@@ -51,7 +51,7 @@ function namesSection(output) {
  * @param {{ source: string, binary: string }[]} options.candidates
  * @param {(binary: string, args: string[]) => Promise<{ status: number | null, stdout: string, stderr: string }>} options.run
  *   Rejects when the process cannot be started.
- * @param {{ error: (line: string) => void }} options.logger
+ * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {AbortSignal} [options.signal] Stops probing the remaining candidates.
  * @returns {Promise<{ source: string, binary: string, version: string }>}
  * @throws {FfprobeUnavailableError} After one `error` line, when no candidate qualifies.

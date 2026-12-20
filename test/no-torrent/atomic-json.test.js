@@ -129,7 +129,7 @@ test("a save interrupted before the rename leaves the previous local-observation
   const dir = tempDir(t);
   const filePath = path.join(dir, "local-observations.json");
   const warnings = [];
-  const logger = { info: () => {}, warn: (line) => warnings.push(line) };
+  const logger = { info() {}, warn: (line) => warnings.push(line), error() {} };
 
   const first = new LocalObservations({ fingerprint: FINGERPRINT, filePath, logger, writeJson: (file, value) => writeJsonAtomic(file, value) });
   first.load([]);

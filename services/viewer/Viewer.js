@@ -91,7 +91,7 @@ function browserCaptureOf(report, sessionId) {
  * before it (the session create, the playlists, the first link probes) are in no
  * other line.
  *
- * @param {(line: string) => void} log
+ * @param {import("../../utils/logger.js").ProxyLogger | undefined} logger
  * @param {string} sessionId
  * @param {string} consumerId
  * @param {{ epoch: string, open: Set<string>, closed: Set<string> } | null} before - The ids the
@@ -99,16 +99,16 @@ function browserCaptureOf(report, sessionId) {
  * @param {{ epoch: string, open: object[], closed: object[] }} current
  * @returns {{ epoch: string, open: Set<string>, closed: Set<string> }} What is said now: the next report's `before`.
  */
-function sayRequestDemandEdges(log, sessionId, consumerId, before, current) {
+function sayRequestDemandEdges(logger, sessionId, consumerId, before, current) {
   const earlier = before?.epoch === current.epoch ? before : null;
   const wasOpen = earlier?.open ?? new Set();
   const wasClosed = earlier?.closed ?? new Set();
   const prefix = `request demand ${sessionId} consumer=${consumerId}:`;
   for (const { id, releasedAgeMs } of current.open) {
-    if (!wasOpen.has(id) && !wasClosed.has(id)) log(`${prefix} opened ${id} releasedAgeMs=${releasedAgeMs}`);
+    if (!wasOpen.has(id) && !wasClosed.has(id)) logger?.info(`${prefix} opened ${id} releasedAgeMs=${releasedAgeMs}`);
   }
   for (const { id, outcome, receivedBytes, closedAgeMs } of current.closed) {
-    if (!wasClosed.has(id)) log(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes} closedAgeMs=${closedAgeMs}`);
+    if (!wasClosed.has(id)) logger?.info(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes} closedAgeMs=${closedAgeMs}`);
   }
   return { epoch: current.epoch, open: new Set(current.open.map(({ id }) => id)),
     closed: new Set(current.closed.map(({ id }) => id)) };
@@ -226,7 +226,7 @@ export const ACCEPT_WINDOW_MS = 30_000;
 
 export class Viewer {
   /** Where the viewer writes what it sees of the page's requests; passed in, as this layer imports nothing above itself. */
-  #log;
+  #logger;
 
   /**
    * The ids the last used report's request demand said and its epoch, apart from the stored report: clearing
@@ -255,12 +255,12 @@ export class Viewer {
    * @param {number} [now] - When they arrived. Presence starts here, so a
    *   viewer counts as watching from the instant they are known.
    * @param {object} [params]
-   * @param {(line: string) => void} [params.log] - Takes one log line. Without it nothing is written.
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger] - Takes one log line. Without it nothing is written.
    * @param {(viewer: Viewer) => void} [params.onLeftWaiting] - Called once when a report takes the viewer out of
    *   the phase in which the start forecast is needed: it plays, or has paused.
    */
-  constructor(id, now = Date.now(), { log, onLeftWaiting } = {}) {
-    this.#log = typeof log === "function" ? log : () => {};
+  constructor(id, now = Date.now(), { logger, onLeftWaiting } = {}) {
+    this.#logger = logger;
     this.#onLeftWaiting = typeof onLeftWaiting === "function" ? onLeftWaiting : () => {};
     this.id = String(id ?? "");
     /**
@@ -797,13 +797,13 @@ export class Viewer {
       at: now
     };
     if (useCapture && requestDemand?.available === true) {
-      this.#demandSaid = sayRequestDemandEdges(this.#log, appendSessionId, this.id, this.#demandSaid, requestDemand);
+      this.#demandSaid = sayRequestDemandEdges(this.#logger, appendSessionId, this.id, this.#demandSaid, requestDemand);
     }
     // A report the proxy does not use is said once when it turns from used to dropped or its reason changes,
     // so a forecast without demand is not left to read as a page that sent none.
     if (useCapture && droppedReason !== this.#droppedReason) {
       this.#droppedReason = droppedReason;
-      if (droppedReason !== null) this.#log(`request demand ${appendSessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
+      if (droppedReason !== null) this.#logger?.info(`request demand ${appendSessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
     }
     // Where the picture is now. A report states a place the viewer has played
     // to, not a place they moved to: their buffer's history stands.

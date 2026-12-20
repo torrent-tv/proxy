@@ -14,8 +14,7 @@ export class EncodeInputResolution {
   #declaredTracks;
   #known;
   #outputs;
-  #log;
-  #warn;
+  #logger;
   #now;
 
   /**
@@ -28,11 +27,10 @@ export class EncodeInputResolution {
    * @param {(sourceKey: string, fileIndex: number) => object[] | undefined} ports.declaredTracks
    * @param {(sourceKey: string, fileIndex: number) => object | null | undefined} ports.known
    * @param {() => Iterable<object>} ports.outputs the output catalog's values
-   * @param {(line: string) => void} ports.log
-   * @param {(line: string) => void} ports.warn
+   * @param {import("../../utils/logger.js").ProxyLogger} [ports.logger]
    * @param {() => number} [ports.now]
    */
-  constructor({ paramsFor, sourceRanges, selectTracks, readingInterval, trackFor, declaredTracks, known, outputs, log, warn, now = Date.now }) {
+  constructor({ paramsFor, sourceRanges, selectTracks, readingInterval, trackFor, declaredTracks, known, outputs, logger, now = Date.now }) {
     this.#paramsFor = paramsFor;
     this.#sourceRanges = sourceRanges;
     this.#selectTracks = selectTracks;
@@ -41,8 +39,7 @@ export class EncodeInputResolution {
     this.#declaredTracks = declaredTracks;
     this.#known = known;
     this.#outputs = outputs;
-    this.#log = log;
-    this.#warn = warn;
+    this.#logger = logger;
     this.#now = now;
   }
 
@@ -146,11 +143,11 @@ export class EncodeInputResolution {
       const startedAt = this.#now();
       const releaseInput = input.retain?.();
       void container.learnPackets({ from: source.input.from, to: source.input.to, trackIds: [...sounds] }, read, holdsUntil).then(learned =>
-        this.#log(`encode input #${from}..#${to} of ${output.outputKey}: soundtrack packets of track(s) ${[...sounds].join(",")} ` +
+        this.#logger?.info(`encode input #${from}..#${to} of ${output.outputKey}: soundtrack packets of track(s) ${[...sounds].join(",")} ` +
           `over ${source.input.from.toFixed(3)}-${source.input.to.toFixed(3)}s ` +
           (learned === "walked" ? "walked" : `not all walked (${learned === "memory" ? "memory refused" : "the copy does not hold the rest"})`) +
           ` from its copy in ${this.#now() - startedAt}ms`),
-      error => this.#warn(`encode input #${from}..#${to} of ${output.outputKey}: walking the soundtrack from its copy failed: ${error?.message ?? error}`))
+      error => this.#logger?.warn(`encode input #${from}..#${to} of ${output.outputKey}: walking the soundtrack from its copy failed: ${error?.message ?? error}`))
         .finally(() => releaseInput?.());
     }
   }

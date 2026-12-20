@@ -14,13 +14,13 @@
  * @param {{ viewersChanged(): Promise<unknown> }} graph.downloadMaps
  * @param {() => { refresh(): unknown }} graph.preparation   - read when a change comes, never at the call
  * @param {() => void} graph.onStateChanged
- * @param {(line: string) => void} graph.warn
+ * @param {import("../../utils/logger.js").ProxyLogger} graph.logger
  * @returns {object} what `adoptSegmentsLeftBehind` returned
  */
-export function startPlayback({ outputParts, downloadMaps, preparation, onStateChanged, warn }) {
+export function startPlayback({ outputParts, downloadMaps, preparation, onStateChanged, logger }) {
   outputParts.viewerChanges.on("change", () => {
     void preparation().refresh();
-    void downloadMaps.viewersChanged().catch(error => warn(`download maps after a viewer change: ${error.message}`));
+    void downloadMaps.viewersChanged().catch(error => logger.warn(`download maps after a viewer change: ${error.message}`));
     onStateChanged();
   });
   // What the last life of this process left on the disk. The kernel kills this

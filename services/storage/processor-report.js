@@ -278,7 +278,7 @@ function middleAndScatter(values) {
  * is true.
  *
  * @param {object} params
- * @param {(line: string) => void} params.log
+ * @param {import("../../utils/logger.js").ProxyLogger} params.logger
  * @param {() => Array<{ pid: number, label: string, film: number | null }>} params.ffmpegRuns - The encoders running now, with the film each has made.
  * @param {() => boolean} [params.detailed]
  * @param {(seconds: Map<number, { label: string, cores: number, speed: number | null }>) => void} [params.onRunSeconds] -
@@ -288,7 +288,7 @@ function middleAndScatter(values) {
  * @param {number} [params.sayEveryMs]
  * @returns {{ stop: () => void }}
  */
-export function startProcessorReport({ log, ffmpegRuns, detailed = () => false, onRunSeconds = () => {}, everyMs = 1000, sayEveryMs = 60_000 }) {
+export function startProcessorReport({ logger, ffmpegRuns, detailed = () => false, onRunSeconds = () => {}, everyMs = 1000, sayEveryMs = 60_000 }) {
   let previous = null;
   let series = [];
   /** @type {Map<number, { label: string, cores: number[], speed: number[] }>} */
@@ -309,7 +309,7 @@ export function startProcessorReport({ log, ffmpegRuns, detailed = () => false, 
       try {
         onRunSeconds(perRun);
       } catch (error) {
-        log(`processor: run seconds not handled: ${error instanceof Error ? error.message : String(error)}`);
+        logger?.warn(`processor: run seconds not handled: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     if (!shares) return;
@@ -320,11 +320,11 @@ export function startProcessorReport({ log, ffmpegRuns, detailed = () => false, 
       if (second.speed !== null) kept.speed.push(second.speed);
       runSeries.set(pid, kept);
     }
-    if (detailed()) log(`processor: ${describeShares([shares])}`);
+    if (detailed()) logger?.info(`processor: ${describeShares([shares])}`);
     if (now.at - since >= sayEveryMs) {
-      log(`processor: ${describeShares(series)}`);
+      logger?.info(`processor: ${describeShares(series)}`);
       const perRunLine = describeRuns(runSeries);
-      if (perRunLine) log(`processor: per run, by second: ${perRunLine}`);
+      if (perRunLine) logger?.info(`processor: per run, by second: ${perRunLine}`);
       series = [];
       runSeries = new Map();
       since = now.at;

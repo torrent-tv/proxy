@@ -28,6 +28,7 @@ import { SegmentStore } from "../../services/storage/segment-store/SegmentStore.
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { encoderCaptureOf } from "../../services/server/ViewerRequests.js";
 import { pastTheArgumentLimit } from "./helpers/argument-limit.js";
+import { recordingLogger } from "./helpers/logger.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
@@ -172,7 +173,7 @@ const SEGMENT_STORE_KEY = "torrent:abc:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
  */
 function storeHoldingNumbers(t, numbers, unproven) {
   const root = mkdtempSync(path.join(os.tmpdir(), "growing-lists-"));
-  const store = new SegmentStore({ root, logger: { info() {}, warn() {} } });
+  const store = new SegmentStore({ root, logger: recordingLogger() });
   t.after(() => { store.dropAll("the check is over"); rmSync(root, { recursive: true, force: true }); });
   store.useFormat(SEGMENT_STORE_KEY, fmp4Format);
   store.directoryFor(SEGMENT_STORE_KEY);
@@ -259,7 +260,7 @@ test("a period of more publications than the argument limit reports the largest 
   { timeout: 30_000 }, async () => {
     const lines = [];
     const clock = { at: 0 };
-    const maps = new DownloadMaps({ log: line => lines.push(line), now: () => clock.at, publish: () => ({ appliedMs: 12 }) });
+    const maps = new DownloadMaps({ logger: recordingLogger(line => lines.push(line)), now: () => clock.at, publish: () => ({ appliedMs: 12 }) });
     const publications = pastTheArgumentLimit();
     const biggest = 9;
     // Every map is another map (its bytes move), three zones each, but one of nine: the largest of a period is that one.
@@ -280,7 +281,7 @@ test("a period of more publications than the argument limit reports the largest 
 test("a period of few publications reports the largest map in its line", async () => {
   const lines = [];
   const clock = { at: 0 };
-  const maps = new DownloadMaps({ log: line => lines.push(line), now: () => clock.at, publish: () => ({ appliedMs: 12 }) });
+  const maps = new DownloadMaps({ logger: recordingLogger(line => lines.push(line)), now: () => clock.at, publish: () => ({ appliedMs: 12 }) });
   const zones = (place, count) => Array.from({ length: count }, (_, zone) => ({ byteStart: place * 100 + zone * 10,
     byteEnd: place * 100 + zone * 10 + 9, priority: 100, deadlineAt: 1_000 }));
   await maps.native({ sourceKey: "source", fileIndex: 0, zones: zones(0, 3) });
@@ -293,7 +294,7 @@ test("a period of few publications reports the largest map in its line", async (
 test("a period whose applied times are all below zero, the clock having stepped back, reports the largest of them", async () => {
   const lines = [];
   const clock = { at: 0 };
-  const maps = new DownloadMaps({ log: line => lines.push(line), now: () => clock.at, publish: () => ({ appliedMs: -4 }) });
+  const maps = new DownloadMaps({ logger: recordingLogger(line => lines.push(line)), now: () => clock.at, publish: () => ({ appliedMs: -4 }) });
   await maps.native({ sourceKey: "source", fileIndex: 0, zones: [{ byteStart: 0, byteEnd: 9, priority: 100, deadlineAt: 1_000 }] });
   await maps.native({ sourceKey: "source", fileIndex: 0, zones: [{ byteStart: 10, byteEnd: 19, priority: 100, deadlineAt: 1_000 }] });
   clock.at = 60_000;
@@ -304,7 +305,7 @@ test("a period whose applied times are all below zero, the clock having stepped 
 test("a period in which no map was applied says n/a for the applied figures", async () => {
   const lines = [];
   const clock = { at: 0 };
-  const maps = new DownloadMaps({ log: line => lines.push(line), now: () => clock.at, publish: () => ({}) });
+  const maps = new DownloadMaps({ logger: recordingLogger(line => lines.push(line)), now: () => clock.at, publish: () => ({}) });
   await maps.native({ sourceKey: "source", fileIndex: 0, zones: [{ byteStart: 0, byteEnd: 9, priority: 100, deadlineAt: 1_000 }] });
   clock.at = 60_000;
   await maps.native({ sourceKey: "source", fileIndex: 0, zones: [{ byteStart: 10, byteEnd: 19, priority: 100, deadlineAt: 1_000 }] });

@@ -10,7 +10,7 @@ export class DownloadMaps {
   #publish;
   #resolvePlayback;
   #nextEpoch = 0;
-  #log;
+  #logger;
   #now;
   /**
    * Milliseconds on the clock both threads read the same way, to the
@@ -28,7 +28,7 @@ export class DownloadMaps {
    */
   #fileWanted;
 
-  constructor({ publish, resolvePlayback = async map => map.zones, log = null, now = Date.now,
+  constructor({ publish, resolvePlayback = async map => map.zones, logger, now = Date.now,
     clock = () => performance.timeOrigin + performance.now(), pack = zones => zones, observeWait = null,
     fileWanted = () => true }) {
     if (typeof publish !== "function") throw new TypeError("Download map publication is required.");
@@ -36,7 +36,7 @@ export class DownloadMaps {
     this.#resolvePlayback = resolvePlayback;
     this.#pack = pack;
     this.#fileWanted = fileWanted;
-    this.#log = typeof log === "function" ? log : null;
+    this.#logger = logger;
     this.#now = now;
     this.#clock = clock;
     this.#observeWait = typeof observeWait === "function" ? observeWait : null;
@@ -303,7 +303,7 @@ export class DownloadMaps {
     const wanted = this.#fileWanted(file.sourceKey, file.fileIndex) === true;
     const own = [...file.metadata].filter(([, metadata]) => metadata.owner === "file").map(([statement]) => statement);
     if (own.length && wanted !== file.ownReadsWanted && (file.ownReadsWanted !== undefined || !wanted)) {
-      this.#log?.(`download map ${file.sourceKey}:${file.fileIndex}: ${own.length} read(s) of the file itself ` +
+      this.#logger?.info(`download map ${file.sourceKey}:${file.fileIndex}: ${own.length} read(s) of the file itself ` +
         `${wanted ? "stated again — a viewer holds the file" : "withheld — no present viewer holds the file"} [${own.join(", ")}]`);
     }
     file.ownReadsWanted = wanted;
@@ -467,9 +467,9 @@ export class DownloadMaps {
   #report(file) {
     const stats = file.stats;
     const now = this.#now();
-    if (!this.#log || !stats || now - stats.since < REPORT_EVERY_MS) return;
+    if (!this.#logger || !stats || now - stats.since < REPORT_EVERY_MS) return;
     const total = values => Math.round(values.reduce((sum, value) => sum + value, 0));
-    this.#log(`download map ${file.sourceKey.slice(0, 48)}:${file.fileIndex}: ${stats.sent} sent and ` +
+    this.#logger.info(`download map ${file.sourceKey.slice(0, 48)}:${file.fileIndex}: ${stats.sent} sent and ` +
       `${stats.unchanged} unchanged not sent in ${((now - stats.since) / 1000).toFixed(1)}s; ` +
       `zones median ${middle(stats.zones)} max ${largest(stats.zones)}; ` +
       `delivered median ${middle(stats.deliveredMs)}ms max ${largest(stats.deliveredMs)}ms (${total(stats.deliveredMs)}ms in all), ` +

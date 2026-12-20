@@ -4,6 +4,7 @@ import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
 
 import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { coalescedZones } from "../../services/torrent/map-zones.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 test("a missing allocation cannot withdraw bytes still needed by the same statement", async () => {
   let published;
@@ -462,7 +463,7 @@ test("a publication that failed is sent again by the same map", async () => {
 test("what the publications of a file cost is said once a minute", async () => {
   const lines = [];
   const clock = { at: 0 };
-  const maps = new DownloadMaps({ log: line => lines.push(line), now: () => clock.at, publish: () => {
+  const maps = new DownloadMaps({ logger: recordingLogger(line => lines.push(line)), now: () => clock.at, publish: () => {
     clock.at += 30;
     return { appliedMs: 12 };
   } });
@@ -755,7 +756,7 @@ test("a file's own read is published only while a present viewer holds the file"
   const lines = [];
   const maps = new DownloadMaps({
     publish: map => { published.set(map.sourceKey, map); },
-    log: line => lines.push(line),
+    logger: recordingLogger(line => lines.push(line)),
     fileWanted: (sourceKey, fileIndex) => (holders.get(sourceKey) ?? []).includes(fileIndex)
   });
   const header = { sourceKey: "dead", fileIndex: 0, statement: "tracks", owner: "file",
@@ -802,7 +803,7 @@ test("withholding a file's own reads is said once, whichever publication meets i
   // viewer change that followed found nothing changed and said nothing.
   let held = true;
   const lines = [];
-  const maps = new DownloadMaps({ publish() {}, log: line => lines.push(line), fileWanted: () => held });
+  const maps = new DownloadMaps({ publish() {}, logger: recordingLogger(line => lines.push(line)), fileWanted: () => held });
   await maps.metadata({ sourceKey: "s", fileIndex: 0, statement: "tracks", owner: "file",
     result: { kind: "needs-ranges", ranges: [[0, 15]] } });
   await maps.metadata({ sourceKey: "s", fileIndex: 0, statement: "packets:prepare", scope: "preparation",

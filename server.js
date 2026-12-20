@@ -185,7 +185,7 @@ export async function startProxyServer({
   app.addHook("onRequest", async (_req, reply) => {
     reply.header("Access-Control-Allow-Private-Network", "true");
   });
-  installForwardedResponseLog(app, { log: line => logger.info(line), warn: line => logger.warn(line) });
+  installForwardedResponseLog(app, { logger });
 
   const selectedPort = strictPort ? port : await getPort({
     port: buildPortCandidates(port)
@@ -308,8 +308,7 @@ export async function startProxyServer({
     paramsFor: request => mediaParams.paramsFor(request),
     wantedSeconds: (sourceKey, fileIndex) => viewerStartsOn(outputParts.priority?.mapFor(sourceKey, fileIndex)),
     publish: entry => onSubtitleCues?.(entry),
-    log: line => logger.info(line),
-    warn: line => logger.warn(line)
+    logger
   });
   // WHAT A FILE STATES ABOUT ITSELF IS READ HERE, ON THIS THREAD.
   //
@@ -369,7 +368,7 @@ export async function startProxyServer({
       refresh: (...a) => downloadMaps.refresh(...a) },
     learnKeyframes: (params, table) => keyframeTables.learn(params, table),
     formatOf: (sourceKey, fileIndex) => containerOrchestrator.known(sourceKey, fileIndex)?.formatName ?? "unrecognised",
-    warn: line => logger.warn(line)
+    logger
   });
   const keyframeTables = new KeyframeTables({
     // Read by the same container that answers the track table and the media
@@ -399,7 +398,7 @@ export async function startProxyServer({
     declaredTracks: (sourceKey, fileIndex) => containerOrchestrator.tracks.get(`${sourceKey}:${fileIndex}`),
     known: (sourceKey, fileIndex) => containerOrchestrator.known(sourceKey, fileIndex),
     outputs: () => outputs.values(), // lazy: the catalog of the graph built next
-    log: line => logger.info(line), warn: line => logger.warn(line)
+    logger
   });
   const outputParts = wireOutputs({
     onViewingAdvice,
@@ -509,8 +508,7 @@ export async function startProxyServer({
     noteSegmentInput: (...args) => segmentInputs.set(...args),
     refresh: (sourceKey, fileIndex) => downloadMaps.refresh(sourceKey, fileIndex),
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
-    log: line => logger.info(line),
-    warn: line => logger.warn(line)
+    logger
   });
   const downloadMaps = new DownloadMaps({
     // The ranges a picture reads at open are named again by every segment;
@@ -526,7 +524,7 @@ export async function startProxyServer({
     // (`coalescedZones`, torrent-tv/meta#178). The playback zones come packed
     // already from the projection; this packs them with the native ones.
     pack: (zones) => coalescedZones(zones),
-    log: (line) => logger.info(line),
+    logger,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     // A file's own reads are wanted while a present viewer has the file chosen
     // or on screen.
@@ -540,12 +538,12 @@ export async function startProxyServer({
   const startupProfile = startupCpuProfile({
     seconds: profileStartSeconds,
     dir: stateDir || "",
-    log: (line) => logger.info(line),
+    logger,
     mayKeep: (bytes) => diagnostics?.mayKeep?.({ what: "a CPU profile", bytes }) ?? true,
     torrentThread: (seconds) => torrentPool.cpuProfile?.(seconds) ?? Promise.resolve(null)
   });
   startProcessorReport({
-    log: (line) => logger.info(line),
+    logger,
     ffmpegRuns: () => [...outputs.values()]
       .flatMap((output) => encodeRuns.liveRunsOf(output).map((run) => ({
         pid: run.process?.pid,
@@ -564,8 +562,7 @@ export async function startProxyServer({
   // record that those encoders ended at all: it says what it found before it
   // decides anything, keeps the segments whose closure is proven, and removes
   // the one piece per output that was being written when the process died.
-  startPlayback({ outputParts, downloadMaps, preparation: () => sourcePreparation, onStateChanged,
-    warn: line => logger.warn(line) });
+  startPlayback({ outputParts, downloadMaps, preparation: () => sourcePreparation, onStateChanged, logger });
   const preparationReads = new PreparationReads({
     paramsFor: request => mediaParams.paramsFor(request),
     containers: containerOrchestrator,
@@ -729,7 +726,7 @@ export async function startProxyServer({
   );
   // What the opened file states about the work, and its cover: read only from
   // the edges of the file, which opening it fetches anyway (meta#139).
-  const workTagsReport = new WorkTagsReport({ log: line => logger.info(line) });
+  const workTagsReport = new WorkTagsReport({ logger });
   app.get("/api/sources/:sourceKey/files/:fileIndex/container-metadata", async (req, reply) =>
     handleApiSourceContainerMetadataGet(req, reply, {
       sourceRegistry,
@@ -763,8 +760,9 @@ export async function startProxyServer({
   // the proxy writes its log to a file, its console otherwise. See the route's
   // own file for why it is here and not only on the registry server.
   const clientLogs = logFile
-    ? createClientLogFiles(logFile)
-    : createClientLogConsole((message) => logger.info(message));
+    ? createClientLogFiles(logFile, { logger })
+    : createClientLogConsole(logger);
+  app.addHook("onClose", () => clientLogs.close());
   app.post("/api/client-logs", async (req, reply) =>
     handleApiClientLogsPost(req, reply, { clientLogs, viewerRequests })
   );
@@ -867,6 +865,7 @@ export async function startProxyServer({
   );
 
   app.addHook("onClose", async () => {
+    outputParts.hostLoad.stopLoopDelayMonitor();
     // Order matters: stop the ffmpeg readers (HLS sessions) before destroying
     // the torrents whose files they read from, then remove the torrent data.
     try {

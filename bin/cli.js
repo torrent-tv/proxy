@@ -466,7 +466,7 @@ async function startProxy() {
   void pruneCoreDumps(stateDir);
   // Same policy for the packet captures the send-queue witness writes.
   packetWitness = createPacketWitness({
-    log: (message) => logger.info(message),
+    logger,
     dir: stateDir,
     port: actualPort,
     // Evidence takes room from the product, so a capture is asked for rather
@@ -499,7 +499,7 @@ async function startProxy() {
   // positives, so it is a thing to switch on deliberately while watching, not
   // something that arms itself.
   usrsctpStateReader = options.usrsctpState === true
-    ? createUsrsctpStateReader({ log: (message) => logger.info(message) })
+    ? createUsrsctpStateReader({ logger })
     : null;
 
   // What this process holds, once a minute. The kernel killed the proxy on
@@ -511,7 +511,7 @@ async function startProxy() {
   // fill the card an addon host boots from, and neither limit was measured
   // before (roadmap item 2).
   startMemoryReport({
-    log: (message) => logger.info(message),
+    logger,
     // A snapshot weighs about what the heap weighs. Asked for, not taken.
     mayKeep: (bytes) => diagnostics.mayKeep({ what: "a heap snapshot", bytes }),
     // The other half of the piece-buffer question. Shared memory lives until
@@ -658,12 +658,12 @@ async function startProxy() {
         tunnelClient?.sendEndpoint(endpoint);
       }
     },
-    onLog: (message) => logger.info(message)
+    logger
   });
 
   dataChannelHandler = createDataChannelHandler({
     proxyPort: actualPort,
-    onLog: (message) => logger.info(message),
+    logger,
     // Who wants pushed subtitle cues for a file, by name. Late-bound like the
     // rest: the registry lives on the manager, built inside `startProxyServer`
     // with this handler already in hand. The transport gets opaque ids and
@@ -723,7 +723,7 @@ async function startProxy() {
     onDataChannel(sessionId, channel) {
       dataChannelHandler.handleChannel(sessionId, channel);
     },
-    onLog: (message) => logger.info(message)
+    logger
   });
 
   tunnelClient.connect();

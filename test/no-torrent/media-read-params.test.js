@@ -23,6 +23,7 @@ const rig = (over = {}) => {
     refresh: async () => { seen.refreshed++; if (over.refreshFails) throw new Error("boom"); } };
   const reads = { revision: () => 3, memoryRevision: () => 5,
     record: (params, statement, result) => { seen.recorded.push([params, statement, result]); return state.finished; } };
+  const logger = { info() {}, warn: (line) => seen.warned.push(line), error() {} };
   const owner = new MediaReadParams({
     heldFile: () => state.file,
     packetMemory: (sourceKey, fileIndex) => ({ memoryOf: `${sourceKey}:${fileIndex}` }),
@@ -37,7 +38,7 @@ const rig = (over = {}) => {
     maps,
     learnKeyframes: (params, table) => seen.learned.push([params, table]),
     formatOf: () => "avi",
-    warn: (line) => seen.warned.push(line)
+    logger
   });
   return { owner, seen, state };
 };

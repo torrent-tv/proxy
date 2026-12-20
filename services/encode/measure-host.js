@@ -72,7 +72,7 @@ function whatCalibrationLacks({ modes, refused, assessmentComplete }) {
  * throw for it, but the start does not rest on that: whatever the call throws is
  * logged as a warning and the start goes on as it would without the store.
  *
- * @param {{ warn: Function }} logger
+ * @param {import("../../utils/logger.js").ProxyLogger} logger
  * @param {string} failure - What failed, for the warning: `<section> could not be restored`.
  * @param {() => any} call
  * @returns {any} What the call returns, or `undefined` when it threw.
@@ -95,7 +95,7 @@ function guarded(logger, failure, call) {
  *
  * @param {object} params
  * @param {import("./HostCalibrationStore.js").HostCalibrationStore | null} params.store
- * @param {{ warn: Function }} params.logger
+ * @param {import("../../utils/logger.js").ProxyLogger} params.logger
  * @param {string} params.section
  * @param {Record<string, string | number> | null} params.parts - The host's parts for the section; null without a store.
  * @param {AbortSignal | undefined} params.signal
@@ -121,7 +121,7 @@ async function keptOrMeasured({ store, logger, section, parts, signal, measure, 
 /**
  * @param {object} params
  * @param {string} params.ffmpegBin
- * @param {{ info: Function, warn: Function }} params.logger
+ * @param {import("../../utils/logger.js").ProxyLogger} params.logger
  * @param {boolean} params.transcode - Whether transcoding can occur; false measures nothing.
  * @param {number} params.processorCores - The cores this process may use (a container's quota or CPU set).
  * @param {typeof DEFAULT_MEASURES} [params.measures]

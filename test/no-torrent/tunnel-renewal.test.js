@@ -18,6 +18,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until } from "./helpers/wait.js";
 
 /**
@@ -81,7 +82,7 @@ test("the connection is replaced before its lifetime runs out, without a gap", a
     serverUrl: registry.url,
     proxyId: "p1",
     token: "t",
-    onLog: (line) => lines.push(line),
+    ...tunnelLogOptions(lines),
     // The real cap is 100 min 15 s and the real renewal is at 90 min; the
     // ratio is what matters, not the magnitude.
     connectionLifetimeMs: 150
@@ -117,7 +118,7 @@ test("a connection killed from outside is still reconnected", async (t) => {
     serverUrl: registry.url,
     proxyId: "p2",
     token: "t",
-    onLog: (line) => lines.push(line),
+    ...tunnelLogOptions(lines),
     // Far longer than this test runs, so nothing renews and the only close is
     // the one forced below — which is what the upstream cap looks like from
     // here: an abrupt end nobody asked for.

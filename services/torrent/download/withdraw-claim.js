@@ -46,10 +46,10 @@ import { canMarkUnverified, markUnverified, torrentOfFile } from "../worker/WebT
  *   them is found through one of them, because the store has no idea what a
  *   torrent is.
  * @param {object} [what.torrent] - Given directly instead of through `files`.
- * @param {(line: string) => void} [what.warn] - Said when the library refuses.
+ * @param {import("../../../utils/logger.js").ProxyLogger} [what.logger] - Said when the library refuses.
  * @returns {"withdrawn" | "nothing-to-withdraw" | "no-torrent" | "refused"}
  */
-export function withdrawClaim({ index, files, torrent, warn = () => undefined }) {
+export function withdrawClaim({ index, files, torrent, logger }) {
   if (!Number.isInteger(index) || index < 0) {
     return "nothing-to-withdraw";
   }
@@ -72,13 +72,13 @@ export function withdrawClaim({ index, files, torrent, warn = () => undefined })
     // This reaches into the library's own bookkeeping. If a later version
     // changes it, the honest result is a line saying so rather than an eviction
     // that fails.
-    warn(
-      `could not withdraw the claim on piece ${index} of ${owner.name ?? "?"}: ` +
+    logger?.warn(
+      `torrent-pool: could not withdraw the claim on piece ${index} of ${owner.name ?? "?"}: ` +
       `${error?.message ?? error}`
     );
     return "refused";
   }
   try { owner.emit?.("piece-withdrawn", index); }
-  catch (error) { warn(`piece withdrawal listener failed: ${error?.message ?? error}`); }
+  catch (error) { logger?.warn(`torrent-pool: piece withdrawal listener failed: ${error?.message ?? error}`); }
   return "withdrawn";
 }

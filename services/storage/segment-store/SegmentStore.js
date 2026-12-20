@@ -181,7 +181,7 @@ export class SegmentStore {
   /** Output key → the watch on its directory. @type {Map<string, import("node:fs").FSWatcher>} */
   #watchers = new Map();
 
-  /** @type {{ info: Function, warn: Function }} */
+  /** @type {import("../../../utils/logger.js").ProxyLogger | null} */
   #logger;
 
   /** @type {() => number} */
@@ -190,12 +190,12 @@ export class SegmentStore {
   /**
    * @param {object} [params]
    * @param {string} [params.root] - Where the directories live.
-   * @param {{ info: Function, warn: Function }} [params.logger]
+   * @param {import("../../../utils/logger.js").ProxyLogger} [params.logger]
    * @param {() => number} [params.now]
    */
   constructor({ root = DEFAULT_STORE_ROOT, logger = null, now = Date.now } = {}) {
     this.#root = root;
-    this.#logger = logger ?? { info: () => {}, warn: () => {} };
+    this.#logger = logger;
     this.#now = now;
   }
 
@@ -621,7 +621,7 @@ export class SegmentStore {
     }
     if (removed > 0) {
       this.#held.delete(key);
-      this.#logger.info(
+      this.#logger?.info(
         `segment-store removed ${removed} piece(s) of ${path.basename(dir)} that the hls muxer ` +
         "named itself: nothing proves they reach their cut"
       );
@@ -1196,7 +1196,7 @@ export class SegmentStore {
     } catch (error) {
       this.#held.delete(key);
       this.#watch(key);
-      this.#logger.warn(`segment-store could not drop ${directoryNameFor(key)}: ${error.message}`);
+      this.#logger?.warn(`segment-store could not drop ${directoryNameFor(key)}: ${error.message}`);
       this.#changed(key);
       return false;
     }
@@ -1212,7 +1212,7 @@ export class SegmentStore {
     for (const waiting of byIndex?.values() ?? []) {
       for (const finish of [...waiting]) finish(false);
     }
-    this.#logger.info(`segment-store dropped ${directoryNameFor(key)} (${because})`);
+    this.#logger?.info(`segment-store dropped ${directoryNameFor(key)} (${because})`);
     this.#changed(key);
     return true;
   }
@@ -1295,7 +1295,7 @@ export class SegmentStore {
   remove(key, index, because) {
     if (this.isReading(key)) return 0;
     const bytes = this.#removeSegment(key, index);
-    if (bytes > 0 && because) this.#logger.info(`segment store: removed segment ${index} of ${key.slice(0, 60)}: ${because}`);
+    if (bytes > 0 && because) this.#logger?.info(`segment store: removed segment ${index} of ${key.slice(0, 60)}: ${because}`);
     return bytes;
   }
 
@@ -1317,7 +1317,7 @@ export class SegmentStore {
       rmSync(full, { force: true });
     } catch (error) {
       this.#held.delete(key);
-      this.#logger.warn(`segment store: could not remove segment ${index}: ${error.message}`);
+      this.#logger?.warn(`segment store: could not remove segment ${index}: ${error.message}`);
       return 0;
     }
     this.#heldGone(key, index);
@@ -1392,7 +1392,7 @@ export class SegmentStore {
       { segments: 0, bytes: 0 }
     );
     if (found.length > 0) {
-      this.#logger.info(
+      this.#logger?.info(
         `segment-store startup sweep: ${found.length} directories left by a previous run, ` +
         `${totals.segments} segments, ${megabytes(totals.bytes)}, ` +
         `${unidentified} of them unidentifiable — each one is an encoder that ended ` +
@@ -1439,7 +1439,7 @@ export class SegmentStore {
           // Leave it; the next sweep reports it again.
         }
         dropped += 1;
-        this.#logger.info(
+        this.#logger?.info(
           `segment-store discarded ${path.basename(entry.dir)}: ` +
           (entry.key ? "this proxy cannot serve that output" : "it does not say what it holds")
         );
@@ -1462,7 +1462,7 @@ export class SegmentStore {
       // re-encode on the even grid that way. The muxer's own list names them.
       unprovenRemoved += this.#sweepSelfNamed(entry.key, entry.dir, format, selfNamedListFileName);
       adopted += 1;
-      this.#logger.info(
+      this.#logger?.info(
         `segment-store adopted ${path.basename(entry.dir)}: ${this.provenNumbers(entry.key).length} ` +
         "segments a killed process had already finished"
       );

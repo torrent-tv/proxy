@@ -95,7 +95,7 @@ export class EncodeInputs {
   #urgent;
   #rankAt;
   #demandChanged;
-  #log;
+  #logger;
   #now;
   /**
    * Told when an original input's stretch is copied whole, while its bytes are
@@ -108,7 +108,7 @@ export class EncodeInputs {
   #matroskaIdOf;
 
   constructor({ resolve, readRanges, openWholeFile = null, heldRanges = null, reviseBudget, changed, failed, capacity = () => null, grantable = () => null, urgent = () => true,
-    rankAt = () => null, demandChanged = () => {}, openOf = () => null, log = () => {}, now = Date.now, stretchCopied = () => {},
+    rankAt = () => null, demandChanged = () => {}, openOf = () => null, logger, now = Date.now, stretchCopied = () => {},
     observeWait = null, matroskaIdOf }) {
     this.#matroskaIdOf = matroskaIdOf;
     this.#stretchCopied = stretchCopied;
@@ -126,7 +126,7 @@ export class EncodeInputs {
     this.#urgent = urgent;
     this.#rankAt = rankAt;
     this.#demandChanged = demandChanged;
-    this.#log = log;
+    this.#logger = logger;
     this.#now = now;
   }
 
@@ -145,7 +145,7 @@ export class EncodeInputs {
     const serves = request.serves ?? request.from;
     const rank = request.readPriority?.serves === serves
       ? request.readPriority : this.#rankAt(request.output, serves);
-    this.#log(`encode input #${request.from}..#${request.to} of ${request.output.outputKey ?? request.output.id}: ${state}` +
+    this.#logger?.info(`encode input #${request.from}..#${request.to} of ${request.output.outputKey ?? request.output.id}: ${state}` +
       ` (held ${this.held()} of ${this.#allowed} allowed; for #${serves}` +
       `${rank ? `, rank ${rank.rank} of ${rank.topRank}` : ""})${detail}`);
   }
@@ -453,7 +453,7 @@ export class EncodeInputs {
     const held = existing?.result;
     const reaches = Math.min(serves, existing?.to ?? serves);
     if (held?.kind === "result" && Number.isInteger(held.to) && held.to < reaches) {
-      this.#log(`encode input #${existing.from}..#${existing.to} of ${addressOf(output)}: ` +
+      this.#logger?.info(`encode input #${existing.from}..#${existing.to} of ${addressOf(output)}: ` +
         `the held stretch #${held.from}..#${held.to} does not reach #${reaches}, the piece it is now taken for; ` +
         "prepared again");
       existing.result = null;
@@ -925,7 +925,7 @@ export class EncodeInputs {
     }
     if (result.kind === "needs-memory") this.#wanted.set(request.key, { wanted: minimumMemory(), required: minimumMemory() });
     if (result.kind === "result") {
-      this.#log(`encode input selection of ${addressOf(output)}: ${JSON.stringify({
+      this.#logger?.info(`encode input selection of ${addressOf(output)}: ${JSON.stringify({
         from, requestedTo: request.to, serves, floor, targetEnd, chosenEnd: end,
         targetBytes: target, minimumBytes: minimum, inputBytes: result.bytes,
         ...(sharing ? { minimumMemoryBytes: reservations.at(-1)?.minimumMemoryBytes ?? null, reservedMemoryBytes: reservations.at(-1)?.bytes ?? null } : {}),
@@ -939,9 +939,9 @@ export class EncodeInputs {
       void copied.then(whole => {
         if (whole && result.copiedBytes + result.sharedBytes > 0) {
           try { this.#stretchCopied(output, from, end, result); }
-          catch (error) { this.#log(`encode input #${from}..#${end} of ${addressOf(output)}: what was told of its copy failed: ${error?.message ?? error}`); }
+          catch (error) { this.#logger?.warn(`encode input #${from}..#${end} of ${addressOf(output)}: what was told of its copy failed: ${error?.message ?? error}`); }
         }
-        this.#log(`encode input #${from}..#${end} of ${addressOf(output)}: ` + (whole
+        this.#logger?.info(`encode input #${from}..#${end} of ${addressOf(output)}: ` + (whole
           ? `stretch copied, ${result.bytes} bytes in ${result.copyMs}ms of copying since it was admitted, ` +
             `beside ${copy?.beside ?? 1}; copied ${result.copiedBytes}, shared ${result.sharedBytes}, disk ${result.diskBytes} bytes`
           : result.copyFailed?.() ? "the stretch could not be copied: a piece it needs is no longer held"

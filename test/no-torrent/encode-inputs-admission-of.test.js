@@ -16,6 +16,7 @@ import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { admitOriginalInput, copySplitOf } from "../../services/encode/OriginalInput.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { until } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 // A file whose segment k is the ten bytes at 10k and whose header and index are
 // ten bytes at 1000: a stretch of n segments holds 10 + 10n bytes, and its
@@ -57,7 +58,7 @@ function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, range
       return new Promise(resolve => gate.waiting.push(() => resolve(buffers)));
     },
     reviseBudget: revise ?? (async () => inputs.allow(allowance())),
-    capacity, ...(grantable === null ? {} : { grantable }), openOf: () => open, now: () => clock.at, log: line => lines.push(line),
+    capacity, ...(grantable === null ? {} : { grantable }), openOf: () => open, now: () => clock.at, logger: recordingLogger(line => lines.push(line)),
     changed: () => {}, failed: (_output, error) => { throw error; }
   });
   return { inputs, clock, gate, lines, resolutions: () => resolved };

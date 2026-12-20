@@ -14,8 +14,10 @@
  * then the torrent.
  */
 
-import { createWriteStream, fstatSync, mkdirSync, openSync, renameSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { escapeLogLine, logger as defaultLogger } from "./logger.js";
+import { rotatingAppender } from "./rotating-appender.js";
 
 /**
  * Where a browser's lines go when the proxy was started without `--log-file`.
@@ -28,15 +30,15 @@ import { dirname, join } from "node:path";
  * logs`, the journal of a systemd unit, a terminal. Each line carries the
  * session id, which is what the file name carries when there is a file.
  *
- * @param {(message: string) => void} log - The proxy's logger.
+ * @param {import("./logger.js").ProxyLogger} logger - The proxy's logger.
  * @returns {{ write: (session: object, lines: string[]) => void, close: () => Promise<void> }}
  */
-export function createClientLogConsole(log) {
+export function createClientLogConsole(logger) {
   return {
     write(session, lines) {
       const id = safeName(session?.sessionId, 8) || "unknown";
       for (const line of lines) {
-        log(`client ${id} ${line}`);
+        logger.info(`client ${id} ${line}`);
       }
     },
     async close() {}
@@ -83,17 +85,16 @@ function stamp(iso) {
  *
  * @param {string} proxyLogPath - The proxy's own log file; its directory is
  *   used, so the two halves are always side by side.
+ * @param {{ logger?: import("./logger.js").ProxyLogger }} [options]
  * @returns {{ write: (session: object, lines: string[]) => void, close: () => Promise<void> }}
  */
-export function createClientLogFiles(proxyLogPath) {
+export function createClientLogFiles(proxyLogPath, { logger = defaultLogger } = {}) {
   const directory = typeof proxyLogPath === "string" && proxyLogPath.length > 0
     ? dirname(proxyLogPath)
     : "";
   /**
    * @typedef {object} OpenFile
-   * @property {import("node:fs").WriteStream} stream
-   * @property {string} path
-   * @property {number} bytes
+   * @property {ReturnType<typeof rotatingAppender>} appender
    * @property {string} prefix - `client-<start>-<session>`, the part every file
    *   of one session shares, so they are found together.
    * @property {string} film - Which torrent the name carries; empty while it
@@ -103,7 +104,7 @@ export function createClientLogFiles(proxyLogPath) {
   const open = new Map();
   /**
    * Files taken out of `open` whose last lines are still being flushed: a
-   * rotated file, and the file of a film the session has moved away from.
+   * file of a film the session has moved away from and any rotations it made.
    *
    * @type {Set<Promise<void>>}
    */
@@ -117,14 +118,7 @@ export function createClientLogFiles(proxyLogPath) {
    * @returns {void}
    */
   function finish(record) {
-    const done = new Promise((resolve) => {
-      try {
-        record.stream.end(() => resolve(undefined));
-      } catch {
-        // A stream that cannot be ended has nothing left to flush.
-        resolve(undefined);
-      }
-    });
+    const done = record.appender.close();
     ending.add(done);
     void done.then(() => ending.delete(done));
   }
@@ -155,11 +149,6 @@ export function createClientLogFiles(proxyLogPath) {
   /**
    * Open a file for appending.
    *
-   * The descriptor is opened synchronously and handed to the stream, so the
-   * file exists under its path before this returns. A stream that opens its
-   * own file does so later, and a rename made in between would leave the
-   * stream creating a second file under the old name.
-   *
    * @param {string} key
    * @param {string} prefix
    * @param {{ torrentName: string, infoHash: string }} session
@@ -169,23 +158,22 @@ export function createClientLogFiles(proxyLogPath) {
     const path = pathFor(prefix, session);
     try {
       mkdirSync(directory, { recursive: true });
-      const fd = openSync(path, "a");
-      /** @type {OpenFile} */
-      const record = {
-        stream: createWriteStream(path, { fd }),
-        path,
-        bytes: fstatSync(fd).size,
-        prefix,
-        film: filmOf(session)
-      };
-      // A file that stops being writable must not take the proxy down with it,
-      // and must not be retried on every line.
-      record.stream.on("error", () => {
-        if (open.get(key) === record) open.delete(key);
+      const appender = rotatingAppender(path, MAX_BYTES, {
+        rotateAfter: true,
+        onError(error, phase, failedPath) {
+          const failure = phase === "rotate" ? "failed to rotate" : "failed";
+          logger.warn(escapeLogLine(`browser log ${failedPath} ${failure}: ${error.message}`));
+          if (phase === "active" && open.get(key) === record) {
+            open.delete(key);
+            finish(record);
+          }
+        }
       });
+      const record = { appender, prefix, film: filmOf(session) };
       open.set(key, record);
       return record;
-    } catch {
+    } catch (error) {
+      logger.warn(escapeLogLine(`cannot open browser log ${path}: ${error.message}`));
       return null;
     }
   }
@@ -220,9 +208,9 @@ export function createClientLogFiles(proxyLogPath) {
     if (existing.film === "") {
       const path = pathFor(existing.prefix, session);
       try {
-        renameSync(existing.path, path);
-        existing.path = path;
-      } catch {
+        existing.appender.rename(path);
+      } catch (error) {
+        logger.warn(escapeLogLine(`cannot rename browser log to ${path}: ${error.message}`));
         // The lines keep going to the file under its old name; a name that
         // cannot change is better than a session's log lost to an exception.
       }
@@ -239,28 +227,7 @@ export function createClientLogFiles(proxyLogPath) {
     write(session, lines) {
       const record = fileFor(session);
       if (!record) return;
-      for (const line of lines) {
-        const text = `${line}\n`;
-        record.bytes += Buffer.byteLength(text);
-        record.stream.write(text);
-      }
-      if (record.bytes >= MAX_BYTES) {
-        // Renamed before it is ended: the stream writes through its own
-        // descriptor, so the lines still in flight follow the file to its new
-        // name, and the next batch opens a fresh file under the old one
-        // instead of appending to the file that is about to be moved.
-        try {
-          renameSync(record.path, `${record.path}.1`);
-        } catch {
-          // A rotation that cannot happen leaves the file growing under its
-          // name, which is better than losing the session's log. It is tried
-          // again after as much again, not on every batch.
-          record.bytes = 0;
-          return;
-        }
-        if (open.get(session.sessionId) === record) open.delete(session.sessionId);
-        finish(record);
-      }
+      record.appender.append(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
     },
     /**
      * Finish every open file.

@@ -28,6 +28,8 @@
  * numbers that produced it.
  */
 
+import { escapeLogLine } from "../../utils/logger.js";
+
 /**
  * How often a probe is numbered and sent on every channel.
  *
@@ -406,7 +408,7 @@ export function readProbeState(state) {
  * Create the probe service. One instance serves every session.
  *
  * @param {Object} options
- * @param {(message: string) => void} options.log
+ * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {number} [options.intervalMs]
  * @param {(sessionId: string) => object | null} [options.getTransportSnapshot]
  *   Needed only to hand the witness a remote endpoint when this probe is the
@@ -422,7 +424,7 @@ export function readProbeState(state) {
  * }}
  */
 export function createDeliveryProbe({
-  log,
+  logger,
   intervalMs = PROBE_INTERVAL_MS,
   readDelivery,
   getTransportSnapshot,
@@ -567,7 +569,7 @@ export function createDeliveryProbe({
     if (verdict !== connection.verdict || now - connection.reportedAt >= REPORT_INTERVAL_MS) {
       connection.verdict = verdict;
       connection.reportedAt = now;
-      log(`[dc-probe] ${connection.tag} ${verdict} — ${detail} at=${new Date(now).toISOString()}`);
+      logger?.info(`[dc-probe] ${escapeLogLine(connection.tag)} ${verdict} — ${escapeLogLine(detail)} at=${new Date(now).toISOString()}`);
     }
 
     // `association-stopped` alone is not certainty — see probeWedgeIsCertain.

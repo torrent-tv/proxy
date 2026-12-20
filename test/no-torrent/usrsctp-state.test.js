@@ -13,6 +13,7 @@ import { EventEmitter } from "node:events";
 
 import { createUsrsctpStateReader, SCTPSTATE_SCRIPT_PATH } from "../../services/transport/usrsctp-state.js";
 import { until } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 class FakeChild extends EventEmitter {
   constructor(command, args) {
@@ -53,7 +54,7 @@ test("the deadline is counted outside the process gdb stops", async () => {
   const { spawnProcess, calls } = makeSpawn("state=8 rwnd=95890\n");
   const lines = [];
   const reader = createUsrsctpStateReader({
-    log: (message) => lines.push(message),
+    logger: recordingLogger((message) => lines.push(message)),
     spawnProcess,
     pid: 4242
   });
@@ -85,7 +86,7 @@ test("the deadline is counted outside the process gdb stops", async () => {
 test("no output is reported as no reading, not silence", async () => {
   const { spawnProcess } = makeSpawn("");
   const lines = [];
-  const reader = createUsrsctpStateReader({ log: (message) => lines.push(message), spawnProcess, pid: 1 });
+  const reader = createUsrsctpStateReader({ logger: recordingLogger((message) => lines.push(message)), spawnProcess, pid: 1 });
   reader.maybeRead("empty case");
   await until(() => lines.length > 0, "the reading to be logged");
   assert.match(lines[0], /no reading/);
@@ -95,7 +96,7 @@ test("a second read is refused within the cooldown, like the packet witness", as
   const { spawnProcess, calls } = makeSpawn("state=8\n");
   const lines = [];
   const reader = createUsrsctpStateReader({
-    log: (message) => lines.push(message),
+    logger: recordingLogger((message) => lines.push(message)),
     spawnProcess,
     pid: 1,
     cooldownMs: 60_000
@@ -111,7 +112,7 @@ test("a missing gdb is reported, not thrown", async () => {
   const spawnProcess = () => {
     throw new Error("spawn gdb ENOENT");
   };
-  const reader = createUsrsctpStateReader({ log: (message) => lines.push(message), spawnProcess, pid: 1 });
+  const reader = createUsrsctpStateReader({ logger: recordingLogger((message) => lines.push(message)), spawnProcess, pid: 1 });
   reader.maybeRead("no gdb on this host");
   await until(() => lines.length > 0, "the reading to be logged");
   assert.match(lines[0], /could not start gdb/);

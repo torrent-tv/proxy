@@ -460,3 +460,38 @@ test("a connection the transport no longer knows is not probed any more, though 
   advance(30_000);
   assert.equal(probes(), afterGone, "nothing is sent on a connection that is gone");
 });
+
+test("a live chapter notification send failure is logged at warn or error", (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  const failures = [];
+  const handler = createDataChannelHandler({
+    proxyPort: 9090,
+    logger: {
+      info() {},
+      warn: (line) => failures.push(line),
+      error: (line) => failures.push(line)
+    }
+  });
+  const channel = new FakeDataChannel("proxy");
+  const send = channel.sendMessage.bind(channel);
+  let notificationAttempted = false;
+  channel.sendMessage = (message) => {
+    if (JSON.parse(message).type === "chapters-changed") {
+      notificationAttempted = true;
+      throw new Error("fixture notification send failed");
+    }
+    send(message);
+  };
+  channel.sendMessageBinary = () => {};
+  handler.handleChannel("chapter-peer", channel);
+  t.after(() => channel.close());
+  channel.message(JSON.stringify({ type: "request", requestId: "chapters", method: "GET",
+    path: "/api/sources/source/chapters", query: "fileIndex=1" }));
+
+  handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 1, revision: 1 });
+
+  assert.equal(notificationAttempted, true, "the active subscriber receives a send attempt");
+  assert.equal(failures.length, 1, "the native notification failure is reported once");
+  assert.match(failures[0], /chapter/i);
+  assert.match(failures[0], /fixture notification send failed/);
+});

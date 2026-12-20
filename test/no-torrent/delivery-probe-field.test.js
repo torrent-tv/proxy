@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "../../services/transport/delivery-probe.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 // The probe service run end to end, against channels that only record what is
 // sent and a peer whose echoes this file writes. The shapes are the field's of
@@ -26,7 +27,7 @@ function connection(t, { rttMs = 6 } = {}) {
   const captures = [];
   const cancellations = [];
   const probe = createDeliveryProbe({
-    log: (line) => lines.push(line),
+    logger: recordingLogger((line) => lines.push(line)),
     readDelivery: () => ({ bytesPerSecond: 3_000_000, rttMs }),
     getTransportSnapshot: () => ({ remote: "peer" }),
     witness: {

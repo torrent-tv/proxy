@@ -12,16 +12,16 @@
  * `x-ttv-forwarded-request-id`. Any other request logs nothing.
  *
  * @param {import("fastify").FastifyInstance} app
- * @param {{ log: (line: string) => void, warn: (line: string) => void, now?: () => number }} ports
+ * @param {{ logger: import("../../utils/logger.js").ProxyLogger, now?: () => number }} ports
  */
-export function installForwardedResponseLog(app, { log, warn, now = () => performance.now() }) {
+export function installForwardedResponseLog(app, { logger, now = () => performance.now() }) {
   const forwardedSessionResponseStarts = new WeakMap();
   const logStage = (stage, req) => {
     const startedAt = forwardedSessionResponseStarts.get(req);
     const requestId = req.headers["x-ttv-forwarded-request-id"];
     if (startedAt === undefined || typeof requestId !== "string") return;
     const at = now();
-    log(`[forecast-http] stage=${stage} requestId=${requestId} atMs=${at.toFixed(3)} ` +
+    logger.info(`[forecast-http] stage=${stage} requestId=${requestId} atMs=${at.toFixed(3)} ` +
       `elapsedMs=${(at - startedAt).toFixed(3)}`);
   };
   app.addHook("onRequest", async (req, reply) => {
@@ -32,14 +32,14 @@ export function installForwardedResponseLog(app, { log, warn, now = () => perfor
     logStage("onRequest", req);
     reply.raw.once("finish", () => {
       logStage("finish", req);
-      log(`[http-response] requestId=${requestId} method=${req.method} url=${req.url} ` +
+      logger.info(`[http-response] requestId=${requestId} method=${req.method} url=${req.url} ` +
         `responseMs=${(now() - startedAt).toFixed(1)} status=${reply.statusCode} ` +
         `contentLength=${reply.raw.getHeader("content-length") ?? "unknown"}`);
     });
     reply.raw.once("close", () => {
       if (!reply.raw.writableFinished) {
         logStage("close", req);
-        warn(`[http-response] requestId=${requestId} method=${req.method} url=${req.url} ` +
+        logger.warn(`[http-response] requestId=${requestId} method=${req.method} url=${req.url} ` +
           `closedMs=${(now() - startedAt).toFixed(1)} status=${reply.statusCode}`);
       }
     });

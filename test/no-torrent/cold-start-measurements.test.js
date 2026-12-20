@@ -11,6 +11,7 @@ import { describeAnswers } from "../../services/encode/OriginalInput.js";
 import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
 import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { until } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 test("a stat line names its thread and its CPU, whatever the name holds", () => {
   const fields = "S 1 2 3 4 5 6 7 8 9 10 250 50 0 0";
@@ -99,7 +100,7 @@ test("a publication's line divides its time into stages, maps not sent included"
       clock += 3; // the synchronous post
       return Promise.resolve({ appliedMs: 4, receivedAt: map.postedAt + 3 + 10, repliedAt: map.postedAt + 20 });
     },
-    log: (line) => lines.push(line),
+    logger: recordingLogger((line) => lines.push(line)),
     now: () => now,
     clock: () => clock
   });
@@ -180,13 +181,13 @@ test("the cold-start profile is taken once, from the first source, and only when
   const dir = await mkdtemp(path.join(os.tmpdir(), "cpu-profile-"));
   const lines = [];
   try {
-    const off = startupCpuProfile({ seconds: 0, dir, log: (line) => lines.push(line) });
+    const off = startupCpuProfile({ seconds: 0, dir, logger: recordingLogger((line) => lines.push(line)) });
     off.begin();
     assert.equal(off.active(), false);
     // The torrent thread's profile arrives as text over the same seconds and is
     // written beside the main thread's (r60, torrent-tv/meta#178).
     const asked = [];
-    const profile = startupCpuProfile({ seconds: 0.2, dir, log: (line) => lines.push(line),
+    const profile = startupCpuProfile({ seconds: 0.2, dir, logger: recordingLogger((line) => lines.push(line)),
       torrentThread: async (seconds) => { asked.push(seconds); return JSON.stringify({ nodes: [{ id: 1 }] }); } });
     profile.begin();
     profile.begin();

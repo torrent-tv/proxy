@@ -24,7 +24,7 @@ import { megabytes, mebibytes } from "../../../utils/units.js";
 import { isUsableTorrentHandle, requireCurrentTorrent } from "./handle-state.js";
 import "./install-webrtc-shim.js";
 import { parentPort, workerData } from "node:worker_threads";
-import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
 import { pieceSpanInFile, pieceStart, pieceEnd } from "../demand/pieces.js";
@@ -45,6 +45,7 @@ import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
 import { closeRepeatCounts, forwardLogsTo, logger } from "../../../utils/logger.js";
+import { loopDelayMonitor } from "../../../utils/perf.js";
 
 const WORKER_CLOCK_EPOCH = performance.timeOrigin;
 let sourceSnapshotRevision = 0;
@@ -58,7 +59,7 @@ let sourceSnapshotRevision = 0;
  * point reaches the console only, and the console is destroyed by every
  * release.
  *
- * Until 2026-09-02 only the `log` function below took this route. Modules that
+ * Until 2026-09-02 only this file's log lines took this route. Modules that
  * called `logger.*` directly — the piece reader, the torrent pool, the
  * background fill, the container track reader, the subtitle walk — wrote into a
  * copy of the logger that had no file, and every one of their lines was lost:
@@ -140,19 +141,7 @@ let servedBytes = 0;
  */
 let readerMs = 0;
 let readerReads = 0;
-const loopDelay = monitorEventLoopDelay({ resolution: 20 });
-loopDelay.enable();
-
-/**
- * Shorthand for this file. The same path as `logger.info` anywhere else in the
- * thread — kept only because it reads better at the hundred call sites here.
- *
- * @param {string} message
- * @returns {void}
- */
-function log(message) {
-  logger.info(message);
-}
+const loopDelay = loopDelayMonitor();
 
 /**
  * The torrent for a sourceKey, waiting for it if it is still being added.
@@ -494,11 +483,10 @@ async function runCommand(command, params, id) {
       // whether or not anything encodes (torrent-tv/meta#178).
       const usage = process.threadCpuUsage();
       // The loop's lateness over the interval since the last reading, in ms.
-      const loopP99Ms = loopDelay.count > 0 ? loopDelay.percentile(99) / 1e6 : null;
-      const loopMaxMs = loopDelay.count > 0 ? loopDelay.max / 1e6 : null;
+      const loop = loopDelay.read();
       loopDelay.reset();
       return { downloaded, uploaded, served: servedBytes, threadCpuSeconds: (usage.user + usage.system) / 1e6,
-        readerMs, readerReads, loopP99Ms, loopMaxMs, selection };
+        readerMs, readerReads, loopP99Ms: loop?.p99Ms ?? null, loopMaxMs: loop?.maxMs ?? null, selection };
     }
 
 
@@ -787,7 +775,7 @@ const peersFirstSeen = new WeakMap();
 // isolate, whose heap is 26 MB. So the isolate that dies has never once been
 // looked at (roadmap item 2, `research/worker-heap-oom-2026-08-31.md`).
 startMemoryReport({
-  log,
+  logger,
   readStores: collectStoreStats,
   // Beside the isolate's own figures, and on the SAME line, because the
   // question they answer together is whether the off-heap mass is buffers this
@@ -851,20 +839,20 @@ setInterval(() => {
   const reserveBefore = machineReserveBytes();
   for (const revised of reviseStoreBudgets()) {
     if (revised.evicted > 0) {
-      log(
+      logger.info(
         `piece-store "${revised.name.slice(0, 40)}": allowance is now ` +
         `${mebibytes(revised.ceilingBytes)}, evicted ${revised.evicted} piece(s) to meet it` +
         (revised.releasedBlocks > 0 ? `, gave back ${revised.releasedBlocks} block(s) of memory` : "") +
         ` — now ${mebibytes(revised.committedBytes)} committed`
       );
     } else if (revised.belowActiveDemand) {
-      log(
+      logger.info(
         `piece-store "${revised.name.slice(0, 40)}": the machine's share is smaller than active read demand, ` +
         `so the allowance is held at ${mebibytes(revised.ceilingBytes)} ` +
         "— a store cannot finish a read if it cannot hold the pieces that read is using"
       );
     } else if (revised.committedBytes > revised.ceilingBytes) {
-      log(
+      logger.info(
         `piece-store "${revised.name.slice(0, 40)}": allowance is now ` +
         `${mebibytes(revised.ceilingBytes)} and ` +
         `${mebibytes(revised.committedBytes)} is committed — ` +
@@ -881,7 +869,7 @@ setInterval(() => {
   // torrent at all.
   if (pool.claimsWithdrawn !== lastClaimsWithdrawn) {
     lastClaimsWithdrawn = pool.claimsWithdrawn;
-    log(
+    logger.info(
       `torrent-pool: ${pool.claimsWithdrawn} piece claim(s) withdrawn — pieces this proxy ` +
       "had dropped and has now told the swarm it needs again"
     );
@@ -889,7 +877,7 @@ setInterval(() => {
   const reserveNow = machineReserveBytes();
   if (reserveNow !== reserveBefore || reserveNow !== lastReserveBytes) {
     lastReserveBytes = reserveNow;
-    log(
+    logger.info(
       `piece-store: leaving ${mebibytes(reserveNow)} for everything else on this ` +
       "machine — the largest fall in available memory this process has seen and did not cause"
     );
@@ -907,7 +895,7 @@ setInterval(() => {
 
     const reads = stats.fromMemory + stats.fromDisk;
     const fromMemoryShare = reads > 0 ? ((stats.fromMemory / reads) * 100).toFixed(1) : "—";
-    log(
+    logger.info(
       `piece-store "${stats.name.slice(0, 40)}": resident=${stats.resident}/${stats.capacity} ` +
       `(${mebibytes(stats.residentBytes || 0)} of ` +
       `${mebibytes(stats.budgetBytes || 0)} allowed) ` +
@@ -942,7 +930,7 @@ setInterval(() => {
     const demand = stats.demand;
     if (demand && demand.readers > 0) {
       const age = stats.revivalAgeMedianMs;
-      log(
+      logger.info(
         `piece-store "${stats.name.slice(0, 40)}" demand: ${demand.readers} reader(s) want ` +
         `${demand.unionPieces} piece(s) of ${demand.capacity} the store may hold ` +
         `(widest window ${demand.widestPieces})` +
@@ -1362,24 +1350,25 @@ setInterval(() => {
  * list of what was still holding the loop open is the part that says which.
  */
 process.on("beforeExit", (code) => {
-  log(
+  logger.info(
     `thread is about to end because the event loop drained (code ${code}) — ` +
     `still open: ${describeActiveResources()}`
   );
 });
 
 process.on("exit", (code) => {
+  loopDelay.close();
   // The counts of the lines this thread held back live only in its own table.
   closeRepeatCounts();
-  log(`thread ending with code ${code} — still open: ${describeActiveResources()}`);
+  logger.info(`thread ending with code ${code} — still open: ${describeActiveResources()}`);
 });
 
 process.on("uncaughtException", (error) => {
-  log(`thread hit an uncaught error: ${error?.stack ?? error}`);
+  logger.error(`thread hit an uncaught error: ${error?.stack ?? error}`);
 });
 
 process.on("unhandledRejection", (reason) => {
-  log(`thread hit an unhandled rejection: ${reason?.stack ?? reason}`);
+  logger.error(`thread hit an unhandled rejection: ${reason?.stack ?? reason}`);
 });
 
 /**
@@ -1403,4 +1392,4 @@ function describeActiveResources() {
   }
 }
 
-log("torrent worker started");
+logger.info("torrent worker started");

@@ -34,6 +34,7 @@ import { EncodeOrchestrator } from "../../services/encode/EncodeOrchestrator.js"
 import { RunCosts } from "../../services/encode/run-costs.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { settle } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 // A file whose segment k is the ten bytes at 10k, and whose header and index
 // are ten bytes at 1000 that every stretch needs once. A stretch of n segments
@@ -240,7 +241,7 @@ test("an output that has not opened is sized by the host's startup reading, and 
   const inputs = new EncodeInputs({ matroskaIdOf, resolve, openOf: (asked) => costs.openOf(asked.outputKey),
     heldRanges: async () => [[0, 999], HEADER],
     readRanges: async (_source, ranges) => { const buffers = ranges.map(([start, end]) => Buffer.alloc(end - start + 1)); at += buffers.reduce((sum, one) => sum + one.length, 0); return buffers; },
-    reviseBudget: async () => inputs.allow(10_000), now: () => at, log: (line) => lines.push(line),
+    reviseBudget: async () => inputs.allow(10_000), now: () => at, logger: recordingLogger((line) => lines.push(line)),
     changed: () => {}, failed: (_output, error) => { throw error; } });
   const first = await admitted(inputs, 0, 50);
   assert.deepEqual([first.from, first.to], [0, 0], "no copy rate yet: one piece");
@@ -428,7 +429,7 @@ test("the line that says an input is ready says where its preparation spent its 
     },
     changed: () => {},
     failed: (_output, error) => { throw error; },
-    log: line => lines.push(line),
+    logger: recordingLogger(line => lines.push(line)),
     now: () => clock.at
   });
   inputs.costs = costs;

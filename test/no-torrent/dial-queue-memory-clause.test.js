@@ -144,7 +144,7 @@ test("the re-add clause reads counters only: it writes nothing and does not chan
 const read = (...path) => readFileSync(new URL(`../../${path.join("/")}`, import.meta.url), "utf8");
 const WORKER = ["services", "torrent", "worker", ["worker", "js"].join(".")];
 
-test("torrent-pool.js installs the measurement after dropRemovedPeersFromQueue at both client.add sites", CHECK, () => {
+test("torrent-pool.js installs the measurement with its logger after dropRemovedPeersFromQueue at both client.add sites", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\bmeasureDialQueue\b[^}]*\} from "\.\/dial-queue\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
@@ -155,7 +155,9 @@ test("torrent-pool.js installs the measurement after dropRemovedPeersFromQueue a
     assert.ok(dropped !== -1, `${name} drops removed peers`);
     assert.ok(measured !== -1, `${name} is measured`);
     assert.ok(measured > dropped, `${name} is measured after dropRemovedPeersFromQueue, so the measurement is the outermost wrapper`);
-    assert.match(source.slice(measured, measured + 80), /\{\s*log:/, `${name} is measured with the pool's logger`);
+    const call = callAt(source, measured);
+    assert.match(call, /[{,]\s*logger(?:\s*:\s*logger)?\s*[,}]/, `${name} is measured with the pool's logger`);
+    assert.doesNotMatch(call, /[{,]\s*log\s*:/, `${name} receives only the logger port`);
   }
 });
 

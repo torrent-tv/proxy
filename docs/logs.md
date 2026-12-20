@@ -5,16 +5,30 @@ lands in TWO places depending on the phase of the session — the registry serve
 and the proxy — see "Browser logs are in TWO places" below before concluding
 anything from a half-session.
 
+## Proxy severity and loop delay
+
+Tunnel, data-channel and WebRTC failures go to the console as warnings or
+errors. In container output, these levels use standard error. The companion
+proxy log file stores the same message text without a level field.
+
+The `host-load:` line reports delay on the main thread over its own sampling
+interval. The torrent thread measures delay over its own reporting interval.
+The `[net-debug] sent` line reports local response timings for reading from
+the route, calling the data channel's send method and waiting for its queue.
+Transport counters describe acceptance for the whole connection. The browser
+log records what the viewer received.
+
 ## Where the proxy writes its log, by how it is started
 
 The proxy is deployment-agnostic: the Home Assistant addon is one way to run it,
 npm and Docker on Linux, macOS or Windows are others. Where its log goes is
 decided by one start parameter, `--log-file <path>`, and nothing else:
 
-- **With `--log-file`**: every line goes to the console AND to that file
-  (appended, rotated to `<path>.1` past 1 GiB), and the browser's lines go to
-  one file per viewing session in the same directory (see "The files on the
-  proxy" below). The directory of the file must exist.
+- **With `--log-file`**: proxy lines go to the console and are appended to
+  the file. The proxy rotates it to `<path>.1` before a line would pass 1 GiB.
+  Browser lines go to files in the same directory (see "The files on the proxy"
+  below). If either file cannot be rotated, the proxy warns and skips further
+  appends to that file until a rotation succeeds. The directory must exist.
 - **Without it**: everything goes to the console only, the browser's lines
   included, each prefixed `client <sessionId:8>`. Before torrent-tv/meta#96 the
   browser's lines were dropped in this case. The console is kept by whatever
@@ -63,7 +77,8 @@ console and in the file alike, on the main thread and for the lines the torrent 
 
 Image `b34a1737/aarch64-addon-torrent_tv_proxy:<version>` = `@torrent-tv/proxy` `<version>` (see `ha-addon/torrent_tv_proxy/config.yaml`).
 
-- Console + file are the same: the proxy logs to both `stdout` and `/data/proxy.log` on start (`logging to /data/proxy.log as well as the console`).
+- The proxy writes to the container console (standard output and standard
+  error) and appends to `/data/proxy.log` (`logging to /data/proxy.log as well as the console`).
 - **Since 2.71.0 that is true of the torrent thread too, and it was not before.**
   A worker thread loads its own instance of every module, so the logger's file
   handle — set once, on the main thread — was null in the worker for the life of
@@ -159,13 +174,15 @@ proxy's console, prefixed `client <sessionId:8>`.
 client-<YYYYMMDD-HHMMSS UTC of the session start>-<sessionId:8>-<torrent name:60>-<infoHash:8>.log
 ```
 
-The page's first batch always arrives before a torrent is chosen, so the file
-starts as `…-no-torrent-yet.log` and is renamed when the first torrent arrives;
-the lines written before it stay in it. A different torrent opened later in the
-same page starts a file of its own under the same
+When a page sends a batch before choosing a torrent, the file starts as
+`…-no-torrent-yet.log`. The proxy tries to rename it when the first torrent
+arrives, keeping the lines already written. A different torrent opened later
+in the same page starts a file of its own under the same
 `client-<start>-<sessionId:8>` prefix, so `ls /data/client-*-<sessionId:8>-*`
-lists every file of one page. A file still ending in `no-torrent-yet` is a page
-that never chose a torrent. Rotated at 16 MB to `<name>.log.1`.
+lists every file of one page. A `no-torrent-yet` name can also remain after a
+failed rename (`cannot rename browser log to`) or on a file already rotated
+before the first torrent was chosen. A batch that reaches or passes 16 MiB
+stays together in the file rotated to `<name>.log.1`.
 
 ```bash
 ssh ha "sudo docker exec app_b34a1737_torrent_tv_proxy sh -c 'ls -la /data/client-*.log'"

@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const output = { id: "output" };
 
@@ -209,7 +210,7 @@ test("an input's state names the piece it is prepared for and that piece's rank,
     resolve: async () => ({ kind: "needs-bytes" }),
     readRanges: async () => null, reviseBudget: async () => {},
     rankAt: (_output, index) => { asked.push(index); return { rank: 2, topRank: 3 }; },
-    log: line => lines.push(line),
+    logger: recordingLogger(line => lines.push(line)),
     changed: () => {}, failed: (_output, error) => { throw error; }
   });
   // Read from the keyframe before: the input starts at #4 for the run at #5.
@@ -263,7 +264,7 @@ function originalInputs({ resolveStretch = stretchOf } = {}) {
     readRanges: async (_source, ranges) => ranges.map(([start, end]) => Buffer.alloc(end - start + 1)),
     reviseBudget: async () => inputs.allow(100_000),
     changed: (_output, result) => announced.push(result), failed: (_output, error) => { throw error; },
-    log: line => lines.push(line)
+    logger: recordingLogger(line => lines.push(line))
   });
   return { inputs, lines, announced, resolved };
 }

@@ -251,7 +251,7 @@ export class EncodeOrchestrator {
    *   there are. Null until something has measured it, and then the penalty is
    *   1 — a number invented here would be the same mistake as an invented
    *   encoding speed.
-   * @param {{ info: (line: string) => void, warn: (line: string) => void }} params.logger
+   * @param {import("../../utils/logger.js").ProxyLogger} params.logger
    * @param {() => number} [params.now]
    * @param {(address: string) => string} [params.describeWaits] - What the
    *   viewers actually waited for on this output, by band, for the state line.

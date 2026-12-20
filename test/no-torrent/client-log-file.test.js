@@ -8,7 +8,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import fs, { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -153,6 +154,93 @@ test("a full file is rotated, and the next batch starts a fresh one under the na
   assert.equal(readFileSync(join(dir, base), "utf8"), "after rotation\n");
 });
 
+test("a retired browser log failure reaches the caller and its replacement keeps writing", {
+  // Same stream backstop as the proxy rotation test.
+  timeout: 3_000
+}, async (t) => {
+  const { dir, proxyLog } = aDirectory();
+  const file = join(dir, "client-20260913-160524-abcd1234-Exact-94dda59f.log");
+  const retiringLine = "retired browser line";
+  const limitBytes = 16 * 1024 * 1024; // The browser cap in utils/client-log-file.js.
+  writeFileSync(file, "");
+  truncateSync(file, limitBytes - Buffer.byteLength(`${retiringLine}\n`));
+
+  const createWriteStream = fs.createWriteStream;
+  const { promise: pendingWrite, resolve: holdWrite } = Promise.withResolvers();
+  let retired;
+  t.mock.method(fs, "createWriteStream", (...args) => {
+    const stream = createWriteStream(...args);
+    if (!retired) {
+      retired = stream;
+      stream._write = (_chunk, _encoding, callback) => holdWrite(callback);
+    }
+    return stream;
+  });
+  syncBuiltinESMExports();
+  const failures = [];
+  const captureFailure = (message) => failures.push(message);
+  const logger = { info() {}, warn: captureFailure, error: captureFailure };
+  const logs = createClientLogFiles(proxyLog, { logger });
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await logs.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const session = aSession({ torrentName: "Exact" });
+  logs.write(session, [retiringLine]);
+  const fail = await pendingWrite;
+  const retiredClosed = new Promise((resolve) => retired.once("close", resolve));
+  const error = "fixture retired browser write failed";
+  try {
+    assert.ok(existsSync(`${file}.1`));
+    logs.write(session, ["before retired failure"]);
+  } finally {
+    fail(new Error(error));
+    await retiredClosed;
+  }
+  logs.write(session, ["after retired failure"]);
+  await logs.close();
+
+  assert.equal(readFileSync(file, "utf8"), "before retired failure\nafter retired failure\n");
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0].includes(error));
+});
+
+test("the client rotates on the exact byte cap and preserves the whole batch", {
+  // Same loopback/stream backstop used by tunnel-identity.test.js.
+  timeout: 3_000
+}, async (t) => {
+  const { dir, proxyLog } = aDirectory();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "client-20260913-160524-abcd1234-Exact-94dda59f.log");
+  const limitBytes = 16 * 1024 * 1024; // The client cap in utils/client-log-file.js.
+  const finalBytes = Buffer.from("é\n");
+  writeFileSync(file, "");
+  truncateSync(file, limitBytes - finalBytes.length - 1);
+
+  const session = aSession({ torrentName: "Exact" });
+  const logs = createClientLogFiles(proxyLog);
+  try {
+    logs.write(session, [""]);
+    assert.equal(existsSync(`${file}.1`), false, "a batch ending one byte below the cap does not rotate");
+    logs.write(session, ["é"]);
+  } finally {
+    await logs.close();
+  }
+
+  assert.equal(statSync(`${file}.1`).size, limitBytes);
+  const rotated = openSync(`${file}.1`, "r");
+  try {
+    const tail = Buffer.alloc(finalBytes.length + 1);
+    assert.equal(readSync(rotated, tail, 0, tail.length, limitBytes - tail.length), tail.length);
+    assert.deepEqual(tail, Buffer.concat([Buffer.from("\n"), finalBytes]));
+  } finally {
+    closeSync(rotated);
+  }
+});
+
 test("two sessions of one film are two files", async () => {
   const { dir, proxyLog } = aDirectory();
   const logs = createClientLogFiles(proxyLog);
@@ -173,7 +261,8 @@ test("without a log file the lines go to the console, each naming its session", 
   // A proxy started from npm or Docker names no file; the browser's half of
   // the viewing must still reach the output the host keeps.
   const printed = [];
-  const logs = createClientLogConsole((message) => printed.push(message));
+  const record = (message) => printed.push(message);
+  const logs = createClientLogConsole(Object.assign(record, { info: record }));
   logs.write(aSession(), ["first line", "second line"]);
   logs.write(aSession({ sessionId: "" }), ["no id"]);
   await logs.close();

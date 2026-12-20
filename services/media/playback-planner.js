@@ -661,12 +661,12 @@ export function createPlaybackPlanner({
       const requiresTranscode = audioCodec.length > 0 && !DIRECT_AUDIO_CODECS.has(audioCodec);
       const videoFacts = Container.mergeVideoFacts({ width: videoWidth, height: videoHeight,
         fps: probe.fps, isHdr: probe.isHdr, bitDepth: probe.bitDepth }, probe.video ?? null);
-      // The picture's size and rate close the line: a refusal of a file whose
-      // picture states no rate reads differently from one that does
-      // (torrent-tv/meta#520).
+      // The picture's size and rate, and where the rate came from, close the
+      // line (torrent-tv/meta#520). Every video track the proxy plays has a
+      // rate; a declaration without one, which only a fake makes, names the size alone.
       const picture = videoCodec.length === 0 ? ""
         : ` picture ${videoFacts.width ?? "?"}x${videoFacts.height ?? "?"}` +
-          (videoFacts.fps === null ? ", frame rate not stated" : ` at ${videoFacts.fps.toFixed(3)} fps`);
+          (videoFacts.fps === null ? "" : ` at ${videoFacts.fps.toFixed(3)} fps (${probe.fpsSource ?? "source not named"})`);
       logger.info(
         `plan ${sourceKey.slice(0, 8)}:${fileIndex} torrent-ready=${torrentReadyMs}ms ` +
           `probe=${Date.now() - planEntryMs - torrentReadyMs}ms total=${Date.now() - planEntryMs}ms ` +

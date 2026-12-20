@@ -46,13 +46,13 @@ async function planLineOf(t, tracks) {
   return plan[0];
 }
 
-test("the plan line of an MPEG-2 file ends with its picture size, rate and where the rate came from", { todo: "AC-16" }, async (t) => {
+test("the plan line of an MPEG-2 file ends with its picture size, rate and where the rate came from", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: 24000 / 1001 });
   picture.fpsSource = "container header";
   assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480 at 23\.976 fps \(container header\)$/);
 });
 
-test("the plan line names every source a rate can come from", { todo: "AC-16" }, async (t) => {
+test("the plan line names every source a rate can come from", async (t) => {
   for (const source of ["codec header", "container header", "frame count", "frame timestamps", "ffprobe"]) {
     const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: 25 });
     picture.fpsSource = source;
@@ -60,7 +60,7 @@ test("the plan line names every source a rate can come from", { todo: "AC-16" },
   }
 });
 
-test("the plan line of a declaration that carries no rate ends with the picture size alone", { todo: "AC-16" }, async (t) => {
+test("the plan line of a declaration that carries no rate ends with the picture size alone", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: null });
   const line = await planLineOf(t, [picture, AC3]);
   assert.match(line, / mpeg2video\/ac3 picture 720x480$/);

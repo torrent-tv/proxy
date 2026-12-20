@@ -67,8 +67,7 @@ function withSoundtrack(blocks, base) {
 for (const [rate, label] of RATES) {
   for (const count of [12, 48, 120]) {
     for (const bFrames of [true, false]) {
-      test(`a V_MPEG2 track that states nothing reads ${label} fps from ${count} blocks ${bFrames ? "in decode order with B-pictures" : "in display order"}`,
-        { todo: "AC-12" }, async () => {
+      test(`a V_MPEG2 track that states nothing reads ${label} fps from ${count} blocks ${bFrames ? "in decode order with B-pictures" : "in display order"}`, async () => {
           const { window, rest } = decodeOrderTimes({ rate, tickSeconds: MS, count, bFrames });
           const { file } = fileOf([
             cluster({ ticks: 0, blocks: withSoundtrack(blocksAt(window), 0) }),
@@ -82,13 +81,13 @@ for (const [rate, label] of RATES) {
   }
 }
 
-test("a track that states nothing reads its rate in a Cluster whose time is not zero", { todo: "AC-12" }, async () => {
+test("a track that states nothing reads its rate in a Cluster whose time is not zero", async () => {
   const { window } = decodeOrderTimes({ rate: 25, tickSeconds: MS, count: 24, bFrames: true });
   const { file } = fileOf([cluster({ ticks: 600_000, blocks: blocksAt(window.map((time) => time + 600_000), { base: 600_000 }) })]);
   assertWithinTick((await measured(file)).video.fps, { rate: 25, tickSeconds: MS, times: window });
 });
 
-test("a video track's rate reads the same from SimpleBlock and BlockGroup blocks", { todo: "AC-12" }, async () => {
+test("a video track's rate reads the same from SimpleBlock and BlockGroup blocks", async () => {
   const { window } = decodeOrderTimes({ rate: 25, tickSeconds: MS, count: 24, bFrames: false });
   for (const grouped of [false, true]) {
     const { file } = fileOf([cluster({ ticks: 0, blocks: blocksAt(window, { grouped }) })], { codecId: "V_VP9" });
@@ -96,7 +95,7 @@ test("a video track's rate reads the same from SimpleBlock and BlockGroup blocks
   }
 });
 
-test("soundtrack blocks of the Cluster do not count as picture times", { todo: "AC-12" }, async () => {
+test("soundtrack blocks of the Cluster do not count as picture times", async () => {
   const times = Array.from({ length: 12 }, (_, at) => at * 40);
   const blocks = times.flatMap((time, at) => [simpleBlock({ track: 1, relative: time, key: at === 0 }), simpleBlock({ track: 2, relative: time + 7 })]);
   const { file } = fileOf([cluster({ ticks: 0, blocks })], { codecId: "V_VP9" });
@@ -122,7 +121,7 @@ function twoClusters(times, first) {
  */
 const readInto = (reads, clusterAt) => reads.some(({ end }) => end >= clusterAt + 16);
 
-test("I0 and P3 alone in the first Cluster make the reader read the next one, and the rate is the stream's", { todo: "AC-12" }, async () => {
+test("I0 and P3 alone in the first Cluster make the reader read the next one, and the rate is the stream's", async () => {
   const { window, rest } = decodeOrderTimes({ rate: 24000 / 1001, tickSeconds: MS, count: 8, bFrames: true });
   const times = [...window, ...rest];
   const { file, clusterAt } = fileOf([
@@ -136,7 +135,7 @@ test("I0 and P3 alone in the first Cluster make the reader read the next one, an
 });
 
 for (const codecId of ["V_VP8", "V_VP9", "V_AV1"]) {
-  test(`two times of a ${codecId} track suffice: its second Cluster is not read`, { todo: "AC-12" }, async () => {
+  test(`two times of a ${codecId} track suffice: its second Cluster is not read`, async () => {
     const { file, clusterAt } = fileOf(twoClusters([0, 42, 83, 125], 2), { codecId });
     const { video, reads } = await measured(file);
     assertWithinTick(video.fps, { rate: 1 / 0.042, tickSeconds: MS, times: [0, 42] });
@@ -144,7 +143,7 @@ for (const codecId of ["V_VP8", "V_VP9", "V_AV1"]) {
   });
 }
 
-test("one time of a VP9 track is not enough: its second Cluster is read", { todo: "AC-12" }, async () => {
+test("one time of a VP9 track is not enough: its second Cluster is read", async () => {
   const { file, clusterAt } = fileOf(twoClusters([0, 40, 80, 120], 1), { codecId: "V_VP9" });
   const { video, reads } = await measured(file);
   assert.ok(readInto(reads, clusterAt[1]), "the second Cluster was read");
@@ -159,7 +158,7 @@ const REORDERING = [
 const DISPLAY_TIMES = Array.from({ length: 12 }, (_, at) => at * 40);
 
 for (const [name, track] of REORDERING) {
-  test(`an ${name} track holding back two pictures is read from six times and does not read the next Cluster`, { todo: "AC-12" }, async () => {
+  test(`an ${name} track holding back two pictures is read from six times and does not read the next Cluster`, async () => {
     const { file, clusterAt } = fileOf(twoClusters(DISPLAY_TIMES, 6), track);
     const { video, reads } = await measured(file);
     assert.equal(video.reorderDepth, 2);
@@ -167,7 +166,7 @@ for (const [name, track] of REORDERING) {
     assert.equal(readInto(reads, clusterAt[1]), false, "no block of the second Cluster was read");
   });
 
-  test(`an ${name} track holding back two pictures is not read from five times: the next Cluster is read`, { todo: "AC-12" }, async () => {
+  test(`an ${name} track holding back two pictures is not read from five times: the next Cluster is read`, async () => {
     const { file, clusterAt } = fileOf(twoClusters(DISPLAY_TIMES, 5), track);
     const { video, reads } = await measured(file);
     assert.ok(readInto(reads, clusterAt[1]), "the second Cluster was read");
@@ -176,7 +175,7 @@ for (const [name, track] of REORDERING) {
 }
 
 for (const codecId of ["V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"]) {
-  test(`a ${codecId} track with no configuration holds back no known depth: it needs four times, three are not enough`, { todo: "AC-12" }, async () => {
+  test(`a ${codecId} track with no configuration holds back no known depth: it needs four times, three are not enough`, async () => {
     const { file, clusterAt } = fileOf(twoClusters(DISPLAY_TIMES, 3), { codecId });
     const { video, reads } = await measured(file);
     assert.ok(readInto(reads, clusterAt[1]), "the second Cluster was read");
@@ -184,14 +183,14 @@ for (const codecId of ["V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"]) {
   });
 }
 
-test("a track of a codec whose B-pictures are not references needs four times: three are not enough", { todo: "AC-12" }, async () => {
+test("a track of a codec whose B-pictures are not references needs four times: three are not enough", async () => {
   const { file, clusterAt } = fileOf(twoClusters(DISPLAY_TIMES, 3));
   const { video, reads } = await measured(file);
   assert.ok(readInto(reads, clusterAt[1]), "the second Cluster was read");
   assertWithinTick(video.fps, { rate: 25, tickSeconds: MS, times: DISPLAY_TIMES });
 });
 
-test("a track of a codec whose B-pictures are not references reads four times and no more", { todo: "AC-12" }, async () => {
+test("a track of a codec whose B-pictures are not references reads four times and no more", async () => {
   const { file, clusterAt } = fileOf(twoClusters(DISPLAY_TIMES, 4));
   const { video, reads } = await measured(file);
   assert.equal(readInto(reads, clusterAt[1]), false, "no block of the second Cluster was read");
@@ -203,20 +202,20 @@ test("a track of a codec whose B-pictures are not references reads four times an
 // ---------------------------------------------------------------------------
 
 for (const kind of ["xiph", "fixed", "ebml"]) {
-  test(`blocks of three ${kind}-laced frames each count three frames of the step to the next block`, { todo: "AC-12" }, async () => {
+  test(`blocks of three ${kind}-laced frames each count three frames of the step to the next block`, async () => {
     const times = [0, 120, 240, 360];
     const { file } = fileOf([cluster({ ticks: 0, blocks: blocksAt(times, { lace: { kind, frames: 3 } }) })], { codecId: "V_VP9" });
     assertWithinTick((await measured(file)).video.fps, { rate: 25, tickSeconds: MS, times });
   });
 }
 
-test("a hold between two blocks counts as the frames it spans", { todo: "AC-12" }, async () => {
+test("a hold between two blocks counts as the frames it spans", async () => {
   const times = [0, 40, 80, 120, 400, 440, 480];
   const { file } = fileOf([cluster({ ticks: 0, blocks: blocksAt(times) })], { codecId: "V_VP9" });
   assertWithinTick((await measured(file)).video.fps, { rate: 25, tickSeconds: MS, times });
 });
 
-test("a Cluster of unknown size that ends where the next Cluster begins is read on into that Cluster", { todo: "AC-12" }, async () => {
+test("a Cluster of unknown size that ends where the next Cluster begins is read on into that Cluster", async () => {
   const { window, rest } = decodeOrderTimes({ rate: 25, tickSeconds: MS, count: 8, bFrames: true });
   const times = [...window, ...rest];
   const { file, clusterAt } = fileOf([
@@ -228,7 +227,7 @@ test("a Cluster of unknown size that ends where the next Cluster begins is read 
   assertWithinTick(video.fps, { rate: 25, tickSeconds: MS, times: times.slice(0, 10) });
 });
 
-test("a Cluster of unknown size holding enough blocks gives the rate", { todo: "AC-12" }, async () => {
+test("a Cluster of unknown size holding enough blocks gives the rate", async () => {
   const { window, rest } = decodeOrderTimes({ rate: 25, tickSeconds: MS, count: 24, bFrames: true });
   const { file } = fileOf([
     { ...cluster({ ticks: 0, blocks: blocksAt(window) }), unknownSize: true },
@@ -237,7 +236,7 @@ test("a Cluster of unknown size holding enough blocks gives the rate", { todo: "
   assertWithinTick((await measured(file)).video.fps, { rate: 25, tickSeconds: MS, times: window });
 });
 
-test("a TimestampScale of 100000 ns gives the rate in ticks of 0.1 ms", { todo: "AC-12" }, async () => {
+test("a TimestampScale of 100000 ns gives the rate in ticks of 0.1 ms", async () => {
   const tickSeconds = 1e-4;
   const { window, rest } = decodeOrderTimes({ rate: 24000 / 1001, tickSeconds, count: 48, bFrames: true });
   const { file } = fileOf([
@@ -247,7 +246,7 @@ test("a TimestampScale of 100000 ns gives the rate in ticks of 0.1 ms", { todo: 
   assertWithinTick((await measured(file)).video.fps, { rate: 24000 / 1001, tickSeconds, times: window });
 });
 
-test("a TrackTimestampScale of 2 doubles the ticks of the track's block times", { todo: "AC-12" }, async () => {
+test("a TrackTimestampScale of 2 doubles the ticks of the track's block times", async () => {
   const tickSeconds = 2 * MS;
   const { window } = decodeOrderTimes({ rate: 25, tickSeconds, count: 24, bFrames: true });
   const segmentTicks = window.map((time) => time * 2);
@@ -267,24 +266,24 @@ async function vp9Rate(times, options = {}) {
 
 const near = (actual, expected) => assert.ok(typeof actual === "number" && Math.abs(actual - expected) < 1e-9, `rate ${actual}, wanted ${expected}`);
 
-test("times 0, 40 and 120 ms read the lower median step, 40: 3 frames over 0.12 s", { todo: "AC-12" }, async () => {
+test("times 0, 40 and 120 ms read the lower median step, 40: 3 frames over 0.12 s", async () => {
   near(await vp9Rate([0, 40, 120]), 3 / 0.12);
 });
 
-test("times 0, 80 and 120 ms, steps 80 and 40 in that order, read the lower median step, 40: 3 frames over 0.12 s", { todo: "AC-12" }, async () => {
+test("times 0, 80 and 120 ms, steps 80 and 40 in that order, read the lower median step, 40: 3 frames over 0.12 s", async () => {
   near(await vp9Rate([0, 80, 120]), 3 / 0.12);
 });
 
-test("blocks listed out of order count the steps of the sorted times: 120, 0, 40", { todo: "AC-12" }, async () => {
+test("blocks listed out of order count the steps of the sorted times: 120, 0, 40", async () => {
   near(await vp9Rate([120, 0, 40]), 3 / 0.12);
 });
 
-test("a step shorter than half the usual one counts the frame its earlier block holds, and does not set the step", { todo: "AC-12" }, async () => {
+test("a step shorter than half the usual one counts the frame its earlier block holds, and does not set the step", async () => {
   // Steps 40, 40, 10, 40, 40: the lower median is 40; the 10 ms step counts one frame: 5 frames over 0.17 s.
   near(await vp9Rate([0, 40, 80, 90, 130, 170]), 5 / 0.17);
 });
 
-test("a step counts the frames of its earlier block, not of the later one: 3, 3, 3, 1, 1 frames, 11 over 0.44 s", { todo: "AC-12" }, async () => {
+test("a step counts the frames of its earlier block, not of the later one: 3, 3, 3, 1, 1 frames, 11 over 0.44 s", async () => {
   const frames = [3, 3, 3, 1, 1, 1];
   const times = [0, 120, 240, 360, 400, 440];
   const blocks = times.map((time, at) => simpleBlock({ relative: time, key: at === 0, lace: frames[at] > 1 ? { kind: "fixed", frames: frames[at] } : null }));
@@ -292,23 +291,23 @@ test("a step counts the frames of its earlier block, not of the later one: 3, 3,
   near((await measured(file)).video.fps, 11 / 0.44);
 });
 
-test("two blocks at one time count once", { todo: "AC-12" }, async () => {
+test("two blocks at one time count once", async () => {
   near(await vp9Rate([0, 40, 40, 80]), 25);
 });
 
-test("a flagged block is one frame: discardable (0x01) and invisible (0x08) blocks are not laced", { todo: "AC-12" }, async () => {
+test("a flagged block is one frame: discardable (0x01) and invisible (0x08) blocks are not laced", async () => {
   const times = [0, 40, 80, 120];
   for (const flags of [0x01, 0x08, 0x09]) near(await vp9Rate(times, { flags, fill: 5 }), 25);
 });
 
-test("a BlockGroup whose Block follows another element, a ReferenceBlock, is read", { todo: "AC-12" }, async () => {
+test("a BlockGroup whose Block follows another element, a ReferenceBlock, is read", async () => {
   const times = [0, 40, 80, 120];
   const blocks = times.map((time, at) => groupedBlock({ relative: time, key: at === 0 }, { before: [element(0xfb, Buffer.from([0x81]))] }));
   const { file } = fileOf([cluster({ ticks: 0, blocks })], { codecId: "V_VP9" });
   near((await measured(file)).video.fps, 25);
 });
 
-test("a track number of eight bytes and laced blocks: the frame count after a header of eleven bytes is read", { todo: "AC-12" }, async () => {
+test("a track number of eight bytes and laced blocks: the frame count after a header of eleven bytes is read", async () => {
   const number = 2 ** 50;
   const times = [0, 120, 240, 360];
   const { file } = fileOf([cluster({ ticks: 0, blocks: blocksAt(times, { track: number, trackBytes: 8, lace: { kind: "xiph", frames: 3 } }) })],
@@ -316,7 +315,7 @@ test("a track number of eight bytes and laced blocks: the frame count after a he
   near((await measured(file)).video.fps, 25);
 });
 
-test("only block headers are read: no read spans a block of 4000 bytes", { todo: "AC-12" }, async () => {
+test("only block headers are read: no read spans a block of 4000 bytes", async () => {
   const times = [0, 40, 80, 120];
   const { file } = fileOf([cluster({ ticks: 0, blocks: blocksAt(times, { payload: 4000 }) })], { codecId: "V_VP9" });
   const { video, reads } = await measured(file);
@@ -337,7 +336,7 @@ test("a time that is not a finite number is not a time: the rate is none or fini
 // Several Clusters
 // ---------------------------------------------------------------------------
 
-test("a Cluster's Timestamp and its blocks' relative times add: the times of two Clusters are placed on one line", { todo: "AC-12" }, async () => {
+test("a Cluster's Timestamp and its blocks' relative times add: the times of two Clusters are placed on one line", async () => {
   // Times 0, 40, 80 and 610, 650 ms: steps 40, 40, 530, 40; the lower median is 40 and 530 spans 13 frames: 16 frames over 0.65 s.
   const { file } = fileOf([
     cluster({ ticks: 0, blocks: blocksAt([0, 40, 80]) }),
@@ -346,7 +345,7 @@ test("a Cluster's Timestamp and its blocks' relative times add: the times of two
   near((await measured(file)).video.fps, 16 / 0.65);
 });
 
-test("the blocks of every Cluster read count, not only the last one's: one time in each of two Clusters", { todo: "AC-12" }, async () => {
+test("the blocks of every Cluster read count, not only the last one's: one time in each of two Clusters", async () => {
   const { file } = fileOf([
     cluster({ ticks: 0, blocks: blocksAt([0]) }),
     cluster({ ticks: 40, blocks: blocksAt([40], { base: 40 }) })
@@ -354,7 +353,7 @@ test("the blocks of every Cluster read count, not only the last one's: one time 
   near((await measured(file)).video.fps, 25);
 });
 
-test("an element between two Clusters is passed over to the next Cluster", { todo: "AC-12" }, async () => {
+test("an element between two Clusters is passed over to the next Cluster", async () => {
   const { file } = fileOf([
     cluster({ ticks: 0, blocks: blocksAt([0]) }),
     { raw: element(ID.VOID, Buffer.alloc(10)) },
@@ -371,7 +370,7 @@ test("an element of unknown size after a Cluster is not a Cluster: its contents 
   assert.equal((await measured(file)).video.fps, null);
 });
 
-test("a Cluster of unknown size is read to the next Cluster, which is the next one read, and not the one after it", { todo: "AC-12" }, async () => {
+test("a Cluster of unknown size is read to the next Cluster, which is the next one read, and not the one after it", async () => {
   const { file } = fileOf([
     { ...cluster({ ticks: 0, blocks: blocksAt([0]) }), unknownSize: true },
     cluster({ ticks: 40, blocks: blocksAt([40], { base: 40 }) }),
@@ -384,7 +383,7 @@ test("a Cluster of unknown size is read to the next Cluster, which is the next o
 // Bytes that have not arrived, and a damaged Cluster
 // ---------------------------------------------------------------------------
 
-test("a block of the first Cluster that has not arrived throws BytesUnavailable, keeps no rate, and a later ask reads it", { todo: "AC-12" }, async () => {
+test("a block of the first Cluster that has not arrived throws BytesUnavailable, keeps no rate, and a later ask reads it", async () => {
   const times = Array.from({ length: 12 }, (_, at) => at * 40);
   // Picture and soundtrack blocks alternate, so the reading that finds each track's first block stops after the second block.
   const blocks = times.flatMap((time, at) => [simpleBlock({ track: 1, relative: time, key: at === 0 }), simpleBlock({ track: 2, relative: time })]);
@@ -421,7 +420,7 @@ test("a first Cluster whose Timestamp is wider than eight bytes gives no rate, a
   assert.equal(video.fps, null);
 });
 
-test("a first Cluster whose Timestamp is exactly eight bytes wide is read", { todo: "AC-12" }, async () => {
+test("a first Cluster whose Timestamp is exactly eight bytes wide is read", async () => {
   const data = Buffer.concat([element(ID.TIMESTAMP, Buffer.alloc(8)), ...blocksAt([0, 40, 80, 120])]);
   const { file } = fileOf([{ ticks: 0, data }], { codecId: "V_VP9" });
   near((await measured(file)).video.fps, 25);

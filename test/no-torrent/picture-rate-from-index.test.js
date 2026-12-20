@@ -80,7 +80,7 @@ async function declaredBy(setup) {
 const pictureOf = (result) => result.value.tracks.find((track) => track.type === "video");
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `rate ${actual}, wanted ${expected}`);
 
-test("a picture with no rate and a stated duration reads the complete index once, logs why, and takes its frame count over its span", { todo: "AC-14" }, async () => {
+test("a picture with no rate and a stated duration reads the complete index once, logs why, and takes its frame count over its span", async () => {
   const { result, asked, lines } = await declaredBy({ tracks: [pictureTrack(), soundTrack()] });
   assert.equal(result.kind, "result");
   assert.equal(asked.filter((statement) => statement === "packets").length, 1, "the complete index is read once");
@@ -90,32 +90,32 @@ test("a picture with no rate and a stated duration reads the complete index once
   assert.equal(video.fpsSource, "frame count");
 });
 
-test("the log line of the complete index names the source and the file as the plan line does", { todo: "AC-14" }, async () => {
+test("the log line of the complete index names the source and the file as the plan line does", async () => {
   const { lines } = await declaredBy({ tracks: [pictureTrack()] });
   assert.equal(lines.length, 1);
   assert.match(lines[0], new RegExp(`^plan abcdef01:\\S+ reads the complete packet index: ${NO_RATE_REASON}$`));
 });
 
-test("the log line of the complete index names the file by its index in the torrent, as the plan line does", { todo: "AC-14" }, async () => {
+test("the log line of the complete index names the file by its index in the torrent, as the plan line does", async () => {
   const { lines } = await declaredBy({ tracks: [pictureTrack()] });
   assert.equal(PARAMS.fileIndex, 2);
   assert.match(lines[0], /^plan abcdef01:2 reads the complete packet index: /);
 });
 
-test("with no log given, a picture with no rate still reads the index and takes its frame count", { todo: "AC-14" }, async () => {
+test("with no log given, a picture with no rate still reads the index and takes its frame count", async () => {
   const { orchestrator } = fakeOrchestrator({ tracks: [pictureTrack()] });
   const result = await readPlaybackDeclarations(orchestrator, PARAMS);
   assert.equal(result.kind, "result");
   near(pictureOf(result).fps, 24);
 });
 
-test("the picture's rate is its frames over the span from its first frame's start to its last frame's end", { todo: "AC-14" }, async () => {
+test("the picture's rate is its frames over the span from its first frame's start to its last frame's end", async () => {
   // 10 frames of 0.1 s from 5 s: the span is 1 s, whatever the offset.
   const { result } = await declaredBy({ tracks: [pictureTrack()], index: pictureIndex({ count: 10, duration: 0.1, start: 5 }) });
   near(pictureOf(result).fps, 10);
 });
 
-test("a soundtrack in the index does not count as picture frames", { todo: "AC-14" }, async () => {
+test("a soundtrack in the index does not count as picture frames", async () => {
   const { result } = await declaredBy({ tracks: [pictureTrack(), soundTrack()], index: pictureIndex({ soundtrack: 200 }) });
   near(pictureOf(result).fps, 24);
 });
@@ -128,7 +128,7 @@ test("a picture with a rate and a stated duration never asks for the packets", a
   assert.equal(pictureOf(result).fps, 25);
 });
 
-test("a picture with a rate and no stated duration reads the index for the duration, logs that, and keeps its rate and source", { todo: "AC-14" }, async () => {
+test("a picture with a rate and no stated duration reads the index for the duration, logs that, and keeps its rate and source", async () => {
   const { result, asked, lines } = await declaredBy({ tracks: [pictureTrack(25)], before: { durationSeconds: null }, after: { durationSeconds: 2 } });
   assert.equal(result.kind, "result");
   assert.equal(asked.filter((statement) => statement === "packets").length, 1);
@@ -139,7 +139,7 @@ test("a picture with a rate and no stated duration reads the index for the durat
   assert.equal(pictureOf(result).fpsSource, "container header");
 });
 
-test("a picture with no rate in a file with no stated duration is served by one read of the index", { todo: "AC-14" }, async () => {
+test("a picture with no rate in a file with no stated duration is served by one read of the index", async () => {
   const { result, asked, lines } = await declaredBy({ tracks: [pictureTrack()], before: { durationSeconds: null }, after: { durationSeconds: 2 } });
   assert.equal(result.kind, "result");
   assert.equal(asked.filter((statement) => statement === "packets").length, 1, "one read serves both");
@@ -158,7 +158,7 @@ test("a file with no video track and no stated duration reads the index for the 
   assert.equal(asked.filter((statement) => statement === "packets").length, 1);
 });
 
-test("a picture whose index holds no frame ends the plan media-picture-timing-unavailable", { todo: "AC-14" }, async () => {
+test("a picture whose index holds no frame ends the plan media-picture-timing-unavailable", async () => {
   const empty = new PacketIndex();
   empty.declareTrack(1, { type: "video", codecId: "mpeg2video" });
   empty.complete(1);
@@ -168,13 +168,13 @@ test("a picture whose index holds no frame ends the plan media-picture-timing-un
   assert.match(result.message, /no timed picture frame/);
 });
 
-test("a picture whose frames span no time ends the plan media-picture-timing-unavailable", { todo: "AC-14" }, async () => {
+test("a picture whose frames span no time ends the plan media-picture-timing-unavailable", async () => {
   const { result } = await declaredBy({ tracks: [pictureTrack()], index: pictureIndex({ count: 1, duration: 0 }) });
   assert.equal(result.kind, "terminal");
   assert.equal(result.reason, "media-picture-timing-unavailable");
 });
 
-test("the rate goes to the first usable picture, not to a disabled one before it", { todo: "AC-14" }, async () => {
+test("the rate goes to the first usable picture, not to a disabled one before it", async () => {
   const disabled = pictureTrack(null, { isEnabled: false });
   const usable = new VideoTrack({ trackNumber: 3, declaredIndex: 1, codecId: "V_MPEG2", width: 720, height: 480, fps: null });
   const index = pictureIndex();
@@ -189,7 +189,7 @@ test("the rate goes to the first usable picture, not to a disabled one before it
 
 for (const [why, picture, durationSeconds, options] of [
   ["the file states no duration", pictureTrack(25), null, {}],
-  ["the picture states no rate", pictureTrack(), 2, { todo: "AC-14" }]
+  ["the picture states no rate", pictureTrack(), 2]
 ]) {
   test(`a read of the packets that does not give a result is returned as it is when ${why}`, options, async () => {
     const orchestrator = { async inspect(_params, statement) {
@@ -202,7 +202,7 @@ for (const [why, picture, durationSeconds, options] of [
   });
 }
 
-test("a rate the packets' reading finds stays: the frame count does not overwrite it", { todo: "AC-14" }, async () => {
+test("a rate the packets' reading finds stays: the frame count does not overwrite it", async () => {
   // A reader that finds the picture's rate while it reads the index (an SPS in the stream) writes it on the track.
   const picture = pictureTrack();
   const asked = [];
@@ -247,7 +247,7 @@ for (const [name, notResult, expected] of [["the tracks", "tracks", ["tracks"]],
   });
 }
 
-test("a media-info after the complete index that is not a result is returned as it is", { todo: "AC-14" }, async () => {
+test("a media-info after the complete index that is not a result is returned as it is", async () => {
   let asks = 0;
   const orchestrator = { async inspect(_params, statement) {
     if (statement === "tracks") return { kind: "result", value: [pictureTrack()] };
@@ -273,19 +273,19 @@ for (const [why, picture] of [["a picture with a rate", () => pictureTrack(25)],
 // PacketIndex.frameCountOf
 // ---------------------------------------------------------------------------
 
-test("PacketIndex.frameCountOf counts the packets of one track", { todo: "AC-14" }, () => {
+test("PacketIndex.frameCountOf counts the packets of one track", () => {
   const index = pictureIndex({ count: 5, soundtrack: 9 });
   assert.equal(index.frameCountOf(1), 5);
   assert.equal(index.frameCountOf(2), 9);
 });
 
-test("PacketIndex.frameCountOf of a track with no packet is 0", { todo: "AC-14" }, () => {
+test("PacketIndex.frameCountOf of a track with no packet is 0", () => {
   const index = new PacketIndex();
   index.declareTrack(1, { type: "video", codecId: "mpeg2video" });
   assert.equal(index.frameCountOf(1), 0);
 });
 
-test("PacketIndex.frameCountOf counts a packet appended after a first count", { todo: "AC-14" }, () => {
+test("PacketIndex.frameCountOf counts a packet appended after a first count", () => {
   const index = new PacketIndex();
   index.declareTrack(1, { type: "video", codecId: "mpeg2video" });
   index.append(1, { pts: 0, duration: 0.1, keyframe: true, ranges: [[0, 9]] });
@@ -294,7 +294,7 @@ test("PacketIndex.frameCountOf counts a packet appended after a first count", { 
   assert.equal(index.frameCountOf(1), 2);
 });
 
-test("PacketIndex.frameCountOf counts a packet held back for memory, once the memory is there", { todo: "AC-14" }, () => {
+test("PacketIndex.frameCountOf counts a packet held back for memory, once the memory is there", () => {
   let granted = false;
   const index = new PacketIndex({ packetMemory: { reserve: () => granted, release() {} }, deferMemory: true });
   index.declareTrack(1, { type: "video", codecId: "mpeg2video" });

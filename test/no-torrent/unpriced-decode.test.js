@@ -188,7 +188,7 @@ test("each decode input a source does not state is named", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, bitrateKbps: null }), ["bitrate"]);
 });
 
-test("a source whose frame rate is not stated misses no decode input", { todo: "AC-16" }, () => {
+test("a source whose frame rate is not stated misses no decode input", () => {
   for (const fps of [null, undefined, 0, -24, Number.NaN]) {
     assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps }), [], `with fps ${fps}`);
   }
@@ -200,7 +200,7 @@ test("a value that is not greater than 0 is not stated", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, width: Number.NaN }), ["size"]);
 });
 
-test("the missing inputs are named in the order size, bitrate", { todo: "AC-16" }, () => {
+test("the missing inputs are named in the order size, bitrate", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ codec: "mpeg2video" }), ["size", "bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs(null), ["size", "bitrate"]);
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, height: null, bitrateKbps: null }), ["size", "bitrate"]);
@@ -234,7 +234,7 @@ async function filesUnder(directory, extensions) {
   return found;
 }
 
-test("no module of services and no document of docs says that a frame rate is not stated", { todo: "AC-16" }, async () => {
+test("no module of services and no document of docs says that a frame rate is not stated", async () => {
   const files = [...await filesUnder(path.join(PROXY_ROOT, "services"), [".js"]), ...await filesUnder(path.join(PROXY_ROOT, "docs"), [".md"])];
   assert.ok(files.length > 50, `${files.length} files searched`);
   const offenders = [];

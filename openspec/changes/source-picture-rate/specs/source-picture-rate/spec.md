@@ -38,7 +38,10 @@ tracks SHALL get no rate.
 
 - **WHEN** a video track has neither a codec rate nor `DefaultDuration`, or its `CodecPrivate` is
   a truncated sequence header and it has no `DefaultDuration`
-- **THEN** `readTracks` resolves and the track's `fps` is null
+- **THEN** `readTracks` resolves and the track's `fps` is null; the rate is then measured by the
+  later sources of `picture-rate-from-timing` (the `Tags` statistics and, in `readMediaInfo`, the
+  block times of the first Clusters), and a track no source gives one is read from the complete
+  packet index
 
 ### Requirement: A fragmented MP4 video track takes its rate from the movie's sample default
 
@@ -51,7 +54,8 @@ keep its rate.
 
 - **WHEN** a fragmented MP4 has a `vp09` track of `mdhd` timescale 24000, an empty `stts` and a
   `trex` with `default_sample_duration` 1001
-- **THEN** its `fps` is 24000/1001; with `default_sample_duration` 0 it is null
+- **THEN** its `fps` is 24000/1001; with `default_sample_duration` 0 it is the first fragment's
+  samples over their durations (`picture-rate-from-timing`), and null where no fragment holds one
 
 ### Requirement: A re-encode whose decoding cannot be priced is refused with that reason
 
@@ -64,12 +68,15 @@ still answer `{ speed: null, sustainable: true }`. `decideOutputFormat` SHALL re
 size is admitted for that cause, with `unavailable.reason` equal to that reason and
 `unavailable.bound` `machine`, unless the machine admission was asked and refused.
 
-#### Scenario: A source that states no frame rate
+#### Scenario: A source that states no size
 
-- **WHEN** a calibrated host with an MPEG-2 decode model is asked for an output of a 720x480 source
-  whose media info has no `fps`
+- **WHEN** a calibrated host with an MPEG-2 decode model is asked for an output of a source whose
+  media info has no width or height
 - **THEN** `decideOutputFormat` answers `unavailable.reason` `the source's decoding cost is unknown:
-  it states no frame rate`, and, with no serving outputs, the machine admission is not asked
+  it states no size`, and, with no serving outputs, the machine admission is not asked
+
+`missingDecodeInputs` names `size` and `bitrate` only: every video track has a picture rate
+(`picture-rate-from-timing`), so a frame rate is never named missing.
 
 #### Scenario: The Laputa shape is priced
 
@@ -80,8 +87,9 @@ size is admitted for that cause, with `unavailable.reason` equal to that reason 
 
 ### Requirement: The field log shows the picture rate and how decoding was priced
 
-The plan line SHALL end, after the codecs, with ` picture <w>x<h> at <fps> fps` (three decimals) or
-` picture <w>x<h>, frame rate not stated`, and nothing when no video track is declared. The
+The plan line SHALL end, after the codecs, with ` picture <w>x<h> at <fps> fps (<fpsSource>)` (three
+decimals; ` picture <w>x<h>` for a declaration that carries no rate, which only a fake makes), and
+nothing when no video track is declared. The
 encode-choice line SHALL say `decoding priced from the startup model at <x> Mpx/s and <y> Mbit/s`
 (two decimals) when the model priced the source, `decoding unpriced: <reason>` when nothing priced
 it, and keep its measured form.
@@ -89,4 +97,4 @@ it, and keep its measured form.
 #### Scenario: The plan line of an MPEG-2 file
 
 - **WHEN** a plan is built for a 720x480 `V_MPEG2` track with `DefaultDuration` 41708333
-- **THEN** the plan line ends `mpeg2video/ac3 picture 720x480 at 23.976 fps`
+- **THEN** the plan line ends `mpeg2video/ac3 picture 720x480 at 23.976 fps (container header)`

@@ -155,7 +155,7 @@ async function declaredFrom(file) {
   return playbackDeclarations({ ...result.value, media: { ...result.value.media, bitrateKbps: BITRATE_KBPS } });
 }
 
-test("the plan declares the picture rate of the Laputa shape from its first blocks, within a tick of the true one", { todo: "AC-17" }, async () => {
+test("the plan declares the picture rate of the Laputa shape from its first blocks, within a tick of the true one", async () => {
   const { file, window } = laputaWithoutDefaultDuration();
   const facts = await declaredFrom(file);
   const span = (Math.max(...window) - Math.min(...window)) * TICK_SECONDS;
@@ -163,7 +163,7 @@ test("the plan declares the picture rate of the Laputa shape from its first bloc
   assert.equal(facts.video.fpsSource, "frame timestamps");
 });
 
-test("a 360x240 libx264 candidate of the Laputa shape with no DefaultDuration costs the decode of its source plus its encode", { todo: "AC-17" }, async () => {
+test("a 360x240 libx264 candidate of the Laputa shape with no DefaultDuration costs the decode of its source plus its encode", async () => {
   const facts = await declaredFrom(laputaWithoutDefaultDuration().file);
   assert.deepEqual([facts.videoWidth, facts.videoHeight, facts.bitrateKbps], [WIDTH, HEIGHT, BITRATE_KBPS]);
   const source = sourceDecodeCharacteristics(mediaInfoOf(facts));

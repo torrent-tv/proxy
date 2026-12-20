@@ -123,7 +123,7 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
       with `file.missingDecode`, a `SourceFile` getter over `missingDecodeInputs(this.media)`. (a) `missingDecodeInputs` is exported by `SourceFile.js`.
    6. AC-7 positive: the plan line ends ` mpeg2video/ac3 picture 720x480 at 23.976 fps`; the
       encode-choice line says `decoding priced from the startup model at 8.29 Mpx/s and 7.60 Mbit/s`.
-      Negative: ` picture 720x480, frame rate not stated`; no `picture` with no video track; `decoding
+      Negative: ` picture 720x480` for a declaration with no rate (changed by `picture-rate-from-timing`, which ends the line ` at <fps> fps (<fpsSource>)`); no `picture` with no video track; `decoding
       unpriced: this machine has no measurement of decoding` with no model; `decoding unpriced: the
       source's decoding cost is unknown` with a model and no source (the line may go on with the
       names; only that prefix is asserted); the measured form `decoding 0.2500 s per second,

@@ -44,7 +44,8 @@ test("fragmented MP4 retains exact sample addresses, clocks and decoded picture 
   const retriedBounds = retried.boundsOf(limitedVideo.trackNumber);
   assert.equal(retried.inputFor({ trackId: limitedVideo.trackNumber,
     from: retriedBounds.start, to: retriedBounds.end }).packets.length, 10);
-  let available = firstMoof + 8;
+  // The first fragment states the picture rate when the headers do not, so readTracks reads all of it.
+  let available = firstMoof + bytes.readUInt32BE(firstMoof);
   const container = new Mp4Container({ fileSize: bytes.length,
     readRange: async (a, b) => b < available ? bytes.subarray(a, b + 1) : null });
   const tracks = await container.readTracks();

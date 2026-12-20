@@ -7,7 +7,7 @@ test("an undeclared duration requests indexed timing and forwards missing input"
   const statements = [];
   const orchestrator = { inspect: async (params, statement) => {
     statements.push(statement);
-    if (statement === "tracks") return { kind: "result", value: [{ type: "video" }] };
+    if (statement === "tracks") return { kind: "result", value: [{ type: "video", fps: 24, fpsSource: "container header" }] };
     if (statement === "media-info") return { kind: "result", value: { durationSeconds: complete ? 12 : null } };
     assert.equal(params.packetInterval, undefined);
     if (!ready) return { kind: "needs-ranges", ranges: [[20, 39]] };

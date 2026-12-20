@@ -40,6 +40,10 @@ import { VideoTrack } from "../tracks/VideoTrack.js";
 import { h264Configuration } from "./h264-configuration.js";
 import { hevcConfiguration } from "./hevc-configuration.js";
 import { mpegVideoConfiguration } from "./mpeg-video-configuration.js";
+import { av1SequenceRate } from "./av1-configuration.js";
+import { vc1SequenceRate } from "./vc1-configuration.js";
+import { mpeg4VolRate } from "./mpeg4-picture-timing.js";
+import { FPS_SOURCE, gapBoundOf, rateFromPresentationTimes, timesNeededFor } from "./picture-rate.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
 import { TextSubtitleTrack, TEXT_CODECS_MATROSKA } from "../tracks/TextSubtitleTrack.js";
 import { ImageSubtitleTrack } from "../tracks/ImageSubtitleTrack.js";
@@ -54,11 +58,14 @@ import { isUnavailable, strictReader } from "./unavailable.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import {
   ID_ATTACHED_FILE, ID_ATTACHMENTS, ID_CHAPTERS, ID_FILE_DATA, ID_FILE_MEDIA_TYPE, ID_FILE_NAME, ID_INFO_TITLE, ID_TAGS,
-  chapterTitlesOf, coverIndexOf, trackRatesFromTags, uidKeyOf, workFromTags
+  chapterTitlesOf, coverIndexOf, trackFrameRatesFromTags, trackRatesFromTags, uidKeyOf, workFromTags
 } from "./matroska-work-tags.js";
 import {
   COVER_TYPES, MAX_COVER_BYTES, OutsideReadableEdges, edgeReader, emptyWorkTags, imageTypeOf, isNumberingOnly, text, textList
 } from "./work-tags.js";
+
+/** MPEG-4 Part 2 (ISO/IEC 14496-2), not `V_MPEG4/ISO/AVC`. */
+const MPEG4_PART2_CODECS = new Set(["V_MPEG4/ISO/SP", "V_MPEG4/ISO/ASP", "V_MPEG4/ISO/AP"]);
 
 const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
@@ -82,6 +89,8 @@ const ID_BLOCK_GROUP = 0xa0;
 const ID_BLOCK = 0xa1;
 /** A block's header: a track number of up to 8 bytes, a 2-byte time, a flags byte (RFC 9559 §10.2). */
 const MAX_BLOCK_HEADER_BYTES = 8 + 2 + 1;
+/** The flags bits that say a block is laced (RFC 9559 §10.2.3); a laced block's frame count minus one follows its header. */
+const LACING_FLAGS = 0x06;
 const ID_BLOCK_DURATION = 0x9b;
 const ID_TRACKS = 0x1654ae6b;
 const ID_TRACK_ENTRY = 0xae;
@@ -426,6 +435,7 @@ export class MatroskaContainer extends Container {
       // A block byte that has not arrived throws `BytesUnavailable` out of here,
       // and nothing is kept: the next ask reads it (torrent-tv/meta#502).
       info.trackStarts = await this.#firstBlockStarts(reader, layout);
+      await this.#measurePictureRate(reader, layout);
       // The timeline begins where the picture does: the first Cluster's
       // timestamp is the time of whichever track's block is written first, and
       // a soundtrack's block ahead of the picture's would leave the picture
@@ -484,6 +494,31 @@ export class MatroskaContainer extends Container {
     } catch (error) {
       if (isUnavailable(error)) throw error;
       return [];
+    }
+  }
+
+  /**
+   * The picture rate of the first usable video track from the presentation times of its blocks, when nothing the file
+   * states gave it one (torrent-tv/meta#520, `picture-rate.js`): every block header of the track in the first Cluster, and
+   * in the Clusters after it while fewer than `2G + 2` distinct times are held (`blockTimesOf`).
+   *
+   * A block byte that has not arrived throws `BytesUnavailable` and leaves the track without a rate, so the next ask
+   * reads it. A damaged Cluster, or any other failure of the read, gives no rate and costs nothing else: the
+   * complete packet index states it at plan time (`read-playback-declarations.js`).
+   *
+   * @param {ElementReader} reader
+   * @param {SegmentLayout} layout
+   * @returns {Promise<void>}
+   */
+  async #measurePictureRate(reader, layout) {
+    try {
+      const video = ContainerTrack.firstUsable(await this.readTracks(), "video");
+      if (!video || video.fps !== null || !Number.isSafeInteger(video.trackNumber)) return;
+      const blocks = await blockTimesOf(reader, layout.firstClusterAt, layout, video, timesNeededFor(gapBoundOf(video)));
+      const fps = blocks && rateFromPresentationTimes(blocks);
+      if (fps) Object.assign(video, { fps, fpsSource: FPS_SOURCE.FRAME_TIMESTAMPS });
+    } catch (error) {
+      if (isUnavailable(error)) throw error;
     }
   }
 
@@ -664,7 +699,7 @@ export class MatroskaContainer extends Container {
             track.height = configuration.height;
             track.bitDepth = configuration.bitDepth;
           }
-          if (track.type === "video") track.fps = pictureRateOf(track, fields);
+          if (track.type === "video") Object.assign(track, pictureRateOf(track, fields));
           track.defaultDurationSeconds = fields.defaultDurationSeconds || track.defaultDurationSeconds || 0;
           track.seekPrerollSeconds = Math.max(fields.seekPrerollSeconds ?? 0, track.seekPrerollSeconds ?? 0);
           track.codecDelaySeconds = fields.codecDelaySeconds ?? 0;
@@ -683,7 +718,9 @@ export class MatroskaContainer extends Container {
 
   /**
    * The average rate each picture and soundtrack's statistics state, written
-   * onto the track as `bitrateKbps` (`trackRatesFromTags`).
+   * onto the track as `bitrateKbps` (`trackRatesFromTags`), and, for a picture
+   * that has no rate yet, the frames its statistics count over their duration
+   * as `fps` with source `frame count` (`trackFrameRatesFromTags`).
    *
    * Read strictly with the track table, like the table itself: a `Tags`
    * element whose bytes have not arrived is not an answer that the file states
@@ -702,9 +739,10 @@ export class MatroskaContainer extends Container {
     if (!header || header.id !== ID_TAGS || header.size === null || header.size > this.portionBytes) return;
     const data = await reader.data(header);
     if (!data) return;
-    let rates;
+    let rates, frameRates;
     try {
       rates = trackRatesFromTags(data);
+      frameRates = trackFrameRatesFromTags(data);
     } catch (error) {
       if (isUnavailable(error)) throw error;
       return;
@@ -712,6 +750,13 @@ export class MatroskaContainer extends Container {
     for (const [uid, kbps] of rates) {
       const track = byUid.get(uid);
       if (track) track.bitrateKbps = kbps;
+    }
+    // The frames a picture holds over its duration, where nothing earlier in the order of sources stated a rate.
+    for (const [uid, fps] of frameRates) {
+      const track = byUid.get(uid);
+      if (track?.type === "video" && track.fps === null && Number.isFinite(fps) && fps > 0) {
+        Object.assign(track, { fps, fpsSource: FPS_SOURCE.FRAME_COUNT });
+      }
     }
   }
 
@@ -1417,6 +1462,109 @@ async function firstBlockTimes(reader, at, layout, wanted) {
 }
 
 /**
+ * The presentation time and frame count of every block of one track in the first Cluster, and in the Clusters after
+ * it while the distinct times held are fewer than `needed`. The Cluster in which `needed` is reached is read to its end.
+ * A map from each distinct time to its frame count (the larger of two blocks at one time) is held, so memory follows
+ * the distinct times, not the blocks read.
+ *
+ * A Cluster is read as `firstBlockTimes` reads one: block headers only (`SimpleBlock`, and the `Block` of a
+ * `BlockGroup`). A Cluster after the first is the next top-level `Cluster` element, elements between them stepped over
+ * by their headers; an element of unknown size that is not a Cluster ends the read, as no Cluster follows it that
+ * this reader can find. The Segment's end ends it too, with the times held: the blocks that follow a window's last
+ * anchor in display order are then in the file, so the window is the whole of it: a track with fewer than `needed`
+ * distinct times in the whole file gives no times, and the complete index states its rate. A `TrackTimestampScale`
+ * that is not finite and greater than 0 gives none either, before any Cluster is read.
+ *
+ * @param {ElementReader} reader
+ * @param {number} at - The first Cluster's first byte.
+ * @param {SegmentLayout} layout
+ * @param {{ trackNumber: number, timestampScale?: number }} track
+ * @param {number} needed - Distinct times that end the read.
+ * @returns {Promise<Array<{ seconds: number, frames: number }> | null>} One entry per distinct time, in the order each
+ *   was first read; null when a Cluster is damaged, the scale is not usable or fewer than `needed` distinct times exist.
+ */
+async function blockTimesOf(reader, at, layout, track, needed) {
+  const scale = track.timestampScale ?? 1;
+  if (!(Number.isFinite(scale) && scale > 0)) return null;
+  const framesAt = new Map();
+  let cursor = at;
+  while (cursor !== null && cursor < layout.segmentEnd && framesAt.size < needed) {
+    const element = await reader.header(cursor, layout.segmentEnd);
+    if (!element || element.end === null && element.id !== ID_CLUSTER) break;
+    if (element.id !== ID_CLUSTER) {
+      cursor = element.end;
+      continue;
+    }
+    const cluster = await clusterBlockTimes(reader, element, layout, track);
+    // A damaged Cluster gives no times, and so none from the Clusters before it: a window too short to tell
+    // a step from a gap would state a wrong rate.
+    if (!cluster) return null;
+    for (const { seconds, frames } of cluster.blocks) {
+      if (Number.isFinite(seconds)) framesAt.set(seconds, Math.max(framesAt.get(seconds) ?? 0, frames));
+    }
+    cursor = cluster.next;
+  }
+  if (framesAt.size < needed) return null;
+  return [...framesAt].map(([seconds, frames]) => ({ seconds, frames }));
+}
+
+/**
+ * Every block of `track` in one Cluster: its time (the Cluster's `Timestamp` plus the block's relative ticks times the
+ * track's scale, in seconds) and its frame count (1, or a laced block's count, the byte after its header plus 1).
+ *
+ * A Cluster is damaged, and gives nothing, when a child's header cannot be read or overruns the Cluster, a child
+ * other than the Cluster that ends one of unknown size has an unknown size, the `Timestamp` is wider than 8 bytes
+ * (RFC 8794 §7.1), a block precedes the `Timestamp`, or a block has no complete header or lacing byte. This is a choice
+ * the spec leaves open (a block or lacing byte that cannot be read: skip it or end the read); a rate read from the
+ * blocks that remain would rest on a window with an unknown gap in it, so the read ends and the index states the rate.
+ *
+ * @returns {Promise<{ blocks: Array<{ seconds: number, frames: number }>, next: number | null } | null>} `next`: where
+ *   the following Cluster may begin, null when none can follow.
+ */
+async function clusterBlockTimes(reader, cluster, layout, track) {
+  const blocks = [];
+  const limit = cluster.end ?? layout.segmentEnd;
+  let ticks = null;
+  const note = async (element) => {
+    if (ticks === null) return false;
+    // A block's header, and a laced block's frame count after it.
+    const head = await reader.peek(element, Math.min(element.size, MAX_BLOCK_HEADER_BYTES + 1));
+    const header = readBlockHeader(head, 0, head.length);
+    if (!header) return false;
+    if (header.trackNumber !== track.trackNumber) return true;
+    const laced = (header.flags & LACING_FLAGS) !== 0;
+    if (laced && header.dataOffset >= head.length) return false;
+    blocks.push({ seconds: (ticks + header.relativeTicks * (track.timestampScale ?? 1)) * layout.secondsPerTick,
+      frames: laced ? head[header.dataOffset] + 1 : 1 });
+    return true;
+  };
+  for (let cursor = cluster.dataOffset; cursor < limit;) {
+    const child = await reader.header(cursor, limit);
+    if (!child) return null;
+    if (child.id === ID_CLUSTER && cluster.end === null) return { blocks, next: child.at };
+    if (child.end === null || child.end > limit) return null;
+    if (child.id === ID_TIMESTAMP) {
+      if (child.size > 8) return null;
+      ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+    } else if (child.id === ID_SIMPLE_BLOCK) {
+      if (!await note(child)) return null;
+    } else if (child.id === ID_BLOCK_GROUP) {
+      for (let inner = child.dataOffset; inner < child.end;) {
+        const part = await reader.header(inner, child.end);
+        if (!part || part.end === null) return null;
+        if (part.id === ID_BLOCK) {
+          if (!await note(part)) return null;
+          break;
+        }
+        inner = part.end;
+      }
+    }
+    cursor = child.end;
+  }
+  return { blocks, next: cluster.end };
+}
+
+/**
  * One CuePoint: its time and every track position it names.
  *
  * @param {Buffer} data
@@ -1619,26 +1767,43 @@ function trackFrom(fields, counters) {
  * The picture rate a video track states, from the most exact statement its file
  * makes (torrent-tv/meta#520): the codec's own, then the container's.
  *
- * 1. An H.264 or HEVC configuration with a fixed rate (`track.codecConfiguration`).
- * 2. For `V_MPEG1` and `V_MPEG2`, the sequence header in `CodecPrivate`. One with no
- *    sequence start code states none; an invalid or truncated one throws and is
- *    read as stating none, so it does not fail the track table.
- * 3. `1 / DefaultDuration`, which is seconds per frame (RFC 9559).
+ * 1. The codec header's rate, by codec: an H.264 or HEVC configuration with a fixed
+ *    rate (`track.codecConfiguration`); for `V_MPEG1` and `V_MPEG2`, the sequence
+ *    header in `CodecPrivate`; for `V_AV1`, the `av1C` sequence header's `timing_info`;
+ *    for `V_MPEG4/ISO/SP|ASP|AP`, the VOL's `fixed_vop_rate`; for `V_MS/VFW/FOURCC`
+ *    of `WVC1`, the VC-1 advanced sequence header. A header that is absent, invalid
+ *    or truncated states none, and never fails the track table.
+ * 2. `1 / DefaultDuration`, which is seconds per frame (RFC 9559).
+ *
+ * What a track still lacks is measured later, in this order: the `Tags`
+ * statistics (`#readTrackRates`), then the first Clusters' block times
+ * (`readMediaInfo`).
  *
  * @param {import("../tracks/VideoTrack.js").VideoTrack} track - With its codec configuration, if any.
  * @param {{ defaultDurationSeconds?: number | null }} fields - From {@link parseTrackEntry}.
- * @returns {number | null} Frames per second, or null when the file states none.
+ * @returns {{ fps: number | null, fpsSource: string | null }}
  */
 function pictureRateOf(track, fields) {
-  const codecRate = track.codecConfiguration?.fps ?? mpegSequenceRate(track);
-  if (codecRate) return codecRate;
-  return fields.defaultDurationSeconds > 0 ? 1 / fields.defaultDurationSeconds : null;
+  const codecRate = track.codecConfiguration?.fps ?? codecHeaderRate(track);
+  if (codecRate > 0) return { fps: codecRate, fpsSource: FPS_SOURCE.CODEC_HEADER };
+  if (fields.defaultDurationSeconds > 0) return { fps: 1 / fields.defaultDurationSeconds, fpsSource: FPS_SOURCE.CONTAINER_HEADER };
+  return { fps: null, fpsSource: null };
 }
 
-function mpegSequenceRate(track) {
-  if (!["V_MPEG1", "V_MPEG2"].includes(track.codecId) || !track.codecPrivateB64) return null;
+/** The rate the codec header in `CodecPrivate` states, for the codecs whose header can; null otherwise. */
+function codecHeaderRate(track) {
+  if (!track.codecPrivateB64) return null;
+  const codecPrivate = Buffer.from(track.codecPrivateB64, "base64");
+  if (["V_MPEG1", "V_MPEG2"].includes(track.codecId)) return mpegSequenceRate(codecPrivate);
+  if (track.codecId === "V_AV1") return av1SequenceRate(codecPrivate);
+  if (MPEG4_PART2_CODECS.has(track.codecId)) return mpeg4VolRate(codecPrivate);
+  if (track.codecId === "V_MS/VFW/FOURCC") return vc1SequenceRate(codecPrivate);
+  return null;
+}
+
+function mpegSequenceRate(codecPrivate) {
   try {
-    return mpegVideoConfiguration(Buffer.from(track.codecPrivateB64, "base64"))?.fps ?? null;
+    return mpegVideoConfiguration(codecPrivate)?.fps ?? null;
   } catch {
     return null;
   }

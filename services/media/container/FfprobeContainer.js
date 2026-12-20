@@ -12,6 +12,7 @@ import { TextSubtitleTrack } from "../tracks/TextSubtitleTrack.js";
 import { MatroskaContainer } from "./MatroskaContainer.js";
 import { Mp4Container } from "./Mp4Container.js";
 import { flvPacketRanges } from "./flv-packet-ranges.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 
 const TEXT_CODECS = new Map([
   ["subrip", "S_TEXT/UTF8"], ["srt", "S_TEXT/UTF8"],
@@ -81,7 +82,9 @@ export class FfprobeContainer extends Container {
       }
       let track;
       if (record.codec_type === "video") {
-        track = new VideoTrack({ ...base, width: number(record.width), height: number(record.height), fps: ratio(record.r_frame_rate) });
+        // `r_frame_rate`, and `avg_frame_rate` when that is `0/0`; the probe does not say which of FFmpeg's sources either used.
+        const fps = ratio(record.r_frame_rate) ?? ratio(record.avg_frame_rate);
+        track = new VideoTrack({ ...base, width: number(record.width), height: number(record.height), fps, fpsSource: FPS_SOURCE.FFPROBE });
         track.reorderDepth = record.has_b_frames === undefined ? 0 : integer(record.has_b_frames, "reorder depth");
       } else if (record.codec_type === "audio") {
         track = new AudioTrack({ ...base, channels: number(record.channels), samplingFrequency: number(record.sample_rate),

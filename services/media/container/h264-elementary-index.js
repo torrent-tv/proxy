@@ -3,6 +3,7 @@ import { AvcPictureOrder } from "./avc-picture-order.js";
 import { CadencedPictureOrder } from "./CadencedPictureOrder.js";
 import { Bits, EmulationPrevention, rbsp } from "./bitstream.js";
 import { ElementaryAddresses } from "./ElementaryAddresses.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 
 /** Incremental AVC access units, retaining addresses rather than frame payloads. */
 export class H264ElementaryIndex {
@@ -21,6 +22,8 @@ export class H264ElementaryIndex {
   #orderUsesClockTicks = false;
   #anchor = null;
   #cadenced = null;
+  // The duration the last access unit closed with: the decode step before the access unit that is still open.
+  #lastDuration = null;
 
   constructor(track, index) {
     this.#track = track; this.#index = index;
@@ -66,8 +69,11 @@ export class H264ElementaryIndex {
     if (this.#track.picStructPresent && this.#frame?.picStruct === null) throw new Error("AVC final access-unit duration requires its SEI picture structure.");
     const ticks = this.#frame?.picStruct === null ? this.#track.frameOnly ? 2 : null
       : [2, 1, 1, 2, 2, 3, 3, 4, 6][this.#frame?.picStruct];
-    const finalDuration = ticks && this.#track.timingTickSeconds > 0
+    // With no clock tick and no rate declared, the last access unit lasts the decode step before it
+    // (torrent-tv/meta#520): the stream's own cadence, and the one fact it holds about this unit's length.
+    const declaredDuration = ticks && this.#track.timingTickSeconds > 0
       ? ticks * this.#track.timingTickSeconds : this.#track.fps > 0 ? 1 / this.#track.fps : null;
+    const finalDuration = declaredDuration ?? this.#lastDuration;
     if (this.#frame) this.#close(this.#position - this.#zeroes, finalDuration);
     this.#cadenced?.finish();
     this.#index.complete(this.#track.trackNumber);
@@ -87,8 +93,10 @@ export class H264ElementaryIndex {
       const previous = this.#sets.get(nal.type);
       if (previous && !previous.equals(bytes)) throw new Error("AVC parameter-set changes require packet-specific declarations.");
       this.#sets.set(nal.type, bytes);
-      if (this.#sets.has(7) && this.#sets.has(8)) Object.assign(this.#track,
-        avcConfigurationFromUnits(this.#sets.get(7), this.#sets.get(8)));
+      if (this.#sets.has(7) && this.#sets.has(8)) {
+        Object.assign(this.#track, avcConfigurationFromUnits(this.#sets.get(7), this.#sets.get(8)));
+        this.#track.fpsSource = this.#track.fps > 0 ? FPS_SOURCE.CODEC_HEADER : null;
+      }
       if (this.#sets.has(7) && this.#sets.has(8) && !this.#order) {
         const parameters = avcOrderParameters(this.#sets.get(7), this.#sets.get(8));
         this.#order = new AvcPictureOrder(parameters);
@@ -142,6 +150,7 @@ export class H264ElementaryIndex {
     const { start, picStruct: _picStruct, pictureOrder, orderReset, ...timing } = this.#frame;
     const ranges = this.#addresses.ranges(start, end);
     const packet = { ...timing, duration, ranges };
+    this.#lastDuration = duration;
     if (this.#cadenced) this.#cadenced.push(packet, pictureOrder, orderReset);
     else this.#index.append(this.#track.trackNumber, packet);
     if (!this.#cadenced) this.#recent.push(timing.pts);

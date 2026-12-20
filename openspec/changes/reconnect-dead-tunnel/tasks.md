@@ -5,21 +5,21 @@ criteria of the issue's plan (AC-11 to AC-14 belong to the server change, AC-15 
 the field checks on the Home Assistant host, run after both changes are live). The server
 change merges after the add-on release that carries this one.
 
-- [ ] 1. `services/transport/tunnel-liveness.js` (new): `createReplyWatch` as in `design.md`
+- [x] 1. `services/transport/tunnel-liveness.js` (new): `createReplyWatch` as in `design.md`
       ("Module layout"): one outstanding ping, the derived deadline, the verdict taken through
       `timing.defer`, the late reply. AC-1, AC-2, AC-3.
-- [ ] 2. `services/transport/tunnel-client.js`: the `timing` option; a watch per connection made at
+- [x] 2. `services/transport/tunnel-client.js`: the `timing` option; a watch per connection made at
       `open` with `handshakeMs`; the keepalive and the hint send through one `sendPing`; the
       `rtt-probe` branch calls `replyArrived`; no ping and no verdict on a connection that is
       not established; `replaceDead` and the termination of dead connections in the `open`
       listener; `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to
       AC-9.
-- [ ] 3. `services/transport/data-channel-handler.js`: the `tunnel-unseen` branch and the
+- [x] 3. `services/transport/data-channel-handler.js`: the `tunnel-unseen` branch and the
       `onTunnelUnseen` option (default no-op); `bin/cli.js`: `onTunnelUnseen: (tag) =>
       tunnelClient?.verify(tag)`. AC-6, AC-7.
-- [ ] 4. `README.md` (wire table: `tunnel-unseen`, Browser to Proxy, no fields read), `docs/layout.md`
+- [x] 4. `README.md` (wire table: `tunnel-unseen`, Browser to Proxy, no fields read), `docs/layout.md`
       (the keepalive sentence of `services/transport/`), a changeset for `@torrent-tv/proxy`. AC-10.
-- [ ] 5. Remove the `todo` markers of the new tests in the commit that makes them pass (the
+- [x] 5. Remove the `todo` markers of the new tests in the commit that makes them pass (the
       unmark patch of the test writer).
 - [ ] 6. After release and the add-on release: the field checks AC-15 and AC-16 (the coordinator).
 

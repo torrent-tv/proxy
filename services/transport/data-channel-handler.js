@@ -14,6 +14,7 @@
  * { type: "request-cancel", requestId }
  * { type: "ping",     id }
  * { type: "probe-echo", seen: { <label>: seq }, report }
+ * { type: "tunnel-unseen" }
  * ```
  *
  * Proxy → Browser
@@ -710,6 +711,11 @@ export function createDataChannelHandler({
   // browser's own `release` and a silence long enough to be called an absence.
   onViewerPresent = () => {},
   onViewerGone = () => {},
+  // A viewer's page asked the server whether it lists this proxy and was told
+  // it does not. A hint, never a fact: it carries no field this layer reads and
+  // is handed on with the session tag alone, to whoever owns the tunnel, which
+  // checks it by pinging the server.
+  onTunnelUnseen = () => {},
   // The size of one data-channel message carrying body bytes. Zero keeps
   // whatever the body read hands over, which in the field is 65 382 bytes —
   // 10 657 210 over 163 chunks, measured 2026-09-12. It is settable because
@@ -1109,6 +1115,13 @@ export function createDataChannelHandler({
           log(`[dc] Session ${tag}: viewer ${message.consumerId} is on this connection`);
         }
         onViewerPresent(message.consumerId);
+        return;
+      }
+
+      // The page says the server does not list this proxy. Nothing is kept for
+      // it, per channel or per session, and no field of it is read.
+      if (message.type === "tunnel-unseen") {
+        onTunnelUnseen(tag);
         return;
       }
 

@@ -38,7 +38,7 @@ async function connectedBench(t, options = {}) {
   return { bench, first: bench.accepted[0] };
 }
 
-test("a hint starts a ping at once, and an answer leaves the tunnel as it is", { todo: "AC-6", timeout: BOUND }, async (t) => {
+test("a hint starts a ping at once, and an answer leaves the tunnel as it is", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t, { replyMs: 12 });
 
   bench.client.verify("abcd1234");
@@ -55,7 +55,7 @@ test("a hint starts a ping at once, and an answer leaves the tunnel as it is", {
   assert.equal(bench.linesMatching(VERDICT).length, 0);
 });
 
-test("a hint that gets no answer replaces the tunnel after the deadline, before the next keepalive", { todo: "AC-6", timeout: BOUND }, async (t) => {
+test("a hint that gets no answer replaces the tunnel after the deadline, before the next keepalive", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   first.deaf = true;
   bench.clock.advance(10_000);
@@ -73,7 +73,7 @@ test("a hint that gets no answer replaces the tunnel after the deadline, before 
   assert.match(bench.linesMatching(VERDICT)[0], /judging this connection dead, it is the live one: connecting a replacement first$/);
 });
 
-test("hints alone never replace a tunnel that answers: five hint-started pings, one connection", { todo: "AC-6", timeout: BOUND }, async (t) => {
+test("hints alone never replace a tunnel that answers: five hint-started pings, one connection", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
 
   for (let round = 1; round <= 5; round += 1) {
@@ -89,7 +89,7 @@ test("hints alone never replace a tunnel that answers: five hint-started pings, 
   assert.equal(bench.linesMatching(VERDICT).length, 0);
 });
 
-test("a thousand hints from a thousand sessions in one keepalive interval start one ping and write one hint line", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a thousand hints from a thousand sessions in one keepalive interval start one ping and write one hint line", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   bench.clock.advance(10_000);
 
@@ -105,7 +105,7 @@ test("a thousand hints from a thousand sessions in one keepalive interval start 
   assert.equal(bench.linesMatching(HINT)[0].includes("session-0"), true);
 });
 
-test("a hint exactly one keepalive interval after the previous hint-started ping starts a ping, one millisecond before it does not", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint exactly one keepalive interval after the previous hint-started ping starts a ping, one millisecond before it does not", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   bench.clock.advance(10_000);
   bench.client.verify("first-one");
@@ -124,7 +124,7 @@ test("a hint exactly one keepalive interval after the previous hint-started ping
   assert.equal(bench.linesMatching(HINT).length, 2);
 });
 
-test("the next hint-started ping logs how many hints started nothing since the previous one, and the count starts again after it", { todo: "AC-9", timeout: BOUND }, async (t) => {
+test("the next hint-started ping logs how many hints started nothing since the previous one, and the count starts again after it", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   bench.clock.advance(10_000);
   bench.client.verify("s0");
@@ -151,7 +151,7 @@ test("the next hint-started ping logs how many hints started nothing since the p
   assert.match(lines[2], hintLine("s6"));
 });
 
-test("a hint while a ping waits starts no second ping and joins it: the verdict of the waiting ping decides", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint while a ping waits starts no second ping and joins it: the verdict of the waiting ping decides", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   first.deaf = true;
   bench.clock.advance(KEEPALIVE_MS);
@@ -167,7 +167,7 @@ test("a hint while a ping waits starts no second ping and joins it: the verdict 
   assert.equal(bench.linesMatching(VERDICT).length, 1);
 });
 
-test("a keepalive ping answered after a hint's ping writes no hint outcome line", { todo: "AC-9", timeout: BOUND }, async (t) => {
+test("a keepalive ping answered after a hint's ping writes no hint outcome line", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   bench.client.verify("abcd1234");
   await bench.echoed(first, 1);
@@ -177,7 +177,7 @@ test("a keepalive ping answered after a hint's ping writes no hint outcome line"
   assert.equal(bench.linesMatching(/^Tunnel: the server answers this proxy /).length, 1, bench.lines.join("\n"));
 });
 
-test("a hint while the live connection is judged dead and its replacement is not open sends nothing and logs why", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint while the live connection is judged dead and its replacement is not open sends nothing and logs why", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t, { refuse: (attempt) => attempt >= 1 });
   first.deaf = true;
   bench.clock.advance(KEEPALIVE_MS);
@@ -193,7 +193,7 @@ test("a hint while the live connection is judged dead and its replacement is not
   assert.equal(bench.linesMatching(HINT).length, 0, "a hint was announced that started nothing");
 });
 
-test("a hint before the tunnel was ever open sends nothing and logs why", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint before the tunnel was ever open sends nothing and logs why", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
 
   assert.doesNotThrow(() => bench.client.verify("abcd1234"));
@@ -202,7 +202,7 @@ test("a hint before the tunnel was ever open sends nothing and logs why", { todo
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 1, bench.lines.join("\n"));
 });
 
-test("a hint after the tunnel was closed sends nothing and logs why", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint after the tunnel was closed sends nothing and logs why", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   await bench.client.disconnect();
 
@@ -212,7 +212,7 @@ test("a hint after the tunnel was closed sends nothing and logs why", { todo: "A
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 1, bench.lines.join("\n"));
 });
 
-test("a hint on a connection that has not sent its proof sends nothing and logs why, and starts a ping once it has", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint on a connection that has not sent its proof sends nothing and logs why, and starts a ping once it has", { timeout: BOUND }, async (t) => {
   const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
   const { bench, first } = await connectedBench(t, { client: { identity } });
 
@@ -227,7 +227,7 @@ test("a hint on a connection that has not sent its proof sends nothing and logs 
   await bench.pinged(first, 1);
 });
 
-test("a hint ignored for want of a tunnel does not use up the interval: the first hint with a tunnel starts a ping", { todo: "AC-7", timeout: BOUND }, async (t) => {
+test("a hint ignored for want of a tunnel does not use up the interval: the first hint with a tunnel starts a ping", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.verify("too-soon");
   bench.client.connect();

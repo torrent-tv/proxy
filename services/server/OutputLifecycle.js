@@ -55,7 +55,7 @@ export class OutputLifecycle {
   #host;
 
   /**
-   * @param {object} host - `retention`, `outputNeeded`, `outputWriting`, `outputReading`, `planEncodersSoon`, `now`, `invalidateWaits`, `clearWaits`, `segmentFormatOfKey`, `viewerSegmentsOn`, `budgetTimer`, `cleanupTimer`, `encodeRuns`, `keyframeTables`, `machineBudget`, `outputTimes`, `outputs`, `returns`, `segmentStore`, `sessionTtlMs`, `sourceFiles`, `timelines`, `viewers`
+   * @param {object} host - `retention`, `outputNeeded`, `outputWriting`, `outputReading`, `planEncodersSoon`, `now`, `invalidateWaits`, `clearWaits`, `segmentFormatOfKey`, `viewerSegmentsOn`, `budgetTimer`, `cleanupTimer`, `encodeRuns`, `keyframeTables`, `machineBudget`, `outputTimes`, `outputs`, `returns`, `segmentStore`, `sessionTtlMs`, `sourceFiles`, `timelines`, `viewers`, and optionally `noteSessionGone`
    */
   constructor(host) {
     this.#host = host;
@@ -94,7 +94,11 @@ export class OutputLifecycle {
     // request builds one. What does have to be forgotten is what a VIEWER was
     // watching, because their next request would resolve a session that no
     // longer exists.
-    for (const [consumerId] of [...this.#host.viewers.forOutput(session)]) {
+    // Each viewer on it is told it is gone before it is dropped, so the page does not find out by a request
+    // that fails (torrent-tv/meta#539).
+    const watching = [...this.#host.viewers.forOutput(session)];
+    for (const [, viewer] of watching) this.#host.noteSessionGone?.(viewer, session);
+    for (const [consumerId] of watching) {
       this.viewerLeaves(session, consumerId);
     }
     this.#host.viewers.outputGone(session.id);

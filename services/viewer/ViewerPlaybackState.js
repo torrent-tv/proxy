@@ -1,8 +1,19 @@
 /**
- * Cross-request measurements owned by one live viewing. A viewer is the key,
- * rather than its reusable wire id, so a later viewing with the same id starts
- * with fresh measurements.
+ * Cross-request facts owned by one live viewing. A viewer is the key, rather
+ * than its reusable wire id, so a later viewing with the same id starts with
+ * fresh facts. Per viewer, and for the forecast and the advice per output:
+ *
+ *   - the rate readings its forecast reads and the waits it observes;
+ *   - the START FORECAST'S RUN, while one is computing for an action, and its
+ *     KEPT RESULT, the last not-ready result with a stated wait and the marks
+ *     it is true of (`stored-forecast.js`). A request that finds a run is told
+ *     to wait; one that finds a result still true is answered from it
+ *     (torrent-tv/meta#539);
+ *   - the viewing advice last sent for the output, so only a change is sent.
  */
+
+import { keepable, servedFrom, stillTrue } from "./stored-forecast.js";
+
 export class ViewerPlaybackState {
   #byViewer = new Map();
   #waitOrder = new Map();
@@ -11,7 +22,7 @@ export class ViewerPlaybackState {
     if (!viewer || typeof viewer !== "object") return null;
     let state = this.#byViewer.get(viewer);
     if (!state && create) {
-      state = { ratesByOutput: new Map(), waits: new Map() };
+      state = { ratesByOutput: new Map(), waits: new Map(), forecasts: new Map(), advice: new Map() };
       this.#byViewer.set(viewer, state);
     }
     return state ?? null;
@@ -34,6 +45,8 @@ export class ViewerPlaybackState {
   forgetOutput(output) {
     for (const [viewer, owner] of this.#byViewer) {
       owner.ratesByOutput.delete(output);
+      owner.forecasts.delete(output);
+      owner.advice.delete(output);
       this.#deleteIfEmpty(viewer, owner);
     }
   }
@@ -42,8 +55,206 @@ export class ViewerPlaybackState {
     const owner = this.#stateFor(viewer);
     if (!owner) return false;
     const removed = owner.ratesByOutput.delete(output);
+    owner.forecasts.delete(output);
+    owner.advice.delete(output);
     this.#deleteIfEmpty(viewer, owner);
     return removed;
+  }
+
+  /**
+   * The viewer's forecast stops being needed (it left the waiting phase): the
+   * results kept for the wait are dropped, and so is a run record. A late end
+   * of a run that was computing finds nothing and creates nothing.
+   *
+   * @param {object} viewer
+   */
+  forgetForecasts(viewer) {
+    const owner = this.#stateFor(viewer);
+    if (!owner) return;
+    owner.forecasts.clear();
+    this.#deleteIfEmpty(viewer, owner);
+  }
+
+  /**
+   * Begin the start forecast of `viewer` on `output` for the action
+   * `generation`, or find that one is running for it.
+   *
+   * A viewer that is not an object (no consumer, or none the proxy holds) keeps
+   * no state: it gets a run that is not stored and computes as before. A run
+   * kept for another action is replaced, and the kept result of another action
+   * stays until the new run finishes.
+   *
+   * @param {object | null | undefined} viewer
+   * @param {object} output
+   * @param {number | null} generation - The viewer's action, null for a viewer with no assignments.
+   * @returns {{ run: { generation: number | null, beganAt: number, told: number },
+   *   kept: object | undefined, replaced: { told: number, durationMs: number } | null } | { running: object }}
+   *   `running` when a run for this action is in progress: its `told` was incremented and the caller computes
+   *   nothing. `replaced` is the run of another action this one replaced, when it had told a request to wait: the
+   *   caller says its end, which nothing else will.
+   */
+  beginForecast(viewer, output, generation) {
+    const owner = this.#stateFor(viewer, true);
+    const run = { generation, beganAt: performance.now(), told: 0 };
+    if (!owner) return { run };
+    let record = owner.forecasts.get(output);
+    if (record?.run?.generation === generation) {
+      record.run.told += 1;
+      return { running: record.run };
+    }
+    if (!record) {
+      record = {};
+      owner.forecasts.set(output, record);
+    }
+    const replaced = record.run?.told > 0
+      ? { told: record.run.told, durationMs: run.beganAt - record.run.beganAt } : null;
+    record.run = run;
+    return { run, kept: record.kept, replaced };
+  }
+
+  /**
+   * Whether the kept result of this output is still true for the request's own
+   * marks, and the answer it gives if it is.
+   *
+   * A kept result that served requests and ends here is reported once, with
+   * how many it served; one that served none ends unsaid.
+   *
+   * @param {object | null | undefined} viewer
+   * @param {object} output
+   * @param {{ generation: number | null }} run - The request's run.
+   * @param {Record<string, unknown>} marks - `forecastMarks` of the request's input.
+   * @param {number} nowMs - `performance.now()`.
+   * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number }
+   *   | { ended: "generation" | "marks" | "wait", mark?: string, served: number, lifeMs: number }
+   *   | null} Null when nothing is kept.
+   */
+  keptStillTrue(viewer, output, run, marks, nowMs) {
+    const kept = this.#stateFor(viewer)?.forecasts.get(output)?.kept;
+    if (!kept) return null;
+    const verdict = kept.generation !== run.generation ? { ok: false, cause: "generation" }
+      : stillTrue(kept, marks, nowMs);
+    if (!verdict.ok) {
+      const { served } = kept;
+      kept.served = 0;
+      return { ended: verdict.cause, mark: verdict.mark, served, lifeMs: nowMs - kept.finishedAt };
+    }
+    kept.served += 1;
+    return { answer: servedFrom(kept, verdict.remainingSeconds, verdict.ageMs), ageMs: verdict.ageMs,
+      remainingSeconds: verdict.remainingSeconds, served: kept.served };
+  }
+
+  /**
+   * The run ends with a result: kept when it is not ready with a stated wait,
+   * and it replaces or clears what was kept. Nothing happens, and no state is
+   * made, for a run that is no longer the current one (replaced, or dropped
+   * with its viewer or output).
+   *
+   * @param {object | null | undefined} viewer
+   * @param {object} output
+   * @param {object} run - What `beginForecast` gave.
+   * @param {{ marks: Record<string, unknown>, predicted: object }} result
+   * @returns {{ told: number, durationMs: number } | null}
+   */
+  finishForecast(viewer, output, run, { marks, predicted }) {
+    const ended = this.#endRun(viewer, output, run);
+    if (!ended) return null;
+    const record = this.#stateFor(viewer).forecasts.get(output);
+    if (keepable(predicted)) {
+      record.kept = { generation: run.generation, beganAt: run.beganAt, finishedAt: performance.now(), marks,
+        predicted, served: 0 };
+    } else {
+      delete record.kept;
+    }
+    this.#dropEmptyRecord(viewer, output);
+    return ended;
+  }
+
+  /**
+   * The run ends with no result (it threw, or the progress is no longer the
+   * viewer's): what was kept stays as it was, and is compared again by the next
+   * request.
+   *
+   * @param {object | null | undefined} viewer
+   * @param {object} output
+   * @param {object} run
+   * @returns {{ told: number, durationMs: number } | null}
+   */
+  endForecast(viewer, output, run) {
+    const ended = this.#endRun(viewer, output, run);
+    if (ended) this.#dropEmptyRecord(viewer, output);
+    return ended;
+  }
+
+  /**
+   * The kept results that answered a request and end with their viewer or
+   * output, and how many each answered: said once, as an ending by a request is.
+   *
+   * @param {{ viewer?: object, output?: object }} [scope] - Every viewer's and output's when omitted.
+   * @returns {Array<{ viewer: object, output: object, served: number, lifeMs: number }>}
+   */
+  servicesEnding({ viewer, output } = {}) {
+    const now = performance.now();
+    const ending = [];
+    for (const [holder, owner] of viewer ? [[viewer, this.#stateFor(viewer)]] : this.#byViewer) {
+      for (const [held, record] of owner?.forecasts ?? []) {
+        if ((output && held !== output) || !record.kept?.served) continue;
+        ending.push({ viewer: holder, output: held, served: record.kept.served, lifeMs: now - record.kept.finishedAt });
+        record.kept.served = 0;
+      }
+    }
+    return ending;
+  }
+
+  /**
+   * The runs that told a request to wait and end with their viewer or output, with how many each told and how long
+   * each ran: said once, as the end of a kept result is, because no request will say it. A run that told none is not
+   * here: it was invisible to every request but its own.
+   *
+   * @param {{ viewer?: object, output?: object }} [scope] - Every viewer's and output's when omitted.
+   * @returns {Array<{ viewer: object, output: object, told: number, durationMs: number }>}
+   */
+  runsEnding({ viewer, output } = {}) {
+    const now = performance.now();
+    const ending = [];
+    for (const [holder, owner] of viewer ? [[viewer, this.#stateFor(viewer)]] : this.#byViewer) {
+      for (const [held, record] of owner?.forecasts ?? []) {
+        if ((output && held !== output) || !record.run?.told) continue;
+        ending.push({ viewer: holder, output: held, told: record.run.told, durationMs: now - record.run.beganAt });
+      }
+    }
+    return ending;
+  }
+
+  #endRun(viewer, output, run) {
+    const record = this.#stateFor(viewer)?.forecasts.get(output);
+    if (!record || record.run !== run) return null;
+    delete record.run;
+    return { told: run.told, durationMs: performance.now() - run.beganAt };
+  }
+
+  #dropEmptyRecord(viewer, output) {
+    const owner = this.#stateFor(viewer);
+    const record = owner.forecasts.get(output);
+    if (!record.run && !record.kept) owner.forecasts.delete(output);
+    this.#deleteIfEmpty(viewer, owner);
+  }
+
+  /**
+   * Note the four values the viewer was last advised of for this output.
+   *
+   * @param {object} viewer
+   * @param {object} output
+   * @param {object} advice
+   * @param {boolean} [again] - Tell it although nothing changed (the viewer is named on a connection).
+   * @returns {boolean} Whether it differs from what was last sent, or `again`: whether to send.
+   */
+  noteAdvice(viewer, output, advice, again = false) {
+    const owner = this.#stateFor(viewer, true);
+    if (!owner) return false;
+    const text = JSON.stringify(advice);
+    if (!again && owner.advice.get(output) === text) return false;
+    owner.advice.set(output, text);
+    return true;
   }
 
   addLinkReading(state, at, mbps, capture = null) {
@@ -192,7 +403,8 @@ export class ViewerPlaybackState {
   }
 
   #deleteIfEmpty(viewer, owner) {
-    if (owner.ratesByOutput.size === 0 && owner.waits.size === 0) this.#byViewer.delete(viewer);
+    if (owner.ratesByOutput.size === 0 && owner.waits.size === 0 && owner.forecasts.size === 0 &&
+        owner.advice.size === 0) this.#byViewer.delete(viewer);
   }
 }
 

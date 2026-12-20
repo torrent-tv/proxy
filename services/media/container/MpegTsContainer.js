@@ -145,7 +145,7 @@ export class MpegTsContainer extends Container {
           this.#mediaPrefixes.set(pid, state);
           if (state.header?.pts !== null && state.header?.pts !== undefined && this.#mediaStart === null) this.#mediaStart = state.header.pts;
           if (facts) {
-            Object.assign(video, facts, { codecId: video.codecId || facts.codecId, fpsSource: FPS_SOURCE.CODEC_HEADER });
+            Object.assign(video, facts, { codecId: video.codecId || facts.codecId }, facts.fps ? { fpsSource: FPS_SOURCE.CODEC_HEADER } : {});
             this.#mediaRead = true;
           }
         }

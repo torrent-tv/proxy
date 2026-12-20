@@ -754,7 +754,9 @@ export class MatroskaContainer extends Container {
     // The frames a picture holds over its duration, where nothing earlier in the order of sources stated a rate.
     for (const [uid, fps] of frameRates) {
       const track = byUid.get(uid);
-      if (track?.type === "video" && track.fps === null) Object.assign(track, { fps, fpsSource: FPS_SOURCE.FRAME_COUNT });
+      if (track?.type === "video" && track.fps === null && Number.isFinite(fps) && fps > 0) {
+        Object.assign(track, { fps, fpsSource: FPS_SOURCE.FRAME_COUNT });
+      }
     }
   }
 
@@ -1462,25 +1464,31 @@ async function firstBlockTimes(reader, at, layout, wanted) {
 /**
  * The presentation time and frame count of every block of one track in the first Cluster, and in the Clusters after
  * it while the distinct times held are fewer than `needed`. The Cluster in which `needed` is reached is read to its end.
+ * A map from each distinct time to its frame count (the larger of two blocks at one time) is held, so memory follows
+ * the distinct times, not the blocks read.
  *
  * A Cluster is read as `firstBlockTimes` reads one: block headers only (`SimpleBlock`, and the `Block` of a
  * `BlockGroup`). A Cluster after the first is the next top-level `Cluster` element, elements between them stepped over
  * by their headers; an element of unknown size that is not a Cluster ends the read, as no Cluster follows it that
  * this reader can find. The Segment's end ends it too, with the times held: the blocks that follow a window's last
- * anchor in display order are then in the file, so the window is the whole of it.
+ * anchor in display order are then in the file, so the window is the whole of it: a track with fewer than `needed`
+ * distinct times in the whole file gives no times, and the complete index states its rate. A `TrackTimestampScale`
+ * that is not finite and greater than 0 gives none either, before any Cluster is read.
  *
  * @param {ElementReader} reader
  * @param {number} at - The first Cluster's first byte.
  * @param {SegmentLayout} layout
  * @param {{ trackNumber: number, timestampScale?: number }} track
  * @param {number} needed - Distinct times that end the read.
- * @returns {Promise<Array<{ seconds: number, frames: number }> | null>} In reading order; null when a Cluster is damaged.
+ * @returns {Promise<Array<{ seconds: number, frames: number }> | null>} One entry per distinct time, in the order each
+ *   was first read; null when a Cluster is damaged, the scale is not usable or fewer than `needed` distinct times exist.
  */
 async function blockTimesOf(reader, at, layout, track, needed) {
-  const blocks = [];
-  const times = new Set();
+  const scale = track.timestampScale ?? 1;
+  if (!(Number.isFinite(scale) && scale > 0)) return null;
+  const framesAt = new Map();
   let cursor = at;
-  while (cursor !== null && cursor < layout.segmentEnd && times.size < needed) {
+  while (cursor !== null && cursor < layout.segmentEnd && framesAt.size < needed) {
     const element = await reader.header(cursor, layout.segmentEnd);
     if (!element || element.end === null && element.id !== ID_CLUSTER) break;
     if (element.id !== ID_CLUSTER) {
@@ -1491,13 +1499,13 @@ async function blockTimesOf(reader, at, layout, track, needed) {
     // A damaged Cluster gives no times, and so none from the Clusters before it: a window too short to tell
     // a step from a gap would state a wrong rate.
     if (!cluster) return null;
-    for (const block of cluster.blocks) {
-      blocks.push(block);
-      if (Number.isFinite(block.seconds)) times.add(block.seconds);
+    for (const { seconds, frames } of cluster.blocks) {
+      if (Number.isFinite(seconds)) framesAt.set(seconds, Math.max(framesAt.get(seconds) ?? 0, frames));
     }
     cursor = cluster.next;
   }
-  return blocks;
+  if (framesAt.size < needed) return null;
+  return [...framesAt].map(([seconds, frames]) => ({ seconds, frames }));
 }
 
 /**

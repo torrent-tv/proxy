@@ -167,13 +167,15 @@ const TAG_DURATION = /^(\d+):(\d{2}):(\d{2})(?:\.(\d+))?$/u;
 /** A `DURATION` tag's seconds; null when it is not in that form. */
 function tagDurationSeconds(value) {
   const parts = TAG_DURATION.exec(value);
-  return parts ? Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(`${parts[3]}.${parts[4] ?? 0}`) : null;
+  if (!parts) return null;
+  const seconds = Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(`${parts[3]}.${parts[4] ?? 0}`);
+  return Number.isFinite(seconds) ? seconds : null;
 }
 
 /**
  * The picture rate each track's statistics state, keyed by its `TrackUID`: its `NUMBER_OF_FRAMES` over its `DURATION`,
- * the other technical tags mkvmerge writes beside `BPS` (torrent-tv/meta#520). A track with no positive whole
- * `NUMBER_OF_FRAMES` or no positive `DURATION` in that form is left out.
+ * the other technical tags mkvmerge writes beside `BPS` (torrent-tv/meta#520). A track with no positive safe-integer
+ * `NUMBER_OF_FRAMES`, no positive finite `DURATION` in that form, or a rate that is not finite and positive is left out.
  *
  * @param {Buffer} data - The data of a `Tags` element.
  * @returns {Map<string, number>} Frames per second by {@link uidKeyOf} of the track.
@@ -185,8 +187,10 @@ export function trackFrameRatesFromTags(data) {
     const valueOf = (name) => simple.find((tag) => tag.name === name)?.value ?? "";
     const frames = /^\d+$/u.test(valueOf("NUMBER_OF_FRAMES")) ? Number(valueOf("NUMBER_OF_FRAMES")) : 0;
     const seconds = tagDurationSeconds(valueOf("DURATION"));
-    if (!(frames > 0 && seconds > 0)) continue;
-    for (const uid of uids) rates.set(uid, frames / seconds);
+    if (!(Number.isSafeInteger(frames) && frames > 0 && seconds > 0)) continue;
+    const rate = frames / seconds;
+    if (!(Number.isFinite(rate) && rate > 0)) continue;
+    for (const uid of uids) rates.set(uid, rate);
   }
   return rates;
 }

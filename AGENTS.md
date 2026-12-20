@@ -137,7 +137,7 @@ are the versions of `.node-version` and `packageManager`), `pins` (every
 dependency, dev dependency and override is an exact version), `install`
 (`npm ci` with its install scripts, retried), `guard` (the no-torrent guard),
 `test` (`npm test`), `image` (`docker build`), `copies` and `changeset-format` (a
-pull request carries no copy of a commit on `main` and every changeset it adds is plain text), `commit-changesets` (refuses a commit of a pull request that adds no changeset, and a merge commit; `.githooks/pre-push` runs it before a push, `Checks` runs it on every pull request), `changesets-selftest` (all three and the hook on bad input), `workflow-pins` (every action, image, Node version and npm or docker install in a workflow is an exact
+pull request carries no copy of a commit on `main` and every changeset it adds is plain text), `commit-changesets` (refuses a commit of a pull request that adds no changeset, a commit whose paths are all under `openspec/` or a `.changeset/` folder, and a merge commit; `.githooks/pre-push` runs it before a push, `Checks` runs it on every pull request), `changesets-selftest` (all three and the hook on bad input), `workflow-pins` (every action, image, Node version and npm or docker install in a workflow is an exact
 version), `workflow-tokens` (the dependency job `update` gives no token to package code, and each job
 that pushes holds the App token with the permissions it needs, listed in `WORKFLOW_PUSHES`; it reads the
 workflows with the yq that `yq-install` installs at `YQ_VERSION`, its SHA-256 checked against the digest in

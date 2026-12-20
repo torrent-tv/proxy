@@ -411,16 +411,52 @@ Same files and commands as part 2.1 and 2.2, same bench (`test/no-torrent/helper
 `design.md`, "The replacement" item 4.1, and in `specs/tunnel-liveness/spec.md`, requirement 1 and
 the scenario "An older connection that is not dead answers". Tests are in `tunnel-dead-replaced.test.js`.
 
-1. AC-5, an older connection that is not dead answers, keyed and unkeyed: a bench with
-   `supersede: false`; connection 0 is open and stays answering by hand only; connection 1 (live,
-   opened as the move's successor) is judged dead and its replacement 2 refuses (keyed: its proof is
-   refused with 1008; unkeyed: the upgrade is refused). The test sends a manual `rtt-probe` on
-   connection 0 while connection 1 is live and judged dead and connection 2 has not answered: connection 1
-   stays open and no "unanswered connection is terminated" line is written; it ends only when a later
-   replacement answers a ping on the live connection. Expected failure on the code of task 8: connection 1
-   is terminated by connection 0's probe and the log says "the replacement answered a ping (registered)".
-2. AC-5, AC-9, keyed, `supersede: true`: the server closes the old connection at the registration of
-   the replacement, as the real server does: `everEmpty` stays false, the client logs "Tunnel handed
-   over (code=1000); the replacement is already carrying it." for the old connection, and the dead
-   connection awaiting its replacement is terminated on the first probe on the live connection.
-3. Unchanged and still passing: the tests of "Test plan, round 3".
+1. The state of items 2 to 4, in the test file's helper `moveWithDeadLive(t, keyed)`: a bench with no
+   `supersede`; connection 0 is open, answers only by hand (`silent`), and its handshake time is 1000 ms
+   so its own watch judges nothing; a server move makes connection 1 the live one; it is judged dead
+   (handshake 40 ms, silent); its replacement 2 is refused (keyed: its proof is refused with 1008;
+   unkeyed: the upgrade is refused with 503), so connection 1 carries the tunnel again, dead and
+   awaiting a replacement that has not answered. The events are `["accept:0", "accept:1", "refuse:2"]`
+   (keyed: `["accept:0", "register:0", "accept:1", "register:1", "accept:2", "refuse-proof:2",
+   "close:2:1008"]`). The reconnect delay is moved with `t.mock.timers`, the keepalive and the watch
+   with the bench clock. Keyed and unkeyed run the same cases.
+2. AC-5, an older connection that is not dead answers: the test sends a manual `rtt-probe` on
+   connection 0. No "unanswered connection is terminated" line is written, connection 1 stays open (the
+   bench answers a barrier on it), connection 0 stays open. The retry (5 s later) is the replacement:
+   connection 1 is terminated (1006) when it is open for a proxy without a key (the line "the replacement
+   is established") and when it has answered a ping for a proxy with a key. Marked `todo: "AC-5"`.
+3. AC-9, the same state and probe: no line "the replacement answered a ping (registered)" is written.
+   Marked `todo: "AC-9"`.
+4. AC-5, a late probe on the connection that is dead and carries the tunnel again (the survivor rule):
+   it terminates nothing, keyed and unkeyed. It passes on the code of task 8 and is not marked; it fixes
+   the second half of the rule, "that is not dead", which `connection === socket` alone does not give.
+5. AC-5, keyed, `supersede: true`: the server closes the old connection at the registration of the
+   replacement, as the real server does. The replacement's proof is held and then released while the
+   answer to its ping is held back, so the close of the old connection reaches the client before any
+   probe: `everEmpty` stays false, the registry sees the close code 1000 (the client had not terminated
+   the connection), the client logs "Tunnel handed over (code=1000); the replacement is already carrying
+   it.", and the probe that follows on the live connection finds nothing to terminate and writes no
+   "terminated" line. The close frame and the probe travel on two sockets, so the protocol does not fix their
+   order at the client (not measured); the test holds the answer so that the close comes first. It passes on the code of task 8 and is not marked.
+6. Unchanged and still passing: the tests of "Test plan, round 3".
+7. Measured on the code of task 8 with the test file of this round (4 tests marked `todo`, each failing
+   for its AC's reason, 46 passing, exit 0; the seven files of part 2.1 with the markers removed: 90 tests,
+   86 pass, the four fail). The command is the one of part 2.1 for `tunnel-dead-replaced.test.js`; the
+   failure of each (the same text keyed and unkeyed):
+   1. AC-5 (two tests): fails with "the probe of the older connection terminated the dead live connection"
+      and the log shows "Tunnel: the unanswered connection is terminated; the replacement answered a ping
+      (registered)" right after the manual probe on connection 0.
+   2. AC-9 (two tests): fails with "the log says the replacement answered a ping that no replacement
+      answered", the line being the one above.
+8. Mutation testing of the new tests, with a scratch reference of the code of task 9 (the probe branch
+   counts only a probe on `connection === socket` that is not dead) that passes all 90 tests of the seven
+   files, 30 runs in a row and 48 runs on six parallel loops: 8 mutants, 8 killed, no survivor: the live
+   connection check dropped (the code of task 8; the four marked tests); the dead check dropped while the
+   live check stays (the two tests of item 4 and two older tests); no termination on any probe; the live
+   check inverted; the unkeyed termination at `open` removed; the termination at the proof kept beside the
+   ping (the test of item 5 among others); the "registered" line written for a probe on a connection that
+   is not the live one while nothing is terminated (the two tests of item 3 only); the termination of every
+   connection that is not the live one.
+9. Not covered, with the reason: the unkeyed termination at `open` has no `socket === connection` check
+   (a connection that opens while a later one has been started would terminate the dead connections); it
+   is not a probe and the spec's rule for a proxy without a key names only the probe.

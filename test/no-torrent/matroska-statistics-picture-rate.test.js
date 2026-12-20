@@ -11,6 +11,7 @@ import test from "node:test";
 
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { configuration as avcConfiguration } from "./helpers/avc-configuration.js";
+import { blocksAt, cluster } from "./helpers/matroska-blocks.js";
 import { ID, buildMatroska, element } from "./helpers/matroska-file.js";
 import { audioEntry, videoEntry } from "./helpers/matroska-tracks.js";
 
@@ -119,4 +120,67 @@ test("a codec header's rate wins over the statistics", async () => {
   const { video } = await pictureOf([statistics(VIDEO_UID, FRAMES)], { picture: { codecId: "V_MPEG4/ISO/AVC", codecPrivate: avcConfiguration() } });
   assert.equal(video.fps, 25, "the SPS fixes 25 frames a second");
   assert.equal(video.fpsSource, "codec header");
+});
+
+// ---------------------------------------------------------------------------
+// Tag text is untrusted: a value that overflows is no rate
+// ---------------------------------------------------------------------------
+
+const DURATION = "00:01:40.100000000";
+
+/** The picture track after `readTracks()` and `readMediaInfo()` of a file whose blocks are at 25 frames a second. */
+async function measuredWith(tags) {
+  const { file } = buildMatroska({
+    tracks: [videoEntry({ number: 1, codecId: "V_VP9", uid: VIDEO_UID }), audioEntry({ number: 2, uid: AUDIO_UID })],
+    clusters: [cluster({ ticks: 0, blocks: blocksAt([0, 40, 80, 120]) })],
+    cues: null,
+    trailingElements: [{ id: ID_TAGS, bytes: element(ID_TAGS, Buffer.concat(tags)) }]
+  });
+  const container = new MatroskaContainer({ fileSize: file.length, readRange: async (start, end) => file.subarray(start, end + 1) });
+  await container.readTracks();
+  await container.readMediaInfo();
+  return (await container.readTracks()).find((track) => track.type === "video");
+}
+
+for (const [name, frames] of [
+  ["309 digits, which are Infinity as a Number", "9".repeat(309)],
+  ["more digits than a double holds", "1".repeat(400)],
+  ["Number.MAX_SAFE_INTEGER + 1", String(Number.MAX_SAFE_INTEGER + 1)]
+]) {
+  test(`a frame count of ${name} gives no rate`, { todo: "AC-11" }, async () => {
+    const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: frames, DURATION })]);
+    assert.equal(video.fps, null);
+  });
+}
+
+test("a frame count of Number.MAX_SAFE_INTEGER is a count: its rate is finite and positive", async () => {
+  const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: String(Number.MAX_SAFE_INTEGER), DURATION })]);
+  near(video.fps, Number.MAX_SAFE_INTEGER / 100.1);
+});
+
+for (const [name, duration] of [
+  ["hours of 309 digits, which are Infinity as a Number", `${"9".repeat(309)}:00:00.000000000`],
+  ["hours of 400 digits", `${"1".repeat(400)}:00:00.000000000`]
+]) {
+  test(`a duration of ${name} gives no rate`, { todo: "AC-11" }, async () => {
+    const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: duration })]);
+    assert.equal(video.fps, null);
+  });
+}
+
+test("a duration of a fraction of zeros with a last digit, which is 0 as a Number, gives no rate", async () => {
+  const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: `00:00:00.${"0".repeat(400)}1` })]);
+  assert.equal(video.fps, null);
+});
+
+test("a frame count of Infinity leaves the later source its turn: the block times give the rate, not Infinity", { todo: "AC-11" }, async () => {
+  const video = await measuredWith([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "9".repeat(309), DURATION })]);
+  near(video.fps, 25);
+  assert.equal(video.fpsSource, "frame timestamps");
+});
+
+test("a duration that overflows leaves the later source its turn: the block times give the rate, not zero", { todo: "AC-11" }, async () => {
+  const video = await measuredWith([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: `${"9".repeat(309)}:00:00.000000000` })]);
+  near(video.fps, 25);
+  assert.equal(video.fpsSource, "frame timestamps");
 });

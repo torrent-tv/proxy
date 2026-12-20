@@ -1,6 +1,6 @@
 /**
  * @file The field log shows the picture rate and how decoding was priced
- * (torrent-tv/meta#520, OpenSpec change `source-picture-rate`).
+ * (torrent-tv/meta#520, OpenSpec changes `source-picture-rate` and `picture-rate-from-timing`, AC-7 as amended by AC-16).
  *
  * Field 2026-12-19: the plan line did not say what the picture was, so a refusal of an
  * MPEG-2 file could not be told from a file that states no frame rate; and the
@@ -46,14 +46,25 @@ async function planLineOf(t, tracks) {
   return plan[0];
 }
 
-test("the plan line of an MPEG-2 file ends with its picture size and rate", async (t) => {
+test("the plan line of an MPEG-2 file ends with its picture size, rate and where the rate came from", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: 24000 / 1001 });
-  assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480 at 23\.976 fps$/);
+  picture.fpsSource = "container header";
+  assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480 at 23\.976 fps \(container header\)$/);
 });
 
-test("the plan line of a file whose picture states no frame rate says so", async (t) => {
+test("the plan line names every source a rate can come from", async (t) => {
+  for (const source of ["codec header", "container header", "frame count", "frame timestamps", "ffprobe"]) {
+    const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: 25 });
+    picture.fpsSource = source;
+    assert.match(await planLineOf(t, [picture, AC3]), new RegExp(` picture 720x480 at 25\\.000 fps \\(${source}\\)$`));
+  }
+});
+
+test("the plan line of a declaration that carries no rate ends with the picture size alone", async (t) => {
   const picture = new VideoTrack({ trackNumber: 1, declaredIndex: 0, codecId: "V_MPEG2", width: 720, height: 480, fps: null });
-  assert.match(await planLineOf(t, [picture, AC3]), / mpeg2video\/ac3 picture 720x480, frame rate not stated$/);
+  const line = await planLineOf(t, [picture, AC3]);
+  assert.match(line, / mpeg2video\/ac3 picture 720x480$/);
+  assert.doesNotMatch(line, /frame rate/);
 });
 
 test("the plan line of a file with no video track names no picture", async (t) => {

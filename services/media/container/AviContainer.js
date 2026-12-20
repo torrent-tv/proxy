@@ -19,6 +19,7 @@ import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { readAviIndex, streamStartSeconds } from "./avi-index.js";
 import { isUnavailable } from "./unavailable.js";
 import { Mpeg4PictureTiming } from "./mpeg4-picture-timing.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
 import { ac3Frame } from "./ac3-frame.js";
 import { RetainedReads } from "./RetainedReads.js";
@@ -315,7 +316,8 @@ export class AviContainer extends Container {
         if (strf.length < 40 || strf.readUInt32LE(0) < 40) throw new Error("AVI bitmap format is truncated.");
         track = new VideoTrack({ ...params, codecId: strf.toString("ascii", 16, 20),
           width: Math.abs(strf.readInt32LE(4)), height: Math.abs(strf.readInt32LE(8)),
-          bitDepth: strf.readUInt16LE(14), fps: scale > 0 && rate > 0 ? rate / scale : null });
+          bitDepth: strf.readUInt16LE(14), fps: scale > 0 && rate > 0 ? rate / scale : null,
+          fpsSource: FPS_SOURCE.CONTAINER_HEADER });
         // Preserve the complete decoder declaration, including palette and private bytes.
         track.matroskaCodecId = "V_MS/VFW/FOURCC";
         track.matroskaCodecPrivateB64 = strf.toString("base64");

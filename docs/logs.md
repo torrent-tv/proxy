@@ -271,18 +271,21 @@ written again when the page's cut, a `required` row's `index` or `source`, or th
 
 Written by the proxy while a viewer's session opens (torrent-tv/meta#520).
 
-- `plan <key>:<file> torrent-ready=<ms>ms probe=<ms>ms total=<ms>ms <video codec>/<audio codec> picture <w>x<h> at <fps> fps`:
-  the plan line ends with the picture's size and rate (`fps` with three decimals) as the container states them.
-  `picture <w>x<h>, frame rate not stated` means the video track states no rate (see `docs/container-architecture.md`,
-  "Source declarations and indexing"); a re-encode of that file is refused as below. A file with no video track
+- `plan <key>:<file> torrent-ready=<ms>ms probe=<ms>ms total=<ms>ms <video codec>/<audio codec> picture <w>x<h> at <fps> fps (<source>)`:
+  the plan line ends with the picture's size and rate (`fps` with three decimals) and where the rate came from:
+  `codec header`, `container header`, `frame count`, `frame timestamps` or `ffprobe`
+  (see `docs/container-architecture.md`, "Source declarations and indexing"). A file with no video track
   has no `picture` part.
+- `plan <key>:<file> reads the complete packet index: <reason>`: the plan reads every packet of the file before it
+  can state a fact, because `the picture states no rate in its headers or first frames` or `the file states no duration`
+  (both, joined with `; `). Written each time the plan reads its declarations and needs the index, before the plan line.
 - `encode choice: ... decoding <how>; ...`: `priced from the startup model at <x> Mpx/s and <y> Mbit/s` means the host's
   decode model priced the source; `<s> s per second, measured on this file` means an observation of this file did;
   `unpriced: <reason>` means nothing did, and every size reads `=unpriced`.
 - `transcode "<file>": no output suits this viewer — <reason>`: for a host that is calibrated and cannot price the decode,
   the reason is `this machine has no measurement of decoding` (the host has no decode model: its H.264 calibration clips did not fit,
 every other codec being priced as H.264, or it was started without transcoding) or
-  `the source's decoding cost is unknown: it states no <size, frame rate, bitrate>` (the file lacks the figure the model is
+  `the source's decoding cost is unknown: it states no <size, bitrate>` (the file lacks the figure the model is
   priced on). The viewer is then sent to another proxy (`no-capacity`).
 
 ## Where a file's tracks start

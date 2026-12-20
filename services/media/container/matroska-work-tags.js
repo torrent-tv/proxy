@@ -116,6 +116,30 @@ export function uidKeyOf(buffer, element) {
 }
 
 /**
+ * Every `Tag` whose `Targets` name tracks by `TagTrackUID`, with its `SimpleTag`s.
+ *
+ * @param {Buffer} data - The data of a `Tags` element.
+ * @returns {Generator<{ uids: string[], simple: Array<{ name: string, value: string, isDefault: boolean }> }>}
+ */
+function* trackTags(data) {
+  for (const tag of iterateElements(data)) {
+    if (tag.id !== ID_TAG) continue;
+    const end = Math.min(data.length, tag.dataOffset + tag.size);
+    const uids = [];
+    for (const element of iterateElements(data, tag.dataOffset, end)) {
+      if (element.id !== ID_TARGETS) continue;
+      for (const field of iterateElements(data, element.dataOffset, Math.min(end, element.dataOffset + element.size))) {
+        if (field.id === ID_TAG_TRACK_UID) uids.push(uidKeyOf(data, field));
+      }
+    }
+    if (uids.length === 0) continue;
+    const simple = [];
+    simpleTags(data, tag.dataOffset, end, simple);
+    yield { uids: uids.filter((uid) => uid.length > 0), simple };
+  }
+}
+
+/**
  * The average rate each track's statistics state, keyed by its `TrackUID`.
  *
  * mkvmerge writes, per track, a `Tag` whose `Targets` name that track by
@@ -129,22 +153,44 @@ export function uidKeyOf(buffer, element) {
 export function trackRatesFromTags(data) {
   /** @type {Map<string, number>} */
   const rates = new Map();
-  for (const tag of iterateElements(data)) {
-    if (tag.id !== ID_TAG) continue;
-    const end = Math.min(data.length, tag.dataOffset + tag.size);
-    const tracks = [];
-    for (const element of iterateElements(data, tag.dataOffset, end)) {
-      if (element.id !== ID_TARGETS) continue;
-      for (const field of iterateElements(data, element.dataOffset, Math.min(end, element.dataOffset + element.size))) {
-        if (field.id === ID_TAG_TRACK_UID) tracks.push(uidKeyOf(data, field));
-      }
-    }
-    if (tracks.length === 0) continue;
-    const found = [];
-    simpleTags(data, tag.dataOffset, end, found);
-    const bps = Number(found.find((simple) => simple.name === "BPS")?.value);
+  for (const { uids, simple } of trackTags(data)) {
+    const bps = Number(simple.find((tag) => tag.name === "BPS")?.value);
     if (!(Number.isFinite(bps) && bps > 0)) continue;
-    for (const uid of tracks) if (uid.length > 0) rates.set(uid, bps / 1000);
+    for (const uid of uids) rates.set(uid, bps / 1000);
+  }
+  return rates;
+}
+
+/** `HH:MM:SS.fffffffff`, the form of the `DURATION` tag (Matroska tagging, technical tags; mkvmerge writes it). */
+const TAG_DURATION = /^(\d+):(\d{2}):(\d{2})(?:\.(\d+))?$/u;
+
+/** A `DURATION` tag's seconds; null when it is not in that form. */
+function tagDurationSeconds(value) {
+  const parts = TAG_DURATION.exec(value);
+  if (!parts) return null;
+  const seconds = Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(`${parts[3]}.${parts[4] ?? 0}`);
+  return Number.isFinite(seconds) ? seconds : null;
+}
+
+/**
+ * The picture rate each track's statistics state, keyed by its `TrackUID`: its `NUMBER_OF_FRAMES` over its `DURATION`,
+ * the other technical tags mkvmerge writes beside `BPS` (torrent-tv/meta#520). A track with no positive safe-integer
+ * `NUMBER_OF_FRAMES`, no positive finite `DURATION` in that form, or a rate that is not finite and positive is left out.
+ *
+ * @param {Buffer} data - The data of a `Tags` element.
+ * @returns {Map<string, number>} Frames per second by {@link uidKeyOf} of the track.
+ */
+export function trackFrameRatesFromTags(data) {
+  /** @type {Map<string, number>} */
+  const rates = new Map();
+  for (const { uids, simple } of trackTags(data)) {
+    const valueOf = (name) => simple.find((tag) => tag.name === name)?.value ?? "";
+    const frames = /^\d+$/u.test(valueOf("NUMBER_OF_FRAMES")) ? Number(valueOf("NUMBER_OF_FRAMES")) : 0;
+    const seconds = tagDurationSeconds(valueOf("DURATION"));
+    if (!(Number.isSafeInteger(frames) && frames > 0 && seconds > 0)) continue;
+    const rate = frames / seconds;
+    if (!(Number.isFinite(rate) && rate > 0)) continue;
+    for (const uid of uids) rates.set(uid, rate);
   }
   return rates;
 }

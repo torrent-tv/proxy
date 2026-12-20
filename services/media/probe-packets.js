@@ -11,7 +11,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
   if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Probe cancelled."));
   onRecord({ kind: "scan-start" });
   const entries = statement === "streams"
-    ? "stream=index,codec_type,codec_name,width,height,sample_rate,channels,bits_per_sample,bits_per_raw_sample,r_frame_rate,has_b_frames,start_time,duration,extradata,extradata_size:stream_tags=language,title:stream_disposition=default,forced:stream_side_data=:format=format_name,start_time,duration"
+    ? "stream=index,codec_type,codec_name,width,height,sample_rate,channels,bits_per_sample,bits_per_raw_sample,r_frame_rate,avg_frame_rate,has_b_frames,start_time,duration,extradata,extradata_size:stream_tags=language,title:stream_disposition=default,forced:stream_side_data=:format=format_name,start_time,duration"
     : "packet=stream_index,pts_time,dts_time,duration_time,pos,size,flags,data_hash:packet_side_data=";
   const args = ["-v", "error", ...(statement === "streams" ? ["-show_streams", "-show_format", "-show_data"] : ["-show_packets", "-show_data_hash", "sha256"]),
     "-show_entries", entries, "-of", "compact=p=1:nk=0:escape=c", "-i", url];

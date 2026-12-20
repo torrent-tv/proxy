@@ -1,6 +1,8 @@
 import { Bits } from "./bitstream.js";
 import { RetainedBytes } from "./RetainedBytes.js";
 
+const VOL_LABEL = "MPEG-4 Visual SPS";
+
 /** MPEG-4 Visual VOL/VOP clocks, committed only after packet admission. */
 export class Mpeg4PictureTiming {
   #state = { resolution: null, seconds: 0, previousSeconds: 0, origin: null, reference: null };
@@ -84,8 +86,13 @@ export class Mpeg4PictureTiming {
   }
 }
 
+/** The `vop_time_increment_resolution` of the VOL that `bytes` hold the data of. */
 function resolutionOf(bytes) {
-  const bits = new Bits(bytes, "MPEG-4 Visual SPS");
+  return resolutionFrom(new Bits(bytes, VOL_LABEL));
+}
+
+/** Reads a VOL up to and including the marker bit that follows `vop_time_increment_resolution` (ISO/IEC 14496-2 §6.2.3). */
+function resolutionFrom(bits) {
   bits.uint(1); bits.uint(8);
   if (bits.uint(1)) { bits.uint(4); bits.uint(3); }
   if (bits.uint(4) === 15) { bits.uint(8); bits.uint(8); }
@@ -103,6 +110,31 @@ function resolutionOf(bytes) {
   marker(bits);
   if (!resolution) throw new Error("MPEG-4 VOL clock resolution is zero.");
   return resolution;
+}
+
+/**
+ * The picture rate a Video Object Layer states with `fixed_vop_rate` 1: `vop_time_increment_resolution` over
+ * `fixed_vop_time_increment` (ISO/IEC 14496-2 §6.2.3, §6.3.3), read from a Matroska `V_MPEG4/ISO/*` `CodecPrivate` or an
+ * MP4 `esds` DecoderSpecificInfo (torrent-tv/meta#520). It shares its reading up to the resolution with the picture clock.
+ *
+ * @param {Buffer} bytes - Holds a VOL start code (`00 00 01 20` to `00 00 01 2F`) and the VOL.
+ * @returns {number | null} Frames per second; null where the header is absent, truncated or invalid, states
+ *   `fixed_vop_rate` 0 or a zero increment, or is not a rectangular layer.
+ */
+export function mpeg4VolRate(bytes) {
+  for (let at = 0; at + 4 <= bytes.length; at++) {
+    if (bytes[at] || bytes[at + 1] || bytes[at + 2] !== 1 || bytes[at + 3] < 0x20 || bytes[at + 3] > 0x2f) continue;
+    try {
+      const bits = new Bits(bytes.subarray(at + 4), VOL_LABEL);
+      const resolution = resolutionFrom(bits);
+      if (!bits.uint(1)) return null;
+      const increment = bits.uint(Math.max(1, Math.ceil(Math.log2(resolution))));
+      return increment > 0 ? resolution / increment : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function marker(bits) { if (bits.uint(1) !== 1) throw new Error("MPEG-4 picture marker bit is invalid."); }

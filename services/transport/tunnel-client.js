@@ -21,9 +21,13 @@
  * its own, so a ping with no probe for longer than the connection's deadline
  * (`tunnel-liveness.js`, derived from what the connection measured) is the
  * verdict that the connection is dead. The replacement opens first and the dead
- * connection is terminated when it is open, the way the planned renewal hands
- * over: the server never has none. A viewer's hint (`verify`) only starts a ping
- * early; only a missing reply replaces a connection.
+ * connection is terminated once the replacement is established (open and, for a
+ * proxy with a key, its proof sent). The server sends no acknowledgement of a
+ * registration, so the proof sent is the last event the proxy sees and a gap of
+ * about one transit of the proof remains; the planned renewal has none, because
+ * the server closes the old connection itself when the new one registers. A
+ * viewer's hint (`verify`) only starts a ping early; only a missing reply
+ * replaces a connection.
  */
 
 import { WebSocket } from "ws";
@@ -205,9 +209,9 @@ export function createTunnelClient({
    */
   const liveness = new Map();
   /**
-   * Live connections judged dead whose replacement is not open yet. They stay
-   * open, so the tunnel is never without one, and are terminated by the first
-   * connection that opens.
+   * Live connections judged dead whose replacement is not established yet. They
+   * stay open, so the tunnel is not left without one, and are terminated by the
+   * first connection that is established.
    *
    * @type {Set<WebSocket>}
    */
@@ -216,6 +220,8 @@ export function createTunnelClient({
   let lastHintPingAt = null;
   /** Hints since the last hint line that started nothing. */
   let hintsStartedNothing = 0;
+  /** When the last line about a hint that started nothing was written: one value for the whole proxy. @type {number | null} */
+  let lastIgnoredLineAt = null;
 
   /**
    * Write a message to the log sink if one was provided.
@@ -302,13 +308,10 @@ export function createTunnelClient({
       if (typeof onConnect === "function") {
         onConnect();
       }
-      // This connection carries the tunnel now: the ones that stopped
-      // answering have nothing left to hand over. Terminated, not closed:
-      // `close()` waits 30 s for a peer that will never answer.
-      for (const unanswered of awaitingReplacement) {
-        awaitingReplacement.delete(unanswered);
-        log("Tunnel: the unanswered connection is terminated; the replacement is open");
-        unanswered.terminate();
+      // Without a key this connection is established now; with one, when its
+      // proof has been sent (the `identity-challenge` branch).
+      if (state.established) {
+        terminateUnanswered();
       }
     });
 
@@ -352,6 +355,7 @@ export function createTunnelClient({
         if (typeof onConnect === "function") {
           onConnect();
         }
+        terminateUnanswered();
         return;
       }
 
@@ -507,6 +511,21 @@ export function createTunnelClient({
   }
 
   /**
+   * A connection is established, so it carries the tunnel: the connections that
+   * stopped answering have nothing left to hand over. Terminated, not closed:
+   * `close()` waits 30 s for a peer that will never answer.
+   *
+   * @returns {void}
+   */
+  function terminateUnanswered() {
+    for (const unanswered of awaitingReplacement) {
+      awaitingReplacement.delete(unanswered);
+      log("Tunnel: the unanswered connection is terminated; the replacement is established");
+      unanswered.terminate();
+    }
+  }
+
+  /**
    * The server's `rtt-probe` arrived on a connection. When the ping it answers
    * was started by a viewer's hint, the outcome is the one line that says the
    * hint found nothing wrong.
@@ -524,10 +543,31 @@ export function createTunnelClient({
   }
 
   /**
+   * A hint started nothing. The first one after a keepalive interval since the
+   * previous line about such a hint writes `line` and is not counted; every other
+   * is counted, and the count goes on the next hint line. One timestamp for the
+   * whole proxy bounds what a viewer can make the log hold.
+   *
+   * @param {string | null} line - The line of this form; null for the form that has none.
+   * @returns {void}
+   */
+  function hintStartedNothing(line) {
+    const now = timing.now();
+    if (line !== null && (lastIgnoredLineAt === null || now - lastIgnoredLineAt >= KEEPALIVE_INTERVAL_MS)) {
+      lastIgnoredLineAt = now;
+      log(line);
+      return;
+    }
+    hintsStartedNothing += 1;
+  }
+
+  /**
    * A connection's ping got no `rtt-probe` for longer than its deadline. The
    * live connection is replaced: the new one opens first, and this one is kept
-   * (and terminated by the first connection that opens) so the server is never
-   * left with none. A connection that is no longer the live one is only
+   * until the first connection that is established terminates it. The server
+   * sends no acknowledgement of a registration, so a gap of about one transit of
+   * the new connection's proof remains between that termination and the
+   * registration. A connection that is no longer the live one is only
    * terminated: the connection that replaced it carries the tunnel.
    *
    * @param {WebSocket} connection
@@ -665,16 +705,16 @@ export function createTunnelClient({
     verify(tag) {
       const state = socket ? liveness.get(socket) : undefined;
       if (!socket || !state || state.dead || !state.established || socket.readyState !== WebSocket.OPEN) {
-        log("Tunnel: hint ignored: no live tunnel");
+        hintStartedNothing("Tunnel: hint ignored: no live tunnel");
         return;
       }
       if (state.watch.waiting()) {
-        log("Tunnel: hint joined the ping already waiting");
+        hintStartedNothing("Tunnel: hint joined the ping already waiting");
         return;
       }
       const now = timing.now();
       if (lastHintPingAt !== null && now - lastHintPingAt < KEEPALIVE_INTERVAL_MS) {
-        hintsStartedNothing += 1;
+        hintStartedNothing(null);
         return;
       }
       lastHintPingAt = now;

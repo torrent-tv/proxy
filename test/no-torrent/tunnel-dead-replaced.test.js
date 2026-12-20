@@ -290,7 +290,7 @@ test("a live connection whose ping gets no reply is replaced: the new connection
   );
 });
 
-test("the terminated dead connection is announced by the line that names the established replacement", { timeout: BOUND, todo: "AC-9" }, async (t) => {
+test("the terminated dead connection is announced by the line that names the established replacement", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
@@ -309,7 +309,7 @@ test("the terminated dead connection is announced by the line that names the est
   );
 });
 
-test("the dead connection of a keyed proxy stays open until the replacement's proof has been sent, and is terminated at that moment", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+test("the dead connection of a keyed proxy stays open until the replacement's proof has been sent, and is terminated at that moment", { timeout: BOUND }, async (t) => {
   const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
   const bench = await startBench(t, { handshakeMs: 40, client: { identity } });
   bench.client.connect();

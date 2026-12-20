@@ -12,10 +12,9 @@ change merges after the add-on release that carries this one.
       `open` with `handshakeMs`; the keepalive and the hint send through one `sendPing`; the
       `rtt-probe` branch calls `replyArrived`; no ping and no verdict on a connection that is
       not established; `judgeDead` (a dead connection that is not the live one is terminated at
-      once) and `awaitingReplacement` (as built in round 2 the live one is terminated when a
-      replacement is established: the `open` listener, or the proof sent for a proxy with a key;
-      the rule of round 3 replaces that, see task 8: a keyed proxy terminates on the first
-      `rtt-probe` of a connection that is not dead, an unkeyed one at `open`);
+      once) and `awaitingReplacement` (the live one is terminated, for a proxy with a key, on the first
+      `rtt-probe` of a connection that is not dead (task 8; task 9 narrows it to the live
+      connection), for a proxy without a key at `open`);
       `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to AC-9.
 - [x] 3. `services/transport/data-channel-handler.js`: the `tunnel-unseen` branch and the
       `onTunnelUnseen` option (default no-op); `bin/cli.js`: `onTunnelUnseen: (tag) =>
@@ -25,8 +24,8 @@ change merges after the add-on release that carries this one.
 - [x] 5. Remove the `todo` markers of the new tests in the commit that makes them pass (the
       unmark patch of the test writer).
 - [x] 6. Review round 2 (F1 to F4, F6): the ignored hint lines bounded by one timestamp and counted;
-      the dead connection terminated when the replacement is established (round 2; the rule of
-      round 3, task 8, replaces it: the first probe of the replacement); `disconnect()` terminates
+      the dead connection terminated when the replacement is established (replaced by task 8:
+      the first probe of the replacement); `disconnect()` terminates
       a connection awaiting its replacement; the names of this change agree with the code; the
       session tag is left as the precedent of `data-channel-handler.js` (no helper for escaping log
       text exists on `origin/main`, only the inline `JSON.stringify(...).slice(1, -1)` of the
@@ -40,7 +39,8 @@ change merges after the add-on release that carries this one.
          `sendPing` and no longer calls `terminateUnanswered()`. AC-4, AC-5.
       2. The `rtt-probe` branch: after `noteReply(connection)`, when the connection is not dead
          (`liveness.get(connection).dead` is false) it terminates every connection in
-         `awaitingReplacement`; a probe on a dead connection terminates nothing. AC-5.
+         `awaitingReplacement`; a probe on a dead connection terminates nothing. AC-5. Done; task 9
+         narrows the condition.
       3. The `open` listener keeps `terminateUnanswered()` for a proxy without a key, after
          `onConnect()`.
       4. Log line 2 for the keyed case: `Tunnel: the unanswered connection is terminated; the
@@ -50,6 +50,14 @@ change merges after the add-on release that carries this one.
          drop the sentence that the server sends no acknowledgement of a registration and a gap of
          about one transit remains, and say that the first `rtt-probe` of the replacement is the
          acknowledgement, because the server answers a ping only on a registered connection.
+- [ ] 9. Review round 4, the probe on the live connection ends the dead one (`design.md`, "The
+      replacement" item 4; `specs/tunnel-liveness/spec.md`). In the `rtt-probe` branch of
+      `services/transport/tunnel-client.js` the termination counts only a probe on the live
+      connection, `connection === socket`, that is not dead; a probe on an older connection that
+      is not dead and is not the live one (one left open by a server move) terminates nothing, for
+      a proxy with and without a key. The comment of the branch and the log line follow: the line
+      "the replacement answered a ping (registered)" is written only for a probe on the live
+      connection. The tests of "Test plan, round 4" pass after it. AC-5, AC-9.
 
 ## Test plan (proxy)
 
@@ -67,8 +75,8 @@ registry with the client (`startBench`).
 1. In scope and the tests covering each:
    1. `services/transport/tunnel-client.js` and `tunnel-liveness.js` (verdict, derived deadline,
       replacement, hint, bounds, logs): `test/no-torrent/tunnel-dead-replaced.test.js`
-      (AC-1 to AC-5, AC-9; 17 tests on the watch, 17 on the client) and
-      `test/no-torrent/tunnel-hint.test.js` (AC-6, AC-7, AC-9; 13 tests). High
+      (AC-1 to AC-5, AC-9; 43 tests: 17 on the watch, 26 on the client) and
+      `test/no-torrent/tunnel-hint.test.js` (AC-6, AC-7, AC-9; 18 tests). High
       risk: a wrong verdict closes a healthy tunnel (one extra connection) and a missing one
       leaves the proxy out of the pool.
    2. `services/transport/data-channel-handler.js` (`tunnel-unseen` branch): in
@@ -166,16 +174,16 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    case: nothing arrives before `defer` runs: dead.
 4. AC-4 (established connection), same file: a proxy with a key whose server sends a challenge
    late: no ping goes out on the connection and no verdict falls until the proof was sent; after
-   it, a ping goes out at once (intended, code changes in round 3) and verdicts are as usual. A proxy without a key is established at `open`: every other
+   it, a ping goes out at once and verdicts are as usual. A proxy without a key is established at `open`: every other
    client test is that case, and no test of its own is written for it.
 5. AC-5 (seamless), same file: the old connection is alive when it is judged (the registry answers
    late, after the deadline); the registry, which supersedes the old one when the new one registers
    as the real server does, is never without a registered connection (the `everEmpty` check of
-   `tunnel-renewal.test.js`). Planned for a keyed proxy (round 3, "Test plan, round 3"): a registry
-   that registers a keyed connection only after its proof and answers a ping only on a registered
-   connection; with the old connection alive at the verdict, `everEmpty` stays false across the
-   replacement, also when the proof of the replacement is refused. The claim holds only for what
-   those tests check: the test bench of round 2 registers every connection at the upgrade.
+   `tunnel-renewal.test.js`). For a keyed proxy ("Test plan, round 3"): a registry that registers
+   a keyed connection only after its proof and answers a ping only on a registered connection (the
+   keyed registry of `test/no-torrent/helpers/tunnel-bench.js`); with the old connection alive at
+   the verdict, `everEmpty` stays false across the replacement, also when the proof of the
+   replacement is refused.
 6. AC-6 (hint), `tunnel-hint.test.js` and `data-channel-tunnel-unseen.test.js`:
    1. a `tunnel-unseen` on a data channel starts a ping at once, not at the next keepalive; the
       registry answers: no replacement, one line "the server answers this proxy".
@@ -296,7 +304,7 @@ and 1.4 below, which end the keyed dead connection when the proof was sent, are 
    item 1.2 uses a hint count of 1000, the number of the flood scenario of the spec.
 3. Not covered, with the reason: the ignored line carries no count (spec "Log lines" 3 puts the
    count on the hint line only), so no test fixes whether an ignored line may carry one.
-4. Mutation testing of the new and changed tests, with a scratch reference of the intended code:
+4. Mutation testing of the new and changed tests, with a scratch reference of the code of that round:
    13 mutants, 13 killed (listed in the test writer's report).
 
 ## Test plan, round 3 (the keyed replacement ends on the first probe of the replacement)
@@ -305,8 +313,8 @@ Supersedes part 3, item 5 (AC-5) where it speaks of the registry superseding at 
 the round 2 items 1.3 (the text of log line 2) and 1.4 (the keyed dead connection terminated when
 the proof was sent). The decision is in `design.md`, "The replacement" items 4 and 5 and fact 8,
 and in `specs/tunnel-liveness/spec.md`. Same files and commands as part 2.1 and 2.2. Every test
-below fails on the code of round 2 and is marked `todo` with its AC until task 8 is done; the test
-writer mutation-tests only these new and changed tests.
+below failed on the code before task 8 and was marked `todo` with its AC; the markers are gone,
+task 8 is done and the tests pass. The test writer mutation-tested only these new and changed tests.
 
 1. Test bench change (`test/no-torrent/helpers/tunnel-bench.js`): a keyed registry registers a
    connection only after it has received its `identity-proof` (and accepted it), and answers a
@@ -323,8 +331,8 @@ writer mutation-tests only these new and changed tests.
    still on its way, and a ping cannot overtake it on one TCP stream), `listed(connection)`,
    `proved(connection)`, and the events `register:<i>` and `refuse-proof:<i>` of a keyed registry.
    The tests get the first connection to an unanswered ping through a viewer's hint (`verify`,
-   which starts a ping now on the present code and joins the ping a keyed proxy sends at once after
-   its proof on the intended code), so each reaches the assertion about the dead connection on
+   which starts a ping now, or joins the ping a keyed proxy sends at once after its proof), so
+   each reaches the assertion about the dead connection on
    either code and fails there, not on a wait for the ping of AC-4.
 2. AC-5, keyed `everEmpty`: with the registry of item 1, the old connection alive at the verdict;
    the replacement's proof is held, then released; `everEmpty` stays false across the whole
@@ -374,21 +382,45 @@ writer mutation-tests only these new and changed tests.
        where "...the replacement answered a ping (registered)" is expected.
 12. One existing test file changes because of the rule, not marked (it passes on both codes):
     `tunnel-identity.test.js` runs the client against a fake server that answers no ping, on the real
-    clock. A keyed proxy now pings at once after its proof, so on the intended code that silent
+    clock. A keyed proxy pings at once after its proof, so that silent
     server gets the connection judged dead after its handshake time (a few milliseconds) and the
     client reconnects: two of its tests fail with 6 and 4 connect actions where 2 are expected.
     The file now gives its client the bench's `fakeTiming()`, a clock no check moves, so the ping is
     never judged; the file's assertions are unchanged. The fake server of that file still answers no
     ping, which the real server does.
-13. Mutation testing of the new and changed tests, with a scratch reference of the intended code
-    (task 8) that passes all 83 tests of the seven files, 30 runs in a row and 48 runs on six
+13. Mutation testing of the new and changed tests, with a scratch reference of the code of
+    task 8 that passes all 83 tests of the seven files, 30 runs in a row and 48 runs on six
     parallel loops: 12 mutants, 12 killed, no survivor: the termination at the proof kept beside the
     ping; no ping after the proof; a probe on a dead connection terminates; the keyed proxy terminating
     at `open`; the keyed line saying "established"; one dead connection terminated per probe; a silent
     live replacement not kept for termination; a refused replacement terminating the dead connection;
     established from `open`; `close()` for `terminate()`; the probe not noted before the termination;
     the termination at the ping's send.
-14. The text of task 8.2 ("terminates every connection in `awaitingReplacement`") does not say that it
-    is for a keyed proxy only. For a proxy without a key a probe on a connection that is not dead
-    (a connection of an earlier move) would terminate a dead connection before its replacement is open.
-    No test fixes either reading; the intended code of task 8 may restrict it.
+14. The text of task 8.2 ("terminates every connection in `awaitingReplacement`") says "a connection
+    that is not dead", and the code of task 8 follows it for a proxy with a key and one without:
+    a probe on any connection that is not dead terminates the dead connections, so a probe on an
+    older connection that is not the live one (a connection of an earlier move) terminates a dead
+    connection before its replacement has answered. The rule narrows it: only a probe on the live
+    connection (`connection === socket`) that is not dead terminates, keyed and unkeyed alike
+    (task 9). The tests of "Test plan, round 4" fix it.
+
+## Test plan, round 4 (the probe on the live connection ends the dead one)
+
+Same files and commands as part 2.1 and 2.2, same bench (`test/no-torrent/helpers/tunnel-bench.js`:
+`supersede`, `keyed`, `silent(index)`, `registry.probe(connection)`, `everEmpty`). The decision is in
+`design.md`, "The replacement" item 4.1, and in `specs/tunnel-liveness/spec.md`, requirement 1 and
+the scenario "An older connection that is not dead answers". Tests are in `tunnel-dead-replaced.test.js`.
+
+1. AC-5, an older connection that is not dead answers, keyed and unkeyed: a bench with
+   `supersede: false`; connection 0 is open and stays answering by hand only; connection 1 (live,
+   opened as the move's successor) is judged dead and its replacement 2 refuses (keyed: its proof is
+   refused with 1008; unkeyed: the upgrade is refused). The test sends a manual `rtt-probe` on
+   connection 0 while connection 1 is live and judged dead and connection 2 has not answered: connection 1
+   stays open and no "unanswered connection is terminated" line is written; it ends only when a later
+   replacement answers a ping on the live connection. Expected failure on the code of task 8: connection 1
+   is terminated by connection 0's probe and the log says "the replacement answered a ping (registered)".
+2. AC-5, AC-9, keyed, `supersede: true`: the server closes the old connection at the registration of
+   the replacement, as the real server does: `everEmpty` stays false, the client logs "Tunnel handed
+   over (code=1000); the replacement is already carrying it." for the old connection, and the dead
+   connection awaiting its replacement is terminated on the first probe on the live connection.
+3. Unchanged and still passing: the tests of "Test plan, round 3".

@@ -10,15 +10,16 @@ connection is established when it is open and, when the proxy has a key, when it
 identity proof has been sent. When no `rtt-probe` has arrived once the deadline of
 that connection has passed, the client SHALL judge the connection dead. For the
 live connection (the one the tunnel is using) it SHALL open a new connection first
-and keep the dead connection open until the server has answered on a connection that
-is not itself dead. For a proxy with a key, the client SHALL send a ping on the
-replacement as soon as its identity proof has been sent, and SHALL terminate every
-connection judged dead on the first `rtt-probe` read on a connection that is not
-itself dead: the server answers a ping only on a registered connection, so the probe
-shows that the replacement is registered. For a proxy without a key (the server
-registers it at the upgrade) it SHALL terminate every connection judged dead as soon
-as the new connection is open. A `rtt-probe` of a connection judged dead SHALL
-terminate nothing. For a connection that is no longer the live one it SHALL terminate
+and keep the dead connection open until the server has answered on the live connection.
+For a proxy with a key, the client SHALL send a ping on the replacement as soon as
+its identity proof has been sent, and SHALL terminate every connection judged dead on
+the first `rtt-probe` read on the live connection when that connection is not itself
+dead: the server answers a ping only on a registered connection, so the probe shows
+that the replacement is registered. For a proxy without a key (the server registers
+it at the upgrade) it SHALL terminate every connection judged dead as soon as the new
+connection is open, and the probe rule applies to it as well. A `rtt-probe` of a
+connection judged dead, and one of an older connection that is not dead and is not the
+live one, SHALL terminate nothing. For a connection that is no longer the live one it SHALL terminate
 it and open nothing. The client SHALL send at most one ping at a time on a
 connection: a ping is not sent while the previous one is unanswered and inside its
 deadline.
@@ -26,7 +27,7 @@ deadline.
 #### Scenario: The server stops answering
 - **WHEN** a live connection's ping gets no `rtt-probe` for longer than its deadline
 - **THEN** a new connection is opened and the log states the verdict; the old one is terminated
-  on the first `rtt-probe` of the new connection for a proxy with a key (after its proof was
+  on the first `rtt-probe` of the new, live connection for a proxy with a key (after its proof was
   sent and a ping went out on it), and when the new connection is open for a proxy without a key
 
 #### Scenario: The server answers in time
@@ -73,11 +74,17 @@ deadline.
   gets no `rtt-probe` for longer than its own deadline (its handshake time)
 - **THEN** the new connection is judged dead by its own watch; as the live connection it is
   kept open while a further replacement is opened; every earlier dead connection stays open until
-  an `rtt-probe` is read on a connection that is not dead
+  an `rtt-probe` is read on the live connection
 
 #### Scenario: A dead connection answers late
 - **WHEN** an `rtt-probe` is read on a connection that was judged dead while a replacement has
   not answered yet
+- **THEN** no connection is terminated
+
+#### Scenario: An older connection that is not dead answers
+- **WHEN** an `rtt-probe` is read on a connection that is not dead and is not the live one (an older
+  connection left open by a server move) while the live connection was judged dead and its replacement
+  has not answered
 - **THEN** no connection is terminated
 
 #### Scenario: Shutdown while a dead connection awaits its replacement

@@ -106,10 +106,6 @@ ordering with a fake `defer`, and the first field verdict line shows the waited 
 
 ## The replacement
 
-Sentences about code that stays as it is are true of the present code. A sentence marked
-"intended (code changes in round 3)" says what the code will do after the change of this round;
-the present code terminates the dead connection when the replacement is established (item 4).
-
 `judgeDead(connection, ...)` in the tunnel client, called by the verdict of a connection:
 
 1. Mark the connection dead (no second verdict, no more pings on it).
@@ -119,21 +115,22 @@ the present code terminates the dead connection when the replacement is establis
    replacement is pending is terminated at once too: accepted.
 3. Otherwise `connect()`, which makes the new connection the live `socket`. The dead one
    stays in `connections` and is put in the set `awaitingReplacement`.
-4. The termination of the dead connections in `awaitingReplacement` (intended, code changes in
-   round 3; the present code terminates at establishment, after the proof for a keyed proxy):
+4. The termination of the dead connections in `awaitingReplacement`:
    1. For a proxy with a key (every production proxy): when the replacement's proof has been sent
       (it is established, `onConnect()` has run), the proxy sends an immediate ping on the
       replacement and does not terminate the dead connection then. The dead connections are
-      terminated on the first `rtt-probe` read on a connection that is not itself dead, because
-      the server answers a ping only on a registered connection (fact 8): the probe is the
-      acknowledgement of the registration. The log line says so (log line 2). A late probe of a
-      dead connection terminates nothing.
+      terminated on the first `rtt-probe` read on the live connection (`connection === socket`)
+      that is not itself dead, because the server answers a ping only on a registered connection
+      (fact 8): that probe is the acknowledgement of the replacement's registration. The log line
+      says so (log line 2). A probe on a dead connection terminates nothing, and neither does a
+      probe on an older connection that is not dead and is not the live one (for example one left
+      open by a server move): it does not acknowledge the replacement's registration.
    2. For a proxy without a key (tests only; the server registers at the upgrade, fact 8) the
-      termination stays at `open`, after `onConnect()`.
+      termination is at `open`, after `onConnect()`; the probe rule of item 4.1 applies to it too.
    3. With the old connection alive at the verdict, the registry is never without a registered
       connection, also for a keyed proxy and also when the proof is refused (AC-5): the old one
       is terminated only after the server answered on the new one.
-5. No probe comes (intended, code changes in round 3):
+5. No probe comes:
    1. The replacement closes (its proof refused with code 1008, or the network drops) before any
       probe: the dead connection stays open. The existing survivor rule (fact 5) keeps it as
       `socket` (it is still `OPEN`) and `scheduleReconnect()` retries every 5 s
@@ -142,7 +139,10 @@ the present code terminates the dead connection when the replacement is establis
    2. The replacement stays open but silent: its own watch judges it dead after its own deadline
       (its handshake time; assumption 4). It is then the live connection, so it is put in
       `awaitingReplacement` and a further replacement is opened. All earlier dead connections
-      stay until a probe arrives on any later connection.
+      stay until a probe arrives on the live connection. The set `awaitingReplacement` is bounded
+      by close events and by the next answered probe on the live connection: a chain of
+      replacements that stay silent adds one open socket per verdict until a probe arrives. The
+      path from the server to the proxy must work for that, and the keepalive watch judges each.
 
 The new connection is opened before the old one is terminated, as the planned renewal opens
 its replacement first (`:99-104`). When the verdict was right the old connection is terminated,
@@ -209,14 +209,13 @@ fakes and never sleeps.
   `replyArrived()` clears it, measures, learns; `deadlineMs()`, `slowestReplyMs()`; `stop()`.
   It does not use `ws`: it is tested with fake timing alone. It is the unit the derivation lives in.
 - `services/transport/tunnel-client.js`: one watch per connection, created at `open`; the
-  keepalive sends through `sendPing(connection)`; the `rtt-probe` branch calls `replyArrived()` (intended,
-  code changes in round 3: and terminates the connections in `awaitingReplacement` when its own
-  connection is not dead); `judgeDead` and `awaitingReplacement` (a dead connection that is not the
-  live one is terminated at once; the live one is terminated, for a keyed proxy, on the first
-  `rtt-probe` of a connection that is not dead, for a proxy without a key when the replacement
-  is open: intended, code changes in round 3; the present code terminates it when the replacement
-  is established); the proof branch (intended: it sends an immediate ping on the replacement and
-  no longer terminates); `verify`; the log lines of the spec.
+  keepalive sends through `sendPing(connection)`; the `rtt-probe` branch calls `replyArrived()` and terminates
+  the connections in `awaitingReplacement` when its own connection is the live one and is not dead;
+  `judgeDead` and `awaitingReplacement` (a dead connection that is not the live one is terminated
+  at once; the live one is terminated on the first `rtt-probe` of the live connection that is not
+  dead, for a proxy without a key also when the replacement is open); the proof branch (it sends
+  an immediate ping on the replacement and does not terminate); `verify`; the log lines of the
+  spec.
 - `services/transport/data-channel-handler.js`: the branch and the option above.
 - `bin/cli.js`: the callback.
 - Docs: the `tunnel-unseen` row of the wire table in `README.md`, the keepalive sentence in
@@ -226,10 +225,8 @@ fakes and never sleeps.
 
 1. `Tunnel: no rtt-probe for <waited>ms (deadline <d>ms = max(handshake <h>ms, slowest reply <s>ms)); judging this connection dead[, it is the live one: connecting a replacement first]`
 2. `Tunnel: the unanswered connection is terminated; the replacement answered a ping (registered)`
-   (intended, code changes in round 3; the present text ends "the replacement is established").
-   For a proxy without a key, which terminates at `open` with no probe to name, the line stays as
-   the present code writes it: `Tunnel: the unanswered connection is terminated; the replacement is
-   established`.
+   For a proxy without a key, which terminates at `open` with no probe to name, the line is
+   `Tunnel: the unanswered connection is terminated; the replacement is established`.
 3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`), the two ignored forms together written at most once per `KEEPALIVE_INTERVAL_MS` for the whole proxy; every other hint that starts nothing writes no line and is counted for the next hint line
 4. `Tunnel: the server answers this proxy (reply <r>ms, deadline <d>ms); the viewer's hint did not find a dead tunnel`
 5. `Tunnel: the reply came <r>ms after its verdict (deadline was <d>ms); the verdict was late`
@@ -242,7 +239,7 @@ fakes and never sleeps.
 2. Close the dead connection with `close()` and reconnect on its close event: waits 30 s for the
    close timer (fact 4). Rejected.
 3. A fixed reply timeout: a chosen number, excluded by the owner's decision.
-4. Terminate the dead connection when the replacement's proof is sent (the rule of round 2):
+4. Terminate the dead connection when the replacement's proof is sent (an earlier rule of this change):
    rejected, the registration is not confirmed at that moment and the first `rtt-probe` confirms it
    (fact 8).
 5. The proxy asks the server over HTTP whether it is listed: no viewer involved, but it is not

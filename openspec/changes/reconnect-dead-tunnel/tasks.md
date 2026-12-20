@@ -32,7 +32,7 @@ change merges after the add-on release that carries this one.
       text exists on `origin/main`, only the inline `JSON.stringify(...).slice(1, -1)` of the
       consumer id). AC-5, AC-7, AC-9.
 - [ ] 7. After release and the add-on release: the field checks AC-15 and AC-16 (the coordinator).
-- [ ] 8. Review round 3, the keyed replacement ends on the first probe of the replacement
+- [x] 8. Review round 3, the keyed replacement ends on the first probe of the replacement
       (`design.md`, "The replacement" item 4; `specs/tunnel-liveness/spec.md`). The code of
       `services/transport/tunnel-client.js` changes after the tests of "Test plan, round 3":
       1. The `identity-challenge` branch (the proof branch): after the proof is sent, `established`

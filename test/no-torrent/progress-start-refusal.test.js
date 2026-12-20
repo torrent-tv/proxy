@@ -14,7 +14,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, waitingViewer } from "./support/room-scene.js";
+import { logger } from "../../utils/logger.js";
+import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, waitingViewer } from "./support/room-scene.js";
 
 const AC = {};
 
@@ -165,3 +166,111 @@ for (const [name, query] of [["names no viewer", {}], ["names a viewer the proxy
     assert.deepEqual(calls, [], "and lets nobody go");
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A not-ready result kept under a room that holds its stock (the room is a bound, not a mark, of a kept result)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The room the forecast finds for the viewer's output: the machine budget's capacity less the reserve R of the other output; null: not measured. */
+const setRoom = (manager, room) => { manager.machineBudget.storageBytes = () => room === null ? null : room + R; };
+
+/** The lines the logger is given from now on; the scene puts the logger back when the test ends. */
+function watchLog() {
+  const lines = [];
+  logger.info = message => { lines.push(String(message)); };
+  return lines;
+}
+
+/** Whether the answer of the route is served from a kept result: it carries the age of the run that made it. */
+const servedFromKept = ({ status, body }) => status === 200 && typeof body.playbackReadiness?.stored?.ageMs === "number";
+
+test("a room that rises, or falls but still holds the stock, serves the kept result: the forecast is made once for four requests", async t => {
+  const { manager, ask } = waitingViewer(t, FITS);
+  const made = countForecasts(manager);
+  assert.equal((await ask()).status, 200, "the first request computes and keeps");
+  assert.equal(made.length, 1);
+  for (const room of [2 * ROOM, FITS.stock + 12_345, 3 * ROOM]) {
+    setRoom(manager, room);
+    const answer = await ask();
+    assert.equal(servedFromKept(answer), true, `a room of ${room} holds the stock: the kept result answers`);
+    assert.equal(answer.body.playbackReadiness.ready, false);
+  }
+  assert.equal(made.length, 1, "the forecast was made once");
+});
+
+test("a room that falls request after request and still holds the stock serves every request: one forecast, no ended line", async t => {
+  const { manager, ask } = waitingViewer(t, FITS);
+  const lines = watchLog();
+  const made = countForecasts(manager);
+  await ask();
+  for (let turn = 1; turn <= 20; turn += 1) {
+    setRoom(manager, ROOM - turn * 400_000_000);
+    assert.equal(servedFromKept(await ask()), true, `request ${turn + 1}, the room ${turn * 400_000_000} bytes lower`);
+  }
+  assert.equal(made.length, 1);
+  assert.deepEqual(lines.filter(line => /^forecast kept .*: ended /.test(line)), [], "nothing ended the kept result");
+});
+
+test("a room exactly equal to the stored stock serves the kept result", async t => {
+  const { manager, ask } = waitingViewer(t, FITS);
+  const made = countForecasts(manager);
+  await ask();
+  setRoom(manager, FITS.stock);
+  assert.equal(servedFromKept(await ask()), true, "the room is the stock: it holds it");
+  assert.equal(made.length, 1);
+});
+
+test("a room below the stored stock ends the kept result: the forecast is made again, the start is refused 409 no-capacity as without a kept result, and the viewer is not released (holds today)",
+  async t => {
+    const { manager, session, viewer, ask } = waitingViewer(t, FITS);
+    const calls = watchLeaving(manager);
+    const made = countForecasts(manager);
+    assert.equal((await ask()).status, 200);
+    assert.equal(servedFromKept(await ask()), true, "the second request is served from the kept result");
+    assert.equal(made.length, 1);
+    setRoom(manager, FITS.stock - 1);
+    const refused = await ask();
+    assert.equal(made.length, 2, "the room below the stock: the forecast is made again");
+    assertRefusal(refused, "the request that finds the room below the stored stock");
+    assert.equal(Object.hasOwn(refused.body, "playbackReadiness"), false);
+    assert.deepEqual(calls, [], "the proxy called a function that lets a viewer go");
+    assert.equal(viewer.outputs.has(session.id), true, "the viewer still watches the output");
+    const without = await ask();
+    assert.equal(made.length, 3, "nothing is kept of a refusal: the next request computes");
+    assert.deepEqual(without, refused, "the refusal is the one a request with no kept result gets");
+  });
+
+test("a room that is no longer known reads as 0 for the forecast: the kept result ends and the start is refused (holds today)", async t => {
+  const { manager, ask } = waitingViewer(t, FITS);
+  const made = countForecasts(manager);
+  await ask();
+  setRoom(manager, null);
+  assertRefusal(await ask(), "the budget has no measurement");
+  assert.equal(made.length, 2);
+});
+
+test("a kept result ended by the room alone is said once, with the name of the room and no number (holds today)", async t => {
+  const { manager, session, ask } = waitingViewer(t, FITS);
+  const lines = watchLog();
+  await ask();
+  await ask();
+  setRoom(manager, FITS.stock - 1);
+  await ask();
+  const ended = lines.filter(line => /^forecast kept .*: ended /.test(line));
+  assert.equal(ended.length, 1, ended.join("\n"));
+  assert.match(ended[0], new RegExp(`^forecast kept ${session.id} consumer=viewer: ended after \\d+ms and 1 request\\(s\\) answered from it; ` +
+    "a mark changed: sourceStorageBytes$"), "the room is named, and the line ends with the name: no figure follows");
+});
+
+test("a kept result whose mark and room both differ is ended by the mark's name (holds today)", async t => {
+  const { manager, session, report, ask } = waitingViewer(t, FITS);
+  const lines = watchLog();
+  await ask();
+  setRoom(manager, FITS.stock - 1);
+  report({ bufferedAheadSec: 3 });
+  await ask();
+  const ended = lines.filter(line => /^forecast kept .*: ended /.test(line));
+  assert.equal(ended.length, 1, ended.join("\n"));
+  assert.match(ended[0], new RegExp(`^forecast kept ${session.id} consumer=viewer: ended after \\d+ms and 0 request\\(s\\) answered from it; ` +
+    "a mark changed: bufferedAheadSeconds$"));
+});

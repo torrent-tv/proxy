@@ -1080,11 +1080,9 @@ export function predictPlaybackReadiness(input = {}) {
       Math.max(0, part.missingBytes - (part.planned ? (part.finish > delay ? part.missingBytes : 0)
         : part.bytesPerSecond * Math.max(0, part.finish - delay))), 0)
     : null;
-  if (Number.isFinite(delay) && Number.isFinite(storageBytes) && storageBytes >= 0 && tailParts.length > 0) {
-    if (cushionBytes > storageBytes) {
-      return { ...result(false, null, buffered, reserve, null, "cushion-exceeds-storage", preparedSegments),
-        cushionBytes, storageBytes, tail: tailStock };
-    }
+  if (!stockFitsRoom(cushionBytes, storageBytes)) {
+    return { ...result(false, null, buffered, reserve, null, "cushion-exceeds-storage", preparedSegments),
+      cushionBytes, storageBytes, tail: tailStock };
   }
   const originReady = trackState.every(({ clientRanges }) => compare(contiguousEnd(clientRanges, at), at) > 0);
   const ready = delay === 0 && originReady;
@@ -3064,4 +3062,20 @@ function result(ready, delaySeconds, bufferedSeconds, reserveSeconds, neededSeco
     preparedSegments,
     bufferedAtStartSeconds
   };
+}
+
+/**
+ * Whether the stock a start has to hold fits the room the proxy has for it. The one comparison of the room: the
+ * forecast refuses `cushion-exceeds-storage` where it is false, and the kept result of the start forecast
+ * (`stored-forecast.js`, `stillTrue`) asks it again of the stock it stored, so both mean the same by "holds". The
+ * room is read as `Number(...)`: null is 0, and a room that is not a number or is below 0 is no room to compare.
+ * Strict, with no tolerance. A stock that is not a finite number (null, or infinite) never refuses.
+ *
+ * @param {number | null | undefined} stockBytes - The stock of the forecast (`cushionBytes`); null when it computed none.
+ * @param {unknown} sourceStorageBytes - The room (`input.sourceStorageBytes`).
+ * @returns {boolean} False when the stock is larger than the room.
+ */
+export function stockFitsRoom(stockBytes, sourceStorageBytes) {
+  const storageBytes = Number(sourceStorageBytes);
+  return !(Number.isFinite(stockBytes) && Number.isFinite(storageBytes) && storageBytes >= 0 && stockBytes > storageBytes);
 }

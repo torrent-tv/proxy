@@ -7,10 +7,11 @@
  * still true (`stillTrue`); `ViewerPlaybackState` holds the result and asks.
  *
  * A MARK is a fact the forecast reads and that changes by an event: a position, a buffer, which segments exist, which
- * pieces are available, which runs exist, the page's demand. NOISE is every other leaf, in one of three classes
- * (`NOISE_RULES`, the read rule): not read by the forecast, a clock age, or a progress or rate it carries forward in
- * time. A leaf in no class is a mark, so a field the input gains later ends a kept result until it is read and listed
- * here, and nothing is served untrue.
+ * pieces are available, which runs exist, the page's demand. NOISE is every other leaf, in one of four classes
+ * (`NOISE_RULES`, the read rule): not read by the forecast, a clock age, a progress or rate it carries forward in
+ * time, or a bound (the proxy's room, which the forecast reads only to compare with the stock of its own result; the
+ * kept result stores that stock and compares the room again with it, `stillTrue`). A leaf in no class is a mark, so a
+ * field the input gains later ends a kept result until it is read and listed here, and nothing is served untrue.
  *
  * A kept result never says ready: only `ready === false` is kept, and what is served is that result with the wait
  * that remains. The release comes from a forecast that is called again.
@@ -19,6 +20,8 @@
  */
 
 import { isDeepStrictEqual } from "node:util";
+
+import { stockFitsRoom } from "./playback-readiness.js";
 
 /**
  * Whether a forecast result is kept: not ready, with a stated wait. A ready result is computed anew (the page stops
@@ -35,7 +38,7 @@ export function keepable(predicted) {
  * THE READ RULE (design, "The forecast's inputs: the read rule"). A leaf of the forecast's input is a mark only if
  * `predictPlaybackReadiness` and the code it calls read it to compute `ready`, `delaySeconds` or `reason`, and its
  * value is a fact of the viewing: it changes by an event, not by the passing of time. Every other leaf is noise, in
- * one of three classes; a leaf that no rule names is a mark, so a field the input gains later ends a kept result until
+ * one of four classes; a leaf that no rule names is a mark, so a field the input gains later ends a kept result until
  * someone reads the code and lists it here.
  *
  * - `not-read`: the code never reads the leaf, so it cannot change the answer. The anchor says "not read by predict"
@@ -44,6 +47,9 @@ export function keepable(predicted) {
  *   marks (a request's route and id, a stream's state and `sn`), and a new event is a new identity.
  * - `progress`: a quantity the forecast itself carries forward over its stated wait (a measured rate, the encoder's
  *   progress, the bytes received of a request in flight). The kept result's own horizon covers it.
+ * - `bound`: a leaf the code reads once, to compare it with a quantity it computes itself, so it changes the answer only
+ *   when the comparison flips. The kept result stores that quantity and `stillTrue` compares the leaf with it again
+ *   (`stockFitsRoom`): the leaf ends the result only when it flips the comparison.
  *
  * `leaf` is the leaf's path from the input's root: `[]` for an array index, `*` for any one name; a rule covers its
  * leaf and everything below it, and a rule that names an array covers its entries. The pieces the encoder has made
@@ -56,6 +62,7 @@ export function keepable(predicted) {
 export const NOISE_RULES = [
   { leaf: "now", class: "progress", anchor: "the clock: the horizon of every rate; the stated wait covers it" },
   { leaf: "linkReadings", class: "progress", anchor: "the viewer's link samples: a measured rate, one new sample per request (playback-readiness.js:473)" },
+  { leaf: "sourceStorageBytes", class: "bound", anchor: "the proxy's room, read once and compared with the stock of the result (playback-readiness.js:1076-1085, `stockFitsRoom`); the kept result stores the stock and `stillTrue` compares the room with it again" },
   { leaf: "bufferLimitSeconds", class: "not-read", anchor: "not read by predict: named only in the JSDoc (playback-readiness.js:251)" },
   { leaf: "requestDemand.capture.revision", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:398)" },
   { leaf: "requestDemand.capture.startedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:398)" },
@@ -73,9 +80,9 @@ export const NOISE_RULES = [
   { leaf: "requestDemand.report.streams.*.releasedAgeMs", class: "age", anchor: "the age of the loader's fragment, identified by the stream's state and `sn` (request-demand.js:487)" },
   { leaf: "sources[].downloadRateReadings", class: "progress", anchor: "the swarm's measured rate: a new reading on every request (playback-readiness.js:461)" },
   { leaf: "sources[].tailRateReadings", class: "progress", anchor: "the swarm's measured rate of the tail: a new reading on every request (playback-readiness.js:461)" },
-  { leaf: "sources[].downloadRateSummaries", class: "not-read", anchor: "not read by predict: the rate is read from the readings (playback-readiness.js:461); the summaries are built beside them (ViewerRequests.js:1240) and only logged (ViewerRequests.js:1540)" },
+  { leaf: "sources[].downloadRateSummaries", class: "not-read", anchor: "not read by predict: the rate is read from the readings (playback-readiness.js:461); the summaries are built beside them (ViewerRequests.js:1240) and only logged (ViewerRequests.js:1542)" },
   { leaf: "sources[].capture", class: "not-read", anchor: "not read by predict: no read of a source's `capture` in playback-readiness.js (only the page's demand capture, :492 and :802); set at ViewerRequests.js:1258" },
-  { leaf: "sources[].downloadForecast.measuredAt", class: "not-read", anchor: "not read by predict: only the log reads it (ViewerRequests.js:1536); the arrival times it dates are `availableAt`" },
+  { leaf: "sources[].downloadForecast.measuredAt", class: "not-read", anchor: "not read by predict: only the log reads it (ViewerRequests.js:1538); the arrival times it dates are `availableAt`" },
   { leaf: "sources[].downloadForecast.capture", class: "not-read", anchor: "not read by predict: no read of a forecast's `capture` in playback-readiness.js; set at ViewerRequests.js:1258" },
   { leaf: "sources[].downloadForecast.ranges[].availableAt", class: "progress", anchor: "when a piece arrives is the swarm's estimate; whether it has a time is a mark (`ARRIVAL`) (playback-readiness.js:646)" },
   { leaf: "tracks[].appendService.snapshotAt", class: "not-read", anchor: "not read by predict: the page's snapshot time; playback-readiness.js:1003 reads only `service?.[kind]?.samples`; built at ViewerRequests.js:1288" },
@@ -93,7 +100,7 @@ export const NOISE_RULES = [
   { leaf: "tracks[].processingRanges[].end", class: "progress", anchor: "the end of a range the encoder has processed: the forecast's own trajectory" },
   { leaf: "tracks[].readings", class: "progress", anchor: "the encoder's measured speed readings: a new reading with the run's progress" },
   { leaf: "tracks[].capture", class: "not-read", anchor: "not read by predict: the clock of the encoder's progress, set at ViewerRequests.js:1324; no read of a track's `capture` in playback-readiness.js" },
-  { leaf: "tracks[].geometry", class: "progress", anchor: "the forecast's own memo of the track's pieces, written by `predict` while it runs (playback-readiness.js:2606)" },
+  { leaf: "tracks[].geometry", class: "progress", anchor: "the forecast's own memo of the track's pieces, written by `predict` while it runs (playback-readiness.js:2604)" },
   { leaf: "tracks[].readySegmentIndices", class: "progress", anchor: "the pieces the encoder has made, in its order; compared append-only (`madeOf`) (playback-readiness.js:381, :389)" },
   { leaf: "tracks[].segmentSizesBytes", class: "progress", anchor: "the sizes of the pieces made; compared append-only (`madeOf`) (playback-readiness.js:547)" }
 ];
@@ -252,17 +259,21 @@ function changedMark(kept, now) {
 }
 
 /**
- * Whether a kept result is still true: its marks are the request's, and the wait it stated has not passed, measured
- * from the time the run that made it began (the forecast measures its delay from its own `now`).
+ * Whether a kept result is still true: its marks are the request's, the room still holds the stock it stored, and the
+ * wait it stated has not passed, measured from the time the run that made it began (the forecast measures its delay
+ * from its own `now`). The marks come first, then the room, then the wait. A room that no longer holds the stock is
+ * named `sourceStorageBytes`, the room's own name and no figure; a mark that differs with it is named by the mark.
  *
- * @param {{ beganAt: number, marks: Record<string, unknown>, predicted: { delaySeconds: number } }} kept
+ * @param {{ beganAt: number, marks: Record<string, unknown>, predicted: { delaySeconds: number }, stockBytes?: number | null }} kept
  * @param {Record<string, unknown>} marks - The marks of the request's own input.
  * @param {number} nowMs - `performance.now()`, the clock `beganAt` was read from.
+ * @param {unknown} [room] - The request's `input.sourceStorageBytes`; a result with no stock has no room condition.
  * @returns {{ ok: true, remainingSeconds: number, ageMs: number } | { ok: false, cause: "marks" | "wait", mark?: string }}
  */
-export function stillTrue(kept, marks, nowMs) {
+export function stillTrue(kept, marks, nowMs, room) {
   const mark = changedMark(kept.marks, marks);
   if (mark !== null) return { ok: false, cause: "marks", mark };
+  if (!stockFitsRoom(kept.stockBytes ?? null, room)) return { ok: false, cause: "marks", mark: "sourceStorageBytes" };
   const ageMs = nowMs - kept.beganAt;
   if (!(nowMs < kept.beganAt + kept.predicted.delaySeconds * 1000)) return { ok: false, cause: "wait" };
   return { ok: true, remainingSeconds: kept.predicted.delaySeconds - ageMs / 1000, ageMs };

@@ -299,7 +299,8 @@ used; a sixth says a request was refused:
   answered, 0 included (a result no request used), `<n>` is the time after the run finished, and `<cause>` is
   `a mark changed: <name>` (`<name>` is the path of the first leaf of the forecast's input that differs, `[]` standing
   for an array entry: `bufferedAheadSeconds`, `requestDemand.report.open[]`, `tracks[].made.ready`; a list that gained or
-  lost an entry is named by the list; or `subtitles`), `its stated wait passed`, `the action changed`, or the end of its
+  lost an entry is named by the list; or `subtitles`; or `sourceStorageBytes`, which means the proxy's room no longer
+  holds the stock the kept result stored, with no figure: a mark that differs with it is named instead), `its stated wait passed`, `the action changed`, or the end of its
   state (`the viewer left`, `the viewer left the waiting phase`, `the output ended`; said only for a result that answered a
   request). A second request that finds the same untrue result writes nothing.
 - `progress refused <session> consumer=<id>: no-capacity, the start's stock does not fit the room; the viewer stays on the

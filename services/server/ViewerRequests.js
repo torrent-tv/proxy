@@ -1404,7 +1404,8 @@ export class ViewerRequests {
     const marks = { ...this.#host.playbackReadiness.forecastMarks(input),
       subtitles: subtitle ? { fileIndex: subtitle.fileIndex, trackIndex: subtitle.trackIndex } : null };
     const startedAt = performance.now();
-    const kept = this.#host.viewerPlaybackState.keptStillTrue(viewer, session, run, marks, startedAt);
+    const kept = this.#host.viewerPlaybackState.keptStillTrue(viewer, session, run, marks, startedAt,
+      input.sourceStorageBytes);
     if (kept?.ended && !kept.said) {
       this.#sayKeptEnded(session, consumerId, kept, kept.ended === "marks" ? `a mark changed: ${kept.mark}`
         : kept.ended === "wait" ? "its stated wait passed" : "the action changed");
@@ -1423,10 +1424,11 @@ export class ViewerRequests {
       }
       predictMs = performance.now() - startedAt;
       this.#host.noteForecast(predictMs, tracks.map(track => track.geometry?.reason ?? "none"));
-      // The kept copy has none of the disk figures, which no answer carries (the three deleted below).
+      // The kept copy has none of the disk figures, which no answer carries (the three deleted below); the stock is
+      // stored beside it, for the room to be compared with again, and is in no answer.
       const { cushionBytes, storageBytes, tail, ...withoutDiskFigures } = predicted;
       this.#sayRunEnded(session, consumerId, this.#host.viewerPlaybackState.finishForecast(viewer, session, run,
-        { marks, predicted: withoutDiskFigures }));
+        { marks, predicted: withoutDiskFigures, stockBytes: cushionBytes }));
     }
     logger.info(`readiness parts ${session.id} consumer=${consumerId}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +

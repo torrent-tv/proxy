@@ -476,14 +476,17 @@ fragment, the chosen subtitle). The page's own `other` requests (its log posts) 
 closed requests that size no open request are not in the input (`forecastReportOf`), so
 they are no marks: a request that opens or finishes among them does not end a kept result,
 and an open `media`, `init`, `playlist`, `probe` or `control` request that comes or goes
-does. Every other leaf is NOISE, in one of three classes: not read by
+does. Every other leaf is NOISE, in one of four classes: not read by
 `predict` (the page's capture revision and times, the snapshot time, the attempt of a
 request, the buffer limit, the count `cut.closed` of closed requests the page left out, which only words the
 detail of an answer that is never kept); a clock age of an event the marks identify (the age of the
 page's report, of an open request, of the loader's fragment, of a service sample); and a
 progress or rate the forecast carries forward in its stated wait (the clock, the link and
 source rate readings, the encoder's speed, processed seconds and range ends, the bytes
-of an open request received, the arrival times). The pieces the encoder has made are
+of an open request received, the arrival times); and a bound, the proxy's room
+(`sourceStorageBytes`), which the forecast reads only to compare with the stock of its own
+result: the room is no mark, the kept result stores that stock beside the result (in no
+answer) and is untrue when the room no longer holds it. The pieces the encoder has made are
 compared append-only: a piece added in the encoder's order does not end a kept result, a
 piece lost, resized or added below the highest kept does. The table, each rule with its
 class and the line of the code that settles it, is `NOISE_RULES` in
@@ -493,12 +496,17 @@ result, with the wait that remains and `stored: { ageMs }`, and calls no forecas
 the input gains later ends a kept result and nothing untrue is served. A request that finds a
 kept result untrue writes one line, `forecast kept ... ended after ... and <k> request(s)
 answered from it; a mark changed: <name>`, `k` being 0 for a result no request used and
-`<name>` the path of the first differing leaf (`logs.md`, "Forecast run lines"). A kept
+`<name>` the path of the first differing leaf, or `sourceStorageBytes` when the room alone no
+longer holds the stored stock (a name, no figure; the marks are compared first, then the
+room, then the stated wait) (`logs.md`, "Forecast run lines"). A kept
 result never says ready: the release comes from a run. The stock the start has to hold
 (`cushionBytes`, with `storageBytes` and `tail` beside it) is the proxy's own: the forecast
 computes with the room (`sourceStorageBytes`: the machine budget's limit minus the stock
 other viewers' starts reserve) and notes the stock it asks for as the viewer's reserve, but
-none of the three leaves the proxy. When the stock is larger than the room the forecast's
+none of the three leaves the proxy. A kept result ends when the room falls below its stored
+stock (`stockFitsRoom`, the forecast's own comparison, strict and with no tolerance); a room
+that rises, or falls and still holds the stock, leaves it, and a result with no stock has no
+room condition. When the stock is larger than the room the forecast's
 reason is `cushion-exceeds-storage`, no wait makes the start safe, and the progress request
 is refused `409` `no-capacity` (`figures: null`, no `playbackReadiness`) on every request
 that finds it, in every wait; the viewer is not released and no result is kept for it

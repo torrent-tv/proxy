@@ -1,13 +1,14 @@
 /**
  * @file The table of the leaves of the start forecast's input that do not end a kept result (torrent-tv/meta#539, AC-7, design "The
  * forecast's inputs: the read rule"). A leaf is a mark only if `predict` reads it and it is a fact of the viewing; every other leaf is noise
- * in one of three classes, and a leaf in no class is a mark. `services/viewer/stored-forecast.js` holds the table as `NOISE_RULES`:
+ * in one of four classes, and a leaf in no class is a mark. `services/viewer/stored-forecast.js` holds the table as `NOISE_RULES`:
  *
  *   { leaf: "requestDemand.report.open[].attempt", class: "not-read", anchor: "not read by predict: request-demand.js:73" }
  *
  * `leaf` is the leaf's path from the input's root, as the design writes it: `[]` for an array index, `*` for any one name, and a rule
  * covers its leaf and everything below it. `class` is `not-read` (`predict` never reads it), `age` (the clock age of an event the marks
- * identify) or `progress` (a rate or progress the forecast extrapolates over its stated wait). `anchor` is the comment: for `not-read`
+ * identify), `progress` (a rate or progress the forecast extrapolates over its stated wait) or `bound` (the proxy's room, which the forecast
+ * reads only to compare it with the stock of its own result). `anchor` is the comment: for `not-read`
  * it holds the words "not read by predict" and the file and line of the validation or of the nearest read.
  *
  * The input is the real one: the scene of `forecast-state-scene.js` is asked once, and the input is captured where the manager calls
@@ -22,7 +23,7 @@ import { capturedScene, changedAt, copyOf, leavesOf, recording } from "./support
 
 const AC = {};
 const AC9 = {};
-const CLASSES = new Set(["not-read", "age", "progress"]);
+const CLASSES = new Set(["not-read", "age", "progress", "bound"]);
 
 /** The answer without the evidence `demand.report.cut`, which echoes the page's own statement of what it cut. */
 function withoutCutEcho(answer) {
@@ -196,18 +197,18 @@ const DESIGN = [
   ["reserveSeconds", "mark"],
   ["lookaheadSeconds", "mark"],
   ["requiredAudio", "mark"],
-  ["sourceStorageBytes", "mark"],
+  ["sourceStorageBytes", "bound"],
   ["resources", "mark"]
 ];
 
 const designOf = notation => DESIGN.find(([leaf]) => covers({ leaf }, notation))?.[1] ?? null;
 
-test("every noise rule has a leaf, a class of the three and an anchor; a not-read rule's anchor says where it was read", AC, async () => {
+test("every noise rule has a leaf, a class of the four and an anchor; a not-read rule's anchor says where it was read", AC, async () => {
   const { NOISE_RULES } = await stored();
   for (const rule of NOISE_RULES) {
     assert.equal(typeof rule.leaf, "string", JSON.stringify(rule));
     assert.ok(rule.leaf.length > 0, "a rule names its leaf");
-    assert.ok(CLASSES.has(rule.class), `${rule.leaf} has the class ${rule.class}: not-read, age or progress`);
+    assert.ok(CLASSES.has(rule.class), `${rule.leaf} has the class ${rule.class}: not-read, age, progress or bound`);
     assert.equal(typeof rule.anchor, "string", `${rule.leaf} has an anchor`);
     assert.ok(rule.anchor.trim().length > 0, `${rule.leaf} has an anchor`);
     if (rule.class === "not-read") {
@@ -218,7 +219,7 @@ test("every noise rule has a leaf, a class of the three and an anchor; a not-rea
   assert.equal(new Set(NOISE_RULES.map(rule => rule.leaf)).size, NOISE_RULES.length, "a leaf is named by one rule");
 });
 
-test("the table holds the entries of the design: each leaf of the real input is in the class the design gives it, and a mark has no rule", AC9, async t => {
+test("the table holds the entries of the design: each leaf of the real input is in the class the design gives it, and a mark has no rule", async t => {
   const { NOISE_RULES } = await stored();
   const { leaves, coverage } = await realRuns(t);
   const wrong = [];
@@ -360,3 +361,58 @@ test("a leaf of an entry of the page's report that no rule names is a mark, and 
     assert.equal(stillTrue(kept, forecastMarks(next), 1).ok, false, `a leaf of ${name} that the table does not name ends the result`);
   }
 });
+
+/**
+ * The real input of a waiting viewer whose start holds a stock (`support/room-scene.js`: twelve pieces of 60 s, the stock C of the ten-piece
+ * tail), captured where the manager calls `predict`, with the forecast itself and the stock of its answer. The room of that input is
+ * `S - R`, which holds the stock. The scene is imported after `captured-input.js` has registered the seam of `predict`.
+ */
+async function stockedRun(t) {
+  const { FITS, ROOM, waitingViewer } = await import("./support/room-scene.js");
+  const calls = [];
+  let real = null;
+  globalThis.__predictSeen = (forecast, input) => { real = forecast; calls.push(input); return forecast(input); };
+  t.after(() => { delete globalThis.__predictSeen; });
+  const { ask } = waitingViewer(t, FITS);
+  await ask();
+  assert.equal(calls.length, 1, "the viewer's request reached `predict` once");
+  const [input] = calls;
+  assert.equal(input.sourceStorageBytes, ROOM, "the input carries the room of the scene");
+  const predict = changed => real(copyOf(changed));
+  const stock = predict(input).cushionBytes;
+  assert.equal(stock, FITS.stock, "the forecast's answer states the stock of the film");
+  return { input, predict, stock, room: ROOM };
+}
+
+test("the room is a noise entry of the class bound, anchored at where the forecast reads it and at the kept check", async () => {
+  const { NOISE_RULES } = await stored();
+  const rule = NOISE_RULES.find(entry => entry.leaf === "sourceStorageBytes");
+  assert.ok(rule, "the table has an entry for sourceStorageBytes: the raw room is not a mark");
+  assert.equal(rule.class, "bound");
+  assert.match(rule.anchor, /playback-readiness\.js:\d+/, "the anchor names where the forecast reads the room");
+  assert.match(rule.anchor, /stillTrue/, "and the check of the kept result that compares it");
+  assert.deepEqual(NOISE_RULES.filter(entry => entry.class === "bound").map(entry => entry.leaf), ["sourceStorageBytes"],
+    "the room is the one bound leaf: the guard below compares it with the stock");
+});
+
+test("a bound leaf changed to a value that leaves the stock fitting leaves predict's answer and the kept result as they were; to one that flips it, the answer changes and the kept result is untrue",
+  async t => {
+    const { NOISE_RULES, forecastMarks, stillTrue } = await stored();
+    const { input, predict, stock, room } = await stockedRun(t);
+    for (const rule of NOISE_RULES.filter(entry => entry.class === "bound")) {
+      assert.equal(rule.leaf, "sourceStorageBytes", "the guard knows how to flip the room only");
+    }
+    const kept = { beganAt: 0, marks: forecastMarks(input), predicted: { delaySeconds: 1_000 }, stockBytes: stock };
+    const withRoom = value => ({ ...copyOf(input), sourceStorageBytes: value });
+    const before = predict(input);
+    assert.notEqual(before.reason, "cushion-exceeds-storage", "the stock fits the room of the scene");
+    for (const value of [stock, stock + 1, room, room + 1_000, 2 * room, 10 ** 12, changedAt(input, ["sourceStorageBytes"]).sourceStorageBytes]) {
+      assert.deepEqual(predict(withRoom(value)), before, `a room of ${value} leaves the stock fitting: the answer is as it was`);
+      assert.equal(stillTrue(kept, forecastMarks(withRoom(value)), 1, value).ok, true, `and the kept result is true at ${value}`);
+    }
+    for (const value of [stock - 1, 1, 0, null]) {
+      assert.equal(predict(withRoom(value)).reason, "cushion-exceeds-storage", `a room of ${value} flips it: the forecast refuses`);
+      assert.deepEqual(stillTrue(kept, forecastMarks(withRoom(value)), 1, value), { ok: false, cause: "marks", mark: "sourceStorageBytes" },
+        `and the kept result is untrue at ${value}, named by the room`);
+    }
+  });

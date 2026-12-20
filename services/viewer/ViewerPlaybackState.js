@@ -128,15 +128,16 @@ export class ViewerPlaybackState {
    * @param {{ generation: number | null }} run - The request's run.
    * @param {Record<string, unknown>} marks - `forecastMarks` of the request's input.
    * @param {number} nowMs - `performance.now()`.
+   * @param {unknown} [room] - The request's `input.sourceStorageBytes`: compared with the stock the result stored.
    * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number }
    *   | { ended: "generation" | "marks" | "wait", mark?: string, served: number, lifeMs: number, said: boolean }
    *   | null} Null when nothing is kept.
    */
-  keptStillTrue(viewer, output, run, marks, nowMs) {
+  keptStillTrue(viewer, output, run, marks, nowMs, room) {
     const kept = this.#stateFor(viewer)?.forecasts.get(output)?.kept;
     if (!kept) return null;
     const verdict = kept.generation !== run.generation ? { ok: false, cause: "generation" }
-      : stillTrue(kept, marks, nowMs);
+      : stillTrue(kept, marks, nowMs, room);
     if (!verdict.ok) {
       const { served, said } = kept;
       kept.served = 0;
@@ -157,16 +158,17 @@ export class ViewerPlaybackState {
    * @param {object | null | undefined} viewer
    * @param {object} output
    * @param {object} run - What `beginForecast` gave.
-   * @param {{ marks: Record<string, unknown>, predicted: object }} result
+   * @param {{ marks: Record<string, unknown>, predicted: object, stockBytes?: number | null }} result
+   *   `stockBytes` is the stock the run found (`cushionBytes`), kept beside `predicted` and never served.
    * @returns {{ told: number, durationMs: number } | null}
    */
-  finishForecast(viewer, output, run, { marks, predicted }) {
+  finishForecast(viewer, output, run, { marks, predicted, stockBytes }) {
     const ended = this.#endRun(viewer, output, run);
     if (!ended) return null;
     const record = this.#stateFor(viewer).forecasts.get(output);
     if (keepable(predicted)) {
       record.kept = { generation: run.generation, beganAt: run.beganAt, finishedAt: performance.now(), marks,
-        predicted, served: 0 };
+        predicted, stockBytes: Number.isFinite(stockBytes) ? stockBytes : null, served: 0 };
     } else {
       delete record.kept;
     }

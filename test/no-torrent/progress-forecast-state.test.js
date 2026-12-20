@@ -1235,3 +1235,34 @@ test("a kept result that served none and ends with its viewer or its output says
     assert.deepEqual(scene.linesMatching(/^forecast kept /), []);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The room is a bound of a kept result, not a mark: it compares with the stock the run found, and a film with no stock has no room condition.
+// ---------------------------------------------------------------------------------------------------------------
+
+test("a film whose forecast states no stock has no room condition: a room of 0, 1, null or any size ends nothing", async t => {
+  const { scene, calls, predict } = capturedScene(t);
+  const first = await scene.ask();
+  assert.ok(first.playbackReadiness.delaySeconds > 0, "the film states a wait");
+  assert.equal(Object.hasOwn(predict(calls[0]), "cushionBytes"), false, "the forecast of the film has no tail part: it states no stock");
+  for (const room of [0, 1, null, 50_000_000_000, 7]) {
+    scene.manager.machineBudget.storageBytes = () => room;
+    const answer = await scene.ask();
+    assert.ok(answer.playbackReadiness.stored, `a room of ${String(room)}: the answer is served from the kept result`);
+    assert.equal(answer.playbackReadiness.ready, false);
+  }
+  assert.equal(scene.forecasts.length, 1, "the forecast was made once");
+  assert.deepEqual(scene.linesMatching(/^forecast kept .*: ended /), [], "nothing ended the kept result");
+});
+
+test("the room the proxy reads is in the input of the forecast and moves between requests, and it ends no kept result of a film with no stock", async t => {
+  const { scene, calls } = capturedScene(t);
+  const rooms = [3_000_000_000, 9_000_000_000, 2_000_000_000];
+  for (const room of rooms) {
+    scene.manager.machineBudget.storageBytes = () => room;
+    scene.advance(1_000);
+    await scene.ask();
+  }
+  assert.equal(calls.length, 1, "the forecast was called once for three requests whose rooms differ");
+  assert.equal(calls[0].sourceStorageBytes, rooms[0], "the one input carries the room of the request that computed");
+});

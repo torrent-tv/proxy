@@ -15,11 +15,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { logger } from "../../utils/logger.js";
 import { handleHealthGet } from "../../routes/health/get.js";
 import { handleHealthzGet } from "../../routes/healthz/get.js";
 import { replyNoCapacity, replyOutputUnavailable } from "../../services/server/http-responses.js";
 import { collectHealthMetrics } from "../../services/transport/health-collector.js";
-import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, S, numbersOf, waitingViewer } from "./support/room-scene.js";
+import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, S, numbersOf, waitingViewer } from "./support/room-scene.js";
 
 /** The keys the spec names: the disk room, the stock that bounds it, and the two names a figure of the room is given elsewhere. */
 const DISK_KEYS = ["storageBytes", "sourceStorageBytes", "cushionBytes", "tail", "freeBytes", "capacityBytes"];
@@ -212,3 +213,39 @@ test("AC-20 the contract with the page does not name the disk room's keys (holds
     assert.equal(line, -1, `docs/browser-proxy-contract.md names ${key} at line ${line + 1}`);
   }
 });
+
+// A kept result holds the stock its run found beside the result (torrent-tv/meta#539, the room is a bound of a kept result): the stock and the
+// room are the proxy's own and leave in no answer, no message and no `forecast` log line.
+test("AC-20 a kept result served under rooms that moved, and ended by the room and refused, give no key and no number of the room or the stock",
+  async t => {
+    const { manager, session, ask } = waitingViewer(t, FITS);
+    const lines = [];
+    logger.info = message => { lines.push(String(message)); };
+    const setRoom = room => { manager.machineBudget.storageBytes = () => room + R; };
+    const roomsHeld = [ROOM + 987_654_321, FITS.stock + 1_357_913_579, ROOM - 2_468_024_680];
+    const roomBelow = FITS.stock - 1_000_003;
+    const numbers = { ...numbersOf(FITS.stock), "room below the stock": roomBelow, "capacity below the stock": roomBelow + R };
+    roomsHeld.forEach((room, index) => { numbers[`room ${index + 1}`] = room; numbers[`capacity ${index + 1}`] = room + R; });
+    assertNoDiskFigure((await ask()).body, numbers, "the answer of the request that computes");
+    for (const [index, room] of roomsHeld.entries()) {
+      setRoom(room);
+      const routed = await ask();
+      assert.ok(routed.body.playbackReadiness?.stored, `the request under room ${index + 1} is served from the kept result`);
+      assertNoDiskFigure(routed.body, numbers, `the body of the route, served under room ${index + 1}`);
+      const direct = await manager.viewerRequests.getSessionProgress(session.id, "viewer");
+      assert.ok(direct.playbackReadiness?.stored);
+      assertNoDiskFigure(direct, numbers, `the answer of the manager, served under room ${index + 1}`);
+    }
+    setRoom(roomBelow);
+    const refused = await ask();
+    assert.equal(refused.status, 409);
+    assertNoDiskFigure(refused.body, numbers, "the refusal after the room fell below the stock");
+    const said = lines.filter(line => /^forecast (kept|run) /.test(line));
+    assert.ok(said.some(line => /: ended after \d+ms and \d+ request\(s\) answered from it; a mark changed: sourceStorageBytes$/.test(line)),
+      `the kept result's ending is said: ${said.join(" | ")}`);
+    assert.deepEqual(numbersIn(said, numbers), [], "a forecast log line carries a number of the room or the stock");
+    for (const line of said) {
+      assert.equal(/\b(?:storageBytes|sourceStorageBytes|cushionBytes|tail)\b/i.test(line.replace(/a mark changed: sourceStorageBytes$/, "")), false,
+        `a forecast log line names a key of the room: ${line}`);
+    }
+  });

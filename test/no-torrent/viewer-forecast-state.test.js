@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
 
+import * as readiness from "../../services/viewer/playback-readiness.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
 
 /** A state of its own and a clock the check moves; `at` is the time of the next call that reads the clock. */
@@ -29,11 +30,11 @@ function stateWithClock(t) {
 const MARKS = Object.freeze({ positionSeconds: 0, bufferedAheadSeconds: 0, preparedSegments: [0, 1] });
 const NOT_READY = Object.freeze({ version: 1, ready: false, delaySeconds: 40, reason: "minimum-safe-delay" });
 
-/** A viewer's output where a run began, finished with a result. */
-function kept(state, viewer, output, { generation = 0, marks = MARKS, predicted = NOT_READY } = {}) {
+/** A viewer's output where a run began, finished with a result; `stockBytes` is the stock the run found (absent: none). */
+function kept(state, viewer, output, { generation = 0, marks = MARKS, predicted = NOT_READY, stockBytes = undefined } = {}) {
   const { run } = state.beginForecast(viewer, output, generation);
   assert.ok(run, "a request that finds no run begins one");
-  state.finishForecast(viewer, output, run, { marks: { ...marks }, predicted: { ...predicted } });
+  state.finishForecast(viewer, output, run, { marks: { ...marks }, predicted: { ...predicted }, stockBytes });
   return run;
 }
 
@@ -444,12 +445,13 @@ function forecastInput() {
 
 /**
  * Whether a change of this leaf is noise by the specification's read rule: `predict` does not read it, or it is a clock age of an
- * event the marks identify, or a progress or rate the forecast extrapolates. The pieces the encoder has made are an append-only
+ * event the marks identify, or a progress or rate the forecast extrapolates, or the room, a bound the kept result compares with its
+ * stock (`stillTrue`'s own test, below). The pieces the encoder has made are an append-only
  * mark and are compared by `forecastMarks`/`stillTrue` in their own test, so a change of one leaf of them is still a change.
  */
 function isNoise(path, before, after) {
   const at = path.join(".");
-  return at === "now" || at === "requestDemand.receivedAtAgeMs" || at === "requestDemand.report.cut.closed" || path[0] === "linkReadings" || at === "bufferLimitSeconds" ||
+  return at === "now" || at === "sourceStorageBytes" || at === "requestDemand.receivedAtAgeMs" || at === "requestDemand.report.cut.closed" || path[0] === "linkReadings" || at === "bufferLimitSeconds" ||
     /^requestDemand\.capture\.(revision|startedAt|completedAt)$/.test(at) || at === "requestDemand.report.snapshotAt" ||
     /^requestDemand\.report\.(open|closed)\.\d+\.attempt$/.test(at) || /^requestDemand\.report\.closed\.\d+\.(link|releasedAgeMs|closedAgeMs)$/.test(at) ||
     /^requestDemand\.report\.open\.\d+\.(releasedAgeMs|receivedBytes)$/.test(at) ||
@@ -657,3 +659,171 @@ for (const [name, mark, change] of MARK_NAMES) {
     assert.equal(verdict.mark, mark);
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The room is a bound, not a mark: a kept result is true of the stock its run found while the room holds it.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A distinctive stock of a run, in bytes. */
+const STOCK = 7_654_321_987;
+
+/** A request's verdict on the kept result of the viewer's output, at `nowMs`, with `room`; the request's own run ends at once. */
+function asked(state, viewer, output, { room, marks = MARKS, nowMs = 1_100 }) {
+  const { run } = state.beginForecast(viewer, output, 0);
+  assert.ok(run, "the request begins a run");
+  const verdict = state.keptStillTrue(viewer, output, run, { ...marks }, nowMs, room);
+  state.endForecast(viewer, output, run);
+  return verdict;
+}
+
+/** The kept result of a run that found `stockBytes`, in a state of its own. */
+function keptWithStock(t, stockBytes) {
+  const { state } = stateWithClock(t);
+  const viewer = {};
+  const output = {};
+  kept(state, viewer, output, { stockBytes });
+  return { state, viewer, output };
+}
+
+const ENDED_BY_ROOM = { ended: "marks", mark: "sourceStorageBytes" };
+const endedBy = verdict => ({ ended: verdict?.ended, mark: verdict?.mark });
+
+test("stockFitsRoom is false exactly when the stock is a finite number, the room read as the forecast reads it is a finite number not below 0, and the stock is above it", () => {
+  assert.equal(typeof readiness.stockFitsRoom, "function", "playback-readiness.js exports no stockFitsRoom: the forecast and the kept check have no one comparison");
+  const { stockFitsRoom } = readiness;
+  assert.equal(stockFitsRoom(STOCK, STOCK), true, "a stock equal to the room fits");
+  assert.equal(stockFitsRoom(STOCK, STOCK - 1), false, "one byte more than the room does not");
+  assert.equal(stockFitsRoom(STOCK, STOCK + 1), true, "one byte less than the room fits");
+  assert.equal(stockFitsRoom(STOCK, 0), false, "a room of 0 holds no stock");
+  assert.equal(stockFitsRoom(STOCK, null), false, "a null room reads as 0, as the forecast reads it");
+  assert.equal(stockFitsRoom(0, null), true, "a stock of 0 fits a room that reads as 0");
+  assert.equal(stockFitsRoom(0, 0), true);
+  assert.equal(stockFitsRoom(STOCK, undefined), true, "a room that is undefined reads as NaN: unknown, it fits");
+  assert.equal(stockFitsRoom(STOCK, Number.NaN), true, "a room that is NaN fits");
+  assert.equal(stockFitsRoom(STOCK, Number.POSITIVE_INFINITY), true, "a room that is not finite fits");
+  assert.equal(stockFitsRoom(STOCK, -1), true, "a room below 0 is no room the forecast refuses on");
+  assert.equal(stockFitsRoom(STOCK, "not a number"), true, "a room that reads as NaN fits");
+  assert.equal(stockFitsRoom(10, "5"), false, "the room is read as Number(room): a text of digits is its number");
+  assert.equal(stockFitsRoom(10, "10"), true);
+  for (const stock of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY, "10"]) {
+    for (const room of [0, 1, null, undefined, 10 ** 12]) {
+      assert.equal(stockFitsRoom(stock, room), true, `a stock of ${String(stock)} is no stock: it fits a room of ${String(room)}`);
+    }
+  }
+});
+
+test("a room that holds the stock does not end the kept result, larger or smaller than at the run: it serves; one byte below the stock ends it", t => {
+  const { state, viewer, output } = keptWithStock(t, STOCK);
+  for (const room of [10 * STOCK, STOCK + 1_000, 2 * STOCK, STOCK + 1, 10 ** 12]) {
+    const verdict = asked(state, viewer, output, { room });
+    assert.equal(verdict?.answer?.ready, false, `a room of ${room} holds the stock: the kept result serves`);
+  }
+  assert.deepEqual(endedBy(asked(state, viewer, output, { room: STOCK - 1 })), ENDED_BY_ROOM, "a room one byte below the stock ends it");
+});
+
+test("a room exactly equal to the stored stock serves, one byte below it ends the result", t => {
+  const { state, viewer, output } = keptWithStock(t, STOCK);
+  assert.equal(asked(state, viewer, output, { room: STOCK })?.answer?.ready, false, "the room is the stock: it serves");
+  const below = asked(state, viewer, output, { room: STOCK - 1 });
+  assert.equal(below?.answer, undefined, "the room is below the stock: nothing is served");
+  assert.deepEqual(endedBy(below), ENDED_BY_ROOM);
+  assert.equal(below.served, 1, "the ended result says how many requests it answered");
+});
+
+test("the room is read as the forecast reads it: 0 and null end a result with a stock, a room that is unknown or negative does not", t => {
+  for (const [room, ends] of [[0, true], [null, true], [undefined, false], [Number.NaN, false], [-1, false], [Number.POSITIVE_INFINITY, false]]) {
+    const { state, viewer, output } = keptWithStock(t, STOCK);
+    const verdict = asked(state, viewer, output, { room });
+    assert.equal(Boolean(verdict?.ended), ends, `a room of ${String(room)} ${ends ? "ends" : "does not end"} the result`);
+    if (ends) assert.deepEqual(endedBy(verdict), ENDED_BY_ROOM);
+  }
+  const { state, viewer, output } = keptWithStock(t, 0);
+  assert.equal(asked(state, viewer, output, { room: null })?.answer?.ready, false, "a stock of 0 fits a room that reads as 0");
+});
+
+test("a result stored with no stock has no room condition, which the same result with a stock has: any room serves it, null included", t => {
+  for (const stockBytes of [null, undefined, Number.NaN]) {
+    for (const room of [0, 1, null, undefined, STOCK, 10 ** 12]) {
+      const none = keptWithStock(t, stockBytes);
+      assert.equal(asked(none.state, none.viewer, none.output, { room })?.answer?.ready, false,
+        `a stock of ${String(stockBytes)} and a room of ${String(room)}: served`);
+    }
+  }
+  for (const room of [0, 1, null]) {
+    const stocked = keptWithStock(t, STOCK);
+    assert.equal(asked(stocked.state, stocked.viewer, stocked.output, { room })?.answer, undefined,
+      `with a stock of ${STOCK} a room of ${String(room)} ends it`);
+  }
+});
+
+test("a request that states no room (the replay of logged answers) finds no room condition", t => {
+  const { state, viewer, output } = keptWithStock(t, STOCK);
+  const { run } = state.beginForecast(viewer, output, 0);
+  assert.equal(state.keptStillTrue(viewer, output, run, { ...MARKS }, 1_100)?.answer?.ready, false);
+});
+
+test("the verdict is the marks first, the room second, the stated wait last", t => {
+  const withMark = { ...MARKS, bufferedAheadSeconds: 1 };
+  const room = STOCK - 1;
+  const both = keptWithStock(t, STOCK);
+  assert.deepEqual(endedBy(asked(both.state, both.viewer, both.output, { room, marks: withMark })),
+    { ended: "marks", mark: "bufferedAheadSeconds" }, "a mark and the room together: the mark is named");
+  const alone = keptWithStock(t, STOCK);
+  assert.deepEqual(endedBy(asked(alone.state, alone.viewer, alone.output, { room })), ENDED_BY_ROOM, "the room alone: sourceStorageBytes");
+  const late = keptWithStock(t, STOCK);
+  assert.deepEqual(endedBy(asked(late.state, late.viewer, late.output, { room, nowMs: 41_000 })), ENDED_BY_ROOM,
+    "the room and the stated wait together: the room is named, not the wait");
+  const waited = keptWithStock(t, STOCK);
+  assert.equal(asked(waited.state, waited.viewer, waited.output, { room: STOCK, nowMs: 41_000 })?.ended, "wait",
+    "the wait alone, with a room that holds the stock: the wait");
+});
+
+test("the ended verdict of the room carries a name and no figure of the room or the stock", t => {
+  const { state, viewer, output } = keptWithStock(t, STOCK);
+  const verdict = asked(state, viewer, output, { room: 123_456_789 });
+  assert.deepEqual(endedBy(verdict), ENDED_BY_ROOM);
+  assert.deepEqual(Object.keys(verdict).sort(), ["ended", "lifeMs", "mark", "said", "served"]);
+  assert.equal(/7654321987|123456789/.test(JSON.stringify(verdict)), false, "no figure in the verdict");
+});
+
+test("stillTrue is the marks, then the room through the stored stock, then the wait; the verdict of the room is a name", async () => {
+  const { forecastMarks, stillTrue } = await stored();
+  const marks = forecastMarks(forecastInput());
+  const record = { beganAt: 0, marks, predicted: { delaySeconds: 100 }, stockBytes: STOCK };
+  const changed = forecastMarks({ ...forecastInput(), positionSeconds: 99 });
+  assert.deepEqual(stillTrue(record, marks, 1_000, STOCK), { ok: true, remainingSeconds: 99, ageMs: 1_000 }, "a room that holds the stock: true, no figure");
+  assert.deepEqual(stillTrue(record, marks, 1_000, STOCK - 1), { ok: false, cause: "marks", mark: "sourceStorageBytes" });
+  assert.deepEqual(stillTrue(record, changed, 1_000, STOCK - 1), { ok: false, cause: "marks", mark: "positionSeconds" }, "a mark and the room: the mark");
+  assert.deepEqual(stillTrue(record, marks, 100_000, STOCK - 1), { ok: false, cause: "marks", mark: "sourceStorageBytes" }, "the room and the wait: the room");
+  assert.deepEqual(stillTrue(record, marks, 100_000, STOCK), { ok: false, cause: "wait" }, "the wait alone");
+  assert.equal(stillTrue({ ...record, stockBytes: null }, marks, 1_000, 0).ok, true, "no stock: no room condition");
+});
+
+test("the stock the run found is held beside the result and is in no answer the kept result gives", t => {
+  const { state, viewer, output } = keptWithStock(t, STOCK);
+  assert.deepEqual(endedBy(asked(state, viewer, output, { room: STOCK - 1 })), ENDED_BY_ROOM, "the stock is held: a room below it ends the result");
+  const again = keptWithStock(t, STOCK);
+  const served = asked(again.state, again.viewer, again.output, { room: STOCK });
+  assert.deepEqual(Object.keys(served.answer).sort(), [...Object.keys(NOT_READY), "stored"].sort(), "the answer is the result, its wait and its age");
+  assert.equal(JSON.stringify(served).includes(String(STOCK)), false, "no figure of the stock in what the state gives back");
+  for (const key of ["stockBytes", "cushionBytes", "storageBytes", "sourceStorageBytes", "tail"]) {
+    assert.equal(Object.hasOwn(served.answer, key), false, `the answer has no ${key}`);
+  }
+});
+
+test("servedFrom is the stored result, its wait and its age, and nothing of the stock (holds today)", async () => {
+  const { servedFrom } = await import("../../services/viewer/stored-forecast.js");
+  const record = { predicted: { ...NOT_READY }, stockBytes: STOCK };
+  const answer = servedFrom(record, 35, 5_000);
+  assert.deepEqual(answer, { ...NOT_READY, delaySeconds: 35, stored: { ageMs: 5_000 } });
+  assert.equal(Object.hasOwn(answer, "stockBytes"), false);
+});
+
+test("the raw room is no mark: inputs that differ only by their room have equal marks, and the marks have no room", async () => {
+  const { forecastMarks } = await stored();
+  const base = forecastMarks(forecastInput());
+  assert.equal(Object.hasOwn(base, "sourceStorageBytes"), false, "the room is not among the marks");
+  for (const room of [0, 1, null, undefined, 1_000, 10 ** 12]) {
+    assert.ok(isDeepStrictEqual(base, forecastMarks({ ...forecastInput(), sourceStorageBytes: room })), `a room of ${String(room)} changes no mark`);
+  }
+});

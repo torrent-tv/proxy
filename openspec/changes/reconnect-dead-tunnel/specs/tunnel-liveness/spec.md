@@ -17,8 +17,8 @@ is not sent while the previous one is unanswered and inside its deadline.
 
 #### Scenario: The server stops answering
 - **WHEN** a live connection's ping gets no `rtt-probe` for longer than its deadline
-- **THEN** a new connection is opened, registers at the server, and the old one is
-  terminated after the new one is open; the log states the verdict
+- **THEN** a new connection is opened, and the old one is terminated when the new one is
+  established (open, and for a proxy with a key its proof sent); the log states the verdict
 
 #### Scenario: The server answers in time
 - **WHEN** the `rtt-probe` arrives exactly at the deadline
@@ -37,7 +37,17 @@ is not sent while the previous one is unanswered and inside its deadline.
 #### Scenario: The new connection cannot open
 - **WHEN** a connection was judged dead and the new connection closes before it opens
 - **THEN** the dead connection is kept, the existing reconnect retries every 5 s,
-  and the dead connection is terminated when a new connection opens
+  and the dead connection is terminated when a new connection is established
+
+#### Scenario: The replacement of a keyed proxy is not yet established
+- **WHEN** a connection was judged dead and the new connection is open but its identity proof has
+  not been sent
+- **THEN** the dead connection is still open; it is terminated when the proof has been sent
+
+#### Scenario: Shutdown while a dead connection awaits its replacement
+- **WHEN** the client is disconnected while a connection judged dead is not yet terminated
+- **THEN** that connection is terminated, not closed, and the shutdown does not wait for a close
+  handshake
 
 #### Scenario: A superseded connection stops answering
 - **WHEN** a connection that is not the live one has no `rtt-probe` for longer than its deadline
@@ -49,7 +59,7 @@ The deadline of a connection SHALL be the larger of two measured times, both on
 the proxy's own monotonic clock: the handshake time of that connection (from the
 call that opened the WebSocket to its `open` event) and the longest time from a
 ping to its `rtt-probe` seen on that connection, counting only replies that came
-before their own deadline. No constant, factor or margin is added. The deadline
+read before the verdict on their ping. No constant, factor or margin is added. The deadline
 SHALL start at the handshake time and SHALL be recomputed after every reply.
 
 #### Scenario: The first ping
@@ -90,7 +100,12 @@ A connection is replaced only by the deadline of the first requirement, never by
 
 #### Scenario: Many hints
 - **WHEN** many viewers, or one viewer many times, send `tunnel-unseen` in one keepalive interval
-- **THEN** one ping is started; the others are counted and the count is logged on the hint line of the next hint-started ping
+- **THEN** one ping is started; the others write no more than one line per keepalive interval for the whole proxy and are counted, and the count is logged on the hint line of the next hint-started ping
+
+#### Scenario: A flood of hints that start nothing
+- **WHEN** a viewer sends a hint every millisecond while no live tunnel exists, or while a ping waits
+- **THEN** at most one line per keepalive interval is written for the whole proxy, whatever the number
+  of hints, and the others are counted
 
 #### Scenario: A hint while a ping waits
 - **WHEN** a hint arrives while a ping is unanswered

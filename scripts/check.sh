@@ -3,7 +3,7 @@
 # which one failed; dependencies.yml runs `all` on every commit it prepares.
 #
 #   bash scripts/check.sh tools | pins | install | guard | test | image
-#   bash scripts/check.sh copies | changeset-format [<base> [<head>]]   (a pull request; main.yml)
+#   bash scripts/check.sh copies | changeset-format | commit-changesets [<base> [<head>]]   (a pull request; main.yml)
 #   bash scripts/check.sh changesets-selftest
 #   bash scripts/check.sh workflow-pins | workflow-tokens | workflow-refs | commit-msg-bot [<dir or file>]
 #   bash scripts/check.sh workflow-selftest
@@ -149,6 +149,18 @@ expect() {
 # same in proxy, server, ha-addon and infra; only CHANGESET_DIR and CHANGESET_EMPTY_ALLOWED, set
 # at the top of the file, differ.
 
+revisions_readable() {
+  # revisions_readable <rev>...: every revision names a commit. A check that cannot read the range
+  # it guards fails, so an unresolvable base or head never reads as an empty range.
+  local rev
+  for rev in "$@"; do
+    if ! git rev-parse --verify --quiet "$rev^{commit}" > /dev/null; then
+      echo "::error::cannot read the range: $rev is not a commit here (git fetch origin?)"
+      return 1
+    fi
+  done
+}
+
 copies() {
   # copies <base> <head>: no commit of <base>..<head> is a copy of a commit anywhere in the
   # history of <base>. The release rewrites main: it replays each merged commit that added a
@@ -160,6 +172,7 @@ copies() {
   # path check cannot either, so the whole history of main is the reference. Author, author
   # date and subject survive both the rewrite and a rebase.
   local base=$1 head=$2 found
+  revisions_readable "$base" "$head" || return 1
   found=$(LC_ALL=C comm -12 \
     <(git log --format='%ae %at %s' "$base..$head" | LC_ALL=C sort -u) \
     <(git log --format='%ae %at %s' "$base" | LC_ALL=C sort -u))
@@ -216,6 +229,7 @@ changeset_format() {
   # (changeset_problem). The label format `- **Fix**: ...` of the old changelogs reached
   # a release as `- - **Fix**: ...` (proxy 2.107.85).
   local base=$1 head=$2 status=0 commit file problem
+  revisions_readable "$base" "$head" || return 1
   while read -r commit; do
     while IFS= read -r file; do
       [ -n "$file" ] || continue
@@ -234,13 +248,40 @@ changeset_format() {
   return "$status"
 }
 
+commit_changesets() {
+  # commit_changesets <base> <head>: every commit of <base>..<head> adds at least one changeset
+  # (changeset_files): no commit reaches main without one, and each carries its whole change
+  # (../AGENTS.md, "Process" rule 3; torrent-tv/meta#546). A merge commit fails as a merge: main is
+  # linear, so the branch is rebased instead.
+  local base=$1 head=$2 status=0 commit count
+  revisions_readable "$base" "$head" || return 1
+  while read -r commit; do
+    if [ "$(git rev-list --no-walk --count --min-parents=2 "$commit")" -ne 0 ]; then
+      echo "::error::$(git log -1 --format='%h %s' "$commit"): is a merge commit; main is linear, rebase instead"
+      status=1
+      continue
+    fi
+    count=$(changeset_files "$commit" | grep -c . || true)
+    if [ "$count" -eq 0 ]; then
+      echo "::error::$(git log -1 --format='%h %s' "$commit"): adds no changeset"
+      status=1
+    fi
+  done < <(git rev-list --reverse "$base..$head")
+  if [ "$status" -ne 0 ]; then
+    echo "Fold the task's work commits into atomic commits, each with its changeset, before the push (../AGENTS.md, \"Process\" rule 3). A merge commit: git rebase --fork-point origin/main. A commit that main already holds under another hash: git fetch origin && git rebase --fork-point origin/main"
+  else
+    echo "every commit of the pull request adds a changeset"
+  fi
+  return "$status"
+}
+
 changesets_selftest() (
-  # Builds the cases the two checks exist for in a scratch repository and shows that each check
+  # Builds the cases the three checks exist for in a scratch repository and shows that each check
   # fails on the bad one and passes on the good one, so a check that stopped seeing them would
   # fail here. The copy case is the one measured on 2026-11-10 (proxy 2.107.82 and 2.107.83
   # released the same note): the release rewrote main inside the 22 s after a merge, a branch was
   # cut from the old tip, and a plain rebase put the old commit on top of the rewritten main.
-  local scratch failures=0 base pre
+  local scratch failures=0 base pre root=$PWD
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
   isolate_git
@@ -346,6 +387,104 @@ changesets_selftest() (
   note plain-text "A film opens faster."
   commit 2026-11-10T21:41:00+00:00 "fix(open): plain text #ttv-3"
   expect pass "the changeset check on a pull request with plain text" changeset_format origin/main HEAD
+
+  # Every commit of a pull request adds at least one changeset (torrent-tv/meta#546).
+  git checkout -q -b no-note origin/main
+  printf 'a\n' > a.txt
+  git add -A
+  commit 2026-11-10T22:10:00+00:00 "fix(open): no changeset #ttv-4"
+  expect fail "a commit without a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b two-notes origin/main
+  note first-note "A film opens faster."
+  note second-note "A film starts sooner."
+  commit 2026-11-10T22:11:00+00:00 "fix(open): two changesets #ttv-4"
+  expect pass "a commit with two changesets" commit_changesets origin/main HEAD
+  git checkout -q -b role-split origin/main
+  mkdir -p spec
+  printf 'spec\n' > spec/change.md
+  git add -A
+  commit 2026-11-10T22:12:00+00:00 "docs(openspec): a spec #ttv-4"
+  printf 'code\n' > code.txt
+  note role-code "A film opens faster."
+  commit 2026-11-10T22:13:00+00:00 "fix(open): code #ttv-4"
+  expect fail "a spec-only commit before a commit with code and a changeset" commit_changesets origin/main HEAD
+  git checkout -q -b with-merge origin/main
+  note merge-note "A film opens faster."
+  commit 2026-11-10T22:14:00+00:00 "fix(open): before the merge #ttv-4"
+  git checkout -q -b merged-side origin/main
+  printf 'side\n' > side.txt
+  note side-note "A film starts sooner."
+  commit 2026-11-10T22:15:00+00:00 "chore: side #ttv-4"
+  git checkout -q with-merge
+  git merge -q --no-ff -m "merge side" merged-side > /dev/null
+  expect fail "a merge commit whose commits each add a changeset" commit_changesets origin/main HEAD
+  expect fail "an unresolvable base" commit_changesets origin/nonexistent HEAD
+  expect fail "an unresolvable head" commit_changesets origin/main nonexistent
+  expect fail "an unresolvable base of the copy check" copies origin/nonexistent HEAD
+  expect fail "an unresolvable base of the format check" changeset_format origin/nonexistent HEAD
+  git checkout -q -b atomic origin/main
+  note atomic-one "A film opens faster."
+  commit 2026-11-10T22:16:00+00:00 "fix(open): one #ttv-4"
+  note atomic-two "A film starts sooner."
+  commit 2026-11-10T22:17:00+00:00 "fix(open): two #ttv-4"
+  expect pass "two commits that each add one changeset" commit_changesets origin/main HEAD
+  # The version job rewrites main again: the branch is rebased onto it (the rebase-prs case).
+  git checkout -q -b rewritten-again origin/main
+  printf '## 1.0.2\n\n- Another note.\n' >> CHANGELOG.md
+  git add -A
+  commit 2026-11-10T22:18:00+00:00 "chore(release): another version #ttv-4"
+  git update-ref refs/remotes/origin/rewritten-main HEAD
+  git checkout -q atomic
+  git rebase -q --onto origin/rewritten-main origin/main > /dev/null 2>&1
+  expect pass "the atomic branch after a rebase onto a rewritten main" commit_changesets origin/rewritten-main HEAD
+
+  # The pre-push hook, in a clone of a bare origin.
+  mkdir "$scratch/hook"
+  git init -q --bare -b main "$scratch/hook/origin.git"
+  git init -q -b main "$scratch/hook/clone"
+  git -C "$scratch/hook/clone" remote add origin "$scratch/hook/origin.git"
+  (
+    cd "$scratch/hook/clone"
+    mkdir -p scripts .githooks "$CHANGESET_DIR"
+    cp "$root/scripts/check.sh" scripts/check.sh
+    cp "$root/.githooks/pre-push" .githooks/pre-push
+    printf '{}\n' > "$CHANGESET_DIR/config.json"
+    printf '# Changesets\n' > "$CHANGESET_DIR/README.md"
+    git add -A
+    commit 2026-11-10T23:00:00+00:00 "chore: start the clone"
+    git push -q origin main
+    git config core.hooksPath .githooks
+  )
+  hook_push() {
+    # hook_push <git push arguments>: a push from the clone with the hook enabled.
+    git -C "$scratch/hook/clone" push -q "$@" > "$scratch/hook/out" 2>&1
+  }
+  remote_has() {
+    git -C "$scratch/hook/origin.git" rev-parse --verify --quiet "$1" > /dev/null
+  }
+  (
+    cd "$scratch/hook/clone"
+    git checkout -q -b split main
+    mkdir -p spec
+    printf 'spec\n' > spec/change.md
+    git add -A
+    commit 2026-11-10T23:01:00+00:00 "docs(openspec): a spec #ttv-4"
+    printf 'code\n' > code.txt
+    note hook-code "A film opens faster."
+    commit 2026-11-10T23:02:00+00:00 "fix(open): code #ttv-4"
+    git checkout -q -b good main
+    note hook-good "A film opens faster."
+    commit 2026-11-10T23:03:00+00:00 "fix(open): good #ttv-4"
+  )
+  expect fail "the hook refuses the role-split branch" hook_push origin split
+  expect fail "the role-split branch stays absent from the remote" remote_has refs/heads/split
+  expect pass "the hook lets the atomic branch through" hook_push origin good
+  expect pass "the atomic branch reached the remote" remote_has refs/heads/good
+  expect pass "the hook lets a branch deletion through" hook_push origin --delete good
+  git -C "$scratch/hook/clone" tag release-tag split
+  expect pass "the hook lets a tag through" hook_push origin refs/tags/release-tag
+  git init -q --bare "$scratch/hook/nomain.git"
+  expect fail "the hook refuses when the remote main cannot be fetched" hook_push "$scratch/hook/nomain.git" good
 
   # The self-test writes nothing into a repository that the environment points git at.
   git init -q "$scratch/foreign"
@@ -1196,6 +1335,7 @@ case "${1:-}" in
   image) image ;;
   copies) copies "${2:-origin/main}" "${3:-HEAD}" ;;
   changeset-format) changeset_format "${2:-origin/main}" "${3:-HEAD}" ;;
+  commit-changesets) commit_changesets "${2:-origin/main}" "${3:-HEAD}" ;;
   changesets-selftest) changesets_selftest ;;
   yq-install) yq_install ;;
   workflow-pins) workflow_pins "${2:-.github/workflows}" ;;
@@ -1204,5 +1344,5 @@ case "${1:-}" in
   commit-msg-bot) commit_msg_bot "${2:-.github/workflows/dependencies.yml}" ;;
   workflow-selftest) workflow_selftest ;;
   all) tools && pins && workflow_pins && workflow_tokens && workflow_refs && commit_msg_bot && install && guard && tests && image ;;
-  *) echo "usage: bash scripts/check.sh tools|pins|install|guard|test|image|copies [<base> [<head>]]|changeset-format [<base> [<head>]]|changesets-selftest|yq-install|workflow-pins|workflow-tokens|workflow-refs|commit-msg-bot|workflow-selftest|all" >&2; exit 2 ;;
+  *) echo "usage: bash scripts/check.sh tools|pins|install|guard|test|image|copies [<base> [<head>]]|changeset-format [<base> [<head>]]|commit-changesets [<base> [<head>]]|changesets-selftest|yq-install|workflow-pins|workflow-tokens|workflow-refs|commit-msg-bot|workflow-selftest|all" >&2; exit 2 ;;
 esac

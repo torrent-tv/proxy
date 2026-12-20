@@ -475,7 +475,7 @@ test("a track that states its rate reads no block of the picture beyond the firs
 // ---------------------------------------------------------------------------
 
 for (const [name, trackTimestampScale] of [["0", 0], ["NaN", Number.NaN], ["Infinity", Number.POSITIVE_INFINITY], ["-Infinity", Number.NEGATIVE_INFINITY], ["-1", -1]]) {
-  test(`a TrackTimestampScale of ${name} gives no rate from timestamps, and no block beyond the start-time reading is read`, { todo: "AC-12" }, async () => {
+  test(`a TrackTimestampScale of ${name} gives no rate from timestamps, and no block beyond the start-time reading is read`, async () => {
     const times = Array.from({ length: 12 }, (_, at) => at * 40);
     // Picture and soundtrack blocks alternate: the start-time reading ends after the second block, so a read that
     // reaches the third block is the rate reader's.
@@ -495,14 +495,14 @@ for (const [name, trackTimestampScale] of [["0", 0], ["NaN", Number.NaN], ["Infi
 /** A block of the picture track at each of `times`, `copies` times over. */
 const repeated = (times, copies = 3) => blocksAt(times.flatMap((time) => Array.from({ length: copies }, () => time)));
 
-test("a track that needs four times and whose whole file holds three distinct ones gives no rate", { todo: "AC-12" }, async () => {
+test("a track that needs four times and whose whole file holds three distinct ones gives no rate", async () => {
   const { file } = fileOf([cluster({ ticks: 0, blocks: repeated([0, 40, 80]) })]);
   const { video } = await measured(file);
   assert.equal(video.fps, null);
   assert.notEqual(video.fpsSource, "frame timestamps");
 });
 
-test("the three distinct times of the whole file may lie in two Clusters: no rate either", { todo: "AC-12" }, async () => {
+test("the three distinct times of the whole file may lie in two Clusters: no rate either", async () => {
   const { file } = fileOf([
     cluster({ ticks: 0, blocks: repeated([0, 40]) }),
     cluster({ ticks: 80, blocks: blocksAt([80, 80], { base: 80 }) })
@@ -511,7 +511,7 @@ test("the three distinct times of the whole file may lie in two Clusters: no rat
 });
 
 for (const [name, track] of REORDERING) {
-  test(`an ${name} track holding back two pictures, whose whole file holds five distinct times, gives no rate`, { todo: "AC-12" }, async () => {
+  test(`an ${name} track holding back two pictures, whose whole file holds five distinct times, gives no rate`, async () => {
     const { file } = fileOf([cluster({ ticks: 0, blocks: repeated(DISPLAY_TIMES.slice(0, 5), 2) })], track);
     const { video } = await measured(file);
     assert.equal(video.reorderDepth, 2);
@@ -538,7 +538,7 @@ test("a VP9 track whose whole file holds one distinct time, in many blocks, give
 // The reader keeps a map from each distinct time to its frame count (design, "Matroska, the first Cluster"). The
 // module does not expose what it holds (`blockTimesOf` is private), so these two tests assert only the result of a
 // read over many blocks at few distinct times.
-test("many blocks at three distinct times, in three Clusters, give no rate to a track that needs four", { todo: "AC-12", timeout: 30_000 }, async () => {
+test("many blocks at three distinct times, in three Clusters, give no rate to a track that needs four", { timeout: 30_000 }, async () => {
   const { file } = fileOf([0, 40, 80].map((time) => cluster({ ticks: time, blocks: blocksAt(Array.from({ length: 5000 }, () => time), { base: time }) })));
   assert.equal((await measured(file)).video.fps, null);
 });

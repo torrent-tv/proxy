@@ -106,7 +106,7 @@ export class MpegPsContainer extends Container {
     for (const track of tracks.filter(track => track.type === "video")) {
       const prefix = this.#videoPrefixes.get(track.trackNumber);
       const facts = prefix && mpegVideoConfiguration(prefix);
-      if (facts) Object.assign(track, facts, { codecId: track.codecId || facts.codecId, fpsSource: FPS_SOURCE.CODEC_HEADER });
+      if (facts) Object.assign(track, facts, { codecId: track.codecId || facts.codecId }, facts.fps ? { fpsSource: FPS_SOURCE.CODEC_HEADER } : {});
     }
     const trackStarts = tracks.filter(track => ["video", "audio"].includes(track.type) && this.#firstTimes.has(track.trackNumber))
       .map(track => ({ trackNumber: track.trackNumber, type: track.type, startSeconds: this.#firstTimes.get(track.trackNumber), source: "first-packet" }));

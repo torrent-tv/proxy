@@ -147,7 +147,7 @@ for (const [name, frames] of [
   ["more digits than a double holds", "1".repeat(400)],
   ["Number.MAX_SAFE_INTEGER + 1", String(Number.MAX_SAFE_INTEGER + 1)]
 ]) {
-  test(`a frame count of ${name} gives no rate`, { todo: "AC-11" }, async () => {
+  test(`a frame count of ${name} gives no rate`, async () => {
     const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: frames, DURATION })]);
     assert.equal(video.fps, null);
   });
@@ -162,7 +162,7 @@ for (const [name, duration] of [
   ["hours of 309 digits, which are Infinity as a Number", `${"9".repeat(309)}:00:00.000000000`],
   ["hours of 400 digits", `${"1".repeat(400)}:00:00.000000000`]
 ]) {
-  test(`a duration of ${name} gives no rate`, { todo: "AC-11" }, async () => {
+  test(`a duration of ${name} gives no rate`, async () => {
     const { video } = await pictureOf([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: duration })]);
     assert.equal(video.fps, null);
   });
@@ -173,13 +173,13 @@ test("a duration of a fraction of zeros with a last digit, which is 0 as a Numbe
   assert.equal(video.fps, null);
 });
 
-test("a frame count of Infinity leaves the later source its turn: the block times give the rate, not Infinity", { todo: "AC-11" }, async () => {
+test("a frame count of Infinity leaves the later source its turn: the block times give the rate, not Infinity", async () => {
   const video = await measuredWith([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "9".repeat(309), DURATION })]);
   near(video.fps, 25);
   assert.equal(video.fpsSource, "frame timestamps");
 });
 
-test("a duration that overflows leaves the later source its turn: the block times give the rate, not zero", { todo: "AC-11" }, async () => {
+test("a duration that overflows leaves the later source its turn: the block times give the rate, not zero", async () => {
   const video = await measuredWith([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: `${"9".repeat(309)}:00:00.000000000` })]);
   near(video.fps, 25);
   assert.equal(video.fpsSource, "frame timestamps");

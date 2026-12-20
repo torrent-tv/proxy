@@ -82,7 +82,9 @@ rule for the MPEG-1/2 header, `MatroskaContainer.js:1638-1645`).
 `trackRatesFromTags` (`matroska-work-tags.js:129-150`) reads `BPS` per `TagTrackUID`. It also reads
 `NUMBER_OF_FRAMES` (a positive integer) and `DURATION` (`HH:MM:SS.fffffffff`, the Matroska tagging
 list's technical tags, the form mkvmerge writes) of the same tag; the rate is frames over seconds
-when both parse and are greater than 0. `#readTrackRates` (`MatroskaContainer.js:699-716`) writes it
+when both parse, are finite and are greater than 0: `NUMBER_OF_FRAMES` is a safe integer
+(at most `Number.MAX_SAFE_INTEGER`), `DURATION` gives finite seconds, and a rate that is not finite
+and greater than 0 is no rate. Tag text is untrusted input. `#readTrackRates` (`MatroskaContainer.js:699-716`) writes it
 as `fps` with source `frame count` on a video track that has none. No byte more is read: the `Tags`
 element is read today for `BPS`.
 
@@ -98,7 +100,11 @@ of that track (`SimpleBlock`, and `Block` inside `BlockGroup`) to the end of the
 × secondsPerTick`, plus, for a laced block (flags `& 0x06`), its frame count (the byte after the
 block header, plus 1). When the times held are fewer than `2G + 2` (below), it reads the next Cluster
 (at the first one's end, or at the `Cluster` ID that ends one of unknown size) the same way, until it
-has them or the Segment ends. A byte that has not arrived throws `BytesUnavailable` and nothing is
+has them or the Segment ends. A `TrackTimestampScale` that is not finite and greater than 0 gives no
+times, before any Cluster is read. The reader keeps a map from each distinct time to its frame count,
+so what it holds grows with the distinct times, not with the blocks read. When the whole track has
+fewer than `2G + 2` distinct times, the Cluster read gives no rate and the complete index decides
+(below). A byte that has not arrived throws `BytesUnavailable` and nothing is
 kept (as `#firstBlockStarts`, `:470-487`); a damaged Cluster gives no times.
 
 ### Fragmented MP4, the first fragment
@@ -184,6 +190,9 @@ before the rate is asked today, by the reader or the index:
    (`h264-elementary-index.js:121-124`, `hevc-elementary-index.js:97-103`).
 4. Fragmented MP4 with no `trex` for the track (`Mp4Container.js:1067`).
 5. A video track with no frame in the whole file: `media-picture-timing-unavailable` (above).
+6. MPEG-TS/PS HEVC coded as a field sequence (`field_seq_flag`): its final access unit's timing is not
+   declared (`hevc-elementary-index.js:58`, `HEVC final frame timing is not declared.`), with or without
+   a rate; unchanged by this change.
 
 ## Pricing and log lines
 

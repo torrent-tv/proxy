@@ -31,7 +31,7 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
   `{ pixelTerm: 0.001439, bitrateTerm: 0.005817, constantTerm: 0 }`) gives `costSec > 0`.
 - [x] 1.4 `test/no-torrent/unpriced-decode.test.js`, AC-6: `canSustainOutput` answers for a
   calibrated host with no decode model, and with a model and no source (`missingDecode`
-  `["frame rate"]`): `sustainable` false and the two reasons of the spec; `benchmark` null stays
+  `["bitrate"]`; the frame-rate case was removed by `picture-rate-from-timing`): `sustainable` false and the two reasons of the spec; `benchmark` null stays
   `{ speed: null, sustainable: true }`; an observation prices as before (no marker);
   `decideOutputFormat` for a 720x480 source with no `fps` refuses with the spec's reason and
   `bound` `machine`, and, with no serving outputs, its `machineAdmission` fake is never called; `missingDecodeInputs` for
@@ -115,8 +115,8 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
       with `, `; the no-model reason wins over the names; an observation and a priced decode
       carry no `unpriced`; `decideOutputFormat` refuses at the wanted size and at every AUTO rung
       with the reason, `bound` `machine`, and no question to the admission; a priced source is
-      given its output; `missingDecodeInputs` names each field in the order size, frame rate,
-      bitrate, for 0, negative and NaN, for `null` and for every combination (against
+      given its output; `missingDecodeInputs` names each field in the order size, bitrate
+      (frame rate removed by `picture-rate-from-timing`), for 0, negative and NaN, for `null` and for every combination (against
       `sourceDecodeCharacteristics`). Boundary: `benchmark` null stays `sustainable: true`;
       `benchmark` `[]` stays `sustainable: false` with no reason. (a) `decideOutputFormat` reads the
       missing names from `source.missingDecode`, beside `source.decode`; `OutputOpening` fills it

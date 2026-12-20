@@ -118,5 +118,6 @@ re-encode whose decode is not priced on every path (`EncodeCost.js:605-606`; `#p
 Laputa's video track states `DefaultDuration` or carries a sequence header in `CodecPrivate`. Not
 measured: the file is not on the Home Assistant host now (`find / -iname '*laputa*'` in the add-on
 container, 2026-12-19 20:44 UTC, found nothing), and nothing on this Mac may download it. The field
-check (task 3.2) reads the new plan line: `picture 720x480 at <fps> fps` settles it; `frame rate not
-stated` refutes it, and the reading of the rate from the first blocks becomes the next task.
+check (task 3.2) read `picture 720x480 at 29.970 fps` (2026-12-19 21:56 UTC), which settled it. A file
+that states no rate is covered by the change `picture-rate-from-timing`, which takes the rate from frame
+timing; no frame rate is missing from a priced decode after it.

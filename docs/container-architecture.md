@@ -169,7 +169,8 @@ unit with the decode step before it when neither a rate nor a clock tick is decl
 each refused before a rate is asked: AVI with `dwScale` or `dwRate` 0 (`AVI stream time base is invalid`);
 MPEG-TS and MPEG-PS `mpeg4` video (`elementary-index-unavailable:mpeg4`); an MPEG-TS or MPEG-PS H.264/HEVC
 access unit with neither a PES time stamp nor declared timing; a fragmented MP4 with no `trex` for the track;
-a video track with no frame in the whole file (`media-picture-timing-unavailable`).
+a video track with no frame in the whole file (`media-picture-timing-unavailable`); MPEG-TS and MPEG-PS HEVC
+coded as a field sequence, whose final access unit's timing is not declared, with or without a rate.
 
 ## Memory ownership
 

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.31
+
+### Patch Changes
+
+- A proxy whose connection to the server stopped answering now notices and reconnects by itself, without interrupting a film that is playing.
+
 ## 2.108.30
 
 ### Patch Changes

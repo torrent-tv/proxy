@@ -229,7 +229,7 @@ test("a hint on a connection that has not sent its proof sends nothing and logs 
 
 // A flood of hints that start nothing: the lines written are bounded by the keepalive interval, the rest is counted.
 
-test("a thousand hints with no live tunnel write one line, not a thousand", { timeout: BOUND, todo: "AC-7" }, async (t) => {
+test("a thousand hints with no live tunnel write one line, not a thousand", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
 
   for (let session = 0; session < 1_000; session += 1) {
@@ -239,7 +239,7 @@ test("a thousand hints with no live tunnel write one line, not a thousand", { ti
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 1, `${bench.lines.length} lines written`);
 });
 
-test("a thousand hints while a ping waits write one line, not a thousand, and start no second ping", { timeout: BOUND, todo: "AC-7" }, async (t) => {
+test("a thousand hints while a ping waits write one line, not a thousand, and start no second ping", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   first.deaf = true;
   bench.clock.advance(KEEPALIVE_MS);
@@ -254,7 +254,7 @@ test("a thousand hints while a ping waits write one line, not a thousand, and st
   assert.equal(first.pings, 1);
 });
 
-test("an ignored hint writes its line again exactly one keepalive interval after the previous such line, not one millisecond before", { timeout: BOUND, todo: "AC-7" }, async (t) => {
+test("an ignored hint writes its line again exactly one keepalive interval after the previous such line, not one millisecond before", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.verify("first");
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 1);
@@ -268,7 +268,7 @@ test("an ignored hint writes its line again exactly one keepalive interval after
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 2);
 });
 
-test("the two ignored forms share one line per keepalive interval for the whole proxy", { timeout: BOUND, todo: "AC-7" }, async (t) => {
+test("the two ignored forms share one line per keepalive interval for the whole proxy", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.verify("no-tunnel");
   bench.client.connect();
@@ -285,7 +285,7 @@ test("the two ignored forms share one line per keepalive interval for the whole 
   assert.equal(bench.linesMatching(JOINED).length, 0, "a second ignored line inside one interval");
 });
 
-test("the hints that wrote no line are counted and the count is on the next hint-started ping's line, then starts again", { timeout: BOUND, todo: "AC-9" }, async (t) => {
+test("the hints that wrote no line are counted and the count is on the next hint-started ping's line, then starts again", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   for (let session = 0; session < 1_000; session += 1) {
     bench.client.verify(`session-${session}`);

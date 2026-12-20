@@ -87,30 +87,90 @@ addresses, PTS/DTS, lengths and SHA-256 hashes; admission verifies that addresse
 source bytes match demuxed payloads.
 
 A video track's picture rate is a fact its container reader writes once, on the
-`VideoTrack`; everything else reads it through `playbackDeclarations` and keeps no
-copy (torrent-tv/meta#520). Decoding is priced on it (`sourceDecodeCharacteristics`),
-so a track with no rate cannot be re-encoded: `missingDecodeInputs` names what a
-source does not state (`size`, `frame rate`, `bitrate`). Each reader takes the rate
-from the most exact statement its file makes, the codec's own first:
+`VideoTrack`, with where it came from (`fpsSource`); everything else reads it through
+`playbackDeclarations` and keeps no copy (torrent-tv/meta#520). Decoding is priced on it
+(`sourceDecodeCharacteristics`). Every video track the proxy can play has one, so no
+re-encode is refused for a frame rate: `missingDecodeInputs` names only `size` and
+`bitrate`. The order of sources is a statement first, the most exact first, then a
+measurement, the cheapest first; a file that states its rate costs no byte more than
+before:
 
-| Reader | Rate, most exact first |
+1. `codec header`: the decoder's own statement of the pictures it produces. It also
+   avoids the per-field `DefaultDuration` below.
+2. `container header`: the container's per-frame duration or frame table.
+3. `frame count`: frames over a duration the file states for the whole track.
+4. `frame timestamps`: the frames' own times, from the bytes the reader already reads to
+   open the file (the first Clusters, the first fragment).
+5. `frame count` from the complete packet index: exact, but it needs every byte of the
+   file, so it is last. `readPlaybackDeclarations` reads that index when the picture
+   still has no rate or the file states no duration (one read serves both) and logs
+   which (`docs/logs.md`, "Picture rate and decode pricing lines").
+
+`ffprobe` is the source name of the `ffprobe` reader, which does not say which of
+FFmpeg's sources it used.
+
+| Reader, codec | Sources in order |
 | --- | --- |
-| Matroska | H.264/HEVC configuration with a fixed rate; for `V_MPEG1` and `V_MPEG2` the sequence header in `CodecPrivate`; `1 / DefaultDuration` |
-| MP4, progressive | H.264/HEVC configuration; `stts` sample count over duration |
-| MP4, fragmented | H.264/HEVC configuration; `mdhd` timescale over the `trex` `default_sample_duration` (the `stts` is empty) |
-| AVI | stream header `dwRate / dwScale` |
-| ASF | extended stream properties' average frame duration |
-| MPEG-PS, MPEG-TS, MPEG-1/2 | sequence header |
-| MPEG-PS, MPEG-TS, H.264/HEVC | SPS with a fixed rate; no container rate exists |
-| read through `ffprobe` | `r_frame_rate` |
+| Matroska H.264/HEVC | SPS/VPS VUI with a fixed rate; `DefaultDuration`; `Tags` statistics; first Cluster timestamps; complete index |
+| Matroska `V_MPEG1`, `V_MPEG2` | sequence header in `CodecPrivate`; then as above |
+| Matroska `V_AV1` | sequence header `timing_info` in `CodecPrivate` (`av1C`); then as above |
+| Matroska `V_MPEG4/ISO/SP`, `/ASP`, `/AP` | VOL `fixed_vop_rate` in `CodecPrivate`; then as above |
+| Matroska `V_MS/VFW/FOURCC` of `WVC1` | VC-1 advanced sequence header after the `BITMAPINFOHEADER`; then as above |
+| Matroska, any other video codec | `DefaultDuration`; `Tags` statistics; first Cluster timestamps; complete index |
+| MP4, progressive | `avcC`/`hvcC`; `av1C` `timing_info`; `esds` VOL of `mp4v`; `stts` sample count over duration (`container header`) |
+| MP4, fragmented | the same codec headers; `mdhd` timescale over the `trex` `default_sample_duration`; the first fragment's samples over the sum of their durations |
+| AVI | stream header `dwRate / dwScale`; no other source: AVI times every frame by it |
+| ASF | extended stream properties' average frame duration; complete index |
+| MPEG-PS, MPEG-TS, MPEG-1/2 | sequence header (every one has it) |
+| MPEG-PS, MPEG-TS, H.264/HEVC | SPS with a fixed rate; complete index |
+| read through `ffprobe` | `r_frame_rate`, then `avg_frame_rate`; complete index |
 
 A codec rate that disagrees with `DefaultDuration` wins: it is the decoder's own
-statement of the frames it produces. A sequence header that is invalid or truncated
-states no rate and does not fail the track table. A `DefaultDuration` of 0, none, or a
-fragmented MP4 whose `trex` default is 0 states no rate, and the picture is then
-refused with the reason `the source's decoding cost is unknown: it states no frame rate`.
-`DefaultDuration` is nanoseconds per frame (RFC 9559); a file that writes it per field
-states twice the frame rate, and decoding is then priced at twice the frames.
+statement of the frames it produces. A codec header that is absent, invalid or truncated
+states no rate and does not fail the track table. `DefaultDuration` is nanoseconds per
+frame (RFC 9559); a file that writes it per field states twice the frame rate, and
+decoding is then priced at twice the frames.
+
+**Codec headers** (`av1-configuration.js`, `vc1-configuration.js`,
+`mpeg4-picture-timing.js`). AV1 `timing_info` (AV1 specification §5.5.1, §5.5.3) states a
+rate only with `equal_picture_interval` 1: `time_scale / (num_units_in_display_tick ×
+(num_ticks_per_picture_minus_1 + 1))`. MPEG-4 Part 2 states `vop_time_increment_resolution /
+fixed_vop_time_increment` with `fixed_vop_rate` 1 (ISO/IEC 14496-2 §6.2.3). VC-1 states
+`FRAMERATEEXP` `(EXP + 1) / 32` or `FRAMERATENR × 1000 / FRAMERATEDR` for NR 1 to 7 and DR 1 to 2
+(field order and tables as FFmpeg `libavcodec/vc1.c`, `vc1data.c`).
+
+**Matroska statistics.** mkvmerge's per-track `Tags` give `NUMBER_OF_FRAMES` and
+`DURATION` (`HH:MM:SS.fffffffff`) beside `BPS`; the rate is frames over seconds when both are
+positive. The `Tags` element is read today for `BPS`, so no byte more is read.
+
+**Matroska timestamps** (`picture-rate.js`, `rateFromPresentationTimes`). Block timestamps are
+presentation times stored in decode order (RFC 9559, Block timestamp), so B-pictures make them
+non-monotonic and a window read in decode order lacks the pictures of its last anchor that are shown
+before it. `readMediaInfo` reads every block header of the picture in the first Cluster, and in the
+following Clusters while fewer than `2G + 2` distinct times are held (`G` 0 for `V_VP8`, `V_VP9`, `V_AV1`,
+the configuration's `reorderDepth` for H.264/HEVC, 1 otherwise). The estimator sorts the distinct
+times; `base` is the lower median of the steps; each step counts the larger of `round(step / base)`
+and the frames of the block at its start; the rate is those intervals over the span. The smallest step is
+not used: rounding to ticks makes it short. Precision is below one tick over the span; a variable rate
+reads as its mean; a hold counts as the frames it spans. A damaged Cluster (a header that overruns, an
+unknown-size element other than the Cluster, a block before the `Timestamp`, a block with no complete
+header) gives no times and the read ends with no rate: the complete index then states it. A block byte
+that has not arrived throws `BytesUnavailable` and keeps nothing.
+
+**Fragmented MP4.** A sample's duration is the step to the next sample's decode time, so the samples of the
+first fragment over the sum of their durations is exact. A first fragment that cannot be read leaves the
+rate null and does not fail the track table; the packet index reads it again and refuses with its own reason.
+
+**Complete index.** The rate is the picture's frames over the span from its first frame's start to its last
+frame's end (`PacketIndex.frameCountOf`, `boundsOf`). The H.264/HEVC elementary index closes its last access
+unit with the decode step before it when neither a rate nor a clock tick is declared.
+
+**Where no timing exists.** The plan can end without a rate only for a file whose picture has no timed frame,
+each refused before a rate is asked: AVI with `dwScale` or `dwRate` 0 (`AVI stream time base is invalid`);
+MPEG-TS and MPEG-PS `mpeg4` video (`elementary-index-unavailable:mpeg4`); an MPEG-TS or MPEG-PS H.264/HEVC
+access unit with neither a PES time stamp nor declared timing; a fragmented MP4 with no `trex` for the track;
+a video track with no frame in the whole file (`media-picture-timing-unavailable`); MPEG-TS and MPEG-PS HEVC
+coded as a field sequence, whose final access unit's timing is not declared, with or without a rate.
 
 ## Memory ownership
 

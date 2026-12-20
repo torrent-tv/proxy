@@ -31,7 +31,7 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
   `{ pixelTerm: 0.001439, bitrateTerm: 0.005817, constantTerm: 0 }`) gives `costSec > 0`.
 - [x] 1.4 `test/no-torrent/unpriced-decode.test.js`, AC-6: `canSustainOutput` answers for a
   calibrated host with no decode model, and with a model and no source (`missingDecode`
-  `["frame rate"]`): `sustainable` false and the two reasons of the spec; `benchmark` null stays
+  `["bitrate"]`; the frame-rate case was removed by `picture-rate-from-timing`): `sustainable` false and the two reasons of the spec; `benchmark` null stays
   `{ speed: null, sustainable: true }`; an observation prices as before (no marker);
   `decideOutputFormat` for a 720x480 source with no `fps` refuses with the spec's reason and
   `bound` `machine`, and, with no serving outputs, its `machineAdmission` fake is never called; `missingDecodeInputs` for
@@ -115,15 +115,15 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
       with `, `; the no-model reason wins over the names; an observation and a priced decode
       carry no `unpriced`; `decideOutputFormat` refuses at the wanted size and at every AUTO rung
       with the reason, `bound` `machine`, and no question to the admission; a priced source is
-      given its output; `missingDecodeInputs` names each field in the order size, frame rate,
-      bitrate, for 0, negative and NaN, for `null` and for every combination (against
+      given its output; `missingDecodeInputs` names each field in the order size, bitrate
+      (frame rate removed by `picture-rate-from-timing`), for 0, negative and NaN, for `null` and for every combination (against
       `sourceDecodeCharacteristics`). Boundary: `benchmark` null stays `sustainable: true`;
       `benchmark` `[]` stays `sustainable: false` with no reason. (a) `decideOutputFormat` reads the
       missing names from `source.missingDecode`, beside `source.decode`; `OutputOpening` fills it
       with `file.missingDecode`, a `SourceFile` getter over `missingDecodeInputs(this.media)`. (a) `missingDecodeInputs` is exported by `SourceFile.js`.
    6. AC-7 positive: the plan line ends ` mpeg2video/ac3 picture 720x480 at 23.976 fps`; the
       encode-choice line says `decoding priced from the startup model at 8.29 Mpx/s and 7.60 Mbit/s`.
-      Negative: ` picture 720x480, frame rate not stated`; no `picture` with no video track; `decoding
+      Negative: ` picture 720x480` for a declaration with no rate (changed by `picture-rate-from-timing`, which ends the line ` at <fps> fps (<fpsSource>)`); no `picture` with no video track; `decoding
       unpriced: this machine has no measurement of decoding` with no model; `decoding unpriced: the
       source's decoding cost is unknown` with a model and no source (the line may go on with the
       names; only that prefix is asserted); the measured form `decoding 0.2500 s per second,
@@ -169,11 +169,11 @@ of meta#520. Every test file runs under `refuse-torrent.cjs`.
 
 ## 3. Verification
 
-- [ ] 3.1 The new and changed test files and the classes of the changed files, each under
+- [x] 3.1 The new and changed test files and the classes of the changed files, each under
   `timeout`, no torrent; never the full suite locally beyond `npm test` once.
-- [ ] 3.2 Home Assistant check (skill `ha-field-check`), after the proxy and add-on releases are
+- [x] 3.2 Home Assistant check (skill `ha-field-check`), after the proxy and add-on releases are
   installed and the installed proxy version read back: Laputa_the_Castle_in_the_Sky.mkv opens in
   Chrome Canary, player muted; page log `playback is live`; proxy log has the plan line `picture
   720x480 at <fps> fps`, an encode-choice line with a priced speed (not `unpriced`) and `decoding
   priced from the startup model`, no `no output suits this viewer` for the file; `currentTime`
-  passes 10 s. Logs attached to meta#520; tab closed; host cleaned.
+  passes 10 s. Logs attached to meta#520; tab closed; host cleaned. Passed 2026-12-19 (AC-8): https://github.com/torrent-tv/meta/issues/520#issuecomment-7875725574

@@ -33,10 +33,13 @@
 
 /**
  * What a source does not state that its decoding cost is priced on, in this
- * order: its `size` (width or height not greater than 0), its `frame rate` and
- * its `bitrate`. Empty when the cost can be priced. This is the one rule
- * {@link sourceDecodeCharacteristics} also uses, so a refusal can name what is
- * missing.
+ * order: its `size` (width or height not greater than 0) and its `bitrate`.
+ * Empty when the cost can be priced. A frame rate is not named: no video track
+ * the proxy plays is left without one (the container reader, then the complete
+ * packet index state it; `read-playback-declarations.js`), so a refusal never
+ * says one is missing (torrent-tv/meta#520, part 2). A declaration with no
+ * rate, which only a fake can make, still has no decode figures
+ * ({@link sourceDecodeCharacteristics}).
  *
  * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null } | null} mediaInfo
  * @returns {string[]}
@@ -45,9 +48,6 @@ export function missingDecodeInputs(mediaInfo) {
   const missing = [];
   if (!(Number(mediaInfo?.width) > 0) || !(Number(mediaInfo?.height) > 0)) {
     missing.push("size");
-  }
-  if (!(Number(mediaInfo?.fps) > 0)) {
-    missing.push("frame rate");
   }
   if (!(Number(mediaInfo?.bitrateKbps) > 0)) {
     missing.push("bitrate");
@@ -68,7 +68,7 @@ export function missingDecodeInputs(mediaInfo) {
  * @returns {{ megapixelsPerSecond: number, megabitsPerSecond: number, codec: string, bitDepth: number | null } | null}
  */
 export function sourceDecodeCharacteristics(mediaInfo) {
-  if (missingDecodeInputs(mediaInfo).length > 0) {
+  if (missingDecodeInputs(mediaInfo).length > 0 || !(Number(mediaInfo.fps) > 0)) {
     return null;
   }
   const width = Number(mediaInfo.width);

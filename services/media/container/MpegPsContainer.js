@@ -8,6 +8,7 @@ import { mpegSectionCrc } from "./MpegTsContainer.js";
 import { mpegVideoConfiguration } from "./mpeg-video-configuration.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
 import { ready } from "./mpeg-ts-packets.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 
 const TYPES = new Map([[1, ["video", "mpeg1video"]], [2, ["video", "mpeg2video"]],
   [0x10, ["video", "mpeg4"]], [0x1b, ["video", "h264"]], [0x24, ["video", "hevc"]],
@@ -105,7 +106,7 @@ export class MpegPsContainer extends Container {
     for (const track of tracks.filter(track => track.type === "video")) {
       const prefix = this.#videoPrefixes.get(track.trackNumber);
       const facts = prefix && mpegVideoConfiguration(prefix);
-      if (facts) Object.assign(track, facts, { codecId: track.codecId || facts.codecId });
+      if (facts) Object.assign(track, facts, { codecId: track.codecId || facts.codecId }, facts.fps ? { fpsSource: FPS_SOURCE.CODEC_HEADER } : {});
     }
     const trackStarts = tracks.filter(track => ["video", "audio"].includes(track.type) && this.#firstTimes.has(track.trackNumber))
       .map(track => ({ trackNumber: track.trackNumber, type: track.type, startSeconds: this.#firstTimes.get(track.trackNumber), source: "first-packet" }));

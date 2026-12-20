@@ -185,7 +185,8 @@ export function clusterData({ ticks, blocks, crc = false }) {
 /**
  * A whole file.
  *
- * `clusters` are each `{ data, unknownSize? }`. `cues` says which tracks the
+ * `clusters` are each `{ data, unknownSize? }`, or `{ raw }`: the bytes of an element placed there as they are, between
+ * Clusters (a Cues or Void element; use it with `cues: null`). `cues` says which tracks the
  * Cues table names for every cluster: an array of track numbers, or null for
  * no Cues element at all. `cuesBeforeClusters` puts the Cues element ahead of
  * the clusters with no SeekHead entry for it.
@@ -195,19 +196,20 @@ export function clusterData({ ticks, blocks, crc = false }) {
  * @param {Array<{ data: Buffer, unknownSize?: boolean, ticks: number }>} params.clusters
  * @param {number[] | null} [params.cues]
  * @param {boolean} [params.cuesBeforeClusters]
- * @param {number | null} [params.durationTicks] - The Segment's `Duration`, in ticks of 1 ms; none when null.
+ * @param {number | null} [params.durationTicks] - The Segment's `Duration`, in ticks of `timestampScaleNs`; none when null.
+ * @param {number} [params.timestampScaleNs] - The Segment's `TimestampScale`: nanoseconds per tick.
  * @returns {{ file: Buffer, clusterAt: number[], cuesAt: number | null, segmentDataOffset: number }}
  */
-export function buildMatroska({ tracks, clusters, cues = [], cuesBeforeClusters = false, trailingElements = [], durationTicks = null }) {
+export function buildMatroska({ tracks, clusters, cues = [], cuesBeforeClusters = false, trailingElements = [], durationTicks = null, timestampScaleNs = 1_000_000 }) {
   const duration = Buffer.alloc(8);
   if (durationTicks !== null) duration.writeDoubleBE(durationTicks);
   const info = element(
     ID.INFO,
-    Buffer.concat([uintElement(ID.TIMESTAMP_SCALE, 1_000_000), ...(durationTicks === null ? [] : [element(ID.DURATION, duration)])])
+    Buffer.concat([uintElement(ID.TIMESTAMP_SCALE, timestampScaleNs), ...(durationTicks === null ? [] : [element(ID.DURATION, duration)])])
   );
   const tracksElement = element(ID.TRACKS, Buffer.concat(tracks));
   const clusterElements = clusters.map((cluster) =>
-    cluster.unknownSize ? unknownSizeElement(ID.CLUSTER, cluster.data) : element(ID.CLUSTER, cluster.data)
+    cluster.raw ?? (cluster.unknownSize ? unknownSizeElement(ID.CLUSTER, cluster.data) : element(ID.CLUSTER, cluster.data))
   );
 
   const cuesWith = (positions) =>

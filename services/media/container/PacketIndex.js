@@ -163,6 +163,12 @@ export class PacketIndex {
     return bounds;
   }
 
+  /** How many packets of the track the index holds, those held back for memory included. */
+  frameCountOf(id) {
+    this.flushPending();
+    return this.#track(id).packets.length;
+  }
+
   keyframesOf(id) {
     this.flushPending();
     const packets = this.#track(id).packets, times = [];

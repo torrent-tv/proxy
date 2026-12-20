@@ -1,5 +1,5 @@
 /** Synthetic AVC declaration with explicit coded size and timing. */
-export function configuration({ reorder = 2, buffering = 4, picStruct = false, pocType = 0, fixedRate = true } = {}) {
+export function configuration({ reorder = 2, buffering = 4, picStruct = false, pocType = 0, fixedRate = true, timing = true } = {}) {
   let bits = "";
   const uint = (value, width) => { bits += value.toString(2).padStart(width, "0"); };
   const ue = value => { const encoded = (value + 1).toString(2); bits += "0".repeat(encoded.length - 1) + encoded; };
@@ -9,7 +9,8 @@ export function configuration({ reorder = 2, buffering = 4, picStruct = false, p
   else if (pocType === 1) { uint(1, 1); ue(2); ue(0); ue(1); ue(3); }
   ue(2); uint(0, 1);
   ue(3); ue(3); uint(1, 1); uint(1, 1); uint(0, 1);
-  uint(1, 1); uint(0, 4); uint(1, 1); uint(1, 32); uint(50, 32); uint(Number(fixedRate), 1);
+  uint(1, 1); uint(0, 4);
+  if (timing) { uint(1, 1); uint(1, 32); uint(50, 32); uint(Number(fixedRate), 1); } else uint(0, 1);
   uint(0, 2); uint(Number(picStruct), 1); uint(1, 1); uint(1, 1); ue(0); ue(0); ue(0); ue(0); ue(reorder); ue(buffering);
   uint(1, 1);
   bits = bits.padEnd(Math.ceil(bits.length / 8) * 8, "0");

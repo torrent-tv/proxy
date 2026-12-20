@@ -664,7 +664,7 @@ export async function startProxyServer({
     readDeclarations: async ({ sourceKey, fileIndex }) => {
       const params = await mediaParams.paramsFor({ sourceKey, fileIndex });
       if (!params) return { kind: "terminal", reason: "source-forgotten" };
-      return readPlaybackDeclarations(containerOrchestrator, params);
+      return readPlaybackDeclarations(containerOrchestrator, params, logger);
     },
     sidecarsFromTorrent: (torrent, fileIndex) => contentsOf(torrent).sidecarsOf(fileIndex),
     // What a file declares about its own tracks, parsed on this thread from the

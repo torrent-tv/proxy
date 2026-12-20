@@ -4,6 +4,7 @@ import { AudioTrack } from "../tracks/AudioTrack.js";
 import { readAsfData, readAsfPacketTime, readAsfPackets, readAsfWindow, WINDOW_LEAD_SECONDS, WINDOW_SEARCH_SECONDS } from "./asf-packets.js";
 import { BytesUnavailable, isUnavailable } from "./unavailable.js";
 import { RetainedReads } from "./RetainedReads.js";
+import { FPS_SOURCE } from "./picture-rate.js";
 
 const HEADER = "3026b2758e66cf11a6d900aa0062ce6c";
 const FILE = "a1dcab8c47a9cf118ee400c00c205365";
@@ -152,7 +153,10 @@ export class AsfContainer extends Container {
       if (!Number.isSafeInteger(durationTicks)) throw new Error("ASF average frame duration exceeds its integer range.");
       if (durationTicks > 0) {
         track.averageFrameDurationSeconds = durationTicks / 1e7;
-        if (track.type === "video") track.fps = 1e7 / durationTicks;
+        if (track.type === "video") {
+          track.fps = 1e7 / durationTicks;
+          track.fpsSource = FPS_SOURCE.CONTAINER_HEADER;
+        }
       }
       const language = languages[bytes.readUInt16LE(50)];
       if (language) {

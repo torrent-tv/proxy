@@ -90,7 +90,7 @@ A connection is replaced only by the deadline of the first requirement, never by
 
 #### Scenario: Many hints
 - **WHEN** many viewers, or one viewer many times, send `tunnel-unseen` in one keepalive interval
-- **THEN** one ping is started; the others are counted and the count is logged with the outcome of that ping
+- **THEN** one ping is started; the others are counted and the count is logged on the hint line of the next hint-started ping
 
 #### Scenario: A hint while a ping waits
 - **WHEN** a hint arrives while a ping is unanswered

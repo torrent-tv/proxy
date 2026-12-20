@@ -20,14 +20,18 @@
  * keepalive `ping` with an `rtt-probe` at once, and `ws` detects no dead peer of
  * its own, so a ping with no probe for longer than the connection's deadline
  * (`tunnel-liveness.js`, derived from what the connection measured) is the
- * verdict that the connection is dead. The replacement opens first and the dead
- * connection is terminated once the replacement is established (open and, for a
- * proxy with a key, its proof sent). The server sends no acknowledgement of a
- * registration, so the proof sent is the last event the proxy sees and a gap of
- * about one transit of the proof remains; the planned renewal has none, because
- * the server closes the old connection itself when the new one registers. A
- * viewer's hint (`verify`) only starts a ping early; only a missing reply
- * replaces a connection.
+ * verdict that the connection is dead. The replacement opens first. A proxy
+ * without a key terminates the dead connection once the replacement is open. A
+ * proxy with a key sends a ping on the replacement as soon as its proof is sent,
+ * and terminates the dead connection when the first `rtt-probe` of the
+ * replacement arrives: the server answers a ping only on a registered
+ * connection, so that first probe is the acknowledgement of the registration,
+ * and the dead connection is not terminated before the replacement is known to
+ * carry the tunnel. A replacement that closes first leaves the dead connection
+ * open; one that stays silent is judged dead by its own watch. The planned
+ * renewal needs none of this, because the server closes the old connection
+ * itself when the new one registers. A viewer's hint (`verify`) only starts a
+ * ping early; only a missing reply replaces a connection.
  */
 
 import { WebSocket } from "ws";
@@ -202,23 +206,26 @@ export function createTunnelClient({
   /**
    * What each open connection's liveness is: its reply watch, whether it is
    * established (open and, for a proxy with a key, its proof sent: the server
-   * answers no ping before that), whether it was judged dead, and whether its
+   * registers the connection on the proof and answers no ping before that), whether it was judged dead, and whether its
    * outstanding ping was started by a viewer's hint.
    *
    * @type {Map<WebSocket, { watch: ReturnType<typeof createReplyWatch>, established: boolean, dead: boolean, hintPing: boolean }>}
    */
   const liveness = new Map();
   /**
-   * Live connections judged dead whose replacement is not established yet. They
-   * stay open, so the tunnel is not left without one, and are terminated by the
-   * first connection that is established.
+   * Live connections judged dead whose replacement has not answered yet. They
+   * stay open, so the tunnel is not left without one. A proxy without a key
+   * terminates them when a replacement is open; a proxy with a key, when a
+   * connection that is not dead answers a ping (`rtt-probe`): the server answers
+   * only on a registered connection, so that probe is the replacement's
+   * registration acknowledged.
    *
    * @type {Set<WebSocket>}
    */
   const awaitingReplacement = new Set();
   /** When the last ping that a viewer's hint started was sent: one value for the whole proxy. @type {number | null} */
   let lastHintPingAt = null;
-  /** Hints since the last hint line that started nothing. */
+  /** Hints that wrote no line since the last hint-started ping; the count goes on that ping's line. */
   let hintsStartedNothing = 0;
   /** When the last line about a hint that started nothing was written: one value for the whole proxy. @type {number | null} */
   let lastIgnoredLineAt = null;
@@ -308,10 +315,12 @@ export function createTunnelClient({
       if (typeof onConnect === "function") {
         onConnect();
       }
-      // Without a key this connection is established now; with one, when its
-      // proof has been sent (the `identity-challenge` branch).
+      // Without a key this connection is established now and the dead one is
+      // terminated. With a key the connection is established when its proof has
+      // been sent, and the dead one is terminated when the replacement's first
+      // `rtt-probe` arrives (the `identity-challenge` and `rtt-probe` branches).
       if (state.established) {
-        terminateUnanswered();
+        terminateUnanswered("the replacement is established");
       }
     });
 
@@ -355,7 +364,11 @@ export function createTunnelClient({
         if (typeof onConnect === "function") {
           onConnect();
         }
-        terminateUnanswered();
+        // The server registers the connection on this proof and answers a ping
+        // only on a registered one, so the first `rtt-probe` of this connection
+        // is the acknowledgement that nothing else gives. The dead connection
+        // stays open until then: it is terminated in the `rtt-probe` branch.
+        sendPing(connection);
         return;
       }
 
@@ -374,6 +387,12 @@ export function createTunnelClient({
       if (message.type === "rtt-probe") {
         // Read first: the watch measures the arrival, not the echo.
         noteReply(connection);
+        // A probe on a connection that is not dead is the registration of that
+        // connection acknowledged: the connections judged dead have nothing left
+        // to hand over. A late probe on a dead connection terminates nothing.
+        if (liveness.get(connection)?.dead === false) {
+          terminateUnanswered("the replacement answered a ping (registered)");
+        }
         send({ type: "rtt-echo", sentAt: message.sentAt }, connection);
         return;
       }
@@ -511,16 +530,17 @@ export function createTunnelClient({
   }
 
   /**
-   * A connection is established, so it carries the tunnel: the connections that
-   * stopped answering have nothing left to hand over. Terminated, not closed:
-   * `close()` waits 30 s for a peer that will never answer.
+   * A replacement carries the tunnel, so the connections that stopped answering
+   * have nothing left to hand over. Terminated, not closed: `close()` waits 30 s
+   * for a peer that will never answer.
    *
+   * @param {string} why - What made the replacement the carrier, for the log.
    * @returns {void}
    */
-  function terminateUnanswered() {
+  function terminateUnanswered(why) {
     for (const unanswered of awaitingReplacement) {
       awaitingReplacement.delete(unanswered);
-      log("Tunnel: the unanswered connection is terminated; the replacement is established");
+      log(`Tunnel: the unanswered connection is terminated; ${why}`);
       unanswered.terminate();
     }
   }
@@ -564,10 +584,11 @@ export function createTunnelClient({
   /**
    * A connection's ping got no `rtt-probe` for longer than its deadline. The
    * live connection is replaced: the new one opens first, and this one is kept
-   * until the first connection that is established terminates it. The server
-   * sends no acknowledgement of a registration, so a gap of about one transit of
-   * the new connection's proof remains between that termination and the
-   * registration. A connection that is no longer the live one is only
+   * until the replacement is known to carry the tunnel: at its `open` for a proxy
+   * without a key, at its first `rtt-probe` for a proxy with one (the server
+   * answers a ping only on a registered connection, so that probe is the
+   * acknowledgement of the registration). A replacement that closes leaves this
+   * connection open. A connection that is no longer the live one is only
    * terminated: the connection that replaced it carries the tunnel.
    *
    * @param {WebSocket} connection

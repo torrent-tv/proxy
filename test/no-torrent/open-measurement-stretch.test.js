@@ -17,6 +17,7 @@ import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { RunCosts } from "../../services/encode/run-costs.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 // The census log's copy rate (bytes per millisecond) and the first two segments
 // of its film; a third segment too large to fit with them in the target.
@@ -50,7 +51,7 @@ function inputsOver() {
     reviseBudget: async () => inputs.allow(200_000_000),
     capacity: () => null, urgent: () => true, now: () => clock.at,
     changed: () => {}, failed: (_output, error) => { throw error; },
-    log: (line) => lines.push(line)
+    logger: recordingLogger((line) => lines.push(line))
   });
   return { inputs, costs, lines };
 }

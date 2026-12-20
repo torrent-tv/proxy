@@ -176,7 +176,8 @@ test("a library that refuses says so instead of failing the eviction", () => {
     bitfield: { get: () => true },
     _markUnverified: () => { throw new Error("no such method any more"); }
   };
-  assert.equal(withdrawClaim({ index: 2, torrent, warn: (line) => said.push(line) }), "refused");
+  const logger = { info() {}, warn: (line) => said.push(line), error() {} };
+  assert.equal(withdrawClaim({ index: 2, torrent, logger }), "refused");
   assert.equal(said.length, 1);
   assert.match(said[0], /piece 2 of film\.mkv/);
 });

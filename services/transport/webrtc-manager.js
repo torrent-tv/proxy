@@ -155,8 +155,8 @@ function candidateAddrKind(candidate) {
  * @property {(sessionId: string, channel: import("node-datachannel").DataChannel) => void} onDataChannel
  *   Called when the browser opens a data channel.  Receives the raw
  *   `node-datachannel` `DataChannel` object; hand it to `createDataChannelHandler`.
- * @property {(message: string) => void} [onLog]
- *   Optional log sink.
+ * @property {import("../../utils/logger.js").ProxyLogger} [logger]
+ *   Optional level-aware log sink.
  * @property {() => ({ klass: string, portDelta: number|null } | null)} [getNatInfo]
  *   Returns the latest NAT classification (or null if not yet known). When it
  *   reports a symmetric NAT with a known port delta, each srflx candidate is
@@ -197,20 +197,10 @@ function candidateAddrKind(candidate) {
  * @param {WebRtcManagerOptions} options
  * @returns {WebRtcManager}
  */
-export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort, getNatInfo, rtc }) {
+export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort, getNatInfo, rtc }) {
   /** @type {Map<string, import("node-datachannel").PeerConnection>} */
   const peers = new Map();
   const controlPeers = new Map();
-
-  /**
-   * @param {string} message
-   * @returns {void}
-   */
-  function log(message) {
-    if (typeof onLog === "function") {
-      onLog(message);
-    }
-  }
 
   // Base PeerConnection config shared by every session.
   const pcConfig = { iceServers: ICE_SERVERS, maxMessageSize: MAX_DC_MESSAGE_BYTES };
@@ -232,12 +222,12 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
       pcConfig.enableIceUdpMux = true;
       pcConfig.portRangeBegin = udpPort;
       pcConfig.portRangeEnd = udpPort;
-      log(`[webrtc] UDP mux listener bound on port ${udpPort}; all sessions share it`);
+      logger?.info(`[webrtc] UDP mux listener bound on port ${udpPort}; all sessions share it`);
     } catch (error) {
       // Could not bind the mux port — fall back to ephemeral UDP ports (no
       // single-port reachability, but the proxy still works on LAN / via STUN).
       const message = error instanceof Error ? error.message : String(error);
-      log(`[webrtc] UDP mux listener failed on port ${udpPort} (${message}); using ephemeral ports`);
+      logger?.warn(`[webrtc] UDP mux listener failed on port ${udpPort} (${message}); using ephemeral ports`);
       udpMuxListener = null;
     }
   }
@@ -281,7 +271,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
       // Log the full candidate (addr:port typ …) with its address kind so we
       // can confirm WebRTC is pinned to the mapped UDP port, see whether a
       // global IPv6 path is offered, and diagnose which routes are available.
-      log(
+      logger?.info(
         `[webrtc] Session ${sessionId.slice(0, 8)}: sending ${kind} candidate: ${candidate.replace(/^a=/, "")}`
       );
       signalBrowser({ type: "candidate", candidate, mid });
@@ -295,7 +285,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
         if (nat && nat.klass === "symmetric") {
           const predicted = buildPredictedSrflxCandidates(candidate, nat.portDelta);
           if (predicted.length > 0) {
-            log(
+            logger?.info(
               `[webrtc] Session ${sessionId.slice(0, 8)}: symmetric NAT (delta=${nat.portDelta}) — injecting ${predicted.length} predicted srflx candidates: ${predicted.map((p) => p.port).join(",")}`
             );
             for (const p of predicted) {
@@ -305,22 +295,22 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        log(`[webrtc] Session ${sessionId.slice(0, 8)}: port-prediction inject failed: ${message}`);
+        logger?.warn(`[webrtc] Session ${sessionId.slice(0, 8)}: port-prediction inject failed: ${message}`);
       }
     });
 
     pc.onGatheringStateChange((state) => {
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: gathering → ${state}`);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: gathering → ${state}`);
     });
 
     // Forward our SDP answer to the browser through the tunnel.
     pc.onLocalDescription((sdp, type) => {
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: sending ${type}`);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: sending ${type}`);
       signalBrowser({ type, sdp, ...(connectionId === null ? { separateControl: 2 } : {}) });
     });
 
     pc.onStateChange((state) => {
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: state → ${state}`);
+      logger?.[state === "failed" ? "warn" : "info"](`[webrtc] Session ${sessionId.slice(0, 8)}: state → ${state}`);
       // On connect, log which candidate pair actually won — this is the single
       // most useful line for "did the open-port/WebRTC path work, and over
       // which route (LAN / public srflx v4 / v6)".
@@ -329,7 +319,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
           const pair = pc.getSelectedCandidatePair();
           if (pair) {
             const fmt = (c) => `${c.type} ${c.address}:${c.port}/${c.transportType}`;
-            log(
+            logger?.info(
               `[webrtc] Session ${sessionId.slice(0, 8)}: selected pair local=[${fmt(pair.local)}] remote=[${fmt(pair.remote)}]`
             );
           }
@@ -347,7 +337,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
     // Granular ICE-level transitions (checking → connected/failed) — finer than
     // the peer state above; pinpoints where a failing connection stalls.
     pc.onIceStateChange((state) => {
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: ICE → ${state}`);
+      logger?.[state === "failed" ? "warn" : "info"](`[webrtc] Session ${sessionId.slice(0, 8)}: ICE → ${state}`);
     });
 
     // Browser creates the data channel — we receive it here.
@@ -356,7 +346,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
         channel.close();
         return;
       }
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: ${connectionId === null ? "media" : `control ${connectionId}`} channel "${channel.getLabel()}" opened`);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: ${connectionId === null ? "media" : `control ${connectionId}`} channel "${channel.getLabel()}" opened`);
       onDataChannel(peerId, channel);
     });
 
@@ -388,7 +378,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
       if (typeof signal.sdp !== "string") {
         return;
       }
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: received offer`);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: received offer`);
       // node-datachannel can throw SYNCHRONOUSLY here (e.g. "Failed to gather
       // local ICE candidates" when the pinned UDP port cannot be bound). A
       // single bad session must never crash the whole proxy — that would drop
@@ -399,7 +389,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
         // `onLocalDescription` fires automatically with the SDP answer.
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        log(`[webrtc] Session ${sessionId.slice(0, 8)}: failed to handle offer: ${message}`);
+        logger?.warn(`[webrtc] Session ${sessionId.slice(0, 8)}: failed to handle offer: ${message}`);
         closePeer(peerId);
       }
       return;
@@ -415,7 +405,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
           pc.addRemoteCandidate(signal.candidate, signal.mid);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          log(`[webrtc] Session ${sessionId.slice(0, 8)}: failed to add candidate: ${message}`);
+          logger?.warn(`[webrtc] Session ${sessionId.slice(0, 8)}: failed to add candidate: ${message}`);
         }
       }
     }
@@ -435,7 +425,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, onLog, udpPort,
       const sessionId = peerId.split("/")[0];
       if (controlPeers.get(sessionId) === peerId) controlPeers.delete(sessionId);
       try { pc.close(); } catch { /* ignore */ }
-      log(`[webrtc] Session ${sessionId.slice(0, 8)}: peer ${peerId} closed`);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: peer ${peerId} closed`);
     }
   }
 

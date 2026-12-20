@@ -307,7 +307,7 @@ export class HostCalibrationStore {
   /** @type {() => number} */
   #now;
 
-  /** @type {{ info: (m: string) => void, warn: (m: string) => void }} */
+  /** @type {import("../../utils/logger.js").ProxyLogger} */
   #logger;
 
   /** What the file said when this start first asked; a save of this store does not change it. */
@@ -321,7 +321,7 @@ export class HostCalibrationStore {
    * @param {(filePath: string, value: unknown) => void} params.writeJson - How
    *   the file is saved; throws on failure. The atomic writer is handed in.
    * @param {() => number} params.now - Milliseconds since the epoch.
-   * @param {{ info: (m: string) => void, warn: (m: string) => void }} params.logger
+   * @param {import("../../utils/logger.js").ProxyLogger} params.logger
    */
   constructor({ filePath, version, writeJson, now, logger }) {
     this.#filePath = typeof filePath === "string" ? filePath : "";

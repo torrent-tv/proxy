@@ -14,12 +14,12 @@ export class MediaReadParams {
   #maps;
   #learnKeyframes;
   #formatOf;
-  #warn;
+  #logger;
   /** @type {WeakMap<AbortSignal, Map<string, { statements: Set<string>, abort: () => void }>>} */
   #trackers = new WeakMap();
 
   constructor({ heldFile, packetMemory, readProbe, probePackets, baseUrl, observeWait, reads, maps,
-    learnKeyframes, formatOf, warn }) {
+    learnKeyframes, formatOf, logger }) {
     this.#heldFile = heldFile;
     this.#packetMemory = packetMemory;
     this.#readProbe = readProbe;
@@ -30,7 +30,7 @@ export class MediaReadParams {
     this.#maps = maps;
     this.#learnKeyframes = learnKeyframes;
     this.#formatOf = formatOf;
-    this.#warn = warn;
+    this.#logger = logger;
   }
 
   async paramsFor({ sourceKey, fileIndex, requestId, packetInterval, demand, readPriority, signal }) {
@@ -100,7 +100,7 @@ export class MediaReadParams {
         }
         if (finished && result.kind === "result") {
           void maps.refresh(sourceKey, fileIndex).catch(error =>
-            this.#warn(`download map source=${sourceKey} file=${fileIndex} metadata refresh failed: ${error?.message ?? error}`));
+            this.#logger.warn(`download map source=${sourceKey} file=${fileIndex} metadata refresh failed: ${error?.message ?? error}`));
         }
       },
       portionBytes: file.portionBytes
@@ -119,7 +119,7 @@ export class MediaReadParams {
       tracker.abort = () => {
         for (const statement of tracker.statements) {
           void this.#maps.withdrawMetadata(sourceKey, fileIndex, statement).catch(error =>
-            this.#warn(`encode input demand withdrawal failed: ${error.message}`));
+            this.#logger.warn(`encode input demand withdrawal failed: ${error.message}`));
         }
         tracker.statements.clear();
         trackersForSignal.delete(trackerKey);

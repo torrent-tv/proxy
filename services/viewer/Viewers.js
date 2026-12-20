@@ -41,8 +41,8 @@ export class Viewers {
   /** @type {() => void} */
   #onChange;
 
-  /** @type {((line: string) => void) | undefined} */
-  #log;
+  /** @type {import("../../utils/logger.js").ProxyLogger | undefined} */
+  #logger;
 
   /** @type {(viewer: Viewer) => void} */
   #onLeftWaiting;
@@ -51,18 +51,18 @@ export class Viewers {
    * @param {object} [params]
    * @param {() => void} [params.onChange] - Called after the relation changes:
    *   a viewer joined an output, or left one. Says only that something moved.
-   * @param {(line: string) => void} [params.log] - Handed to every viewer made, which writes its lines through it.
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger] - Handed to every viewer made, which writes its lines through it.
    * @param {(viewer: Viewer) => void} [params.onLeftWaiting] - Handed to every viewer made: called once when a
    *   report takes the viewer out of the phase in which the start forecast is needed.
    */
-  constructor({ onChange, log, onLeftWaiting } = {}) {
+  constructor({ onChange, logger, onLeftWaiting } = {}) {
     this.#onChange = typeof onChange === "function" ? onChange : () => {};
-    this.#log = log;
+    this.#logger = logger;
     this.#onLeftWaiting = typeof onLeftWaiting === "function" ? onLeftWaiting : () => {};
   }
 
   #made(consumerId, now) {
-    return new Viewer(consumerId, now, { log: this.#log, onLeftWaiting: viewer => this.#onLeftWaiting(viewer) });
+    return new Viewer(consumerId, now, { logger: this.#logger, onLeftWaiting: viewer => this.#onLeftWaiting(viewer) });
   }
 
   /** Register presence before source metadata or an output exists. */

@@ -22,6 +22,7 @@ import {
   WITNESS_RTO_CEILING_SECONDS,
   WITNESS_TAIL_SECONDS
 } from "../../services/transport/packet-witness.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 test("an IPv4 literal survives unchanged", () => {
   assert.equal(normalizeRemoteAddress("192.168.178.57"), "192.168.178.57");
@@ -131,7 +132,7 @@ test("capture files are recognised by name, rotations included", () => {
 test("a trigger without a usable remote endpoint is refused without touching anything", () => {
   const lines = [];
   const witness = createPacketWitness({
-    log: (message) => lines.push(message),
+    logger: recordingLogger((message) => lines.push(message)),
     dir: "",
     port: 9090
   });

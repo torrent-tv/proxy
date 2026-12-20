@@ -11,6 +11,7 @@ import {
   WITNESS_RING_BASENAME
 } from "../../services/transport/packet-witness.js";
 import { settle, until } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 /**
  * A stand-in for a spawned tcpdump: it records how it was called and stays
@@ -72,7 +73,7 @@ test("the ring runs while a channel is open and stops with the last one", async 
   await withDir(async (dir) => {
     const spawn = makeSpawn();
     const witness = createPacketWitness({
-      log: () => {},
+      logger: recordingLogger(),
       dir,
       port: 9090,
       spawnProcess: spawn.spawnProcess
@@ -97,7 +98,7 @@ test("a channel that opens and closes while the ring is starting leaves nothing 
   await withDir(async (dir) => {
     const spawn = makeSpawn();
     const witness = createPacketWitness({
-      log: () => {},
+      logger: recordingLogger(),
       dir,
       port: 9090,
       spawnProcess: spawn.spawnProcess
@@ -120,7 +121,7 @@ test("the ring's files are removed once nobody is being served", async () => {
   await withDir(async (dir) => {
     const spawn = makeSpawn();
     const witness = createPacketWitness({
-      log: () => {},
+      logger: recordingLogger(),
       dir,
       port: 9090,
       spawnProcess: spawn.spawnProcess
@@ -138,7 +139,7 @@ test("a wedge keeps the ring's history, and the ring keeps recording afterwards"
     const spawn = makeSpawn();
     const lines = [];
     const witness = createPacketWitness({
-      log: (message) => lines.push(message),
+      logger: recordingLogger((message) => lines.push(message)),
       dir,
       port: 9090,
       spawnProcess: spawn.spawnProcess
@@ -182,7 +183,7 @@ test("a wedge keeps the ring's history, and the ring keeps recording afterwards"
 test("recovery before tcpdump availability resolves prevents the capture from starting", async () => {
   await withDir(async (dir) => {
     const spawn = makeSpawn();
-    const witness = createPacketWitness({ log: () => {}, dir, port: 9090, spawnProcess: spawn.spawnProcess });
+    const witness = createPacketWitness({ logger: recordingLogger(), dir, port: 9090, spawnProcess: spawn.spawnProcess });
     const trigger = {
       sessionId: "session-start-race",
       tag: "start-race",
@@ -206,7 +207,7 @@ test("recovery before tcpdump availability resolves prevents the capture from st
 test("a capture stays until every incident clears, then removes only its evidence", async () => {
   await withDir(async (dir) => {
     const spawn = makeSpawn();
-    const witness = createPacketWitness({ log: () => {}, dir, port: 9090, spawnProcess: spawn.spawnProcess });
+    const witness = createPacketWitness({ logger: recordingLogger(), dir, port: 9090, spawnProcess: spawn.spawnProcess });
     witness.holdRing();
     await until(() => spawn.rings.length === 1, "the ring to start");
     await writeFile(path.join(dir, `${WITNESS_RING_BASENAME}0`), "before-the-freeze");
@@ -245,7 +246,7 @@ test("dispose stops the ring and clears its files", async () => {
   await withDir(async (dir) => {
     const spawn = makeSpawn();
     const witness = createPacketWitness({
-      log: () => {},
+      logger: recordingLogger(),
       dir,
       port: 9090,
       spawnProcess: spawn.spawnProcess

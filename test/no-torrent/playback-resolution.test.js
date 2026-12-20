@@ -105,8 +105,7 @@ function rig(options = {}) {
     noteSegmentInput: (...args) => { log.noted.push(args); hooks.noted?.(); },
     refresh: (...args) => { log.refreshed.push(args); return hooks.refresh(...args); },
     observeWait: (sourceKey, event, fields) => log.events.push({ sourceKey, event, fields }),
-    log: line => log.lines.push(line),
-    warn: line => log.warnings.push(line),
+    logger: { info: line => log.lines.push(line), warn: line => log.warnings.push(line), error() {} },
     now: () => state.wall,
     clock: () => { const at = state.tick; state.tick += state.step; return at; },
     turns

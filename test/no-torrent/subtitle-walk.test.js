@@ -26,8 +26,7 @@ function walk(overrides = {}) {
     paramsFor: async request => ({ ...request, label: "film.mkv" }),
     wantedSeconds: (sourceKey, fileIndex) => { calls.wanted.push([sourceKey, fileIndex]); return [12, 600]; },
     publish: () => {},
-    log: line => calls.lines.push(line),
-    warn: line => calls.warnings.push(line),
+    logger: { info: line => calls.lines.push(line), warn: line => calls.warnings.push(line), error() {} },
     ...overrides
   };
   return { calls, subtitleWalk: new SubtitleWalk(ports) };

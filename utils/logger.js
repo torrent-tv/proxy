@@ -5,7 +5,7 @@
  * All messages are prefixed with `[proxy-client]` and coloured with chalk for
  * consistent, readable terminal output.
  *
- * **Why a file at all.** The console is the container's stdout, and the
+ * **Why a file at all.** The console is the container's output, and the
  * container does not survive what we most need to read about. On 2026-08-18 the
  * proxy died thirteen times with SIGSEGV; each death had Home Assistant's
  * watchdog RECREATE the container, and every line leading up to the crash went
@@ -30,8 +30,8 @@
  * continuation, never two records (torrent-tv/meta#239).
  */
 
-import { createWriteStream, renameSync, statSync } from "node:fs";
 import chalk from "chalk";
+import { rotatingAppender } from "./rotating-appender.js";
 
 const PREFIX = "[proxy-client]";
 /**
@@ -50,16 +50,14 @@ const PREFIX = "[proxy-client]";
  */
 const MAX_FILE_BYTES = 1024 * 1024 * 1024;
 
-/** @type {import("node:fs").WriteStream | null} */
-let fileStream = null;
-/** @type {string} */
-let filePath = "";
-let writtenBytes = 0;
+/** @type {ReturnType<typeof rotatingAppender> | null} */
+let fileAppender = null;
+
 /**
  * Where lines go when this module is running in a worker thread.
  *
  * A worker thread is a separate instance of the runtime: it loads its own copy
- * of every module, so `fileStream` above is a DIFFERENT variable there, and
+ * of every module, so `fileAppender` above is a DIFFERENT variable there, and
  * `logToFile` is only ever called on the main thread. The result was silent:
  * measured 2026-09-02 over a whole log file of 49 938 lines, every line the
  * torrent thread wrote through this module — the piece reader's, including the
@@ -108,6 +106,12 @@ function ts() {
  */
 const UNSAFE_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
 
+/** Escape external values in diagnostics that occupy a single physical line. */
+export function escapeLogLine(value) {
+  return String(value).replace(UNSAFE_CHARACTER,
+    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
  * Write the characters of a text that could steer a terminal or end a record
  * as visible escapes: `\xHH` up to U+00FF, `\u{H}` above it, upper-case
@@ -154,8 +158,8 @@ function framed(message) {
  * Start writing every message to a file as well as the console.
  *
  * Appends: a restart must not erase what led up to it, which is the entire
- * reason this exists. Failures are reported once and then ignored — a proxy
- * that cannot write its log still has a viewer to serve.
+ * reason this exists. File failures use the console so reporting them does
+ * not write back to the file.
  *
  * @param {string} pathToFile - Empty or absent leaves logging console-only.
  * @returns {void}
@@ -164,52 +168,45 @@ export function logToFile(pathToFile) {
   if (typeof pathToFile !== "string" || pathToFile.length === 0) {
     return;
   }
-  const shownPath = neutralise(pathToFile);
+  void fileAppender?.close();
   try {
-    filePath = pathToFile;
-    writtenBytes = statSync(pathToFile, { throwIfNoEntry: false })?.size ?? 0;
-    fileStream = createWriteStream(pathToFile, { flags: "a" });
-    fileStream.on("error", (error) => {
-      fileStream = null;
-      console.warn(chalk.yellow(`${PREFIX} [${ts()}] log file ${shownPath} stopped: ${neutralise(error?.message)}`));
+    const appender = rotatingAppender(pathToFile, MAX_FILE_BYTES, {
+      onError(error, phase, failedPath) {
+        const path = neutralise(failedPath);
+        const reason = neutralise(error.message);
+        if (phase === "rotate") {
+          printed("warn", framed(`log file ${path} failed to rotate: ${reason}`));
+          return;
+        }
+        if (phase === "flush") {
+          printed("warn", framed(`log file ${path} failed to flush: ${reason}`));
+          return;
+        }
+        if (fileAppender !== appender) return;
+        fileAppender = null;
+        printed("warn", framed(`log file ${path} stopped: ${reason}`));
+      }
     });
-    console.log(chalk.cyan(`${PREFIX} [${ts()}] logging to ${shownPath} as well as the console`));
+    fileAppender = appender;
+    printed("info", framed(`logging to ${neutralise(pathToFile)} as well as the console`));
   } catch (error) {
-    fileStream = null;
-    console.warn(chalk.yellow(`${PREFIX} [${ts()}] cannot log to ${shownPath}: ${neutralise(error?.message)}`));
+    fileAppender = null;
+    const path = neutralise(pathToFile);
+    const reason = neutralise(error?.message);
+    // A missing directory used to surface when the write stream opened.
+    const summary = error?.code === "ENOENT" && error.syscall === "open" ? `log file ${path} stopped` : `cannot log to ${path}`;
+    printed("warn", framed(`${summary}: ${reason}`));
   }
 }
 
-/**
- * Write one line to the file, rotating when it has grown past the cap.
- *
- * @param {string} line
- * @returns {void}
- */
+/** Append a complete, framed record. */
 function toFile(line) {
-  if (!fileStream) {
-    return;
-  }
-  const text = `${line}\n`;
-  writtenBytes += Buffer.byteLength(text);
-  if (writtenBytes > MAX_FILE_BYTES) {
-    try {
-      fileStream.end();
-      renameSync(filePath, `${filePath}.1`);
-      fileStream = createWriteStream(filePath, { flags: "a" });
-      writtenBytes = Buffer.byteLength(text);
-    } catch {
-      // Rotation failed; keep writing to whatever handle still works rather
-      // than losing the line that prompted it.
-    }
-  }
-  fileStream.write(text);
+  fileAppender?.append(`${line}\n`);
 }
 
 /**
  * @typedef {Object} ProxyLogger
  * @property {(message: string) => void} info    - Informational message (cyan).
- * @property {(message: string) => void} success - Positive outcome (green).
  * @property {(message: string) => void} warn    - Non-fatal warning (yellow).
  * @property {(message: string) => void} error   - Error condition (red).
  */
@@ -217,7 +214,7 @@ function toFile(line) {
 /**
  * Shared logger instance used throughout the proxy process.
  *
- * @type {ProxyLogger}
+ * @type {ProxyLogger & { success: (message: string) => void }}
  */
 export const logger = {
   info: (message) => write("info", message),
@@ -484,25 +481,17 @@ export function closeRepeatCounts() {
 }
 
 /**
- * End the log file's stream and wait until it has written everything.
+ * End the append operation and wait for its active and rotated streams.
  *
  * The file is an asynchronous stream: a process that exits right after its last
- * line can lose that line, and the last lines are the closing ones. Resolves at
- * once when there is no file, or when the stream failed.
+ * line can lose that line, and the last lines are the closing ones.
  *
  * @returns {Promise<void>}
  */
 export function closeLogFile() {
-  const stream = fileStream;
-  fileStream = null;
-  if (!stream || stream.destroyed) {
-    return Promise.resolve();
-  }
-  return new Promise(resolve => {
-    stream.once("close", resolve);
-    stream.once("error", resolve);
-    stream.end();
-  });
+  const appender = fileAppender;
+  fileAppender = null;
+  return appender?.close() ?? Promise.resolve();
 }
 
 /**

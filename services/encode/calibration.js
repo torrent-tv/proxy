@@ -186,7 +186,7 @@ async function checkModeProducesCorrectSegments({ ffmpegBin, encoder, rung, segm
  * @param {object} params
  * @param {string} params.ffmpegBin
  * @param {object} params.encoder - An `Encoder`.
- * @param {{ info: (m: string) => void, warn: (m: string) => void }} [params.logger]
+ * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
  * @param {number} [params.segmentDurationSec]
  * @param {Array<{ width: number, height: number }>} [params.frames]
  * @param {number | null} [params.processorCores] - The cores this process may
@@ -206,11 +206,10 @@ export async function calibrateEncoder({
   startupProcesses,
   measure = null
 }) {
-  const log = logger ?? { info: () => {}, warn: () => {} };
   const signal = startupProcesses?.signal;
   signal?.throwIfAborted();
   const check = measure?.check ?? checkModeProducesCorrectSegments;
-  const rawFrames = measure?.rawFrames ?? ((frame) => decodeToRawFrames(ffmpegBin, log, frame, startupProcesses));
+  const rawFrames = measure?.rawFrames ?? ((frame) => decodeToRawFrames(ffmpegBin, logger, frame, startupProcesses));
   const speed = measure?.speed ?? ((rung, rawPath, frame) => measureEncodeSlope(ffmpegBin, encoder, rung, rawPath, frame, processorCores, startupProcesses));
   const release = measure?.release ?? ((rawPath) => {
     try {
@@ -231,7 +230,7 @@ export async function calibrateEncoder({
     signal?.throwIfAborted();
     checked.set(rung, answer);
     if (!answer.ok) {
-      log.warn(`calibration: ${encoder.name} "${rung ?? "as it comes"}" is not used on this host — ${answer.reason}`);
+      logger?.warn(`calibration: ${encoder.name} "${rung ?? "as it comes"}" is not used on this host — ${answer.reason}`);
     }
   }
   const qualified = rungs.filter((rung) => checked.get(rung)?.ok === true);
@@ -257,7 +256,7 @@ export async function calibrateEncoder({
     const rawPath = await rawFrames(frame);
     if (rawPath === null) {
       signal?.throwIfAborted();
-      log.warn(`calibration: no frames at ${frame.width}x${frame.height}; ${encoder.name} is not read there or above`);
+      logger?.warn(`calibration: no frames at ${frame.width}x${frame.height}; ${encoder.name} is not read there or above`);
       break;
     }
     let fastestKeptUp = false;
@@ -276,7 +275,7 @@ export async function calibrateEncoder({
           freeShares.push(reading.freeShare);
         }
         if (realtimes === null) {
-          log.warn(`calibration: ${encoder.name} "${rung ?? "as it comes"}" gave no reading at ${frame.width}x${frame.height}`);
+          logger?.warn(`calibration: ${encoder.name} "${rung ?? "as it comes"}" gave no reading at ${frame.width}x${frame.height}`);
           activeRungs.delete(rung);
           continue;
         }
@@ -327,7 +326,7 @@ export async function calibrateEncoder({
       interpolationError,
       segmentKbps: checked.get(rung).segmentKbps
     });
-    log.info(
+    logger?.info(
       `calibration: ${encoder.name} "${preset}" ` +
       bySize.map((reading) => `${reading.width}x${reading.height}=${(reading.pixelsPerSec / 1e6).toFixed(1)}Mpx/s`).join(" ") +
       ` interpolation error ${interpolationError === null ? "not measured, used only at the sizes read" : `${(interpolationError * 100).toFixed(1)}%`}` +
@@ -336,7 +335,7 @@ export async function calibrateEncoder({
         : "")
     );
   }
-  log.info(
+  logger?.info(
     `calibration: ${encoder.name} ${assessmentComplete
       ? `${modes.length} of ${rungs.length} mode(s) usable`
       : "performance was not measured"} ` +

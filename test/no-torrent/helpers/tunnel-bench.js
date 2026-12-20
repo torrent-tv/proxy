@@ -16,6 +16,7 @@ import { EventEmitter } from "node:events";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../../services/transport/tunnel-client.js";
+import { recordingLogger } from "./logger.js";
 
 // Taken at load: a check may replace the global `setTimeout` (to move the
 // client's reconnect delay), and the backstop must stay on the real one.
@@ -250,12 +251,12 @@ export async function startBench(t, options = {}) {
   });
   const { port } = server.address();
 
-  const onLog = (line) => { lines.push(line); changed.emit("change"); };
+  const logger = recordingLogger((line) => { lines.push(line); changed.emit("change"); });
   const client = createTunnelClient({
     serverUrl: `http://127.0.0.1:${port}`,
     proxyId: "p-541",
     token: "t",
-    onLog,
+    logger,
     connectionLifetimeMs: 60_000,
     timing: clock,
     ...(keyed ? { identity: { id: "k1-bench", publicKey: "public-key", sign: () => "signature" } } : {}),

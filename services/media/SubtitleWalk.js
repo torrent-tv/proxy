@@ -31,8 +31,7 @@ export class SubtitleWalk {
   #paramsFor;
   #wantedSeconds;
   #publish;
-  #log;
-  #warn;
+  #logger;
   #walk;
 
   /**
@@ -44,17 +43,15 @@ export class SubtitleWalk {
    *   Where the viewers of a file stand: the start of every urgent stretch of
    *   its priority map, ascending whole seconds; `[]` when there is none.
    * @param {(entry: object) => void} ports.publish
-   * @param {(line: string) => void} ports.log
-   * @param {(line: string) => void} ports.warn
+   * @param {import("../../utils/logger.js").ProxyLogger} [ports.logger]
    */
-  constructor({ torrents, containers, paramsFor, wantedSeconds, publish, log, warn }) {
+  constructor({ torrents, containers, paramsFor, wantedSeconds, publish, logger }) {
     this.#torrents = torrents;
     this.#containers = containers;
     this.#paramsFor = paramsFor;
     this.#wantedSeconds = wantedSeconds;
     this.#publish = publish;
-    this.#log = log;
-    this.#warn = warn;
+    this.#logger = logger;
     this.#walk = coalescing((sourceKey, fileIndex) => this.#walkFile(sourceKey, fileIndex));
     this.subtitles = new SubtitleOrchestrator(containers, {
       publish: entry => this.#publish(entry),
@@ -157,7 +154,7 @@ export class SubtitleWalk {
         const span = entry.spanStartSeconds === null
           ? "empty"
           : `${entry.spanStartSeconds.toFixed(1)}-${entry.spanEndSeconds.toFixed(1)}s`;
-        this.#log(
+        this.#logger?.info(
           `subtitle push ${sourceKey.slice(0, 8)}:${fileIndex} track ${entry.trackIndex}: ` +
           `${entry.cues.length} new cue(s) covering ${span}` +
           (entry.withdrawn.length > 0 ? `, ${entry.withdrawn.length} taken back` : "") +
@@ -166,7 +163,7 @@ export class SubtitleWalk {
         this.#publish({ sourceKey, fileIndex, ...entry });
       }
     } catch (error) {
-      this.#warn(`subtitle push ${sourceKey.slice(0, 8)}:${fileIndex} failed: ${error?.message ?? error}`);
+      this.#logger?.warn(`subtitle push ${sourceKey.slice(0, 8)}:${fileIndex} failed: ${error?.message ?? error}`);
     }
   }
 }

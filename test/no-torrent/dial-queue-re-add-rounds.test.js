@@ -29,6 +29,7 @@ import {
   pushedPeer,
   reportDialQueue
 } from "./helpers/dial-queue-fakes.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const CHECK = { timeout: 10_000 };
 
@@ -541,7 +542,7 @@ function stubbed(answer) {
     calls.push({ self: this, args });
     return typeof answer === "function" ? answer(...args) : answer;
   };
-  measureDialQueue(torrent, { log: () => {}, now: () => 0 });
+  measureDialQueue(torrent, { logger: recordingLogger(), now: () => 0 });
   limitReAddRounds(torrent);
   return { torrent, calls };
 }

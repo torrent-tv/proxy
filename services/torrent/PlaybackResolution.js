@@ -26,8 +26,7 @@ export class PlaybackResolution {
   #noteSegmentInput;
   #refresh;
   #observeWait;
-  #log;
-  #warn;
+  #logger;
   #now;
   #clock;
   #turns;
@@ -78,14 +77,13 @@ export class PlaybackResolution {
    * @param {(sourceKey: string, fileIndex: number, outputKey: string, index: number, joined: Array<[number, number]>) => void} ports.noteSegmentInput
    * @param {(sourceKey: string, fileIndex: number) => Promise<unknown>} ports.refresh
    * @param {(sourceKey: string, event: string, fields: object) => void} ports.observeWait
-   * @param {(line: string) => void} ports.log
-   * @param {(line: string) => void} ports.warn
+   * @param {import("../../utils/logger.js").ProxyLogger} [ports.logger]
    * @param {() => number} [ports.now] - The clock of the once-a-minute reading.
    * @param {() => number} [ports.clock] - Pass and P4.1 timing.
    * @param {() => (() => Promise<unknown>)} [ports.turns]
    */
   constructor({ paramsFor, sourceRanges, segmentReading, playedOutputsOf, pieceLengthOf, noteSegmentInput, refresh,
-    observeWait, log, warn, now = Date.now, clock = () => performance.now(), turns = takeTurns }) {
+    observeWait, logger, now = Date.now, clock = () => performance.now(), turns = takeTurns }) {
     this.#paramsFor = paramsFor;
     this.#sourceRanges = sourceRanges;
     this.#segmentReading = segmentReading;
@@ -94,8 +92,7 @@ export class PlaybackResolution {
     this.#noteSegmentInput = noteSegmentInput;
     this.#refresh = refresh;
     this.#observeWait = observeWait;
-    this.#log = log;
-    this.#warn = warn;
+    this.#logger = logger;
     this.#now = now;
     this.#clock = clock;
     this.#turns = turns;
@@ -182,7 +179,7 @@ export class PlaybackResolution {
     passCosts.ms += ms; passCosts.maxMs = Math.max(passCosts.maxMs, ms);
     const now = this.#now();
     if (now - passCosts.since < 60_000) return;
-    this.#log(`download map passes in ${((now - passCosts.since) / 1000).toFixed(1)}s: ${passCosts.passes} map(s), ` +
+    this.#logger?.info(`download map passes in ${((now - passCosts.since) / 1000).toFixed(1)}s: ${passCosts.passes} map(s), ` +
       `${passCosts.whole} worked out whole, ${passCosts.reworked} segment(s) worked out again, ` +
       `${passCosts.resolved} segment(s) had their ranges worked out, ${passCosts.windows} window(s) told; ` +
       `${Math.round(passCosts.ms)}ms from start to result in all, longest ${Math.round(passCosts.maxMs)}ms`);
@@ -195,7 +192,7 @@ export class PlaybackResolution {
     void built.then(() => {
       this.#refreshAfterTable.delete(container);
       return this.#refresh(sourceKey, fileIndex);
-    }).catch(error => this.#warn(`download map after a packet table: ${error?.message ?? error}`));
+    }).catch(error => this.#logger?.warn(`download map after a packet table: ${error?.message ?? error}`));
   }
 
   /**

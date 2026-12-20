@@ -407,7 +407,7 @@ export function wireOutputs({
     parts.lifecycle.observeUse();
     parts.encodeRuns.planEncodersSoon();
     parts.viewerChanges.emit("change");
-  }, log: line => logger.info(line),
+  }, logger,
   onLeftWaiting: viewer => parts.viewerRequests.viewerLeftWaiting(viewer) });
   // What encoding and the requests of a viewer are told about a person: values
   // and names, never the viewer itself (`viewer/choices.js`).
@@ -1187,7 +1187,7 @@ export function wireOutputs({
         deadlineAt: Number.isFinite(demand.deadlineAt) ? demand.deadlineAt : Number.POSITIVE_INFINITY,
         requestId: demand.requestId })).catch(error => logger.warn(`encode input demand repricing failed: ${error.message}`));
     },
-    log: line => logger.info(line),
+    logger,
     observeWait,
     changed: (output, result) => {
       if (result.kind === "terminal") {

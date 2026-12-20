@@ -131,3 +131,34 @@ test("a request cancelled while its frames wait is released without the queue em
   await released;
   assert.equal(channel.frames.length, 1, "nothing further of the cancelled response");
 });
+
+test("a stalled send queue warning keeps the browser label on one line", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: new Date("2026-09-06T00:00:00Z") });
+  const warnings = [];
+  const handler = createDataChannelHandler({
+    proxyPort: 9090,
+    logger: {
+      info() {},
+      warn: (line) => warnings.push(line),
+      error() {}
+    }
+  });
+  // An ordinary label with a tab separating its two words.
+  const channel = new QueueingChannel("test\tlabel");
+  channel.queued = Buffer.byteLength("pending");
+  handler.handleChannel("queue-peer", channel);
+  t.after(() => channel.close());
+
+  // Two samples establish a flat queue, then the documented five seconds
+  // of stagnation elapse on the watcher's one-second sample interval.
+  const sampleMs = 1_000;
+  const stuckMs = 5_000;
+  for (let elapsed = 0; elapsed < 2 * sampleMs + stuckMs; elapsed += sampleMs) {
+    t.mock.timers.tick(sampleMs);
+  }
+
+  const queueWarnings = warnings.filter((line) => line.includes("send queue stuck"));
+  assert.equal(queueWarnings.length, 1);
+  assert.match(queueWarnings[0], /test\\u0009label/);
+  assert.doesNotMatch(queueWarnings[0], /[\p{Cc}\p{Zl}\p{Zp}]/u);
+});

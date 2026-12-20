@@ -49,7 +49,7 @@ const states = new WeakMap();
 
 /**
  * @typedef {object} DialQueueState
- * @property {(line: string) => void} log
+ * @property {import("../../utils/logger.js").ProxyLogger | undefined} logger
  * @property {() => number} now - Clock in milliseconds.
  * @property {(() => void) | null | undefined} collect - undefined: the default collector; null: none can be obtained.
  * @property {(() => number) | undefined} heapUsed - undefined: `v8.getHeapStatistics().used_heap_size`.
@@ -79,7 +79,6 @@ function emptyWindow(since) {
 const seconds = (ms) => (ms / 1000).toFixed(1);
 const hash8 = (torrent) => String(torrent?.infoHash ?? "?").slice(0, 8);
 const queueLength = (torrent) => dialQueue(torrent)?.length ?? 0;
-const nothing = () => {};
 
 /** The address record of `addr`, created on first sight. */
 function addressRecord(state, addr) {
@@ -118,17 +117,17 @@ function addressRecord(state, addr) {
  *
  * @param {object} torrent - A WebTorrent torrent, or a fake with the same members.
  * @param {object} [options]
- * @param {(line: string) => void} [options.log] - Receives each line; default none.
+ * @param {import("../../utils/logger.js").ProxyLogger} [options.logger] - Receives the queue measurements.
  * @param {() => number} [options.now] - Clock in ms; default `performance.now`.
  * @param {(() => void) | null} [options.collect] - A full collection for the heap reading; undefined: the default collector; null: none.
  * @param {() => number} [options.heapUsed] - Used heap bytes; undefined: `v8.getHeapStatistics().used_heap_size`.
  * @param {() => boolean} [options.viewerWaits] - True while a viewer of any torrent of this worker waits for bytes (the pool passes `anyUnmetDemand()`); absent: a viewer is taken as waiting and the heap is never read; a throw writes the `heap per queued entry: failed` line.
  * @returns {void}
  */
-export function measureDialQueue(torrent, { log = nothing, now = () => performance.now(), collect, heapUsed, viewerWaits } = {}) {
+export function measureDialQueue(torrent, { logger, now = () => performance.now(), collect, heapUsed, viewerWaits } = {}) {
   if (!torrent || states.has(torrent)) return;
   const state = {
-    log,
+    logger,
     now,
     collect,
     heapUsed,
@@ -334,7 +333,7 @@ function writeWindow(state, torrent) {
   if (state.burst) line += `; resume +${seconds(now - state.burst.startedAt)}s`;
   line += `; dials ${window.tokens.join(" ")}`;
   state.window = emptyWindow(now);
-  state.log(line);
+  state.logger?.info(line);
 }
 
 // ---------------------------------------------------------------- the resume burst
@@ -371,14 +370,14 @@ function openBurst(state, torrent, { now, gap, conns, askedAgoMs }) {
   const tag = `dial-queue: [${hash8(torrent)}] resume:`;
   const open = state.burst;
   if (open) {
-    state.log(
+    state.logger?.info(
       `${tag} the previous burst never reached ${open.target}; highest connected count ${open.peak} in ${seconds(now - open.startedAt)}s`
     );
   }
   const target = state.connsAtLastVerified;
   const startedAt = Math.max(state.lastVerifiedAt, now - askedAgoMs);
   state.burst = { target, startedAt, peak: conns };
-  state.log(
+  state.logger?.info(
     `${tag} first piece after ${seconds(gap)}s without one, the longest gap of this torrent so far (${seconds(state.longestGapMs)}s before); ` +
     `connected ${conns} now, ${target} at the last piece before the gap; first block of this piece asked ${seconds(askedAgoMs)}s before; ` +
     `queue ${queueLength(torrent)}, dialling ${countDialsInProgress(torrent)}`
@@ -395,7 +394,7 @@ function checkBurst(state, torrent) {
   if (conns > burst.peak) burst.peak = conns;
   if (conns < burst.target) return;
   state.burst = null;
-  state.log(
+  state.logger?.info(
     `dial-queue: [${hash8(torrent)}] resume: connected count reached ${burst.target} after ${seconds(state.now() - burst.startedAt)}s; ` +
     `connected ${conns}, queue ${queueLength(torrent)}, dialling ${countDialsInProgress(torrent)}`
   );
@@ -532,14 +531,14 @@ function writeHeap(state, torrent) {
   try {
     if (typeof state.viewerWaits !== "function" || state.viewerWaits()) return;
   } catch (error) {
-    state.log(`${tag} failed, ${error?.message ?? error}`);
+    state.logger?.warn(`${tag} failed, ${error?.message ?? error}`);
     return;
   }
   const collect = state.collect === undefined ? defaultCollect() : state.collect;
   if (typeof collect !== "function") {
     if (!state.notMeasuredWritten) {
       state.notMeasuredWritten = true;
-      state.log(`${tag} not measured, no way to run a collection here`);
+      state.logger?.info(`${tag} not measured, no way to run a collection here`);
     }
     return;
   }
@@ -547,12 +546,12 @@ function writeHeap(state, torrent) {
   try {
     result = measureQueuedEntryHeap(torrent, { collect, heapUsed: state.heapUsed, now: state.now });
   } catch (error) {
-    state.log(`${tag} failed, ${error?.message ?? error}`);
+    state.logger?.warn(`${tag} failed, ${error?.message ?? error}`);
     return;
   }
   if (!result) return;
   const added = Math.round(result.bytes);
-  state.log(
+  state.logger?.info(
     `${tag} ${result.entries} queued entries cloned, heap ${added < 0 ? "" : "+"}${added} B after a full collection = ` +
     `${Math.round(result.perEntry)} B per entry; two collections with nothing between differ by ${Math.round(result.noise)} B; ` +
     `took ${Math.round(result.tookMs)} ms; queue ${queueLength(torrent)}, address records ${state.addresses.size}`

@@ -60,7 +60,7 @@ export const ENCODE_INPUTS_CLAIMANT = "admitted encode inputs";
  * @param {(directory: string) => Promise<number | null>} params.readFree
  * @param {import("./MachineBudget.js").BudgetPolicy} [params.policy] - What the
  *   operator has said this proxy may take. Absent, the measured default.
- * @param {{ info: Function, warn?: Function }} [params.logger]
+ * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
  * @returns {{ revise: (resource?: string | null, because?: string | null) => Promise<unknown>, segmentBytes: () => number | null, storageBytes: () => number | null, storageResource: string, diagnostics: object | null, describe: () => string }}
  *   What the segments may hold is asked for rather than pushed: null until the
  *   first revision, then the measured allowance, including a measured zero.

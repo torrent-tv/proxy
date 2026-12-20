@@ -72,8 +72,8 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   answers with a proof signed with it, on the connection that was challenged,
  *   and runs `onConnect` again (a new server drops what arrived before the proof).
  *   Nothing is sent without a challenge: an older server sends none.
- * @property {(message: string) => void} [onLog]
- *   Optional structured log sink.
+ * @property {import("../../utils/logger.js").ProxyLogger} [logger]
+ *   Optional level-aware log sink.
  * @property {{ now: () => number, setTimeout: Function, clearTimeout: Function, setInterval: Function, clearInterval: Function, defer: (callback: () => void) => unknown }} [timing]
  *   The clock of the keepalive and the reply watch: `now` is monotonic, `defer`
  *   runs a callback after the reads queued so far. Defaults to the globals
@@ -168,7 +168,7 @@ export function createTunnelClient({
   onConnect,
   onCanServeRequest,
   identity,
-  onLog,
+  logger,
   connectionLifetimeMs = CONNECTION_LIFETIME_MS,
   timing = REAL_TIMING
 }) {
@@ -197,6 +197,7 @@ export function createTunnelClient({
    * @type {Set<WebSocket>}
    */
   const connections = new Set();
+  const cancelledHandshakes = new WeakSet();
   /**
    * The connection each browser session signalled through. The proxy's answer
    * and its ICE candidates go back the same way, because only the server
@@ -234,17 +235,6 @@ export function createTunnelClient({
   /** When the last line about a hint that started nothing was written: one value for the whole proxy. @type {number | null} */
   let lastIgnoredLineAt = null;
 
-  /**
-   * Write a message to the log sink if one was provided.
-   *
-   * @param {string} message
-   * @returns {void}
-   */
-  function log(message) {
-    if (typeof onLog === "function") {
-      onLog(message);
-    }
-  }
 
   /**
    * Open a new WebSocket connection to the server.
@@ -256,7 +246,7 @@ export function createTunnelClient({
     if (stopped) {
       return;
     }
-    log(`Connecting tunnel to ${wsUrl}`);
+    logger?.info(`Connecting tunnel to ${wsUrl}`);
     // The handshake is read from here to the `open` event: it holds name
     // resolution, TCP, TLS and the upgrade, the path a ping then takes.
     const startedAt = timing.now();
@@ -285,7 +275,7 @@ export function createTunnelClient({
     connections.add(connection);
 
     connection.addEventListener("open", () => {
-      log("Tunnel connected.");
+      logger?.info("Tunnel connected.");
       const handshakeMs = timing.now() - startedAt;
       const state = {
         handshakeMs,
@@ -295,7 +285,7 @@ export function createTunnelClient({
           timing,
           onDead: (details) => judgeDead(connection, details),
           onLate: (sinceVerdictMs, deadlineMs) => {
-            log(`Tunnel: the reply came ${ms(sinceVerdictMs)} after its verdict (deadline was ${ms(deadlineMs)}); the verdict was late`);
+            logger?.info(`Tunnel: the reply came ${ms(sinceVerdictMs)} after its verdict (deadline was ${ms(deadlineMs)}); the verdict was late`);
           }
         }),
         // A proxy with a key is established when its proof has been sent.
@@ -316,7 +306,7 @@ export function createTunnelClient({
         if (stopped || socket !== connection) {
           return;
         }
-        log("Tunnel renewing before the upstream lifetime cap; the replacement takes over first.");
+        logger?.info("Tunnel renewing before the upstream lifetime cap; the replacement takes over first.");
         connect();
       }, connectionLifetimeMs);
       if (typeof onConnect === "function") {
@@ -347,7 +337,7 @@ export function createTunnelClient({
       // browsers it is still signalling for, and then it closes it.
       if (message.type === "server-moving") {
         if (connection === socket && !stopped) {
-          log("Tunnel: the server is being replaced; connecting to its successor before this connection closes.");
+          logger?.info("Tunnel: the server is being replaced; connecting to its successor before this connection closes.");
           connect();
         }
         return;
@@ -359,11 +349,11 @@ export function createTunnelClient({
       // proof drops what arrived before it.
       if (message.type === "identity-challenge") {
         if (typeof message.nonce !== "string" || !identity) {
-          log("Tunnel: identity challenge ignored: it has no string nonce or this proxy has no key.");
+          logger?.warn("Tunnel: identity challenge ignored: it has no string nonce or this proxy has no key.");
           return;
         }
         send({ type: "identity-proof", publicKey: identity.publicKey, signature: identity.sign(proofText(message.nonce, host)) }, connection);
-        log(`Tunnel: identity proof sent for ${String(identity.id ?? "").slice(0, 11)}`);
+        logger?.info(`Tunnel: identity proof sent for ${String(identity.id ?? "").slice(0, 11)}`);
         const state = liveness.get(connection);
         if (state) {
           state.established = true;
@@ -445,7 +435,7 @@ export function createTunnelClient({
       // proxy said a replacement carried its tunnel while viewers found no
       // proxy at all (r48, torrent-tv/meta#178).
       if (stopped) {
-        log(`Tunnel closed (code=${event.code}): this proxy is stopping.`);
+        logger?.info(`Tunnel closed (code=${event.code}): this proxy is stopping.`);
         return;
       }
       // A connection this one replaced. The server closes it as soon as the
@@ -453,7 +443,7 @@ export function createTunnelClient({
       // there is nothing to report and nothing to reconnect, because the tunnel
       // never went down.
       if (socket !== connection) {
-        log(`Tunnel handed over (code=${event.code}); the replacement is already carrying it.`);
+        logger?.info(`Tunnel handed over (code=${event.code}); the replacement is already carrying it.`);
         return;
       }
       // The newest connection ended while an older one is still open: a move
@@ -463,11 +453,11 @@ export function createTunnelClient({
       const survivor = [...connections].findLast(candidate => candidate.readyState === WebSocket.OPEN);
       if (survivor) {
         socket = survivor;
-        log(`Tunnel connection ended (code=${event.code}) while the previous one is still open; it carries the tunnel, and a new connection is tried in ${RECONNECT_DELAY_MS}ms.`);
+        logger?.warn(`Tunnel connection ended (code=${event.code}) while the previous one is still open; it carries the tunnel, and a new connection is tried in ${RECONNECT_DELAY_MS}ms.`);
         scheduleReconnect();
         return;
       }
-      log(`Tunnel disconnected (code=${event.code}). Reconnecting in ${RECONNECT_DELAY_MS}ms...`);
+      logger?.warn(`Tunnel disconnected (code=${event.code}). Reconnecting in ${RECONNECT_DELAY_MS}ms...`);
       socket = null;
       if (renewalTimer !== null) {
         clearTimeout(renewalTimer);
@@ -477,7 +467,8 @@ export function createTunnelClient({
     });
 
     connection.addEventListener("error", (event) => {
-      log(`Tunnel WebSocket error: ${event.message ?? "unknown"}`);
+      if (cancelledHandshakes.has(connection)) return;
+      logger?.warn(`Tunnel WebSocket error: ${event.message ?? "unknown"}`);
     });
   }
 
@@ -548,7 +539,7 @@ export function createTunnelClient({
   function terminateUnanswered(why) {
     for (const unanswered of awaitingReplacement) {
       awaitingReplacement.delete(unanswered);
-      log(`Tunnel: the unanswered connection is terminated; ${why}`);
+      logger?.info(`Tunnel: the unanswered connection is terminated; ${why}`);
       unanswered.terminate();
     }
   }
@@ -565,14 +556,14 @@ export function createTunnelClient({
     const state = liveness.get(connection);
     const reply = state?.watch.replyArrived();
     if (reply?.first) {
-      log(`Tunnel: the first reply of this connection came ${ms(reply.replyMs)} after its ping (handshake ${ms(state.handshakeMs)})`);
+      logger?.info(`Tunnel: the first reply of this connection came ${ms(reply.replyMs)} after its ping (handshake ${ms(state.handshakeMs)})`);
     }
     if (reply?.raisedDeadline) {
-      log(`Tunnel: a reply of ${ms(reply.replyMs)} is the slowest of this connection and longer than its handshake (${ms(state.handshakeMs)}); its deadline is now ${ms(reply.replyMs)}`);
+      logger?.info(`Tunnel: a reply of ${ms(reply.replyMs)} is the slowest of this connection and longer than its handshake (${ms(state.handshakeMs)}); its deadline is now ${ms(reply.replyMs)}`);
     }
     if (reply && state.hintPing) {
       state.hintPing = false;
-      log(`Tunnel: the server answers this proxy (reply ${ms(reply.replyMs)}, deadline ${ms(reply.deadlineMs)}); the viewer's hint did not find a dead tunnel`);
+      logger?.info(`Tunnel: the server answers this proxy (reply ${ms(reply.replyMs)}, deadline ${ms(reply.deadlineMs)}); the viewer's hint did not find a dead tunnel`);
     }
   }
 
@@ -589,7 +580,7 @@ export function createTunnelClient({
     const now = timing.now();
     if (line !== null && (lastIgnoredLineAt === null || now - lastIgnoredLineAt >= KEEPALIVE_INTERVAL_MS)) {
       lastIgnoredLineAt = now;
-      log(line);
+      logger?.info(line);
       return;
     }
     hintsStartedNothing += 1;
@@ -619,7 +610,7 @@ export function createTunnelClient({
     const basis = slowestReplyMs === null
       ? `the keepalive interval, no reply measured on this connection yet; handshake ${ms(handshakeMs)}`
       : `max(handshake ${ms(handshakeMs)}, slowest reply ${ms(slowestReplyMs)})`;
-    log(
+    logger?.warn(
       `Tunnel: no rtt-probe for ${ms(waitedMs)} (deadline ${ms(deadlineMs)} = ${basis}); `
       + `judging this connection dead${live ? ", it is the live one: connecting a replacement first" : ""}`
     );
@@ -676,6 +667,7 @@ export function createTunnelClient({
       disconnection = Promise.all([...connections].map(connection => {
         return new Promise(resolve => {
           connection.once("close", resolve);
+          if (connection.readyState === WebSocket.CONNECTING) cancelledHandshakes.add(connection);
           if (unanswered.has(connection)) {
             connection.terminate();
           } else {
@@ -757,7 +749,7 @@ export function createTunnelClient({
       lastHintPingAt = now;
       const earlier = hintsStartedNothing;
       hintsStartedNothing = 0;
-      log(`Tunnel: a viewer says the server does not list this proxy (session ${tag}); pinging now${earlier > 0 ? `, ${earlier} earlier hint(s) started nothing` : ""}`);
+      logger?.info(`Tunnel: a viewer says the server does not list this proxy (session ${tag}); pinging now${earlier > 0 ? `, ${earlier} earlier hint(s) started nothing` : ""}`);
       state.hintPing = sendPing(socket);
     }
   };

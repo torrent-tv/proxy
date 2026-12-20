@@ -61,7 +61,7 @@ function setup({ answers = {}, container, outputs = [], declared, now } = {}) {
     declaredTracks: declared ?? (() => [videoTrack, soundA, soundB]),
     known: () => fileContainer,
     outputs: () => outputs,
-    log: line => logs.push(line), warn: line => warns.push(line),
+    logger: { info: line => logs.push(line), warn: line => warns.push(line), error() {} },
     ...(now ? { now } : {})
   });
   return { resolution, asked, paramsSeen, logs, warns };
@@ -72,7 +72,7 @@ test("an interval past the grid is terminal and no port is called", async () => 
   const resolution = new EncodeInputResolution({
     paramsFor: async () => { called++; return {}; },
     sourceRanges: { tracksOf: async () => { called++; } }, selectTracks, readingInterval, trackFor,
-    declaredTracks: () => undefined, known: () => null, outputs: () => [], log: () => {}, warn: () => {}
+    declaredTracks: () => undefined, known: () => null, outputs: () => [], logger: { info() {}, warn() {}, error() {} }
   });
   assert.deepEqual(await resolution.resolve(makeOutput(), 0, 3), { kind: "terminal", reason: "output-interval-not-declared" });
   assert.equal(called, 0);
@@ -109,7 +109,7 @@ test("optional arguments leave the params bare", async () => {
 test("missing params are needs-source", async () => {
   const resolution = new EncodeInputResolution({
     paramsFor: async () => null, sourceRanges: {}, selectTracks, readingInterval, trackFor,
-    declaredTracks: () => undefined, known: () => null, outputs: () => [], log: () => {}, warn: () => {}
+    declaredTracks: () => undefined, known: () => null, outputs: () => [], logger: { info() {}, warn() {}, error() {} }
   });
   assert.deepEqual(await resolution.resolve(makeOutput(), 0, 1), { kind: "needs-source" });
 });

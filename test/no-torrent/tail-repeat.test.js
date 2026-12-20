@@ -12,6 +12,7 @@ import { WebTorrentTailRepeatAdapter } from "../../services/torrent/worker/WebTo
 import { DemandRegister } from "../../services/torrent/demand/DemandRegister.js";
 import { Urgency } from "../../services/torrent/demand/Urgency.js";
 import { SwarmSelection } from "../../services/torrent/download/SwarmSelection.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const BLOCK = Piece.BLOCK_LENGTH;
 const BLOCKS = 128;
@@ -64,7 +65,7 @@ function repeat(one, requiredPieces, options = {}) {
   const adapter = new WebTorrentTailRepeatAdapter(one);
   const subject = new TailRepeat({ adapter, requiredPieces, schedule: (work) => pending.push(work),
     wake: (work, ms) => { wakes.push({ work, ms }); return wakes.length; }, clear() {},
-    log: (line) => lines.push(line), ...options });
+    logger: recordingLogger((line) => lines.push(line)), ...options });
   return {
     subject, adapter, pending, wakes, lines,
     run() { while (pending.length) pending.shift()(); }
@@ -240,7 +241,7 @@ test("missing private APIs fall back to ordinary picking with one bounded diagno
   const lines = [];
   const adapter = new WebTorrentTailRepeatAdapter({ pieces: [{ _buffer: [], _chunks: 1 }], wires: [] });
   const state = new TailRepeat({ adapter, requiredPieces: () => [{ from: 0, to: 0 }],
-    schedule: (work) => work(), log: (line) => lines.push(line) });
+    schedule: (work) => work(), logger: recordingLogger((line) => lines.push(line)) });
   state.poke();
   state.poke();
   assert.deepEqual(lines, ["tail: bounded repeat unavailable; using WebTorrent's ordinary picker"]);

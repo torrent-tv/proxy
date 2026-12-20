@@ -12,6 +12,7 @@
  * missing file fails the checks one by one instead of failing the whole file.
  */
 
+import { recordingLogger } from "./logger.js";
 import { EventEmitter } from "node:events";
 
 const loaded = await import("../../../services/torrent/dial-queue.js").catch((error) => {
@@ -342,7 +343,7 @@ export function measured({ install = true, torrentOptions, measureOptions } = {}
   const lines = [];
   const torrent = fakeTorrent(torrentOptions);
   torrent.clock = clock;
-  const options = { log: (line) => lines.push(line), now: clock.now, ...measureOptions };
+  const options = { logger: recordingLogger((line) => lines.push(line)), now: clock.now, ...measureOptions };
   if (install) measureDialQueue(torrent, options);
   return { torrent, clock, lines, options };
 }

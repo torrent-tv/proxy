@@ -110,7 +110,7 @@ export class MachineBudget {
   /**
    * @param {object} params
    * @param {BudgetPolicy} [params.policy]
-   * @param {{ info: (line: string) => void, warn?: (line: string) => void }} [params.logger]
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    */
   constructor({ policy = {}, logger = null } = {}) {
     this.#policy = { kind: "adaptive", ...policy };

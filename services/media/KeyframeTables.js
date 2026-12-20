@@ -15,7 +15,7 @@ export class KeyframeTables {
   /** @type {((params: { sourceKey: string, fileIndex: number }) => Promise<object | null>) | null} */
   #readTable;
 
-  /** @type {{ info: Function, warn: Function }} */
+  /** @type {import("../../utils/logger.js").ProxyLogger} */
   #logger;
 
   /**
@@ -23,7 +23,7 @@ export class KeyframeTables {
    * @param {(params: { sourceKey: string, fileIndex: number }) => Promise<object | null>} [params.readTable] -
    *   Whatever can answer what this file's container states. The whole of this
    *   object's outside world.
-   * @param {{ info: Function, warn: Function }} [params.logger]
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    */
   constructor({ readTable = null, logger = defaultLogger } = {}) {
     this.#readTable = typeof readTable === "function" ? readTable : null;

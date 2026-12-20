@@ -57,7 +57,7 @@ class FakeChannel {
 
 /** A handler forwarding to `server`, with one open channel. */
 function openChannel(t, server) {
-  const handler = createDataChannelHandler({ proxyPort: server.port, onLog: () => {} });
+  const handler = createDataChannelHandler({ proxyPort: server.port });
   const channel = new FakeChannel("proxy");
   handler.handleChannel("loopback-peer", channel);
   t.after(() => channel.close());

@@ -183,8 +183,15 @@ field.
 
 ### Requirement: One logger shape and one loop-delay owner (#305)
 Components SHALL log through the `ProxyLogger` shape with a level per line,
-and main-thread loop delay SHALL be measured only by `utils/perf.js` with
-windows per consumer.
+and `utils/perf.js` SHALL create separate loop-delay windows for host load and
+the torrent worker. Data-channel response logs SHALL report transfer timing
+without sampling or resetting either loop-delay window. Tunnel, data-channel
+and WebRTC failures and uncaught worker errors SHALL use warning or error
+levels in console output.
+
+Both file log writers SHALL use the same rotation implementation. A proxy
+line that would exceed 1 GiB goes into the next file. A browser batch that
+reaches or exceeds 16 MiB stays together in the file rotated to `.1`.
 
 #### Scenario: Overlapping windows
 - **WHEN** two consumers read loop delay over overlapping intervals

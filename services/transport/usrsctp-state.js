@@ -50,7 +50,7 @@ const GDB_TIMEOUT_MS = 15_000;
  * apart tell the same story a hundred readings would.
  *
  * @param {Object} options
- * @param {(message: string) => void} options.log
+ * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {typeof spawn} [options.spawnProcess] - Seam for tests.
  * @param {number} [options.pid] - Defaults to this process's own pid.
  * @param {string} [options.scriptPath]
@@ -58,7 +58,7 @@ const GDB_TIMEOUT_MS = 15_000;
  * @returns {{ maybeRead: (reasonText: string) => boolean }}
  */
 export function createUsrsctpStateReader({
-  log,
+  logger,
   spawnProcess = spawn,
   pid = process.pid,
   scriptPath = SCTPSTATE_SCRIPT_PATH,
@@ -155,9 +155,9 @@ export function createUsrsctpStateReader({
       } finally {
         const lines = out.trim().length > 0 ? out.trim().split("\n") : [];
         if (lines.length > 0) {
-          log(`usrsctp state (${reasonText}): ${lines.join(" | ")}`);
+          logger?.info(`usrsctp state (${reasonText}): ${lines.join(" | ")}`);
         } else {
-          log(`usrsctp state (${reasonText}): no reading — ${err.trim() || "gdb produced no output"}`);
+          logger?.warn(`usrsctp state (${reasonText}): no reading — ${err.trim() || "gdb produced no output"}`);
         }
         state.running = false;
         // Same spacing rule as the packet witness: honour the cooldown even

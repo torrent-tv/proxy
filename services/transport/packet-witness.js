@@ -296,7 +296,7 @@ export async function pruneWitnessCaptures(dir, chooseRemovals, keep = WITNESS_C
     .filter((capture) => !doomed.includes(capture.name))
     .reduce((total, capture) => total + capture.bytes, 0);
   if (freed > 0 || captures.length > keep) {
-    logLine(
+    witnessLogger?.info(
       `packet witness: ${captures.length} capture(s) present, keeping the newest ${Math.min(keep, captures.length)}, ` +
       `removed ${doomed.length} (${(freed / 1024).toFixed(1)} KB), keeping ${(keptBytes / 1024).toFixed(1)} KB`
     );
@@ -343,7 +343,7 @@ export async function adoptOrphanRingFiles(dir) {
     }
   }
   if (adopted.length > 0) {
-    logLine(
+    witnessLogger?.info(
       `packet witness: ${adopted.length} ring file(s) survived the previous process and were kept ` +
       `as ${adopted.join(", ")} — whatever ended it is in them`
     );
@@ -355,15 +355,15 @@ export async function adoptOrphanRingFiles(dir) {
  * The logger handed to {@linkcode createPacketWitness}; module-level so the
  * pruner can speak without an options bag threaded everywhere.
  *
- * @type {(message: string) => void}
+ * @type {import("../../utils/logger.js").ProxyLogger | undefined}
  */
-let logLine = () => {};
+let witnessLogger;
 
 /**
  * Create the witness.
  *
  * @param {Object} options
- * @param {(message: string) => void} options.log - Log sink (the shared logger).
+ * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {string} [options.dir]   - Where captures go; empty means os.tmpdir().
  * @param {number} options.port    - The WebRTC UDP port to filter on.
  * @param {typeof spawn} [options.spawnProcess] - Seam for tests; defaults to node's spawn.
@@ -375,8 +375,8 @@ let logLine = () => {};
  *   releaseRing: () => void
  * }}
  */
-export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn, mayKeep = null, chooseRemovals = null }) {
-  logLine = typeof log === "function" ? log : logLine;
+export function createPacketWitness({ logger, dir = "", port, spawnProcess = spawn, mayKeep = null, chooseRemovals = null }) {
+  witnessLogger = logger ?? witnessLogger;
   const resolvedDir = typeof dir === "string" && dir.length > 0 ? dir : os.tmpdir();
 
   /** @type {{ running: boolean, lastStartedAt: number, availability: "unknown" | "yes" | "no" }} */
@@ -489,7 +489,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
       files: WITNESS_TAIL_FILES
     });
     capture.filePrefix = path.basename(prefix);
-    logLine(
+    witnessLogger?.info(
       `packet witness: capturing ${WITNESS_TAIL_SECONDS}s of udp port ${port} ↔ ${address} ` +
       `(session ${trigger.tag}, "${trigger.label}" queue ${trigger.queuedBytes}B wedged ` +
       `${Math.round(trigger.stuckForMs / 1000)}s; ${WITNESS_TAIL_SECONDS}s is three times ` +
@@ -505,7 +505,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
       try {
         child = spawnProcess("tcpdump", args, { stdio: "ignore" });
       } catch (error) {
-        logLine(`packet witness: could not start tcpdump: ${error?.message ?? error}`);
+        witnessLogger?.warn(`packet witness: could not start tcpdump: ${error?.message ?? error}`);
         resolve();
         return;
       }
@@ -530,11 +530,11 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
       };
       child.on("error", (error) => {
         state.availability = "no";
-        logLine(`packet witness: tcpdump failed to run: ${error?.message ?? error}`);
+        witnessLogger?.warn(`packet witness: tcpdump failed to run: ${error?.message ?? error}`);
         finish();
       });
       child.on("close", (code, signal) => {
-        logLine(
+        witnessLogger?.info(
           `packet witness: capture ended${signal ? ` (${signal})` : ` (exit ${code ?? "?"})`}`
         );
         finish();
@@ -561,9 +561,9 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
           capture.files.add(name);
         } catch { /* gone between listing and reading */ }
       }
-      logLine(`packet witness: wrote ${mine.length} file(s): ${mine.join(", ") || "none"}`);
+      witnessLogger?.info(`packet witness: wrote ${mine.length} file(s): ${mine.join(", ") || "none"}`);
     } catch {
-      logLine("packet witness: could not list the capture directory");
+      witnessLogger?.warn("packet witness: could not list the capture directory");
     }
   };
 
@@ -628,7 +628,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
           return;
         }
         if (state.availability === "no") {
-          logLine(
+          witnessLogger?.warn(
             "packet witness: unavailable — no tcpdump on this host; " +
             "the stuck-queue log lines remain the only evidence here"
           );
@@ -639,7 +639,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
         if (capture.cancelled) {
           return;
         }
-        logLine(
+        witnessLogger?.info(
           before.length > 0
             ? `packet witness: kept ${before.length} ring file(s) from before the wedge: ${before.join(", ")}`
             : "packet witness: no ring history to keep — the ring was not running"
@@ -736,7 +736,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
       }
     }
     if (capture.files.size > 0) {
-      logLine(`packet witness: removed ${capture.files.size} capture file(s) after recovery`);
+      witnessLogger?.info(`packet witness: removed ${capture.files.size} capture file(s) after recovery`);
     }
   };
 
@@ -848,7 +848,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
         child = spawnProcess("tcpdump", args, { stdio: "ignore" });
       } catch (error) {
         ring.failed = true;
-        logLine(`packet witness: the ring could not start: ${error?.message ?? error}`);
+        witnessLogger?.warn(`packet witness: the ring could not start: ${error?.message ?? error}`);
         return;
       }
       ring.child = child;
@@ -857,7 +857,7 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
         if (ring.child === child) {
           ring.child = null;
         }
-        logLine(`packet witness: the ring stopped: ${error?.message ?? error}`);
+        witnessLogger?.warn(`packet witness: the ring stopped: ${error?.message ?? error}`);
       });
       child.on("close", (code, signal) => {
         if (ring.child !== child) {
@@ -869,12 +869,12 @@ export function createPacketWitness({ log, dir = "", port, spawnProcess = spawn,
         // with tcpdump installed but without the capability to capture answers
         // `--version` happily and dies here, which would otherwise leave a
         // "ring recording" line in the log and no history behind it.
-        logLine(
+        witnessLogger?.warn(
           `packet witness: the ring ended on its own${signal ? ` (${signal})` : ` (exit ${code ?? "?"})`}` +
           `${ring.holders > 0 ? " while a viewer was still being served — no history is being kept" : ""}`
         );
       });
-      logLine(
+      witnessLogger?.info(
         `packet witness: ring recording udp port ${port}, ` +
         `${WITNESS_RING_FILES} × ${WITNESS_RING_FILE_MB} MB wrapping — ` +
         "the seconds before a freeze, kept in advance"

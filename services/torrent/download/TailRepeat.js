@@ -24,7 +24,7 @@ export class TailRepeat {
   #timerAt = Number.POSITIVE_INFINITY;
   #disposed = false;
   #unwatch;
-  #log;
+  #logger;
   #now;
   #reportedUnavailable = false;
 
@@ -35,16 +35,16 @@ export class TailRepeat {
    * @param {(work: () => void) => void} [params.schedule]
    * @param {(work: () => void, ms: number) => unknown} [params.wake]
    * @param {(handle: unknown) => void} [params.clear]
-   * @param {(line: string) => void} [params.log]
+   * @param {import("../../../utils/logger.js").ProxyLogger} [params.logger]
    * @param {() => number} [params.now]
    */
-  constructor({ requiredPieces, adapter, schedule = setImmediate, wake = setTimeout, clear = clearTimeout, log = null, now = Date.now }) {
+  constructor({ requiredPieces, adapter, schedule = setImmediate, wake = setTimeout, clear = clearTimeout, logger, now = Date.now }) {
     this.#requiredPieces = requiredPieces;
     this.#adapter = adapter;
     this.#schedule = schedule;
     this.#wake = wake;
     this.#clear = clear;
-    this.#log = log;
+    this.#logger = logger;
     this.#now = now;
     this.totals = { duplicated: 0, looks: 0, lateBlocks: 0 };
     try {
@@ -139,7 +139,7 @@ export class TailRepeat {
     }
 
     if (asked.length > 0) {
-      this.#log?.(`tail: asked a second peer for the last blocks of piece:blocks/missing ${asked.join(" ")}; ` +
+      this.#logger?.info(`tail: asked a second peer for the last blocks of piece:blocks/missing ${asked.join(" ")}; ` +
         `${this.totals.duplicated} block copies asked so far, ${this.totals.lateBlocks} block(s) arrived after their piece was complete`);
     }
     if (unplaced > 0) dueAt = Math.min(dueAt, now + WIRE_QUEUE_MS);
@@ -150,6 +150,6 @@ export class TailRepeat {
     if (this.#reportedUnavailable) return;
     this.#reportedUnavailable = true;
     this.#adapter.disable?.();
-    this.#log?.("tail: bounded repeat unavailable; using WebTorrent's ordinary picker");
+    this.#logger?.warn("tail: bounded repeat unavailable; using WebTorrent's ordinary picker");
   }
 }

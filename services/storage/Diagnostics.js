@@ -60,7 +60,7 @@ export class Diagnostics {
   /** The largest single artifact seen, which is the room one more of it needs. */
   #largestBytes = 0;
 
-  /** @type {{ info: Function, warn: Function }} */
+  /** @type {import("../../utils/logger.js").ProxyLogger | null} */
   #logger;
 
   /**
@@ -69,11 +69,11 @@ export class Diagnostics {
    *   Where each kind writes and how its files are told from anything else in
    *   the same directory — the state directory holds the proxy's own small
    *   files too, and they are not evidence.
-   * @param {{ info: Function, warn: Function }} [params.logger]
+   * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    */
   constructor({ kinds, logger = null }) {
     this.#kinds = Array.isArray(kinds) ? kinds : [];
-    this.#logger = logger ?? { info: () => {}, warn: () => {} };
+    this.#logger = logger;
   }
 
   /**
@@ -162,7 +162,7 @@ export class Diagnostics {
     // SAID, NEVER SWALLOWED. The evidence of this fault is not being kept, and
     // an investigation that finds nothing must be able to tell "it did not
     // happen" from "we had nowhere to put it".
-    this.#logger.warn(
+    this.#logger?.warn(
       `diagnostics: ${what} was NOT kept — the evidence already here weighs ` +
       `${megabytes(this.#heldBytes)} of the ${megabytes(this.#allowanceBytes)} this disk can spare, ` +
       `and this would have needed ${megabytes(wanted)} more. Nothing already recorded is removed ` +

@@ -25,6 +25,7 @@ import { predictWithReleasedDemand as predictPlaybackReadiness, withResourceFact
 import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 import { MB, copied, first, near, run, scene } from "./support/run-admission-scene.js";
 import { admission, pollForecast } from "./support/viewer-forecast.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const SOURCE = "film:0";
 const picture = { outputKey: "picture" };
@@ -47,7 +48,7 @@ async function copySplitOf({ sourceKey = "film", fileLength, common }) {
     heldRanges: async () => [[0, fileLength - 1]], openWholeFile: null,
     readRanges: (_source, ranges) => Promise.resolve(ranges.map(([start, end]) => Buffer.alloc(end - start + 1))),
     reviseBudget: async () => inputs.allow(10 * fileLength), capacity: () => null, openOf: () => null,
-    now: () => 0, log: () => {}, changed: () => {}, failed: (_output, error) => { throw error; } });
+    now: () => 0, logger: recordingLogger(), changed: () => {}, failed: (_output, error) => { throw error; } });
   assert.equal(inputs.take(picture, 0, 0), null, "preparation is never synchronous");
   for (let turn = 0; turn < 12; turn++) await setImmediate();
   inputs.take(picture, 0, 0)?.release();

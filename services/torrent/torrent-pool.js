@@ -1444,7 +1444,7 @@ export class TorrentPool {
     const outcome = withdrawClaim({
       index,
       files,
-      warn: (line) => logger.warn(`torrent-pool: ${line}`)
+      logger
     });
     if (outcome === "withdrawn") {
       this.#claimsWithdrawn += 1;
@@ -2004,7 +2004,12 @@ export class TorrentPool {
     const waitTracePieceStarts = new Map();
     tailRepeats.set(torrent, new TailRepeat({ adapter: new WebTorrentTailRepeatAdapter(torrent),
       requiredPieces: () => demandFor(torrent).selection.requiredPieces(),
-      log: (line) => logger.info(`download ${label()} ${line}`) }));
+      logger: {
+        info: line => logger.info(`download ${label()} ${line}`),
+        warn: line => logger.warn(`download ${label()} ${line}`),
+        error: line => logger.error(`download ${label()} ${line}`)
+      }
+    }));
     torrent.on("wire", (wire) => {
       // WebTorrent asks a wire for a block by calling `request` and states
       // nothing; a request the wire refuses (choked, closed) is not queued and
@@ -2266,7 +2271,7 @@ export class TorrentPool {
                 });
                 limitDialsToConnectionLimit(addedReplacement);
                 dropRemovedPeersFromQueue(addedReplacement);
-                measureDialQueue(addedReplacement, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
+                measureDialQueue(addedReplacement, { logger, viewerWaits: () => anyUnmetDemand() });
                 // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
                 limitReAddRounds(addedReplacement);
                 this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
@@ -2332,7 +2337,7 @@ export class TorrentPool {
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);
       // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).
-      measureDialQueue(added, { log: (line) => logger.info(line), viewerWaits: () => anyUnmetDemand() });
+      measureDialQueue(added, { logger, viewerWaits: () => anyUnmetDemand() });
       // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
       limitReAddRounds(added);
       // Attached to what `add` returns, NOT inside its callback. That callback

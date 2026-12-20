@@ -29,6 +29,7 @@ import {
   tokensOf,
   windowLines
 } from "./helpers/dial-queue-fakes.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const CHECK = { timeout: 10_000 };
 
@@ -267,7 +268,7 @@ test("a drain with a free slot records one dial: queue age is the clock at the t
 test("a drain held back at the connection limit records no dial and the head keeps its stamp", CHECK, () => {
   const { torrent, clock, lines } = measured({ install: false, torrentOptions: { maxConns: 2 } });
   pool.limitDialsToConnectionLimit(torrent);
-  measureDialQueue(torrent, { log: (line) => lines.push(line), now: clock.now });
+  measureDialQueue(torrent, { logger: recordingLogger((line) => lines.push(line)), now: clock.now });
   torrent._numConns = 2;
   clock.set(1000);
   torrent.addPeer("10.0.0.1:1", "tracker");
@@ -296,7 +297,7 @@ test("an empty queue, a missing queue and a destroyed head record no dial and do
   clock.set(10);
   dial(torrent); // WebTorrent 2.8.5 gives a destroyed head a connection too: no dial happened
   const none = fakeTorrent();
-  measureDialQueue(none, { log: (line) => lines.push(line), now: clock.now });
+  measureDialQueue(none, { logger: recordingLogger((line) => lines.push(line)), now: clock.now });
   none.destroyed = true;
   none._queue = null;
   assert.doesNotThrow(() => none._drain());

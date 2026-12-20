@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.66
+
+### Patch Changes
+
+- Report tunnel, data-channel and WebRTC failures and uncaught worker errors at warning or error level. Give host load and the torrent worker independent loop-delay windows, remove shared loop-delay readings from data-channel response logs, and use one rotation implementation for proxy and browser log files.
+
 ## 2.108.65
 
 ### Patch Changes

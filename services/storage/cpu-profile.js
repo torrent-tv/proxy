@@ -52,25 +52,25 @@ export async function profileThisThread(seconds) {
  * @param {object} params
  * @param {number} params.seconds - How long to profile; nothing happens unless positive.
  * @param {string} params.dir - Where to write the profile.
- * @param {(line: string) => void} params.log
+ * @param {import("../../utils/logger.js").ProxyLogger} params.logger
  * @param {(bytes: number) => boolean} [params.mayKeep] - Whether the storage budget lets it be kept.
  * @param {(seconds: number) => Promise<string | null>} [params.torrentThread] - The torrent thread's
  *   profile over the same seconds, as JSON text, or null when it could not be taken.
  * @returns {{ begin: () => void, active: () => boolean }}
  */
-export function startupCpuProfile({ seconds, dir, log, mayKeep = () => true, torrentThread = null }) {
+export function startupCpuProfile({ seconds, dir, logger, mayKeep = () => true, torrentThread = null }) {
   let begun = false;
   let running = 0;
   const wanted = Number.isFinite(seconds) && seconds > 0 && typeof dir === "string" && dir.length > 0;
   const keep = async (name, text) => {
     const bytes = Buffer.byteLength(text);
     if (!mayKeep(bytes)) {
-      log(`cpu profile: ${name} not kept, ${bytes} bytes refused by the storage budget`);
+      logger?.info(`cpu profile: ${name} not kept, ${bytes} bytes refused by the storage budget`);
       return;
     }
     const file = path.join(dir, `cpu-${name}-${new Date().toISOString().replace(/[:.]/g, "-")}.cpuprofile`);
     await writeFile(file, text);
-    log(`cpu profile: written to ${file} (${bytes} bytes)`);
+    logger?.info(`cpu profile: written to ${file} (${bytes} bytes)`);
   };
   const take = async (name, profile) => {
     running += 1;
@@ -78,7 +78,7 @@ export function startupCpuProfile({ seconds, dir, log, mayKeep = () => true, tor
       const text = await profile();
       if (text) await keep(name, text);
     } catch (error) {
-      log(`cpu profile: ${name} failed — ${error.message}`);
+      logger?.warn(`cpu profile: ${name} failed — ${error.message}`);
     } finally {
       running -= 1;
     }
@@ -87,7 +87,7 @@ export function startupCpuProfile({ seconds, dir, log, mayKeep = () => true, tor
     begin() {
       if (!wanted || begun) return;
       begun = true;
-      log(`cpu profile: the main thread${torrentThread ? " and the torrent thread are" : " is"} profiled for ${seconds}s from the first source opened`);
+      logger?.info(`cpu profile: the main thread${torrentThread ? " and the torrent thread are" : " is"} profiled for ${seconds}s from the first source opened`);
       void take("start", async () => JSON.stringify(await profileThisThread(seconds)));
       if (torrentThread) void take("torrent", () => torrentThread(seconds));
     },

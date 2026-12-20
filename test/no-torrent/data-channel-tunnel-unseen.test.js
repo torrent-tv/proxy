@@ -56,7 +56,7 @@ class FakeDataChannel {
 
 /** A handler that hands every hint to `onTunnelUnseen`, with one open channel under `sessionId`. */
 function openChannel(onTunnelUnseen, sessionId = "abcdefgh-session") {
-  const handler = createDataChannelHandler({ proxyPort: 9090, onLog: () => {}, onTunnelUnseen });
+  const handler = createDataChannelHandler({ proxyPort: 9090, onTunnelUnseen });
   const channel = new FakeDataChannel("proxy-control");
   handler.handleChannel(sessionId, channel);
   return { handler, channel };
@@ -100,7 +100,6 @@ test("a thousand hints from a thousand channels are all handed on, make no viewe
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
-    onLog: () => {},
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerPresent: (consumerId) => { present.push(consumerId); },
     onViewerGone: (consumerId, reason) => { gone.push({ consumerId, reason }); },
@@ -181,7 +180,6 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: route.address().port,
-    onLog: () => {},
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerPresent: (consumerId) => { present.push(consumerId); },
     onViewerGone: (consumerId, reason) => { gone.push({ consumerId, reason }); },

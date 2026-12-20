@@ -20,6 +20,7 @@ import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { settle, until } from "./helpers/wait.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 // A file of 400 bytes whose byte n is n % 251; a header of ten bytes at 0 and
 // a stretch of film of 300 bytes at 100.
@@ -112,7 +113,7 @@ test("an input being prepared for a start the plan does not place is withdrawn, 
   const lines = [];
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
     readRanges: () => new Promise(resolve => { settle = resolve; }), reviseBudget: async () => inputs.allow(100),
-    changed: () => changed++, failed: error => { throw error; }, log: line => lines.push(line) });
+    changed: () => changed++, failed: error => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
   inputs.take(output, 7, 7);
   await setImmediate();
   inputs.withdrawUnplaced(output, new Set([7]));
@@ -149,7 +150,7 @@ test("an input whose stretch is not all downloaded waits for the bytes instead o
     heldRanges: async () => downloaded,
     readRanges: async (_source, list) => list.map(([start, end]) => FILE.subarray(start, end + 1)),
     reviseBudget: async () => inputs.allow(1000), changed: () => {}, failed: error => { throw error; },
-    log: line => lines.push(line) });
+    logger: recordingLogger(line => lines.push(line)) });
   assert.equal(inputs.take(output, 0, 0), null);
   for (let turn = 0; turn < 5; turn++) await setImmediate();
   assert.ok(lines.some(line => line.includes("needs-bytes")), "it waits for the bytes");
@@ -223,7 +224,7 @@ function busyRig() {
       return new Promise(resolve => waiting.set(source.sourceKey, outcome => resolve(outcome === "refuse" ? null : buffers)));
     },
     reviseBudget: async () => inputs.allow(100 * MB), changed: () => {}, failed: (_output, error) => { throw error; },
-    now: () => clock.at, log: line => lines.push(line) });
+    now: () => clock.at, logger: recordingLogger(line => lines.push(line)) });
   const turns = async () => { for (let turn = 0; turn < 12; turn++) await setImmediate(); };
   /** The copy of the output starts at `at` (its header is read at once and the answer given). */
   const start = async (key, at) => {

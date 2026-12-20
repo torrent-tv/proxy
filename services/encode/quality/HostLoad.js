@@ -8,8 +8,8 @@
  */
 
 import os from "node:os";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import { logger } from "../../../utils/logger.js";
+import { loopDelayMonitor } from "../../../utils/perf.js";
 import { megabytesPerSecond } from "../../../utils/units.js";
 import { availableShareFrom } from "../available-share.js";
 import { encoderCpuBetween } from "./encoder-cpu.js";
@@ -83,7 +83,7 @@ export class HostLoad {
   /** The previous reading of the torrent thread's processor and the bytes downloaded. */
   #torrentSample = null;
   /** This thread's event-loop lateness, begun at the first machine reading. */
-  #mainLoop = null;
+  #mainLoop;
 
   /** A reading of the torrent thread is under way; it asks the worker, which may not answer. */
   #readingTorrent = false;
@@ -558,6 +558,12 @@ export class HostLoad {
     }
   }
 
+  /** Stop this host's loop-delay sampling at proxy shutdown. */
+  stopLoopDelayMonitor() {
+    this.#mainLoop?.close();
+    this.#mainLoop = null;
+  }
+
   /**
    * One reading of the machine, never beside another. The tick fires without
    * waiting for the previous one, and two readings in flight at once each stamp
@@ -676,13 +682,10 @@ export class HostLoad {
     // HOW LATE THIS THREAD'S LOOP RAN over the interval: every answer to FFmpeg
     // and every hand-over of a copy waits for it (torrent-tv/meta#178). Begun at
     // the first reading, so a check that never reads the machine starts no timer.
-    if (!this.#mainLoop) {
-      this.#mainLoop = monitorEventLoopDelay({ resolution: 20 });
-      this.#mainLoop.enable();
-    }
-    const late = this.#mainLoop.count > 0
-      ? ` loop p99=${Math.round(this.#mainLoop.percentile(99) / 1e6)}ms max=${Math.round(this.#mainLoop.max / 1e6)}ms` : "";
-    this.#mainLoop.reset();
+    if (this.#mainLoop === undefined) this.#mainLoop = loopDelayMonitor();
+    const loop = this.#mainLoop?.read();
+    const late = loop ? ` loop p99=${Math.round(loop.p99Ms)}ms max=${Math.round(loop.maxMs)}ms` : "";
+    this.#mainLoop?.reset();
     const asPercent = (value) => (value === null || value === undefined ? "n/a" : `${Math.round(value * 100)}%`);
     const free = Number.isFinite(share.systemShare) ? Math.max(0, 1 - share.systemShare) : null;
     logger.info(

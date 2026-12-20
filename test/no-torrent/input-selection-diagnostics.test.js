@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { recordingLogger } from "./helpers/logger.js";
 
 const output = { outputKey: "picture" };
 
@@ -22,7 +23,7 @@ function prepare({ allowance = 10_000, presentEnd = 999 } = {}) {
     },
     openOf: () => open,
     reviseBudget: async () => inputs.allow(allowance),
-    capacity: () => 20_000, now: () => clock, log: line => lines.push(line),
+    capacity: () => 20_000, now: () => clock, logger: recordingLogger(line => lines.push(line)),
     changed: () => {}, failed: (_output, error) => { throw error; }
   });
   return { inputs, resolutions, reads, heldReads: () => heldReads,

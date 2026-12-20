@@ -471,7 +471,7 @@ export function unaccountedBufferBytes(arrayBuffers, stores = []) {
  * Report memory on a timer until stopped.
  *
  * @param {Object} options
- * @param {(message: string) => void} options.log
+ * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {() => { name: string, residentBytes: number, budgetBytes: number }[]} [options.readStores]
  * @param {"process" | "thread"} [options.scope] - `thread` leaves out the
  *   process-wide figures, so the torrent worker can report its own isolate
@@ -507,7 +507,7 @@ export function unaccountedBufferBytes(arrayBuffers, stores = []) {
  * @returns {{ stop: () => void }}
  */
 export function startMemoryReport({
-  log,
+  logger,
   readStores,
   readExtra,
   scope = "process",
@@ -555,7 +555,7 @@ export function startMemoryReport({
       // that names what is holding the memory, and it is why it is bounded by
       // a floor, by a growth step and by how many are kept.
       v8.writeHeapSnapshot(snapPath);
-      log(`memory: wrote heap snapshot of the ${label || scope} to ${snapPath} (${mebibytes(watchedBytes)}, ${why})`);
+      logger?.info(`memory: wrote heap snapshot of the ${label || scope} to ${snapPath} (${mebibytes(watchedBytes)}, ${why})`);
     } catch {
       // silent-ok: no snapshot is worse than a snapshot, and much better than
       // ending the series that leads to the next one.
@@ -623,7 +623,7 @@ export function startMemoryReport({
           // silent-ok: missing handles leave the clause out, not the line.
         }
         if (scope === "thread") {
-          log(describeMemory({ scope, label, process: processMemory, stores, extra, v8: v8Figures, handles }));
+          logger?.info(describeMemory({ scope, label, process: processMemory, stores, extra, v8: v8Figures, handles }));
         } else {
           // Read only when the line is written. `smaps` is one entry per
           // mapping and a busy process has thousands; the rollup and
@@ -643,7 +643,7 @@ export function startMemoryReport({
             Math.abs(anonymousBytes - mappingsReadAt.anonymousBytes) >= changeBytes;
           const mappings = mappingsDue ? await readMappingSummary() : null;
           if (mappingsDue) mappingsReadAt = { at: now, anonymousBytes };
-          log(describeMemory({
+          logger?.info(describeMemory({
             scope,
             label,
             process: processMemory,
@@ -699,7 +699,7 @@ export function startMemoryReport({
       // line is, and at one reading a second an unconditional warning would be
       // a line a second for as long as the process stayed large.
       if (scope !== "thread" && anonymousBytes !== null && processMemory.rss > 800 * 1024 * 1024) {
-        log(`memory: high rss=${mebibytes(processMemory.rss)} anon=${mebibytes(anonymousBytes)} heap=${mebibytes(processMemory.heapUsed)} — watch for OOM`);
+        logger?.warn(`memory: high rss=${mebibytes(processMemory.rss)} anon=${mebibytes(anonymousBytes)} heap=${mebibytes(processMemory.heapUsed)} — watch for OOM`);
       }
     } catch {
       // silent-ok: a reading that fails is not worth ending the series over.

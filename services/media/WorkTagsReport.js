@@ -8,11 +8,11 @@ import { describeWorkTags } from "./ContainerOrchestrator.js";
 
 export class WorkTagsReport {
   #logged = new Set();
-  #log;
+  #logger;
 
-  /** @param {{ log: (line: string) => void }} ports */
-  constructor({ log }) {
-    this.#log = log;
+  /** @param {{ logger?: import("../../utils/logger.js").ProxyLogger }} ports */
+  constructor({ logger }) {
+    this.#logger = logger;
   }
 
   /**
@@ -24,7 +24,7 @@ export class WorkTagsReport {
     const key = `${sourceKey}:${fileIndex}`;
     if (result.kind !== "pending" && result.kind !== "needs-ranges" && !this.#logged.has(key)) {
       this.#logged.add(key);
-      this.#log(`container metadata "${label}": ${describeWorkTags(result)}`);
+      this.#logger?.info(`container metadata "${label}": ${describeWorkTags(result)}`);
     }
   }
 }

@@ -73,8 +73,8 @@ deadline.
   retries every 5 s, and the registry is never without a registered connection of this proxy
 
 #### Scenario: The replacement stays open but answers nothing
-- **WHEN** a connection was judged dead, the new connection is open and its proof sent, and it
-  gets no `rtt-probe` for longer than its own deadline (its handshake time)
+- **WHEN** a connection was judged dead, the new connection is open and its proof sent, and its
+  first ping gets no `rtt-probe` for one keepalive interval
 - **THEN** the new connection is judged dead by its own watch; as the live connection it is
   kept open while a further replacement is opened; every earlier dead connection stays open until
   an `rtt-probe` is read on the live connection
@@ -101,20 +101,37 @@ deadline.
 
 ### Requirement: The reply deadline is derived from what the connection measured
 
-The deadline of a connection SHALL be the larger of two measured times, both on
-the proxy's own monotonic clock: the handshake time of that connection (from the
-call that opened the WebSocket to its `open` event) and the longest time from a
-ping to its `rtt-probe` seen on that connection, counting only replies
-read before the verdict on their ping. No constant, factor or margin is added. The deadline
-SHALL start at the handshake time and SHALL be recomputed after every reply.
+A connection that has measured no reply SHALL have, for its first ping, the keepalive interval
+as deadline: the time after which the next ping falls due. The deadline of a connection that has
+measured at least one reply SHALL be the larger of two measured times, both on the proxy's own
+monotonic clock: the handshake time of that connection (from the call that opened the WebSocket
+to its `open` event) and the longest time from a ping to its `rtt-probe` seen on that connection,
+counting only replies read before the verdict on their ping. No constant, factor or margin is
+added; the keepalive interval is the existing period of the keepalive, not a new number. The
+deadline SHALL be recomputed after every reply and SHALL not fall once a reply is measured.
 
 #### Scenario: The first ping
 - **WHEN** a connection has measured no reply yet
-- **THEN** its deadline is its handshake time
+- **THEN** its deadline is the keepalive interval, not its handshake time
+
+#### Scenario: A first reply slower than the handshake
+- **WHEN** the first reply of a connection with a handshake time of 116 ms comes 235 ms after its
+  ping
+- **THEN** the connection is alive, nothing is replaced, no verdict and no late line is written,
+  and the first reply is measured
+
+#### Scenario: A first ping that is never answered
+- **WHEN** a connection's first ping has no `rtt-probe` once the keepalive interval has passed
+- **THEN** the connection is judged dead, once, and replaced as in "A tunnel connection that stops
+  answering is replaced"
 
 #### Scenario: A slower reply raises the deadline
 - **WHEN** a reply takes longer than the handshake time and arrives within the deadline
 - **THEN** the deadline becomes that reply time, and it never falls on that connection
+
+#### Scenario: The first measured reply sets the deadline of the next ping
+- **WHEN** the first reply of a connection has been measured
+- **THEN** the next ping's deadline is the larger of the handshake time and that reply time
 
 #### Scenario: A late reply is not learned from
 - **WHEN** a reply arrives after the connection was judged dead
@@ -122,7 +139,8 @@ SHALL start at the handshake time and SHALL be recomputed after every reply.
 
 #### Scenario: A new connection starts again
 - **WHEN** a replacement connection opens
-- **THEN** its deadline starts at its own handshake time, not at its predecessor's
+- **THEN** it has measured no reply, so its first ping has the keepalive interval as deadline, and
+  after its first reply its deadline starts from its own handshake time, not from its predecessor's
 
 ### Requirement: A viewer's hint starts a check and is never taken as a fact
 
@@ -134,15 +152,24 @@ unless a ping is unanswered (then it waits for that one) or the connection is no
 established or no live connection exists (then it does nothing but log). The
 client SHALL start at most one ping for hints in each keepalive interval, counted
 for the whole proxy; further hints in that interval start nothing and are counted.
-A connection is replaced only by the deadline of the first requirement, never by a hint.
+A connection is replaced only by the deadline of the first requirement, never by a hint. A hint
+never shortens a deadline: a hint-started ping on a connection that has measured no reply has the
+keepalive interval as deadline like any first ping.
 
 #### Scenario: A hint on a healthy tunnel
 - **WHEN** a viewer sends `tunnel-unseen` and the server answers the ping within the deadline
 - **THEN** nothing is replaced, and the log says the server answers this proxy
 
 #### Scenario: A hint on a dead tunnel
-- **WHEN** a viewer sends `tunnel-unseen` and the ping gets no reply within the deadline
-- **THEN** the connection is replaced as in "A tunnel connection that stops answering is replaced", without waiting for the next keepalive
+- **WHEN** a viewer sends `tunnel-unseen` and, on a connection that has measured a reply, the ping
+  gets no reply within the deadline
+- **THEN** the connection is replaced as in "A tunnel connection that stops answering is replaced",
+  without waiting for the next keepalive
+
+#### Scenario: A hint before the first reply
+- **WHEN** a viewer sends `tunnel-unseen` while the first ping of the connection is unanswered
+- **THEN** no second ping is sent, and the verdict of that first ping, at the keepalive interval,
+  decides
 
 #### Scenario: Many hints
 - **WHEN** many viewers, or one viewer many times, send `tunnel-unseen` in one keepalive interval
@@ -181,8 +208,11 @@ SHALL run for the replacement as for any new connection.
 
 Each of these SHALL be one log line of the proxy, written once at the edge it
 describes and never per ping: a connection judged dead (the time waited, the
-deadline, the handshake time, the slowest reply, and whether it is the live
-connection); the replacement opening and the dead connection terminated; a hint
+deadline and which bound it is (the keepalive interval for a connection with no measured reply, or
+the larger of the handshake and the slowest reply), the handshake time, the slowest reply, and
+whether it is the live connection); the first reply measured on a connection (its time and the
+handshake time); a reply that raises the deadline of a connection (its time and the handshake
+time); the replacement opening and the dead connection terminated; a hint
 received (with the session tag of the channel) and what it started; the outcome of
 a hint-started ping (reply time and deadline, or the verdict); the number of hints
 that started nothing since the previous line; a late reply after a verdict.
@@ -191,3 +221,11 @@ that started nothing since the previous line; a late reply after a verdict.
 - **WHEN** a tunnel is judged dead and replaced
 - **THEN** the log has, in order: the verdict line, the replacement connecting, the
   replacement connected, the dead connection terminated
+
+#### Scenario: A healthy connection
+- **WHEN** a connection answers a hundred pings, none slower than its handshake
+- **THEN** the log has one line about its replies: the first reply
+
+#### Scenario: A reply raises the deadline
+- **WHEN** a reply is slower than the handshake and than every earlier reply of its connection
+- **THEN** one line states that reply time and the new deadline

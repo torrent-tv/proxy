@@ -1,7 +1,9 @@
 /**
  * @file A viewer's hint that the server does not list this proxy starts a check
  * of the tunnel and is never taken as a fact (torrent-tv/meta#541, AC-6, AC-7 and
- * AC-9 of the proxy change `reconnect-dead-tunnel`).
+ * AC-9 of the proxy change `reconnect-dead-tunnel`; AC-20 of `bound-first-tunnel-reply`:
+ * a hint never shortens a deadline, so a first ping that no reply was measured for is
+ * judged at the keepalive interval, however it was started).
  *
  * `verify(tag)` is what the composition root hands the data-channel handler as
  * its `onTunnelUnseen` callback. It is checked through the public factory of the
@@ -38,7 +40,7 @@ async function connectedBench(t, options = {}) {
   return { bench, first: bench.accepted[0] };
 }
 
-test("a hint starts a ping at once, and an answer leaves the tunnel as it is", { timeout: BOUND }, async (t) => {
+test("a hint starts a ping at once, and an answer leaves the tunnel as it is; the first ping's outcome line names the interval as its deadline", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t, { replyMs: 12 });
 
   bench.client.verify("abcd1234");
@@ -50,27 +52,66 @@ test("a hint starts a ping at once, and an answer leaves the tunnel as it is", {
   assert.deepEqual(bench.linesMatching(HINT), ["Tunnel: a viewer says the server does not list this proxy (session abcd1234); pinging now"]);
   assert.deepEqual(
     bench.linesMatching(/^Tunnel: the server answers this proxy /),
-    ["Tunnel: the server answers this proxy (reply 12ms, deadline 40ms); the viewer's hint did not find a dead tunnel"]
+    [`Tunnel: the server answers this proxy (reply 12ms, deadline ${KEEPALIVE_MS}ms); the viewer's hint did not find a dead tunnel`]
   );
   assert.equal(bench.linesMatching(VERDICT).length, 0);
 });
 
-test("a hint that gets no answer replaces the tunnel after the deadline, before the next keepalive", { timeout: BOUND }, async (t) => {
+test("a hint on a connection that has measured a reply, with no answer, replaces the tunnel after its deadline, before the next keepalive", { timeout: BOUND }, async (t) => {
+  const { bench, first } = await connectedBench(t);
+  bench.clock.advance(KEEPALIVE_MS);
+  await bench.echoed(first, 1);
+  first.deaf = true;
+  bench.clock.advance(10_000);
+
+  bench.client.verify("abcd1234");
+  await bench.pinged(first, 2);
+  bench.clock.advance(40);
+  await bench.connected(2);
+  await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
+
+  assert.ok(bench.clock.now() < 40 + 2 * KEEPALIVE_MS, "the clock passed the next keepalive: the hint did not shorten the wait");
+  assert.equal(first.pings, 2, "the hint's ping, the second, was the one judged");
+  assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
+  assert.equal(bench.linesMatching(VERDICT).length, 1);
+  assert.match(bench.linesMatching(VERDICT)[0], /judging this connection dead, it is the live one: connecting a replacement first$/);
+});
+
+test("a hint that starts the first ping of a proxy without a key, with no answer, is judged one keepalive interval after the hint: the hint does not shorten the deadline", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   first.deaf = true;
   bench.clock.advance(10_000);
 
   bench.client.verify("abcd1234");
   await bench.pinged(first, 1);
-  bench.clock.advance(40);
+  bench.clock.advance(KEEPALIVE_MS - 1);
+  await bench.barrier(first);
+  assert.equal(bench.linesMatching(VERDICT).length, 0, "judged before the interval after the hint");
+  assert.equal(first.pings, 1, "the keepalive tick sent a second ping");
+  bench.clock.advance(1);
   await bench.connected(2);
   await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
 
-  assert.ok(bench.clock.now() < 40 + KEEPALIVE_MS, "the clock passed the first keepalive: the hint did not shorten the wait");
-  assert.equal(first.pings, 1, "a keepalive ping, not the hint's, was the one judged");
-  assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
   assert.equal(bench.linesMatching(VERDICT).length, 1);
-  assert.match(bench.linesMatching(VERDICT)[0], /judging this connection dead, it is the live one: connecting a replacement first$/);
+  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no rtt-probe for 30000ms \(deadline 30000ms = the keepalive interval, no reply measured on this connection yet; handshake 40ms\)/);
+  assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
+});
+
+test("a hint before the first reply of a proxy with a key joins the ping its proof started, and the verdict of that ping, at the interval, decides", { timeout: BOUND }, async (t) => {
+  const { bench, first } = await connectedBench(t, { keyed: true, silent: (index) => index === 0 });
+  await bench.pinged(first, 1);
+
+  bench.client.verify("abcd1234");
+  await bench.barrier(first);
+  assert.equal(first.pings, 1, "a second ping was sent");
+  assert.equal(bench.linesMatching(JOINED).length, 1, bench.lines.join("\n"));
+  bench.clock.advance(KEEPALIVE_MS - 1);
+  await bench.barrier(first);
+  assert.equal(bench.linesMatching(VERDICT).length, 0, "the hint shortened the deadline");
+  bench.clock.advance(1);
+  await bench.connected(2);
+
+  assert.equal(bench.linesMatching(VERDICT).length, 1);
 });
 
 test("hints alone never replace a tunnel that answers: five hint-started pings, one connection", { timeout: BOUND }, async (t) => {
@@ -151,7 +192,7 @@ test("the next hint-started ping logs how many hints started nothing since the p
   assert.match(lines[2], hintLine("s6"));
 });
 
-test("a hint while a ping waits starts no second ping and joins it: the verdict of the waiting ping decides", { timeout: BOUND }, async (t) => {
+test("a hint while a first ping waits starts no second ping and joins it: the verdict of the waiting ping, at the interval, decides", { timeout: BOUND }, async (t) => {
   const { bench, first } = await connectedBench(t);
   first.deaf = true;
   bench.clock.advance(KEEPALIVE_MS);
@@ -162,7 +203,10 @@ test("a hint while a ping waits starts no second ping and joins it: the verdict 
   assert.equal(first.pings, 1);
   assert.equal(bench.linesMatching(JOINED).length, 1, bench.lines.join("\n"));
 
-  bench.clock.advance(40);
+  bench.clock.advance(KEEPALIVE_MS - 1);
+  await bench.barrier(first);
+  assert.equal(bench.linesMatching(VERDICT).length, 0, "the hint shortened the deadline");
+  bench.clock.advance(1);
   await bench.connected(2);
   assert.equal(bench.linesMatching(VERDICT).length, 1);
 });
@@ -182,7 +226,7 @@ test("a hint while the live connection is judged dead and its replacement is not
   first.deaf = true;
   bench.clock.advance(KEEPALIVE_MS);
   await bench.pinged(first, 1);
-  bench.clock.advance(40);
+  bench.clock.advance(KEEPALIVE_MS);
   await bench.waitFor(() => bench.events.includes("refuse:1"), "the replacement to be refused");
   await bench.waitFor(() => bench.linesMatching(/while the previous one is still open/).length === 1, "the client to note that the refused connection ended");
 

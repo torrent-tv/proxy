@@ -11,16 +11,20 @@
  *
  * On one connection, on the monotonic clock handed in:
  *
- *     deadline = max(handshake time, slowest reply this connection showed)
+ *     no reply measured yet:  deadline = the keepalive interval
+ *     from the first reply:   deadline = max(handshake time, slowest reply)
  *
- * The handshake is the only measurement a connection has before its first ping,
- * and it is taken on the path the ping then uses (name resolution, TCP, TLS and
- * the HTTP upgrade: several round trips). Replies take over as the connection
- * shows its own worst case. There is no factor and no margin: a reply later than
- * everything this connection has shown while healthy is the evidence. The
- * deadline never falls on a connection, and a reply that comes after its verdict
- * is not learned from, so a dead tunnel cannot raise its own deadline. A
- * replacement connection has its own watch and starts from its own handshake.
+ * The handshake measures name resolution, TCP, TLS and the HTTP upgrade, not
+ * the time of a reply, so it does not bound the first reply: a first reply
+ * slower than the handshake is a measurement, not evidence of death. With no
+ * reply measured the only evidence is that a whole keepalive interval (the
+ * moment the next ping falls due) passed with no answer. From the first
+ * measured reply on, the connection shows its own worst case. There is no factor
+ * and no margin: a reply later than everything this connection has shown while
+ * healthy is the evidence. The deadline never falls after the first reply, and a
+ * reply that comes after its verdict is not learned from, so a dead tunnel
+ * cannot raise its own deadline. A replacement connection has its own watch and
+ * starts with no reply measured.
  *
  * ## The verdict
  *
@@ -60,6 +64,9 @@
  * @typedef {Object} ReplyDetails
  * @property {number} replyMs - From the ping to its reply.
  * @property {number} deadlineMs - The deadline the ping was sent under.
+ * @property {boolean} first - The first reply measured on this connection.
+ * @property {boolean} raisedDeadline
+ *   Longer than the handshake and than every earlier reply (equal does not raise).
  */
 
 /**
@@ -68,6 +75,8 @@
  * @param {Object} options
  * @param {number} options.handshakeMs
  *   From the call that opened the connection to its `open` event.
+ * @param {number} options.intervalMs
+ *   The keepalive interval: the deadline while no reply is measured.
  * @param {WatchTiming} options.timing
  * @param {(details: DeadDetails) => void} options.onDead
  *   Called once: a ping has had no reply for longer than the deadline.
@@ -82,7 +91,7 @@
  *   stop: () => void
  * }}
  */
-export function createReplyWatch({ handshakeMs, timing, onDead, onLate }) {
+export function createReplyWatch({ handshakeMs, intervalMs, timing, onDead, onLate }) {
   /** @type {number | null} */
   let slowestReplyMs = null;
   /** The outstanding ping: when it was sent, under which deadline, and its number. @type {{ sentAt: number, deadlineMs: number, number: number } | null} */
@@ -95,9 +104,12 @@ export function createReplyWatch({ handshakeMs, timing, onDead, onLate }) {
   let judged = false;
   let stopped = false;
 
-  /** The larger of the handshake and the slowest reply: the whole derivation. */
+  /** The interval until a reply is measured, then the larger of the handshake and the slowest reply. */
   function deadlineMs() {
-    return Math.max(handshakeMs, slowestReplyMs ?? 0);
+    if (slowestReplyMs === null) {
+      return intervalMs;
+    }
+    return Math.max(handshakeMs, slowestReplyMs);
   }
 
   function clearTimer() {
@@ -180,8 +192,10 @@ export function createReplyWatch({ handshakeMs, timing, onDead, onLate }) {
       const { sentAt, deadlineMs: pingDeadlineMs } = outstanding;
       const replyMs = timing.now() - sentAt;
       outstanding = null;
+      const first = slowestReplyMs === null;
+      const raisedDeadline = replyMs > Math.max(handshakeMs, slowestReplyMs ?? 0);
       slowestReplyMs = Math.max(slowestReplyMs ?? 0, replyMs);
-      return { replyMs, deadlineMs: pingDeadlineMs };
+      return { replyMs, deadlineMs: pingDeadlineMs, first, raisedDeadline };
     },
 
     deadlineMs,

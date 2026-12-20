@@ -19,7 +19,8 @@
  * A connection that stops answering is replaced. The server answers each
  * keepalive `ping` with an `rtt-probe` at once, and `ws` detects no dead peer of
  * its own, so a ping with no probe for longer than the connection's deadline
- * (`tunnel-liveness.js`, derived from what the connection measured) is the
+ * (`tunnel-liveness.js`: the keepalive interval while no reply is measured, then
+ * what the connection measured) is the
  * verdict that the connection is dead. The replacement opens first. A proxy
  * without a key terminates the dead connection once the replacement is open. A
  * proxy with a key sends a ping on the replacement as soon as its proof is sent,
@@ -211,7 +212,7 @@ export function createTunnelClient({
    * whether it was judged dead, and whether its outstanding ping was started by
    * a viewer's hint.
    *
-   * @type {Map<WebSocket, { watch: ReturnType<typeof createReplyWatch>, established: boolean, dead: boolean, hintPing: boolean }>}
+   * @type {Map<WebSocket, { handshakeMs: number, watch: ReturnType<typeof createReplyWatch>, established: boolean, dead: boolean, hintPing: boolean }>}
    */
   const liveness = new Map();
   /**
@@ -285,9 +286,12 @@ export function createTunnelClient({
 
     connection.addEventListener("open", () => {
       log("Tunnel connected.");
+      const handshakeMs = timing.now() - startedAt;
       const state = {
+        handshakeMs,
         watch: createReplyWatch({
-          handshakeMs: timing.now() - startedAt,
+          handshakeMs,
+          intervalMs: KEEPALIVE_INTERVAL_MS,
           timing,
           onDead: (details) => judgeDead(connection, details),
           onLate: (sinceVerdictMs, deadlineMs) => {
@@ -560,6 +564,12 @@ export function createTunnelClient({
   function noteReply(connection) {
     const state = liveness.get(connection);
     const reply = state?.watch.replyArrived();
+    if (reply?.first) {
+      log(`Tunnel: the first reply of this connection came ${ms(reply.replyMs)} after its ping (handshake ${ms(state.handshakeMs)})`);
+    }
+    if (reply?.raisedDeadline) {
+      log(`Tunnel: a reply of ${ms(reply.replyMs)} is the slowest of this connection and longer than its handshake (${ms(state.handshakeMs)}); its deadline is now ${ms(reply.replyMs)}`);
+    }
     if (reply && state.hintPing) {
       state.hintPing = false;
       log(`Tunnel: the server answers this proxy (reply ${ms(reply.replyMs)}, deadline ${ms(reply.deadlineMs)}); the viewer's hint did not find a dead tunnel`);
@@ -606,9 +616,11 @@ export function createTunnelClient({
       state.hintPing = false;
     }
     const live = connection === socket;
-    const slowest = slowestReplyMs === null ? "none" : ms(slowestReplyMs);
+    const basis = slowestReplyMs === null
+      ? `the keepalive interval, no reply measured on this connection yet; handshake ${ms(handshakeMs)}`
+      : `max(handshake ${ms(handshakeMs)}, slowest reply ${ms(slowestReplyMs)})`;
     log(
-      `Tunnel: no rtt-probe for ${ms(waitedMs)} (deadline ${ms(deadlineMs)} = max(handshake ${ms(handshakeMs)}, slowest reply ${slowest})); `
+      `Tunnel: no rtt-probe for ${ms(waitedMs)} (deadline ${ms(deadlineMs)} = ${basis}); `
       + `judging this connection dead${live ? ", it is the live one: connecting a replacement first" : ""}`
     );
     if (!live) {

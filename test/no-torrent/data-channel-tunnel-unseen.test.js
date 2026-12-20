@@ -64,7 +64,7 @@ function openChannel(onTunnelUnseen, sessionId = "abcdefgh-session") {
 
 const hint = JSON.stringify({ type: "tunnel-unseen" });
 
-test("a tunnel-unseen message calls the callback with the session tag and nothing else, and is answered by no message", { todo: "AC-6", timeout: BOUND }, (t) => {
+test("a tunnel-unseen message calls the callback with the session tag and nothing else, and is answered by no message", { timeout: BOUND }, (t) => {
   const calls = [];
   const { channel } = openChannel((...args) => { calls.push(args); });
   t.after(() => channel.close());
@@ -76,7 +76,7 @@ test("a tunnel-unseen message calls the callback with the session tag and nothin
   assert.deepEqual(channel.frames, []);
 });
 
-test("only a message whose type is exactly tunnel-unseen is a hint, whatever else it carries; every other message is ignored as before", { todo: "AC-7", timeout: BOUND }, (t) => {
+test("only a message whose type is exactly tunnel-unseen is a hint, whatever else it carries; every other message is ignored as before", { timeout: BOUND }, (t) => {
   const calls = [];
   const { channel } = openChannel((...args) => { calls.push(args); });
   t.after(() => channel.close());
@@ -94,7 +94,7 @@ test("only a message whose type is exactly tunnel-unseen is a hint, whatever els
   assert.deepEqual(channel.messages, []);
 });
 
-test("a thousand hints from a thousand channels are all handed on, make no viewer present or gone, and are answered by no message", { todo: "AC-7", timeout: BOUND }, () => {
+test("a thousand hints from a thousand channels are all handed on, make no viewer present or gone, and are answered by no message", { timeout: BOUND }, () => {
   const calls = [];
   const present = [];
   const gone = [];
@@ -124,7 +124,7 @@ test("a thousand hints from a thousand channels are all handed on, make no viewe
   assert.equal(channels.every((channel) => channel.messages.length === 0 && channel.frames.length === 0), true);
 });
 
-test("a viewer's hint on a data channel starts a ping on the tunnel at once, with the session tag in the log", { todo: "AC-6", timeout: BOUND }, async (t) => {
+test("a viewer's hint on a data channel starts a ping on the tunnel at once, with the session tag in the log", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, replyMs: 12 });
   bench.client.connect();
   await bench.connected(1);
@@ -143,7 +143,7 @@ test("a viewer's hint on a data channel starts a ping on the tunnel at once, wit
   );
 });
 
-test("a viewer's hint on a data channel that the server does not answer replaces the tunnel after the deadline, before the next keepalive", { todo: "AC-6", timeout: BOUND }, async (t) => {
+test("a viewer's hint on a data channel that the server does not answer replaces the tunnel after the deadline, before the next keepalive", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
@@ -163,7 +163,7 @@ test("a viewer's hint on a data channel that the server does not answer replaces
   assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
 });
 
-test("replacing the tunnel leaves an open data channel, its in-flight request and its viewer untouched", { todo: "AC-8", timeout: BOUND }, async (t) => {
+test("replacing the tunnel leaves an open data channel, its in-flight request and its viewer untouched", { timeout: BOUND }, async (t) => {
   // A synthetic local route that holds its response until the check has replaced the tunnel.
   let arrived;
   const requested = new Promise((resolve) => { arrived = resolve; });

@@ -73,7 +73,7 @@ const KEPT = /while the previous one is still open/;
 
 // The reply watch: the deadline.
 
-test("a connection that has measured no reply is judged at its handshake time, not a millisecond before", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a connection that has measured no reply is judged at its handshake time, not a millisecond before", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   assert.equal(watch.deadlineMs(), 40);
   assert.notEqual(watch.pingSent(), false);
@@ -84,7 +84,7 @@ test("a connection that has measured no reply is judged at its handshake time, n
   assert.equal(dead.length, 1);
 });
 
-test("a reply that arrives exactly at the deadline is alive", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a reply that arrives exactly at the deadline is alive", { timeout: BOUND }, async () => {
   const { watch, clock, dead, late } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   clock.advance(39);
@@ -97,7 +97,7 @@ test("a reply that arrives exactly at the deadline is alive", { todo: "AC-2", ti
   assert.equal(watch.deadlineMs(), 40);
 });
 
-test("a reply slower than the deadline but read before the verdict is alive and raises the deadline to its time", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a reply slower than the deadline but read before the verdict is alive and raises the deadline to its time", { timeout: BOUND }, async () => {
   const { watch, dead } = await watchRaisedTo(55);
 
   assert.equal(dead.length, 0);
@@ -105,7 +105,7 @@ test("a reply slower than the deadline but read before the verdict is alive and 
   assert.equal(watch.slowestReplyMs(), 55);
 });
 
-test("the raised deadline decides the next verdict: a missing reply is judged at 55 and not at 40", { todo: "AC-2", timeout: BOUND }, async () => {
+test("the raised deadline decides the next verdict: a missing reply is judged at 55 and not at 40", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await watchRaisedTo(55);
   assert.notEqual(watch.pingSent(), false);
 
@@ -115,7 +115,7 @@ test("the raised deadline decides the next verdict: a missing reply is judged at
   assert.equal(dead.length, 1);
 });
 
-test("a reply faster than the handshake leaves the deadline at the handshake time", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a reply faster than the handshake leaves the deadline at the handshake time", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   clock.advance(10);
@@ -127,7 +127,7 @@ test("a reply faster than the handshake leaves the deadline at the handshake tim
   assert.equal(dead.length, 0);
 });
 
-test("the deadline never falls on a connection: a fast reply after a slow one leaves it at the slow one", { todo: "AC-2", timeout: BOUND }, async () => {
+test("the deadline never falls on a connection: a fast reply after a slow one leaves it at the slow one", { timeout: BOUND }, async () => {
   const { watch, clock } = await watchRaisedTo(55);
   watch.pingSent();
   clock.advance(12);
@@ -137,7 +137,7 @@ test("the deadline never falls on a connection: a fast reply after a slow one le
   assert.equal(watch.slowestReplyMs(), 55);
 });
 
-test("a reply that arrives after the verdict is reported late and is not learned from", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a reply that arrives after the verdict is reported late and is not learned from", { timeout: BOUND }, async () => {
   const { watch, clock, dead, late } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   clock.advance(40);
@@ -152,7 +152,7 @@ test("a reply that arrives after the verdict is reported late and is not learned
   assert.equal(watch.slowestReplyMs(), slowestBefore);
 });
 
-test("a connection is judged dead once, however long it stays silent", { todo: "AC-5", timeout: BOUND }, async () => {
+test("a connection is judged dead once, however long it stays silent", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   clock.advance(40);
@@ -161,7 +161,7 @@ test("a connection is judged dead once, however long it stays silent", { todo: "
   assert.equal(dead.length, 1);
 });
 
-test("a handshake time of zero is a real deadline: no verdict before the ping is sent, one as soon as it is judged after", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a handshake time of zero is a real deadline: no verdict before the ping is sent, one as soon as it is judged after", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 0 });
   assert.equal(watch.deadlineMs(), 0);
   clock.advance(1_000);
@@ -172,7 +172,7 @@ test("a handshake time of zero is a real deadline: no verdict before the ping is
   assert.equal(dead.length, 1);
 });
 
-test("a replacement's watch starts from its own handshake time, not its predecessor's", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a replacement's watch starts from its own handshake time, not its predecessor's", { timeout: BOUND }, async () => {
   const slow = await watchRaisedTo(55);
   const replacement = await startWatch({ handshakeMs: 25 });
 
@@ -180,7 +180,7 @@ test("a replacement's watch starts from its own handshake time, not its predeces
   assert.equal(replacement.watch.deadlineMs(), 25);
 });
 
-test("one ping at a time: a second ping while one waits is refused and a reply makes the next possible", { todo: "AC-1", timeout: BOUND }, async () => {
+test("one ping at a time: a second ping while one waits is refused and a reply makes the next possible", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   assert.notEqual(watch.pingSent(), false);
   assert.equal(watch.pingSent(), false);
@@ -192,7 +192,7 @@ test("one ping at a time: a second ping while one waits is refused and a reply m
   assert.equal(dead.length, 0, "judged before the deadline of the ping sent after the reply");
 });
 
-test("a stopped watch leaves no timer and judges nothing", { todo: "AC-1", timeout: BOUND }, async () => {
+test("a stopped watch leaves no timer and judges nothing", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   watch.stop();
@@ -202,7 +202,7 @@ test("a stopped watch leaves no timer and judges nothing", { todo: "AC-1", timeo
   assert.equal(dead.length, 0);
 });
 
-test("a watch stopped before a ping judges no ping tried after it", { todo: "AC-1", timeout: BOUND }, async () => {
+test("a watch stopped before a ping judges no ping tried after it", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   watch.stop();
   watch.pingSent();
@@ -211,7 +211,7 @@ test("a watch stopped before a ping judges no ping tried after it", { todo: "AC-
   assert.equal(dead.length, 0);
 });
 
-test("a reply that no ping waits for is not learned from and not reported late", { todo: "AC-2", timeout: BOUND }, async () => {
+test("a reply that no ping waits for is not learned from and not reported late", { timeout: BOUND }, async () => {
   const { watch, clock, late } = await startWatch({ handshakeMs: 40 });
   const slowestBefore = watch.slowestReplyMs();
   clock.skip(500);
@@ -222,7 +222,7 @@ test("a reply that no ping waits for is not learned from and not reported late",
   assert.equal(late.length, 0);
 });
 
-test("a second reply after the late one is not reported late again", { todo: "AC-9", timeout: BOUND }, async () => {
+test("a second reply after the late one is not reported late again", { timeout: BOUND }, async () => {
   const { watch, clock, late } = await startWatch({ handshakeMs: 40 });
   watch.pingSent();
   clock.advance(40);
@@ -236,7 +236,7 @@ test("a second reply after the late one is not reported late again", { todo: "AC
 
 // The reply watch: the verdict is taken after what was already received was read.
 
-test("the verdict is not taken inside the timer: it waits for the deferred check", { todo: "AC-3", timeout: BOUND }, async () => {
+test("the verdict is not taken inside the timer: it waits for the deferred check", { timeout: BOUND }, async () => {
   const { watch, clock, dead } = await startWatch({ handshakeMs: 40 });
   clock.hold();
   watch.pingSent();
@@ -247,7 +247,7 @@ test("the verdict is not taken inside the timer: it waits for the deferred check
   assert.equal(dead.length, 1);
 });
 
-test("a reply read after the timer fired and before the deferred check is alive", { todo: "AC-3", timeout: BOUND }, async () => {
+test("a reply read after the timer fired and before the deferred check is alive", { timeout: BOUND }, async () => {
   const { watch, clock, dead, late } = await startWatch({ handshakeMs: 40 });
   clock.hold();
   watch.pingSent();
@@ -261,7 +261,7 @@ test("a reply read after the timer fired and before the deferred check is alive"
 
 // The tunnel client: the verdict and the replacement.
 
-test("a live connection whose ping gets no reply is replaced: the new connection opens first, the unanswered one is terminated after it", { todo: "AC-1", timeout: BOUND }, async (t) => {
+test("a live connection whose ping gets no reply is replaced: the new connection opens first, the unanswered one is terminated after it", { timeout: BOUND }, async (t) => {
   let connects = 0;
   const bench = await startBench(t, { handshakeMs: 40, client: { onConnect: () => { connects += 1; } } });
   bench.client.connect();
@@ -288,7 +288,7 @@ test("a live connection whose ping gets no reply is replaced: the new connection
   );
 });
 
-test("the verdict line names the time waited, the deadline, the handshake, the slowest reply and that the connection is the live one", { todo: "AC-9", timeout: BOUND }, async (t) => {
+test("the verdict line names the time waited, the deadline, the handshake, the slowest reply and that the connection is the live one", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, replyMs: 25 });
   bench.client.connect();
   await bench.connected(1);
@@ -308,7 +308,7 @@ test("the verdict line names the time waited, the deadline, the handshake, the s
   );
 });
 
-test("a tunnel that answers every ping is never replaced", { todo: "AC-1", timeout: BOUND }, async (t) => {
+test("a tunnel that answers every ping is never replaced", { timeout: BOUND }, async (t) => {
   let connects = 0;
   const bench = await startBench(t, { handshakeMs: 40, client: { onConnect: () => { connects += 1; } } });
   bench.client.connect();
@@ -325,7 +325,7 @@ test("a tunnel that answers every ping is never replaced", { todo: "AC-1", timeo
   assert.equal(connects, 1);
 });
 
-test("a hundred answered pings write no verdict, replacement, hint or late line", { todo: "AC-9", timeout: BOUND }, async (t) => {
+test("a hundred answered pings write no verdict, replacement, hint or late line", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
@@ -341,7 +341,7 @@ test("a hundred answered pings write no verdict, replacement, hint or late line"
 
 // The tunnel client: the derived deadline.
 
-test("an unanswered ping is judged at the connection's handshake time, measured from the open call to the open event", { todo: "AC-2", timeout: BOUND }, async (t) => {
+test("an unanswered ping is judged at the connection's handshake time, measured from the open call to the open event", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
@@ -360,7 +360,7 @@ test("an unanswered ping is judged at the connection's handshake time, measured 
   assert.equal(bench.linesMatching(CONNECTING).length, 2);
 });
 
-test("a reply that arrives exactly at the deadline leaves the connection alive", { todo: "AC-2", timeout: BOUND }, async (t) => {
+test("a reply that arrives exactly at the deadline leaves the connection alive", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, autoAnswer: false });
   bench.client.connect();
   await bench.connected(1);
@@ -378,7 +378,7 @@ test("a reply that arrives exactly at the deadline leaves the connection alive",
   assert.equal(bench.linesMatching(CONNECTING).length, 1);
 });
 
-test("the deadline is the larger of the handshake and the slowest reply the connection showed", { todo: "AC-2", timeout: BOUND }, async (t) => {
+test("the deadline is the larger of the handshake and the slowest reply the connection showed", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, replyMs: 25 });
   bench.client.connect();
   await bench.connected(1);
@@ -397,7 +397,7 @@ test("the deadline is the larger of the handshake and the slowest reply the conn
   assert.match(bench.linesMatching(VERDICT)[0], /\(deadline 40ms = max\(handshake 40ms, slowest reply 25ms\)\)/);
 });
 
-test("a replacement's deadline starts from its own handshake time", { todo: "AC-2", timeout: BOUND }, async (t) => {
+test("a replacement's deadline starts from its own handshake time", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25 });
   bench.client.connect();
   await bench.connected(1);
@@ -422,7 +422,7 @@ test("a replacement's deadline starts from its own handshake time", { todo: "AC-
 
 // The tunnel client: the verdict is taken after what was already received was read.
 
-test("a reply received when the deadline timer fires is read before the verdict: the connection is alive", { todo: "AC-3", timeout: BOUND }, async (t) => {
+test("a reply received when the deadline timer fires is read before the verdict: the connection is alive", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, autoAnswer: false });
   bench.client.connect();
   await bench.connected(1);
@@ -441,7 +441,7 @@ test("a reply received when the deadline timer fires is read before the verdict:
   assert.equal(bench.linesMatching(CONNECTING).length, 1);
 });
 
-test("with nothing received when the deadline timer fires the deferred verdict finds the connection dead", { todo: "AC-3", timeout: BOUND }, async (t) => {
+test("with nothing received when the deadline timer fires the deferred verdict finds the connection dead", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, autoAnswer: false });
   bench.client.connect();
   await bench.connected(1);
@@ -460,7 +460,7 @@ test("with nothing received when the deadline timer fires the deferred verdict f
 
 // The tunnel client: a connection that is not established.
 
-test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then both as usual", { todo: "AC-4", timeout: BOUND }, async (t) => {
+test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then both as usual", { timeout: BOUND }, async (t) => {
   const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
   const bench = await startBench(t, { handshakeMs: 40, client: { identity } });
   bench.client.connect();
@@ -484,7 +484,7 @@ test("a keyed proxy sends no ping and takes no verdict until its proof has been 
 
 // The tunnel client: the replacement is seamless and recoverable.
 
-test("a replacement of an unanswered connection leaves the registry without a registered connection at no moment", { todo: "AC-5", timeout: BOUND }, async (t) => {
+test("a replacement of an unanswered connection leaves the registry without a registered connection at no moment", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, supersede: true });
   bench.client.connect();
   await bench.connected(1);
@@ -501,7 +501,7 @@ test("a replacement of an unanswered connection leaves the registry without a re
   assert.equal(bench.registered(), 1);
 });
 
-test("an unanswered connection that is not the live one is terminated and no connection is opened for it", { todo: "AC-5", timeout: BOUND }, async (t) => {
+test("an unanswered connection that is not the live one is terminated and no connection is opened for it", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25 });
   bench.client.connect();
   await bench.connected(1);
@@ -524,7 +524,7 @@ test("an unanswered connection that is not the live one is terminated and no con
   assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no rtt-probe for 40ms \(deadline 40ms = max\(handshake 40ms, slowest reply [^)]*\)\); judging this connection dead$/);
 });
 
-test("when the replacement cannot open the dead connection is kept, retried every 5 s, judged once, and terminated when a retry opens", { todo: "AC-5", timeout: BOUND }, async (t) => {
+test("when the replacement cannot open the dead connection is kept, retried every 5 s, judged once, and terminated when a retry opens", { timeout: BOUND }, async (t) => {
   // The client's reconnect delay is a global timer, moved here; the keepalive and the watch are on the injected clock.
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const bench = await startBench(t, { handshakeMs: 40, refuse: (attempt) => attempt === 1 || attempt === 2 });
@@ -561,7 +561,7 @@ test("when the replacement cannot open the dead connection is kept, retried ever
 
 // The tunnel client: a late reply.
 
-test("a reply that comes after the verdict is logged as late and the dead connection keeps its deadline", { todo: "AC-9", timeout: BOUND }, async (t) => {
+test("a reply that comes after the verdict is logged as late and the dead connection keeps its deadline", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, refuse: (attempt) => attempt >= 1 });
   bench.client.connect();
   await bench.connected(1);
@@ -579,7 +579,7 @@ test("a reply that comes after the verdict is logged as late and the dead connec
   assert.equal(bench.linesMatching(/^Tunnel: the reply came \d+(\.\d+)?ms after its verdict \(deadline was 40ms\); the verdict was late$/).length, 1, bench.lines.join("\n"));
 });
 
-test("a dead connection that answers late is not pinged again and not judged a second time", { todo: "AC-5", timeout: BOUND }, async (t) => {
+test("a dead connection that answers late is not pinged again and not judged a second time", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, refuse: (attempt) => attempt >= 1 });
   bench.client.connect();
   await bench.connected(1);
@@ -600,7 +600,7 @@ test("a dead connection that answers late is not pinged again and not judged a s
   assert.equal(bench.linesMatching(VERDICT).length, 1, "more than one verdict for one connection");
 });
 
-test("a connection that closes while its ping waits is never judged", { todo: "AC-1", timeout: BOUND }, async (t) => {
+test("a connection that closes while its ping waits is never judged", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);

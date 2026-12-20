@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.29
+
+### Patch Changes
+
+- The OpenSpec change that removes the proxy display name is archived and its requirement is part of the main specs.
+
 ## 2.108.28
 
 ### Patch Changes

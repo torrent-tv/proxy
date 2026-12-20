@@ -41,7 +41,7 @@ Lines are those of the checkout this change was written against (found with
       (`--name` is rejected as unknown; no `clientName`, `x-proxy-name` or
       `--name` in `bin/cli.js`, `services/transport/tunnel-client.js` and
       `README.md`).
-- [ ] 8. After the release of the server change: release the proxy (and the
+- [x] 8. After the release of the server change: release the proxy (and the
       add-on that carries it).
 
 ## Test plan

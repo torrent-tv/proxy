@@ -14,6 +14,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { fakeTiming } from "./helpers/tunnel-bench.js";
 import { until as untilWithin } from "./helpers/wait.js";
 
 /** A bound short enough that a missing behaviour fails the test quickly. */
@@ -84,6 +85,9 @@ function startClient(t, server, options = {}) {
     token: "t",
     onLog: (line) => lines.push(line),
     connectionLifetimeMs: 60_000,
+    // This fake server answers no ping, which the real one does: a clock no check moves keeps the ping the
+    // client sends after its proof from being judged unanswered while the check reads what was sent.
+    timing: fakeTiming(),
     ...options
   });
   t.after(async () => {

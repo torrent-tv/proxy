@@ -65,6 +65,24 @@ function inOrder(lines, patterns) {
   return found;
 }
 
+/**
+ * The first connection (silent, listed by the registry) has a ping that goes
+ * unanswered and its deadline passes; the replacement is open. A viewer's hint
+ * starts the ping now: on a proxy that pings at once after its proof it joins
+ * that ping, on one that waits for its keepalive it starts the ping, so every
+ * check reaches the same state whichever way the first ping is sent.
+ *
+ * @param {Awaited<ReturnType<typeof startBench>>} bench
+ */
+async function judgeFirstDead(bench) {
+  const [first] = bench.accepted;
+  bench.client.verify("ping-now");
+  await bench.pinged(first, 1);
+  bench.clock.advance(40);
+  await bench.connected(2);
+  return bench.accepted[1];
+}
+
 const VERDICT = /^Tunnel: no rtt-probe for /;
 const CONNECTING = /^Connecting tunnel to /;
 const CONNECTED = /^Tunnel connected\.$/;
@@ -309,33 +327,161 @@ test("the terminated dead connection is announced by the line that names the est
   );
 });
 
-test("the dead connection of a keyed proxy stays open until the replacement's proof has been sent, and is terminated at that moment", { timeout: BOUND }, async (t) => {
-  const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
-  const bench = await startBench(t, { handshakeMs: 40, client: { identity } });
+test("the terminated dead connection of a keyed proxy is announced by the line that names the replacement's answered ping", { timeout: BOUND, todo: "AC-9" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  await judgeFirstDead(bench);
+  await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
+
+  assert.deepEqual(
+    bench.linesMatching(/^Tunnel: the unanswered connection is terminated/),
+    ["Tunnel: the unanswered connection is terminated; the replacement answered a ping (registered)"]
+  );
+});
+
+test("the dead connection of a keyed proxy stays open when the replacement's proof is sent and is terminated when the replacement's first rtt-probe is read", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, autoChallenge: false, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
   const [first] = bench.accepted;
   bench.challenge(first);
-  await bench.waitFor(() => first.received.some((message) => message.type === "identity-proof"), "the identity proof on the first connection");
-  first.deaf = true;
-  bench.clock.advance(KEEPALIVE_MS);
-  await bench.pinged(first, 1);
-  bench.clock.advance(40);
-  await bench.connected(2);
-  const [, second] = bench.accepted;
+  await bench.listed(first);
+  // The replacement's proof and the ping behind it are still on their way to the server.
+  bench.registry.holdProofs = true;
+  const second = await judgeFirstDead(bench);
 
   // The replacement is open and has sent no proof: the server does not list it yet.
   await bench.barrier(second);
   assert.equal(second.received.some((message) => message.type === "identity-proof"), false);
   assert.equal(first.closed, false, "the dead connection was terminated before the replacement's proof was sent");
-  assert.deepEqual(bench.events, ["accept:0", "accept:1"]);
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1"]);
 
+  // The proof is sent and the server has not processed it: a ping on the replacement would not be answered yet.
   bench.challenge(second);
-  await bench.waitFor(() => second.received.some((message) => message.type === "identity-proof"), "the identity proof on the replacement");
-  await bench.waitFor(() => first.closed, "the dead connection to be terminated once the proof was sent");
+  await bench.proved(second);
+  await bench.barrier(second);
+  assert.equal(first.closed, false, "the dead connection was terminated when the proof was sent, before the server answered on the replacement");
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1"]);
+
+  // The server lists the replacement and answers the ping: the first rtt-probe ends the dead connection.
+  bench.release(second);
+  await bench.echoed(second, 1);
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first rtt-probe of the replacement");
 
   assert.equal(first.closeCode, 1006);
-  assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
+});
+
+test("a keyed replacement whose proof the server processes late leaves the registry without a registered connection at no moment", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  bench.registry.holdProofs = true;
+  const second = await judgeFirstDead(bench);
+  await bench.proved(second);
+  await bench.barrier(second);
+
+  bench.release(second);
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated");
+
+  assert.equal(bench.registry.everEmpty, false, "the registry was left without a registered connection of this proxy");
+  assert.equal(bench.registered(), 1);
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
+});
+
+test("when the replacement's proof is refused the dead connection is kept and carries the tunnel again, and ends only when a retry has answered a ping", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  // The client's reconnect delay is a global timer, moved here; the keepalive and the watch are on the injected clock.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bench = await startBench(t, {
+    handshakeMs: 40, keyed: true, silent: (index) => index === 0, refuseProof: (index) => index === 1
+  });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  await judgeFirstDead(bench);
+
+  await bench.waitFor(() => bench.events.includes("close:1:1008"), "the replacement to be closed for its refused proof");
+  assert.equal(first.closed, false, "the dead connection was terminated although the replacement's proof was refused");
+  assert.equal(bench.registry.everEmpty, false);
+  await bench.waitFor(() => bench.linesMatching(KEPT).length === 1, "the client to note that the refused connection ended");
+  bench.client.sendEndpoint({ externalIp: "203.0.113.5", externalPort: 4000, protocol: "udp" });
+  await bench.waitFor(() => first.received.some((message) => message.type === "proxy-endpoint"), "the dead connection to carry the tunnel again");
+
+  t.mock.timers.tick(4_999);
+  await bench.barrier(first);
+  assert.equal(bench.registry.attempts, 2, "a retry came before the reconnect delay");
+  t.mock.timers.tick(1);
+  await bench.connected(3);
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the retry's first rtt-probe");
+
+  assert.equal(first.closeCode, 1006);
+  assert.equal(bench.registry.everEmpty, false);
+  assert.deepEqual(bench.events, [
+    "accept:0", "register:0", "accept:1", "refuse-proof:1", "close:1:1008", "accept:2", "register:2", "close:0:1006"
+  ]);
+});
+
+test("a replacement that stays open and silent is judged dead by its own watch and replaced again; the earlier dead connections end with the first probe on a later one", { timeout: BOUND, todo: "AC-1, AC-5" }, async (t) => {
+  const bench = await startBench(t, {
+    handshakeMs: (attempt) => [40, 25, 40][attempt] ?? 40, keyed: true, silent: (index) => index <= 1
+  });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  const second = await judgeFirstDead(bench);
+  await bench.listed(second);
+  await bench.barrier(second);
+  assert.equal(first.closed, false, "the dead connection was terminated although the replacement answered nothing");
+
+  // The replacement was proved and registered and says nothing: its own deadline is its own handshake time.
+  await bench.pinged(second, 1);
+  bench.registry.holdProofs = true;
+  bench.clock.advance(25);
+  await bench.connected(3);
+  const third = bench.accepted[2];
+  await bench.proved(third);
+  await bench.barrier(third);
+  assert.equal(bench.linesMatching(VERDICT).length, 2);
+  assert.match(bench.linesMatching(VERDICT)[1], /^Tunnel: no rtt-probe for 25ms \(deadline 25ms = max\(handshake 25ms, slowest reply none\)\); judging this connection dead, it is the live one: connecting a replacement first$/);
+  assert.equal(first.closed, false, "the first dead connection ended before any later connection answered");
+  assert.equal(second.closed, false, "the silent replacement ended before any later connection answered");
+
+  bench.release(third);
+  await bench.waitFor(() => first.closed && second.closed, "both dead connections to be terminated by the probe on the third connection");
+
+  assert.deepEqual(bench.events.slice(0, 6), ["accept:0", "register:0", "accept:1", "register:1", "accept:2", "register:2"]);
+  assert.deepEqual(bench.events.slice(6).sort(), ["close:0:1006", "close:1:1006"]);
+});
+
+test("an rtt-probe read on a connection judged dead terminates nothing while the replacement has not answered", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  await bench.listed(first);
+  bench.registry.holdProofs = true;
+  const second = await judgeFirstDead(bench);
+  await bench.proved(second);
+  await bench.barrier(second);
+  assert.equal(first.closed, false, "the dead connection was terminated when the replacement's proof was sent");
+
+  bench.clock.skip(60);
+  bench.probe(first);
+  await bench.echoed(first, 1);
+  await bench.barrier(second);
+  assert.equal(first.closed, false, "the probe of a dead connection terminated it");
+  assert.equal(bench.linesMatching(TERMINATED).length, 0);
+
+  bench.release(second);
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first rtt-probe of the replacement");
+  assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
 });
 
 test("the verdict line names the time waited, the deadline, the handshake, the slowest reply and that the connection is the live one", { timeout: BOUND }, async (t) => {
@@ -537,13 +683,11 @@ test("a reply read after the timer fired and before the deferred verdict is lear
 
 // The tunnel client: a connection that is not established.
 
-test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then both as usual", { timeout: BOUND }, async (t) => {
-  const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
-  const bench = await startBench(t, { handshakeMs: 40, client: { identity } });
+test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then pings at once and takes verdicts as usual", { timeout: BOUND, todo: "AC-4" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, keyed: true, autoChallenge: false, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
   const [first] = bench.accepted;
-  first.deaf = true;
 
   bench.clock.advance(3 * KEEPALIVE_MS);
   await bench.barrier(first);
@@ -551,8 +695,8 @@ test("a keyed proxy sends no ping and takes no verdict until its proof has been 
   assert.equal(bench.linesMatching(VERDICT).length, 0);
 
   bench.challenge(first);
-  await bench.waitFor(() => first.received.some((message) => message.type === "identity-proof"), "the identity proof");
-  bench.clock.advance(KEEPALIVE_MS);
+  await bench.proved(first);
+  // No clock moves between the proof and the ping: it is not the keepalive's.
   await bench.pinged(first, 1);
   bench.clock.advance(40);
 
@@ -654,7 +798,7 @@ test("disconnecting while a dead connection awaits its replacement terminates it
 
   first.socket.resume();
   await bench.waitFor(() => first.closed, "the registry to see the dead connection end");
-  assert.equal(first.closeCode, 1006, "closed with a handshake, not terminated");
+  assert.equal(first.closeCode, 1006, "terminated (no closing handshake), not closed");
 });
 
 // The tunnel client: a late reply.

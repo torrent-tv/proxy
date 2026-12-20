@@ -110,12 +110,30 @@ export function fakeTiming() {
  * - `refuse(attempt)`: true turns the upgrade away with 503;
  * - `autoAnswer`: answer each `ping` with `rtt-probe` (a connection with `deaf`
  *   set is never answered); `replyMs` is the fake time a reply takes;
- * - `supersede`: a new connection closes the previous one, as the real server
- *   does (`everEmpty` then says whether the registry was ever left with none).
+ * - `supersede`: a new registration closes the previous connection, as the real
+ *   server does (`everEmpty` then says whether the registry was ever left with none).
+ *
+ * A keyed registry (`keyed`) is the real server's behaviour for a proxy with a
+ * key (server `routes/ws/proxy-tunnel/get.js:96-140`, `services/proxy-tunnel-server.js:196-199, 280`):
+ * - the client gets an identity (unless `client.identity` is given);
+ * - a connection is registered only after its `identity-proof` was processed,
+ *   and every message before it is discarded; an unkeyed registry registers at
+ *   the upgrade;
+ * - a `ping` is answered with `rtt-probe` only on a registered connection;
+ * - `autoChallenge` (default: the value of `keyed`) sends the `identity-challenge`
+ *   at the upgrade; with false the check sends it with `challenge`;
+ * - `refuseProof(index)`: true closes that connection with code 1008 when its
+ *   proof is processed (a proof the server refuses);
+ * - `silent(index)`: true makes that connection never answer a ping, though
+ *   it registers (a replacement that stays open and says nothing);
+ * - `registry.holdProofs`: while true, a connection accepted from then on keeps
+ *   everything it receives unprocessed (the proof and the ping behind it are
+ *   still on their way to the server) until `release(connection)`.
  *
  * @param {import("node:test").TestContext} t
  * @param {{ handshakeMs?: number | ((attempt: number) => number), refuse?: (attempt: number) => boolean,
- *   autoAnswer?: boolean, replyMs?: number, supersede?: boolean, client?: object }} [options]
+ *   autoAnswer?: boolean, replyMs?: number, supersede?: boolean, keyed?: boolean, autoChallenge?: boolean,
+ *   refuseProof?: (index: number) => boolean, silent?: (index: number) => boolean, client?: object }} [options]
  */
 export async function startBench(t, options = {}) {
   const clock = fakeTiming();
@@ -123,11 +141,15 @@ export async function startBench(t, options = {}) {
   changed.setMaxListeners(0);
   /** @type {string[]} */
   const lines = [];
-  /** @type {Array<{ index: number, socket: import("ws").WebSocket, headers: object, received: any[], pings: number, echoes: number, closed: boolean, closeCode: number | null, deaf: boolean }>} */
+  /** @type {Array<{ index: number, socket: import("ws").WebSocket, headers: object, received: any[], pings: number, echoes: number, closed: boolean, closeCode: number | null, deaf: boolean, registered: boolean, held: boolean, queue: any[] }>} */
   const accepted = [];
-  /** What happened at the registry, in order: `accept:<i>`, `refuse:<attempt>`, `close:<i>:<code>`. */
+  /**
+   * What happened at the registry, in order: `accept:<i>`, `refuse:<attempt>`,
+   * `close:<i>:<code>`, and for a keyed registry `register:<i>` and `refuse-proof:<i>`.
+   */
   const events = [];
-  const registry = { autoAnswer: options.autoAnswer ?? true, replyMs: options.replyMs ?? 0, attempts: 0, everEmpty: false };
+  const keyed = options.keyed ?? false;
+  const registry = { autoAnswer: options.autoAnswer ?? true, replyMs: options.replyMs ?? 0, attempts: 0, everEmpty: false, holdProofs: false };
   let current = null;
   let probes = 0;
   let challenges = 0;
@@ -150,30 +172,64 @@ export async function startBench(t, options = {}) {
     }
   });
   await new Promise((resolve) => { server.on("listening", resolve); });
+  /** The connection is the registry's current one: the server lists it. */
+  function register(connection) {
+    const previous = current;
+    current = connection;
+    connection.registered = true;
+    if (keyed) {
+      events.push(`register:${connection.index}`);
+    }
+    if (options.supersede && previous && previous.socket.readyState < 2) {
+      previous.socket.close(1000, "replaced");
+    }
+  }
+
+  /** What the registry does with one message it has read, as the server does. */
+  function handleMessage(connection, message) {
+    if (keyed && !connection.registered) {
+      // A keyed connection is not listed before its proof; the server discards the rest.
+      if (message.type !== "identity-proof") {
+        return;
+      }
+      if (options.refuseProof?.(connection.index)) {
+        events.push(`refuse-proof:${connection.index}`);
+        connection.socket.close(1008, "identity proof failed");
+        return;
+      }
+      register(connection);
+      return;
+    }
+    if (message.type === "ping" && registry.autoAnswer && !connection.deaf) {
+      clock.skip(registry.replyMs);
+      probe(connection);
+    }
+  }
+
   server.on("connection", (socket, request) => {
     const connection = {
       index: accepted.length, socket, headers: request.headers, received: [],
-      pings: 0, echoes: 0, closed: false, closeCode: null, deaf: false
+      pings: 0, echoes: 0, closed: false, closeCode: null, deaf: options.silent?.(accepted.length) ?? false,
+      registered: false, held: keyed && registry.holdProofs, queue: []
     };
     accepted.push(connection);
     events.push(`accept:${connection.index}`);
-    const previous = current;
-    current = connection;
-    if (options.supersede && previous && previous.socket.readyState < 2) {
-      previous.socket.close(1000, "replaced");
+    if (!keyed) {
+      register(connection);
     }
     socket.on("message", (data) => {
       const message = JSON.parse(data.toString());
       connection.received.push(message);
       if (message.type === "ping") {
         connection.pings += 1;
-        if (registry.autoAnswer && !connection.deaf) {
-          clock.skip(registry.replyMs);
-          probe(connection);
-        }
       }
       if (message.type === "rtt-echo") {
         connection.echoes += 1;
+      }
+      if (connection.held) {
+        connection.queue.push(message);
+      } else {
+        handleMessage(connection, message);
       }
       changed.emit("change");
     });
@@ -187,6 +243,9 @@ export async function startBench(t, options = {}) {
       }
       changed.emit("change");
     });
+    if (keyed && (options.autoChallenge ?? true)) {
+      socket.send(JSON.stringify({ type: "identity-challenge", nonce: "n" }));
+    }
     changed.emit("change");
   });
   const { port } = server.address();
@@ -199,6 +258,7 @@ export async function startBench(t, options = {}) {
     onLog,
     connectionLifetimeMs: 60_000,
     timing: clock,
+    ...(keyed ? { identity: { id: "k1-bench", publicKey: "public-key", sign: () => "signature" } } : {}),
     ...options.client
   });
 
@@ -258,6 +318,18 @@ export async function startBench(t, options = {}) {
         () => connection.received.some((message) => message.type === "can-serve-response" && message.requestId === requestId),
         `the proxy's answer to ${requestId}`
       );
+    },
+    /** The registry has received the identity proof of a connection (held or not). */
+    proved: (connection) => waitFor(() => connection.received.some((message) => message.type === "identity-proof"), `the identity proof on connection ${connection.index}`),
+    /** The registry has listed a connection (its proof was processed and accepted). */
+    listed: (connection) => waitFor(() => connection.registered, `connection ${connection.index} to be registered`),
+    /** The registry processes what a held connection received, in the order it arrived, and holds nothing more. */
+    release: (connection) => {
+      connection.held = false;
+      while (connection.queue.length > 0) {
+        handleMessage(connection, connection.queue.shift());
+      }
+      changed.emit("change");
     },
     challenge: (connection, nonce = "n") => { connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce })); },
     moving: (connection) => { connection.socket.send(JSON.stringify({ type: "server-moving" })); },

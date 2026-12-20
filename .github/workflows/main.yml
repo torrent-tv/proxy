@@ -498,21 +498,18 @@ jobs:
               exit 1
             fi
             # The package, published from the version's own commit unless npm has the version.
-            # npm records the commit it was published from as gitHead. npm serves a new version
-            # only after it has processed it (6.5 minutes for 2.89.8), so a re-run inside that
-            # time may not see it: publishing it again is refused as "already published", which
-            # changeset publish passes over.
-            published=$(npm view "$name@$v" gitHead 2>/dev/null || true)
-            if [ -z "$published" ]; then
+            # A version npm has is not published again, whatever commit it was published from:
+            # the one rewrite of main by hand (torrent-tv/meta#545) gave released versions new
+            # commits. npm serves a new version only after it has processed it (6.5 minutes for
+            # 2.89.8), so a re-run inside that time may not see it: publishing it again is
+            # refused as "already published", which changeset publish passes over.
+            if [ -z "$(npm view "$name@$v" version 2>/dev/null || true)" ]; then
               git switch --quiet --detach "$c"
               npx --no-install changeset publish --no-git-tag
               git switch --quiet --detach "$tip"
               echo "published $name@$v from ${c:0:7}"
-            elif [ "$published" = "$c" ]; then
-              echo "$name@$v is published from ${c:0:7} already"
             else
-              echo "::error::$name@$v is published from $published, not from ${c:0:7}, the commit that versioned it"
-              exit 1
+              echo "$name@$v is on npm already"
             fi
             if git rev-parse --verify --quiet "refs/tags/v$v" > /dev/null; then
               echo "tag v$v is on ${c:0:7} already"

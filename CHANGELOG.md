@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.35
+
+### Patch Changes
+
+- The release no longer stops when a version on npm was published from a commit that main no longer has.
+
 ## 2.108.34
 
 ### Patch Changes

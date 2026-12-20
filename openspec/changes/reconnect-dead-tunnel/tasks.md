@@ -12,9 +12,11 @@ change merges after the add-on release that carries this one.
       `open` with `handshakeMs`; the keepalive and the hint send through one `sendPing`; the
       `rtt-probe` branch calls `replyArrived`; no ping and no verdict on a connection that is
       not established; `judgeDead` (a dead connection that is not the live one is terminated at
-      once) and `awaitingReplacement` (the live one is terminated when a replacement is
-      established: the `open` listener, or the proof sent for a proxy with a key); `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to
-      AC-9.
+      once) and `awaitingReplacement` (as built in round 2 the live one is terminated when a
+      replacement is established: the `open` listener, or the proof sent for a proxy with a key;
+      the rule of round 3 replaces that, see task 8: a keyed proxy terminates on the first
+      `rtt-probe` of a connection that is not dead, an unkeyed one at `open`);
+      `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to AC-9.
 - [x] 3. `services/transport/data-channel-handler.js`: the `tunnel-unseen` branch and the
       `onTunnelUnseen` option (default no-op); `bin/cli.js`: `onTunnelUnseen: (tag) =>
       tunnelClient?.verify(tag)`. AC-6, AC-7.
@@ -23,12 +25,31 @@ change merges after the add-on release that carries this one.
 - [x] 5. Remove the `todo` markers of the new tests in the commit that makes them pass (the
       unmark patch of the test writer).
 - [x] 6. Review round 2 (F1 to F4, F6): the ignored hint lines bounded by one timestamp and counted;
-      the dead connection terminated when the replacement is established; `disconnect()` terminates
+      the dead connection terminated when the replacement is established (round 2; the rule of
+      round 3, task 8, replaces it: the first probe of the replacement); `disconnect()` terminates
       a connection awaiting its replacement; the names of this change agree with the code; the
       session tag is left as the precedent of `data-channel-handler.js` (no helper for escaping log
       text exists on `origin/main`, only the inline `JSON.stringify(...).slice(1, -1)` of the
       consumer id). AC-5, AC-7, AC-9.
 - [ ] 7. After release and the add-on release: the field checks AC-15 and AC-16 (the coordinator).
+- [ ] 8. Review round 3, the keyed replacement ends on the first probe of the replacement
+      (`design.md`, "The replacement" item 4; `specs/tunnel-liveness/spec.md`). The code of
+      `services/transport/tunnel-client.js` changes after the tests of "Test plan, round 3":
+      1. The `identity-challenge` branch (the proof branch): after the proof is sent, `established`
+         is set and `onConnect()` has run, it sends an immediate ping on that connection through
+         `sendPing` and no longer calls `terminateUnanswered()`. AC-4, AC-5.
+      2. The `rtt-probe` branch: after `noteReply(connection)`, when the connection is not dead
+         (`liveness.get(connection).dead` is false) it terminates every connection in
+         `awaitingReplacement`; a probe on a dead connection terminates nothing. AC-5.
+      3. The `open` listener keeps `terminateUnanswered()` for a proxy without a key, after
+         `onConnect()`.
+      4. Log line 2 for the keyed case: `Tunnel: the unanswered connection is terminated; the
+         replacement answered a ping (registered)`; the unkeyed line is unchanged. AC-9.
+      5. The comments of `tunnel-client.js` (the header paragraph "A connection that stops
+         answering is replaced", the comment of `judgeDead`, the comment of `terminateUnanswered`)
+         drop the sentence that the server sends no acknowledgement of a registration and a gap of
+         about one transit remains, and say that the first `rtt-probe` of the replacement is the
+         acknowledgement, because the server answers a ping only on a registered connection.
 
 ## Test plan (proxy)
 
@@ -112,14 +133,16 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
 1. AC-1 (replacement), `tunnel-dead-replaced.test.js`:
    1. positive: connect, registry answers the first ping, then stops; the next ping gets no
       reply; advance past the deadline; a second connection opens and registers, the first is
-      terminated after the second is open (the registry sees the first close with code 1006),
-      `onConnect` ran for both.
+      terminated (the registry sees the first close with code 1006) after the second is open
+      for a proxy without a key, and on the first `rtt-probe` of the second for a proxy with a
+      key (`onConnect` ran for both).
    2. negative: the registry answers 100 consecutive pings (the "hundred healthy pings" of AC-9):
       one connection, no verdict, and no verdict, replacement, hint or late line in the log.
       A tunnel that answers is never replaced by this code.
    3. negative: the second connection cannot open (the registry refuses the next upgrade):
       the first is kept, a new attempt follows at `RECONNECT_DELAY_MS`, the first is terminated
-      only when an attempt opens; there is one verdict, not one per keepalive.
+      only when an attempt opens (a proxy without a key) or has answered a ping (a proxy with a
+      key); there is one verdict, not one per keepalive.
    4. a connection that is not the live one (opened by `server-moving`) that stops answering is
       terminated and no connection is opened for it.
    5. a connection that closes while its ping waits is never judged (its watch is stopped).
@@ -143,12 +166,16 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
    case: nothing arrives before `defer` runs: dead.
 4. AC-4 (established connection), same file: a proxy with a key whose server sends a challenge
    late: no ping goes out on the connection and no verdict falls until the proof was sent; after
-   it, pings and verdicts as usual. A proxy without a key is established at `open`: every other
+   it, a ping goes out at once (intended, code changes in round 3) and verdicts are as usual. A proxy without a key is established at `open`: every other
    client test is that case, and no test of its own is written for it.
 5. AC-5 (seamless), same file: the old connection is alive when it is judged (the registry answers
    late, after the deadline); the registry, which supersedes the old one when the new one registers
    as the real server does, is never without a registered connection (the `everEmpty` check of
-   `tunnel-renewal.test.js`).
+   `tunnel-renewal.test.js`). Planned for a keyed proxy (round 3, "Test plan, round 3"): a registry
+   that registers a keyed connection only after its proof and answers a ping only on a registered
+   connection; with the old connection alive at the verdict, `everEmpty` stays false across the
+   replacement, also when the proof of the replacement is refused. The claim holds only for what
+   those tests check: the test bench of round 2 registers every connection at the upgrade.
 6. AC-6 (hint), `tunnel-hint.test.js` and `data-channel-tunnel-unseen.test.js`:
    1. a `tunnel-unseen` on a data channel starts a ping at once, not at the next keepalive; the
       registry answers: no replacement, one line "the server answers this proxy".
@@ -231,10 +258,12 @@ Times below are the fake clock's. KEEPALIVE = 30 000 ms, the constant of the fil
 
 Supersedes part 3, item 9 (the line of an ignored hint) and part 3, item 1.1 (the text of the line
 of the terminated connection). Same files, same commands as part 2.1 and 2.2. The decisions are in
-`design.md`, "The replacement" and "The hint", and in `specs/tunnel-liveness/spec.md`.
+`design.md`, "The replacement" and "The hint", and in `specs/tunnel-liveness/spec.md`. Items 1.3
+and 1.4 below, which end the keyed dead connection when the proof was sent, are superseded by
+"Test plan, round 3".
 
 1. Changed and new tests, each with its AC. A test the PR-head code fails is marked `todo` with
-   its AC (measured on the PR head 649ee00a, with the test files of this round):
+   its AC (measured on the PR head 67d30353, the head reviewed in round 1, with the test files of this round):
    1. F1, AC-7, `tunnel-hint.test.js`, `todo`:
       1. a thousand hints with no live tunnel write one line: fails with 1000 lines written.
       2. a thousand hints while a ping waits write one line and start no second ping: fails with
@@ -269,3 +298,46 @@ of the terminated connection). Same files, same commands as part 2.1 and 2.2. Th
    count on the hint line only), so no test fixes whether an ignored line may carry one.
 4. Mutation testing of the new and changed tests, with a scratch reference of the intended code:
    13 mutants, 13 killed (listed in the test writer's report).
+
+## Test plan, round 3 (the keyed replacement ends on the first probe of the replacement)
+
+Supersedes part 3, item 5 (AC-5) where it speaks of the registry superseding at the upgrade, and
+the round 2 items 1.3 (the text of log line 2) and 1.4 (the keyed dead connection terminated when
+the proof was sent). The decision is in `design.md`, "The replacement" items 4 and 5 and fact 8,
+and in `specs/tunnel-liveness/spec.md`. Same files and commands as part 2.1 and 2.2. Every test
+below fails on the code of round 2 and is marked `todo` with its AC until task 8 is done; the test
+writer mutation-tests only these new and changed tests.
+
+1. Test bench change (`test/no-torrent/helpers/tunnel-bench.js`): a keyed registry registers a
+   connection only after it has received its `identity-proof` (and accepted it), and answers a
+   `ping` with `rtt-probe` only on a registered connection, as the server does (`get.js:109-131`,
+   `proxy-tunnel-server.js:196-199, 280`). An unkeyed connection is registered at the upgrade, as
+   now. The registry can hold a proof for a time the test sets, and can refuse a proof by closing
+   with code 1008. `everEmpty` keeps its meaning.
+2. AC-5, keyed `everEmpty`: with the registry of item 1, the old connection alive at the verdict;
+   the replacement's proof is held, then released; `everEmpty` stays false across the whole
+   replacement, and the old connection closes (code 1006) only after the replacement answered a
+   ping.
+3. AC-5, refused proof: the replacement's proof is refused (1008); the dead connection stays open
+   and the registry is never empty; the survivor rule makes it `socket` again, and the reconnect
+   retries at `RECONNECT_DELAY_MS` (the 5 s retry, moved with `t.mock.timers`).
+4. AC-5, delayed proof (changed test of round 2, item 1.4): the dead connection stays open when the
+   proof was sent and the registry has not yet answered the immediate ping; it is terminated when
+   the first `rtt-probe` of the replacement is read, not at the proof.
+5. AC-1, AC-5, silent replacement chain: the replacement is open, its proof sent and registered, and
+   the registry answers nothing; its own watch judges it dead after its handshake time (its own
+   deadline), a further replacement opens, and the earlier dead connections stay open until a probe
+   arrives on a later connection, when all are terminated.
+6. AC-5, late probe on a dead connection: a probe read on a connection judged dead, while the
+   replacement has not answered, terminates nothing.
+7. AC-4: a keyed proxy sends a ping at once after the proof (not at the next keepalive) and none
+   before it (the test of part 3, item 4 changes to check the ping at once).
+8. AC-9, log line 2: for a keyed proxy the text is `Tunnel: the unanswered connection is
+   terminated; the replacement answered a ping (registered)` (the test of round 2, item 1.3,
+   changes); for a proxy without a key it stays `... the replacement is established`.
+9. Unchanged and still passing: the unkeyed replacement terminated at `open` (the test of part 3,
+   item 1.1 for a proxy without a key), `disconnect()` with a dead connection awaiting its
+   replacement, the reply read after the timer and before the deferred verdict.
+10. Not covered, with the reason: the race between the proof and the registration in the real
+    server (a 3000-connection run reported by the coordinator showed none dropped); the field
+    verdict lines settle assumption 4 of `design.md`, "The deadline (derivation)".

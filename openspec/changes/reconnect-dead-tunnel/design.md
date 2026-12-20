@@ -1,39 +1,54 @@
 # Design: replace a tunnel that no longer answers
 
-## Facts this rests on (read on `origin/main`, 2026-12-19)
+## Facts this rests on
 
-1. The proxy pings every `KEEPALIVE_INTERVAL_MS` = 30 s (`services/transport/tunnel-client.js:87`,
-   the interval at `:215-219`, started in the `open` listener, cleared in `close` at `:313-317`).
+Read on the merge base `origin/main` 102c8eb7 of this branch (2026-12-20); `server/` paths are
+read on the server repository's `origin/main` bf8d405. A line number is that of `git show
+origin/main:<file>`; where a line cannot be pinned the symbol is named.
+
+1. The proxy pings every `KEEPALIVE_INTERVAL_MS` = 30 s (`services/transport/tunnel-client.js:84`,
+   the interval at `:210-214`, started in the `open` listener (`:207`), cleared in the `close`
+   listener at `:309-312`).
    The ping is the JSON message `{ type: "ping" }`, not a WebSocket ping frame.
 2. The server answers each `ping` with `{ type: "rtt-probe", sentAt }` at once, only on an open
    socket (`server/services/proxy-tunnel-server.js:196-201`). It sends no probe of its own. The
-   proxy echoes the probe (`tunnel-client.js:287-290`); the server stores the last round trip
-   per proxy (`proxy-tunnel-server.js:102, 204-210`) and never tells the proxy.
+   proxy echoes the probe (`tunnel-client.js:282-283`, the `rtt-probe` branch); the server stores
+   the last round trip per proxy (`proxy-tunnel-server.js:102, 204-210`) and never tells the proxy.
 3. The tunnel client reads no reply to its ping: nothing in the file measures the time between
-   a ping and a probe, and no timer is armed by a ping. A connection is closed only by
-   `disconnect` (`:417-441`), by the planned renewal after `CONNECTION_LIFETIME_MS` = 90 min
-   (`:109, 224-230`) or by a `server-moving` message (`:250-256`).
+   a ping and a probe, and no timer is armed by a ping. Only `disconnect` (`:412-436`) makes the proxy close a
+   connection. The planned renewal after `CONNECTION_LIFETIME_MS` = 90 min (`:106`, the timer
+   `:219-225`, armed in the `open` listener) and the `server-moving` branch (`:245-251`) open a
+   new connection and the server closes the old one.
 4. `ws` 8.23.4 (`package-lock.json:4560-4562`) has no dead-peer detection; its README shows the
    application heartbeat as the way (`README.md:445-505`). `close()` waits `CLOSE_TIMEOUT` =
    30000 ms (`lib/constants.js:10`, `lib/websocket.js:1400-1403`) before it destroys the socket;
    `terminate()` destroys it at once (`lib/websocket.js:513-528`). (Read from the 8.23.4
    tarball; the repository's lock names that version.)
 5. The close listener already knows a connection that was replaced: `socket !== connection`
-   logs "handed over" and reconnects nothing (`tunnel-client.js:336-339`); the survivor rule
-   keeps an older open connection when the newest fails (`:344-350`).
+   logs "handed over" and reconnects nothing (`tunnel-client.js:331-334`); the survivor rule
+   keeps an older open connection when the newest fails (`:339-345`).
 6. The tunnel client imports `ws` and `proxy-key.js` only (`:20-21`) and holds no WebRTC
    object. The WebRTC manager reaches the tunnel through `sendSignal` and receives signals
-   through `onSignal` (`bin/cli.js:632-640, 706-708`). Established data channels are peer to peer.
+   through `onSignal` (`bin/cli.js:705-707, 636-638`). Established data channels are peer to peer.
 7. The data-channel handler routes JSON messages by `type`: `request`, `request-start`,
-   `request-cancel`, `ping`, `viewer`, `probe-echo` (`services/transport/data-channel-handler.js:1071-1134`);
+   `request-cancel`, `ping`, `viewer`, `probe-echo` (`services/transport/data-channel-handler.js:1071-1136`);
    any other type falls through and is ignored. A callback for a viewer fact is handed in at
-   construction (`onViewerPresent`, `:711`; wired in `bin/cli.js:688`). That is the pattern
+   construction (`onViewerPresent`, `:711`; wired in `bin/cli.js:685`). That is the pattern
    the hint follows (`docs/component-architecture.md`, "How components talk", 3 and 5).
 8. A `k1-` server registers a tunnel only after a valid identity proof, and discards every
-   message before it except the proof (`server/routes/ws/proxy-tunnel/get.js:100-149`). So a
-   ping sent before the proof is never answered.
+   message before it except the proof (`server/routes/ws/proxy-tunnel/get.js:96-140`). So a
+   ping sent before the proof is never answered. It registers synchronously inside the proof
+   handler (`register(true)`, `get.js:109-131`), and the registration attaches the connection's
+   message listener (`proxy-tunnel-server.js:280`), which answers the ping (`:196-199`). So a
+   ping sent straight after the proof is answered with `rtt-probe` once the connection is
+   registered, never dropped. The first `rtt-probe` on a connection is therefore the acknowledgement
+   of its registration.
+   (Reported by the coordinator, not re-run here: a 3000-connection race run, the ping sent
+   straight after the proof, none dropped.) A proof the server refuses is answered by closing with
+   code 1008 (`get.js:109-131`). A proxy without a key is registered at the upgrade
+   (`register(false)`, `get.js:92`).
 9. The precedent of a threshold derived from measurements on the connection, not chosen:
-   `wedgeIsCertain` (`data-channel-handler.js:98-130`) declares a wedge only after the largest of
+   `wedgeIsCertain` (`data-channel-handler.js:94-131`) declares a wedge only after the largest of
    quantities measured on that connection has passed.
 
 ## The deadline (derivation)
@@ -67,6 +82,9 @@ the logs then show):
    it happens. Settled by counting the lines "the reply came late" in the proxy log over a week.
 3. On the proxy's own clock a ping-to-probe time includes the server's event-loop delay and the
    proxy's own. That is wanted: it is what the keepalive actually experiences.
+4. A registered replacement answers its first ping within its own handshake time (the handshake
+   is about three round trips, the ping one). Not measured. It decides only how soon a silent
+   replacement is judged (item 4 of "The replacement"); the field verdict lines settle it.
 
 The server also measures this round trip (`roundTrips`), but on its clock and without telling
 the proxy; the proxy measures the same quantity itself, so no new message is needed.
@@ -88,26 +106,43 @@ ordering with a fake `defer`, and the first field verdict line shows the waited 
 
 ## The replacement
 
+Sentences about code that stays as it is are true of the present code. A sentence marked
+"intended (code changes in round 3)" says what the code will do after the change of this round;
+the present code terminates the dead connection when the replacement is established (item 4).
+
 `judgeDead(connection, ...)` in the tunnel client, called by the verdict of a connection:
 
 1. Mark the connection dead (no second verdict, no more pings on it).
-2. If it is not the live `socket`: terminate it at once and stop (the server of a move closes its
-   connections itself; a dead one never will).
+2. If it is not the live `socket`: terminate it at once, as AC-5 says: the connection that
+   replaced it carries the tunnel. Stop (the server of a move closes its connections itself; a
+   dead one never will). A dead connection that is not `socket` only because a renewal's
+   replacement is pending is terminated at once too: accepted.
 3. Otherwise `connect()`, which makes the new connection the live `socket`. The dead one
    stays in `connections` and is put in the set `awaitingReplacement`.
-4. When a connection becomes established (the `open` listener for a proxy without a key; for a
-   proxy with a key, the moment its proof has been sent), after `onConnect()`: terminate every
-   connection in `awaitingReplacement`, logging that the unanswered connection is terminated
-   because the replacement is established. The server sends no acknowledgement of a
-   registration, so the proof sent is the latest event the proxy can see; a gap of about one
-   transit of the proof remains between the termination and the registration of the new
-   connection (the planned renewal has none because the server closes the old connection
-   itself when the new one registers). A proof the server refuses ends the replacement as in
-   item 5 and the dead connection is already gone.
-5. If the new connection closes before it opens, the existing survivor rule keeps the dead one
-   as `socket` (it is still `OPEN`) and `scheduleReconnect()` retries every 5 s
-   (`RECONNECT_DELAY_MS`, `:85`). A dead connection is never pinged again, so there is one
-   verdict per connection.
+4. The termination of the dead connections in `awaitingReplacement` (intended, code changes in
+   round 3; the present code terminates at establishment, after the proof for a keyed proxy):
+   1. For a proxy with a key (every production proxy): when the replacement's proof has been sent
+      (it is established, `onConnect()` has run), the proxy sends an immediate ping on the
+      replacement and does not terminate the dead connection then. The dead connections are
+      terminated on the first `rtt-probe` read on a connection that is not itself dead, because
+      the server answers a ping only on a registered connection (fact 8): the probe is the
+      acknowledgement of the registration. The log line says so (log line 2). A late probe of a
+      dead connection terminates nothing.
+   2. For a proxy without a key (tests only; the server registers at the upgrade, fact 8) the
+      termination stays at `open`, after `onConnect()`.
+   3. With the old connection alive at the verdict, the registry is never without a registered
+      connection, also for a keyed proxy and also when the proof is refused (AC-5): the old one
+      is terminated only after the server answered on the new one.
+5. No probe comes (intended, code changes in round 3):
+   1. The replacement closes (its proof refused with code 1008, or the network drops) before any
+      probe: the dead connection stays open. The existing survivor rule (fact 5) keeps it as
+      `socket` (it is still `OPEN`) and `scheduleReconnect()` retries every 5 s
+      (`RECONNECT_DELAY_MS`, `:82`). It is never pinged again, so there is one
+      verdict per connection.
+   2. The replacement stays open but silent: its own watch judges it dead after its own deadline
+      (its handshake time; assumption 4). It is then the live connection, so it is put in
+      `awaitingReplacement` and a further replacement is opened. All earlier dead connections
+      stay until a probe arrives on any later connection.
 
 The new connection is opened before the old one is terminated, as the planned renewal opens
 its replacement first (`:99-104`). When the verdict was right the old connection is terminated,
@@ -116,6 +151,14 @@ not closed: `close()` would wait 30 s (fact 4). `disconnect()` also terminates t
 
 An established connection is one that is open and, for a proxy with a key, has sent its proof
 (fact 8). No ping goes out and no verdict is taken before that.
+
+Known limit: a keyed connection that opens but never receives the challenge is not judged: AC-4
+forbids a ping or a verdict before the proof. When the path works, the server closes such a
+connection itself after `IDENTITY_PROOF_TIMEOUT_MS` = 10 s (`server/routes/ws/proxy-tunnel/get.js:4-5,
+134-139`). When the path is dead, the planned renewal (`CONNECTION_LIFETIME_MS`, armed at `open`,
+fact 3) replaces it, so the bound is the 90 minutes. The same holds on `origin/main`, which judged
+no connection. A derived deadline exists (the connection's own `handshakeMs`), but using it needs
+AC-4 changed and is not part of this task.
 
 ## The hint
 
@@ -166,9 +209,14 @@ fakes and never sleeps.
   `replyArrived()` clears it, measures, learns; `deadlineMs()`, `slowestReplyMs()`; `stop()`.
   It does not use `ws`: it is tested with fake timing alone. It is the unit the derivation lives in.
 - `services/transport/tunnel-client.js`: one watch per connection, created at `open`; the
-  keepalive sends through `sendPing(connection)`; the `rtt-probe` branch calls `replyArrived()`;
-  `judgeDead` and `awaitingReplacement` (a dead connection that is not the live one is terminated at once;
-  the live one is terminated when a replacement is established); `verify`; the log lines of the spec.
+  keepalive sends through `sendPing(connection)`; the `rtt-probe` branch calls `replyArrived()` (intended,
+  code changes in round 3: and terminates the connections in `awaitingReplacement` when its own
+  connection is not dead); `judgeDead` and `awaitingReplacement` (a dead connection that is not the
+  live one is terminated at once; the live one is terminated, for a keyed proxy, on the first
+  `rtt-probe` of a connection that is not dead, for a proxy without a key when the replacement
+  is open: intended, code changes in round 3; the present code terminates it when the replacement
+  is established); the proof branch (intended: it sends an immediate ping on the replacement and
+  no longer terminates); `verify`; the log lines of the spec.
 - `services/transport/data-channel-handler.js`: the branch and the option above.
 - `bin/cli.js`: the callback.
 - Docs: the `tunnel-unseen` row of the wire table in `README.md`, the keepalive sentence in
@@ -177,8 +225,12 @@ fakes and never sleeps.
 ## Log lines (the field proof; the tests fix the exact text)
 
 1. `Tunnel: no rtt-probe for <waited>ms (deadline <d>ms = max(handshake <h>ms, slowest reply <s>ms)); judging this connection dead[, it is the live one: connecting a replacement first]`
-2. `Tunnel: the unanswered connection is terminated; the replacement is established`
-3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`), each written at most once per `KEEPALIVE_INTERVAL_MS` for the whole proxy; every other hint that starts nothing writes no line and is counted for the next hint line
+2. `Tunnel: the unanswered connection is terminated; the replacement answered a ping (registered)`
+   (intended, code changes in round 3; the present text ends "the replacement is established").
+   For a proxy without a key, which terminates at `open` with no probe to name, the line stays as
+   the present code writes it: `Tunnel: the unanswered connection is terminated; the replacement is
+   established`.
+3. `Tunnel: a viewer says the server does not list this proxy (session <tag>); pinging now[, <n> earlier hint(s) started nothing]` and the two ignored forms (`Tunnel: hint ignored: no live tunnel`, `Tunnel: hint joined the ping already waiting`), the two ignored forms together written at most once per `KEEPALIVE_INTERVAL_MS` for the whole proxy; every other hint that starts nothing writes no line and is counted for the next hint line
 4. `Tunnel: the server answers this proxy (reply <r>ms, deadline <d>ms); the viewer's hint did not find a dead tunnel`
 5. `Tunnel: the reply came <r>ms after its verdict (deadline was <d>ms); the verdict was late`
 
@@ -190,7 +242,10 @@ fakes and never sleeps.
 2. Close the dead connection with `close()` and reconnect on its close event: waits 30 s for the
    close timer (fact 4). Rejected.
 3. A fixed reply timeout: a chosen number, excluded by the owner's decision.
-4. The proxy asks the server over HTTP whether it is listed: no viewer involved, but it is not
+4. Terminate the dead connection when the replacement's proof is sent (the rule of round 2):
+   rejected, the registration is not confirmed at that moment and the first `rtt-probe` confirms it
+   (fact 8).
+5. The proxy asks the server over HTTP whether it is listed: no viewer involved, but it is not
    what the owner chose (variant 1) and adds a second path to the server. Not done here.
 
 ## Overlap with other open work

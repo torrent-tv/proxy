@@ -24,9 +24,12 @@ lists no such proxy, and a viewer arriving then is told there is no proxy.
    what this connection measured: the longest of its handshake and of the
    ping-to-probe times it has shown. No number is chosen.
 2. A dead connection is replaced the way the planned renewal replaces one: a new
-   connection opens first, registers (the server supersedes the old one), and the
-   unanswered connection is then terminated at once. Nothing of the WebRTC
-   sessions is touched.
+   connection opens first. The unanswered connection stays open until the server has
+   answered on a connection that is not dead: for a proxy with a key, the first
+   `rtt-probe` of the replacement (the proxy pings it as soon as its identity proof is
+   sent, and the server answers a ping only on a registered connection); for a proxy
+   without a key, the replacement being open. It is then terminated at once. Nothing of
+   the WebRTC sessions is touched.
 3. A viewer can tell the proxy over its data channel that the server does not
    list it (`tunnel-unseen`). The proxy never takes that as a fact: it sends a
    ping now instead of at the next keepalive, and the same deadline decides. The

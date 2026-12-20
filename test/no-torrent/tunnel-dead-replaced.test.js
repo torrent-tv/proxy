@@ -327,7 +327,7 @@ test("the terminated dead connection is announced by the line that names the est
   );
 });
 
-test("the terminated dead connection of a keyed proxy is announced by the line that names the replacement's answered ping", { timeout: BOUND, todo: "AC-9" }, async (t) => {
+test("the terminated dead connection of a keyed proxy is announced by the line that names the replacement's answered ping", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -342,7 +342,7 @@ test("the terminated dead connection of a keyed proxy is announced by the line t
   );
 });
 
-test("the dead connection of a keyed proxy stays open when the replacement's proof is sent and is terminated when the replacement's first rtt-probe is read", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+test("the dead connection of a keyed proxy stays open when the replacement's proof is sent and is terminated when the replacement's first rtt-probe is read", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, autoChallenge: false, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -375,7 +375,7 @@ test("the dead connection of a keyed proxy stays open when the replacement's pro
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
 });
 
-test("a keyed replacement whose proof the server processes late leaves the registry without a registered connection at no moment", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+test("a keyed replacement whose proof the server processes late leaves the registry without a registered connection at no moment", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -394,7 +394,7 @@ test("a keyed replacement whose proof the server processes late leaves the regis
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
 });
 
-test("when the replacement's proof is refused the dead connection is kept and carries the tunnel again, and ends only when a retry has answered a ping", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+test("when the replacement's proof is refused the dead connection is kept and carries the tunnel again, and ends only when a retry has answered a ping", { timeout: BOUND }, async (t) => {
   // The client's reconnect delay is a global timer, moved here; the keepalive and the watch are on the injected clock.
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const bench = await startBench(t, {
@@ -427,7 +427,7 @@ test("when the replacement's proof is refused the dead connection is kept and ca
   ]);
 });
 
-test("a replacement that stays open and silent is judged dead by its own watch and replaced again; the earlier dead connections end with the first probe on a later one", { timeout: BOUND, todo: "AC-1, AC-5" }, async (t) => {
+test("a replacement that stays open and silent is judged dead by its own watch and replaced again; the earlier dead connections end with the first probe on a later one", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, {
     handshakeMs: (attempt) => [40, 25, 40][attempt] ?? 40, keyed: true, silent: (index) => index <= 1
   });
@@ -460,7 +460,7 @@ test("a replacement that stays open and silent is judged dead by its own watch a
   assert.deepEqual(bench.events.slice(6).sort(), ["close:0:1006", "close:1:1006"]);
 });
 
-test("an rtt-probe read on a connection judged dead terminates nothing while the replacement has not answered", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+test("an rtt-probe read on a connection judged dead terminates nothing while the replacement has not answered", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -683,7 +683,7 @@ test("a reply read after the timer fired and before the deferred verdict is lear
 
 // The tunnel client: a connection that is not established.
 
-test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then pings at once and takes verdicts as usual", { timeout: BOUND, todo: "AC-4" }, async (t) => {
+test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then pings at once and takes verdicts as usual", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, autoChallenge: false, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);

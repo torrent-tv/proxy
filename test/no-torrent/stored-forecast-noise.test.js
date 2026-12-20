@@ -21,7 +21,15 @@ import { isDeepStrictEqual } from "node:util";
 import { capturedScene, changedAt, copyOf, leavesOf, recording } from "./support/captured-input.js";
 
 const AC = {};
+const AC9 = {};
 const CLASSES = new Set(["not-read", "age", "progress"]);
+
+/** The answer without the evidence `demand.report.cut`, which echoes the page's own statement of what it cut. */
+function withoutCutEcho(answer) {
+  if (!answer?.demand?.report) return answer;
+  const { cut: _cut, ...report } = answer.demand.report;
+  return { ...answer, demand: { ...answer.demand, report } };
+}
 
 async function stored() {
   const module = await import("../../services/viewer/stored-forecast.js");
@@ -46,15 +54,25 @@ function classOf(rules, notation) {
   return classes.size === 1 ? [...classes][0] : null;
 }
 
-/** A page report that states what the film's start needs, with a closed request, so that every leaf of the demand exists. */
-function reportWithClosedRequest(scene, revision) {
+/**
+ * A page report that states what the film's start needs, as the page sends it in the field: the fragment's own request, a net report
+ * and a log post open, and finished requests of each of them, so that every leaf of the demand exists, the entries of the page's own
+ * `other` requests and of the closed requests nothing is sized from included (the forecast's input holds none of those).
+ */
+function reportWithClosedRequest(scene, revision, { fragmentBytes = 1_000 } = {}) {
   const path = id => `/transcode/${scene.session.id}/segment-0000${id}.mp4`;
   const entry = (id, extra) => ({ id: `GET ${path(id)} #1`, path: path(id), method: "GET", link: "media", attempt: 1,
-    releasedAgeMs: 900, receivedBytes: id === 0 ? 1_000 : 2_000, ...extra });
+    releasedAgeMs: 900, receivedBytes: id === 0 ? fragmentBytes : 2_000, ...extra });
+  const post = (route, attempt, extra) => ({ id: `POST ${route} #${attempt}`, path: route, method: "POST", link: "control", attempt,
+    releasedAgeMs: 400, receivedBytes: 0, ...extra });
+  const netReport = `/api/transcode-sessions/${scene.session.id}/net-report`;
   scene.report({ capture: { revision, at: scene.capturedAt }, requestDemand: { available: true, epoch: String(performance.timeOrigin),
     snapshotAt: performance.timeOrigin + performance.now(), forwardLimitSeconds: 30,
     streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 900 }, audio: null },
-    open: [entry(0)], closed: [entry(1, { outcome: "completed", closedAgeMs: 300 })], cut: { open: 0, closed: 0, identity: false } } });
+    open: [entry(0), post(netReport, 2), post("/api/client-logs", 2)],
+    closed: [entry(1, { outcome: "completed", closedAgeMs: 300 }), post(netReport, 1, { outcome: "completed", closedAgeMs: 200 }),
+      post("/api/client-logs", 1, { outcome: "completed", closedAgeMs: 250 })],
+    cut: { open: 0, closed: 0, identity: false } } });
 }
 
 /** The scene's runs: a waiting viewer asked three times while the encoder makes pieces and the page reports; every input is captured. */
@@ -99,6 +117,7 @@ const DESIGN = [
   ["requestDemand.capture.generation", "mark"],
   ["requestDemand.capture", "any"],
   ["requestDemand.report.snapshotAt", "not-read"],
+  ["requestDemand.report.cut.closed", "not-read"],
   ["requestDemand.report.open[].attempt", "not-read"],
   ["requestDemand.report.open[].releasedAgeMs", "age"],
   ["requestDemand.report.open[].receivedBytes", "progress"],
@@ -199,7 +218,7 @@ test("every noise rule has a leaf, a class of the three and an anchor; a not-rea
   assert.equal(new Set(NOISE_RULES.map(rule => rule.leaf)).size, NOISE_RULES.length, "a leaf is named by one rule");
 });
 
-test("the table holds the entries of the design: each leaf of the real input is in the class the design gives it, and a mark has no rule", async t => {
+test("the table holds the entries of the design: each leaf of the real input is in the class the design gives it, and a mark has no rule", AC9, async t => {
   const { NOISE_RULES } = await stored();
   const { leaves, coverage } = await realRuns(t);
   const wrong = [];
@@ -215,7 +234,7 @@ test("the table holds the entries of the design: each leaf of the real input is 
   assert.deepEqual(dead, [], "rules that match no leaf of the real input (a wrong depth, a wrong name)");
   const required = ["requestDemand.capture.revision", "requestDemand.capture.startedAt", "requestDemand.capture.completedAt",
     "requestDemand.report.snapshotAt", "requestDemand.report.open[].attempt", "requestDemand.report.closed[].attempt",
-    "requestDemand.report.closed[].link", "requestDemand.report.closed[].releasedAgeMs", "bufferLimitSeconds",
+    "requestDemand.report.closed[].link", "requestDemand.report.closed[].releasedAgeMs", "requestDemand.report.cut.closed", "bufferLimitSeconds",
     "sources[].capture", "sources[].downloadForecast.measuredAt", "sources[].downloadForecast.capture", "sources[].downloadRateSummaries",
     "tracks[].capture", "tracks[].appendService.snapshotAt", "tracks[].appendService.receivedAt", "tracks[].appendService.epochStartedAt",
     "tracks[].fragmentService.snapshotAt", "tracks[].fragmentService.receivedAt", "tracks[].fragmentService.epochStartedAt"];
@@ -241,11 +260,15 @@ test("a not-read leaf changed alone leaves predict's answer deep-equal, and the 
     const rule = rules.find(entry => covers(entry, notation));
     if (!rule) continue;
     checked.push(notation);
-    assert.ok(!reads.has(notation), `${notation} is read by predict, yet ${rule.leaf} lists it as not read (${rule.anchor})`);
+    // The one leaf the forecast copies into the evidence `demand.report.cut` (a spread of the page's `cut`): it is read for that echo only,
+    // and the echo is not a part of the answer the kept result is true of (the next test says which parts).
+    if (notation !== "requestDemand.report.cut.closed") {
+      assert.ok(!reads.has(notation), `${notation} is read by predict, yet ${rule.leaf} lists it as not read (${rule.anchor})`);
+    }
     for (const input of calls) {
       const before = predict(copyOf(input));
       const after = predict(changedAt(input, path));
-      assert.deepEqual(after, before, `${notation}: the answer of predict changes with a leaf listed as not read`);
+      assert.deepEqual(withoutCutEcho(after), withoutCutEcho(before), `${notation}: the answer of predict changes with a leaf listed as not read`);
     }
   }
   assert.ok(checked.length >= 9, `${checked.length} leaves were checked`);
@@ -283,4 +306,57 @@ test("a leaf that no rule names is a mark, and the leaves of the real input that
     : `leaves of the real input that neither the design nor a rule names (they are marks): ${unlisted.join(", ")}`);
   assert.ok(Array.isArray(unlisted));
   assert.equal(isDeepStrictEqual(forecastMarks(input), forecastMarks(copyOf(input))), true, "a copy of the input has the same marks");
+});
+
+test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends no kept result and leaves ready, delaySeconds and reason equal; cut.open and cut.identity still end it",
+  AC9, async t => {
+    const { NOISE_RULES, forecastMarks, stillTrue } = await stored();
+    const rule = NOISE_RULES.find(entry => entry.leaf === "requestDemand.report.cut.closed");
+    assert.ok(rule, "the table has the entry requestDemand.report.cut.closed");
+    assert.equal(rule.class, "not-read");
+    assert.match(rule.anchor, /not read by predict/);
+    assert.match(rule.anchor, /closedCut/, "the anchor says what the leaf words");
+    assert.match(rule.anchor, /[\w-]+\.js:\d+/);
+    // A report whose fragment request has received less than the fragment holds, so that the demand is available and has its echo.
+    const { scene, calls, predict } = capturedScene(t);
+    reportWithClosedRequest(scene, 100, { fragmentBytes: 50 });
+    await scene.ask();
+    const input = calls[0];
+    const kept = { beganAt: 0, marks: forecastMarks(input), predicted: { delaySeconds: 1_000 } };
+    const at = name => ["requestDemand", "report", "cut", name];
+    assert.equal(stillTrue(kept, forecastMarks(changedAt(input, at("closed"))), 1).ok, true, "cut.closed alone does not end the result");
+    for (const name of ["open", "identity"]) {
+      assert.equal(stillTrue(kept, forecastMarks(changedAt(input, at(name))), 1).ok, false, `cut.${name} alone ends it: it makes the demand unavailable`);
+    }
+    for (const call of calls) {
+      const before = predict(copyOf(call));
+      const after = predict(changedAt(call, at("closed")));
+      for (const field of ["ready", "delaySeconds", "reason"]) assert.equal(after[field], before[field], field);
+      assert.deepEqual(withoutCutEcho(after), withoutCutEcho(before), "every field of the answer, the echo of the cut aside");
+      assert.equal(after.demand?.report?.cut?.closed, call.requestDemand.report.cut.closed + 1_000,
+        `the echo is what the page stated (${after.reason})`);
+    }
+  });
+
+test("the real input holds the fragment's request, the net report and its one twin, and no log post and no unread closed request: the shape the rules are checked on",
+  AC9, async t => {
+    const { input, scene } = await realRuns(t);
+    const { open, closed } = input.requestDemand.report;
+    assert.deepEqual(open.map(request => request.path), [`/transcode/${scene.session.id}/segment-00000.mp4`,
+      `/api/transcode-sessions/${scene.session.id}/net-report`]);
+    assert.deepEqual(closed.map(request => request.id), [`POST /api/transcode-sessions/${scene.session.id}/net-report #1`]);
+  });
+
+test("a leaf of an entry of the page's report that no rule names is a mark, and so is a leaf of its cut", async t => {
+  const { forecastMarks, stillTrue } = await stored();
+  const { input } = await realRuns(t);
+  const kept = { beganAt: 0, marks: forecastMarks(input), predicted: { delaySeconds: 1_000 } };
+  const report = input.requestDemand.report;
+  for (const [name, gained] of [
+    ["an open entry", { ...report, open: report.open.map((entry, index) => index === 0 ? { ...entry, aFutureLeaf: 1 } : entry) }],
+    ["a closed entry", { ...report, closed: report.closed.map(entry => ({ ...entry, aFutureLeaf: 1 })) }],
+    ["the cut", { ...report, cut: { ...report.cut, aFutureLeaf: 1 } }]]) {
+    const next = { ...input, requestDemand: { ...input.requestDemand, report: gained } };
+    assert.equal(stillTrue(kept, forecastMarks(next), 1).ok, false, `a leaf of ${name} that the table does not name ends the result`);
+  }
 });

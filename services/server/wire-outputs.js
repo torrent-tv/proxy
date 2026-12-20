@@ -45,6 +45,7 @@ import {
 import { viewerSecondsOn, viewerSegmentsOn } from "../viewer/positions.js";
 import { Viewers } from "../viewer/Viewers.js";
 import { forecastMarks } from "../viewer/stored-forecast.js";
+import { forecastReportOf } from "../viewer/request-demand.js";
 import { OutputRetention } from "../encode/output/index.js";
 import { OutputCatalog } from "../encode/output/OutputCatalog.js";
 import { ViewerRequests } from "./ViewerRequests.js";
@@ -624,7 +625,7 @@ export function wireOutputs({
     get encodeRuns() { return parts.encodeRuns; },
     // When this viewer's playback can start and run to the end: the viewer
     // component's forecast, which models the viewer's browser.
-    playbackReadiness: { predict: predictPlaybackReadiness, forecastMarks, forecastRate, rateSummaryOf, RateTrend, SessionRate,
+    playbackReadiness: { predict: predictPlaybackReadiness, forecastMarks, forecastReportOf, forecastRate, rateSummaryOf, RateTrend, SessionRate,
       endsWithinPlayerSeekTolerance },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.

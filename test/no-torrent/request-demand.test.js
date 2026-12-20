@@ -532,21 +532,73 @@ test("requests of one route with nothing open twice name no overlap", async () =
   assert.deepEqual(demand.summary.overlap, []);
 });
 
-test("two open probes, and two open requests of an unclassified route, are two competing jobs each",
-  async () => {
-    const probe = "/api/link-probe?bytes=5";
-    const other = "/api/client-log";
-    const done = request(other, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 3 });
+test("two open probes are two competing jobs of the size their path states, and name an overlap", async () => {
+  const probe = "/api/link-probe?bytes=5";
+  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(probe, { attempt: 1 }), request(probe, { attempt: 2 }), request(segmentPath(VIDEO, 0))] }));
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(demand.jobs.filter(item => item.kind === "probe").map(item => item.sizeBits), [40, 40]);
+  assert.deepEqual(demand.summary.overlap, [{ kind: "probe", route: `GET ${probe}`, open: 2 }]);
+});
+
+test("an open request of kind other that reaches the demand uncut is request-demand-invalid, other-in-report, naming its id, whatever its route's closed twin", async () => {
+    for (const [path, method] of [["/api/client-logs", "POST"], ["/api/client-log", "POST"], ["/api/x", "GET"],
+      [`/api/transcode-sessions/${VIDEO}/unknown-route`, "POST"]]) {
+      const other = request(path, { method, attempt: 2, link: "control" });
+      const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        open: [other, request(segmentPath(VIDEO, 0))],
+        closed: [request(path, { method, attempt: 1, link: "control", outcome: "completed", receivedBytes: 3 })] }));
+      assert.equal(demand.unavailable?.reason, "request-demand-invalid", path);
+      assert.equal(demand.unavailable.detail, "other-in-report", path);
+      assert.equal(demand.unavailable.id, other.id, path);
+      assert.deepEqual(demand.jobs, [], `${path}: no job is made of it`);
+    }
+  });
+
+test("an open request of kind other with no completed twin is other-in-report too, never competing-demand-size-unavailable", async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [request(probe, { attempt: 1 }), request(probe, { attempt: 2 }),
-        request(other, { method: "POST", attempt: 2, link: "control" }),
-        request(other, { method: "POST", attempt: 3, link: "control" }), request(segmentPath(VIDEO, 0))],
-      closed: [done] }));
+      open: [request("/api/client-logs", { method: "POST", link: "control" }), request(segmentPath(VIDEO, 0))],
+      cut: { open: 0, closed: 26, identity: false } }));
+    assert.equal(demand.unavailable.reason, "request-demand-invalid");
+    assert.equal(demand.unavailable.detail, "other-in-report");
+    assert.equal(demand.unavailable.closedCut, undefined);
+  });
+
+test("two uncut open requests of kind other on one route are an invalid capture: only control and probe requests may be open twice on a route", async () => {
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request("/api/client-logs", { method: "POST", attempt: 1, link: "control" }),
+        request("/api/client-logs", { method: "POST", attempt: 2, link: "control" }), request(segmentPath(VIDEO, 0))] }));
+    assert.equal(demand.unavailable?.reason, "request-demand-invalid");
+    assert.equal(demand.unavailable.detail, "open-route-twice");
+  });
+
+test("a request of kind other among the open requests does not count as an overlap and is no job once the report is cut", async () => {
+    const { forecastReportOf } = await loadDemand();
+    const log = request("/api/client-logs", { method: "POST", link: "control" });
+    const raw = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [log, { ...log, attempt: 2, id: "POST /api/client-logs #2" }, request(segmentPath(VIDEO, 0))] });
+    const demand = await demandOf(forecastReportOf(raw, [{ sessionId: VIDEO, audioTrackIndex: null }]));
     assert.equal(demand.unavailable, null);
-    assert.deepEqual(demand.jobs.filter(item => item.kind === "probe").map(item => item.sizeBits), [40, 40]);
-    assert.deepEqual(demand.jobs.filter(item => item.kind === "other").map(item => item.sizeBits), [24, 24]);
-    assert.deepEqual([...demand.summary.overlap].sort((left, right) => left.kind.localeCompare(right.kind)),
-      [{ kind: "other", route: `POST ${other}`, open: 2 }, { kind: "probe", route: `GET ${probe}`, open: 2 }]);
+    assert.deepEqual(demand.summary.overlap, []);
+    assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+    assert.equal(demand.summary.jobs.open, 1);
+  });
+
+test("an unclaimed open media, init, playlist or probe request whose size cannot be had is still competing-demand-size-unavailable",
+  async () => {
+    const foreign = "/transcode/ffffeeeedddd0000/segment-00001.mp4";
+    for (const [name, open, tracks] of [
+      ["a media request of a session that is no output, with no twin", request(foreign), [trackOf("video", VIDEO)]],
+      ["an init request of an output whose init size is not known", request(initPath(VIDEO)),
+        [trackOf("video", VIDEO, { initFacts: { alternative: "retained", bytes: null, readyAtSeconds: 0 } })]],
+      ["a playlist request of an output whose playlist size is not known", request(playlistPath(VIDEO)),
+        [trackOf("video", VIDEO, { playlistBytes: null })]],
+      ["a probe that states no size", request("/api/link-probe"), [trackOf("video", VIDEO)]]]) {
+      const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        open: [open, request(segmentPath(VIDEO, 0))] }), { tracks });
+      assert.equal(demand.unavailable?.reason, "competing-demand-size-unavailable", name);
+      assert.equal(demand.unavailable.id, open.id, name);
+    }
   });
 
 test("the page's loader is one fragment ahead of the held test: the loader's is the fragment", async () => {

@@ -56,12 +56,14 @@ export function browserServices({ age = 1_000, bytes = 250, buffered = false } =
  * @param {number | null} [facts.missingMapAt] - The piece whose source addresses are unknown: a result with no stated wait.
  * @param {boolean} [facts.held] - Whether `getSourceStats` waits for `gate.release()`.
  * @param {boolean} [facts.soundtrack] - A soundtrack delivered as an output of its own.
+ * @param {boolean} [facts.fixedClock] - The monotonic clock starts at one fixed value, so that two scenes asked the same
+ *   way see the same times and their inputs and answers can be compared leaf by leaf.
  * @returns {object}
  */
 export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, missingMapAt = null, held = false,
-  soundtrack = false } = {}) {
+  soundtrack = false, fixedClock = false } = {}) {
   const realDate = Date.now;
-  const realNow = performance.now.bind(performance);
+  const realNow = fixedClock ? () => 1_000_000 : performance.now.bind(performance);
   const clock = { offsetMs: 0 };
   Date.now = () => NOW + clock.offsetMs;
   t.mock.method(performance, "now", () => realNow() + clock.offsetMs);

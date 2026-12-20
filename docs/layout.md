@@ -159,7 +159,7 @@ of its media fragments (parse and append execution over bytes, both tracks
 together) from the samples the page reports; it is pure and owned by the
 forecast.
 `request-demand.js` reads the page's reported requests (`Viewer` keeps what it validates) into the jobs the
-forecast puts on that link, or says why it cannot (pure). `link-schedule.js` serves the viewer's transfers on the one link that carries
+forecast puts on that link, or says why it cannot (pure); `forecastReportOf` takes the page's own `other` requests out of the report first, so the forecast and the kept result's marks read the same requests. `link-schedule.js` serves the viewer's transfers on the one link that carries
 them (pure; the forecast hands it the jobs and the link's service curve).
 `resource-schedule.js` schedules the forecast's chains of work, one per track, on the processor, the copy
 service and the memory of encoder inputs they share (pure; the forecast hands it the chains and the facts

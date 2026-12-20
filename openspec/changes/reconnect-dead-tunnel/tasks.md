@@ -313,7 +313,19 @@ writer mutation-tests only these new and changed tests.
    `ping` with `rtt-probe` only on a registered connection, as the server does (`get.js:109-131`,
    `proxy-tunnel-server.js:196-199, 280`). An unkeyed connection is registered at the upgrade, as
    now. The registry can hold a proof for a time the test sets, and can refuse a proof by closing
-   with code 1008. `everEmpty` keeps its meaning.
+   with code 1008. `everEmpty` keeps its meaning. Names, all options of `startBench`, none changes an
+   unkeyed bench: `keyed: true` (the client gets an identity, a connection is listed at its proof,
+   a ping is answered only on a listed connection), `autoChallenge` (default the value of `keyed`:
+   the challenge goes at the upgrade; false: the test sends it with `challenge`), `refuseProof(index)`
+   (close with 1008 when that connection's proof is processed), `silent(index)` (that connection
+   never answers a ping), `registry.holdProofs` (a connection accepted while it is true keeps what it
+   receives, the proof and the ping behind it, unprocessed until `release(connection)`: the proof is
+   still on its way, and a ping cannot overtake it on one TCP stream), `listed(connection)`,
+   `proved(connection)`, and the events `register:<i>` and `refuse-proof:<i>` of a keyed registry.
+   The tests get the first connection to an unanswered ping through a viewer's hint (`verify`,
+   which starts a ping now on the present code and joins the ping a keyed proxy sends at once after
+   its proof on the intended code), so each reaches the assertion about the dead connection on
+   either code and fails there, not on a wait for the ping of AC-4.
 2. AC-5, keyed `everEmpty`: with the registry of item 1, the old connection alive at the verdict;
    the replacement's proof is held, then released; `everEmpty` stays false across the whole
    replacement, and the old connection closes (code 1006) only after the replacement answered a
@@ -341,3 +353,42 @@ writer mutation-tests only these new and changed tests.
 10. Not covered, with the reason: the race between the proof and the registration in the real
     server (a 3000-connection run reported by the coordinator showed none dropped); the field
     verdict lines settle assumption 4 of `design.md`, "The deadline (derivation)".
+11. Measured on the head of round 2 with the test files of this round (7 tests marked `todo`, each
+    failing for its AC's reason, 76 passing, exit 0). The command is the one of part 2.1 for
+    `tunnel-dead-replaced.test.js`; the failure of each:
+    1. AC-5, the dead connection stays open when the proof is sent and ends at the first probe:
+       fails with "the dead connection was terminated when the proof was sent, before the server
+       answered on the replacement" (the connection is closed with 1006 at the proof).
+    2. AC-5, the registry never without a registered connection: fails with "the registry was left
+       without a registered connection of this proxy" (`everEmpty` is true: the old connection closed
+       while the replacement's proof was unprocessed).
+    3. AC-5, the refused proof: fails with "the dead connection was terminated although the
+       replacement's proof was refused" (the old connection closed at the proof, the refusal came after).
+    4. AC-1 and AC-5, the silent replacement chain: fails with "the dead connection was terminated
+       although the replacement answered nothing".
+    5. AC-5, the probe on a dead connection: fails with "the dead connection was terminated when the
+       replacement's proof was sent".
+    6. AC-4, a keyed proxy pings at once after its proof: fails with `gave up after 3000 ms waiting
+       for 1 ping(s) on connection 0` (no ping goes out until the keepalive).
+    7. AC-9, log line 2 of a keyed proxy: fails with the text "...the replacement is established"
+       where "...the replacement answered a ping (registered)" is expected.
+12. One existing test file changes because of the rule, not marked (it passes on both codes):
+    `tunnel-identity.test.js` runs the client against a fake server that answers no ping, on the real
+    clock. A keyed proxy now pings at once after its proof, so on the intended code that silent
+    server gets the connection judged dead after its handshake time (a few milliseconds) and the
+    client reconnects: two of its tests fail with 6 and 4 connect actions where 2 are expected.
+    The file now gives its client the bench's `fakeTiming()`, a clock no check moves, so the ping is
+    never judged; the file's assertions are unchanged. The fake server of that file still answers no
+    ping, which the real server does.
+13. Mutation testing of the new and changed tests, with a scratch reference of the intended code
+    (task 8) that passes all 83 tests of the seven files, 30 runs in a row and 48 runs on six
+    parallel loops: 12 mutants, 12 killed, no survivor: the termination at the proof kept beside the
+    ping; no ping after the proof; a probe on a dead connection terminates; the keyed proxy terminating
+    at `open`; the keyed line saying "established"; one dead connection terminated per probe; a silent
+    live replacement not kept for termination; a refused replacement terminating the dead connection;
+    established from `open`; `close()` for `terminate()`; the probe not noted before the termination;
+    the termination at the ping's send.
+14. The text of task 8.2 ("terminates every connection in `awaitingReplacement`") does not say that it
+    is for a keyed proxy only. For a proxy without a key a probe on a connection that is not dead
+    (a connection of an earlier move) would terminate a dead connection before its replacement is open.
+    No test fixes either reading; the intended code of task 8 may restrict it.

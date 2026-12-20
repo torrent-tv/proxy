@@ -68,6 +68,7 @@ function inOrder(lines, patterns) {
 const VERDICT = /^Tunnel: no rtt-probe for /;
 const CONNECTING = /^Connecting tunnel to /;
 const CONNECTED = /^Tunnel connected\.$/;
+const TERMINATED = /^Tunnel: the unanswered connection is terminated; the replacement is /;
 /** The client's note that a newer connection ended while an older one is still open. */
 const KEPT = /while the previous one is still open/;
 
@@ -262,6 +263,7 @@ test("a reply read after the timer fired and before the deferred check is alive"
 // The tunnel client: the verdict and the replacement.
 
 test("a live connection whose ping gets no reply is replaced: the new connection opens first, the unanswered one is terminated after it", { timeout: BOUND }, async (t) => {
+  // Unkeyed proxy: the replacement is established when it is open.
   let connects = 0;
   const bench = await startBench(t, { handshakeMs: 40, client: { onConnect: () => { connects += 1; } } });
   bench.client.connect();
@@ -281,11 +283,59 @@ test("a live connection whose ping gets no reply is replaced: the new connection
   assert.equal(connects, 2, "the connect actions run for the replacement too");
   assert.deepEqual(
     inOrder(bench.lines.slice(bench.lines.findIndex((line) => VERDICT.test(line))), [
-      VERDICT, CONNECTING, CONNECTED, /^Tunnel: the unanswered connection is terminated; the replacement is open$/
+      VERDICT, CONNECTING, CONNECTED, TERMINATED
     ]).map((at) => at >= 0),
     [true, true, true, true],
     bench.lines.join("\n")
   );
+});
+
+test("the terminated dead connection is announced by the line that names the established replacement", { timeout: BOUND, todo: "AC-9" }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  first.deaf = true;
+
+  bench.clock.advance(KEEPALIVE_MS);
+  await bench.pinged(first, 1);
+  bench.clock.advance(40);
+  await bench.connected(2);
+  await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
+
+  assert.deepEqual(
+    bench.linesMatching(/^Tunnel: the unanswered connection is terminated/),
+    ["Tunnel: the unanswered connection is terminated; the replacement is established"]
+  );
+});
+
+test("the dead connection of a keyed proxy stays open until the replacement's proof has been sent, and is terminated at that moment", { timeout: BOUND, todo: "AC-5" }, async (t) => {
+  const identity = { id: "k1-test", publicKey: "public-key", sign: () => "signature" };
+  const bench = await startBench(t, { handshakeMs: 40, client: { identity } });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  bench.challenge(first);
+  await bench.waitFor(() => first.received.some((message) => message.type === "identity-proof"), "the identity proof on the first connection");
+  first.deaf = true;
+  bench.clock.advance(KEEPALIVE_MS);
+  await bench.pinged(first, 1);
+  bench.clock.advance(40);
+  await bench.connected(2);
+  const [, second] = bench.accepted;
+
+  // The replacement is open and has sent no proof: the server does not list it yet.
+  await bench.barrier(second);
+  assert.equal(second.received.some((message) => message.type === "identity-proof"), false);
+  assert.equal(first.closed, false, "the dead connection was terminated before the replacement's proof was sent");
+  assert.deepEqual(bench.events, ["accept:0", "accept:1"]);
+
+  bench.challenge(second);
+  await bench.waitFor(() => second.received.some((message) => message.type === "identity-proof"), "the identity proof on the replacement");
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated once the proof was sent");
+
+  assert.equal(first.closeCode, 1006);
+  assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
 });
 
 test("the verdict line names the time waited, the deadline, the handshake, the slowest reply and that the connection is the live one", { timeout: BOUND }, async (t) => {
@@ -458,6 +508,33 @@ test("with nothing received when the deadline timer fires the deferred verdict f
   assert.equal(bench.linesMatching(CONNECTING).length, 2);
 });
 
+test("a reply read after the timer fired and before the deferred verdict is learned from: the next deadline is its time", { timeout: BOUND }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, autoAnswer: false });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  bench.clock.hold();
+
+  bench.clock.advance(KEEPALIVE_MS);
+  await bench.pinged(first, 1);
+  bench.clock.advance(40);
+  bench.clock.skip(15);
+  bench.probe(first);
+  await bench.echoed(first, 1);
+  bench.clock.flushDeferred();
+  bench.clock.hold(false);
+  assert.equal(bench.linesMatching(VERDICT).length, 0);
+
+  bench.clock.advance(KEEPALIVE_MS - 55);
+  await bench.pinged(first, 2);
+  bench.clock.advance(54);
+  await bench.barrier(first);
+  assert.equal(bench.linesMatching(VERDICT).length, 0, "the deadline stayed at the handshake time");
+  bench.clock.advance(1);
+
+  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no rtt-probe for 55ms \(deadline 55ms = max\(handshake 40ms, slowest reply 55ms\)\)/);
+});
+
 // The tunnel client: a connection that is not established.
 
 test("a keyed proxy sends no ping and takes no verdict until its proof has been sent, then both as usual", { timeout: BOUND }, async (t) => {
@@ -557,6 +634,27 @@ test("when the replacement cannot open the dead connection is kept, retried ever
   await bench.connected(2);
   await bench.waitFor(() => first.closed, "the dead connection to be terminated by the retry that opened");
   assert.deepEqual(bench.events, ["accept:0", "refuse:1", "refuse:2", "accept:1", "close:0:1006"]);
+});
+
+test("disconnecting while a dead connection awaits its replacement terminates it, and the shutdown does not wait for a close handshake", { timeout: BOUND }, async (t) => {
+  const bench = await startBench(t, { handshakeMs: 40, refuse: (attempt) => attempt >= 1 });
+  bench.client.connect();
+  await bench.connected(1);
+  const [first] = bench.accepted;
+  first.deaf = true;
+  bench.clock.advance(KEEPALIVE_MS);
+  await bench.pinged(first, 1);
+  bench.clock.advance(40);
+  await bench.waitFor(() => bench.linesMatching(KEPT).length === 1, "the client to note that the replacement was refused");
+  assert.equal(first.closed, false);
+  // A peer that does not read: a close handshake with it would wait for the 30 s bound of ws.
+  first.socket.pause();
+
+  await bench.client.disconnect();
+
+  first.socket.resume();
+  await bench.waitFor(() => first.closed, "the registry to see the dead connection end");
+  assert.equal(first.closeCode, 1006, "closed with a handshake, not terminated");
 });
 
 // The tunnel client: a late reply.

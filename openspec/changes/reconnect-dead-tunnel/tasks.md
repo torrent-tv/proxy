@@ -11,8 +11,9 @@ change merges after the add-on release that carries this one.
 - [x] 2. `services/transport/tunnel-client.js`: the `timing` option; a watch per connection made at
       `open` with `handshakeMs`; the keepalive and the hint send through one `sendPing`; the
       `rtt-probe` branch calls `replyArrived`; no ping and no verdict on a connection that is
-      not established; `replaceDead` and the termination of dead connections in the `open`
-      listener; `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to
+      not established; `judgeDead` (a dead connection that is not the live one is terminated at
+      once) and `awaitingReplacement` (the live one is terminated when a replacement is
+      established: the `open` listener, or the proof sent for a proxy with a key); `verify(tag)` with the one-per-keepalive-interval bound; the log lines. AC-1 to
       AC-9.
 - [x] 3. `services/transport/data-channel-handler.js`: the `tunnel-unseen` branch and the
       `onTunnelUnseen` option (default no-op); `bin/cli.js`: `onTunnelUnseen: (tag) =>
@@ -21,7 +22,13 @@ change merges after the add-on release that carries this one.
       (the keepalive sentence of `services/transport/`), a changeset for `@torrent-tv/proxy`. AC-10.
 - [x] 5. Remove the `todo` markers of the new tests in the commit that makes them pass (the
       unmark patch of the test writer).
-- [ ] 6. After release and the add-on release: the field checks AC-15 and AC-16 (the coordinator).
+- [x] 6. Review round 2 (F1 to F4, F6): the ignored hint lines bounded by one timestamp and counted;
+      the dead connection terminated when the replacement is established; `disconnect()` terminates
+      a connection awaiting its replacement; the names of this change agree with the code; the
+      session tag is left as the precedent of `data-channel-handler.js` (no helper for escaping log
+      text exists on `origin/main`, only the inline `JSON.stringify(...).slice(1, -1)` of the
+      consumer id). AC-5, AC-7, AC-9.
+- [ ] 7. After release and the add-on release: the field checks AC-15 and AC-16 (the coordinator).
 
 ## Test plan (proxy)
 

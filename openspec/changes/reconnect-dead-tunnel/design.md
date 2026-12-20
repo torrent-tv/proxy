@@ -167,7 +167,8 @@ fakes and never sleeps.
   It does not use `ws`: it is tested with fake timing alone. It is the unit the derivation lives in.
 - `services/transport/tunnel-client.js`: one watch per connection, created at `open`; the
   keepalive sends through `sendPing(connection)`; the `rtt-probe` branch calls `replyArrived()`;
-  `replaceDead`; `verify`; the log lines of the spec.
+  `judgeDead` and `awaitingReplacement` (a dead connection that is not the live one is terminated at once;
+  the live one is terminated when a replacement is established); `verify`; the log lines of the spec.
 - `services/transport/data-channel-handler.js`: the branch and the option above.
 - `bin/cli.js`: the callback.
 - Docs: the `tunnel-unseen` row of the wire table in `README.md`, the keepalive sentence in

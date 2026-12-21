@@ -317,8 +317,13 @@ test("the rest of the film is not taken as held because the first piece reads th
   assert.ok(answer.tail.every(part => !part.skipped), JSON.stringify(answer.tail));
 });
 
-/** A twelve-second film whose third piece needs ten times the other source bytes. */
-function variableDensityFilm({ lookaheadSeconds = 3, trackCount = 1, mapTail = true, identifySource = true } = {}) {
+/**
+ * A twelve-second film whose third piece needs ten times the other source bytes. `rate` is the source's measured
+ * bytes a second; `mappedTail` names the tail pieces that carry a source map when `mapTail` is false; `listed`, when
+ * given, names the only tail pieces the track's profile lists; `storage` is the room for held source bytes.
+ */
+function variableDensityFilm({ lookaheadSeconds = 3, trackCount = 1, mapTail = true, identifySource = true, rate = 1_000,
+  mappedTail = [], listed = null, storage = null } = {}) {
   const now = 1_000_000;
   const lengths = [1_000, 1_000, 10_000, 1_000];
   let offset = 0;
@@ -329,19 +334,21 @@ function variableDensityFilm({ lookaheadSeconds = 3, trackCount = 1, mapTail = t
   });
   const segments = lengths.map((_, segmentIndex) => ({
     index: segmentIndex, startSeconds: segmentIndex * 3, endSeconds: (segmentIndex + 1) * 3,
-    ...(mapTail || segmentIndex === 0 ? { sourceInputs: [{ sourceId: "source", ranges: sourceInputs[segmentIndex] }] } : {})
+    ...(mapTail || segmentIndex === 0 || mappedTail.includes(segmentIndex) ? { sourceInputs: [{ sourceId: "source", ranges: sourceInputs[segmentIndex] }] } : {})
   }));
   return {
     now, positionSeconds: 0, durationSeconds: 12, bufferedAheadSeconds: 0, reserveSeconds: 0,
     lookaheadSeconds, requiredAudio: trackCount === 2,
+    ...(storage === null ? {} : { sourceStorageBytes: storage }),
     sources: [{ id: "source", complete: false, fileOffset: 0, fileLength: offset, pieceLength: 1_000,
-      residence: [], downloadForecast: { ranges: [] }, downloadRateReadings: summaryOf(1_000, now) }],
+      residence: [], downloadForecast: { ranges: [] }, downloadRateReadings: summaryOf(rate, now) }],
     tracks: Array.from({ length: trackCount }, (_, index) => ({
       id: `track-${index}`, sourceIds: identifySource ? ["source"] : [], processedSeconds: 0,
       ...packetRunFacts(),
       bitsPerMediaSecond: 1_000, readings: summaryOf(1_000_000, now),
       segments,
-      tailSegments: segments.filter(segment => segment.startSeconds >= lookaheadSeconds),
+      tailSegments: segments.filter(segment => segment.startSeconds >= lookaheadSeconds &&
+        (listed === null || listed.includes(segment.index))),
       readySegmentIndices: [], segmentSizesBytes: new Map()
     })),
     linkReadings: summaryOf(1_000_000_000, now)
@@ -368,23 +375,160 @@ test("source bytes shared by two tracks are charged once in the exact tail", () 
   assert.equal(tailSource.reduce((sum, part) => sum + part.uniquePieces, 0), 12);
 });
 
-test("unmapped tail addresses retain an explicit aggregate work estimate", () => {
-  const answer = predictPlaybackReadiness(variableDensityFilm({ mapTail: false }));
-  const source = answer.tail.find(part => part.sourceId === "source");
-  assert.equal(answer.reason, "tail-source-addresses-unavailable");
-  assert.equal(answer.delaySeconds, null, "the unbounded estimate cannot be presented as a full-film delay");
-  assert.ok(Number.isFinite(answer.diagnosticDelaySeconds), "the density result remains available for diagnostics");
-  assert.deepEqual(answer.unavailableTailSources, ["source"]);
+// The pieces after the near window (3 s) are 1, 2 and 3: three unfinished tail pieces.
+const UNFINISHED_TAIL_PIECES = 3;
+
+test("an unmapped tail is priced by the file's density at the source's rate and its delay is published", () => {
+  // docs/forecast-source-continuity.md, "Addressed and unmapped work": the bytes with no map are the file's density
+  // (13 000 bytes over 12 s) over the tail's 9 s, which arrive after the near window's 1 000 bytes, at 500 B/s; the
+  // start waits for the last of them less the 12 s of film it plays meanwhile.
+  const answer = predictPlaybackReadiness(variableDensityFilm({ mapTail: false, rate: 500 }));
+  const unmappedBytes = 13_000 / 12 * (12 - 3);
+  const expected = (1_000 + unmappedBytes) / 500 - 12;
+  assert.ok(["minimum-safe-delay", "trajectory-safe-now"].includes(answer.reason), answer.reason);
+  assert.ok(Number.isFinite(answer.delaySeconds), `${answer.delaySeconds}`);
+  assert.ok(Math.abs(answer.delaySeconds - expected) < 1e-6, `${answer.delaySeconds} s against ${expected} s`);
+  const entries = answer.tail.filter(part => part.sourceId === "source");
+  assert.equal(entries.length, 1);
+  const [source] = entries;
   assert.equal(source.addressed, false);
   assert.equal(source.estimatedAddress, "file-density");
   assert.ok(source.missingBytes > 0, "unmapped work remains in the tail");
+  assert.equal(source.mappedSegments, 0);
+  assert.equal(source.unmappedSegments, UNFINISHED_TAIL_PIECES);
 });
 
-test("a tail without source identities stays explicitly unavailable", () => {
+test("no answer carries the reason or the fields of the removed rule that withheld the delay of an unmapped tail", () => {
+  for (const film of [variableDensityFilm({ mapTail: false }), variableDensityFilm({ mapTail: false, rate: 500 }),
+    variableDensityFilm({ identifySource: false, mapTail: false })]) {
+    const answer = predictPlaybackReadiness(film);
+    assert.notEqual(answer.reason, "tail-source-addresses-unavailable");
+    for (const name of ["diagnosticDelaySeconds", "unavailableTailSources", "unavailableTailTracks"]) {
+      assert.equal(Object.hasOwn(answer, name), false, name);
+    }
+  }
+});
+
+/**
+ * The film of the field answer of 2026-11-12 (torrent-tv/meta#239, `c0930.com_chijyo0073.wmv`): 3 164 s and
+ * 812 021 394 bytes in 792 pieces, the first 30 of 4 s up to the near window's 120 s and the rest of equal length,
+ * the near window mapped and the tail not. The viewer is at 0 s and the page holds the first 19.92 s, which is
+ * four whole pieces. The encoder, the link and the open are measured far faster than the film plays.
+ */
+function fieldFilm({ rate }) {
+  const now = 1_000_000, duration = 3_164, count = 792, nearCount = 30, fileLength = 812_021_394;
+  const nearSeconds = 4, tailSeconds = (duration - nearCount * nearSeconds) / (count - nearCount);
+  const startOf = place => place < nearCount ? place * nearSeconds : nearCount * nearSeconds + (place - nearCount) * tailSeconds;
+  const byteAt = seconds => Math.round(seconds * fileLength / duration);
+  const segments = Array.from({ length: count }, (_, place) => ({
+    index: place, startSeconds: startOf(place), endSeconds: place === count - 1 ? duration : startOf(place + 1),
+    ...(place < nearCount ? { sourceInputs: [{ sourceId: "source",
+      ranges: [{ start: byteAt(startOf(place)), end: byteAt(startOf(place + 1)) }] }] } : {})
+  }));
+  return {
+    now, positionSeconds: 0, durationSeconds: duration, bufferedAheadSeconds: 19.92, reserveSeconds: 0,
+    lookaheadSeconds: 120,
+    sources: [{ id: "source", complete: false, fileOffset: 0, fileLength, pieceLength: 4_096,
+      residence: [], downloadForecast: { ranges: [] }, downloadRateReadings: summaryOf(rate, now) }],
+    tracks: [{
+      id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts(),
+      bitsPerMediaSecond: 2_053_000, readings: summaryOf(1_000, now), segments,
+      tailSegments: segments.filter(segment => segment.startSeconds >= 120),
+      clientRanges: [{ start: 0, end: 19.92 }], readySegmentIndices: [], segmentSizesBytes: new Map()
+    }],
+    linkReadings: summaryOf(1_000_000_000, now)
+  };
+}
+
+test("the field film whose source outruns its density starts at once though its tail has no map", () => {
+  // 396 856 B/s against a density of 256 640 B/s: every byte is here before it plays.
+  const answer = predictPlaybackReadiness(fieldFilm({ rate: 396_856 }));
+  assert.equal(answer.delaySeconds, 0);
+  assert.equal(answer.ready, true, answer.reason);
+});
+
+test("the field film whose source is slower than its density waits for the bytes the page does not hold, at the file's density", () => {
+  // From the page's four whole pieces (16 s) to the end of the film: the file's density over 3 148 s, at 200 000 B/s,
+  // less the 3 164 s of film that plays meanwhile. The bytes of a piece are rounded up to 4 096-byte torrent pieces.
+  const answer = predictPlaybackReadiness(fieldFilm({ rate: 200_000 }));
+  const expected = 812_021_394 / 3_164 * (3_164 - 16) / 200_000 - 3_164;
+  assert.ok(Number.isFinite(answer.delaySeconds), `${answer.delaySeconds}`);
+  assert.ok(answer.delaySeconds > 0);
+  assert.ok(Math.abs(answer.delaySeconds - expected) < 0.1, `${answer.delaySeconds} s against ${expected} s`);
+});
+
+test("a partly mapped source is one density-priced entry that counts its mapped and unmapped pieces", () => {
+  const answer = predictPlaybackReadiness(variableDensityFilm({ mapTail: false, mappedTail: [1] }));
+  const entries = answer.tail.filter(part => part.sourceId === "source");
+  assert.equal(entries.length, 1, JSON.stringify(entries));
+  assert.equal(entries[0].addressed, false);
+  assert.equal(entries[0].mappedSegments, 1);
+  assert.equal(entries[0].unmappedSegments, 2);
+  assert.equal(entries[0].mappedSegments + entries[0].unmappedSegments, UNFINISHED_TAIL_PIECES);
+});
+
+test("tail pieces the profile does not list count as unmapped", () => {
+  // The profile lists piece 1 only, with its map; pieces 2 and 3 remain unfinished and are not listed.
+  const answer = predictPlaybackReadiness(variableDensityFilm({ listed: [1] }));
+  const entries = answer.tail.filter(part => part.sourceId === "source");
+  assert.equal(entries.length, 1, JSON.stringify(entries));
+  assert.equal(entries[0].addressed, false);
+  assert.equal(entries[0].mappedSegments, 1);
+  assert.equal(entries[0].unmappedSegments, 2);
+});
+
+test("the pieces of two tracks that read one source are counted for each track", () => {
+  const answer = predictPlaybackReadiness(variableDensityFilm({ trackCount: 2, mapTail: false, mappedTail: [1] }));
+  const entries = answer.tail.filter(part => part.sourceId === "source");
+  assert.equal(entries.length, 1, JSON.stringify(entries));
+  assert.equal(entries[0].mappedSegments, 2);
+  assert.equal(entries[0].unmappedSegments, 4);
+});
+
+test("a tail without source identities is unavailable, naming the track, its first unfinished piece and the tail", () => {
   const answer = predictPlaybackReadiness(variableDensityFilm({ identifySource: false, mapTail: false }));
-  assert.equal(answer.reason, "tail-source-addresses-unavailable");
+  assert.equal(answer.reason, "source-measurement-unavailable");
+  assert.equal(answer.ready, false);
   assert.equal(answer.delaySeconds, null);
-  assert.deepEqual(answer.unavailableTailTracks, ["track-0"]);
+  assert.deepEqual(answer.unavailableSource, { trackId: "track-0", segmentIndex: 1, phase: "tail" });
+});
+
+test("a density-priced tail is held to the room for source bytes: one byte short of its stock refuses, its stock fits", () => {
+  const roomy = predictPlaybackReadiness(variableDensityFilm({ mapTail: false, rate: 500, storage: 1_000_000 }));
+  assert.equal(roomy.reason, "minimum-safe-delay");
+  const stock = roomy.cushionBytes;
+  // The tail is 9 750 bytes at the file's density; the start holds what has arrived by then.
+  assert.ok(stock > 0 && stock <= 9_750, `a stock of ${stock} bytes`);
+  const fits = predictPlaybackReadiness(variableDensityFilm({ mapTail: false, rate: 500, storage: stock }));
+  assert.equal(fits.reason, "minimum-safe-delay", "a room equal to the stock holds it");
+  const short = predictPlaybackReadiness(variableDensityFilm({ mapTail: false, rate: 500, storage: stock - 1 }));
+  assert.equal(short.reason, "cushion-exceeds-storage");
+  assert.equal(short.ready, false);
+  assert.equal(short.delaySeconds, null);
+  assert.equal(short.cushionBytes, stock);
+  assert.equal(short.storageBytes, stock - 1);
+});
+
+test("a tail without source identities names its track by its id, or by its place when the track has none", () => {
+  const named = variableDensityFilm({ identifySource: false, mapTail: false });
+  named.tracks[0].id = "picture";
+  assert.equal(predictPlaybackReadiness(named).unavailableSource.trackId, "picture");
+  const unnamed = variableDensityFilm({ identifySource: false, mapTail: false });
+  unnamed.tracks = unnamed.tracks.map(({ id, ...track }) => track);
+  const answer = predictPlaybackReadiness(unnamed);
+  assert.equal(answer.reason, "source-measurement-unavailable");
+  assert.deepEqual(answer.unavailableSource, { trackId: "track-0", segmentIndex: 1, phase: "tail" });
+});
+
+test("the stock a density-priced tail asks the room for counts the bytes already held beyond the near window", () => {
+  const held = 2_000;
+  const film = variableDensityFilm({ mapTail: false, rate: 500, storage: 1_000_000 });
+  film.sources[0].residence = [{ start: 4_000, end: 4_000 + held, location: "memory" }];
+  const answer = predictPlaybackReadiness(film);
+  assert.equal(answer.reason, "minimum-safe-delay");
+  const part = answer.tail.find(entry => entry.sourceId === "source");
+  assert.ok(Math.abs(part.totalBytes - part.missingBytes - held) < 1e-6, "the held bytes are the stock's already-here part");
+  assert.ok(answer.cushionBytes >= held, `${answer.cushionBytes} bytes of cushion against ${held} held`);
 });
 
 test("the near-tail boundary neither repeats nor drops the next mapped source pieces", () => {

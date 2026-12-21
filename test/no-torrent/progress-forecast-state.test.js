@@ -375,14 +375,76 @@ test("a ready result is not kept: the next request calls the forecast", async t 
 });
 
 test("a not-ready result with no stated wait is not kept: the next request calls the forecast", async t => {
-  const scene = waitingViewerScene(t, { lookaheadSeconds: 8, missingMapAt: 4 });
+  // A source that is not advancing states no wait.
+  const scene = waitingViewerScene(t);
+  scene.gate.downloadSpeed = 0;
   const first = await scene.ask();
-  assert.equal(first.playbackReadiness.reason, "tail-source-addresses-unavailable");
+  assert.equal(first.playbackReadiness.reason, "service-not-advancing");
   assert.equal(first.playbackReadiness.delaySeconds, null);
   scene.advance(500);
   const second = await scene.ask();
   assert.equal(scene.forecasts.length, 2, "the second request calls the forecast");
   assert.equal(second.playbackReadiness.stored, undefined);
+});
+
+/**
+ * The film of 40 pieces of 4 s: its first 120 s are the near window and pieces 30 to 39 the tail, of which piece 34 has
+ * no source map. The encoder at 0.5x states a wait; the source outruns the film's density.
+ */
+// The room is ten times the film's 400 MB, so the stock the density prices fits it.
+const UNMAPPED_TAIL = { pieces: 40, missingMapAt: 34, storageBytes: 4_000_000_000 };
+
+/** The `tail` entries of the source of the scene in the n-th `playback readiness` line (the first by default). */
+const tailOfLine = (scene, place = 0) => {
+  const line = scene.linesMatching(/^playback readiness /)[place];
+  return JSON.parse(line.slice(line.indexOf("{"))).tail.filter(part => part.sourceId === "torrent:abc:0" && !part.skipped);
+};
+
+test("a film whose tail piece has no source map states its wait, priced by the file's density, and the answer to the page has no tail", async t => {
+  const scene = waitingViewerScene(t, UNMAPPED_TAIL);
+  const answer = (await scene.ask()).playbackReadiness;
+  assert.ok(Number.isFinite(answer.delaySeconds) && answer.delaySeconds > 0, `${answer.reason}: ${answer.delaySeconds}`);
+  assert.equal(Object.hasOwn(answer, "tail"), false, "no figure of the proxy's room leaves the proxy");
+  const entries = tailOfLine(scene);
+  assert.equal(entries.length, 1, JSON.stringify(entries));
+  assert.equal(entries[0].addressed, false);
+  assert.equal(entries[0].unmappedSegments, 1);
+  assert.equal(entries[0].mappedSegments, 9);
+});
+
+test("a wait priced with a tail piece unmapped is kept: the next request, nothing changed, calls no forecast and writes no readiness line", async t => {
+  const { scene } = await keptScene(t, UNMAPPED_TAIL);
+  const lines = scene.linesMatching(/^playback readiness /).length;
+  scene.advance(1_000);
+  const second = await scene.ask();
+  assert.ok(second.playbackReadiness.stored, "it is answered from the kept result");
+  assert.equal(scene.forecasts.length, 1, "the second request calls no forecast");
+  assert.equal(scene.linesMatching(/^playback readiness /).length, lines, "no new readiness line");
+});
+
+test("the map of the tail piece resolving ends the kept result: the next request computes afresh and writes one readiness line of the exact schedule", async t => {
+  const { scene } = await keptScene(t, UNMAPPED_TAIL);
+  const lines = scene.linesMatching(/^playback readiness /).length;
+  scene.manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
+    ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
+  scene.advance(1_000);
+  const second = await scene.ask();
+  assert.equal(second.playbackReadiness.stored, undefined, "a fresh answer");
+  assert.equal(scene.forecasts.length, 2, "the forecast is computed again");
+  assert.equal(scene.linesMatching(/^playback readiness /).length, lines + 1, "exactly one new readiness line");
+  const entries = tailOfLine(scene, lines);
+  assert.ok(entries.length > 0 && entries.every(part => part.addressed === true), JSON.stringify(entries));
+});
+
+test("the source completing, its pieces already mapped, is no change in what the tail is priced by: no new readiness line", async t => {
+  const { scene } = await keptScene(t, { pieces: 40, storageBytes: 4_000_000_000 });
+  const lines = scene.linesMatching(/^playback readiness /).length;
+  scene.gate.fileAvailable = true;
+  scene.advance(1_000);
+  const second = await scene.ask();
+  assert.equal(second.playbackReadiness.stored, undefined, "a fresh answer");
+  assert.equal(scene.forecasts.length, 2, "the forecast is computed again");
+  assert.equal(scene.linesMatching(/^playback readiness /).length, lines, "no source is priced by density before or after: no new line");
 });
 
 // ---------------------------------------------------------------------------------------------------------------

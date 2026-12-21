@@ -160,9 +160,10 @@ no bound it SHALL hold one segment.
 - **THEN** the tail has one run; `copySplitAt` was called with one entry per
   piece whose union is `[40000000, 43999999]`; the run costs
   1.5 s + max(5 s, 4 s) = 6.5 s and the tail's production finishes
-  6.5 s + 4 s / 10 = 6.9 s after the track's previous production; the forecast
-  stays unavailable with reason `tail-source-addresses-unavailable` (today's
-  rule) and these figures are in `diagnosticDelaySeconds`
+  6.5 s + 4 s / 10 = 6.9 s after the track's previous production; the delay of
+  that tail is published (replaced 2026-12-21 by `unmapped-tail-delay`,
+  torrent-tv/meta#239, which removed the rule that withheld it) and these
+  figures are in it
 - **AND GIVEN** the same with `copySplitAt` answering null
 - **THEN** reason `copy-service-unavailable`, `unavailableRun.term` `header-bytes`
 

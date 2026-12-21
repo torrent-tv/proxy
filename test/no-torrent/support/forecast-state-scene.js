@@ -53,7 +53,12 @@ export function browserServices({ age = 1_000, bytes = 250, buffered = false } =
  * @param {object} [facts]
  * @param {number} [facts.speed] - The encoder's projected speed; 0.5 states a wait, a fast one with 30 s buffered releases.
  * @param {number} [facts.lookaheadSeconds]
- * @param {number | null} [facts.missingMapAt] - The piece whose source addresses are unknown: a result with no stated wait.
+ * @param {number | null} [facts.missingMapAt] - The piece whose source addresses are unknown: the source is priced by the
+ *   file's density and the result states its wait.
+ * @param {number} [facts.pieces] - The film's pieces of 4 s, over 10 MB of the source each. A film of more than 30 of them
+ *   has a tail after the 120 s the geometry of the output reads as the near window.
+ * @param {number | null} [facts.storageBytes] - The proxy's room for source bytes. Unset, the room is unmeasured, which
+ *   the forecast reads as 0, so a film priced by its density does not fit.
  * @param {boolean} [facts.held] - Whether `getSourceStats` waits for `gate.release()`.
  * @param {boolean} [facts.soundtrack] - A soundtrack delivered as an output of its own.
  * @param {boolean} [facts.fixedClock] - The monotonic clock starts at one fixed value, so that two scenes asked the same
@@ -61,7 +66,8 @@ export function browserServices({ age = 1_000, bytes = 250, buffered = false } =
  * @returns {object}
  */
 export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, missingMapAt = null, held = false,
-  soundtrack = false, fixedClock = false } = {}) {
+  soundtrack = false, fixedClock = false, pieces = 10, storageBytes = null } = {}) {
+  const fileBytes = pieces * 10_000_000;
   const realDate = Date.now;
   const realNow = fixedClock ? () => 1_000_000 : performance.now.bind(performance);
   const clock = { offsetMs: 0 };
@@ -73,16 +79,17 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
   const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE });
   t.after(() => { Date.now = realDate; logger.info = realInfo; cleanup(); });
   manager.lookaheadSeconds = lookaheadSeconds;
+  if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
   const sessionOn = (id, key) => outputOn(manager, {
     id, key,
     spec: outputSpec({ cutGrid: "keyframe", audioSeparate: false }),
     dirPath: path.join(os.tmpdir(), "forecast-state-unused"),
-    file: new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: 100_000_000 })
-      .learn({ width: 1920, height: 1080, durationSeconds: 40, bitrateKbps: 20_000 }),
-    timeline: new Timeline({ boundaries: Array.from({ length: 11 }, (_, index) => index * 4), cutGrid: "keyframe" }),
+    file: new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: fileBytes })
+      .learn({ width: 1920, height: 1080, durationSeconds: pieces * 4, bitrateKbps: 20_000 }),
+    timeline: new Timeline({ boundaries: Array.from({ length: pieces + 1 }, (_, index) => index * 4), cutGrid: "keyframe" }),
     segmentFormat: fmp4Format,
     output: new Output({ encodeWidth: 0, encodeHeight: 0, outputFps: 24, softwarePreset: null, applyTonemap: false }),
-    transcodeVideo: false, transcodeAudio: true, audioTrackIndex: 0, audioSourceTrackIndex: 0, segmentCount: 10,
+    transcodeVideo: false, transcodeAudio: true, audioTrackIndex: 0, audioSourceTrackIndex: 0, segmentCount: pieces,
     progress: { state: "running", processedSeconds: 4, startPositionSeconds: 0 }
   });
   const session = sessionOn(SESSION_ID, "state:fmt=fmp4:grid=kf@0:video-only:v=0/copy");
@@ -108,7 +115,7 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
     const startedAt = performance.now();
     const capture = { owner: "torrent-worker", clock: "performance", clockEpoch: performance.timeOrigin,
       startedAt, completedAt: performance.now(), revision: 1, validity: "valid", unknownReason: null };
-    return { fileAvailable: gate.fileAvailable, downloadSpeed: gate.downloadSpeed, fileOffset: 0, fileLength: 100_000_000,
+    return { fileAvailable: gate.fileAvailable, downloadSpeed: gate.downloadSpeed, fileOffset: 0, fileLength: fileBytes,
       pieceLength: 1 << 20, sourceCapture: capture,
       downloadForecast: { measuredAt: Date.now(), ranges: gate.ranges.map(range => ({ ...range })), capture: { ...capture } } };
   };

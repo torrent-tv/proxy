@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.44
+
+### Patch Changes
+
+- A film whose download is slow now shows how long until playback can start, instead of showing no time at all while the rest of the film is still being located.
+
 ## 2.108.43
 
 ### Patch Changes

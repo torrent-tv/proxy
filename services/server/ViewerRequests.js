@@ -1514,10 +1514,17 @@ export class ViewerRequests {
     const browserEvidenceChanged = measurement.browserEvidenceKey !== browserEvidenceKey;
     // A changed demand is new evidence for the same reason, as a changed browser sample is.
     const requestDemandKey = requestDemandFingerprint(input.requestDemand, forecast.demand);
+    // The sources priced by the file's density, from a fresh answer only: a kept answer has no `tail` and would
+    // read as "none".
+    const densityKey = served ? measurement.forecastDensityKey
+      : JSON.stringify((forecast.tail ?? []).filter(part => part.addressed === false && !part.skipped)
+        .map(part => part.sourceId).sort());
     if (measurement.forecastReason !== forecast.reason || measurement.forecastInputKey !== forecastInputKey ||
-        browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey) {
+        browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey ||
+        measurement.forecastDensityKey !== densityKey) {
       measurement.forecastReason = forecast.reason;
       measurement.forecastInputKey = forecastInputKey;
+      measurement.forecastDensityKey = densityKey;
       measurement.browserEvidenceKey = browserEvidenceKey;
       measurement.requestDemandKey = requestDemandKey;
       if (forecast.subtitles) this.#host.observeWait?.(session.file.sourceKey, "process", {

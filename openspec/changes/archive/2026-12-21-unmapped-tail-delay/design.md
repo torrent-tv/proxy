@@ -229,6 +229,40 @@ it.
    share under load.
 10. `ffmpeg` of the proxy (`ffmpeg-static`) lists the encoders `wmav1` and `wmav2` only (no WMA Pro), so no WMA Pro
     sample can be produced with it.
+11. Last piece. PL 61358: audio run `#791..#791`, `-output_ts_offset 3163.455 ... -af atrim=start=0.545:end=0.788
+    ... -segment_time 0.243`, the piece is 3164.000 to 3164.243 s. PL 61400: `not publishing piece 791 ...:
+    segment-end-outside-interval-soun shift=-0.021333333333132032 nextLeading=none expected=3164..3164.243
+    tracks=[{"kind":"soun","timescale":"48000","frame":"1024","first":{"start":"151870976","end":"151879568",...}`.
+    On the muxer clock the sound ends at 151879568 / 48000 = 3164.157667 s; with the shift it ends at 3164.179 s of
+    the source, 0.064 s (3 072 samples) before the interval end 3164.243 s. PL 61402-61403: `publication-failed
+    #791..#791 ... Closed piece #791 has incomplete media`, `unchanged input will not be retried`; pieces #0 to #790
+    were published (PL 61329 `ready=791 of 792`). The page: `[torrent-tv] playback failed: Closed piece #791 has
+    incomplete media`, 21:21:51.021.
+12. The refusal is `intervalFailure` (`services/encode/piece-completeness.js:195-231`): `cutAt = to + trackShift`
+    (`:202`), `through = min(cutAt, sourceEnds[kind])` (`:203`); a track that stops before the cut is refused
+    unless the piece is the last (`endsWithSource`) and the input states no end for the kind (`endsInFile`,
+    `:225-227`).
+13. `sourceEnds` of the last piece is the input's `sourceEndSeconds` (`EncodeRuns.js:474-476`), which
+    `PacketIndex.inputFor` sets to `boundsOf(track).end` for a complete track (`PacketIndex.js:274`), the largest
+    `pts + duration` of its records (`PacketIndex.js:149-164`). `writeAdmittedInput` keeps the last input's value
+    (`AdmittedInput.js:125-128`); `admitInput` moves it by the source's time shift (`AdmittedInput.js:39`).
+14. An ASF record without a stated duration gets the time to the next distinct presentation time, and the last one
+    the time to `endSeconds`, the container's declared duration
+    (`services/media/container/asf-packets.js:208-216`, `following-packet-time.js:26-34`:
+    `return left < times.length ? times[left] : endTime`). The Matroska reader does the same through the same
+    function (`matroska-packets.js:198`, with `endSeconds` only for a complete track). On the host
+    (`/tmp/torrent-tv-files/8f194e67c2ca1219c63a51b8a79eb4697ee70829/0`, 844 030 195 B, complete) `ffprobe` of the last five wmapro packets: pts
+    3162.378, 3162.730, 3163.103, 3163.455, 3164.095, `duration_time` N/A on all; stream and format duration
+    3164.243. So 3164.243 s is the container's figure, not a duration any packet states.
+15. `sourceEnds` is on the input's clock, moved by the source's time shift only, and is not moved by `trackShift`;
+    `cutAt` and the produced sample ranges are on the muxer clock (`piece-completeness.js:201-203`; the comment at
+    `:183`, "A track's own end in the file is not moved").
+16. The page's `[dc-load]` line is written only for held answers, media and bodies over 65 536 bytes
+    (`server public/domain/webrtc-proxy.js:1155-1166`), so no stats request appears in CL (0 lines). The proxy
+    logger holds back verbatim repeats and reports them later as `[said N more time(s) ...]`
+    (`utils/logger.js:193-282`) and deletes a key evicted from its 512-entry map with its held-back count
+    (`:258-263`): in the window PL has 185 progress and 182 stats lines, 659 and 659 with the held-back counts
+    added, against 1 050 progress loads in CL.
 
 ## 9. Cause 1: no component produces the opening cost of an audio run for a codec outside the packaged samples
 
@@ -320,6 +354,47 @@ Not covered, said as unknown: an audio-only output on an original input (`admitt
 no reading has the same missing open (it is never noted, fact 8). The field file does not reach that path (every run
 was packet-fed); whether any format does is not measured. It is not changed here.
 
+## 12. Cause 2: the index states the container's declared duration as the end of the sound
+
+5 Whys:
+
+1. Why did playback fail at 21:21:51? The audio output failed: piece #791 was refused and is not retried (fact 11),
+   and the page ends the session on that failure.
+2. Why refused? The judge held the piece to reach `min(cut, sourceEnds.soun)` within one frame, and the sound ended
+   0.064 s before the cut (facts 11, 12).
+3. Why is `sourceEnds.soun` that late? It is the largest `pts + duration` of the index (fact 13), and the last ASF
+   record's duration is the time to the container's declared duration when the payload states none (fact 14). The
+   end the judge holds to is the container's, not the track's.
+4. Why does that refuse a whole piece? The rule of the last piece (`piece-completeness.js:185-194`) accepts a track
+   that stops before the cut only when the input states no end; here the index presents an inferred end as a stated
+   one. The comparison is also made on two clocks (fact 15), which makes it stricter by the shift (1 024 samples
+   here).
+5. Root cause: the packet index does not tell a track end its packets state from one filled in from the container's
+   duration, and the completeness judge treats both as the track's own end.
+
+## 13. Cause 2: changes, in order (commit 2)
+
+1. Index: record per track whether its end is stated. In the ASF reader, `setDurations`
+   (`asf-packets.js:208-216`) knows when the record of the latest presentation time took its duration from
+   `endSeconds` (`following(pts)` answered the end time, not a later record's time): that marks the track's end as
+   the container's. The Matroska reader's `buildMatroskaIndex` (`matroska-packets.js:187-211`) does the same through
+   `followingPacketTime` and gets the same mark. `PacketIndex` keeps the mark per track, set by a method beside
+   `declareTrack`, and a track has a stated end unless a reader marked it (MP4 and every other reader are not
+   changed). A format's per-record duration or a track's default duration is a stated duration.
+2. `PacketIndex.inputFor` (`PacketIndex.js:274`): `sourceEndSeconds` only for a complete track whose end is stated by
+   its own records.
+3. `services/encode/piece-completeness.js` `intervalFailure` (`:203`): compare on one clock,
+   `through = min(cutAt, sourceEnds[kind] + trackShift)`.
+4. `EncodeRuns.#wholeClosedPiece` warning (`EncodeRuns.js:504-515`): add `sourceEnds=<json>`, so a field log shows the
+   end a piece was held to (section 14).
+5. Changeset `.changeset/fix-ttv-239-last-piece-end.md` (`"@torrent-tv/proxy": patch`), one plain paragraph: "The
+   last piece of a film is no longer refused when the sound ends before the duration the container declares, which
+   ended playback of WMV films a few seconds before the end."
+
+A track that states no end now accepts any end before the cut in the last piece, for video as well as sound; the
+piece is published only by a run that reached the end of its input (`piece-completeness.js:185-189`), which is the
+rule the comment already states for a track without a stated end.
+
 ## 14. The log lines that show whether it worked
 
 1. Commit 1, measured: `audio calibration: <codec>-><operation> measured on the opened file "<name>" piece #<n>:
@@ -330,8 +405,21 @@ was packet-fed); whether any format does is not measured. It is not changed here
 3. Commit 1, the start summary `audio calibration: <N> short packaged-sample measurements in <T>s` also lists each
    reading's `startupSeconds`, `(<codec>-><operation> <s>s, ...)`, so the packaged and the measured values are read
    in one place.
+4. Commit 2: the `not publishing piece` warning ends with `sourceEnds=<json>` (`{}` when none).
 5. In the field (AC-9, same session): one `audio calibration: wmapro->aac measured on the opened file` line after the
    first audio input is ready, then `playback readiness` lines with finite `delaySeconds`.
+
+## 15. Server: AC-9 part 3 is read from the page log
+
+The proxy log cannot show "one `/stats` request per progress request" (fact 16: the folded counts are lower
+bounds and the proxy logger loses the counts of evicted keys; the loss itself is a separate logger fault). The page
+pairs one stats request with each progress read of the start wait (`public/components/loading/loading.js`,
+`#fetchBufferingStats` after `fetchActiveTranscodeProgress` in the prebuffer loop and in
+`#startTranscodeProgressPoll`; server `wait-supply-line`, archived, AC-8), so the check is made on the page's own log.
+Server change `stats-load-log` makes the page log each `/api/sources/<key>/stats` load. AC-9 part 3 becomes: in the
+page log, between the session opening and the start, every `[dc-load] .../progress` line is followed, before the next
+progress line, by exactly one `[dc-load] .../stats?fileIndex=0` line; the progress line the page stops on at the
+start (the poll checks `stopped` between the two reads) may have none.
 
 ## 16. After commit 1, in the field check
 
@@ -359,3 +447,6 @@ not, and the planner re-plans the measurement.
    run's view of the shared input is released; the measurement holds its own view of the same input
    (`shared-admitted-input.js`) until it has written it, so from the release of the run's view until then the input
    is in memory and `heldInputs()` no longer lists it.
+5. Cause 2 accepts a last piece whose track stops before the cut when the track states no end. A truncated source
+   would then publish a short last piece; the run reached the end of its input (the existing rule for the last
+   piece), and the page's own check of the end of the film is AC-9 part 4.

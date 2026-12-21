@@ -244,3 +244,37 @@ test("the only gap two pieces may have is the right one's leading pictures it co
   assert.equal(lacksOnlyItsLeadingPictures(left, piece(40348320n, 40348320n, 40415696n)), false);
   assert.equal(lacksOnlyItsLeadingPictures({ ...left, nextLeadingSeconds: 0 }, bare), false);
 });
+
+// The last piece is held to the end its track states, on the clock of the produced samples (torrent-tv/meta#239, design 13).
+// Field 2026-12-21, `c0930.com_chijyo0073.wmv`, piece #791 of the AAC output: the interval 3164 to 3164.243 s, the muxer's shift -1024/48000 s, one
+// produced range of 151870976 to 151879568 ticks at 48 kHz in frames of 1024; refused for `segment-end-outside-interval-soun`.
+const lastPiece = { producedThroughSeconds: coverage => Math.min(...coverage.tracks.map(track =>
+  Number(track.ranges.at(-1).end) / Number(track.timescale))) };
+const fieldSound = () => ({ cutShiftSeconds: -1024 / 48000, tracks: [{ kind: "soun", timescale: 48000n, productionFrame: 1024n,
+  ranges: [{ start: 151870976n, end: 151879568n, frame: 1024n }] }] });
+const fieldInterval = { from: 3164, to: 3164.243, requiredKinds: ["soun"], endsWithSource: true };
+
+test("the field's last audio piece with no stated end is complete", () => {
+  assert.equal(judgePiece(lastPiece, fieldSound(), undefined, fieldInterval).whole, true);
+});
+
+test("the field's last audio piece is complete against the sound's own end, 3164.179 s on the source clock", () => {
+  // 151879568 ticks on the muxer clock less the shift: 151880592 / 48000 = 3164.179 s.
+  assert.equal(judgePiece(lastPiece, fieldSound(), undefined, { ...fieldInterval, sourceEnds: { soun: 3164.179 } }).whole, true);
+});
+
+test("the field's last audio piece held to the container's 3164.243 s is refused", () => {
+  assert.equal(judgePiece(lastPiece, fieldSound(), undefined, { ...fieldInterval, sourceEnds: { soun: 3164.243 } }).reason,
+    "segment-end-outside-interval-soun");
+});
+
+test("a stated end is compared on the muxer's clock: a last piece ending where the end moved by the shift is complete", () => {
+  // Two frames of shift. The stated end, 100.5 s on the source clock, is 100.5 s + shift on the muxer's; the produced range ends exactly there,
+  // and the cut, 101 s + shift, is later. Compared with the end unmoved, the range would stop two frames short of it.
+  const timescale = 48000n, frame = 1024n, shiftTicks = -2n * frame;
+  const from = 100, to = 101, statedEnd = 100.5;
+  const sound = { cutShiftSeconds: Number(shiftTicks) / Number(timescale), tracks: [{ kind: "soun", timescale, productionFrame: frame,
+    ranges: [{ start: BigInt(from) * timescale + shiftTicks, end: BigInt(statedEnd * Number(timescale)) + shiftTicks, frame }] }] };
+  const interval = { from, to, requiredKinds: ["soun"], endsWithSource: true, sourceEnds: { soun: statedEnd } };
+  assert.equal(judgePiece(lastPiece, sound, undefined, interval).whole, true, "the stated end was not moved by the shift");
+});

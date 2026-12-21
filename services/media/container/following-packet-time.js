@@ -1,6 +1,11 @@
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 
-/** Next distinct presentation timestamp, with admitted temporary sorting bytes. */
+/**
+ * Next distinct presentation timestamp, with admitted temporary sorting bytes.
+ * The latest time has none and answers `endTime`; `next.latest` is that time,
+ * so a reader can tell a duration that reached the end time from one that
+ * reached a later record (torrent-tv/meta#239).
+ */
 export function followingPacketTime(records, endTime, memory = {}) {
   let held = 0;
   let times;
@@ -32,6 +37,7 @@ export function followingPacketTime(records, endTime, memory = {}) {
     }
     return left < times.length ? times[left] : endTime;
   };
+  next.latest = times.length ? times[times.length - 1] : null;
   next.dispose = owner.dispose;
   return next;
 }

@@ -207,3 +207,24 @@ test("Matroska admits an interval after codec-bounded lookahead without reading 
   assert.deepEqual(input.packets.map(packet => packet.pts), [0, 0.12, 0.04]);
   assert.equal(index.inputFor({ trackId: 1, from: 0.08, to: 0.2 }).kind, "needs-index");
 });
+
+// A track's end is stated only by its own blocks (torrent-tv/meta#239, design 13).
+
+/** The audio track's last-piece input from a complete index of `blocks`, in a file whose segment declares 1 s. */
+async function lastAudioPiece(blocks) {
+  const index = await readMatroskaPackets(params(cluster(blocks), [{ trackNumber: 1, type: "audio" }]));
+  return index.inputFor({ trackId: 1, from: 0.02, to: 1, endsWithSource: true });
+}
+
+test("a Matroska audio track whose last block states no duration gives the last piece no source end", async () => {
+  const input = await lastAudioPiece([element(0xa3, Buffer.from([0x81, 0, 0, 0x80, 11])), element(0xa3, Buffer.from([0x81, 0, 40, 0x80, 22]))]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, undefined, "the segment's declared 1 s was given as the end of the track");
+});
+
+test("a Matroska audio track whose last block states its duration ends the last piece at that block's end", async () => {
+  const stated = element(0xa0, Buffer.concat([element(0xa1, Buffer.from([0x81, 0, 40, 0, 22])), element(0x9b, Buffer.from([20]))]));
+  const input = await lastAudioPiece([element(0xa3, Buffer.from([0x81, 0, 0, 0x80, 11])), stated]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, 0.04 + 0.02);
+});

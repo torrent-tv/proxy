@@ -180,14 +180,19 @@ export function judgeNeighbors(left, right) {
 /**
  * Every required track must cover the interval with at most one-frame error,
  * on the clock the run's muxer cut by: the interval moved by `shift`
- * ({@link cutShiftOf}). A track's own end in the file is not moved.
+ * ({@link cutShiftOf}). A track's own end in the file (`sourceEnds`, on the
+ * source's clock) is moved by the same shift, so both ends are compared on one
+ * clock; compared unmoved, the field's last piece of 2026-12-21 was held one
+ * frame of 1 024 samples further than its sound (torrent-tv/meta#239).
  *
  * `endsWithSource` marks the final piece of a film. Its input is the rest of
  * the file, and it is published only by a run that reached the end of that
  * input, so a track that stops before the interval's end stops there in the
  * file too: the end the piece shows is the track's own, and only a track
  * running past the interval is refused. Where the input states a track's end
- * (`sourceEnds`), that end is held to as before. Field 2026-10-09, Drifters
+ * (`sourceEnds`), that end is held to as before; an index states one only
+ * when the track's own records state it, not the container's declared
+ * duration (`PacketIndex.endNotStated`). Field 2026-10-09, Drifters
  * episode 1: the picture's last packet ends at 1419.92 s and the separate
  * soundtrack's at 1419.904 s against a final cut of 1419.993 s, and both last
  * pieces were refused, so no viewer could reach the end of the episode.
@@ -200,7 +205,7 @@ function intervalFailure(coverage, { from, to, requiredKinds, sourceEnds = {}, s
     const trackShift = Number.isFinite(shiftByKind[kind]) ? shiftByKind[kind] : shift;
     const start = BigInt(Math.round((from + trackShift) * Number(track.timescale)));
     const cutAt = to + trackShift - (kind === "vide" && !endsWithSource ? nextLeadingSeconds : 0);
-    const through = Number.isFinite(sourceEnds[kind]) ? Math.min(cutAt, sourceEnds[kind]) : cutAt;
+    const through = Number.isFinite(sourceEnds[kind]) ? Math.min(cutAt, sourceEnds[kind] + trackShift) : cutAt;
     if (!(through > from + trackShift)) return `segment-interval-is-empty-${kind}`;
     const end = BigInt(Math.round(through * Number(track.timescale)));
     const first = track.ranges[0];

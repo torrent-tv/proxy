@@ -25,7 +25,17 @@ export class PacketIndex {
       throw new TypeError("Invalid packet track parameters.");
     }
     const prerollFrames = isMp3Codec(codecId) || ["aac", "aac_latm", "mp4a"].includes(codecId) || /^A_AAC(?:\/|$)/.test(codecId) ? 1 : 0;
-    this.#tracks.set(id, { type, codecId, codecRanges: normalizeRanges(codecRanges), prerollSeconds, prerollFrames, reorderDepth, packets: new PacketRecords(this.#packetMemory), coveredThrough: 0, complete: false });
+    this.#tracks.set(id, { type, codecId, codecRanges: normalizeRanges(codecRanges), prerollSeconds, prerollFrames, reorderDepth, packets: new PacketRecords(this.#packetMemory), coveredThrough: 0, complete: false, endStated: true });
+  }
+
+  /**
+   * The track's end is not stated by its own records: its last record's
+   * duration was filled in from the container's declared duration. A track
+   * has a stated end unless its reader says so; such a track gives no
+   * `sourceEndSeconds` (torrent-tv/meta#239).
+   */
+  endNotStated(id) {
+    this.#track(id).endStated = false;
   }
 
   append(id, packet) {
@@ -271,7 +281,7 @@ export class PacketIndex {
       decodeFrom: packets.ptsAt(first),
       from,
       to,
-      ...(track.complete && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
+      ...(track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
       packets: input
     };
   }

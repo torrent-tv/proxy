@@ -129,6 +129,10 @@ export function admission(fields = {}) {
  * @param {object[]} [facts.events] - Receives each `observeWait` call.
  * @param {string[]} [facts.lines] - Receives each log line.
  * @param {number} [facts.polls] - How many times the viewer asks.
+ * @param {object} [facts.wiring] - Options of the manager over the ones stated here: the host's audio readings, its audio tracks, its
+ *   encoder program, the process runner and clock of a measurement.
+ * @param {((parts: { manager: object, session: object, soundtrack: object | null }) => Promise<void>) | null} [facts.beforePolls] - Run
+ *   once the outputs are built and before the first poll.
  * @returns {Promise<object>} The forecast of the last poll.
  */
 export async function pollForecast(t, { audioOnly = false, segments = 1, segmentBytes = 1_000_000, open = 5, startup = null, arrival = 0, runs = [],
@@ -136,7 +140,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   audio = null, events = [], lines = [], polls = 1, fileLength = segments * segmentBytes,
   pieceLength = segmentBytes, sourceInputs = null, position = 0, storageBytes = null,
   readings = null, availability = { share: 1, forEncoders: 1, known: true }, penalties = null, prices = {},
-  penaltyCalls = [], waits = [], made = null, pieceSeconds = 1, audioOpen = null } = {}) {
+  penaltyCalls = [], waits = [], made = null, pieceSeconds = 1, audioOpen = null, wiring = {}, beforePolls = null } = {}) {
   const previousNow = Date.now;
   const previousInfo = logger.info;
   Date.now = () => NOW;
@@ -145,7 +149,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
     startupSeconds: audioOpen });
   const { manager, store, cleanup } = managerWithOwnStore({ planless: true, startStopCost: startup === null ? null : { firstByteWaitSec: startup },
     audioCalibration: audioOpen === null ? [] : [calibrated("aac"), calibrated("copy")],
-    observeWait: (...values) => events.push(values) });
+    observeWait: (...values) => events.push(values), ...wiring });
   t.after(() => { Date.now = previousNow; logger.info = previousInfo; cleanup(); });
   const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: fileLength })
     .learn({ width: 1920, height: 1080, durationSeconds: segments * pieceSeconds, bitrateKbps: 20_000 });
@@ -241,6 +245,7 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
       downloadForecast: { measuredAt: NOW, ranges: arrival > 0
         ? [{ start: 0, end: fileLength, availableAt: NOW + arrival * 1000 }] : [], capture } };
   };
+  await beforePolls?.({ manager, session, soundtrack });
   let progress;
   for (let poll = 0; poll < polls; poll++) {
     await manager.viewerRequests.getSessionProgress(session.id, "viewer").then(value => { progress = value; });

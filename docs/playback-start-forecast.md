@@ -253,6 +253,24 @@ says what its run charged: `run new admitted at 2.00s, header copy 1.00s, open
 5.00s, stretch copy 4.00s`, and the later `encode-run … opened in` and `encode
 input … stretch copied` lines give the measured terms to compare with.
 
+An audio-only output's run opens in the startup of its codec and operation on
+this host (`runStartSecondsOf` in `services/server/wire-outputs.js`, read from
+`AudioReadings` in `services/encode/AudioReadings.js`), from two sources in this
+order: the startup benchmark of the packaged sample of that codec, measured at
+a proxy start when transcoding is on (`benchmarkAudio`,
+`services/encode/measure-host.js:263-265`), else the startup measured on the
+opened file. A codec no sample has (WMA Pro, torrent-tv/meta#239) is measured once per
+proxy process, on the input of the first packet-fed run of such an output:
+`measureAudioStartup` writes that input to one `ffmpeg -benchmark -f matroska
+-i pipe:0` beside the run, and the reading keeps the definition of a packaged
+one, the elapsed time less the printed `rtime`. Until it ends the open is
+`run-open-unavailable`; a failure leaves it so for that codec and operation
+until the proxy restarts. The line `audio calibration: wmapro->aac measured on
+the opened file "<name>" piece #<n>: startup <s>s, speed <x>x`, or `could not be
+measured … : <reason>`, says which; the start summary `audio calibration: <N>
+short packaged-sample measurements in <T>s (<codec>-><operation> <s>s, …)`
+lists the packaged startups beside it.
+
 ### Shared resources
 
 The tracks' runs share three resources of the proxy (torrent-tv/meta#257):

@@ -139,7 +139,10 @@ The request and response fields the page relies on:
   begins and how the cut table is corrected), `CushionReport` (film ready in
   front of the viewers), `output-key-format.js`, `EncodeInputResolution.js`
   (original input or packets, and the soundtrack walk; imports nothing),
-  `measure-host.js` (startup host measurements, only with transcoding on).
+  `measure-host.js` (startup host measurements, only with transcoding on),
+  `AudioReadings` (the host's audio startup readings: the packaged samples'
+  and those measured on an opened file for a codec no sample has; built in
+  `wire-outputs.js`, the one owner every reader asks).
 - `encode/quality/` — quality control, encode cost, `ColdStarts`.
 - `encode/segment-formats/` — fMP4 and MPEG-TS behind one interface, including
   the `tfdt` rewrite of fMP4 fragments.

@@ -196,11 +196,17 @@ export function buildMatroskaIndex({ declared, streams, endSeconds, complete, co
     }
     if (needsFollowing) {
       const endFor = followingPacketTime(stream, complete.has(id) ? endSeconds : null, packetMemory);
+      let endFromSegment = false;
       try { for (let position = 0; position < stream.length; position++) {
         if (stream.durationAt(position) !== 0 && !stream.derivedDurationAt(position)) continue;
         const pts = stream.ptsAt(position), end = endFor(pts);
         stream.setDuration(position, Number.isFinite(end) && end > pts ? end - pts : 0, true);
+        // A block of the latest time with no duration of its own ends at the
+        // segment's declared duration, not at an end the track states
+        // (torrent-tv/meta#239).
+        if (!(pts < endFor.latest)) endFromSegment = true;
       } } finally { endFor.dispose(); }
+      if (endFromSegment && complete.has(id)) index.endNotStated(id);
     }
     index.sharePackets(id, stream);
     if (complete.has(id)) index.complete(id);

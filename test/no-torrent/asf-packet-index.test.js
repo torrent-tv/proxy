@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readAsfPackets } from "../../services/media/container/asf-packets.js";
+import { readAsfPackets, readAsfWindow } from "../../services/media/container/asf-packets.js";
 import { strictReader, isUnavailable } from "../../services/media/container/unavailable.js";
 
 function uint(value, width) { const result = Buffer.alloc(width); result.writeUIntLE(value, 0, width); return result; }
@@ -87,4 +87,75 @@ test("ASF refuses a missing fragment instead of returning an incomplete decoder 
     readRange: async (a, b) => bytes.subarray(a, b + 1) }), /fragments are incomplete/);
   await assert.rejects(readAsfPackets({ info, fileSize: bytes.length, tracks: [{ trackNumber: 1, type: "video" }],
     readRange: strictReader(async () => null, bytes.length) }), isUnavailable);
+});
+
+// A track's end is stated only by its own records (torrent-tv/meta#239, design 13). Field 2026-12-21: the last WMA Pro packets
+// state no duration, and the container's declared 3164.243 s was taken as the end of the sound.
+
+/** The audio track's last-piece input from an index of `packets`, in a file whose container declares 1 s. */
+async function lastAudioPiece(packets, track = {}) {
+  const { bytes, info } = file(packets);
+  const index = await readAsfPackets({ info, fileSize: bytes.length, tracks: [{ trackNumber: 1, type: "audio", ...track }],
+    readRange: async (a, b) => bytes.subarray(a, b + 1) });
+  return index.inputFor({ trackId: 1, from: 0.02, to: 1, endsWithSource: true });
+}
+
+test("an ASF audio track whose last record states no duration gives the last piece no source end", async () => {
+  const input = await lastAudioPiece([packet({ size: 2, pts: 0, data: Buffer.from("ab") }),
+    packet({ number: 1, size: 2, pts: 40, data: Buffer.from("cd") })]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, undefined, "the container's declared 1 s was given as the end of the track");
+});
+
+test("an ASF audio track whose last record states its duration ends the last piece at that record's end", async () => {
+  // A compressed payload states each frame's duration, 20 ms: the frames are at 0 and 0.02 s.
+  const input = await lastAudioPiece([packet({ compressed: true, data: Buffer.from([2, 11, 12, 3, 21, 22, 23]) })]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, 0.02 + 0.02);
+});
+
+test("an ASF audio track with a default duration ends the last piece at its last record plus that duration", async () => {
+  const input = await lastAudioPiece([packet({ size: 2, pts: 0, data: Buffer.from("ab") }),
+    packet({ number: 1, size: 2, pts: 40, data: Buffer.from("cd") })], { defaultDurationSeconds: 0.04 });
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, 0.04 + 0.04);
+});
+
+test("an ASF audio track whose earlier records state no duration and whose last record states one ends the last piece at that record's end", async () => {
+  // The record at 0 s has none and takes the next record's time; the compressed payload states 20 ms for its frames at 40 and 60 ms.
+  const input = await lastAudioPiece([packet({ size: 2, pts: 0, data: Buffer.from("ab") }),
+    packet({ number: 1, offset: 40, compressed: true, data: Buffer.from([2, 11, 12, 3, 21, 22, 23]) })]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, 0.06 + 0.02);
+});
+
+/**
+ * The last piece's input from a window of the Data Object that reaches the file's end, the packets of `packets` all as long.
+ *
+ * @param {object[]} packets - Equal in length, the first sent at 0.
+ * @returns {Promise<object>}
+ */
+async function lastAudioPieceOfWindow(packets) {
+  const { bytes, info } = file(packets);
+  const length = packets[0].bytes.length;
+  assert.ok(packets.every(({ bytes: each }) => each.length === length), "a window reads packets of one length");
+  const { index } = await readAsfWindow({ readRange: async (a, b) => bytes.subarray(a, b + 1),
+    data: { start: 50, end: bytes.length, count: packets.length, length },
+    tracks: [{ trackNumber: 1, type: "audio" }], requested: [{ trackNumber: 1, type: "audio" }],
+    info, first: 0, interval: { from: 0.02, to: 1 }, sentFrom: 0 });
+  return index.inputFor({ trackId: 1, from: 0.02, to: 1, endsWithSource: true });
+}
+
+test("a window that reaches the end of an ASF file whose last audio record states no duration gives the last piece no source end", async () => {
+  const input = await lastAudioPieceOfWindow([packet({ size: 2, pts: 0, data: Buffer.from("ab") }),
+    packet({ number: 1, size: 2, pts: 40, data: Buffer.from("cd") })]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, undefined, "the container's declared 1 s was given as the end of the track");
+});
+
+test("a window that reaches the end of an ASF file whose last audio record states its duration ends the last piece at that record's end", async () => {
+  const input = await lastAudioPieceOfWindow([packet({ number: 0, offset: 0, compressed: true, data: Buffer.from([2, 11, 12, 3, 21, 22, 23]) }),
+    packet({ number: 1, offset: 40, compressed: true, data: Buffer.from([2, 11, 12, 3, 21, 22, 23]) })]);
+  assert.equal(input.kind, "result");
+  assert.equal(input.sourceEndSeconds, 0.06 + 0.02);
 });

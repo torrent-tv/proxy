@@ -58,8 +58,9 @@ export async function readAsfPackets({ readRange, fileSize, tracks, info, firstP
     if (!["video", "audio"].includes(track.type)) continue;
     const stream = frames.get(track.trackNumber);
     declareTrackOf(index, track);
-    setDurations(stream, stream.length, track, info.durationSeconds, packetMemory);
+    const endFromContainer = setDurations(stream, stream.length, track, info.durationSeconds, packetMemory);
     index.sharePackets(track.trackNumber, stream);
+    if (endFromContainer) index.endNotStated(track.trackNumber);
     index.complete(track.trackNumber);
   }
   return index;
@@ -173,10 +174,11 @@ export async function readAsfWindow({ readRange, data, tracks, requested, info, 
     const last = reachedEnd ? Infinity : after.get(id)[0];
     let kept = 0;
     for (let position = 0; position < stream.length; position++) if (stream.ptsAt(position) <= last) kept = position + 1;
-    setDurations(stream, kept, track, info.durationSeconds, undefined);
+    const endFromContainer = setDurations(stream, kept, track, info.durationSeconds, undefined);
     stream.length = kept;
     startCovered &&= coversStart(stream, track, interval.from);
     index.sharePackets(id, stream);
+    if (reachedEnd && endFromContainer) index.endNotStated(id);
     if (reachedEnd) index.complete(id);
     else index.coverThrough(id, last);
   }
@@ -204,16 +206,28 @@ function declareTrackOf(index, track) {
     prerollSeconds: track.seekPrerollSeconds ?? 0 });
 }
 
-/** The first `count` records' durations, from the next presentation time where the format states none. */
+/**
+ * The first `count` records' durations, from the next presentation time where
+ * the format states none. Answers whether the track's end is the container's
+ * declared duration rather than one its records state: a record of the latest
+ * time with no stated duration and no default ends at `endSeconds`. Field
+ * 2026-12-21, `c0930.com_chijyo0073.wmv`: the last WMA Pro packets state no
+ * duration, and the declared 3164.243 s was taken as the end of the sound
+ * (torrent-tv/meta#239).
+ */
 function setDurations(stream, count, track, endSeconds, packetMemory) {
   const following = (track.defaultDurationSeconds === undefined || track.defaultDurationSeconds === null) && stream.some(frame => frame.duration === undefined)
     ? followingPacketTime(stream, endSeconds, packetMemory) : null;
+  let endFromContainer = false;
   try { for (let position = 0; position < count; position++) {
     const stated = stream.durationAt(position), pts = stream.ptsAt(position);
+    const filled = Number.isNaN(stated) && (track.defaultDurationSeconds === undefined || track.defaultDurationSeconds === null);
     const duration = !Number.isNaN(stated) ? stated : track.defaultDurationSeconds ?? following(pts) - pts;
     if (!(duration > 0)) throw new Error("ASF frame duration cannot be determined.");
     if (duration !== stated) stream.setDuration(position, duration);
+    if (filled && !(pts < following.latest)) endFromContainer = true;
   } } finally { following?.dispose(); }
+  return endFromContainer;
 }
 
 async function readPacketHeader(fields, packetLength) {

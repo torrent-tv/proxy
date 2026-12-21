@@ -86,6 +86,16 @@ a new group begins where the last picture shown ended. Additional demuxers suppl
 addresses, PTS/DTS, lengths and SHA-256 hashes; admission verifies that addressed
 source bytes match demuxed payloads.
 
+A record whose format states no duration lasts until the next distinct
+presentation time; the latest one, until the container's declared duration. The
+ASF and Matroska readers then mark the track's end as not stated
+(`PacketIndex.endNotStated`), and the last piece's input carries no
+`sourceEndSeconds` for it: the completeness judge holds a last piece only to an
+end the track's own records state, a record's duration or the track's default
+one. Field 2026-12-21: the last WMA Pro packets of a WMV state no duration, the
+container declares 3164.243 s, the sound ends 0.064 s earlier, and the last piece
+was refused (torrent-tv/meta#239).
+
 A video track's picture rate is a fact its container reader writes once, on the
 `VideoTrack`, with where it came from (`fpsSource`); everything else reads it through
 `playbackDeclarations` and keeps no copy (torrent-tv/meta#520). Decoding is priced on it

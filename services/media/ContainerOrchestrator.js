@@ -126,6 +126,8 @@ export class ContainerOrchestrator {
   #readSequence = 0;
   /** Containers (one per file) whose track starts were already logged. */
   #loggedStarts = new WeakSet();
+  /** The `ctts` entries (one per track) already logged as negative. */
+  #loggedOffsets = new WeakSet();
 
   activity() { return { epoch: this.#activityEpoch, active: this.#activeReads > 0 }; }
   constructor() {
@@ -284,6 +286,23 @@ export class ContainerOrchestrator {
       `${(info.startTimeSeconds ?? 0).toFixed(6)}s from ${info.startTimeSource ?? "earlier-rule"}; track starts ${tracks.join(", ")}`);
   }
 
+  /**
+   * Say, once per track, that a version 0 `ctts` holds negative composition
+   * offsets (torrent-tv/meta#504): the line that shows in the field that the
+   * file's offsets were read signed. The container records each track once,
+   * whichever reading meets its table first.
+   */
+  #logNegativeOffsets(container) {
+    for (const entry of container.negativeCompositionOffsets?.values() ?? []) {
+      if (this.#loggedOffsets.has(entry)) continue;
+      this.#loggedOffsets.add(entry);
+      // The label is a torrent's file name: untrusted, escaped for a log line.
+      const label = JSON.stringify(String(container.label)).slice(1, -1);
+      logger.info(`${container.formatName} "${label}": ctts version 0 holds negative composition offsets ` +
+        `(smallest ${entry.smallest} ticks at ${entry.timescale}); read signed, as ffmpeg reads them`);
+    }
+  }
+
   async #inspectRead(params, statement) {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
@@ -319,6 +338,7 @@ export class ContainerOrchestrator {
       } else if (statement === "media-info") {
         value = await container.readMediaInfo();
         this.#logTrackStarts(container, value, requestId, params.fileIndex);
+        this.#logNegativeOffsets(container);
       } else if (statement === "keyframes") {
         value = await container.readKeyframeIndex();
       } else if (statement === "work-tags" || statement === "cover") {
@@ -333,6 +353,7 @@ export class ContainerOrchestrator {
       } else if (statement === "packets") {
         value = await container.readPacketIndex(params.packetInterval, { isCurrent: params.isCurrent, signal: params.signal, account: params.walkAccount });
         if (value === null) return { kind: "terminal", reason: "request-obsolete", requestId };
+        this.#logNegativeOffsets(container);
         const readRange = (start, end) => container.readRange(start, end, { signal: params.signal });
         await value?.prepareAudioDependencies?.(params.packetInterval, readRange);
       } else if (statement === "chapters") {

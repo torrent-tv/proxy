@@ -348,6 +348,16 @@ is that track's source, or `earlier-rule` when the file has no entry for its vid
 gives the start. A track's `<source>` is `edit-list` or `first-sample` (MP4), `first-block` (Matroska), `stream-header` (AVI), `first-packet` (MPEG-PS) or `probe-stream` (read through `ffprobe`).
 The session line `start=<s>` of the output carries the same value. No line is written when every track starts at 0.
 
+## Where a version 0 `ctts` holds negative composition offsets
+
+Written once per track of a file by the container orchestrator when an MP4 or MOV `ctts` box of version 0 holds an
+offset below 0, whichever reading (media info or packet index) meets the table first (torrent-tv/meta#504):
+`mp4 "<file>": ctts version 0 holds negative composition offsets (smallest <n> ticks at <timescale>); read signed, as ffmpeg reads them`.
+`<file>` is the label of `container: mp4 for "<file>"`, the file name escaped as a JSON string without its surrounding quotes (`JSON.stringify(name).slice(1, -1)`), so a
+quote, a backslash and a control character (`\n`, `\r`, `\t`, `\uXXXX`) appear escaped; `<n>` is the smallest offset of the track and `<timescale>` its `mdhd`
+timescale. The reader takes every offset signed, as ffmpeg's mov demuxer does, for version 0 and version 1. No line is
+written for a version 1 `ctts` or for a version 0 `ctts` with no negative offset.
+
 ## Quick triage
 
 - Rewind/seek bug (hold 0ms → 500): HA `hold ... failed after 0ms → 500` + `encode-run` lines for the same `<sessionId>`, and DO `client.log` `[client ...] fragLoadError / levelLoadError 500` for same `sn`.

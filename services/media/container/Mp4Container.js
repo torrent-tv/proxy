@@ -19,6 +19,7 @@
 import { Container } from "./Container.js";
 import { RetainedBytes } from "./RetainedBytes.js";
 import { readMp4Chapters } from "./mp4-chapters.js";
+import { compositionOffsetOf } from "./composition-offset.js";
 import { VideoTrack } from "../tracks/VideoTrack.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
 import { TextSubtitleTrack, TEXT_FORMATS_MP4 } from "../tracks/TextSubtitleTrack.js";
@@ -270,6 +271,13 @@ function decoderSpecificInfoOf(buf, start, end) {
 
 export class Mp4Container extends Container {
   #tracks = null;
+  /**
+   * One entry per track whose version 0 `ctts` holds negative offsets, in the
+   * order they were met; the owner of the logger says it (torrent-tv/meta#504).
+   *
+   * @type {Map<number, {trackNumber: number, smallest: number, timescale: number}>}
+   */
+  negativeCompositionOffsets = new Map();
   async readChapters(held) {
     return readMp4Chapters(this, held);
   }
@@ -603,6 +611,7 @@ export class Mp4Container extends Container {
     if (this.packetIndex) return this.packetIndex;
     const held = await this.#moovBuffer();
     if (!held) throw new Error(this.moovRefused ? "MP4 metadata exceeds the configured read limit." : "MP4 has no sample tables.");
+    this.#noteNegativeOffsets(held.moov, held.header);
     const tracks = await this.readTracks();
     const fragmented = childOf(held.moov, held.header, held.moov.length, "mvex");
     let index;
@@ -628,6 +637,36 @@ export class Mp4Container extends Container {
     } else index = packetIndexFromMoov(held, this.fileSize, tracks, this.packetMemory);
     this.packetIndex = index;
     return index;
+  }
+
+  /**
+   * Records, once per track, that a version 0 `ctts` holds negative offsets,
+   * which this reads signed as ffmpeg does (torrent-tv/meta#504).
+   */
+  #noteNegativeOffsets(moov, header) {
+    for (const trak of childrenOf(moov, header, moov.length, "trak")) {
+      const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
+      const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
+      const mdhd = mdia && childOf(moov, mdia.dataOffset, mdia.end, "mdhd");
+      const minf = mdia && childOf(moov, mdia.dataOffset, mdia.end, "minf");
+      const stbl = minf && childOf(moov, minf.dataOffset, minf.end, "stbl");
+      const ctts = stbl && childOf(moov, stbl.dataOffset, stbl.end, "ctts");
+      if (!tkhd || !mdhd || !ctts || moov[ctts.dataOffset] !== 0 || ctts.dataOffset + 8 > ctts.end) continue;
+      // A box cut short ends before its field: skipped, as `#trackStarts` skips it (untrusted input).
+      const idAt = tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12);
+      const scaleAt = mdhd.dataOffset + (moov[mdhd.dataOffset] === 1 ? 20 : 12);
+      if (idAt + 4 > tkhd.end || scaleAt + 4 > mdhd.end) continue;
+      const trackNumber = moov.readUInt32BE(idAt);
+      if (this.negativeCompositionOffsets.has(trackNumber)) continue;
+      const runs = Math.min(moov.readUInt32BE(ctts.dataOffset + 4), Math.floor((ctts.end - ctts.dataOffset - 8) / 8));
+      let smallest = 0;
+      for (let run = 0; run < runs; run++) {
+        smallest = Math.min(smallest, compositionOffsetOf(moov, ctts.dataOffset + 8 + run * 8));
+      }
+      if (smallest >= 0) continue;
+      const timescale = moov.readUInt32BE(scaleAt);
+      this.negativeCompositionOffsets.set(trackNumber, { trackNumber, smallest, timescale });
+    }
   }
 
   /**
@@ -660,6 +699,7 @@ export class Mp4Container extends Container {
       return info;
     }
     const { moov, header } = held;
+    this.#noteNegativeOffsets(moov, header);
     const mvhd = childOf(moov, header, moov.length, "mvhd");
     let movieTimescale = 0;
     if (mvhd) {
@@ -1283,7 +1323,7 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
       }
       if (sample !== count) throw new Error("MP4 composition count differs from its size count.");
     }
-    const nextComposition = ctts ? sampleRunReader(moov, ctts, moov[ctts.dataOffset] === 1) : () => 0;
+    const nextComposition = ctts ? sampleRunReader(moov, ctts, compositionOffsetOf) : () => 0;
     const chunkWidth = chunks.type === "co64" ? 8 : 4;
     const chunkCount = validateRuns(chunks, chunkWidth);
     const chunkRuns = validateRuns(stsc, 12);
@@ -1408,7 +1448,6 @@ function firstPresentedSeconds(moov, mdia) {
   for (let run = 0; run < timeRuns; run++) timed += moov.readUInt32BE(stts.dataOffset + 8 + run * 8);
   if (timed !== count) return null;
   let compositionRuns = 0;
-  const signed = ctts !== null && moov[ctts.dataOffset] === 1;
   if (ctts) {
     if (moov[ctts.dataOffset] > 1) return null;
     compositionRuns = runsOf(ctts);
@@ -1428,7 +1467,7 @@ function firstPresentedSeconds(moov, mdia) {
     while (ctts && !compositionLeft && compositionRun < compositionRuns) {
       const at = ctts.dataOffset + 8 + compositionRun++ * 8;
       compositionLeft = moov.readUInt32BE(at);
-      offset = signed ? moov.readInt32BE(at + 4) : moov.readUInt32BE(at + 4);
+      offset = compositionOffsetOf(moov, at);
     }
     const stretch = ctts ? Math.min(timeLeft, compositionLeft) : timeLeft;
     if (!(stretch > 0)) return null;
@@ -1442,13 +1481,13 @@ function firstPresentedSeconds(moov, mdia) {
 }
 
 /** Read compressed timing runs without expanding a whole-track array. */
-function sampleRunReader(bytes, table, signed = false) {
+function sampleRunReader(bytes, table, valueOf = (bytes, at) => bytes.readUInt32BE(at + 4)) {
   let at = table.dataOffset + 8, remaining = 0, value = 0;
   return () => {
     while (!remaining) {
       if (at + 8 > table.end) throw new Error("MP4 sample timing run ended early.");
       remaining = bytes.readUInt32BE(at);
-      value = signed ? bytes.readInt32BE(at + 4) : bytes.readUInt32BE(at + 4);
+      value = valueOf(bytes, at);
       at += 8;
     }
     remaining--;
@@ -1887,10 +1926,10 @@ function resolveSampleTimes(buffer, stts, timescale, wanted, offsets = null, edi
 /**
  * Composition offsets for the sample numbers asked for.
  *
- * `ctts` is run-length encoded like `stts`, and version 1 carries SIGNED
- * offsets — which is what the version exists for: a frame may be shown before
- * it is decoded. Reading them as unsigned turns a small negative offset into
- * roughly four billion ticks.
+ * `ctts` is run-length encoded like `stts`. Its offsets are SIGNED in both
+ * versions, as ffmpeg reads them: a frame may be shown before it is decoded.
+ * Reading them as unsigned turns a small negative offset into roughly four
+ * billion ticks.
  *
  * @param {Buffer} buffer
  * @param {{ dataOffset: number, end: number }} ctts
@@ -1898,14 +1937,13 @@ function resolveSampleTimes(buffer, stts, timescale, wanted, offsets = null, edi
  * @returns {Map<number, number>} Sample number to offset in media ticks.
  */
 function readCompositionOffsets(buffer, ctts, wanted) {
-  const version = buffer[ctts.dataOffset];
   const entryCount = buffer.readUInt32BE(ctts.dataOffset + 4);
   const offsets = new Map();
   let sampleNumber = 1;
   let cursor = ctts.dataOffset + 8;
   for (let entry = 0; entry < entryCount && cursor + 8 <= ctts.end; entry += 1) {
     const count = buffer.readUInt32BE(cursor);
-    const offset = version === 1 ? buffer.readInt32BE(cursor + 4) : buffer.readUInt32BE(cursor + 4);
+    const offset = compositionOffsetOf(buffer, cursor);
     for (let index = 0; index < count; index += 1) {
       if (wanted.has(sampleNumber)) {
         offsets.set(sampleNumber, offset);

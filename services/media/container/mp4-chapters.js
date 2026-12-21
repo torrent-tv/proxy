@@ -1,5 +1,6 @@
 /** QuickTime Chapter Lists and ISO/IEC 14496-12 sample tables/edit lists. */
 import { isUnavailable } from "./unavailable.js";
+import { compositionOffsetOf } from "./composition-offset.js";
 import { ChapterBytes, ChapterUnsupported, CHAPTER_LIMITS, chapterResult, chapterSeconds, navigationSections } from "./chapters.js";
 
 async function box(reader, at, end) {
@@ -206,7 +207,7 @@ async function quicktime(reader, track, movieScale) {
     let sample = 0;
     for (let index = 0; index < offsets.count; index++) {
       const count = offsets.bytes.readUInt32BE(index * 8);
-      const offset = BigInt(offsets.head[0] === 1 ? offsets.bytes.readInt32BE(index * 8 + 4) : offsets.bytes.readUInt32BE(index * 8 + 4));
+      const offset = BigInt(compositionOffsetOf(offsets.bytes, index * 8));
       if (sample + count > times.length) throw new Error("ctts exceeds chapter samples");
       for (let n = 0; n < count; n++, sample++) { times[sample].start += offset; times[sample].end += offset; }
     }

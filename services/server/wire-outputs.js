@@ -72,6 +72,7 @@ import { OutputSpec } from "../encode/output/OutputSpec.js";
 import { compareInits } from "../encode/segment-formats/init-compat.js";
 import { nominalKbpsFor, AUDIO_TRANSCODE_KBPS } from "../encode/args.js";
 import { audioReadingFor } from "../encode/audio-work-rate.js";
+import { AudioReadings } from "../encode/AudioReadings.js";
 import { wireMachineBudget } from "../storage/wire.js";
 import { Returns } from "../storage/returns.js";
 import { freeBytesFor } from "../storage/free.js";
@@ -207,6 +208,10 @@ export function wireOutputs({
     contentionPenalties = null,
     copySpeedX = null,
     audioCalibration = [],
+    // The process runner and clock of a startup measured on an opened file
+    // (`measureAudioStartup`); left out, `child_process.spawn` and
+    // `performance.now`. A check states both.
+    audioMeasurement = null,
     tonemapSupported = false,
     getCachedMediaInfo = null,
     getCachedAudioTracks = null,
@@ -251,6 +256,11 @@ export function wireOutputs({
     sourceKey: output.file.sourceKey, fileIndex: output.spec.grid?.fileIndex ?? output.file.fileIndex
   }) ?? []).find((track) => track.fileIndex === output.spec.audio?.fileIndex &&
     track.sourceTrackIndex === output.spec.audio?.trackIndex) ?? null;
+  // This host's audio readings: the packaged samples' startup benchmark and
+  // the startups measured on opened files. Every reader asks it and keeps no
+  // copy (torrent-tv/meta#239).
+  parts.audioReadings = new AudioReadings({ packaged: audioCalibration, logger, ffmpegBin: () => parts.ffmpegBin,
+    spawn: audioMeasurement?.spawn, now: audioMeasurement?.now, audioDescriptionOf });
   // Encode components receive only the storage operations they use. The
   // concrete SegmentStore remains owned by this assembly and is never handed
   // to the encode layer.
@@ -372,6 +382,8 @@ export function wireOutputs({
     invalidateWaits: (output) => parts.serving.invalidateWaits(output),
     productionFailed: (output) => parts.renditions.noteProductionFailed(output),
     encodersChanged: () => { parts.applyDownloadShare?.(); reviseInputCaches(); onEncodersChanged?.(); },
+    // The startup of an audio-only output's codec, measured on a run's input when no reading has it.
+    measureAudioStartup: (output, input, piece) => parts.audioReadings.measureFrom(output, input, piece),
   });
   // How much film is ready in front of the viewers, said; and the spare soundtracks fetched once it is full.
   parts.cushion = new CushionReport({
@@ -655,7 +667,7 @@ export function wireOutputs({
     runIsStopped: (run) => run.state === ENCODE_RUN_STATE.SUSPENDED,
     initialOutputBitsPerMediaSecondOf: (output) => {
       const description = audioDescriptionOf(output);
-      const reference = audioReadingFor(audioCalibration, { codec: description?.codec, transcode: false });
+      const reference = audioReadingFor(parts.audioReadings.readingsOf(), { codec: description?.codec, transcode: false });
       const audio = output.spec.audio ? output.spec.audio.transcode ? AUDIO_TRANSCODE_KBPS * 1000 :
         description?.bitrateKbps > 0 ? description.bitrateKbps * 1000 :
           reference ? reference.bytes * 8 / reference.durationSeconds : 0 : 0;
@@ -979,7 +991,7 @@ export function wireOutputs({
       decodeModel: parts.decodeCostModel,
       contentionPenalties: parts.processor.penalties,
       copySpeedX: parts.copySpeedX,
-      audioCalibration,
+      audioCalibration: parts.audioReadings.readingsOf(),
       audioDescriptionOf,
       availability: parts.processor.availability() ?? undefined,
       // WHICH encoder this host settled on. Only the software ladder is
@@ -1221,15 +1233,17 @@ export function wireOutputs({
    * What starting a run costs this output before its first piece is encoded:
    * its own measured open where it has one (`RunCosts.openOf`), else the
    * host's startup reading of spawn to first piece less that piece's encoding;
-   * for sound, its packaged startup reading. Null where a term is not known:
-   * an open nobody measured is unknown, not 0.
+   * for sound, the startup reading of its codec and operation: the packaged
+   * sample's, else the one measured on the opened file (`AudioReadings`,
+   * torrent-tv/meta#239). Null where a term is not known: an open nobody
+   * measured is unknown, not 0.
    *
    * @param {object} output
    * @returns {number | null}
    */
   function runStartSecondsOf(output) {
     if (output.spec.carries === "audio-only") {
-      return audioReadingFor(audioCalibration, { ...audioDescriptionOf(output),
+      return audioReadingFor(parts.audioReadings.readingsOf(), { ...audioDescriptionOf(output),
         codec: audioDescriptionOf(output)?.codec ?? output.file.media?.audioCodec,
         transcode: output.spec.audio?.transcode })?.startupSeconds ?? null;
     }

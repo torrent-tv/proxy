@@ -21,6 +21,7 @@ import { computeOutputDimensions } from "./args.js";
 import { buildAdmittedCommand } from "./admitted-command.js";
 import { buildOriginalCommand } from "./source-command.js";
 import { writeAdmittedInput } from "./AdmittedInput.js";
+import { shareAdmittedInput } from "./shared-admitted-input.js";
 import { nextPacketInputs } from "./next-packet-input.js";
 import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksOnlyItsLeadingPictures } from "./piece-completeness.js";
 import { leadingPictures, presentationSegment } from "./segment-formats/presentation-segment.js";
@@ -511,7 +512,11 @@ export class EncodeRuns {
             (interval ? ` expected=${interval.from}..${interval.to} tracks=${JSON.stringify(mediaRanges.tracks.map(track => ({
               kind: track.kind, timescale: track.timescale, frame: track.productionFrame,
               first: track.ranges[0], last: track.ranges.at(-1), count: track.ranges.length })),
-              (_key, value) => typeof value === "bigint" ? String(value) : value)}` : "")
+              (_key, value) => typeof value === "bigint" ? String(value) : value)}` : "") +
+            // The ends of its tracks the piece was held to, on the source's
+            // clock: the line of the refused last piece of 2026-12-21 did not
+            // say it was the container's declared duration (torrent-tv/meta#239).
+            ` sourceEnds=${JSON.stringify(interval?.sourceEnds ?? {})}`
         );
         return false;
       }
@@ -1452,7 +1457,15 @@ export class EncodeRuns {
       run.heldInputs = () => [...held].map(([input, piece]) => ({ piece, hold: input.hold ?? null }));
       const following = nextPacketInputs({ take: index => heldBy(held, this.#host.encodeInputs.take(session, index, index), index),
         canAppend, first: nextIndex, last: ordered?.to ?? startIndex });
-      void writeAdmittedInput(heldBy(held, admittedInput, startIndex), run.process.stdin, {
+      // THE OPEN OF A SOUND NO SAMPLE HAS is measured on this input, beside
+      // the run: the host's audio readings write it to one measurement when
+      // the codec has no reading, and let go of it at once otherwise. Each of
+      // the two writers holds a share of the input, and its memory is given
+      // back when the later of them has written it (torrent-tv/meta#239).
+      const [forRun, forMeasurement] = session.spec.carries === "audio-only" && this.#host.measureAudioStartup
+        ? shareAdmittedInput(admittedInput, 2) : [admittedInput];
+      if (forMeasurement) void this.#host.measureAudioStartup(session, forMeasurement, startIndex);
+      void writeAdmittedInput(heldBy(held, forRun, startIndex), run.process.stdin, {
         onFirstInputBytes: bytes => this.noteFirstInputBytes(inputToken, session.file.fileIndex, bytes),
         next: async () => {
           const next = following.next(index => { run.to = index; });

@@ -179,3 +179,183 @@ The chosen fix is the smallest that ends the wait for every unindexed format.
 
 Density does not bound a local burst of bytes; if one comes after the start, playback stalls. AC-9.4 measures it
 on this film. A stall there is a new task (exact ASF maps), not a reason to withhold the delay again.
+
+Second part, sections 8 to 17: the field check of 2026-12-21 (AC-9). Code anchors are proxy `origin/main`
+`5059182f` (proxy 2.108.44) and server `origin/main` `0ff3eca` (0.69.4). Field facts are from
+`/Users/silentimp/Work/torrent-tv/logs/meta239-ha-field-20261221T2039Z/` (the proxy log since start, "PL" below, line
+numbers of that file; the page log of attempt 3, "CL"), viewer `56086024`, 20:51:32 to 21:21:52 UTC, as read in
+meta `research/diagnosis-ttv239-ac9-run-open-2026-12-21.md`. No torrent was started and no test was run to write
+it.
+
+## 8. Facts
+
+1. The file's sound is WMA Pro: PL 288 `plan torrent::0 ... wmv1/wmapro picture 856x480`. The audio output is a
+   transcode to AAC: PL 313 `audio=aac`, output key `...:audio-only:a=0/0/aac`.
+2. Of 1 007 `playback readiness` lines of the viewer (PL 16649 to 61438), 1 006 have the reason
+   `run-open-unavailable` with `"delaySeconds":null`, all naming the audio output in `unavailableRun.trackId`; 0
+   name the video output. The first line has `request-demand-unavailable`.
+3. `run-open-unavailable` is answered when a run is needed for a piece and the run's opening is not a number
+   (`services/viewer/playback-readiness.js:2135` live run, `:2147` prepared stretch, `:2242` new run, `:2369` and
+   `:2376` tail). `runFactsOf` keeps `track.openSeconds` only when it is a finite number of at least 0
+   (`playback-readiness.js:1741-1756`).
+4. `ViewerRequests.#runFactsOf` takes `openSeconds` from `this.#host.openSecondsOf?.(output) ?? null`
+   (`services/server/ViewerRequests.js:1667`); a starting live run's `openingRemainingSeconds` is null when
+   `openSeconds` is null (`:1683-1684`).
+5. `openSecondsOf` is `runStartSecondsOf` (`services/server/wire-outputs.js:645`). For an audio-only output it
+   returns only `audioReadingFor(audioCalibration, { codec, transcode })?.startupSeconds ?? null`
+   (`wire-outputs.js:1230-1234`); it never reads the output's own measured open
+   (`encodeOrchestrator.openOf`, `:1236`), which its video branch reads.
+6. `audioReadingFor` answers null when no reading has the codec and the operation
+   (`services/encode/audio-work-rate.js:3-5`). The readings are the startup benchmark of the packaged samples
+   (`services/encode/audio-calibration.js:50-68`), listed in `assets/calibration/audio/manifest.json`: aac, ac3,
+   eac3, dts, flac, opus, vorbis, truehd, mp3, mp2, alac, pcm; no WMA codec. They are measured at every proxy
+   start and kept in memory (`services/encode/measure-host.js:263-265`; `proxy.log` line 102383 `audio
+   calibration: 24 short packaged-sample measurements`, 12 samples times copy and aac).
+7. Until `a4ff1e28` (2026-12-19, `#ttv-256`) `runStartSecondsOf` ended `?? 0`; it now ends `?? null`.
+8. No run of this proxy measures an open: `#noteOpen` is called only inside `if (admittedInput.original)`
+   (`services/encode/EncodeRuns.js:1376-1384`) and every run of both outputs was fed packet by packet (PL 375
+   audio run `-f matroska -i pipe:0`); PL has 0 lines `opened in` and 0 lines `open not measured`. Even when
+   called, `#noteOpen` needs a speed that excludes the open (`services/encode/run-open.js:57-64`), and an
+   audio-only output has no startup speed (`openspec/changes/open-measurement/specs/encode-open-measurement/spec.md`,
+   scenario "An audio-only output has no startup speed"). Every audio run of the viewer's window was one piece long (473 `run-state ... IDLE --SPAWNED--> STARTING` lines
+   naming the audio output, each `#n..#n`; 793 in the whole log since start), so none has a reading from a closed
+   piece.
+9. The packet-fed audio run is spawned on an input already admitted, its whole first piece in memory, and writes
+   it to stdin (`EncodeRuns.js:1440-1462`, `writeAdmittedInput` in `services/encode/AdmittedInput.js:114`). The
+   input was ready before the spawn: PL `encode input #319..#319 ... ready` 20:51:33.143, spawned 33.189; #325
+   ready 42.634, spawned 44.943; #450 ready 21:00:20.654, spawned 20.710. From `IDLE --SPAWNED--> STARTING` to
+   `STARTING --FIRST_SEGMENT--> PRODUCING`, 472 of the 473 audio runs took a median of 1 535.5 ms, at least 697 ms (#450) and
+   at most 3 022 ms (#325); that interval is the open plus the encoding of the first piece plus the processor's
+   share under load.
+10. `ffmpeg` of the proxy (`ffmpeg-static`) lists the encoders `wmav1` and `wmav2` only (no WMA Pro), so no WMA Pro
+    sample can be produced with it.
+
+## 9. Cause 1: no component produces the opening cost of an audio run for a codec outside the packaged samples
+
+5 Whys:
+
+1. Why no finite delay for 30 minutes? Every answer stops at the audio track with `run-open-unavailable` (fact 2),
+   because a piece of the audio track needs a run and the run's opening is null (fact 3).
+2. Why is it null? `runStartSecondsOf` takes an audio open only from the startup reading of the packaged sample
+   of the same codec (fact 5), and there is no WMA sample (fact 6).
+3. Why is there no other source? The output never measures its own open: opens are noted only for runs on an
+   original input, and an audio run could not be measured anyway, having no speed that excludes the open (fact 8).
+4. Why did it show only now? Until `a4ff1e28` the missing open was taken as 0 (fact 7); before 2.108.44 the forecast
+   stopped earlier at `tail-source-addresses-unavailable` (the first part of this change).
+5. Root cause: the fact "what opening an audio run costs on this host" has one producer, the startup benchmark of
+   12 named codecs. A file whose sound is in any other codec that ffmpeg decodes has no open for the whole wait.
+
+The fact's owner is the host's audio readings (`audio-calibration.js`, read through `runStartSecondsOf`).
+
+## 10. Cause 1: options by the five answers, and the choice
+
+| Option | Viewer gets | Build | Maintain | Undo |
+| --- | --- | --- | --- | --- |
+| 1 (rejected). Largest startup of the other codecs on this host | A finite delay from the first answer, built on a reading of another codec; the error against `wmapro` unknown | 1 function, 1 log line | none | 1 commit |
+| 2 (rejected). A packet-fed run measures its own open from its events | Nothing for this file: every audio run of the window was one piece (fact 8), and no event separates the open from the first piece's encoding (fact 9; events of a run: spawn, first input bytes `EncodeRuns.js:1456`, first piece named, readings at each piece close, exit) | Lift the original-input limit of `#noteOpen` | a new measurement path | 1 commit |
+| 3a (rejected). A packaged WMA Pro sample | Finite for `wmapro` only; the next unsampled codec fails the same way | Not producible with ffmpeg (fact 10); a third-party file needs a licence check | grows with every codec met | 1 commit |
+| 3b (chosen). The startup of the file's own codec measured on the opened file | The open of this codec on this host from this file's bytes, finite from the answer after one ffmpeg run (the same work took 697 to 3 022 ms, median 1 535.5 ms, fact 9); before it, `run-open-unavailable`, said as unknown | Measurement fed from stdin, one owner of the readings, one run per new codec and operation per proxy process | the same definition as every packaged reading; nothing new to keep | 1 commit |
+| 4 (rejected). Take the open as 0 for one-piece packet runs, since the measured rate already holds every run's open | Finite at once | small | a reinterpretation that `a4ff1e28` rejected ("an open nobody measured is unknown, not 0") | 1 commit |
+
+Choice: 3b. It is the only option that measures this codec's open; it covers every codec ffmpeg decodes; it adds no
+chosen statistic and no foreign sample (the bytes stay on the host and nothing is distributed, so no licence
+question). Option 1 uses a reading of another codec, against "only measured quantities". Option 2 cannot measure this
+file. Option 3a cannot be built with ffmpeg and does not remove the cause. Option 4 states 0 for an unknown.
+
+Not part of this change (a separate finding): the forecast models a packet-fed run as one open followed by pieces at
+the measured rate, while this output ran one run per piece and its measured rate already holds each run's open: the
+speed readings keep first readings whose baseline is the run's start (`SpeedReadings.note`, `services/encode/SpeedReadings.js:37-60`, stores every reading and filters none on
+`fromClosedPiece`), and the readiness
+lines give audio `encode` speed 2.486 (PL, `operations`) against 4 s / 1.535 s = 2.61. The forecast charges one
+open twice for the first run it plans, about 1.5 s over a delay of minutes. It goes to the owner of the forecast model
+(torrent-tv/meta#266) after this fix.
+
+## 11. Cause 1: changes, in order (commit 1)
+
+1. `services/encode/audio-calibration.js`: split `measure()` (`:11-48`) so one argument builder, one `-benchmark`
+   parsing and one result, `{ speed, work, elapsed, processingSeconds, startupSeconds }`, serve two inputs: a packaged
+   file (`-i <path>`, stdin `ignore`, as today) and bytes written to stdin (`-f matroska -i pipe:0`, as the runs read
+   them, `services/encode/admitted-command.js:25`; stdin `pipe`). Export `measureAudioStartup({ ffmpegBin, write,
+   operation, signal, spawn, now })`: `write(stdin)` writes the input; `spawn` defaults to `child_process.spawn`;
+   `now` defaults to `() => performance.now()`, the clock `elapsed` is taken on, so a check runs on a fake clock.
+   The timeout is the packaged measurement's (`ENCODE_BENCHMARK_TIMEOUT_MS`, `hwaccel.js:97`); a spawn error, a
+   non-zero exit, no media time, no `rtime`, a timeout or a failed `write` is a failure: the result gives no reading,
+   and the failure's reason (the exit code, the missing field, the timeout or the error) reaches the warn line of
+   AC-12. `startupSeconds` keeps its definition, `elapsed - processingSeconds`, and `processingSeconds` its
+   clock-resolution bound (`audio-calibration.js:40-42`).
+2. One owner of this host's audio readings, built in `services/server/wire-outputs.js` where `audioCalibration` is
+   held (`:209`): the packaged readings plus the readings measured on opened files, keyed by codec and operation.
+   The manager exposes it as `manager.audioReadings`; the manager option `audioMeasurement: { spawn, now }` is passed
+   to `measureAudioStartup`, so a check gives it a fake runner and clock.
+   `readingsOf()` feeds every current reader of `audioCalibration`: `runStartSecondsOf` (`:1230`),
+   `initialOutputBitsPerMediaSecondOf` (`:656-665`) and `EncodeCost` through its host object (`wire-outputs.js:982`,
+   read at `services/encode/quality/EncodeCost.js:588`); none keeps a copy. `measureFrom(output, admittedInput,
+   piece)`: when no reading has the output's codec and operation and none is being measured, it writes that admitted
+   input (`writeAdmittedInput`) to one `measureAudioStartup` run and adds the reading; asks made while it runs share
+   one promise; a failure is logged once and is final for that codec and operation in this proxy process (the
+   reading stays unknown), as is a success. The reading carries the fields of a packaged one: `codec` and
+   `operation` of the output, `speed`, `work`, `elapsed`, `processingSeconds`, `startupSeconds` of the measurement,
+   `bytes` the bytes written and `durationSeconds` the measured `work`, and `channels` and `samplingFrequency` of the
+   output's audio description (`audioDescriptionOf`, `wire-outputs.js:250`) when they are positive numbers; a
+   dimension that is not stated is left out, and `audioReadingFor` then keeps the reference as its own comment says
+   (`audio-work-rate.js:8-9`), which the implementer checks against `:10-12` for a reference without the field.
+3. `services/encode/EncodeRuns.js`, the packet-fed branch (`:1440-1462`): for an audio-only output the run asks the
+   owner to measure from the input it is about to write, when its codec has no reading. The input's `release`
+   clears the held buffers for every reader (`AdmittedInput.js:91-97`), so it is called after both the run and the
+   measurement have written it. The measurement process is not counted with the encoder processes of the processor
+   ledger, and the memory it holds after the run has written its input is not in the run's list of held inputs
+   (section 17, items 3 and 4); no AC depends on either.
+4. `runStartSecondsOf` (`wire-outputs.js:1230-1234`): the same rule (the reading of the codec and operation, else
+   null); it now sees the measured reading. Its doc comment (`:1220-1229`) names the sources of an audio open in
+   order: the packaged startup reading, else the reading measured on the opened file.
+5. Log lines, all through the proxy logger (section 14).
+6. Docs: `docs/playback-start-forecast.md`, after the paragraph that ends "and the later `encode-run … opened in` and
+   `encode input … stretch copied` lines give the measured terms to compare with" (`:249-257`): where an audio run's
+   open comes from, in the order of item 4.
+7. Changeset `.changeset/fix-ttv-239-audio-open.md` (`"@torrent-tv/proxy": patch`), one plain paragraph: "A film whose
+   sound is in a codec the proxy has no sample of, such as WMA Pro, now gets a start time: the proxy measures the
+   codec's startup on the opened file instead of waiting for a number it never produced."
+
+Not covered, said as unknown: an audio-only output on an original input (`admittedInput.original`) whose codec has
+no reading has the same missing open (it is never noted, fact 8). The field file does not reach that path (every run
+was packet-fed); whether any format does is not measured. It is not changed here.
+
+## 14. The log lines that show whether it worked
+
+1. Commit 1, measured: `audio calibration: <codec>-><operation> measured on the opened file "<name>" piece #<n>:
+   startup <s>s, speed <x>x`, level info, once per codec and operation per proxy process. `<name>` is the file's
+   name (`output.file.name`), `<n>` the piece of the admitted input.
+2. Commit 1, failed: `audio calibration: <codec>-><operation> could not be measured on the opened file "<name>" piece
+   #<n>: <reason>`, level warn, once per codec and operation; the reason is the failure of item 1 of section 11.
+3. Commit 1, the start summary `audio calibration: <N> short packaged-sample measurements in <T>s` also lists each
+   reading's `startupSeconds`, `(<codec>-><operation> <s>s, ...)`, so the packaged and the measured values are read
+   in one place.
+5. In the field (AC-9, same session): one `audio calibration: wmapro->aac measured on the opened file` line after the
+   first audio input is ready, then `playback readiness` lines with finite `delaySeconds`.
+
+## 16. After commit 1, in the field check
+
+The measured `wmapro->aac` startup is compared with the audio runs' spawn-to-first-piece interval of the same
+session (the method of fact 9: `run-state IDLE --SPAWNED--> STARTING` to `STARTING --FIRST_SEGMENT--> PRODUCING`).
+Reading: a startup at or below that interval's minimum is consistent (the rest of the interval is the piece's
+encoding and the processor's share); a startup above the minimum means the stdin measurement holds work the runs do
+not, and the planner re-plans the measurement.
+
+## 17. Risk (second part)
+
+1. A failed measurement is final for its codec and operation in this proxy process (section 11, item 2): the wait for
+   that film stays `run-open-unavailable`, with the failure line saying why, until the proxy restarts.
+2. The measurement is one run of ffmpeg over the first piece's input; the packaged samples are about 4 s of audio
+   each (`durationSeconds` in `manifest.json`). It runs beside the first audio run, on the processor the viewer's
+   wait needs. Its cost is one process per new codec and operation per proxy process.
+3. The measurement process is not counted with the encoders. `EncodeOrchestrator.runningOutputs`
+   (`services/encode/EncodeOrchestrator.js:578-586`) lists the runs of the orchestrator only, and the measurement is
+   spawned by `AudioReadings` (`services/encode/AudioReadings.js:97-99`), not by the orchestrator. While it runs, a
+   speed reading is filed under a scope of N runs (the scope is made of `runningOutputs`, the comment at
+   `EncodeOrchestrator.js:570-576`) while N+1 ffmpeg processes share the processor, once per codec and operation per
+   proxy process.
+4. The memory the measurement holds is not reported. A run lists the inputs it holds in `run.heldInputs()`
+   (`services/encode/EncodeRuns.js:1457`), from the map that `heldBy` (`EncodeRuns.js:2037-2046`) empties when the
+   run's view of the shared input is released; the measurement holds its own view of the same input
+   (`shared-admitted-input.js`) until it has written it, so from the release of the run's view until then the input
+   is in memory and `heldInputs()` no longer lists it.

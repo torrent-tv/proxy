@@ -211,7 +211,7 @@ map's entries; the owner decides them.
 | `encoder-run-stopped` | `playback-readiness.js:2021` | Media processing for this track is paused |
 | `encoder-input-path-unknown` | `playback-readiness.js:2114` | How this track's source data is read for processing is not known yet |
 | `first-required-media-ranges-unavailable` | `playback-readiness.js:414` | The byte ranges of the first media segments are not available yet |
-| `tail-source-addresses-unavailable` | `playback-readiness.js:1053` | The source byte ranges for the rest of the film are not available yet |
+| (removed 2026-12-21 by `unmapped-tail-delay`, torrent-tv/meta#239: the delay of a tail with no source map is published) | | |
 | `request-demand-unavailable` | `request-demand.js:340` | The player's segment requests have not been reported |
 | `request-demand-invalid` | `request-demand.js:347–414` | The player's segment requests could not be read |
 | `request-demand-inconsistent` | `request-demand.js:452`, `:470`, `:484`, `:537` | The player's segment requests do not match what was sent |

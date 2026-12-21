@@ -74,10 +74,10 @@ CI runs the full no-torrent suite.
    that the tail derives a run's byte range from the same density only to split
    its copy into header and stretch (design §3.2.1).
    The sentence "Missing distant addresses alone do not make the forecast
-   noncomputable" (`docs/playback-start-forecast.md:107`) is reworded to what
-   `playback-readiness.js:930–932` does: unmapped tail addresses give reason
-   `tail-source-addresses-unavailable` with the computed delay in
-   `diagnosticDelaySeconds` (design §3.6.1).
+   noncomputable" (`docs/playback-start-forecast.md:107`) was to be reworded to what
+   `playback-readiness.js:930–932` did: unmapped tail addresses withheld the
+   computed delay (design §3.6.1). Replaced 2026-12-21: `unmapped-tail-delay`
+   (torrent-tv/meta#239) removed that rule and the delay is published.
 4. [ ] Reviewer: one reviewer, every lens; design §3 against the diff; no new
    dependency expected (A03).
 5. [ ] Merge, release (rule 10 of meta `AGENTS.md`), result on the issue.
@@ -214,10 +214,9 @@ All `node:test`, under `refuse-torrent.cjs`.
    for the split at the run's own start" gives its first required stage the
    admission 0 s only when the page holds piece 0 (`clientRanges` 0 to 1 s):
    otherwise piece 0 is a piece to make and piece 1 a second run. The scenario
-   "An unmapped tail run" is observed as `diagnosticDelaySeconds` 6.9 s: a tail
-   with pieces that have no source inputs stays `tail-source-addresses-unavailable`
-   (`forecast-tail.test.js`, "unmapped tail addresses retain an explicit aggregate
-   work estimate").
+   "An unmapped tail run" is observed as a published delay of 6.9 s (replaced 2026-12-21 by `unmapped-tail-delay`,
+   torrent-tv/meta#239: before it, a tail with pieces that have no source inputs withheld
+   its delay and the 6.9 s was read from a diagnostic field).
 
 ### 4. Rules and exit
 

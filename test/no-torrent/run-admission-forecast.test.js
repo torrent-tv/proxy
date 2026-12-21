@@ -213,9 +213,9 @@ test("an unmapped tail run asks for its split at the range its media times give 
   assert.ok(calls.length > 0, "the run asked");
   // The run's bytes are asked for as a set: a range for each piece, which touch.
   for (const stretch of calls) assert.deepEqual(unionInclusive(stretch.map(({ first, last }) => [first, last])), [[40_000_000, 43_999_999]]);
-  // The answer stays unavailable while the pieces have no address; the work it
-  // would take is the diagnostic delay: 1.5 s + max(5 s, 4 s), then 4 s at 10x.
-  near(forecast.diagnosticDelaySeconds, 6.9, "one run: 1.5 s + 5 s + 0.4 s of work");
+  // The pieces have no address, and the answer states the work they take as its delay:
+  // 1.5 s + max(5 s, 4 s), then 4 s at 10x.
+  near(forecast.delaySeconds, 6.9, "one run: 1.5 s + 5 s + 0.4 s of work");
 });
 
 test("an unmapped tail run whose copy cannot be split is unavailable, naming the header bytes", () => {

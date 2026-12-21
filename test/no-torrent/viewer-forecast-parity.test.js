@@ -39,7 +39,7 @@ function fakeSession(manager, { id = SESSION_ID, outputKey = "parity:fmt=fmp4:gr
   });
 }
 
-async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = null, capture = null } = {}) {
+async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = null, capture = null, storageBytes = null } = {}) {
   const previousNow = Date.now;
   Date.now = () => 1_800_000_000_000;
   // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
@@ -69,6 +69,7 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
         releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0, identity: false } } });
   manager.encodeCost.projectedSpeedOf = () => 0.5;
   priceByProjection(manager);
+  if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;
   manager.sourceInputsFor = (_output, index) => index === missingMapAt ? null : [{ sourceId: "torrent:abc:0",
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
   manager.getSourceStats = async () => {
@@ -110,8 +111,7 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
       delaySeconds: readiness.delaySeconds,
       firstRequiredSegmentsSeconds: readiness.firstRequiredSegmentsSeconds,
       // `stage` was added after the recording (torrent-tv/meta#257 round 3, design 4.7.9): it is left out here and asserted by its own test.
-      holdingBy: readiness.holdingBy && (({ stage, ...recordedFields }) => recordedFields)(readiness.holdingBy),
-      ...(readiness.unavailableTailSources ? { unavailableTailSources: readiness.unavailableTailSources } : {})
+      holdingBy: readiness.holdingBy && (({ stage, ...recordedFields }) => recordedFields)(readiness.holdingBy)
     }
   };
 }
@@ -178,11 +178,16 @@ test("no wait estimate is assigned anywhere in ViewerRequests", () => {
   assert.equal(/waitEstimate/.test(source), false);
 });
 
-test("the live ViewerRequests forecast withholds ETA when a tail source map is missing", async t => {
-  const projection = await forecastProjection(t, { lookaheadSeconds: 8, missingMapAt: 4 });
-  assert.equal(projection.playbackReadiness.reason, "tail-source-addresses-unavailable");
-  assert.equal(projection.playbackReadiness.delaySeconds, null);
-  assert.deepEqual(projection.playbackReadiness.unavailableTailSources, ["torrent:abc:0"]);
+test("the live ViewerRequests forecast publishes the wait when the source maps of the tail are not known", async t => {
+  // The output's geometry reads a 120 s near window, so a forecast with an 8 s look-ahead gets a tail profile that lists
+  // no piece. The rest of the film after 8 s is priced by the file's density; its source at 50 MB/s is far faster than
+  // the encoder at 0.5x, which holds the start: the delay is the 44.2097152 s that the removed `diagnosticDelaySeconds`
+  // gave for this film.
+  // The room is ten times the film's 100 MB, so the stock the density prices fits it.
+  const projection = await forecastProjection(t, { lookaheadSeconds: 8, missingMapAt: 4, storageBytes: 1_000_000_000 });
+  assert.equal(projection.playbackReadiness.reason, "minimum-safe-delay");
+  assert.ok(Math.abs(projection.playbackReadiness.delaySeconds - 44.2097152) < 1e-9, `${projection.playbackReadiness.delaySeconds}`);
+  assert.equal(Object.hasOwn(projection.playbackReadiness, "unavailableTailSources"), false);
 });
 
 test("a disposed session's pending progress request cannot create viewer or geometry state", async t => {

@@ -196,10 +196,11 @@ of the page's other requests alone does not rewrite it.
 Readiness is held by the greatest lateness from the exact near schedule or the
 aggregate resource finish against the media already ahead of the viewer. Slow
 service adds startup wait when prepared media cannot cover the estimated work.
-Missing distant addresses do not stop the delay from being computed, but they
-leave the start unavailable: unmapped tail addresses give the reason
-`tail-source-addresses-unavailable`, with the computed delay in
-`diagnosticDelaySeconds`.
+Missing distant addresses do not stop the delay from being computed or
+published: the bytes of the tail with no source map are priced by the file's
+density at the source's measured rate and the result is the answer's delay,
+as in the near window (`docs/forecast-source-continuity.md`, "Addressed and
+unmapped work").
 
 ### The encoder run schedule
 

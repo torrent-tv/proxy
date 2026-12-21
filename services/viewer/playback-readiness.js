@@ -945,8 +945,6 @@ export function predictPlaybackReadiness(input = {}) {
   }
   const tailStock = [];
   const tailCushionStock = [];
-  let tailUnmappedSources = new Set();
-  let tailUnmappedTracks = new Set();
   if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
     const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
       tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain: (...terms) => constrainAt("tail", ...terms),
@@ -957,8 +955,6 @@ export function predictPlaybackReadiness(input = {}) {
         ...(stop.unavailableSource ? { unavailableSource: stop.unavailableSource } : {}),
         ...(stop.unavailableRun ? { unavailableRun: stop.unavailableRun } : {}) };
     }
-    tailUnmappedSources = stop?.unmappedSources ?? tailUnmappedSources;
-    tailUnmappedTracks = stop?.unmappedTracks ?? tailUnmappedTracks;
   }
   const firstRequiredStages = trackState.slice(0, requiredTracks).map((state, trackIndex) => {
     // The page's processing of the fragment, or why it is not stated: the
@@ -1055,15 +1051,6 @@ export function predictPlaybackReadiness(input = {}) {
   const firstRequiredSegmentsSeconds = firstRequiredTrackSeconds.every(Number.isFinite)
     ? Math.max(0, ...firstRequiredTrackSeconds) : null;
   const delay = Math.max(0, ...constraints);
-  if (tailUnmappedSources.size > 0 || tailUnmappedTracks.size > 0) {
-    return { ...result(false, null, buffered, reserve, null, "tail-source-addresses-unavailable", preparedSegments),
-      diagnosticDelaySeconds: Number.isFinite(delay) ? delay : null,
-      unavailableTailSources: [...tailUnmappedSources].sort(),
-      unavailableTailTracks: [...tailUnmappedTracks].sort(),
-      tail: tailStock,
-      firstRequiredSegmentsSeconds,
-      firstRequiredStages };
-  }
   // THE STOCK THE START ASKS FOR HAS TO FIT. Starting without a stop while the
   // source comes slower than the film plays means holding, at the start, what
   // is already here and everything that arrives before it. Where that is more
@@ -1366,16 +1353,25 @@ function isPiece(segment) {
 /**
  * Schedule exact tail source ranges at the deadlines of the output pieces that
  * need them. A source piece used by multiple tracks is assigned to its earliest
- * deadline once. When a tail range is absent, the aggregate density estimate
- * remains in force and is labelled as an unmapped estimate in `stock`.
+ * deadline once. A missing map makes its source density-priced as a whole and
+ * labelled as an unmapped estimate in `stock`; it does not withhold the answer.
+ * `segmentMaps` counts, per source, the unfinished tail pieces of the tracks
+ * that read it which have a usable map and those which have not, the pieces
+ * the profile does not list among the latter.
  *
- * @returns {{ reason: string, unavailableSource?: object } | null}
+ * @returns {{ latestArrival: number, referencedSources: Set<string>, unmappedSources: Set<string>,
+ *   segmentMaps: Map<string, { mapped: number, unmapped: number }> } |
+ *   { reason: string, unavailableSource?: object }}
  */
 function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
   position, reserve, constrain, stock, cushionStock }) {
   const pieceRequests = new Map();
   const unmappedSources = new Set();
-  const unmappedTracks = new Set();
+  const segmentMaps = new Map();
+  const countSegments = (sourceId, mapped, unmapped) => {
+    const counts = segmentMaps.get(sourceId) ?? { mapped: 0, unmapped: 0 };
+    segmentMaps.set(sourceId, { mapped: counts.mapped + mapped, unmapped: counts.unmapped + unmapped });
+  };
   const referencedSources = new Set();
   const completeSources = new Set();
 
@@ -1396,12 +1392,16 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
     const readyTailCount = [...state.ready].reduce((count, index) => count + Number(index >= state.segmentCount - state.tailSegmentCount), 0);
     const unfinishedTailCount = Math.max(0, state.tailSegmentCount - readyTailCount);
     if (state.track.tailProfileProvided !== true) continue;
+    const unfinishedListed = tailSegments.filter(segment => !state.ready.has(segment.index));
     if (unfinishedTailCount > 0 && tailSources.size === 0) {
-      unmappedTracks.add(state.track.id ?? `track-${trackIndex}`);
+      return { reason: "source-measurement-unavailable", unavailableSource: {
+        trackId: state.track.id ?? `track-${trackIndex}`, segmentIndex: unfinishedListed[0]?.index ?? null, phase: "tail" } };
     }
-    if (tailSegments.filter(segment => !state.ready.has(segment.index)).length < unfinishedTailCount && tailSources.size > 0) {
+    if (unfinishedListed.length < unfinishedTailCount) {
       for (const sourceId of tailSources) {
-        if (sourceState.get(sourceId)?.source.complete !== true) unmappedSources.add(sourceId);
+        if (sourceState.get(sourceId)?.source.complete === true) continue;
+        unmappedSources.add(sourceId);
+        countSegments(sourceId, 0, unfinishedTailCount - unfinishedListed.length);
       }
     }
 
@@ -1423,8 +1423,10 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
             !Number.isSafeInteger(source.source.fileOffset) || !Number.isSafeInteger(source.source.fileLength) ||
             source.source.fileLength <= 0) {
           unmappedSources.add(sourceId);
+          countSegments(sourceId, 0, 1);
           continue;
         }
+        countSegments(sourceId, 1, 0);
         let requests = pieceRequests.get(sourceId);
         if (!requests) {
           requests = new Map();
@@ -1519,7 +1521,7 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
 
   stock?.push(...stockBySource.values());
 
-  return { latestArrival: tailLatestArrival, referencedSources, unmappedSources, unmappedTracks };
+  return { latestArrival: tailLatestArrival, referencedSources, unmappedSources, segmentMaps };
 }
 
 /**
@@ -1601,6 +1603,9 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
  * remain duration-level estimates. The schedule is conditional on measured
  * services continuing and does not claim exact frame timing.
  *
+ * A source with any unmapped remaining piece is priced as a whole by density
+ * and its entry in `stock` counts its mapped and unmapped pieces.
+ *
  * @returns {{ reason: string, unavailableSource?: object, unavailableRun?: object } | null} Why there is no answer, or null.
  */
 function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge, tailDoneAt,
@@ -1664,7 +1669,9 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     sourceArrivalAt = Math.max(sourceArrivalAt, service.finish);
     // What this stretch weighs and what it still lacks: the stock the start
     // asks to hold is read from these once the start's delay is known.
+    const maps = exactSources?.segmentMaps.get(sourceId);
     const sourceStock = { sourceId, seconds, windowEnd, addressed: false, estimatedAddress: "file-density",
+      mappedSegments: maps?.mapped ?? 0, unmappedSegments: maps?.unmapped ?? 0,
       totalBytes: estimateUnmappedSourceBytes(source.source, seconds, duration, []) ?? bytes,
       missingBytes: bytes, bytesPerSecond: rate.rateAt(0), finish: service.finish };
     stock?.push(sourceStock);
@@ -1714,8 +1721,7 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     constrain(completedAt - Math.max(0, ahead - reserve), "delivery", 0,
       tailSegmentOf(0), completedAt, ahead, false, sourceArrivalAt, false);
   }
-  return { unmappedSources: exactSources?.unmappedSources ?? new Set(),
-    unmappedTracks: exactSources?.unmappedTracks ?? new Set() };
+  return null;
 }
 
 /** The terms of a piece that starts no run: nothing was charged. */

@@ -57,8 +57,25 @@ export class HostLoad {
    */
   hostAvailability;
 
-  /** The previous reading of the machine, to compare the next one against. */
-  #hostLoadSample = null;
+  /**
+   * The previous reading of the machine, to compare the next one against,
+   * whichever path took it: a tick with encoders running and a tick with none
+   * read the same `/proc/stat`. Two samples, one per path, each dropped when
+   * the other path ran, left the first reading after every switch with nothing
+   * to compare against and the machine unknown for a tick (torrent-tv/meta#239,
+   * field 2026-12-22).
+   */
+  #machineSample = null;
+
+  /**
+   * The state of `hostAvailability` the log last said: `undetermined` before
+   * the first share, then `unknown` or `known`. Each change is said once, at
+   * its edge.
+   */
+  #availabilityState = "undetermined";
+
+  /** When the machine became unknown, wall clock ms; null while it is not. */
+  #availabilityUnknownSince = null;
 
   /** The previous reading taken while nothing was encoding, for this process's base draw. */
   #idleLoadSample = null;
@@ -87,9 +104,6 @@ export class HostLoad {
    * torrents actually moved.
    */
   downloadLimit = null;
-
-  /** The previous reading of the whole machine taken while nothing was encoding. */
-  #idleAvailabilitySample = null;
 
   /** A reading is under way; the next tick must not start another beside it. */
   #reporting = false;
@@ -578,25 +592,27 @@ export class HostLoad {
    * the only thing that would have taken the next reading.
    */
   async #learnIdleAvailability(watched, suspended) {
-    const [system, endedChildren] = await Promise.all([
-      this.#host.readSystemCpu?.() ?? null,
-      this.#host.readEndedChildrenCpuSeconds?.() ?? null
-    ]);
-    const sample = { takenAt: Date.now(), system, endedChildren, byPid: new Map(), proxyCpuSeconds: this.#host.readProxyCpuSeconds(),
-      processor: this.#host.sampleProcessor?.() ?? null };
-    const previous = this.#idleAvailabilitySample;
-    this.#idleAvailabilitySample = sample;
+    const sample = await this.#sampleMachine([]);
+    const previous = this.#machineSample;
+    this.#machineSample = sample;
     if (previous === null) {
-      this.hostAvailability = availableShareFrom({});
-      return;
+      return; // the first reading is only something to compare against
     }
-    // Nothing runs at either reading, and a run may still have run between
-    // them: what it used is in the ended-children time (`encoder-cpu.js`).
+    // Nothing runs now, and a run may have run since the previous reading, or
+    // been alive at it: what it used is in its counter and the ended-children
+    // time (`encoder-cpu.js`).
     const encoders = encoderCpuBetween(previous, sample);
     const share = this.#host.shareOfMachine(
       { takenAt: previous.takenAt, processCpuSeconds: 0, system: previous.system },
       { takenAt: sample.takenAt, processCpuSeconds: encoders?.seconds ?? 0, system: sample.system }
     );
+    if (encoders && !encoders.complete) {
+      // The last availability stands, as on the running path, and the line says so.
+      if (share !== null && watched) {
+        await this.#sayMachine(share, null, 0, suspended, true, this.#processorLine(previous, sample, share, null));
+      }
+      return;
+    }
     const proxyShare = this.#setAvailability(share, previous, sample);
     // Said while something is watched, so what is free while every encoder
     // stands is seen beside what it is free for (torrent-tv/meta#178); a proxy
@@ -604,6 +620,49 @@ export class HostLoad {
     if (share !== null && watched) {
       await this.#sayMachine(share, proxyShare, 0, suspended, false, this.#processorLine(previous, sample, share, proxyShare));
     }
+  }
+
+  /**
+   * One reading of the machine, the same on either path: `/proc/stat`, the
+   * ended children's time and each live run's counter, read together. With no
+   * run, `byPid`, `startedAt` and `runs` are empty.
+   *
+   * @param {{ pid: number, startedAt: number, film: number | null, label: string, kind: string, costSec: number | null }[]} runs
+   */
+  async #sampleMachine(runs) {
+    const [system, endedChildren, ...cpuReadings] = await Promise.all([
+      this.#host.readSystemCpu?.() ?? null,
+      this.#host.readEndedChildrenCpuSeconds?.() ?? null,
+      ...runs.map((run) => this.#host.readProcessCpuSeconds(run.pid))
+    ]);
+    /** @type {Map<number, number>} */
+    const byPid = new Map();
+    /** @type {Map<number, number>} */
+    const startedAt = new Map();
+    /** @type {Map<number, { film: number | null, label: string, kind: string, costSec: number | null }>} */
+    const runsByPid = new Map();
+    runs.forEach((run, index) => {
+      const seconds = cpuReadings[index];
+      if (seconds !== null) {
+        byPid.set(run.pid, seconds);
+        startedAt.set(run.pid, run.startedAt);
+      }
+      runsByPid.set(run.pid, { film: run.film, label: run.label, kind: run.kind, costSec: run.costSec });
+    });
+    return {
+      takenAt: Date.now(),
+      byPid,
+      startedAt,
+      endedChildren,
+      system,
+      // The proxy's own CPU, across every thread: the torrent, the hashing, the
+      // piece store and the delivery. None of it is in the encode budget, and
+      // on the addon host it is most of what the machine does while encoders
+      // are suspended.
+      proxyCpuSeconds: this.#host.readProxyCpuSeconds(),
+      runs: runsByPid,
+      processor: this.#host.sampleProcessor?.() ?? null
+    };
   }
 
   /**
@@ -743,6 +802,7 @@ export class HostLoad {
   #setAvailability(share, previous, sample) {
     if (share === null) {
       this.hostAvailability = availableShareFrom({});
+      this.#sayAvailabilityEdge(share, previous, sample);
       return null;
     }
     if (share.rejected?.length) {
@@ -776,7 +836,56 @@ export class HostLoad {
       freeCores: Number.isFinite(reading?.freeCores) ? reading.freeCores : null,
       otherCores: availability.known ? availability.unattributed * cores : null
     };
+    this.#sayAvailabilityEdge(share, previous, sample);
     return proxyShare;
+  }
+
+  /**
+   * Says the availability's state when it changes, once at each edge: why the
+   * machine became unknown, how long it stayed so, and its first
+   * determination when that is known. A state that continues says nothing.
+   *
+   * @param {{ rejected?: string[] } | null} share - The reading that set it.
+   * @param {{ system: { busySeconds: number, idleSeconds: number, iowaitSeconds: number } | null }} previous
+   * @param {{ system: { busySeconds: number, idleSeconds: number, iowaitSeconds: number } | null }} sample
+   */
+  #sayAvailabilityEdge(share, previous, sample) {
+    if (this.hostAvailability.known === true) {
+      if (this.#availabilityState === "unknown") {
+        const seconds = (Date.now() - this.#availabilityUnknownSince) / 1000;
+        logger.info(`host-load: availability known again after ${seconds.toFixed(1)}s`);
+      } else if (this.#availabilityState === "undetermined") {
+        logger.info("host-load: availability known");
+      }
+      this.#availabilityState = "known";
+      this.#availabilityUnknownSince = null;
+      return;
+    }
+    if (this.#availabilityState !== "unknown") {
+      const why = share?.rejected?.length ? share.rejected.join(" ") : this.#whyNoShare(previous, sample);
+      logger.info(`host-load: availability unknown (${why})`);
+      this.#availabilityState = "unknown";
+      this.#availabilityUnknownSince = Date.now();
+    }
+  }
+
+  /**
+   * Why no share was rejected and the machine is still unknown: the cause
+   * read from the readings: no `/proc/stat` reading, a clock that did not
+   * advance, or counters that did not advance (`shareOfMachine`, the owner of the
+   * machine seconds, answers null for the last two).
+   *
+   * @returns {string}
+   */
+  #whyNoShare(previous, sample) {
+    if (previous.system === null || sample.system === null) {
+      return "no reading of /proc/stat";
+    }
+    // `shareOfMachine` owns the machine seconds and answers null for both
+    // causes; the wall time tells them apart, with no copy of its formula.
+    return sample.takenAt - previous.takenAt > 0
+      ? "/proc/stat counters did not advance"
+      : "the readings' clock did not advance";
   }
 
   /** @returns {Promise<boolean>} True when no encoder is running, which is when the torrent's cost can be taken. */
@@ -794,11 +903,9 @@ export class HostLoad {
       // the verification, the piece store and the delivery. Item 7.
       await this.#learnIdleAvailability(outputs.length > 0,
         encoding.filter((session) => this.#host.runStateOf(session) === ENCODE_RUN_STATE.SUSPENDED).length);
-      this.#hostLoadSample = null;
       return true;
     }
     this.#idleLoadSample = null;
-    this.#idleAvailabilitySample = null;
     // EVERY encoder, added up. One of them is meaningless on a host that runs a
     // picture and an audio track at once, and picking the first would have
     // reported whichever the map happened to hold.
@@ -825,41 +932,9 @@ export class HostLoad {
         kind: costKindForSession(session),
         costSec: this.#costSecOf(session)
       })));
-    const [system, endedChildren, ...cpuReadings] = await Promise.all([
-      this.#host.readSystemCpu(),
-      this.#host.readEndedChildrenCpuSeconds?.() ?? null,
-      ...runs.map((run) => this.#host.readProcessCpuSeconds(run.pid))
-    ]);
-    /** @type {Map<number, number>} */
-    const byPid = new Map();
-    /** @type {Map<number, number>} */
-    const startedAt = new Map();
-    /** @type {Map<number, { film: number | null, label: string, kind: string, costSec: number | null }>} */
-    const runsByPid = new Map();
-    runs.forEach((run, index) => {
-      const seconds = cpuReadings[index];
-      if (seconds !== null) {
-        byPid.set(run.pid, seconds);
-        startedAt.set(run.pid, run.startedAt);
-      }
-      runsByPid.set(run.pid, { film: run.film, label: run.label, kind: run.kind, costSec: run.costSec });
-    });
-    const sample = {
-      takenAt: Date.now(),
-      byPid,
-      startedAt,
-      endedChildren,
-      system,
-      // The proxy's own CPU, across every thread: the torrent, the hashing, the
-      // piece store and the delivery. None of it is in the encode budget, and
-      // on the addon host it is most of what the machine does while encoders
-      // are suspended.
-      proxyCpuSeconds: this.#host.readProxyCpuSeconds(),
-      runs: runsByPid,
-      processor: this.#host.sampleProcessor?.() ?? null
-    };
-    const previous = this.#hostLoadSample;
-    this.#hostLoadSample = sample;
+    const sample = await this.#sampleMachine(runs);
+    const previous = this.#machineSample;
+    this.#machineSample = sample;
     if (previous === null) {
       return false; // the first reading is only something to compare against
     }
@@ -874,7 +949,7 @@ export class HostLoad {
       { takenAt: sample.takenAt, processCpuSeconds: encoders?.seconds ?? null, system: sample.system }
     );
     if (share === null) {
-      this.hostAvailability = availableShareFrom({});
+      this.#setAvailability(share, previous, sample);
       return false;
     }
     // How many of them are stopped by the look-ahead cap. Without this a zero

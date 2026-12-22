@@ -299,7 +299,6 @@ test("an idle machine is measured too, and a bad reading leaves it unknown inste
   t.mock.method(Date, "now", () => now);
   const load = new HostLoad(idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }) }));
   await load.reportHostLoad();
-  assert.equal(load.hostAvailability.known, false);
 
   now += 1000; busy += 0.2; idle += 3.8; // 5 % of four cores
   await load.reportHostLoad();
@@ -420,7 +419,7 @@ test("each run's CPU per second of film over an interval is said with the runs b
     "c=0.300 k/U=0.370 (U=4.00 cores), beside 1 [audio]; " +
     "a #1..#1 audio k=0.025 CPU-s per film-s (0.10 CPU-s, 4.00 film-s, speed 0.80x, 0.02 cores), " +
     "c=unpriced k/U=0.006 (U=4.00 cores), beside 1 [decode]");
-  const machine = lines.find((line) => line.startsWith("host-load:"));
+  const machine = lines.find((line) => line.startsWith("host-load: ffmpeg="));
   // 10 of 20 core-seconds busy: two cores idle.
   assert.match(machine, / free-cores=2\.00/);
   // Phase 1 decides nothing: the availability is today's arithmetic alone.

@@ -44,7 +44,7 @@ import { describeQueueDials, describeQueueReAdds, reportDialQueue } from "../dia
 import { destroyedTorrents } from "../destroyed-torrents.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
-import { forwardLogsTo, logger } from "../../../utils/logger.js";
+import { closeRepeatCounts, forwardLogsTo, logger } from "../../../utils/logger.js";
 
 const WORKER_CLOCK_EPOCH = performance.timeOrigin;
 let sourceSnapshotRevision = 0;
@@ -1369,6 +1369,8 @@ process.on("beforeExit", (code) => {
 });
 
 process.on("exit", (code) => {
+  // The counts of the lines this thread held back live only in its own table.
+  closeRepeatCounts();
   log(`thread ending with code ${code} — still open: ${describeActiveResources()}`);
 });
 

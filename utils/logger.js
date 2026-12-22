@@ -160,11 +160,32 @@ function toFile(line) {
  * @type {ProxyLogger}
  */
 export const logger = {
-  info: (message) => write("info", message, chalk.cyan, console.log),
-  success: (message) => write("success", message, chalk.green, console.log),
-  warn: (message) => write("warn", message, chalk.yellow, console.warn),
-  error: (message) => write("error", message, chalk.red, console.error)
+  info: (message) => write("info", message),
+  success: (message) => write("success", message),
+  warn: (message) => write("warn", message),
+  error: (message) => write("error", message)
 };
+
+/**
+ * Print one finished line on the console, in the colour and by the method of its level.
+ *
+ * The method is read when the line is printed, not when the module is loaded:
+ * whoever replaces `console.warn` (a test, a host that redirects output) is
+ * obeyed.
+ *
+ * @param {string} level
+ * @param {string} line - With its prefix and time.
+ * @returns {void}
+ */
+function printed(level, line) {
+  if (level === "error") {
+    console.error(chalk.red(line));
+  } else if (level === "warn") {
+    console.warn(chalk.yellow(line));
+  } else {
+    console.log((level === "success" ? chalk.green : chalk.cyan)(line));
+  }
+}
 
 /**
  * Write a line that has ALREADY been through the repeat rule on another thread.
@@ -181,12 +202,8 @@ export const logger = {
  * @returns {void}
  */
 export function writeAlreadyDecided(level, message) {
-  const colour = level === "error"
-    ? chalk.red
-    : level === "warn" ? chalk.yellow : level === "success" ? chalk.green : chalk.cyan;
-  const toConsole = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
   const line = `${PREFIX} [${ts()}] ${message}`;
-  toConsole(colour(line));
+  printed(level, line);
   toFile(line);
 }
 
@@ -215,35 +232,109 @@ const REPEAT_MAX_MS = 60_000;
  * How many distinct lines are tracked. Bounded because it is keyed by the full
  * text: a process that logs unique lines for ever must not grow a map of them.
  */
-const REPEAT_KEYS = 512;
-/** @type {Map<string, { suppressed: number, printedAt: number, interval: number }>} */
+export const REPEAT_KEYS = 512;
+/** @type {Map<string, { level: string, suppressed: number, printedAt: number, interval: number }>} */
 const recent = new Map();
 
 /**
- * What to append when a line is said again after repeats were held back.
+ * What a count says: how many repeats were held back and over how long.
  *
- * One function because it was written twice, in the two branches that decide to
+ * One function because it was written twice, in the places that decide to
  * speak — which is how two statements of one rule drift apart.
  *
  * @param {number} heldBack
  * @param {number} overMs
  * @returns {string}
  */
-function heldBackSuffix(heldBack, overMs) {
-  return heldBack > 0
-    ? ` [said ${heldBack} more time(s) in the last ${(overMs / 1000).toFixed(1)}s]`
-    : "";
+function countWording(heldBack, overMs) {
+  return `said ${heldBack} more time(s) in the last ${(overMs / 1000).toFixed(1)}s`;
 }
 
 /**
- * Whether this line is a repeat to hold back, and what to say if it is not.
+ * What to append when a line is said again after repeats were held back.
+ *
+ * @param {number} heldBack
+ * @param {number} overMs
+ * @returns {string}
+ */
+function heldBackSuffix(heldBack, overMs) {
+  return heldBack > 0 ? ` [${countWording(heldBack, overMs)}]` : "";
+}
+
+/**
+ * @typedef {Object} ClosedLine
+ * @property {string} level - The level the held line was said at.
+ * @property {string} line - The held line with its count and why its entry ended.
+ */
+
+/**
+ * The line that says the count of an entry that is ending, or null when no
+ * repeat was held back.
+ *
+ * THE COUNT IS WRITTEN WHEN THE ENTRY ENDS, not only when the same line is
+ * said again: that future print need not happen. Field 2026-12-21: 84 542
+ * distinct line texts in 90 919 lines against a table of 512 keys, so after
+ * the first 512 nearly every new line dropped an entry and its count with it
+ * (torrent-tv/meta#239).
  *
  * @param {string} message
- * @returns {{ hold: true } | { hold: false, suffix: string }}
+ * @param {{ level: string, suppressed: number, printedAt: number }} entry
+ * @param {number} now
+ * @param {"table full" | "not said again" | "shutdown"} reason
+ * @returns {ClosedLine | null}
  */
-function repeatCheck(message) {
+function closedLine(message, entry, now, reason) {
+  if (entry.suppressed === 0) {
+    return null;
+  }
+  return { level: entry.level, line: `${message} [${countWording(entry.suppressed, now - entry.printedAt)}, closed: ${reason}]` };
+}
+
+/**
+ * Add the closing line of an entry to a list, when it has one.
+ *
+ * @param {ClosedLine[]} closed
+ * @param {ClosedLine | null} line
+ * @returns {void}
+ */
+function addClosed(closed, line) {
+  if (line) {
+    closed.push(line);
+  }
+}
+
+/**
+ * Close the entries whose last print is older than the longest interval. They
+ * are at the front: a print re-inserts its entry, so the table is in the order
+ * of the prints, and the first entry that is not old ends the check.
+ *
+ * @param {number} now
+ * @param {ClosedLine[]} closed - Receives what the entries say.
+ * @returns {void}
+ */
+function closeAged(now, closed) {
+  for (const [message, entry] of recent) {
+    if (now - entry.printedAt <= REPEAT_MAX_MS) {
+      return;
+    }
+    recent.delete(message);
+    addClosed(closed, closedLine(message, entry, now, "not said again"));
+  }
+}
+
+/**
+ * Whether this line is a repeat to hold back, what to say if it is not, and the
+ * counts of the entries this line ended, to be said before it.
+ *
+ * @param {string} level
+ * @param {string} message
+ * @returns {{ hold: true } | { hold: false, suffix: string, closed: ClosedLine[] }}
+ */
+function repeatCheck(level, message) {
   const now = Date.now();
   const seen = recent.get(message);
+  /** @type {ClosedLine[]} */
+  const closed = [];
   // Unseen, or not seen for longer than the longest interval — which makes it
   // news again rather than a continuing fact.
   if (!seen || now - seen.printedAt > REPEAT_MAX_MS) {
@@ -257,13 +348,16 @@ function repeatCheck(message) {
     if (recent.size >= REPEAT_KEYS) {
       // The least recently printed goes: `Map` keeps insertion order and every
       // print re-inserts, so the first key is the oldest.
-      const oldest = recent.keys().next();
+      const oldest = recent.entries().next();
       if (!oldest.done) {
-        recent.delete(oldest.value);
+        const [oldestMessage, oldestEntry] = oldest.value;
+        recent.delete(oldestMessage);
+        addClosed(closed, closedLine(oldestMessage, oldestEntry, now, "table full"));
       }
     }
-    recent.set(message, { suppressed: 0, printedAt: now, interval: REPEAT_FIRST_MS });
-    return { hold: false, suffix: heldBackSuffix(heldBack, overMs) };
+    recent.set(message, { level, suppressed: 0, printedAt: now, interval: REPEAT_FIRST_MS });
+    closeAged(now, closed);
+    return { hold: false, suffix: heldBackSuffix(heldBack, overMs), closed };
   }
   if (now - seen.printedAt < seen.interval) {
     seen.suppressed += 1;
@@ -273,32 +367,28 @@ function repeatCheck(message) {
   const overMs = now - seen.printedAt;
   recent.delete(message);
   recent.set(message, {
+    level,
     suppressed: 0,
     printedAt: now,
     interval: Math.min(REPEAT_MAX_MS, seen.interval * 2)
   });
+  closeAged(now, closed);
   // SAID, not merely hidden: the rate is the fact here, and a log that quietly
   // drops repeats reports a healthy proxy where a loop was spinning.
-  return { hold: false, suffix: heldBackSuffix(heldBack, overMs) };
+  return { hold: false, suffix: heldBackSuffix(heldBack, overMs), closed };
 }
 
 /**
- * One path for every level, so a line cannot reach the console and miss the
- * file depending on which method was called or which thread called it.
+ * Write one line, decided, to the console and then to the file or to the
+ * thread that owns it.
  *
  * @param {string} level
- * @param {string} message
- * @param {(text: string) => string} colour
- * @param {(text: string) => void} toConsole
+ * @param {string} line - Without the prefix and the time.
  * @returns {void}
  */
-function write(level, message, colour, toConsole) {
-  const repeat = repeatCheck(message);
-  if (repeat.hold) {
-    return;
-  }
-  const line = `${message}${repeat.suffix}`;
-  toConsole(colour(`${PREFIX} [${ts()}] ${line}`));
+function emit(level, line) {
+  const stamped = `${PREFIX} [${ts()}] ${line}`;
+  printed(level, stamped);
   if (forward) {
     try {
       forward(level, line);
@@ -308,5 +398,68 @@ function write(level, message, colour, toConsole) {
     }
     return;
   }
-  toFile(`${PREFIX} [${ts()}] ${line}`);
+  toFile(stamped);
+}
+
+/**
+ * Write the count of every line that still has held-back repeats, the one
+ * printed longest ago first, and empty the table.
+ *
+ * Called when the process or the thread ends: the counts live only here, and
+ * nothing else would write them. A second call finds nothing to write.
+ *
+ * @returns {void}
+ */
+export function closeRepeatCounts() {
+  const now = Date.now();
+  const closed = [];
+  for (const [message, entry] of recent) {
+    addClosed(closed, closedLine(message, entry, now, "shutdown"));
+  }
+  recent.clear();
+  for (const { level, line } of closed) {
+    emit(level, line);
+  }
+}
+
+/**
+ * End the log file's stream and wait until it has written everything.
+ *
+ * The file is an asynchronous stream: a process that exits right after its last
+ * line can lose that line, and the last lines are the closing ones. Resolves at
+ * once when there is no file, or when the stream failed.
+ *
+ * @returns {Promise<void>}
+ */
+export function closeLogFile() {
+  const stream = fileStream;
+  fileStream = null;
+  if (!stream || stream.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise(resolve => {
+    stream.once("close", resolve);
+    stream.once("error", resolve);
+    stream.end();
+  });
+}
+
+/**
+ * One path for every level, so a line cannot reach the console and miss the
+ * file depending on which method was called or which thread called it.
+ *
+ * @param {string} level
+ * @param {string} message
+ * @returns {void}
+ */
+function write(level, message) {
+  const repeat = repeatCheck(level, message);
+  if (repeat.hold) {
+    return;
+  }
+  // The counts of the entries this line ended come first: they are older.
+  for (const { level: closedLevel, line } of repeat.closed) {
+    emit(closedLevel, line);
+  }
+  emit(level, `${message}${repeat.suffix}`);
 }

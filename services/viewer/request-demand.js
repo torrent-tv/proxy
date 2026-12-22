@@ -48,10 +48,12 @@ const plain = value => value !== null && typeof value === "object" && !Array.isA
 const finiteAtLeastZero = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
-/** What the page left out of its lists for want of room, or null when it does not say so as a count and a flag. */
+/**
+ * What the page left out of its lists for want of room, or null when it does not say so as a count per list. A field
+ * `identity`, which an earlier page also stated, is not read.
+ */
 function cutOf(value) {
-  return plain(value) && count(value.open) && count(value.closed) && typeof value.identity === "boolean"
-    ? { open: value.open, closed: value.closed, identity: value.identity } : null;
+  return plain(value) && count(value.open) && count(value.closed) ? { open: value.open, closed: value.closed } : null;
 }
 
 /**
@@ -425,11 +427,10 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
   const open = Array.isArray(report.open) ? report.open : [];
   const closed = Array.isArray(report.closed) ? report.closed : [];
   const cut = report.cut;
-  summary.report = { open: open.length, closed: closed.length, cut: { ...cut } };
-  // The page says what it left out per list. A cut of `open` may hide a live request and a cut of the identity map
-  // may repeat an `id`; a cut of `closed` is history trimmed, which can only remove a size (design, "What a cut means").
+  summary.report = { open: open.length, closed: closed.length, cut: { open: cut.open, closed: cut.closed } };
+  // The page says what it left out per list. A cut of `open` may hide a live request; a cut of `closed` is history
+  // trimmed, which can only remove a size (design, "What a cut means"). A repeated `id` is refused below.
   if (cut.open > 0) return unavailable("request-demand-invalid", { detail: "open-cut", entries: open.length, cut: cut.open });
-  if (cut.identity) return unavailable("request-demand-invalid", { detail: "identity-cut" });
   if (capture?.epoch !== report.epoch) return unavailable("request-demand-invalid", { detail: "capture-epoch-mismatch" });
   const ids = new Set();
   for (const request of [...open, ...closed]) {

@@ -397,7 +397,7 @@ function forecastInput() {
           attempt: 1, releasedAgeMs: 400, receivedBytes: 1_000 }],
         closed: [{ id: "GET /transcode/aaaa/segment-00001.mp4 #1", path: "/transcode/aaaa/segment-00001.mp4", method: "GET", link: "media",
           attempt: 1, releasedAgeMs: 900, receivedBytes: 2_000, outcome: "completed", closedAgeMs: 300 }],
-        cut: { open: 0, closed: 0, identity: false } },
+        cut: { open: 0, closed: 0 } },
       receivedAtAgeMs: 130,
       outputs: [{ sessionId: "aaaa", audioTrackIndex: null, segmentFormat: "fmp4",
         initFacts: { alternative: "retained", bytes: 100, readyAtSeconds: 0 }, playlistBytes: null }]

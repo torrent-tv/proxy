@@ -34,7 +34,7 @@ export function request(path, { method = "GET", attempt = 1, link = "media", rel
 }
 
 /** What the page left out of its lists: nothing. */
-export const NO_CUT = Object.freeze({ open: 0, closed: 0, identity: false });
+export const NO_CUT = Object.freeze({ open: 0, closed: 0 });
 
 /** A page's `requestDemand`; every field a scenario does not name is the idle default (nothing cut). */
 export function demandReport({ open = [], closed = [], streams = {}, forwardLimitSeconds = 30,
@@ -115,7 +115,7 @@ export function releasedDemandOf(input) {
     streams[name] = stream("FRAG_LOADING", next, 1000);
     open.push(request(segmentPath(outputs[index].sessionId, next)));
   });
-  return { capture: CAPTURE, report: demandReport({ open, streams, forwardLimitSeconds: null }),
+  return { capture: CAPTURE, report: demandReport({ open, streams, forwardLimitSeconds: null, cut: { open: 0, closed: 0 } }),
     receivedAtAgeMs: 0, outputs };
 }
 

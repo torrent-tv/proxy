@@ -95,7 +95,7 @@ export function waitingViewer(t, { pieceBytes }) {
       forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
       open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`, path: `/transcode/${session.id}/segment-00000.mp4`,
         method: "GET", link: "media", attempt: 1, releasedAgeMs: 1000, receivedBytes: 0 }],
-      closed: [], cut: { open: 0, closed: 0, identity: false } },
+      closed: [], cut: { open: 0, closed: 0 } },
     ...fields });
   report();
   manager.lookaheadSeconds = 120;

@@ -13,3 +13,6 @@ torrent-tv/meta#259 (the code of commit `fcac96b1`). Read by `test/no-torrent/fo
 - `holdingBy.stage` (`window` or `tail`, torrent-tv/meta#257 round 3) is a field added after the recording: the recording tests leave it out of the comparison
   and a test of its own asserts it (`window` for `planned-above-the-tail`, whose hold is the delivery of near-window piece 0; `tail` for
   `planned-above-and-inside-the-tail`, whose hold is the source of tail piece 4).
+- `demand.report.cut` (the evidence line of the page's cut) lost its `identity` key on 2026-12-22 (torrent-tv/meta#239, AC-43, openspec change
+  `identity-cut-removed`): the page no longer states whether an id could repeat. The two recordings carry the cut as `{ open, closed }`; the
+  input of the test (`releasedDemandOf`) states that cut.

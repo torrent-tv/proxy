@@ -65,8 +65,7 @@
         "closed": 0,
         "cut": {
           "open": 0,
-          "closed": 0,
-          "identity": false
+          "closed": 0
         }
       },
       "required": [
@@ -239,8 +238,7 @@
         "closed": 0,
         "cut": {
           "open": 0,
-          "closed": 0,
-          "identity": false
+          "closed": 0
         }
       },
       "required": [

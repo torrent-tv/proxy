@@ -659,35 +659,40 @@ function cutForecast(cut, extra = {}) {
 
 test("a cut of the page's closed list leaves the audio delivered at 2 s and the video at 11 s, and the line counts the cut",
   () => {
-    const forecast = cutForecast({ open: 0, closed: 26, identity: false });
+    const forecast = cutForecast({ open: 0, closed: 26 });
     assert.deepEqual(deliveries(forecast), [["video", 11], ["audio", 2]]);
-    assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 26, identity: false } });
+    assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 26 } });
   });
 
 test("with nothing cut the line says so with the sizes of the lists", () => {
-  const forecast = cutForecast({ open: 0, closed: 0, identity: false });
-  assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+  const forecast = cutForecast({ open: 0, closed: 0 });
+  assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 0 } });
   assert.deepEqual(forecast.demand.overlap, []);
 });
 
 test("a cut of the page's open list is unavailable as request-demand-invalid and names the list's length and the cut",
   () => {
-    const forecast = cutForecast({ open: 1, closed: 0, identity: false });
+    const forecast = cutForecast({ open: 1, closed: 0 });
     assert.equal(forecast.reason, "request-demand-invalid");
     assert.equal(forecast.delaySeconds, null);
     const { detail, entries, cut } = forecast.unavailableDemand;
     assert.deepEqual({ detail, entries, cut }, { detail: "open-cut", entries: 2, cut: 1 });
   });
 
-test("a cut of the page's identity map is unavailable as request-demand-invalid", () => {
-  const forecast = cutForecast({ open: 0, closed: 0, identity: true });
-  assert.equal(forecast.reason, "request-demand-invalid");
-  assert.equal(forecast.unavailableDemand.detail, "identity-cut");
+test("an old page's identity field does not make the forecast unavailable: the forecast is as without it, and the line counts the cut", () => {
+  const without = cutForecast({ open: 0, closed: 0 });
+  for (const identity of [true, false]) {
+    const forecast = cutForecast({ open: 0, closed: 0, identity });
+    assert.notEqual(forecast.reason, "request-demand-invalid", String(identity));
+    assert.equal(forecast.unavailableDemand, undefined, String(identity));
+    assert.deepEqual(deliveries(forecast), deliveries(without), String(identity));
+    assert.deepEqual(forecast.demand.report, { open: 2, closed: 0, cut: { open: 0, closed: 0 } }, String(identity));
+  }
 });
 
 test("an open control request whose size the cut closed list lost is unavailable and the line names the cut", () => {
   const control = request("/api/transcode-sessions/sv/release", { method: "POST", link: "control" });
-  const forecast = cutForecast({ open: 0, closed: 26, identity: false }, { open: [control] });
+  const forecast = cutForecast({ open: 0, closed: 26 }, { open: [control] });
   assert.equal(forecast.reason, "competing-demand-size-unavailable");
   assert.equal(forecast.unavailableDemand.closedCut, 26);
 });
@@ -722,7 +727,7 @@ function controlForecast(control, { controlAnswerBytes, cut } = {}) {
 test("a first seek of a session, open with no closed seek in the page's report, is no unavailable demand: it is a request of no bytes",
   () => {
     const seek = request("/api/transcode-sessions/sv/seek", { method: "POST", link: "control" });
-    for (const cut of [undefined, { open: 0, closed: 26, identity: false }]) {
+    for (const cut of [undefined, { open: 0, closed: 26 }]) {
       const forecast = controlForecast(seek, { cut });
       assert.notEqual(forecast.reason, "competing-demand-size-unavailable", JSON.stringify(cut));
       assert.equal(forecast.demand.jobs.open, 2, JSON.stringify(cut));
@@ -745,7 +750,7 @@ test("an open progress read is unavailable until the proxy's progress answer is 
 
 test("an uncut open request of kind other makes the forecast request-demand-invalid and gives no delay: it is not a job and has no size to miss", () => {
     const log = request("/api/client-logs", { method: "POST", link: "control" });
-    for (const cut of [{ open: 0, closed: 0, identity: false }, { open: 0, closed: 26, identity: false }]) {
+    for (const cut of [{ open: 0, closed: 0 }, { open: 0, closed: 26 }]) {
       const forecast = cutForecast(cut, { open: [log] });
       assert.equal(forecast.reason, "request-demand-invalid", JSON.stringify(cut));
       assert.equal(forecast.delaySeconds, null);

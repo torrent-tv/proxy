@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.57
+
+### Patch Changes
+
+- The playback start forecast no longer says the measurements are unavailable when the page reports that it dropped a request key.
+
 ## 2.108.56
 
 ### Patch Changes

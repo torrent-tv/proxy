@@ -176,8 +176,8 @@ near window has no served ranges placed and is read by its nominal bounds
 shifted by the page's clock, in seconds; its seek tolerance is measured from its
 nominal end. Requests released together are served in the order the page released
 them. The page states what it left out of its lists
-(`cut`, `browser-proxy-contract.md`): a cut of `open` or of the identity map makes
-the capture invalid (`request-demand-invalid`, detail `open-cut` or `identity-cut`),
+(`cut`, `browser-proxy-contract.md`): a cut of `open` makes
+the capture invalid (`request-demand-invalid`, detail `open-cut`),
 a cut of `closed` is history trimmed and only removes a size a control request
 could have taken from it (`competing-demand-size-unavailable`, naming `closedCut`).
 The forecast reads the page's report through `forecastReportOf` of `request-demand.js`:

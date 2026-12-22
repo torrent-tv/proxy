@@ -70,14 +70,14 @@ const released = (attempt = 1) => demandReport({
 });
 
 /** A live-shaped viewer on a manager of its own; `poll` asks the progress route, as the page does. */
-function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = true, linkMbps = 100 } = {}) {
+function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = true, linkMbps = 100, planless = false } = {}) {
   const previousNow = Date.now;
   const originalInfo = logger.info;
   const lines = [];
   Date.now = () => 1_800_000_000_000;
   logger.info = message => lines.push(String(message));
   // An open of 0 s, stated: an open nobody measured is unknown to the forecast.
-  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE });
+  const { manager, store, cleanup } = managerWithOwnStore({ planless, startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE });
   t.after(() => { Date.now = previousNow; logger.info = originalInfo; cleanup(); });
   manager.lookaheadSeconds = 120;
   const session = fakeSession(manager);
@@ -268,3 +268,114 @@ test("the readiness parts line carries the cost of the start forecast in whole m
     assert.ok(Math.abs(costMs - STEP_MS) < 1e-6, `${costMs} ms between the two reads`);
     assert.match(parts[0], /start forecast 1235ms, in all \d+ms$/);
   });
+
+// A seek of the page (torrent-tv/meta#239, field 2026-12-22): it raises its viewing generation, sends `/seek`, and until the
+// proxy has answered, its reports carry the new generation with its streams `STOPPED` for the seek. The proxy releases such
+// a stream at the time it answered the `/seek` of that generation; a report of another generation does not count.
+const SEEK_RESTATEMENT = "seek-restatement";
+const seekStoppedDemand = () => demandReport({ streams: { video: { ...stream("STOPPED"), stoppedFor: SEEK_RESTATEMENT } } });
+const reportOfGeneration = (revision, demand, generation) => ({ ...viewerReport(revision, demand), generation, linkSampleGeneration: generation });
+/** Every fact of the readiness line's demand that states what a stream was stopped for, with the track it is of. */
+const stoppedFactsOf = demand => {
+  const facts = [];
+  const walk = value => {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (value === null || typeof value !== "object") return;
+    if ("stoppedFor" in value) facts.push(value);
+    Object.values(value).forEach(walk);
+  };
+  walk(demand);
+  return facts;
+};
+
+/** The scenario with a clock the test moves, and the viewer's seek of `generation` answered at its start. */
+function seekingViewer(t, options = {}) {
+  const seen = scenario(t, { planless: true, ...options });
+  const clock = { now: 1_800_000_000_000 };
+  Date.now = () => clock.now;
+  const seek = generation => seen.manager.viewerRequests.requestSeek(SESSION_ID, 10, "viewer", generation);
+  return { ...seen, clock, seek };
+}
+
+test("a stream the page stopped for a seek is released at the proxy's answer of that seek: the forecast is not unavailable", async t => {
+  const { poll, viewer, clock, seek } = seekingViewer(t);
+  assert.equal(seek(3), true);
+  clock.now += 100;
+  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  clock.now += 100;
+  const readiness = await poll();
+  assert.notEqual(readiness.reason, "request-release-unavailable");
+  assert.equal(readiness.unavailableDemand, undefined);
+});
+
+test("the readiness line's fact of a stream stopped for a seek carries what it was stopped for", async t => {
+  const { poll, viewer, clock, seek, readinessLines } = seekingViewer(t);
+  seek(3);
+  clock.now += 100;
+  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  clock.now += 100;
+  await poll();
+  const [line] = readinessLines();
+  assert.deepEqual(stoppedFactsOf(line.demand).map(fact => [fact.track, fact.stoppedFor]), [[OUTPUT_KEY, SEEK_RESTATEMENT]]);
+});
+
+test("a stream stopped for a seek is unavailable, naming the seek answer, when the seek stated no generation", async t => {
+  const { poll, viewer, clock, seek } = seekingViewer(t);
+  seek(Number.NaN);
+  clock.now += 100;
+  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 0));
+  const readiness = await poll();
+  assert.equal(readiness.reason, "request-release-unavailable");
+  assert.equal(readiness.unavailableDemand.detail, "seek-answer-unknown");
+});
+
+test("a report of a generation the proxy has left is not counted, as before: the page's request demand is unavailable", async t => {
+  const { poll, viewer, clock, seek } = seekingViewer(t);
+  seek(3);
+  clock.now += 50;
+  seek(4);
+  clock.now += 50;
+  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  const readiness = await poll();
+  assert.equal(readiness.reason, "request-demand-unavailable");
+});
+
+test("a stream stopped for no stated reason is unavailable after a seek, as before", async t => {
+  const { poll, viewer, clock, seek } = seekingViewer(t);
+  seek(3);
+  clock.now += 100;
+  viewer.report(reportOfGeneration(2, demandReport({ streams: { video: stream("STOPPED") } }), 3));
+  const readiness = await poll();
+  assert.equal(readiness.reason, "request-release-unavailable");
+  assert.equal(readiness.unavailableDemand.detail, undefined);
+});
+
+/**
+ * When the first fragment of the film is delivered, with the page's playlist request open and slow on the link, for a viewer
+ * whose seek the proxy answered `seekedMs` ago (the clock stepped back `backMs` before the report). Every piece is made, so
+ * only the order on the link and the release of each request decide it.
+ */
+async function deliveryOfFirstFragment(t, { seekedMs, playlistReleasedAgeMs = null, backMs = 0 }) {
+  const { poll, viewer, clock, seek, readinessLines, manager } = seekingViewer(t, { linkMbps: 1, playlistText: "x".repeat(1_250_000) });
+  for (let index = 0; index < 10; index++) {
+    manager.segmentStore.publish(OUTPUT_KEY, `making-0-${String(index).padStart(5, "0")}.mp4`, fmp4Format, { bytes: Buffer.alloc(125_000, 1) });
+  }
+  seek(3);
+  clock.now += seekedMs - backMs;
+  const open = playlistReleasedAgeMs === null ? [] : [request(playlistPath(SESSION_ID), { releasedAgeMs: playlistReleasedAgeMs })];
+  viewer.report(reportOfGeneration(2, demandReport({ streams: { video: { ...stream("STOPPED"), stoppedFor: SEEK_RESTATEMENT } }, open }), 3));
+  await poll();
+  return readinessLines()[0].firstRequiredStages[0].deliveryCompleteSeconds;
+}
+
+test("a stream stopped for a seek takes the link at the age of the proxy's answer: before a request the page released later, after one it released earlier", async t => {
+  const seekFirst = await deliveryOfFirstFragment(t, { seekedMs: 200, playlistReleasedAgeMs: 100 });
+  const playlistFirst = await deliveryOfFirstFragment(t, { seekedMs: 200, playlistReleasedAgeMs: 500 });
+  assert.ok(seekFirst < playlistFirst, `${seekFirst} against ${playlistFirst}`);
+});
+
+test("a seek answered after the clock stepped back is answered now, not in the future", async t => {
+  const now = await deliveryOfFirstFragment(t, { seekedMs: 0 });
+  const stepped = await deliveryOfFirstFragment(t, { seekedMs: 0, backMs: 1000 });
+  assert.equal(stepped, now);
+});

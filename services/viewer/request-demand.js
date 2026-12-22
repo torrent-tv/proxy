@@ -29,6 +29,9 @@ const LINKS = new Set(["media", "control"]);
 const PAGE_REASONS = new Set(["http-transport", "no-player"]);
 // The hls.js 1.7.5 stream states the wire names; the page sends any other as `OTHER`.
 const STATES = new Set(["IDLE", "FRAG_LOADING", "PARSING", "PARSED", "WAITING_LEVEL", "STOPPED", "ERROR", "ENDED", "OTHER"]);
+// Why the page stopped a stream, as it states it: from the `stopLoad()` of a seek to its `startLoad()`, while it waits for
+// the proxy's `/seek` answer (torrent-tv/meta#239). No other reason is stated, and none is accepted.
+const SEEK_RESTATEMENT = "seek-restatement";
 // The first picture stream is hls.js's `main`, the second the separate soundtrack.
 const STREAM_NAMES = ["video", "audio"];
 // A reported path is what `URL` gives: visible ASCII with no space or control character.
@@ -65,7 +68,9 @@ function streamOf(value) {
   if (value === null || value === undefined) return null;
   if (!plain(value) || typeof value.state !== "string" || !(value.sn === null || count(value.sn)) ||
       !(value.releasedAgeMs === null || finiteAtLeastZero(value.releasedAgeMs))) return undefined;
-  return { state: STATES.has(value.state) ? value.state : "OTHER", sn: value.sn, releasedAgeMs: value.releasedAgeMs };
+  if (value.stoppedFor !== undefined && !(value.state === "STOPPED" && value.stoppedFor === SEEK_RESTATEMENT)) return undefined;
+  const stream = { state: STATES.has(value.state) ? value.state : "OTHER", sn: value.sn, releasedAgeMs: value.releasedAgeMs };
+  return value.stoppedFor === undefined ? stream : { ...stream, stoppedFor: value.stoppedFor };
 }
 
 function requestOf(value, closed) {
@@ -91,7 +96,8 @@ function requestsOf(list, closed) {
 /**
  * The page's `requestDemand` of a net report, validated where it enters: types,
  * ranges, the caps on entries and path length, and an id that is its method,
- * path and attempt. An unknown stream state is `OTHER`.
+ * path and attempt. An unknown stream state is `OTHER`. A stream's `stoppedFor` is kept only as
+ * `seek-restatement` on a `STOPPED` stream; any other value, or the field on another state, is malformed.
  *
  * `link` is null for a request the page's ledger has recorded before it chose
  * a channel; the schedule does not read it. `cut` is what the page left out of
@@ -376,12 +382,14 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  * @param {number} input.positionSeconds
  * @param {number | null} [input.generation] - The viewer's current viewing.
  * @param {number} [input.receivedAtAgeMs] - How long ago the proxy received the report.
+ * @param {number | null} [input.seekAnsweredAgeMs] - How long ago the proxy answered the `/seek` of the viewer's
+ *   current generation; null when it answered none. A stream the page stopped for that seek is released then.
  * @returns {{ jobs: object[], streams: object[], unmodeled: object[],
  *   unavailable: { reason: string } | null, summary: object }} A media job's `readyAt` is 0: when
  *   production completes is the caller's to say. `unavailable` names why no demand can be scheduled.
  */
 export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0, generation = null,
-  receivedAtAgeMs = 0 } = {}) {
+  receivedAtAgeMs = 0, seekAnsweredAgeMs = null } = {}) {
   const unmodeled = [UNMODELED_CONTROL];
   const summary = { futureDemand: [], unmodeled, init: [], jobs: jobCountsOf([], 0), report: null, overlap: [] };
   const unavailable = (reason, detail = {}) => ({ jobs: [], streams: [], unmodeled, summary,
@@ -447,7 +455,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
         readyAtSeconds: facts.readyAtSeconds ?? null });
     }
     const fact = { track: track.id, stream: name, state: stream?.state ?? null, sn: stream?.sn ?? null,
-      required: required?.index ?? null, class: "none" };
+      required: required?.index ?? null, class: "none", ...(stream?.stoppedFor ? { stoppedFor: stream.stoppedFor } : {}) };
     streams.push(fact);
     if (!required) {
       // A fragment the page names that the playlist does not list cannot be sized or placed: said, never skipped.
@@ -492,6 +500,13 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     } else if ((stream.state === "PARSING" || stream.state === "PARSED") && stream.sn !== null &&
         stream.sn < required.index) {
       release = { kind: "chained", at: 0 };
+    } else if (stream.state === "STOPPED" && stream.stoppedFor === SEEK_RESTATEMENT) {
+      // The page stopped the stream for a seek and starts it again when the proxy's `/seek` answer arrives: it asks
+      // then, not gated by the forward limit. The proxy owns when it answered; the page owns why it stopped.
+      if (!Number.isFinite(seekAnsweredAgeMs)) {
+        return unavailable("request-release-unavailable", { ...releaseNamed, detail: "seek-answer-unknown" });
+      }
+      release = { kind: "released", at: -(seekAnsweredAgeMs / 1000) };
     } else if (stream.state === "IDLE" && Number.isFinite(report.forwardLimitSeconds)) {
       const forward = Number.isFinite(track.forwardSeconds) ? track.forwardSeconds
         : contiguousForward(Array.isArray(track.clientRanges) ? track.clientRanges : [], positionSeconds);

@@ -155,7 +155,15 @@ the player's seek tolerance of the position, that the forecast's own test does
 not count as held, the one test the schedule uses for the media the page already
 has: the piece's served ranges against the page's ranges read with the report's
 error and the seek tolerance (a track that reported no ranges holds what its
-buffered seconds cover). When nothing at the position is held, that is the
+buffered seconds cover). A `STOPPED` stream the page marks `stoppedFor:
+"seek-restatement"` (from the `stopLoad()` of a seek to its `startLoad()`, while
+the page waits for the proxy's `/seek` answer) asks for that fragment when the
+proxy answered the `/seek` of the viewer's current generation: its release is at
+that answer (`seekAnsweredAgeMs`, the age of the time `Assignments` kept for the
+seek), not gated by the forward limit; with no answer of the current generation
+the forecast is unavailable (`request-release-unavailable`, detail
+`seek-answer-unknown`). A `STOPPED` stream without `stoppedFor` has no release
+fact. When nothing at the position is held, that is the
 fragment containing the position, not one ending at or before it: hls.js 1.7.5 skips a fragment ending within its seek
 tolerance of the position, which the schedule still prices. A piece past the
 near window has no served ranges placed and is read by its nominal bounds
@@ -188,7 +196,8 @@ asked for or whose size is unknown because ffmpeg serves its own playlist file
 used: the sizes of the page's lists as the forecast read them and what the page cut (`report`), for each stream the
 fragment taken, who named it (`page` or `held-test`), the page's state and `sn`, the
 held test's fragment and how many seconds the page's range that contains the start
-of that fragment ends short of its served end (`required`), and the identical open
+of that fragment ends short of its served end, and the page's `stoppedFor` of a stream
+it stopped for a seek (`required`), and the identical open
 requests of a control or probe route (`overlap`). The readiness line carries it,
 rewritten when the demand changes, the page's cut or the fragment taken included; a change
 of the page's other requests alone does not rewrite it.

@@ -121,6 +121,15 @@ export class Assignments {
   /** Accepted responses, by their own token. @type {Map<string, { outputKey: string }>} */
   #accepted = new Map();
   #generation = 0;
+  /**
+   * When the proxy answered the viewer's latest `/seek` that stated an
+   * integer generation, wall clock ms, with that generation; null before one.
+   * A stream the page stopped for that seek is released then
+   * (torrent-tv/meta#239).
+   *
+   * @type {{ generation: number, at: number } | null}
+   */
+  #seekAnswer = null;
   #nextToken = 0;
   #acceptWindowMs;
 
@@ -153,17 +162,37 @@ export class Assignments {
    * is marked with the moment it stopped being current, which is what its
    * acceptance window is measured from.
    *
+   * The page states it with its `/seek`, so when it is stated is when the
+   * proxy answered that seek: kept for every seek that states an integer
+   * generation not below the current one, the same one again included, and
+   * read by `seekAnsweredAt`. A seek that states none, or an older one, leaves
+   * the earlier record.
+   *
    * @param {number} generation
    * @param {number} [now]
    * @returns {number} The generation now current.
    */
   statedGeneration(generation, now = Date.now()) {
+    if (Number.isInteger(generation) && generation >= this.#generation) this.#seekAnswer = { generation, at: now };
     if (!Number.isInteger(generation) || generation <= this.#generation) {
       return this.#generation;
     }
     this.#leftAt.set(this.#generation, now);
     this.#generation = generation;
     return this.#generation;
+  }
+
+  /**
+   * When the proxy answered the seek of `generation`, wall clock ms: only when
+   * it is the latest seek answered and the viewer's current generation, else
+   * null.
+   *
+   * @param {number} generation
+   * @returns {number | null}
+   */
+  seekAnsweredAt(generation) {
+    const answer = this.#seekAnswer;
+    return answer !== null && answer.generation === generation && generation === this.#generation ? answer.at : null;
   }
 
   /**

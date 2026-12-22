@@ -51,8 +51,11 @@ last one.
    machine for both its paths, and writes one line at each edge of `hostAvailability.known`.
 3. `fix(viewer): state the memory room the budget would grant #ttv-239`. `MachineBudget.grantableFor(name)` states what
    the budget gives a claimant on its next ask; `EncodeInputs.memoryOf` states it as `allowedBytes`.
+4. `fix(viewer): place a seek-stopped stream's release at the seek answer #ttv-239`. A `STOPPED` stream the page marks
+   `stoppedFor: "seek-restatement"` is released at the proxy's answer of that generation's `/seek`; any other `STOPPED`
+   stays `request-release-unavailable`. Archives this change.
 
-New capability `host-load-availability` (commits 1 and 2); delta to `playback-start-forecast` (commit 3).
+New capability `host-load-availability` (commits 1 and 2); deltas to `playback-start-forecast` (commits 3 and 4).
 
 ## Out of scope
 

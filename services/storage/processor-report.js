@@ -214,7 +214,7 @@ export function describeShares(seconds) {
     const values = seconds.map((one) => one[part]).filter((value) => Number.isFinite(value));
     if (values.length === 0) return `${part} n/a`;
     const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-    return `${part} ${Math.round(mean * 100)}% (highest second ${Math.round(Math.max(...values) * 100)}%)`;
+    return `${part} ${Math.round(mean * 100)}% (highest second ${Math.round(values.reduce((most, value) => Math.max(most, value)) * 100)}%)`;
   });
   return `${said.join(", ")} of a core over ${seconds.length}s`;
 }

@@ -1,4 +1,4 @@
-import { logger } from "../../utils/logger.js";
+import { closeLogFile, closeRepeatCounts, logger } from "../../utils/logger.js";
 
 const WORKER_ENDED = "torrent-worker-ended";
 // RFC 6455 §7.4.1: unexpected condition prevented the connection from continuing.
@@ -36,6 +36,10 @@ export function createProxyShutdown({ disconnectTunnel, closeResources, exit }) 
       const message = error instanceof Error ? error.message : String(error);
       logger.error(`Shutdown failed: ${message}`);
     }
+    // The counts of held-back lines live only in the logger's table; after the resources, whose closing may log.
+    closeRepeatCounts();
+    // The file is an asynchronous stream: `exit` ends the process, so the closing lines are finished first.
+    await closeLogFile();
     exit(failed || healthReason ? 1 : 0);
   }
 

@@ -32,6 +32,18 @@ decided by one start parameter, `--log-file <path>`, and nothing else:
 So on any host where the log matters, pass `--log-file` and point it at a
 directory that outlives the process — which is what the addon does.
 
+## Repeated lines and their counts
+
+The logger folds a line that repeats verbatim (`utils/logger.js`, `REPEAT_FIRST_MS`, `REPEAT_MAX_MS`): after the first
+print it holds the repeats back and says how many on the next print of the same text,
+`<line> [said N more time(s) in the last Ts]`. The table of folded lines has `REPEAT_KEYS` entries. The count is also
+written when its entry ends without a next print, as a line of the held line's text at its level:
+`<line> [said N more time(s) in the last Ts, closed: <reason>]`, before the line that ended it. The reason is
+`table full` (a new line met a full table and dropped the oldest entry), `not said again` (the entry's last print is
+older than `REPEAT_MAX_MS`; found when the next line of any text is written) or `shutdown` (`closeRepeatCounts`, called
+by the proxy's shutdown and by the torrent thread's exit). So for any line text, the lines printed plus the sum of every
+`N` written for it is the number of times it was said. An entry with no held repeat writes nothing.
+
 ## HA proxy (aarch64, addon `b34a1737_torrent_tv_proxy`)
 
 Image `b34a1737/aarch64-addon-torrent_tv_proxy:<version>` = `@torrent-tv/proxy` `<version>` (see `ha-addon/torrent_tv_proxy/config.yaml`).

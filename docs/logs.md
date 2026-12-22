@@ -385,6 +385,24 @@ quote, a backslash and a control character (`\n`, `\r`, `\t`, `\uXXXX`) appear e
 timescale. The reader takes every offset signed, as ffmpeg's mov demuxer does, for version 0 and version 1. No line is
 written for a version 1 `ctts` or for a version 0 `ctts` with no negative offset.
 
+## Host-load lines
+
+Written by `HostLoad` (`services/encode/quality/HostLoad.js`), each from a reading of the machine and the one before it.
+
+- `host-load: ffmpeg=<p> proxy=<p> system=<p> iowait=<p> cpu=<MHz> temp=<C> encoders=<n> running over=<s>s
+  available=<p> for-encoders=<p> free=<p> ...`: the machine's reading over the interval, written while an encoder runs
+  and, while nothing runs, while an output is watched. `ffmpeg`, `system` and `iowait` are shares of the whole machine
+  over the seconds `/proc/stat` itself counted between the two readings (busy + idle + iowait of its `cpu` line), not the
+  wall clock times the cores (`shareOfMachine`, `services/encode/host-load.js`); on a host without `/proc/stat`,
+  `ffmpeg` is over the wall clock times the cores and `system` and `iowait` are `n/a`. `proxy` is the proxy's own CPU
+  over the wall clock times the cores. `over` is the wall clock interval. `available` is the share other processes
+  leave the proxy; unknown is `n/a`, never zero. `ffmpeg=at least <p> (a run was not read; availability kept)` means one
+  run's counter could not be read and the previous availability stands.
+- `host-load: ignored a reading over <s>s that is not a share of the machine (<name>=<p> ...); availability is unknown
+  until the next one` (warning): a share fell outside 0 to 1 beyond one clock tick over the wall interval. With the
+  divisor of `/proc/stat` a system or iowait share is refused only when its counter went back; a process share can
+  still exceed the machine.
+
 ## Quick triage
 
 - Rewind/seek bug (hold 0ms → 500): HA `hold ... failed after 0ms → 500` + `encode-run` lines for the same `<sessionId>`, and DO `client.log` `[client ...] fragLoadError / levelLoadError 500` for same `sn`.

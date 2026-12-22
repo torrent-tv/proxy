@@ -71,8 +71,8 @@ test("a startup reading under a quota divides out a share of the quota, not of t
   // The measured ffmpeg on 1.4 cores, other containers on 5 cores of 8, the
   // proxy on 0.1 inside the 1.5-core quota. Of the host, 1 − 5.1/8 was left;
   // of the quota, all but the proxy's 0.1.
-  const before = { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, iowaitSeconds: 0 }, proxyCpuSeconds: 0 };
-  const after = { takenAt: 1000, processCpuSeconds: 1.4, system: { busySeconds: 6.5, iowaitSeconds: 0 }, proxyCpuSeconds: 0.1 };
+  const before = { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 }, proxyCpuSeconds: 0 };
+  const after = { takenAt: 1000, processCpuSeconds: 1.4, system: { busySeconds: 6.5, idleSeconds: 1.5, iowaitSeconds: 0 }, proxyCpuSeconds: 0.1 };
   close(freeShareDuring(before, after, 8), 1 - 5.1 / 8);
   close(freeShareDuring(before, after, 8, 1.5), 1.4 / 1.5);
   // Without a reading of the proxy's own draw, the quota alone.
@@ -95,20 +95,20 @@ test("a software encoder's key names the bound only where one binds", () => {
 });
 
 test("the machine's availability is of the bound the processor reading carries", async t => {
-  let now = 0, busy = 0, proxy = 0;
+  let now = 0, busy = 0, idle = 0, proxy = 0;
   t.mock.method(Date, "now", () => now);
   t.mock.method(os, "cpus", () => Array.from({ length: 8 }, () => ({ model: "cpu", speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } })));
   const load = new HostLoad({
     outputs: new Map(),
     readProxyCpuSeconds: () => proxy,
-    readSystemCpu: async () => ({ busySeconds: busy, idleSeconds: 0, iowaitSeconds: 0 }),
+    readSystemCpu: async () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }),
     shareOfMachine: (before, after) => shareOfMachine(before, after, 8),
     sampleProcessor: () => ({ takenAt: now, bound: { cores: 1.5, parallelism: 8, quotaCores: 1.5, source: "cgroup v2 cpu.max" },
       cgroup: null, idleSeconds: null })
   });
   await load.reportHostLoad();
   // Nothing encodes: 6 of 8 host cores busy, 0.3 of them the proxy's.
-  now += 1000; busy += 6; proxy += 0.3;
+  now += 1000; busy += 6; idle += 2; proxy += 0.3;
   await load.reportHostLoad();
   assert.equal(load.hostAvailability.known, true);
   assert.equal(load.hostAvailability.boundCores, 1.5);

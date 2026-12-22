@@ -403,6 +403,19 @@ Written by `HostLoad` (`services/encode/quality/HostLoad.js`), each from a readi
   divisor of `/proc/stat` a system or iowait share is refused only when its counter went back; a process share can
   still exceed the machine.
 
+A tick with encoders running and a tick with none compare with the one previous reading, whichever path took it, so a
+switch between them keeps the availability known. The availability's state (undetermined before the first share, then
+unknown or known) is said once at each edge, never for a state that continues:
+
+- `host-load: availability known`: the first determination, when it is known.
+- `host-load: availability unknown (<why>)`: the availability became unknown; `<why>` is the refused shares as the
+  warning above names them (`system=107%`), or, when no share was refused, `no reading of /proc/stat` (a sample has
+  no reading: a host without `/proc/stat` says this once), `the readings' clock did not advance` (both read, no wall
+  time between them) or `/proc/stat counters did not advance` (both read, no machine seconds between them).
+  While it is unknown the processor input of the start forecast is unknown.
+- `host-load: availability known again after <s>s`: the availability is known again, `<s>` seconds (one decimal) after
+  the unknown line.
+
 ## Quick triage
 
 - Rewind/seek bug (hold 0ms → 500): HA `hold ... failed after 0ms → 500` + `encode-run` lines for the same `<sessionId>`, and DO `client.log` `[client ...] fragLoadError / levelLoadError 500` for same `sn`.

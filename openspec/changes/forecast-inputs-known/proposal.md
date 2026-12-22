@@ -47,8 +47,10 @@ last one.
 1. `fix(encode): read machine shares over the /proc/stat interval #ttv-239` (also fixes #537). `shareOfMachine`
    divides the system, iowait and process shares by the machine seconds the two `/proc/stat` readings themselves
    state, not by `Δwall × cores`.
+2. `fix(encode): keep one machine sample across idle and running #ttv-239`. `HostLoad` keeps one previous sample of the
+   machine for both its paths, and writes one line at each edge of `hostAvailability.known`.
 
-New capability `host-load-availability` (commit 1).
+New capability `host-load-availability` (commits 1 and 2).
 
 ## Out of scope
 

@@ -17,8 +17,9 @@ npx biome lint . && node --require ./test/no-torrent/support/refuse-torrent.cjs 
   test/no-torrent/host-load.test.js test/no-torrent/processor-bound-shares.test.js
 ```
 
-The test writer adds, from `git grep -l` on 2026-12-22 or later, the
-existing test files of every shared file a commit changes (`services/encode/host-load.js`) and lists them here.
+Commit 2 adds `test/no-torrent/host-load-availability.test.js` (new, or cases in `host-load.test.js`). The test writer adds, from `git grep -l` on 2026-12-22 or later, the
+existing test files of every shared file a commit changes (`services/encode/host-load.js`,
+`services/encode/quality/HostLoad.js`) and lists them here.
 
 No check starts a real torrent: every case uses plain values, fake readers (`readSystemCpu`, `readProcessCpuSeconds`,
 `readEndedChildrenCpuSeconds`, a fake clock through `Date.now` mocks), the fake manager of
@@ -30,6 +31,8 @@ confirm they construct no WebTorrent, torrent worker, DHT node or swarm.
 | id | criterion | check |
 |---|---|---|
 | AC-27 | Shares over the `/proc/stat` interval (commit 1, fixes #537). 4 cores, two readings whose `takenAt` differ by 4.5 s, `system` counters advancing `busy` 19.2 s, `idle` 0.1 s, `iowait` 0.1 s, process 2.0 s: `systemShare` 19.2/19.4, `processShare` 2.0/19.4, `rejected` empty, `elapsedSec` 4.5 (the old divisor gives 1.067 and `rejected: ["system=107%"]`). The same counters with `takenAt` 4.85 s apart: equal shares. `busy` 4.85 s with `idle` 14.55 s over 4.5 s: `systemShare` 0.25. `system: null`: `processShare` 0.25 for 1 s of one core of four, system and iowait null. A falling `busy` counter: `systemShare` null, `rejected` names `system`. The existing cases of `host-load.test.js` pass unchanged. | `test/no-torrent/host-load.test.js` (new cases beside "waiting for a disk is counted apart from working") |
+| AC-28 | One machine sample (commit 2). `HostLoad` with fake readers and clock, ticks running, running, none running, running, running: `hostAvailability.known` is true after every tick from the second and `ProcessorBudget.leftKnown()` over it is finite at each. The first tick on either path leaves `hostAvailability` unset and `leftKnown()` null. A run alive at one tick and ended at the next, with the ended-children time advanced by its counter: the encoders' share equals that counter over the interval. | `test/no-torrent/host-load-availability.test.js` (new) |
+| AC-29 | Availability edge lines (commit 2). Steady known: exactly one line, `host-load: availability known`, at the second tick. One falling `busy` counter between valid readings 5 s apart: one `host-load: availability unknown (system=...%)` and 5 s later one `host-load: availability known again after 5.0s`, no other availability line. A host whose system reader answers null, three ticks: one `host-load: availability unknown (no reading of /proc/stat)`. Captured logger. | `host-load-availability.test.js` |
 | AC-33 | Server: the page states `stoppedFor: "seek-restatement"` while it waits for the `/seek` answer. | server change `stopped-for-seek-reported` |
 | AC-34 | Server: the playlist wait reads the supply line after each progress read. | server change `playlist-wait-supply-line` |
 | AC-35 | Field (Home Assistant host only, skill `ha-field-check`), after the add-on carrying this proxy and both server releases are live: AC-9 of the issue again, the film `c0930.com_chijyo0073.wmv`, about 7 minutes from open to `ended` (08:43:55 to 08:50:37 on 2026-12-22). The page is driven with CDP `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` events and the player is muted before any play (`AGENTS.md`, "Process" rule 11). Readings: (1) after the encode-rate line, 0 `playback readiness` lines with `delaySeconds: null`; (2) 0 `host-load: availability unknown` lines and 0 `host-load: ignored a reading` lines in the window; (3) 0 `encoder-memory-release-unknown`; (4) every readiness stream fact of a seek-stopped stream carries `stoppedFor`; (5) 0 page samples of "Required playback measurements are unavailable" after the encode rate is measured, every sample a nonterminal wait text or the start; (6) AC-9 (3), (4), (5) of the issue as written there; (7) 0 `NotAllowedError` in the client log (this settles the assumption that CDP input events count as trusted for activation). Proxy and page logs copied first, read whole (skill `live-proxy-diagnostics`), attached to the issue. | end to end on HA |
@@ -65,6 +68,7 @@ Files in scope and the tests covering each:
 | code file (commit) | tests |
 |---|---|
 | `services/encode/host-load.js` `shareOfMachine` (1) | `host-load.test.js` (AC-27: six marked cases; two unmarked cases that keep the system-less divisor and the refusal of a falling counter), `processor-bound-shares.test.js` (fixtures only) |
+| `services/encode/quality/HostLoad.js` (2) | `host-load-availability.test.js` (new: AC-28, AC-29), `host-load.test.js` |
 
 Files out of scope: `services/encode/memory-ledger.js` and `resource-schedule.js` (unchanged by design),
 `readSystemCpu` (unchanged), the server changes (AC-33, AC-34, the server repository's own plans).
@@ -89,6 +93,7 @@ node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torre
 | commit | files | level |
 |---|---|---|
 | 1 | `host-load.test.js`, `processor-bound-shares.test.js` | unit (plain readings) |
+| 2 | `host-load-availability.test.js`, `host-load.test.js` | unit: real `HostLoad` and `ProcessorBudget` over a fake machine (a clock, the three `/proc/stat` counters, the runs alive, the ended-children time) and a captured logger |
 
 Existing test files of the shared files a commit changes, from `git grep -l` on 2026-12-22 (the implementer runs the ones of
 the files its commit changes):
@@ -117,11 +122,41 @@ AC-27 (`host-load.test.js`).
   (design 2.1); the tick-rounding case reads the process share for the same reason; the idle availability's "not a share of
   anything" is a busy counter that goes back.
 
+AC-28 (`host-load-availability.test.js`).
+- Positive (marked): ticks running, running, none, running, running keep `known: true` and a finite `leftKnown()` from the
+  second; a run alive at a running tick and ended by the idle tick is counted by the ended-children time (0.6 cores of other
+  work, not 1.2); a run started between an idle tick and a running tick is counted by its whole counter.
+- Positive (marked): a run alive at a running tick and gone at the idle tick while the ended-children time has not advanced
+  by its counter (`encoderCpuBetween` `complete: false`) leaves `hostAvailability` as the running tick set it. Unmarked: the
+  same on the running path (a run gone, another started, ended-children time unchanged).
+- Positive (marked): the same idle tick, with the source watched, writes one machine line (`host-load: ffmpeg=`) that says
+  `(a run was not read; availability kept)`.
+- Boundary: the first tick on the idle path leaves `hostAvailability` unset and `leftKnown()` null (marked); the first tick on
+  the running path the same (unmarked, true before).
+- Changed existing cases: `host-load.test.js` no longer asserts `known: false` after the first idle tick (now unset), and finds
+  the machine line by `host-load: ffmpeg=` because `host-load: availability ...` lines now exist.
+
+AC-29 (`host-load-availability.test.js`, captured `logger.info`).
+- Positive (marked): steady known writes exactly `host-load: availability known` at the second tick and nothing at the first or
+  after; one falling counter writes `unknown (system=-5%)` and, 5 s later, `known again after 5.0s`; a first determination that
+  is unknown is followed by `known again after 5.0s`.
+- Boundary (marked): two falling counters in a row write one unknown line, and the known-again line counts 10.0 s from it; a null
+  system reader writes one `unknown (no reading of /proc/stat)` in three ticks, on the running path and on the idle path.
+- Corrected and marked: counters read at both ticks that did not advance (a fourth tick of equal `/proc/stat`, on both paths)
+  write `unknown (/proc/stat counters did not advance)`, not `no reading of /proc/stat`; a system reader answering the same
+  counters at three ticks writes that one line.
+- Positive (marked): two ticks with the same clock reading (`takenAt`) and `/proc/stat` read at both write one
+  `unknown (the readings' clock did not advance)`. The rule "one function computes the machine seconds" is structural and has
+  no behaviour test of its own.
+- Not covered: `shareOfMachine` answering null (two ticks at one instant): the specification names no line for it.
+
 ### 4. Rules and exit
 
 1. Every marked case fails before its code commit, for the reason of its AC, with the commands of part 2. Expected failures,
    seen on 2026-12-22: commit 1, six cases of `host-load.test.js`: `rejected: ["system=107%"]` for the lagging reading, shares
-   over `elapsedSec x cores` (0.111, 0.269, 0.980, a null `systemShare`), a share of 0 where the counters did not advance.
+   over `elapsedSec x cores` (0.111, 0.269, 0.980, a null `systemShare`), a share of 0 where the counters did not advance;
+   commit 2, ten cases of `host-load-availability.test.js`: `known: false` or an unset availability after a switch, no
+   availability line in `logger.info`.
 2. Determinism: the clock is `Date.now` of the test (`t.mock.method` or an assignment restored in `t.after`); no timer, no
    sleep, no network; a state that did not change is shown by the next tick, never by waiting.
 3. No test of an operation that can block waits for anything but its own promise: `acquire` and `poll` are awaited on fakes

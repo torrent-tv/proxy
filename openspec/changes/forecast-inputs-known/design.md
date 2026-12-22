@@ -54,16 +54,60 @@ Assumption (A1b of the diagnosis): the 22 readings rejected in torrent-tv/meta#5
 (a lagged `takenAt` reproduces `system=107%` and no longer rejects) and, in the field, by 0 `ignored a reading` lines
 (AC-35).
 
+### 2.2 Commit 2: one machine sample
+
+`HostLoad` keeps one previous sample, `#machineSample`, for `#reportMachineOnce` and `#learnIdleAvailability`. A tick
+builds the same sample on either path (`takenAt`, `system`, `endedChildren`, `byPid`, `startedAt`, `runs`,
+`proxyCpuSeconds`, `processor`; `byPid`, `startedAt` and `runs` empty when nothing runs), stores it, and computes the
+share from the previous tick's sample whichever path that tick was on. `encoderCpuBetween` already counts a run that
+started or ended between two samples through its start time and the ended-children time (`encoder-cpu.js`, header),
+so an interval that crosses a switch is read as any other. The cross resets (`#hostLoadSample = null` at 797,
+`#idleAvailabilitySample = null` at 801) go; `#idleLoadSample = null` (800) is the torrent thread's base-draw sample,
+a different fact, and stays. A tick with no previous sample (the first ever) leaves `hostAvailability` as it is: unset
+before any reading, so `leftKnown()` is null.
+
+What stays as it is: the idle path's logging (a machine line only while an output is watched) and its return value
+`nothingEncoding`; the running path's treatment of an incomplete encoder reading (availability kept, the line says so,
+`HostLoad.js:888-893`), and the idle path's use of the lower bound (`encoders?.seconds ?? 0`, `:598`). Unifying
+those two treatments is a separate decision (it changes what an incomplete reading does on the idle path) and is not
+made here.
+
+Edge lines. `HostLoad` keeps the state of availability: undetermined (before the first share), unknown, known. Each
+entry into `known: false` writes one info line, each entry into `known: true` after unknown writes one, and a state
+that continues writes nothing:
+
+- `host-load: availability unknown (<why>)`: `<why>` is the rejected readings of that share as `shareOfMachine` names
+  them (`system=107%`), or, when none is named, `no reading of /proc/stat` when either sample has no `/proc/stat` reading,
+  `the readings' clock did not advance` when both were read and the wall time between their `takenAt` is not positive, and
+  `/proc/stat counters did not advance` when their machine seconds are not positive. The machine seconds have one owner, `shareOfMachine`, which `HostLoad` receives from its host; with both readings
+  present its null answer is one of the two causes, told apart by the readings' `takenAt` alone, so `HostLoad` keeps no
+  copy of the formula and imports nothing from `encode/host-load.js`. An encoder count that is not complete leaves the
+  availability as it is, on the idle path as on the running one, and the machine line, where one is written, says
+  `(a run was not read; availability kept)` on both.
+- `host-load: availability known again after <s>s`: `<s>` is the seconds, one decimal, since the unknown line.
+- `host-load: availability known`: the first determination, when it is known.
+
+The first determination being unknown writes the unknown line, so a host without `/proc` says why its processor input
+is unknown. The lines go through the logger beside the existing `host-load:` lines and are said once per edge, not per
+tick (AGENTS.md, Engineering judgement: log state changes at their edges).
+
+Principle: one owner for one fact (the previous reading of the machine had two); a state machine with its edges logged.
+
+Assumption: the tick moments of the switch (about 08:49:10.1 and 08:49:15.1) are inferred from the 5 s cadence,
+because a first idle sample writes no line. AC-28 (running, running, idle, running, running, with fake readers) settles
+the mechanism; the edge lines show it in the field.
+
 ## 3. Alternatives and their cost
 
 | Question | Chosen | Rejected, with the reason |
 |---|---|---|
 | Processor share | read both numerator and denominator from `/proc/stat` | keep wall time and widen the rejection allowance: a chosen threshold, and a wrong divisor still biases every reading by the lag (the field counters read 1.067 where `/proc/stat` itself says 0.990: 8 % high) |
+| Processor share | one sample | resetting only on a switch back to the same path: the first reading after a switch still has no baseline |
 
 ## 4. Docs
 
-Commit 1: `docs/logs.md`, a new section "Host-load lines": no document describes the `host-load:` lines today
+Commit 1 and 2: `docs/logs.md`, a new section "Host-load lines": no document describes the `host-load:` lines today
 (`git grep -n -i "host.load" -- docs` finds one unrelated sentence, `encode-architecture.md:992`). It lists the machine
 line (`HostLoad.#sayMachine`: `ffmpeg=`, `proxy=`, `system=`, `iowait=`, `over=`, `available=`) with the divisor of
-2.1 and the `ignored a reading` warning. `docs/encode-architecture.md` is read
+2.1, the `ignored a reading` warning, and the three availability lines of 2.2. `docs/encode-architecture.md` is read
 for any sentence that states the old divisor and changed with it.

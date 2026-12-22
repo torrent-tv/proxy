@@ -315,6 +315,102 @@ test("a stream waiting for a playlist nobody asked for is unavailable", async ()
   assert.equal(demand.unavailable.reason, "playlist-release-unavailable");
 });
 
+/** The picture loading fragment 0 and the soundtrack's stream in `audio`, for the waits of the soundtrack's own stream. */
+const TWO_TRACKS = () => [trackOf("video", VIDEO), trackOf("audio", AUDIO)];
+const withAudio = (audio, open = []) => demandReport({
+  streams: { video: stream("FRAG_LOADING", 0, 1000), audio }, open: [request(segmentPath(VIDEO, 0)), ...open] });
+
+test("an audio stream holding the required fragment while it waits for the picture's timestamps is a delivered job of 0 bits",
+  async () => {
+    const demand = await demandOf(withAudio(stream("WAITING_INIT_PTS", 0)), { tracks: TWO_TRACKS() });
+    assert.equal(demand.unavailable, null);
+    const [job] = mediaJobs(demand, "audio");
+    assert.equal(job.sizeBits, 0, "every byte has arrived: no link work");
+    assert.equal(job.delivered, true);
+    assert.deepEqual(job.release, { kind: "released", at: 0 });
+    assert.equal(demand.streams[1].class, "completed");
+    assert.equal(demand.streams[1].state, "WAITING_INIT_PTS");
+    assert.equal(demand.summary.jobs.completed, 1, "the audio fragment is counted delivered, the picture's is not");
+  });
+
+test("the field's reading of that wait, the held test naming fragment 0 and no open request, is delivered too",
+  async () => {
+    const { loaders, demand } = await demandWithLoader(withAudio(stream("WAITING_INIT_PTS", 0)), { tracks: TWO_TRACKS() });
+    assert.equal(loaders[1].index, 0);
+    assert.equal(loaders[1].openIndex, null);
+    assert.equal(demand.unavailable, null);
+    assert.equal(mediaJobs(demand, "audio")[0].delivered, true);
+  });
+
+test("an audio stream waiting for the picture's timestamps with another fragment than the required one is unavailable and names its state",
+  async () => {
+    for (const sn of [1, null]) {
+      const demand = await demandOf(withAudio(stream("WAITING_INIT_PTS", sn)), { tracks: TWO_TRACKS() });
+      assert.equal(demand.unavailable?.reason, "request-release-unavailable", String(sn));
+      assert.equal(demand.unavailable.state, "WAITING_INIT_PTS", String(sn));
+      assert.equal(demand.unavailable.track, "audio", String(sn));
+      assert.equal(demand.unavailable.segment, 0, String(sn));
+      assert.equal(demand.unavailable.sn, sn, String(sn));
+    }
+  });
+
+test("an open request for the fragment is read before the wait: the audio job is the request's, not a delivered one",
+  async () => {
+    const asked = request(segmentPath(AUDIO, 0), { releasedAgeMs: 400, receivedBytes: 4 });
+    const demand = await demandOf(withAudio(stream("WAITING_INIT_PTS", 0), [asked]), { tracks: TWO_TRACKS() });
+    assert.equal(demand.unavailable, null);
+    const [job] = mediaJobs(demand, "audio");
+    assert.equal(job.delivered, undefined);
+    assert.equal(job.sizeBits, 48, "10 bytes less the 4 received");
+    assert.deepEqual(job.release, { kind: "released", at: -0.4 });
+    assert.equal(demand.streams[1].class, "released");
+  });
+
+test("an audio stream waiting for its track depends on the open playlist request of the track: 80 bits, released 0.5 s ago",
+  async () => {
+    const playlist = request(playlistPath(AUDIO), { releasedAgeMs: 500 });
+    const demand = await demandOf(withAudio(stream("WAITING_TRACK"), [playlist]),
+      { tracks: [trackOf("video", VIDEO), trackOf("audio", AUDIO, { playlistBytes: 10 })] });
+    assert.equal(demand.unavailable, null);
+    const playlistJob = demand.jobs.find(item => item.kind === "playlist");
+    const [fragment] = mediaJobs(demand, "audio");
+    assert.equal(playlistJob.sizeBits, 80);
+    assert.deepEqual(playlistJob.release, { kind: "released", at: -0.5 });
+    assert.deepEqual(fragment.release, { kind: "dependency", after: playlistJob.id });
+    assert.deepEqual(fragment.after, [playlistJob.id]);
+    assert.equal(demand.streams[1].class, "dependency");
+  });
+
+test("an audio stream waiting for its track whose playlist has no known size is unavailable as playlist-release-unavailable",
+  async () => {
+    const demand = await demandOf(withAudio(stream("WAITING_TRACK"), [request(playlistPath(AUDIO))]),
+      { tracks: [trackOf("video", VIDEO), trackOf("audio", AUDIO, { playlistBytes: null })] });
+    assert.equal(demand.unavailable?.reason, "playlist-release-unavailable");
+    assert.equal(demand.unavailable.track, "audio");
+    assert.equal(demand.unavailable.state, "WAITING_TRACK");
+  });
+
+test("an audio stream waiting for its track with no open playlist request is unavailable as playlist-release-unavailable",
+  async () => {
+    const demand = await demandOf(withAudio(stream("WAITING_TRACK")),
+      { tracks: [trackOf("video", VIDEO), trackOf("audio", AUDIO, { playlistBytes: 10 })] });
+    assert.equal(demand.unavailable?.reason, "playlist-release-unavailable");
+    assert.equal(demand.unavailable.state, "WAITING_TRACK");
+  });
+
+test("the intake keeps the stream states WAITING_INIT_PTS and WAITING_TRACK by name and any state it does not list as OTHER",
+  async () => {
+    const { requestDemandSnapshot } = await loadDemand();
+    const snapshot = requestDemandSnapshot(demandReport({
+      streams: { video: stream("WAITING_TRACK"), audio: stream("WAITING_INIT_PTS", 0) } }));
+    assert.equal(snapshot.streams.video.state, "WAITING_TRACK");
+    assert.equal(snapshot.streams.audio.state, "WAITING_INIT_PTS");
+    assert.equal(snapshot.streams.audio.sn, 0);
+    for (const state of ["KEY_LOADING", "FRAG_LOADING_WAITING_RETRY", "waiting_init_pts"]) {
+      assert.equal(requestDemandSnapshot(demandReport({ streams: { audio: stream(state) } })).streams.audio.state, "OTHER", state);
+    }
+  });
+
 test("a link probe in flight is a competing job of the size its path states", async () => {
   const probe = request("/api/link-probe?bytes=5", { releasedAgeMs: 1500, link: "media" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },

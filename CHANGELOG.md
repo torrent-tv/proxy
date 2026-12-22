@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.55
+
+### Patch Changes
+
+- The playback start forecast no longer says the measurements are unavailable while the sound waits for the picture's first timestamps or for its own track.
+
 ## 2.108.54
 
 ### Patch Changes

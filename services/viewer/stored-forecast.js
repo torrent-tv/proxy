@@ -150,22 +150,29 @@ function madeOf(track) {
  *
  * @param {unknown} value
  * @param {string} notation - Where the value is, as `NOISE_RULES` write it.
+ * @param {Map<string, boolean>} noise - Whether each notation seen in this call is noise: the notation of an array
+ *   entry is the same for every entry, so each is tested once per call. It lives only for the call (object keys vary).
  * @returns {unknown} Undefined for what is left out.
  */
-function marksOf(value, notation) {
+function marksOf(value, notation, noise) {
   if (typeof value === "function" || value === undefined) return undefined;
   if (notation === ARRIVAL) return Number.isFinite(value);
-  if (isNoise(notation)) return undefined;
+  let known = noise.get(notation);
+  if (known === undefined) {
+    known = isNoise(notation);
+    noise.set(notation, known);
+  }
+  if (known) return undefined;
   if (value === null || typeof value !== "object") return value;
   if (value instanceof Map) {
-    return [...value].map(([key, inner]) => [key, marksOf(inner, `${notation}[]`)]);
+    return [...value].map(([key, inner]) => [key, marksOf(inner, `${notation}[]`, noise)]);
   }
   if (Array.isArray(value)) {
-    return value.map(inner => marksOf(inner, `${notation}[]`) ?? null);
+    return value.map(inner => marksOf(inner, `${notation}[]`, noise) ?? null);
   }
   const marks = {};
   for (const [key, inner] of Object.entries(value)) {
-    const mark = marksOf(inner, nameOf(notation, key));
+    const mark = marksOf(inner, nameOf(notation, key), noise);
     if (mark !== undefined) marks[key] = mark;
   }
   // The made pieces are noise to the plain comparison (their rules) and a mark of their own: append-only.
@@ -180,7 +187,7 @@ function marksOf(value, notation) {
  * @returns {Record<string, unknown>}
  */
 export function forecastMarks(input) {
-  return marksOf(input, "") ?? {};
+  return marksOf(input, "", new Map()) ?? {};
 }
 
 /**

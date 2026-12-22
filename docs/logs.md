@@ -340,7 +340,9 @@ used; a sixth says a request was refused:
   log has.
 
 In `readiness parts`, `start forecast 0ms (kept)` is a request answered from a kept result. A request that finds a
-kept result already ended calls the forecast and its `playback readiness` line is the fresh one.
+kept result already ended calls the forecast and its `playback readiness` line is the fresh one. `marks <n>ms`, between
+`start forecast` and `in all`, is the time `forecastMarks` took to read the facts of the forecast's input (torrent-tv/meta#247);
+every request pays it, a kept one included, because the marks are what the kept result is compared with.
 
 `viewing advice <session> consumer=<id>: requested <h>p urgent=<b>, cushion <s>s, verdict <v>` is written by
 `ViewerRequests` each time the proxy sends the page the `viewing-advice` message (`browser-proxy-contract.md`, "Viewing

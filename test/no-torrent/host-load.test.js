@@ -121,6 +121,113 @@ test("waiting for a disk is counted apart from working", () => {
   assert.equal(share?.iowaitShare, 0.25);
 });
 
+// Four cores whose own counters advance 19.4 machine-seconds, 19.2 of them busy:
+// 4.85 s of each core. `takenAt` is read after unrelated awaits, so it can lag
+// the `/proc/stat` read by 0.35 s (torrent-tv/meta#537, field 2026-12-22).
+const SATURATED = {
+  before: { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
+  after: (takenAt) => ({ takenAt, processCpuSeconds: 2.0, system: { busySeconds: 19.2, idleSeconds: 0.1, iowaitSeconds: 0.1 } })
+};
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+
+test("a reading whose takenAt lags its /proc/stat read is a share of the machine, not rejected", () => {
+  const share = shareOfMachine(SATURATED.before, SATURATED.after(4500), 4);
+  assert.deepEqual(share?.rejected, []);
+  near(share?.systemShare, 19.2 / 19.4);
+  near(share?.iowaitShare, 0.1 / 19.4);
+  assert.equal(share?.elapsedSec, 4.5);
+});
+
+test("the process share is a fraction of the machine seconds the counters state", () => {
+  near(shareOfMachine(SATURATED.before, SATURATED.after(4500), 4)?.processShare, 2.0 / 19.4);
+});
+
+test("the same counters over the true interval give the same shares as over a lagging one", () => {
+  const lagging = shareOfMachine(SATURATED.before, SATURATED.after(4500), 4);
+  const exact = shareOfMachine(SATURATED.before, SATURATED.after(4850), 4);
+  near(lagging?.systemShare, exact.systemShare);
+  near(lagging?.processShare, exact.processShare);
+  near(lagging?.iowaitShare, exact.iowaitShare);
+});
+
+test("a quarter of the machine busy reads a quarter whatever the wall clock says", () => {
+  const share = shareOfMachine(
+    { takenAt: 0, processCpuSeconds: null, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 4500, processCpuSeconds: null, system: { busySeconds: 4.85, idleSeconds: 14.55, iowaitSeconds: 0 } },
+    4
+  );
+  near(share?.systemShare, 0.25);
+  assert.deepEqual(share?.rejected, []);
+});
+
+test("machine seconds that are not positive give no share", () => {
+  const system = (busySeconds, idleSeconds) => ({ busySeconds, idleSeconds, iowaitSeconds: 0 });
+  const taken = (takenAt, counters) => ({ takenAt, processCpuSeconds: 0, system: counters });
+  assert.equal(shareOfMachine(taken(0, system(5, 5)), taken(1000, system(5, 5)), 4), null, "counters that did not advance");
+  assert.equal(shareOfMachine(taken(0, system(5, 5)), taken(1000, system(4, 5)), 4), null, "counters that went back");
+});
+
+test("without system counters in either reading the process share keeps the wall clock and the cores", () => {
+  const withSystem = { busySeconds: 1, idleSeconds: 1, iowaitSeconds: 0 };
+  for (const [before, after] of [[null, null], [null, withSystem], [withSystem, null]]) {
+    const share = shareOfMachine(
+      { takenAt: 0, processCpuSeconds: 0, system: before },
+      { takenAt: 1000, processCpuSeconds: 1, system: after },
+      4
+    );
+    assert.equal(share?.processShare, 0.25);
+    assert.equal(share?.systemShare, null);
+    assert.equal(share?.iowaitShare, null);
+  }
+});
+
+test("a busy counter that goes back is refused, not stored", () => {
+  const share = shareOfMachine(
+    { takenAt: 0, processCpuSeconds: null, system: { busySeconds: 100, idleSeconds: 900, iowaitSeconds: 0 } },
+    { takenAt: 1000, processCpuSeconds: null, system: { busySeconds: 99.5, idleSeconds: 904, iowaitSeconds: 0 } },
+    4
+  );
+  assert.equal(share?.systemShare, null);
+  assert.ok(share?.rejected.some((entry) => entry.startsWith("system=")), share?.rejected.join());
+});
+
+test("the tick allowance is of the wall clock interval: a process one tick over the machine seconds is kept", () => {
+  // 1 s of wall clock allows 1/100 over the whole machine; 3.9 machine-seconds
+  // of counters make 3.9195 CPU-s a share of 1.005.
+  const share = shareOfMachine(
+    { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 1000, processCpuSeconds: 3.9195, system: { busySeconds: 3.9, idleSeconds: 0, iowaitSeconds: 0 } },
+    4
+  );
+  near(share?.processShare, 1.005);
+  assert.deepEqual(share?.rejected, []);
+});
+
+test("the tick allowance bounds a share from below too: half a tick under 0 is kept, one and a half ticks under is refused", () => {
+  // 1 s of wall clock allows 0.01 either side of the machine; the counters make 3.9 machine-seconds.
+  const readings = busyChange => [
+    { takenAt: 0, processCpuSeconds: null, system: { busySeconds: 10, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 1000, processCpuSeconds: null, system: { busySeconds: 10 + busyChange, idleSeconds: 3.9 - busyChange, iowaitSeconds: 0 } }
+  ];
+  const within = shareOfMachine(...readings(-0.0195), 4);
+  near(within?.systemShare, -0.005);
+  assert.deepEqual(within?.rejected, []);
+  const beyond = shareOfMachine(...readings(-0.0585), 4);
+  assert.equal(beyond?.systemShare, null);
+  assert.ok(beyond?.rejected.some(entry => entry.startsWith("system=")), beyond?.rejected.join());
+});
+
+test("the tick allowance is no more than one tick: a process one and a half ticks over the machine seconds is refused", () => {
+  // The same 3.9 machine-seconds over 1 s: 3.9585 CPU-s is a share of 1.015, beyond 1 + 0.01.
+  const share = shareOfMachine(
+    { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 1000, processCpuSeconds: 3.9585, system: { busySeconds: 3.9, idleSeconds: 0, iowaitSeconds: 0 } },
+    4
+  );
+  assert.equal(share?.processShare, null);
+  assert.ok(share?.rejected.some(entry => entry.startsWith("process=")), share?.rejected.join());
+});
+
 test("two readings taken at the same instant say nothing rather than dividing by zero", () => {
   assert.equal(shareOfMachine({ takenAt: 5, processCpuSeconds: 1, system: null }, { takenAt: 5, processCpuSeconds: 2, system: null }, 4), null);
 });
@@ -153,27 +260,28 @@ test("on a host without /proc the readings are null and the sampler still answer
 });
 
 test("a reading that is more than the whole machine is refused, not stored", () => {
-  // Field 2026-10-06: `system=2422%` over 1.7 s on four cores.
+  // Field 2026-10-06: `system=2422%` over 1.7 s on four cores. The machine's own
+  // counters cannot say more than the whole machine; a process counter can.
   const share = shareOfMachine(
     { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
-    { takenAt: 1700, processCpuSeconds: 1, system: { busySeconds: 165, idleSeconds: 0, iowaitSeconds: 0.02 } },
+    { takenAt: 1700, processCpuSeconds: 20, system: { busySeconds: 6.8, idleSeconds: 0, iowaitSeconds: 0 } },
     4
   );
-  assert.equal(share.systemShare, null);
-  assert.ok(share.rejected.some((entry) => entry.startsWith("system=")), share.rejected.join());
-  // The readings beside it are still shares of the machine and are kept.
-  assert.ok(Math.abs(share.processShare - 1 / (1.7 * 4)) < 1e-9);
+  assert.equal(share.processShare, null);
+  assert.ok(share.rejected.some((entry) => entry.startsWith("process=")), share.rejected.join());
+  // The reading beside it is still a share of the machine and is kept.
+  assert.ok(Math.abs(share.systemShare - 1) < 1e-9, `${share.systemShare}`);
 });
 
 test("one clock tick of rounding over a short interval is still a measurement", () => {
   // 0.1 s on four cores holds 0.4 machine-seconds; counters are whole ticks of
   // 0.01 s, so 0.41 can be a full machine read one tick late.
   const share = shareOfMachine(
-    { takenAt: 0, processCpuSeconds: null, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
-    { takenAt: 100, processCpuSeconds: null, system: { busySeconds: 0.41, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 0, processCpuSeconds: 0, system: { busySeconds: 0, idleSeconds: 0, iowaitSeconds: 0 } },
+    { takenAt: 100, processCpuSeconds: 0.41, system: { busySeconds: 0.4, idleSeconds: 0, iowaitSeconds: 0 } },
     4
   );
-  assert.ok(share.systemShare > 1 && share.systemShare < 1.1, `${share.systemShare}`);
+  assert.ok(share.processShare > 1 && share.processShare < 1.1, `${share.processShare}`);
   assert.deepEqual(share.rejected, []);
 });
 
@@ -187,23 +295,23 @@ function idleHost({ cpuTotals }) {
 }
 
 test("an idle machine is measured too, and a bad reading leaves it unknown instead of at zero", async t => {
-  let now = 0, busy = 0;
+  let now = 0, busy = 0, idle = 0;
   t.mock.method(Date, "now", () => now);
-  const load = new HostLoad(idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: 0, iowaitSeconds: 0 }) }));
+  const load = new HostLoad(idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }) }));
   await load.reportHostLoad();
   assert.equal(load.hostAvailability.known, false);
 
-  now += 1000; busy += 0.2; // 5 % of four cores
+  now += 1000; busy += 0.2; idle += 3.8; // 5 % of four cores
   await load.reportHostLoad();
   assert.equal(load.hostAvailability.known, true);
   assert.ok(Math.abs(load.hostAvailability.share - 0.95) < 1e-9, `${load.hostAvailability.share}`);
 
-  now += 1000; busy += 1000; // not a share of anything
+  now += 1000; busy -= 0.1; idle += 4; // a counter that went back is not a share of anything
   await load.reportHostLoad();
   assert.equal(load.hostAvailability.known, false);
   assert.equal(load.hostAvailability.share, 1);
 
-  now += 1000; busy += 0.4;
+  now += 1000; busy += 0.4; idle += 3.6;
   await load.reportHostLoad();
   assert.equal(load.hostAvailability.known, true);
   assert.ok(Math.abs(load.hostAvailability.share - 0.9) < 1e-9, `${load.hostAvailability.share}`);
@@ -220,14 +328,14 @@ test("two ticks at once take one reading", async t => {
 });
 
 test("a torrent worker that never answers does not stop the readings of the machine", async t => {
-  let now = 0, busy = 0;
+  let now = 0, busy = 0, idle = 0;
   t.mock.method(Date, "now", () => now);
-  const host = idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: 0, iowaitSeconds: 0 }) });
+  const host = idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }) });
   host.getTorrentTotals = () => new Promise(() => {});
   const load = new HostLoad(host);
   void load.reportHostLoad();
   await new Promise((resolve) => setImmediate(resolve));
-  now += 1000; busy += 0.2;
+  now += 1000; busy += 0.2; idle += 3.8;
   void load.reportHostLoad();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(load.hostAvailability.known, true);
@@ -237,8 +345,8 @@ test("a torrent worker that never answers does not stop the readings of the mach
 test("the share a measured process was left is the machine minus what everything else did", () => {
   // Field 2026-10-07: ffmpeg on 3.1 cores of 4 for a second, the whole machine
   // busy 3.8 core-seconds, so other work took 0.7 of 4 cores.
-  const before = { takenAt: 0, processCpuSeconds: 10, system: { busySeconds: 100, iowaitSeconds: 0 } };
-  const after = { takenAt: 1000, processCpuSeconds: 13.1, system: { busySeconds: 103.8, iowaitSeconds: 0 } };
+  const before = { takenAt: 0, processCpuSeconds: 10, system: { busySeconds: 100, idleSeconds: 900, iowaitSeconds: 0 } };
+  const after = { takenAt: 1000, processCpuSeconds: 13.1, system: { busySeconds: 103.8, idleSeconds: 900.2, iowaitSeconds: 0 } };
   assert.ok(Math.abs(freeShareDuring(before, after, 4) - (1 - 0.7 / 4)) < 1e-9);
 });
 
@@ -282,12 +390,12 @@ test("each run's CPU per second of film over an interval is said with the runs b
     ["v", { id: "v", outputKey: "v", spec: { transcodesVideo: true } }],
     ["a", { id: "a", outputKey: "a", spec: { carries: "audio-only" } }]
   ]);
-  let busy = 0;
+  let busy = 0, idle = 0;
   const load = new HostLoad({
     outputs: sessions, runStateOf: () => "PRODUCING",
     liveRunsOf: (session) => (session.id === "v" ? [picture] : [sound]),
     readProxyCpuSeconds: () => 0,
-    readSystemCpu: async () => ({ busySeconds: busy, idleSeconds: 0, iowaitSeconds: 0 }),
+    readSystemCpu: async () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }),
     readProcessCpuSeconds: async (pid) => cpu.get(pid),
     readEndedChildrenCpuSeconds: async () => 0,
     readMachineState: async () => ({ megahertz: null, celsius: null }),
@@ -302,7 +410,7 @@ test("each run's CPU per second of film over an interval is said with the runs b
   t.mock.method(os, "cpus", () => new Array(4).fill({}));
   await load.reportHostLoad();
   // Five seconds: the picture 7.4 CPU-s for 5 s of film, the sound 0.1 CPU-s for 4 s.
-  now += 5000; busy += 10;
+  now += 5000; busy += 10; idle += 10;
   cpu.set(11, 7.4); cpu.set(12, 0.1);
   picture.progress.processedSeconds = 105; sound.progress.processedSeconds = 4;
   await load.reportHostLoad();

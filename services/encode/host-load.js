@@ -140,9 +140,18 @@ export async function readMachineState() {
 }
 
 /**
- * Turn two readings into the shares of ONE second of wall clock that each part
- * of the machine spent working. A share is per whole machine: 1.0 means every
- * core was busy for the whole interval.
+ * Turn two readings into the shares of the interval between them that each
+ * part of the machine spent working. A share is per whole machine: 1.0 means
+ * every core was busy for the whole interval.
+ *
+ * The machine-seconds a share divides by are those `/proc/stat` itself counted
+ * between the two readings (busy + idle + iowait), not the wall clock times the
+ * cores: `takenAt` is taken after unrelated awaits, so it can lag the moment
+ * `/proc/stat` was read, and on 2026-12-22 a lag of 0.35 s over 4.5 s made a
+ * machine that its own counters said was 99% busy read `system=107%`, which
+ * was refused (torrent-tv/meta#537). A ratio of two deltas of one read carries
+ * no clock error. Where either reading has no system counters, the process
+ * share keeps the wall clock times the cores.
  *
  * @param {{ takenAt: number, processCpuSeconds: number | null, system: CpuTotals | null }} before
  * @param {{ takenAt: number, processCpuSeconds: number | null, system: CpuTotals | null }} after
@@ -155,10 +164,17 @@ export function shareOfMachine(before, after, cores = os.cpus().length) {
   if (!(elapsedSec > 0) || !(cores > 0)) {
     return null;
   }
-  const machineSeconds = elapsedSec * cores;
+  const machineSeconds = before.system !== null && after.system !== null
+    ? (after.system.busySeconds - before.system.busySeconds)
+      + (after.system.idleSeconds - before.system.idleSeconds)
+      + (after.system.iowaitSeconds - before.system.iowaitSeconds)
+    : elapsedSec * cores;
+  if (!(machineSeconds > 0)) {
+    return null;
+  }
   // A share of the machine lies between 0 and 1. The counters are whole clock
   // ticks, so each reading can be off by one tick and the allowance is exactly
-  // that: derived from the tick and the interval, not chosen. A value beyond it
+  // that: derived from the tick and the wall interval, not chosen. A value beyond it
   // is not a measurement of anything (field 2026-10-06: `system=2422%` over
   // 1.7 s, then `1832%` over 0.1 s), and it is refused here instead of being
   // stored as a fact the next decision rests on.

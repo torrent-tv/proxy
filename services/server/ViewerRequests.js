@@ -1423,9 +1423,11 @@ export class ViewerRequests {
     // these and the wait it stated has not passed (`stored-forecast.js`).
     // The chosen subtitle is a fact the forecast is given beside its input: the result holds for the subtitle
     // (`withSubtitleReadiness`), so another choice is another result.
+    const marksStartedAt = performance.now();
     const marks = { ...this.#host.playbackReadiness.forecastMarks(input),
       subtitles: subtitle ? { fileIndex: subtitle.fileIndex, trackIndex: subtitle.trackIndex } : null };
     const startedAt = performance.now();
+    const marksMs = startedAt - marksStartedAt;
     const kept = this.#host.viewerPlaybackState.keptStillTrue(viewer, session, run, marks, startedAt,
       input.sourceStorageBytes);
     if (kept?.ended && !kept.said) {
@@ -1454,7 +1456,7 @@ export class ViewerRequests {
     }
     logger.info(`readiness parts ${session.id} consumer=${consumerId}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +
-      `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
+      `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, marks ${Math.round(marksMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
     const forecast = withSubtitleReadiness(predicted, subtitle,
       subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
     if (!served) {

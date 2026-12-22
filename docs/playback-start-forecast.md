@@ -609,6 +609,18 @@ handed to FFmpeg. Comparisons use integer microseconds, as FFmpeg's segment
 muxer does. A stored piece without this closure reading carries the upper
 uncertainty of its empty edit, read from the movie and track timescales.
 
+The audio filter of a transcoded WMA Pro run labels each decoded sample by its count after the decoder's start delay
+(`encode/decoder-start-delay.js`, `asetpts='max(PTS,<first audio packet time>/TB+(N+<delay>)/SR/TB)'` in front of `atrim`). At each
+input's start that decoder outputs nothing for its first two frames and gives the frames it then outputs no time, so
+ffmpeg numbers them on from the input's first packet and every sample before the first timed frame is labelled earlier
+than its place in the film by the delay in samples over the track's sample rate (85 ms for the field film's 48 kHz
+track). The label is the later of the count and the time ffmpeg gave the frame, so a timestamp gap after the first
+timed frame keeps its length. `atrim` takes its window by those labels: a piece closed by the filter's end would
+hold that delay's worth less sound and be refused (`segment-end-outside-interval`), and the sound of a piece closed by
+a muxer cut would be placed that much early. With these labels the filter's window holds the samples the muxer's cuts
+count. The delay
+is 0 for any other track, and the filter is then as it was.
+
 The last frame must still reach the cut on every track. No playable media, a
 missing full frame, or a failed rename remains a publication failure. Such a
 failure stops the run, records that cause and releases its claimed interval;

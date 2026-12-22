@@ -1,4 +1,5 @@
 import { AUDIO_TRANSCODE_KBPS } from "./args.js";
+import { decoderStartDelaySamples } from "./decoder-start-delay.js";
 import { ffmpegSeconds, publishedStartTime, publishedGridFor } from "./run-command.js";
 import { SEGMENT_CUT_TIME_DELTA_SECONDS } from "./output/index.js";
 
@@ -44,8 +45,18 @@ export function buildAdmittedCommand({ admittedInput, timeline, output, segmentF
   const audioTrack = admittedInput.tracks?.find(input => input.track.type === "audio")?.track;
   const audioSampleRate = [audioTrack?.samplingFrequency, audioTrack?.codecParameters?.sampleRate]
     .find(sampleRate => Number.isSafeInteger(sampleRate) && sampleRate > 0) ?? 48000;
+  // The decoder of some tracks outputs nothing for its first frames and gives the frames after them no time, so ffmpeg
+  // labels the sound earlier than its place in the film. Each sample is labelled by its count after that delay, from the
+  // time of the input's first audio packet (`decoder-start-delay.js`), so that `atrim` takes the window it names. The
+  // label is the later of that count and the time ffmpeg gave the frame: after the first timed frame the decoder's own
+  // time is kept, so a timestamp gap in the track keeps its length (a count alone would close it). The expression is
+  // quoted because of its comma.
+  const startDelay = transcodeAudio ? decoderStartDelaySamples(audioTrack) : 0;
+  const firstAudioPts = admittedInput.tracks?.find(input => input.track.type === "audio")?.packets?.[0]?.pts;
+  const labelsByCount = startDelay > 0 && Number.isFinite(firstAudioPts)
+    ? `asetpts='max(PTS,${ffmpegSeconds(firstAudioPts - origin)}/TB+(N+${startDelay})/SR/TB)',` : "";
   const audio = transcodeAudio ? ["-c:a", "aac", "-ac", "2", "-b:a", `${AUDIO_TRANSCODE_KBPS}k`,
-    "-af", `atrim=start=${ffmpegSeconds(relativeStart)}:end=${ffmpegSeconds(relativeEnd)},aresample=async=1:first_pts=${Math.round(relativeStart * audioSampleRate)}`] : ["-c:a", "copy"];
+    "-af", `${labelsByCount}atrim=start=${ffmpegSeconds(relativeStart)}:end=${ffmpegSeconds(relativeEnd)},aresample=async=1:first_pts=${Math.round(relativeStart * audioSampleRate)}`] : ["-c:a", "copy"];
   if (audioOnly) args.push("-vn", "-map", "0:a:0", ...audio);
   else if (audioSeparate) args.push("-an", "-map", "0:v:0", ...video);
   else args.push("-map", "0:v:0", "-map", "0:a:0?", ...video, ...audio);

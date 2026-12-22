@@ -71,6 +71,107 @@ test("transcoded audio fills a codec-frame gap at the published interval start",
   assert.equal(filter, "atrim=start=0.224:end=4.224,aresample=async=1:first_pts=10752");
 });
 
+// The field film's sound: WMA Pro, 48000 Hz, the 18 bytes of its WAVEFORMATEX extra data (decode_flags 0x00e0), 2048 samples a frame.
+const WMA_PRO_PRIVATE = Buffer.from("180003000000000000000000" + "0000e0000000", "hex").toString("base64");
+assert.equal(Buffer.from(WMA_PRO_PRIVATE, "base64").length, 18);
+const WMA_PRO = { type: "audio", codecId: "wmapro", samplingFrequency: 48000, codecPrivateB64: WMA_PRO_PRIVATE };
+const AAC = { type: "audio", codecId: "aac", samplingFrequency: 48000 };
+const FIELD_ORIGIN = 3131.754;
+const FIELD_TODAY = "atrim=start=0.246:end=4.246,aresample=async=1:first_pts=11808";
+
+const commandOf = ({ track, firstPts = FIELD_ORIGIN, packets = [{ pts: firstPts }], ...options }) => buildAdmittedCommand({
+  admittedInput: { originSeconds: FIELD_ORIGIN, fingerprint: "a".repeat(64), tracks: [{ track, packets }] },
+  timeline: { published: [3132, 3136] }, output: {}, segmentFormat: fmp4Format,
+  transcodeVideo: false, transcodeAudio: true, audioOnly: true, audioSeparate: false,
+  startIndex: 0, endIndex: 0, videoEncoder: softwareDescriptor(), segmentDurationSec: 4, ...options
+}).args;
+const argValue = (args, name) => args[args.indexOf(name) + 1];
+const withoutFilter = args => args.filter((_arg, index) => index !== args.indexOf("-af") && index !== args.indexOf("-af") + 1);
+
+test("a transcoded WMA Pro run labels its decoded sound by its sample count after the decoder's start delay: run #783 of the field",
+  () => {
+    const args = commandOf({ track: WMA_PRO });
+    assert.equal(argValue(args, "-af"),
+      "asetpts='max(PTS,0/TB+(N+4096)/SR/TB)',atrim=start=0.246:end=4.246,aresample=async=1:first_pts=11808");
+    assert.equal(argValue(args, "-to"), "4.246");
+    assert.equal(argValue(args, "-segment_time"), "4");
+  });
+
+test("a muxed transcoded WMA Pro run whose sound starts 0.1 s after the origin writes that start into the labels", () => {
+  const args = commandOf({ track: WMA_PRO, firstPts: FIELD_ORIGIN + 0.1, audioOnly: false });
+  assert.ok(argValue(args, "-af").startsWith("asetpts='max(PTS,0.1/TB+(N+4096)/SR/TB)',atrim="), argValue(args, "-af"));
+  assert.ok(argValue(args, "-af").endsWith(FIELD_TODAY), "the rest of the filter is today's");
+  assert.ok(args.includes("-map") && args.includes("0:v:0"), "a muxed run");
+});
+
+test("the delay in the labels is the track's: another sample rate or other decode flags change it", () => {
+  const flags = Buffer.from(WMA_PRO_PRIVATE, "base64");
+  flags.writeUInt16LE(0x06, 14);
+  const cases = [["22050 Hz", { ...WMA_PRO, samplingFrequency: 22050 }, 2048],
+    ["decode_flags 0x06", { ...WMA_PRO, codecPrivateB64: flags.toString("base64") }, 1024]];
+  for (const [name, track, delay] of cases) {
+    const filter = argValue(commandOf({ track }), "-af");
+    assert.ok(filter.startsWith(`asetpts='max(PTS,0/TB+(N+${delay})/SR/TB)',atrim=`), `${name}: ${filter}`);
+  }
+});
+
+test("an AAC track, another codec and a WMA Pro track of no first audio packet keep the command they had", () => {
+  for (const [name, track, packets] of [["aac", AAC, undefined], ["wmav2", { ...AAC, codecId: "wmav2" }, undefined],
+    ["wmapro with no packet", WMA_PRO, []], ["wmapro with a packet of no time", WMA_PRO, [{}]],
+    ["wmapro whose time is not finite", WMA_PRO, [{ pts: Number.NaN }]]]) {
+    assert.equal(argValue(commandOf({ track, ...(packets ? { packets } : {}) }), "-af"), FIELD_TODAY, name);
+  }
+});
+
+test("a run that copies its audio has no audio filter, whatever its track", () => {
+  for (const track of [AAC, WMA_PRO]) {
+    const args = commandOf({ track, transcodeAudio: false });
+    assert.equal(args.includes("-af"), false, track.codecId);
+    assert.equal(argValue(args, "-c:a"), "copy", track.codecId);
+  }
+});
+
+test("a WMA Pro run differs from the run of an AAC track in the audio filter only", () => {
+  for (const options of [{}, { audioOnly: false }]) {
+    const wma = commandOf({ track: WMA_PRO, ...options });
+    const aac = commandOf({ track: AAC, ...options });
+    assert.notEqual(argValue(wma, "-af"), argValue(aac, "-af"), JSON.stringify(options));
+    assert.deepEqual(withoutFilter(wma), withoutFilter(aac), JSON.stringify(options));
+  }
+});
+
+test("a source timestamp gap after the first timed frame keeps its length in the labels", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ttv-audio-labels-"));
+  try {
+    const file = path.join(directory, "source.mkv");
+    const made = spawnSync(ffmpegBin, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=3",
+      "-af", "asetpts=PTS+gte(PTS*TB\\,1)*0.5/TB", "-c:a", "pcm_s16le", file], { windowsHide: true, encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const frameTimes = filter => {
+      const run = spawnSync(ffmpegBin, ["-hide_banner", "-i", file, "-af", `${filter}ashowinfo`, "-f", "null", "-"],
+        { windowsHide: true, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      return [...run.stderr.matchAll(/pts_time:(-?[\d.]+)/g)].map(match => Number(match[1]));
+    };
+    const filter = argValue(commandOf({ track: WMA_PRO }), "-af");
+    const labels = filter.slice(0, filter.indexOf(",atrim=") + 1);
+    assert.ok(labels.startsWith("asetpts="), filter);
+    const input = frameTimes("");
+    const labelled = frameTimes(labels);
+    assert.equal(labelled.length, input.length);
+    const delay = 4096 / 48000;
+    const tolerance = 0.002;
+    const jump = input.findIndex(time => time >= 1.4);
+    assert.ok(jump > 0 && input[jump - 1] < 1.1, JSON.stringify(input.slice(jump - 2, jump + 2)));
+    for (let i = 0; i < jump; i++) assert.ok(Math.abs(labelled[i] - input[i] - delay) < tolerance, `frame ${i}: input ${input[i]}, label ${labelled[i]}`);
+    assert.ok(Math.abs(labelled[jump] - input[jump]) < tolerance, `first frame after the jump: input ${input[jump]}, label ${labelled[jump]}`);
+  } finally {
+    assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith("ttv-audio-labels-"));
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("transcoded audio publishes a complete interval after a source timestamp gap", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ttv-audio-gap-"));
   try {

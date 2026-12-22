@@ -50,5 +50,5 @@ happened, and on a worker thread as on the main thread.
 #### Scenario: On the worker thread (AC-20)
 - **GIVEN** a logger whose lines are forwarded (`forwardLogsTo`) and a held line that is evicted
 - **WHEN** the closing line is written
-- **THEN** it reaches the forwarder with the held line's level and is written by `writeAlreadyDecided` as it is,
+- **THEN** it reaches the forwarder with the held line's level and is written by `writeAlreadyDecided` (escaped and framed, without the repeat rule),
   not folded a second time

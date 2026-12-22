@@ -44,6 +44,21 @@ older than `REPEAT_MAX_MS`; found when the next line of any text is written) or 
 by the proxy's shutdown and by the torrent thread's exit). So for any line text, the lines printed plus the sum of every
 `N` written for it is the number of times it was said. An entry with no held repeat writes nothing.
 
+## What the text of a line cannot do
+
+The text of a message can be a stranger's: a torrent's file name, a viewer's request path, a tracker's answer. The logger
+(`utils/logger.js`, `neutralise` and `framed`) writes it so that it cannot forge a record or steer a terminal, in the
+console and in the file alike, on the main thread and for the lines the torrent thread forwards:
+
+- Every control character (`\p{Cc}`: C0, DEL and C1), line and paragraph separator (`\p{Zl}`, `\p{Zp}`) and
+  bidirectional control (`\p{Bidi_Control}`) except tab and line feed is written as `\xHH` up to U+00FF (`\x1B`,
+  `\x0D`, `\x7F`, `\x85`) and as `\u{H}` above it (`\u{2028}`, `\u{202E}`), upper-case hexadecimal. A backslash is
+  not escaped, so a name that holds the characters `\x1b` reads like an escaped ESC.
+- A line feed is kept, because a stack trace or ffmpeg's stderr is several lines on purpose. Every physical line of a
+  message after the first starts with `| `, so only the first line of a message can begin with `[proxy-client] [`:
+  `grep '^\[proxy-client\] \['` lists the records, and a line that begins with `| ` continues the record above it.
+- The repeat table's key is the text after this rule, so the raw text and the text written for it fold as one line.
+
 ## HA proxy (aarch64, addon `b34a1737_torrent_tv_proxy`)
 
 Image `b34a1737/aarch64-addon-torrent_tv_proxy:<version>` = `@torrent-tv/proxy` `<version>` (see `ha-addon/torrent_tv_proxy/config.yaml`).

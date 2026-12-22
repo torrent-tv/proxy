@@ -153,8 +153,9 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
     samples: captures, ...(projected ? { provenance: projected.provenance, projectionSource: projected.source } : {}) };
   }
   return { owner: "proxy-encoder", clock: "performance", clockEpoch: epoch,
-    startedAt: Math.min(...captures.map(capture => capture.startedAt)),
-    completedAt: Math.max(...captures.map(capture => capture.completedAt)), actionId: actionId ?? null,
+    startedAt: captures.reduce((least, capture) => Math.min(least, capture.startedAt), Infinity),
+    completedAt: captures.reduce((most, capture) => Math.max(most, capture.completedAt), -Infinity),
+    actionId: actionId ?? null,
     generation: Number.isSafeInteger(generation) ? generation : null, provenance: "measured",
     revision: captures.at(-1).revision ?? null, samples: captures, validity: "valid", unknownReason: null };
 }

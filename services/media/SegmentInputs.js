@@ -22,7 +22,7 @@ export class SegmentInputs {
         mode: typeof mode === "function" ? mode(track) : mode, endsWithSource });
       if (input.kind !== "result") return { ...input, trackId: track.trackNumber };
       packets.push({ track, ...input });
-      ranges.push(...input.ranges);
+      for (const range of input.ranges) ranges.push(range);
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };
     return { kind: "result", from, to, tracks: packets, ranges: unionInclusive(ranges) };

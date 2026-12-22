@@ -648,5 +648,5 @@ function middle(values) {
 
 /** @param {number[]} values */
 function largest(values) {
-  return values.length === 0 ? "n/a" : Math.round(Math.max(...values));
+  return values.length === 0 ? "n/a" : Math.round(values.reduce((most, value) => Math.max(most, value)));
 }

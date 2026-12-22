@@ -397,7 +397,7 @@ export function predictPlaybackReadiness(input = {}) {
     tailStartSeconds: horizonEnd,
     durationSeconds: Number.isFinite(track.durationSeconds) ? track.durationSeconds : duration,
     segmentCount: Number.isSafeInteger(track.segmentCount) ? track.segmentCount
-      : Math.max(0, ...track.segments.map(segment => segment.index + 1)),
+      : track.segments.reduce((most, segment) => Math.max(most, segment.index + 1), 0),
     clockSeconds: Number.isFinite(track.clockOffsetSeconds) ? track.clockOffsetSeconds : 0,
     // The page's processing of this track's fragments: the page's joint rate
     // in seconds per byte, with the track's own used fragments, when the track
@@ -869,7 +869,9 @@ export function predictPlaybackReadiness(input = {}) {
       sourcePlanned });
   }
 
-  const constraints = [];
+  // The delay is the largest of the values the constraints give, kept as they come: the constraints are as many as the
+  // pieces of the tail, and a spread of that many values into `Math.max` is more than a call accepts.
+  let largestConstraint = 0;
   // WHICH CONSTRAINT HOLDS THE START, said with the answer: the delay is the
   // largest of thousands, and the log could only say that some term was
   // positive while the picture stood for 17 s (torrent-tv/meta#178).
@@ -879,7 +881,7 @@ export function predictPlaybackReadiness(input = {}) {
   let holding = null;
   const constrainAt = (stage, value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource,
     sourceArrivalAt = 0, sourcePlanned = false) => {
-    constraints.push(value);
+    largestConstraint = Math.max(largestConstraint, value);
     if (value > 0 && (holding === null || value > holding.value)) {
       holding = { value, stage, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource, sourceArrivalAt,
         sourcePlanned };
@@ -1050,7 +1052,7 @@ export function predictPlaybackReadiness(input = {}) {
   const firstRequiredTrackSeconds = firstRequiredStages.map(stage => stage.completionSeconds);
   const firstRequiredSegmentsSeconds = firstRequiredTrackSeconds.every(Number.isFinite)
     ? Math.max(0, ...firstRequiredTrackSeconds) : null;
-  const delay = Math.max(0, ...constraints);
+  const delay = largestConstraint;
   // THE STOCK THE START ASKS FOR HAS TO FIT. Starting without a stop while the
   // source comes slower than the film plays means holding, at the start, what
   // is already here and everything that arrives before it. Where that is more

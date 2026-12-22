@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.48
+
+### Patch Changes
+
+- A film with a very large number of pieces in its last part no longer makes the forecast of the playback start fail.
+
 ## 2.108.47
 
 ### Patch Changes

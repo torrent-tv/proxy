@@ -402,7 +402,12 @@ export class SegmentStore {
     contents.revision = ++this.#revisions;
     contents.byNumber.delete(index);
     contents.sizes.delete(index);
-    if (contents.unproven === index) contents.unproven = Math.max(-1, ...contents.byNumber.keys());
+    if (contents.unproven === index) {
+      // A loop, not a spread of the keys into one call: an output holds as many numbers as it has segments.
+      let highest = -1;
+      for (const number of contents.byNumber.keys()) highest = Math.max(highest, number);
+      contents.unproven = highest;
+    }
     if (contents.largest.index === index) contents.largest = largestOf(contents.sizes);
   }
 

@@ -74,7 +74,7 @@ function reportWithClosedRequest(scene, revision, { fragmentBytes = 1_000 } = {}
     open: [entry(0), post(release, 2), post("/api/client-logs", 2)],
     closed: [entry(1, { outcome: "completed", closedAgeMs: 300 }), post(release, 1, { outcome: "completed", closedAgeMs: 200 }),
       post("/api/client-logs", 1, { outcome: "completed", closedAgeMs: 250 })],
-    cut: { open: 0, closed: 0, identity: false } } });
+    cut: { open: 0, closed: 0 } } });
 }
 
 /** The scene's runs: a waiting viewer asked three times while the encoder makes pieces and the page reports; every input is captured. */
@@ -311,7 +311,7 @@ test("a leaf that no rule names is a mark, and the leaves of the real input that
   assert.equal(isDeepStrictEqual(forecastMarks(input), forecastMarks(copyOf(input))), true, "a copy of the input has the same marks");
 });
 
-test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends no kept result and leaves ready, delaySeconds and reason equal; cut.open and cut.identity still end it",
+test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends no kept result and leaves ready, delaySeconds and reason equal; cut.open still ends it",
   AC9, async t => {
     const { NOISE_RULES, forecastMarks, stillTrue } = await stored();
     const rule = NOISE_RULES.find(entry => entry.leaf === "requestDemand.report.cut.closed");
@@ -328,9 +328,7 @@ test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends
     const kept = { beganAt: 0, marks: forecastMarks(input), predicted: { delaySeconds: 1_000 } };
     const at = name => ["requestDemand", "report", "cut", name];
     assert.equal(stillTrue(kept, forecastMarks(changedAt(input, at("closed"))), 1).ok, true, "cut.closed alone does not end the result");
-    for (const name of ["open", "identity"]) {
-      assert.equal(stillTrue(kept, forecastMarks(changedAt(input, at(name))), 1).ok, false, `cut.${name} alone ends it: it makes the demand unavailable`);
-    }
+    assert.equal(stillTrue(kept, forecastMarks(changedAt(input, at("open"))), 1).ok, false, "cut.open alone ends it: it makes the demand unavailable");
     for (const call of calls) {
       const before = predict(copyOf(call));
       const after = predict(changedAt(call, at("closed")));
@@ -354,6 +352,12 @@ test("the size of the proxy's latest progress answer is noise of class progress:
     for (const bytes of [null, 37_309, 37_310, 0]) {
       assert.equal(stillTrue(kept, forecastMarks(withAnswer(bytes)), 1).ok, true, `an input that differs only in a progress answer of ${bytes}`);
     }
+  });
+
+test("the real input's cut of the page's lists holds the counts of open and closed and no identity, whichever shape the page sent",
+  async t => {
+    const { input } = await realRuns(t);
+    assert.deepEqual(Object.keys(input.requestDemand.report.cut).sort(), ["closed", "open"]);
   });
 
 test("the real input holds the fragment's request, the release and its one twin, and no log post and no unread closed request: the shape the rules are checked on",

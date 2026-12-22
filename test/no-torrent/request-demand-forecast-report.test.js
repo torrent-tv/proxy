@@ -265,7 +265,7 @@ test("the epoch, the forward limit, the streams, the cut and the snapshot time a
   const raw = demandReport({ epoch: "page-two", snapshotAt: 1_234_567.5, forwardLimitSeconds: 25,
     streams: { video: stream("FRAG_LOADING", 4, 700), audio: stream("IDLE", null, null) },
     open: [request("/api/client-logs", { method: "POST" }), request(segmentPath(VIDEO, 4))],
-    closed: [done(NET_REPORT, { method: "POST" })], cut: { open: 0, closed: 26, identity: false } });
+    closed: [done(NET_REPORT, { method: "POST" })], cut: { open: 0, closed: 26 } });
   const report = await cutOf(raw);
   for (const name of ["available", "epoch", "snapshotAt", "forwardLimitSeconds", "streams", "cut"]) {
     assert.deepEqual(report[name], raw[name], name);
@@ -336,7 +336,8 @@ test("a repeated id between an other request and a closed request, or inside the
       const demand = await demandAfterCut(report);
       assert.equal(demand.unavailable, null, name);
       assert.deepEqual(demand.jobs, clean.jobs, name);
-      assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } }, name);
+      const { open, closed } = demand.summary.report;
+      assert.deepEqual({ open, closed }, { open: 1, closed: 0 }, name);
     }
   });
 
@@ -349,11 +350,10 @@ test("a repeated id between entries the forecast reads is still an invalid deman
   assert.equal(demand.unavailable.id, probe.id);
 });
 
-test("the page's cut of its open list or of its identities, and another epoch, still make the demand invalid", async () => {
+test("the page's cut of its open list, and another epoch, still make the demand invalid", async () => {
   const log = request("/api/client-logs", { method: "POST", link: "control" });
   const open = [log, request(segmentPath(VIDEO, 0))];
-  const cases = [["open-cut", { ...FRAGMENT, open, cut: { open: 1, closed: 0, identity: false } }],
-    ["identity-cut", { ...FRAGMENT, open, cut: { open: 0, closed: 0, identity: true } }],
+  const cases = [["open-cut", { ...FRAGMENT, open, cut: { open: 1, closed: 0 } }],
     ["capture-epoch-mismatch", { ...FRAGMENT, open, epoch: "another-epoch" }]];
   for (const [detail, facts] of cases) {
     const demand = await demandAfterCut(demandReport(facts));
@@ -364,7 +364,25 @@ test("the page's cut of its open list or of its identities, and another epoch, s
 
 test("a cut of the closed list alone is no invalidity and is stated as the page stated it", async () => {
   const demand = await demandAfterCut(demandReport({ ...FRAGMENT, open: [request(segmentPath(VIDEO, 0))],
-    closed: [done(segmentPath(VIDEO, 1))], cut: { open: 0, closed: 26, identity: false } }));
+    closed: [done(segmentPath(VIDEO, 1))], cut: { open: 0, closed: 26 } }));
   assert.equal(demand.unavailable, null);
-  assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 26, identity: false } });
+  assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 26 } });
+});
+
+test("a page's identity field is no invalidity: an old page's cut with identity true or false is read and states only what it cut",
+  async () => {
+    for (const identity of [true, false]) {
+      const demand = await demandAfterCut(demandReport({ ...FRAGMENT, open: [request(segmentPath(VIDEO, 0))],
+        cut: { open: 0, closed: 0, identity } }));
+      assert.equal(demand.unavailable, null, String(identity));
+      assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } }, String(identity));
+    }
+  });
+
+test("a repeated id still makes the demand invalid beside a cut that states no identity", async () => {
+  const media = request(segmentPath(VIDEO, 0));
+  const probe = request("/api/link-probe?bytes=5", { attempt: 1 });
+  const demand = await demandAfterCut(demandReport({ ...FRAGMENT, open: [media, probe, { ...probe }], cut: { open: 0, closed: 0 } }));
+  assert.equal(demand.unavailable?.reason, "request-demand-invalid");
+  assert.equal(demand.unavailable.detail, "duplicate-id");
 });

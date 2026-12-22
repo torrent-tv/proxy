@@ -345,16 +345,15 @@ detail `loader-disagrees`, naming both.
 
 ### Requirement: A cut of the page's history is not an invalidity
 
-The page SHALL state what it left out per list (`cut.open`, `cut.closed`,
-`cut.identity`). A cut of `open` or of the identity map SHALL make the forecast
-unavailable with `request-demand-invalid`, detail `open-cut` or `identity-cut`.
+The page SHALL state what it left out per list (`cut.open`, `cut.closed`). A cut of `open` SHALL make the forecast
+unavailable with `request-demand-invalid`, detail `open-cut`.
 A cut of `closed` SHALL NOT; it SHALL be named in `demand.report` and, where a
 size was to come from a `closed` record that is missing, in the reason that names
 the size. A report with no `cut` SHALL be dropped as malformed.
 
 #### Scenario: A closed cut is not an invalidity (AC-5)
 - **GIVEN** the audio-at-1 s, video-at-10 s case of AC-1 and `cut` of
-  `{ open: 0, closed: 26, identity: false }`
+  `{ open: 0, closed: 26 }`
 - **THEN** the audio is delivered at 2 s and the video at 11 s, and `demand.report.cut.closed`
   is 26
 
@@ -362,10 +361,6 @@ the size. A report with no `cut` SHALL be dropped as malformed.
 - **GIVEN** `cut.open` 1 with 64 entries in `open`
 - **THEN** the forecast is unavailable with `request-demand-invalid`, detail `open-cut`,
   `entries` 64 and `cut` 1
-
-#### Scenario: An identity cut is invalid (AC-5)
-- **GIVEN** `cut.identity` true
-- **THEN** the forecast is unavailable with `request-demand-invalid`, detail `identity-cut`
 
 #### Scenario: A size lost to the cut is named (AC-5)
 - **GIVEN** an open control request, no completed request of its route in `closed`,

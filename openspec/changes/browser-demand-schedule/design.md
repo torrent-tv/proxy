@@ -114,9 +114,9 @@ requestDemand: {
   open:   Request[],                // requests with no outcome yet, at most MAX_ENTRIES (the first opened)
   closed: Request[],                // outcomes in the last 30 s (SAMPLE_WINDOW_MS), at most MAX_ENTRIES
                                     // (the ones closed most recently), in the order opened
-  cut: { open: integer, closed: integer, identity: boolean }
+  cut: { open: integer, closed: integer }
                                     // what the page left out for want of room (§14 D1): entries dropped from
-                                    // `open`, from `closed`, and whether an `id` could repeat
+                                    // `open` and from `closed`
 }
 | { available: false, reason: "http-transport" | "no-player" }
 
@@ -170,8 +170,8 @@ Rules (identity and cancellation):
    object or `undefined`.
 2. `Viewer.js`: new `requestDemandSnapshot(value)` beside
    `appendServiceSnapshot` (L84) validating every field of §3 (types, ranges,
-   caps, rule 1; `cut.open` and `cut.closed` are safe integers of at least 0 and
-   `cut.identity` a boolean; a report without `cut`, one that carries only the
+   caps, rule 1; `cut.open` and `cut.closed` are safe integers of at least 0, and
+   a `cut.identity` an earlier page stated is not read; a report without `cut`, one that carries only the
    earlier `truncated`, is malformed: no compatibility with the earlier contract)
    and returning `{ available: true, … }`,
    `{ available: false, reason }` (page said so) or `null` (malformed); stored
@@ -351,8 +351,9 @@ reason: "release-by-timer-not-reported" }]`.
 left out per list (`cut`, §3). The capture is invalid only for a cut of what the
 schedule needs: `cut.open > 0` (an open request may be missing) is
 `request-demand-invalid` with detail `open-cut`, `entries` (the length of `open`)
-and `cut`; `cut.identity` (an `id` may repeat) is `request-demand-invalid` with
-detail `identity-cut`. `cut.closed > 0` is history trimmed: the proxy reads
+and `cut`. (A `cut.identity`, an `id` may repeat, was `request-demand-invalid` with
+detail `identity-cut` until torrent-tv/meta#239, change `identity-cut-removed`, 2026-12-22: the page no longer states it
+and a repeated `id` is `duplicate-id`.) `cut.closed > 0` is history trimmed: the proxy reads
 `closed` only to check that ids are unique, which a cut cannot break, and to take
 the newest completed size of a control route (below), which a cut can only
 remove, so the capture stays valid and `summary.report.cut` says it (§8). A
@@ -467,7 +468,7 @@ demand: {
   unmodeled: [{ kind, reason, track? }],
   tail: { mergedUntilSeconds, gatedFromSeconds },
   // field amendment 2026-12-19 (§14):
-  report: { open, closed, cut: { open, closed, identity } },   // sizes of the lists used, and what the page cut
+  report: { open, closed, cut: { open, closed } },   // sizes of the lists used, and what the page cut
   required: [{ track, index, source: "page" | "held-test", state, sn, heldTestIndex, heldShortBySeconds }],
   overlap: [{ kind, route, open }]     // identical open requests of one route: kind and `method path`, how many
 }
@@ -539,7 +540,7 @@ of these classes; the `test` plan stage runs none (this stage ran none).
 | 4 | `playback-readiness-demand.test.js` | merge when the limit justifies it, `gated` named, `unknown` → `request-release-unavailable`, near/tail order | local + CI |
 | 4 | existing files above | migrated fixtures (a shared `support/request-demand.js` helper builds an all-`released` demand for existing inputs); results unchanged | local + CI |
 | 4 | CI | `Required checks` green on the proxy PR; published by the release App | CI only |
-| 5 | `request-demand.test.js` | `requestDemandSnapshot`: `cut` required (absent, or `truncated` alone, gives null), counts safe integers of at least 0, `identity` boolean; `demandJobsOf`: `cut.closed` 26 with a whole `open` is not invalid and `summary.report.cut.closed` is 26; `cut.open` 1 gives `request-demand-invalid` detail `open-cut` with `entries` and `cut`; `cut.identity` gives detail `identity-cut`; an open control request with no completed record of its route and `cut.closed` 26 gives `competing-demand-size-unavailable` naming `closedCut`; the existing test at L118 (`truncated: true`) migrated | local + CI |
+| 5 | `request-demand.test.js` | `requestDemandSnapshot`: `cut` required (absent, or `truncated` alone, gives null), counts safe integers of at least 0, an `identity` field not read; `demandJobsOf`: `cut.closed` 26 with a whole `open` is not invalid and `summary.report.cut.closed` is 26; `cut.open` 1 gives `request-demand-invalid` detail `open-cut` with `entries` and `cut`; an open control request with no completed record of its route and `cut.closed` 26 gives `competing-demand-size-unavailable` naming `closedCut`; the existing test at L118 (`truncated: true`) migrated | local + CI |
 | 5 | `viewer-report-request-demand.test.js` | `Viewer` keeps a report with a `closed` cut and drops one without `cut` (`dropped reason=invalid`) | local + CI |
 | 5 | `playback-readiness-demand.test.js` | AC-1's deliveries (audio 2 s, video 11 s) with `cut.closed` 26 | local + CI |
 | 6 | `request-demand.test.js` | the loader's fragment (rules 1-3 of §5): `FRAG_LOADING` with `sn` and an open request; `PARSING`/`PARSED` with `sn` (delivered); `FRAG_LOADING` with `sn` and no open request; `sn` null with an open request; an open request and a different `sn` gives `request-release-unavailable` detail `loader-disagrees` with `pageSn` and `openIndex`; `IDLE` names none (`source: "held-test"`); the migrated cases that expected `request-release-unavailable` for an open request one ahead of `k` | local + CI |
@@ -639,8 +640,8 @@ them, a change is a change of the tests):
    entry cap (64) or a path over 200 characters; a duplicate id is not its
    concern (`demandJobsOf` reports `request-demand-invalid`).
 10. (Field amendment.) A report is `{ available: true, epoch, snapshotAt,
-   forwardLimitSeconds, streams, open, closed, cut: { open, closed, identity } }`;
-   the helper's `report()` defaults `cut` to `{ open: 0, closed: 0, identity: false }`
+   forwardLimitSeconds, streams, open, closed, cut: { open, closed } }`;
+   the helper's `report()` defaults `cut` to `{ open: 0, closed: 0 }`
    and takes it as an option, and the literal reports of `support/viewer-forecast.js`
    and `viewer-forecast-parity.test.js` carry `cut`, not `truncated`.
 11. The loader's fragment is read by one exported pure function of
@@ -655,7 +656,7 @@ them, a change is a change of the tests):
 **Field amendment cases (2026-12-19, AC-5 to AC-8).** Positive: the numbers of the
 spec scenarios "A closed cut is not an invalidity", "The loader is one fragment
 ahead of the held test" (1 s, 2 s), "Two progress polls in flight" (1 s, 2 s, 3 s).
-Negative: `cut.open` 1, `cut.identity`, `loader-disagrees`, a report without `cut`,
+Negative: `cut.open` 1, `loader-disagrees`, a report without `cut`,
 two open media of one path. Boundary: `cut.closed` 0, 1 and 26; `cut.open` 0 and 1;
 `sn` 0 (a valid index) and null; `heldShortBySeconds` of exactly 0 (agree, null)
 and 0.1. Not covered: which loops of the page overlap (the page's code, the
@@ -783,9 +784,9 @@ what the logs cannot show is marked.
    "old history was trimmed". The root cause is that conflation. A trim of history
    cannot make an id repeat or hide a live request; it can only remove a size
    source, and that case already has a named reason.
-3. **Rule (AC-5).** The page states what it cut per list, `cut: { open, closed,
-   identity }` (§3), and the proxy decides: `open` or `identity` cut is
-   `request-demand-invalid` (detail `open-cut` or `identity-cut` with the numbers);
+3. **Rule (AC-5).** The page states what it cut per list, `cut: { open, closed }`
+   (§3), and the proxy decides: an `open` cut is
+   `request-demand-invalid` (detail `open-cut` with the numbers);
    a `closed` cut is counted in `summary.report.cut` and is valid (§5, "What a
    cut means"). `MAX_ENTRIES` is not raised and stays a marked, chosen bound.
 4. **Rejected.** (a) Raising `MAX_ENTRIES`: a second chosen number, and the cut

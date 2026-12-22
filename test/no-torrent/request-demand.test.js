@@ -151,7 +151,7 @@ const fullOpenList = () => [request(segmentPath(VIDEO, 0)),
 test("an open list the page cut makes the capture invalid and names the list, its length and what was cut",
   async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: fullOpenList(), cut: { open: 1, closed: 0, identity: false } }));
+      open: fullOpenList(), cut: { open: 1, closed: 0 } }));
     assert.equal(demand.unavailable.reason, "request-demand-invalid");
     assert.equal(demand.unavailable.detail, "open-cut");
     assert.equal(demand.unavailable.entries, 64);
@@ -164,11 +164,58 @@ test("a full open list with nothing cut from it is a valid capture", async () =>
   assert.equal(demand.unavailable, null);
 });
 
-test("an id the page could not keep apart makes the capture invalid as an identity cut", async () => {
-  const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0, identity: true } }));
-  assert.equal(demand.unavailable.reason, "request-demand-invalid");
-  assert.equal(demand.unavailable.detail, "identity-cut");
+test("a report whose cut states no identity is read: the demand is not unavailable and the cut is counted as stated",
+  async () => {
+    const { requestDemandSnapshot, demandJobsOf } = await loadDemand();
+    const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0 } }));
+    assert.deepEqual(kept?.cut, { open: 0, closed: 0 });
+    const demand = demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
+      positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 });
+    assert.equal(demand.unavailable, null);
+    assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
+  });
+
+test("an old page's identity field is read and ignored: no identity-cut refusal, whichever value it states, and the kept cut has none",
+  async () => {
+    const { requestDemandSnapshot, demandJobsOf } = await loadDemand();
+    for (const identity of [true, false]) {
+      const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0, identity } }));
+      assert.deepEqual(kept?.cut, { open: 0, closed: 0 }, String(identity));
+      const demand = demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
+        positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 });
+      assert.equal(demand.unavailable, null, String(identity));
+      assert.equal(demand.summary.report.cut.identity, undefined, String(identity));
+    }
+  });
+
+test("a repeated id still makes a report that states no identity invalid, and so does a cut of the open list",
+  async () => {
+    const { requestDemandSnapshot, demandJobsOf } = await loadDemand();
+    const entry = request(segmentPath(VIDEO, 0));
+    const read = facts => {
+      const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+        cut: { open: 0, closed: 0 }, ...facts }));
+      assert.notEqual(kept, null, "the report is kept");
+      return demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
+        positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 }).unavailable;
+    };
+    const twice = read({ open: [entry], closed: [{ ...entry, outcome: "cancelled", closedAgeMs: 10 }] });
+    assert.equal(twice?.reason, "request-demand-invalid");
+    assert.equal(twice.detail, "duplicate-id");
+    assert.equal(twice.id, entry.id);
+    const cutOpen = read({ open: [entry], cut: { open: 1, closed: 0 } });
+    assert.equal(cutOpen?.reason, "request-demand-invalid");
+    assert.equal(cutOpen.detail, "open-cut");
+  });
+
+test("no report is refused with the detail identity-cut, whatever its cut states", async () => {
+  for (const identity of [true, false, undefined]) {
+    const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0, ...(identity === undefined ? {} : { identity }) } }));
+    assert.notEqual(demand.unavailable?.detail, "identity-cut", String(identity));
+  }
 });
 
 test("a cut of the closed list is not an invalidity, and is counted with the sizes of the lists", async () => {
@@ -176,9 +223,9 @@ test("a cut of the closed list is not an invalidity, and is counted with the siz
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request(segmentPath(VIDEO, 0))],
       closed: [request(segmentPath(VIDEO, 1), { outcome: "cancelled", receivedBytes: 5 })],
-      cut: { open: 0, closed: closedCut, identity: false } }));
+      cut: { open: 0, closed: closedCut } }));
     assert.equal(demand.unavailable, null, `cut ${closedCut}`);
-    assert.deepEqual(demand.summary.report, { open: 1, closed: 1, cut: { open: 0, closed: closedCut, identity: false } },
+    assert.deepEqual(demand.summary.report, { open: 1, closed: 1, cut: { open: 0, closed: closedCut } },
       `cut ${closedCut}`);
   }
 });
@@ -188,7 +235,7 @@ test("a closed list at its entry cap is not an invalidity, cut or not", async ()
     outcome: "cancelled", receivedBytes: 1, closedAgeMs: index }));
   for (const closedCut of [0, 26]) {
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [request(segmentPath(VIDEO, 0))], closed, cut: { open: 0, closed: closedCut, identity: false } }));
+      open: [request(segmentPath(VIDEO, 0))], closed, cut: { open: 0, closed: closedCut } }));
     assert.equal(demand.unavailable, null, `cut ${closedCut}`);
     assert.equal(demand.summary.report.closed, 64, `cut ${closedCut}`);
   }
@@ -196,15 +243,15 @@ test("a closed list at its entry cap is not an invalidity, cut or not", async ()
 
 test("a report with nothing cut says so with the sizes of its lists", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(segmentPath(VIDEO, 0))] }));
-  assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+    open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0 } }));
+  assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
 });
 
 test("an open control request whose route's size was cut from the closed list is unavailable and names the cut",
   async () => {
     const control = request(RELEASE, { method: "POST", link: "control" });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [control, request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 26, identity: false } }));
+      open: [control, request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 26 } }));
     assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
     assert.equal(demand.unavailable.closedCut, 26);
     assert.equal(demand.unavailable.id, control.id);
@@ -225,7 +272,7 @@ test("a cut of the closed list leaves a control request the size its route's rem
     open: [control, request(segmentPath(VIDEO, 0))],
     closed: [request(path, { method: "POST", attempt: 4, link: "control", outcome: "completed", receivedBytes: 10,
       closedAgeMs: 2000 })],
-    cut: { open: 0, closed: 26, identity: false } }));
+    cut: { open: 0, closed: 26 } }));
   assert.equal(demand.unavailable, null);
   assert.equal(demand.jobs.find(item => item.id === control.id).sizeBits, 80);
 });
@@ -524,7 +571,7 @@ test("a report the page sent is kept: types, ranges and the entry caps decide, a
     assert.equal(snapshot.available, true);
     assert.equal(snapshot.open.length, 1);
     assert.equal(snapshot.streams.audio.state, "OTHER");
-    assert.deepEqual(snapshot.cut, { open: 0, closed: 0, identity: false }, "what the page cut is kept for the forecast");
+    assert.deepEqual(snapshot.cut, { open: 0, closed: 0 }, "what the page cut is kept for the forecast, with no identity");
     assert.deepEqual(requestDemandSnapshot({ available: false, reason: "http-transport" }),
       { available: false, reason: "http-transport" });
     assert.equal(requestDemandSnapshot({ available: false, reason: "made-up" }), null);
@@ -556,7 +603,7 @@ test("the entry cap and the path cap are exact: 64 entries and 200 characters pa
     assert.equal(requestDemandSnapshot(demandReport({ open: [request(pathOf(201))] })), null);
   });
 
-test("a report states what it cut or is malformed: absent, the earlier flag alone, a list that is not a count, an identity that is not a boolean",
+test("a report states what it cut or is malformed: absent, the earlier flag alone, a list that is not a count",
   async () => {
     const { requestDemandSnapshot } = await loadDemand();
     const { cut: _cut, ...withoutCut } = demandReport();
@@ -566,25 +613,38 @@ test("a report states what it cut or is malformed: absent, the earlier flag alon
       ["the earlier flag set", { ...withoutCut, truncated: true }],
       ["cut null", { ...demandReport(), cut: null }],
       ["cut a list", { ...demandReport(), cut: [] }],
-      ["no identity", { ...demandReport(), cut: { open: 0, closed: 0 } }],
-      ["no open count", { ...demandReport(), cut: { closed: 0, identity: false } }],
-      ["no closed count", { ...demandReport(), cut: { open: 0, identity: false } }],
-      ["a negative open count", demandReport({ cut: { open: -1, closed: 0, identity: false } })],
-      ["a negative closed count", demandReport({ cut: { open: 0, closed: -1, identity: false } })],
-      ["a fractional open count", demandReport({ cut: { open: 0.5, closed: 0, identity: false } })],
-      ["a count as text", demandReport({ cut: { open: 0, closed: "26", identity: false } })],
-      ["an unsafe count", demandReport({ cut: { open: 0, closed: 2 ** 53, identity: false } })],
-      ["identity as a number", demandReport({ cut: { open: 0, closed: 0, identity: 0 } })]
+      ["no open count", { ...demandReport(), cut: { closed: 0 } }],
+      ["no closed count", { ...demandReport(), cut: { open: 0 } }],
+      ["a negative open count", demandReport({ cut: { open: -1, closed: 0 } })],
+      ["a negative closed count", demandReport({ cut: { open: 0, closed: -1 } })],
+      ["a fractional open count", demandReport({ cut: { open: 0.5, closed: 0 } })],
+      ["a count as text", demandReport({ cut: { open: 0, closed: "26" } })],
+      ["an unsafe count", demandReport({ cut: { open: 0, closed: 2 ** 53 } })]
     ];
     for (const [label, value] of bad) assert.equal(requestDemandSnapshot(value), null, label);
   });
 
-test("a report is kept with its cut whatever the lists' cut: a count of 0 or more, identity either way",
+test("a count that is no count is malformed also beside an identity field of an old page", async () => {
+  const { requestDemandSnapshot } = await loadDemand();
+  for (const identity of [true, false]) {
+    for (const cut of [{ closed: 0 }, { open: 0 }, { open: -1, closed: 0 }, { open: 0, closed: 0.5 }, { open: 0, closed: "0" }]) {
+      assert.equal(requestDemandSnapshot(demandReport({ cut: { ...cut, identity } })), null, JSON.stringify({ ...cut, identity }));
+    }
+  }
+});
+
+test("a report is kept with its cut whatever the lists' cut: a count of 0 or more, with or without an identity field, which is not kept",
   async () => {
     const { requestDemandSnapshot } = await loadDemand();
-    for (const cut of [{ open: 0, closed: 0, identity: false }, { open: 1, closed: 26, identity: true },
-      { open: 0, closed: Number.MAX_SAFE_INTEGER, identity: false }]) {
-      assert.deepEqual(requestDemandSnapshot(demandReport({ cut }))?.cut, cut, JSON.stringify(cut));
+    for (const [stated, kept] of [
+      [{ open: 0, closed: 0 }, { open: 0, closed: 0 }],
+      [{ open: 1, closed: 26 }, { open: 1, closed: 26 }],
+      [{ open: 0, closed: Number.MAX_SAFE_INTEGER }, { open: 0, closed: Number.MAX_SAFE_INTEGER }],
+      [{ open: 0, closed: 0, identity: false }, { open: 0, closed: 0 }],
+      [{ open: 1, closed: 26, identity: true }, { open: 1, closed: 26 }],
+      [{ open: 0, closed: 0, identity: 0 }, { open: 0, closed: 0 }],
+      [{ open: 0, closed: 0, identity: "yes" }, { open: 0, closed: 0 }]]) {
+      assert.deepEqual(requestDemandSnapshot(demandReport({ cut: stated }))?.cut, kept, JSON.stringify(stated));
     }
   });
 
@@ -800,7 +860,7 @@ test("an open request of kind other that reaches the demand uncut is request-dem
 test("an open request of kind other with no completed twin is other-in-report too, never competing-demand-size-unavailable", async () => {
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request("/api/client-logs", { method: "POST", link: "control" }), request(segmentPath(VIDEO, 0))],
-      cut: { open: 0, closed: 26, identity: false } }));
+      cut: { open: 0, closed: 26 } }));
     assert.equal(demand.unavailable.reason, "request-demand-invalid");
     assert.equal(demand.unavailable.detail, "other-in-report");
     assert.equal(demand.unavailable.closedCut, undefined);
@@ -818,11 +878,12 @@ test("a request of kind other among the open requests does not count as an overl
     const { forecastReportOf } = await loadDemand();
     const log = request("/api/client-logs", { method: "POST", link: "control" });
     const raw = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [log, { ...log, attempt: 2, id: "POST /api/client-logs #2" }, request(segmentPath(VIDEO, 0))] });
+      open: [log, { ...log, attempt: 2, id: "POST /api/client-logs #2" }, request(segmentPath(VIDEO, 0))],
+      cut: { open: 0, closed: 0 } });
     const demand = await demandOf(forecastReportOf(raw, [{ sessionId: VIDEO, audioTrackIndex: null }]));
     assert.equal(demand.unavailable, null);
     assert.deepEqual(demand.summary.overlap, []);
-    assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+    assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
     assert.equal(demand.summary.jobs.open, 1);
   });
 

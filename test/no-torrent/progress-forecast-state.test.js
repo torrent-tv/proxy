@@ -55,7 +55,7 @@ const demandOf = (scene, { ageMs = 1_000, bytes = 0, state = "FRAG_LOADING", sn 
   return { available: true, epoch: String(performance.timeOrigin), snapshotAt: performance.timeOrigin + performance.now(),
     forwardLimitSeconds, streams: { video: { state, sn, releasedAgeMs: ageMs }, audio: null },
     open: [{ id: `GET ${path} #${attempt}`, path, method: "GET", link: "media", attempt, releasedAgeMs: ageMs, receivedBytes: bytes }],
-    closed: [], cut: { open: cut, closed: 0, identity: false } };
+    closed: [], cut: { open: cut, closed: 0 } };
 };
 
 /**
@@ -1020,7 +1020,7 @@ test("the input of the forecast holds no request of the page's own log posts, an
     assert.deepEqual(report.open.map(request => request.path), [segmentOf(scene, 0), releaseRoute(scene)],
       "the first fragment and the release: the log posts are out, in the page's order");
     assert.deepEqual(report.closed.map(request => request.path), [releaseRoute(scene)], "the one completed twin the release is sized from");
-    assert.deepEqual(report.cut, { open: 0, closed: 0, identity: false });
+    assert.deepEqual(report.cut, { open: 0, closed: 0 });
     const reads = new Set();
     predict(recording(copyOf(calls[0]), reads));
     for (const leaf of ["requestDemand.report.open[].path", "requestDemand.report.open[].id", "requestDemand.report.closed[].outcome"]) {
@@ -1230,7 +1230,7 @@ test("the playback readiness line names no overlap of log posts and counts the r
   const [line] = scene.linesMatching(/^playback readiness /);
   const { demand } = JSON.parse(line.slice(line.indexOf("{")));
   assert.deepEqual(demand.overlap, []);
-  assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+  assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
 });
 
 // AC-8: the ended line of a kept result.

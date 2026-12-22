@@ -179,7 +179,7 @@ test("the readiness line names the lists' sizes and cut, the fragment taken for 
     const { poll, readinessLines } = scenario(t, { demand: released() });
     await poll();
     const { demand } = readinessLines()[0];
-    assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+    assert.deepEqual(demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
     assert.deepEqual(demand.required, [{ track: OUTPUT_KEY, index: 0, source: "page", state: "FRAG_LOADING", sn: 0,
       heldTestIndex: 0, heldShortBySeconds: null }]);
     assert.deepEqual(demand.overlap, []);
@@ -189,7 +189,7 @@ test("the readiness line is written again when the page's cut changes though not
   const { poll, viewer, readinessLines } = scenario(t, { demand: released() });
   await poll();
   assert.equal(readinessLines().length, 1);
-  viewer.report(viewerReport(2, { ...released(), cut: { open: 1, closed: 0, identity: false } }));
+  viewer.report(viewerReport(2, { ...released(), cut: { open: 1, closed: 0 } }));
   await poll();
   assert.equal(readinessLines().length, 2, "a cut of the open list is a changed demand");
   assert.equal(readinessLines()[1].reason, "request-demand-invalid", "the page's cut of its open list makes the demand unavailable");
@@ -232,7 +232,7 @@ test("the readiness line names no overlap of the page's log posts and counts onl
   await poll();
   const [line] = readinessLines();
   assert.deepEqual(line.demand.overlap, []);
-  assert.deepEqual(line.demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0, identity: false } });
+  assert.deepEqual(line.demand.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
   assert.equal(line.demand.jobs.open, 1);
 });
 

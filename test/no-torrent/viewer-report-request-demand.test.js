@@ -113,10 +113,17 @@ test("a report whose epoch differs from the capture's is logged as dropped with 
 
 test("a report whose lists the page cut is kept with what it cut, whichever list it cut", () => {
   const viewer = new Viewer("one", AT);
-  for (const [revision, cut] of [[1, { open: 0, closed: 26, identity: false }], [2, { open: 1, closed: 0, identity: false }],
-    [3, { open: 0, closed: 0, identity: true }]]) {
+  for (const [revision, cut] of [[1, { open: 0, closed: 26 }], [2, { open: 1, closed: 0 }], [3, { open: 0, closed: 0 }]]) {
     viewer.report(report({ revision, demand: { ...opened(), cut } }), AT + revision * 100);
     assert.deepEqual(viewer.netReport.requestDemand?.cut, cut, JSON.stringify(cut));
+  }
+});
+
+test("a report of an old page that states an identity beside its counts is kept with the counts only", () => {
+  const viewer = new Viewer("one", AT);
+  for (const [revision, identity] of [[1, false], [2, true]]) {
+    viewer.report(report({ revision, demand: { ...opened(), cut: { open: 0, closed: 3, identity } } }), AT + revision * 100);
+    assert.deepEqual(viewer.netReport.requestDemand?.cut, { open: 0, closed: 3 }, String(identity));
   }
 });
 
@@ -136,7 +143,7 @@ test("a report whose cut is not a count and a flag is dropped and does not keep 
   const viewer = new Viewer("one", AT);
   viewer.report(report({ revision: 1, demand: opened() }), AT);
   assert.equal(viewer.netReport.requestDemand?.available, true, "stored first");
-  viewer.report(report({ revision: 2, demand: { ...opened(), cut: { open: -1, closed: 0, identity: false } } }), AT + 100);
+  viewer.report(report({ revision: 2, demand: { ...opened(), cut: { open: -1, closed: 0 } } }), AT + 100);
   assert.equal(viewer.netReport.requestDemand ?? null, null);
 });
 

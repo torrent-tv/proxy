@@ -272,13 +272,13 @@ report that is malformed (a path with a control character, more than 64 entries,
 
 The `playback readiness` line carries the forecast's `demand`: `jobs` (per release class), `init`, `futureDemand`,
 `unmodeled`, `tail`, and
-- `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists as the forecast read
+- `report`: `{ open, closed, cut: { open, closed } }`, the sizes of the page's lists as the forecast read
   them (`forecastReportOf`: without the page's own `other` requests, such as its `POST /api/client-logs`, and with, of
   the closed requests, only the newest completed twin of each open `control` request of a route the proxy does not
   size itself (`release`, `warm`) and of each open `media` request of a session that is no output) and what the page cut from them. The `request demand ... opened/closed` lines of
-  `Viewer` still log every request the page reported. A cut of `closed` leaves the forecast valid; a cut of `open` or of
-  the identity map makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
-  and `cut`, or `identity-cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
+  `Viewer` still log every request the page reported. A cut of `closed` leaves the forecast valid; a cut of `open`
+  makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
+  and `cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
   told, is `request-demand-invalid`, `unavailableDemand.detail` `other-in-report`, with its `id`; two open `other` requests of one route answer `open-route-twice`, which is checked first.
 - `required`: one row per track, `{ track, index, source, state, sn, stoppedFor, heldTestIndex, heldShortBySeconds }`
   (`stoppedFor` only on a stream the page stopped for a seek, `seek-restatement`, released at the proxy's `/seek`

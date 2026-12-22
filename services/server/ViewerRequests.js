@@ -303,6 +303,18 @@ export class ViewerRequests {
     return consumerId ? this.#host.viewers.get(consumerId) : null;
   }
 
+  /**
+   * The progress route tells the size of the answer it has written: the forecast sizes an open progress request by it
+   * (torrent-tv/meta#239). A consumer the proxy does not hold is ignored.
+   *
+   * @param {string} consumerId
+   * @param {number} bytes
+   * @returns {void}
+   */
+  noteProgressAnswer(consumerId, bytes) {
+    this.viewerTokenOf(consumerId)?.noteProgressAnswer(bytes);
+  }
+
   outputViewerDeparted(viewer, output) {
     if (!viewer || !output) return;
     if (this.#host.viewers.get(viewer.id) === viewer) {
@@ -1391,6 +1403,8 @@ export class ViewerRequests {
         // How long ago this proxy answered the `/seek` of the viewer's current generation: the release of a stream
         // the page stopped for it (torrent-tv/meta#239). Null when it answered none of this generation.
         seekAnsweredAgeMs: seekAnsweredAt === null ? null : Math.max(0, now - seekAnsweredAt),
+        // The size of the latest progress answer this proxy wrote to the viewer: an open progress request is that large.
+        controlAnswerBytes: { progress: viewer?.progressAnswerBytes() ?? null },
         outputs: demandOutputs.map((output, index) => ({
           ...output,
           initFacts: this.#initFactsOf(outputs[index]),

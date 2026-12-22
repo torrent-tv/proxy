@@ -17,6 +17,7 @@ import { managerWithOwnStore } from "../helpers/manager.js";
 import { outputOn } from "../helpers/output.js";
 import { outputSpec } from "../helpers/output-spec.js";
 import { NOW, OUTPUT_KEY, SESSION_ID, admission, priceByProjection } from "./viewer-forecast.js";
+import { fastifyReply } from "./fastify-reply.js";
 import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
 
 /** The pieces of the film, 60 s each: the near window is two of them, the other ten are the tail the start holds. */
@@ -124,11 +125,9 @@ export function waitingViewer(t, { pieceBytes }) {
   };
   /** One progress request through the route: its status and its body. */
   const ask = async (query = { consumer: "viewer" }) => {
-    let body;
-    let status = 200;
-    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query },
-      { send(value) { body = value; return value; }, code(value) { status = value; return this; } }, manager);
-    return { status, body };
+    const reply = fastifyReply();
+    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query }, reply, manager);
+    return { status: reply.status, body: reply.body };
   };
   return { manager, session, viewer, report, ask };
 }

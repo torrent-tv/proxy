@@ -188,6 +188,25 @@ export function demandOfPath(path, outputs = []) {
   return fileName === "warm" ? { ...other, kind: "control" } : other;
 }
 
+// Control routes whose answer the proxy writes with no body (204): `seek` (`routes/api/transcode-sessions/seek/post.js`),
+// `net-report` (`net-report/post.js`) and `fragment-far` (`fragment-far/post.js`). Their size is 0 bytes (RFC 9110,
+// 15.3.5), not a fact the page has to report. `release` answers `{ ok: true }` and is not in the set.
+const NO_CONTENT_ROUTES = new Set(["seek", "net-report", "fragment-far"]);
+
+/**
+ * The route name of a control request's path, `/api/transcode-sessions/<id>/<route>` (a query is ignored); null for
+ * any other shape, `/transcode/<id>/warm` included.
+ *
+ * @param {string} path
+ * @returns {string | null}
+ */
+export function controlRouteOf(path) {
+  if (typeof path !== "string") return null;
+  const parts = path.split("?")[0].split("/");
+  return parts.length === 5 && parts[0] === "" && parts[1] === "api" && parts[2] === "transcode-sessions" &&
+    parts[3] !== "" && parts[4] !== "" ? parts[4] : null;
+}
+
 /**
  * The completed closed request a competing open request of `kind` is sized from: the newest (smallest
  * `closedAgeMs`) of its method, path without its query and kind. The one selection of {@link demandJobsOf}'s
@@ -210,7 +229,8 @@ export function newestCompletedTwin(closed, request, kind, outputs) {
  * The page's report as the forecast reads it (torrent-tv/meta#539, "kept-result-page-traffic"): without the open
  * requests of kind `other` (the page's log posts and any path the proxy's grammar does not name), and with, of the
  * closed requests, only the newest completed twin of each retained open request that {@link demandJobsOf} sizes
- * from the closed list (kind `control`, or `media` of a session that is none of the outputs). A request whose
+ * from the closed list (kind `control` of a route the proxy does not size itself, or `media` of a session that is none
+ * of the outputs). A request whose
  * kind cannot be told stays: the forecast answers it as invalid. Pure: a new report, the argument unchanged, so the
  * stored report and the lines that log it keep every request.
  *
@@ -226,7 +246,10 @@ export function forecastReportOf(report, outputs = []) {
   const twins = new Set();
   for (const request of open) {
     const path = demandOfPath(request.path, outputs);
-    if (path?.kind === "control" || path?.kind === "media" && path.trackIndex === null) {
+    // The proxy sizes `seek`, `net-report`, `fragment-far` and `progress` itself (`demandJobsOf`): no twin is read.
+    const route = path?.kind === "control" ? controlRouteOf(request.path) : null;
+    const sizedByProxy = route !== null && (NO_CONTENT_ROUTES.has(route) || route === "progress");
+    if (!sizedByProxy && (path?.kind === "control" || path?.kind === "media" && path.trackIndex === null)) {
       twins.add(newestCompletedTwin(report.closed, request, path.kind, outputs));
     }
   }
@@ -386,12 +409,14 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  * @param {number} [input.receivedAtAgeMs] - How long ago the proxy received the report.
  * @param {number | null} [input.seekAnsweredAgeMs] - How long ago the proxy answered the `/seek` of the viewer's
  *   current generation; null when it answered none. A stream the page stopped for that seek is released then.
+ * @param {{ progress?: number | null }} [input.controlAnswerBytes] - The size in bytes of the proxy's latest progress
+ *   answer to the viewer, null before the first: an open progress request is sized by it.
  * @returns {{ jobs: object[], streams: object[], unmodeled: object[],
  *   unavailable: { reason: string } | null, summary: object }} A media job's `readyAt` is 0: when
  *   production completes is the caller's to say. `unavailable` names why no demand can be scheduled.
  */
 export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0, generation = null,
-  receivedAtAgeMs = 0, seekAnsweredAgeMs = null } = {}) {
+  receivedAtAgeMs = 0, seekAnsweredAgeMs = null, controlAnswerBytes = {} } = {}) {
   const unmodeled = [UNMODELED_CONTROL];
   const summary = { futureDemand: [], unmodeled, init: [], jobs: jobCountsOf([], 0), report: null, overlap: [] };
   const unavailable = (reason, detail = {}) => ({ jobs: [], streams: [], unmodeled, summary,
@@ -593,12 +618,20 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     } else if (kind === "probe") {
       bits = positiveBytes(path.bytes) === null ? null : path.bytes * 8;
     } else {
-      // The newest completed request of the same route is this one's size, an upper bound.
-      const newest = newestCompletedTwin(closed, request, kind, outputs);
-      // 0 bytes is a measured size: net-report, seek and release answer 204.
-      bits = newest ? newest.receivedBytes * 8 : null;
+      const route = kind === "control" ? controlRouteOf(request.path) : null;
       exact = false;
-      fromClosed = true;
+      if (route !== null && NO_CONTENT_ROUTES.has(route)) {
+        bits = 0;
+      } else if (route === "progress") {
+        // The proxy's own latest answer to this viewer: the proxy owns its size.
+        const bytes = controlAnswerBytes?.progress;
+        bits = Number.isSafeInteger(bytes) && bytes >= 0 ? bytes * 8 : null;
+      } else {
+        // The newest completed request of the same route is this one's size, an upper bound. 0 bytes is a measured size.
+        const newest = newestCompletedTwin(closed, request, kind, outputs);
+        bits = newest ? newest.receivedBytes * 8 : null;
+        fromClosed = true;
+      }
     }
     const named = { id: request.id, kind, track: track?.id ?? null };
     // The record this size was to come from may be one the page cut from its `closed` list: said, so the line says why.

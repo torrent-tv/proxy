@@ -52,9 +52,13 @@ function input(tracks, demand, overrides = {}) {
   });
 }
 
-/** The forecast's `requestDemand`: the page's report and the proxy's facts per track, in track order. */
-function demandOf(report, outputs) {
-  return { capture: CAPTURE, report, receivedAtAgeMs: 0, outputs };
+/**
+ * The forecast's `requestDemand`: the page's report and the proxy's facts per track, in track order, and the size of the
+ * proxy's latest progress answer when the scenario states one.
+ */
+function demandOf(report, outputs, controlAnswerBytes) {
+  return { capture: CAPTURE, report, receivedAtAgeMs: 0, outputs,
+    ...(controlAnswerBytes === undefined ? {} : { controlAnswerBytes }) };
 }
 
 const deliveries = forecast => forecast.firstRequiredStages.map(stage => [stage.track, stage.deliveryCompleteSeconds]);
@@ -682,7 +686,7 @@ test("a cut of the page's identity map is unavailable as request-demand-invalid"
 });
 
 test("an open control request whose size the cut closed list lost is unavailable and the line names the cut", () => {
-  const control = request("/api/transcode-sessions/sv/net-report", { method: "POST", link: "control" });
+  const control = request("/api/transcode-sessions/sv/release", { method: "POST", link: "control" });
   const forecast = cutForecast({ open: 0, closed: 26, identity: false }, { open: [control] });
   assert.equal(forecast.reason, "competing-demand-size-unavailable");
   assert.equal(forecast.unavailableDemand.closedCut, 26);
@@ -697,14 +701,46 @@ test("two progress polls in flight are two competing jobs started by release tim
         streams: { video: stream("FRAG_LOADING", 0, 1000), audio: stream("FRAG_LOADING", 0, 300) },
         open: [request(path, { attempt: 2, link: "control", releasedAgeMs: 1200 }),
           request(path, { attempt: 3, link: "control", releasedAgeMs: 700 }),
-          request(segmentPath("sv", 0), { releasedAgeMs: 1000 }), request(segmentPath("sa", 0), { releasedAgeMs: 300 })],
-        closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 3000 })]
-      }), [outputFacts("sv"), outputFacts("sa")])));
+          request(segmentPath("sv", 0), { releasedAgeMs: 1000 }), request(segmentPath("sa", 0), { releasedAgeMs: 300 })]
+      }), [outputFacts("sv"), outputFacts("sa")], { progress: 10 })));
     assert.notEqual(forecast.reason, "request-demand-invalid");
+    assert.notEqual(forecast.reason, "competing-demand-size-unavailable");
     assert.deepEqual(deliveries(forecast), [["video", 2], ["audio", 4]],
       "poll 1 s, video 2 s, poll 3 s: the audio fragment, released last, waits for both polls");
     assert.equal(forecast.demand.jobs.released, 4);
     assert.deepEqual(forecast.demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
+  });
+
+/** The picture's fragment 0 loading and one open control request, over a report whose lists the page cut or not. */
+function controlForecast(control, { controlAnswerBytes, cut } = {}) {
+  return predictPlaybackReadiness(input([trackOf("video", { speed: 1, ready: [0] })],
+    demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+      open: [control, request(segmentPath("sv", 0), { releasedAgeMs: 1000 })], ...(cut ? { cut } : {}) }),
+    [outputFacts("sv")], controlAnswerBytes)));
+}
+
+test("a first seek of a session, open with no closed seek in the page's report, is no unavailable demand: it is a request of no bytes",
+  () => {
+    const seek = request("/api/transcode-sessions/sv/seek", { method: "POST", link: "control" });
+    for (const cut of [undefined, { open: 0, closed: 26, identity: false }]) {
+      const forecast = controlForecast(seek, { cut });
+      assert.notEqual(forecast.reason, "competing-demand-size-unavailable", JSON.stringify(cut));
+      assert.equal(forecast.demand.jobs.open, 2, JSON.stringify(cut));
+      assert.deepEqual(deliveries(forecast), [["video", 1]], "the seek's 0 bits delay nothing");
+    }
+  });
+
+test("an open progress read is unavailable until the proxy's progress answer is sized, then it is sized by it",
+  () => {
+    const poll = request("/api/transcode-sessions/sv/progress?generation=1", { link: "control", releasedAgeMs: 1000 });
+    for (const controlAnswerBytes of [undefined, { progress: null }]) {
+      const forecast = controlForecast(poll, { controlAnswerBytes });
+      assert.equal(forecast.reason, "competing-demand-size-unavailable", JSON.stringify(controlAnswerBytes));
+      assert.equal(forecast.unavailableDemand.id, poll.id);
+    }
+    const sized = controlForecast(poll, { controlAnswerBytes: { progress: 10 } });
+    assert.notEqual(sized.reason, "competing-demand-size-unavailable");
+    assert.equal(sized.demand.jobs.released, 2);
   });
 
 test("an uncut open request of kind other makes the forecast request-demand-invalid and gives no delay: it is not a job and has no size to miss", () => {

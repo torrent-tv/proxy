@@ -20,6 +20,8 @@ const loadDemand = () => import("../../services/viewer/request-demand.js");
 
 const VIDEO = "sv";
 const AUDIO = "sa";
+/** The one control route the proxy does not size itself: its answer is `{ ok: true }`, so its size is read from the page's closed list. */
+const RELEASE = `/api/transcode-sessions/${VIDEO}/release`;
 
 function trackOf(id, sessionId, over = {}) {
   return {
@@ -33,10 +35,11 @@ function trackOf(id, sessionId, over = {}) {
   };
 }
 
-async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation = 0, positionSeconds = 0 } = {}) {
+async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation = 0, positionSeconds = 0,
+  controlAnswerBytes } = {}) {
   const { demandJobsOf } = await loadDemand();
   return demandJobsOf({ report, capture: { ...CAPTURE, generation }, tracks, positionSeconds, generation,
-    now: 0, receivedAtAgeMs: 0 });
+    now: 0, receivedAtAgeMs: 0, ...(controlAnswerBytes === undefined ? {} : { controlAnswerBytes }) });
 }
 
 /**
@@ -199,7 +202,7 @@ test("a report with nothing cut says so with the sizes of its lists", async () =
 
 test("an open control request whose route's size was cut from the closed list is unavailable and names the cut",
   async () => {
-    const control = request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" });
+    const control = request(RELEASE, { method: "POST", link: "control" });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [control, request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 26, identity: false } }));
     assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
@@ -209,14 +212,14 @@ test("an open control request whose route's size was cut from the closed list is
 
 test("an open control request with no size and nothing cut from the closed list names no cut", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" }),
+    open: [request(RELEASE, { method: "POST", link: "control" }),
       request(segmentPath(VIDEO, 0))] }));
   assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
   assert.equal(demand.unavailable.closedCut, undefined);
 });
 
 test("a cut of the closed list leaves a control request the size its route's remaining record states", async () => {
-  const path = `/api/transcode-sessions/${VIDEO}/net-report`;
+  const path = RELEASE;
   const control = request(path, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [control, request(segmentPath(VIDEO, 0))],
@@ -426,7 +429,7 @@ test("a link probe in flight is a competing job of the size its path states", as
 });
 
 test("a completed control answer without a body is a size of 0 bytes, not an unknown size", async () => {
-  const path = `/api/transcode-sessions/${VIDEO}/net-report`;
+  const path = RELEASE;
   const control = request(path, { method: "POST", attempt: 2, link: "control", releasedAgeMs: 1200 });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [control, request(segmentPath(VIDEO, 0))],
@@ -440,7 +443,7 @@ test("a completed control answer without a body is a size of 0 bytes, not an unk
 
 test("a control request on the second channel takes the size of the newest completed request of its route, on the same link",
   async () => {
-    const path = `/api/transcode-sessions/${VIDEO}/net-report`;
+    const path = RELEASE;
     const control = request(path, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [control, request(segmentPath(VIDEO, 0))],
@@ -458,7 +461,7 @@ test("a control request on the second channel takes the size of the newest compl
   });
 
 test("an open control request with no completed request of its route is unavailable", async () => {
-  const control = request(`/api/transcode-sessions/${VIDEO}/net-report`, { method: "POST", link: "control" });
+  const control = request(RELEASE, { method: "POST", link: "control" });
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [control, request(segmentPath(VIDEO, 0))] }));
   assert.equal(demand.unavailable.reason, "competing-demand-size-unavailable");
@@ -585,17 +588,16 @@ test("a report is kept with its cut whatever the lists' cut: a count of 0 or mor
     }
   });
 
-/** Three open progress polls of one path are the page's loops; a completed one of the route gives their size. */
+/** Three open progress polls of one path are the page's loops; the proxy's latest progress answer, 10 bytes, gives their size. */
 const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress?generation=1`;
-const progressDone = request(PROGRESS, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10,
-  closedAgeMs: 3000 });
+const ANSWER_10_BYTES = { progress: 10 };
 
 test("two open requests of one control route are two competing jobs, each of the route's size less its own bytes, with its own release",
   async () => {
     const first = request(PROGRESS, { attempt: 2, link: "control", releasedAgeMs: 1200 });
     const second = request(PROGRESS, { attempt: 3, link: "control", releasedAgeMs: 700, receivedBytes: 4 });
     const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-      open: [first, second, request(segmentPath(VIDEO, 0))], closed: [progressDone] }));
+      open: [first, second, request(segmentPath(VIDEO, 0))] }), { controlAnswerBytes: ANSWER_10_BYTES });
     assert.equal(demand.unavailable, null);
     const polls = demand.jobs.filter(item => item.kind === "control");
     assert.deepEqual(polls.map(({ id, sizeBits, competing, release }) => ({ id, sizeBits, competing, release })), [
@@ -606,27 +608,171 @@ test("two open requests of one control route are two competing jobs, each of the
 test("identical open requests are named with their kind, their route and how many are open", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(PROGRESS, { attempt: 2, link: "control" }), request(PROGRESS, { attempt: 3, link: "control" }),
-      request(PROGRESS, { attempt: 4, link: "control" }), request(segmentPath(VIDEO, 0))], closed: [progressDone] }));
+      request(PROGRESS, { attempt: 4, link: "control" }), request(segmentPath(VIDEO, 0))] }),
+  { controlAnswerBytes: ANSWER_10_BYTES });
   assert.deepEqual(demand.summary.overlap, [{ kind: "control", route: `GET ${PROGRESS}`, open: 3 }]);
 });
 
 test("an open GET and an open POST of one control path are two routes, not an overlap", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(PROGRESS, { method: "GET", attempt: 2, link: "control" }),
-      request(PROGRESS, { method: "POST", attempt: 3, link: "control" }), request(segmentPath(VIDEO, 0))],
-    closed: [progressDone, request(PROGRESS, { method: "POST", attempt: 1, link: "control", outcome: "completed",
-      receivedBytes: 10 })] }));
+      request(PROGRESS, { method: "POST", attempt: 3, link: "control" }), request(segmentPath(VIDEO, 0))] }),
+  { controlAnswerBytes: ANSWER_10_BYTES });
   assert.equal(demand.unavailable, null);
   assert.deepEqual(demand.summary.overlap, []);
 });
 
 test("requests of one route with nothing open twice name no overlap", async () => {
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(PROGRESS, { attempt: 2, link: "control" }), request(segmentPath(VIDEO, 0))],
-    closed: [progressDone] }));
+    open: [request(PROGRESS, { attempt: 2, link: "control" }), request(segmentPath(VIDEO, 0))] }),
+  { controlAnswerBytes: ANSWER_10_BYTES });
   assert.equal(demand.unavailable, null);
   assert.deepEqual(demand.summary.overlap, []);
 });
+
+/** The open control request of `route` beside the fragment the video stream loads; the report's `closed` list is `closed`. */
+const withControl = (path, { method = "POST", closed = [], attempt = 1, receivedBytes = 0 } = {}) => {
+  const control = request(path, { method, attempt, link: "control", releasedAgeMs: 800, receivedBytes });
+  return { control, report: demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [control, request(segmentPath(VIDEO, 0))], closed }) };
+};
+const controlJob = (demand, control) => demand.jobs.find(item => item.id === control.id);
+const NO_BODY_ROUTES = ["seek", "net-report", "fragment-far"];
+
+test("an open control request of a route the proxy answers with no body is 0 bits with no closed request to size it from",
+  async () => {
+    for (const route of NO_BODY_ROUTES) {
+      const { control, report } = withControl(`/api/transcode-sessions/${VIDEO}/${route}`);
+      const demand = await demandOf(report);
+      assert.equal(demand.unavailable, null, route);
+      assert.equal(controlJob(demand, control).sizeBits, 0, route);
+      assert.equal(controlJob(demand, control).competing, true, route);
+    }
+  });
+
+test("an open control request of a route the proxy answers with no body is 0 bits whatever completed request of its route the page reports",
+  async () => {
+    for (const route of NO_BODY_ROUTES) {
+      const path = `/api/transcode-sessions/${VIDEO}/${route}`;
+      const twin = request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 900,
+        closedAgeMs: 2000 });
+      const { control, report } = withControl(path, { attempt: 2, closed: [twin] });
+      const demand = await demandOf(report);
+      assert.equal(demand.unavailable, null, route);
+      assert.equal(controlJob(demand, control).sizeBits, 0, `${route}: not the twin's 900 bytes`);
+    }
+  });
+
+test("a request of a route with no body is 0 bits when it is open with the cut closed list the page reports, and names no closed cut",
+  async () => {
+    const { control, report } = withControl(`/api/transcode-sessions/${VIDEO}/seek`);
+    const demand = await demandOf({ ...report, cut: { open: 0, closed: 26 } });
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, control).sizeBits, 0);
+  });
+
+test("an open progress read is the byte length of the proxy's latest progress answer in bits: 37309 bytes, 298472 bits, less its own bytes",
+  async () => {
+    const whole = withControl(PROGRESS, { method: "GET" });
+    const demand = await demandOf(whole.report, { controlAnswerBytes: { progress: 37_309 } });
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, whole.control).sizeBits, 298_472);
+    const part = withControl(PROGRESS, { method: "GET", receivedBytes: 100 });
+    const rest = await demandOf(part.report, { controlAnswerBytes: { progress: 37_309 } });
+    assert.equal(controlJob(rest, part.control).sizeBits, (37_309 - 100) * 8);
+  });
+
+test("an open progress read is sized by the proxy's answer, not by a completed progress request of another size",
+  async () => {
+    const twin = request(PROGRESS, { method: "GET", attempt: 1, link: "control", outcome: "completed", receivedBytes: 10,
+      closedAgeMs: 3000 });
+    const { control, report } = withControl(PROGRESS, { method: "GET", attempt: 2, closed: [twin] });
+    const demand = await demandOf(report, { controlAnswerBytes: { progress: 37_309 } });
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, control).sizeBits, 298_472);
+  });
+
+test("an open progress read before the proxy has answered one is unavailable as competing-demand-size-unavailable, whatever is closed",
+  async () => {
+    const twin = request(PROGRESS, { method: "GET", attempt: 1, link: "control", outcome: "completed", receivedBytes: 10,
+      closedAgeMs: 3000 });
+    const { control, report } = withControl(PROGRESS, { method: "GET", attempt: 2, closed: [twin] });
+    for (const controlAnswerBytes of [undefined, {}, { progress: null }]) {
+      const demand = await demandOf(report, { controlAnswerBytes });
+      assert.equal(demand.unavailable?.reason, "competing-demand-size-unavailable", JSON.stringify(controlAnswerBytes));
+      assert.equal(demand.unavailable.id, control.id, JSON.stringify(controlAnswerBytes));
+      assert.equal(demand.unavailable.kind, "control", JSON.stringify(controlAnswerBytes));
+    }
+  });
+
+test("an open progress read is sized by an answer of 0 bytes as 0 bits, and by a size that is no count of bytes as unavailable",
+  async () => {
+    const { control, report } = withControl(PROGRESS, { method: "GET" });
+    const empty = await demandOf(report, { controlAnswerBytes: { progress: 0 } });
+    assert.equal(empty.unavailable, null);
+    assert.equal(controlJob(empty, control).sizeBits, 0);
+    for (const progress of [1.5, -1, Number.NaN, Number.POSITIVE_INFINITY, "7"]) {
+      const demand = await demandOf(report, { controlAnswerBytes: { progress } });
+      assert.equal(demand.unavailable?.reason, "competing-demand-size-unavailable", String(progress));
+    }
+  });
+
+test("a control request sized by the proxy is no upper bound to check: bytes received beyond that size leave nothing to send, no inconsistency",
+  async () => {
+    const progress = withControl(PROGRESS, { method: "GET", receivedBytes: 150 });
+    const demand = await demandOf(progress.report, { controlAnswerBytes: { progress: 100 } });
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, progress.control).sizeBits, 0);
+    const seek = withControl(`/api/transcode-sessions/${VIDEO}/seek`, { receivedBytes: 5 });
+    const answered = await demandOf(seek.report);
+    assert.equal(answered.unavailable, null);
+    assert.equal(controlJob(answered, seek.control).sizeBits, 0);
+  });
+
+test("a control path with no session id has no route",
+  async () => {
+    const { controlRouteOf } = await loadDemand();
+    assert.equal(controlRouteOf("/api/transcode-sessions//seek"), null);
+    assert.equal(controlRouteOf("/api/transcode-sessions/x/"), null);
+  });
+
+test("an open release is unavailable with no completed request of its route, and the size of the newest one with it: the page's list is still read for it",
+  async () => {
+    const none = withControl(RELEASE);
+    assert.equal((await demandOf(none.report)).unavailable?.reason, "competing-demand-size-unavailable");
+    const twin = request(RELEASE, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 11,
+      closedAgeMs: 2000 });
+    const sized = withControl(RELEASE, { attempt: 2, closed: [twin] });
+    const demand = await demandOf(sized.report, { controlAnswerBytes: { progress: 37_309 } });
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, sized.control).sizeBits, 88, "its own route's 11 bytes, not the progress answer's");
+  });
+
+test("a control request of the warm route is sized from the page's closed list as before, and unavailable with none",
+  async () => {
+    const warm = `/transcode/${VIDEO}/warm`;
+    assert.equal((await demandOf(withControl(warm, { method: "GET" }).report)).unavailable?.reason,
+      "competing-demand-size-unavailable");
+    const twin = request(warm, { method: "GET", attempt: 1, link: "control", outcome: "completed", receivedBytes: 7,
+      closedAgeMs: 100 });
+    const sized = withControl(warm, { method: "GET", attempt: 2, closed: [twin] });
+    const demand = await demandOf(sized.report, { controlAnswerBytes: { progress: 37_309 } });
+    assert.equal(controlJob(demand, sized.control).sizeBits, 56);
+  });
+
+test("the route of a control request's path is the one after the session id; a query is ignored, any other shape is none",
+  async () => {
+    const { controlRouteOf } = await loadDemand();
+    for (const route of ["progress", "seek", "net-report", "release", "fragment-far"]) {
+      assert.equal(controlRouteOf(`/api/transcode-sessions/${VIDEO}/${route}`), route, route);
+    }
+    assert.equal(controlRouteOf(`/api/transcode-sessions/${VIDEO}/progress?generation=1&consumer=viewer`), "progress");
+    for (const other of [`/transcode/${VIDEO}/warm`, "/api/link-probe?bytes=5", "/api/client-logs", `/transcode/${VIDEO}/segment-00000.mp4`,
+      `/api/transcode-sessions/${VIDEO}`, `/api/transcode-sessions/${VIDEO}/progress/extra`,
+      `/api/other/${VIDEO}/progress`, `/transcode/transcode-sessions/${VIDEO}/progress`, ""]) {
+      assert.equal(controlRouteOf(other), null, other);
+    }
+  });
 
 test("two open probes are two competing jobs of the size their path states, and name an overlap", async () => {
   const probe = "/api/link-probe?bytes=5";

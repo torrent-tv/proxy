@@ -25,6 +25,7 @@ import { logger } from "../../utils/logger.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { fastifyReply } from "./support/fastify-reply.js";
 import { demandReport, playlistPath, request, segmentPath, stream } from "./support/request-demand.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
 
@@ -98,10 +99,10 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
       pieceLength: 1 << 20, sourceCapture: capture, downloadForecast: { ranges: [], capture } };
   };
   const poll = async () => {
-    let progress;
+    const reply = fastifyReply();
     await handleApiTranscodeSessionsProgressGet({ params: { sessionId: SESSION_ID }, query: { consumer: "viewer" } },
-      { send(value) { progress = value; return value; }, code() { return this; } }, manager);
-    return progress.playbackReadiness;
+      reply, manager);
+    return reply.body.playbackReadiness;
   };
   const readinessLines = () => lines.filter(line => line.startsWith(`playback readiness ${SESSION_ID} `))
     .map(line => JSON.parse(line.slice(line.indexOf("{"))));
@@ -211,14 +212,14 @@ test("the readiness line is written again when the held test's fragment of an id
   });
 
 test("the readiness line names identical open requests as an overlap", async t => {
-  const path = `/api/transcode-sessions/${SESSION_ID}/progress?generation=1`;
+  const path = `/api/transcode-sessions/${SESSION_ID}/release`;
   const { poll, readinessLines } = scenario(t, { demand: demandReport({
     streams: { video: stream("FRAG_LOADING", 0, 1000) },
-    open: [request(path, { attempt: 2, link: "control" }), request(path, { attempt: 3, link: "control" }),
+    open: [request(path, { method: "POST", attempt: 2, link: "control" }), request(path, { method: "POST", attempt: 3, link: "control" }),
       request(segmentPath(SESSION_ID, 0))],
-    closed: [request(path, { attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 })] }) });
+    closed: [request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 10, closedAgeMs: 2000 })] }) });
   await poll();
-  assert.deepEqual(readinessLines()[0].demand.overlap, [{ kind: "control", route: `GET ${path}`, open: 2 }]);
+  assert.deepEqual(readinessLines()[0].demand.overlap, [{ kind: "control", route: `POST ${path}`, open: 2 }]);
 });
 
 test("the readiness line names no overlap of the page's log posts and counts only the requests the forecast read", async t => {
@@ -379,3 +380,45 @@ test("a seek answered after the clock stepped back is answered now, not in the f
   const stepped = await deliveryOfFirstFragment(t, { seekedMs: 0, backMs: 1000 });
   assert.equal(stepped, now);
 });
+
+const PROGRESS_PATH = `/api/transcode-sessions/${SESSION_ID}/progress?generation=1`;
+
+/** The fragment's request and an open progress poll the proxy has not yet answered, no closed request in the report. */
+const withProgressPoll = attempt => demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
+  open: [request(segmentPath(SESSION_ID, 0), { attempt }), request(PROGRESS_PATH, { attempt, link: "control" })] });
+
+test("a viewer keeps the size of the latest progress answer noted for it, and ignores a size that is not a count of bytes",
+  async t => {
+    const { viewer, manager } = scenario(t, { demand: released(1) });
+    assert.equal(viewer.progressAnswerBytes(), null);
+    manager.viewerRequests.noteProgressAnswer("viewer", 37_309);
+    assert.equal(viewer.progressAnswerBytes(), 37_309);
+    manager.viewerRequests.noteProgressAnswer("viewer", 37_410);
+    assert.equal(viewer.progressAnswerBytes(), 37_410, "the next answer replaces it");
+    for (const bad of [-1, Number.NaN, 1.5, Number.POSITIVE_INFINITY, "7", null, undefined]) {
+      manager.viewerRequests.noteProgressAnswer("viewer", bad);
+      assert.equal(viewer.progressAnswerBytes(), 37_410, String(bad));
+    }
+    manager.viewerRequests.noteProgressAnswer("viewer", 0);
+    assert.equal(viewer.progressAnswerBytes(), 0, "an answer of no bytes is a size");
+  });
+
+test("a size noted for a consumer the proxy does not hold is ignored, and does not reach another viewer",
+  async t => {
+    const { viewer, manager } = scenario(t, { demand: released(1) });
+    for (const consumer of ["nobody", ""]) manager.viewerRequests.noteProgressAnswer(consumer, 500);
+    assert.equal(viewer.progressAnswerBytes(), null);
+  });
+
+test("an open progress poll the proxy has not answered yet is unavailable, and sized by the answer once the route has written one",
+  async t => {
+    const { viewer, poll, readinessLines } = scenario(t, { demand: withProgressPoll(1) });
+    const before = await poll();
+    assert.equal(before.reason, "competing-demand-size-unavailable");
+    assert.equal(before.unavailableDemand.kind, "control");
+    viewer.report(viewerReport(2, withProgressPoll(2)));
+    const after = await poll();
+    assert.notEqual(after.reason, "competing-demand-size-unavailable", "the first answer's size is known");
+    assert.equal(readinessLines().length, 2);
+    assert.equal(readinessLines()[1].demand.jobs.released, 2, "the fragment's request and the poll, both released");
+  });

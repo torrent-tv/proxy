@@ -56,7 +56,7 @@ function classOf(rules, notation) {
 }
 
 /**
- * A page report that states what the film's start needs, as the page sends it in the field: the fragment's own request, a net report
+ * A page report that states what the film's start needs, as the page sends it in the field: the fragment's own request, a release
  * and a log post open, and finished requests of each of them, so that every leaf of the demand exists, the entries of the page's own
  * `other` requests and of the closed requests nothing is sized from included (the forecast's input holds none of those).
  */
@@ -66,12 +66,13 @@ function reportWithClosedRequest(scene, revision, { fragmentBytes = 1_000 } = {}
     releasedAgeMs: 900, receivedBytes: id === 0 ? fragmentBytes : 2_000, ...extra });
   const post = (route, attempt, extra) => ({ id: `POST ${route} #${attempt}`, path: route, method: "POST", link: "control", attempt,
     releasedAgeMs: 400, receivedBytes: 0, ...extra });
-  const netReport = `/api/transcode-sessions/${scene.session.id}/net-report`;
+  // A release is a control request the proxy does not size itself, so its closed twin is in the forecast's input.
+  const release = `/api/transcode-sessions/${scene.session.id}/release`;
   scene.report({ capture: { revision, at: scene.capturedAt }, requestDemand: { available: true, epoch: String(performance.timeOrigin),
     snapshotAt: performance.timeOrigin + performance.now(), forwardLimitSeconds: 30,
     streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 900 }, audio: null },
-    open: [entry(0), post(netReport, 2), post("/api/client-logs", 2)],
-    closed: [entry(1, { outcome: "completed", closedAgeMs: 300 }), post(netReport, 1, { outcome: "completed", closedAgeMs: 200 }),
+    open: [entry(0), post(release, 2), post("/api/client-logs", 2)],
+    closed: [entry(1, { outcome: "completed", closedAgeMs: 300 }), post(release, 1, { outcome: "completed", closedAgeMs: 200 }),
       post("/api/client-logs", 1, { outcome: "completed", closedAgeMs: 250 })],
     cut: { open: 0, closed: 0, identity: false } } });
 }
@@ -117,6 +118,7 @@ const DESIGN = [
   ["requestDemand.capture.epoch", "mark"],
   ["requestDemand.capture.generation", "mark"],
   ["requestDemand.capture", "any"],
+  ["requestDemand.controlAnswerBytes", "progress"],
   ["requestDemand.report.snapshotAt", "not-read"],
   ["requestDemand.report.cut.closed", "not-read"],
   ["requestDemand.report.open[].attempt", "not-read"],
@@ -339,13 +341,28 @@ test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends
     }
   });
 
-test("the real input holds the fragment's request, the net report and its one twin, and no log post and no unread closed request: the shape the rules are checked on",
+test("the size of the proxy's latest progress answer is noise of class progress: changed alone it ends no kept result",
+  async t => {
+    const { NOISE_RULES, forecastMarks, stillTrue } = await stored();
+    const rule = NOISE_RULES.find(entry => entry.leaf === "requestDemand.controlAnswerBytes");
+    assert.ok(rule, "the table has the entry requestDemand.controlAnswerBytes");
+    assert.equal(rule.class, "progress");
+    assert.match(rule.anchor, /progress/);
+    const { input } = await realRuns(t);
+    const withAnswer = bytes => ({ ...input, requestDemand: { ...input.requestDemand, controlAnswerBytes: { progress: bytes } } });
+    const kept = { beganAt: 0, marks: forecastMarks(withAnswer(null)), predicted: { delaySeconds: 1_000 } };
+    for (const bytes of [null, 37_309, 37_310, 0]) {
+      assert.equal(stillTrue(kept, forecastMarks(withAnswer(bytes)), 1).ok, true, `an input that differs only in a progress answer of ${bytes}`);
+    }
+  });
+
+test("the real input holds the fragment's request, the release and its one twin, and no log post and no unread closed request: the shape the rules are checked on",
   AC9, async t => {
     const { input, scene } = await realRuns(t);
     const { open, closed } = input.requestDemand.report;
     assert.deepEqual(open.map(request => request.path), [`/transcode/${scene.session.id}/segment-00000.mp4`,
-      `/api/transcode-sessions/${scene.session.id}/net-report`]);
-    assert.deepEqual(closed.map(request => request.id), [`POST /api/transcode-sessions/${scene.session.id}/net-report #1`]);
+      `/api/transcode-sessions/${scene.session.id}/release`]);
+    assert.deepEqual(closed.map(request => request.id), [`POST /api/transcode-sessions/${scene.session.id}/release #1`]);
   });
 
 test("a leaf of an entry of the page's report that no rule names is a mark, and so is a leaf of its cut", async t => {

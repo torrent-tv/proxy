@@ -274,8 +274,8 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
 `unmodeled`, `tail`, and
 - `report`: `{ open, closed, cut: { open, closed, identity } }`, the sizes of the page's lists as the forecast read
   them (`forecastReportOf`: without the page's own `other` requests, such as its `POST /api/client-logs`, and with, of
-  the closed requests, only the newest completed twin of each open `control` request and of each open `media` request
-  of a session that is no output) and what the page cut from them. The `request demand ... opened/closed` lines of
+  the closed requests, only the newest completed twin of each open `control` request of a route the proxy does not
+  size itself (`release`, `warm`) and of each open `media` request of a session that is no output) and what the page cut from them. The `request demand ... opened/closed` lines of
   `Viewer` still log every request the page reported. A cut of `closed` leaves the forecast valid; a cut of `open` or of
   the identity map makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
   and `cut`, or `identity-cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
@@ -298,7 +298,8 @@ name different fragments); with detail `loader-fragment-unknown` it names the `s
 does not list or the forecast does not place (behind the near window); with detail `loader-ahead-of-page` it names
 the first `segment` the loader has passed that is still ahead of the position and that none of the page's ranges
 overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` is said for an open `control`, `media`, `init`, `playlist` or `probe` request whose size
-cannot be had, never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
+cannot be had (of the control routes, `release`, `warm` and `progress` before the proxy's first progress answer to the viewer;
+`seek`, `net-report` and `fragment-far` are sized by the proxy), never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
 written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes; a change of the page's
 `other` requests alone does not rewrite it, a `control` request coming or going does.
 

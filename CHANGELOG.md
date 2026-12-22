@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.56
+
+### Patch Changes
+
+- The playback start forecast no longer says the measurements are unavailable after a seek or a progress read: the proxy sizes its own answers instead of asking the page for them.
+
 ## 2.108.55
 
 ### Patch Changes

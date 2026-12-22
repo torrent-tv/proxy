@@ -12,6 +12,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { readFileSync } from "node:fs";
+import { fastifyReply } from "./support/fastify-reply.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
 
@@ -83,9 +84,10 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
         validity: "valid", unknownReason: null } } };
   };
 
-  let progress;
+  const reply = fastifyReply();
   await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query: { consumer: "viewer" } },
-    { send(value) { progress = value; return value; }, code() { return this; } }, manager);
+    reply, manager);
+  const progress = reply.body;
   if (capture) capture.progress = progress;
   const readiness = progress.playbackReadiness;
   return {

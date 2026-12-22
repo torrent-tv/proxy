@@ -664,6 +664,9 @@ export class ViewerRequests {
     // The generation being left is not dropped: a request already in flight is
     // still answered by the output it was made against — see the two deadlines
     // in `Assignments.js`.
+    //
+    // Its time is when this seek was answered: the release of a stream the page
+    // stopped for it (torrent-tv/meta#239).
     viewer.assignments.statedGeneration(generation);
     this.#beginSeekWait(named, consumerId, generation);
     this.#host.outputs.touch(named);
@@ -1362,6 +1365,7 @@ export class ViewerRequests {
       audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
       segmentFormat: output.segmentFormat
     }));
+    const seekAnsweredAt = viewer?.assignments?.seekAnsweredAt(generation) ?? null;
     const input = {
       now,
       positionSeconds,
@@ -1384,6 +1388,9 @@ export class ViewerRequests {
             : { available: false, reason: "no-report" }, demandOutputs),
         receivedAtAgeMs: Number.isFinite(viewerReading?.requestDemandReceivedAt)
           ? Math.max(0, now - viewerReading.requestDemandReceivedAt) : 0,
+        // How long ago this proxy answered the `/seek` of the viewer's current generation: the release of a stream
+        // the page stopped for it (torrent-tv/meta#239). Null when it answered none of this generation.
+        seekAnsweredAgeMs: seekAnsweredAt === null ? null : Math.max(0, now - seekAnsweredAt),
         outputs: demandOutputs.map((output, index) => ({
           ...output,
           initFacts: this.#initFactsOf(outputs[index]),

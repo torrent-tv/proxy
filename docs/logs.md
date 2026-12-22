@@ -280,7 +280,9 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
   the identity map makes it unavailable (`request-demand-invalid`, `unavailableDemand.detail` `open-cut` with `entries`
   and `cut`, or `identity-cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
   told, is `request-demand-invalid`, `unavailableDemand.detail` `other-in-report`, with its `id`; two open `other` requests of one route answer `open-route-twice`, which is checked first.
-- `required`: one row per track, `{ track, index, source, state, sn, heldTestIndex, heldShortBySeconds }`. `index` is the
+- `required`: one row per track, `{ track, index, source, state, sn, stoppedFor, heldTestIndex, heldShortBySeconds }`
+  (`stoppedFor` only on a stream the page stopped for a seek, `seek-restatement`, released at the proxy's `/seek`
+  answer). `index` is the
   fragment taken as the stream's next (null when the page holds the rest); `source` is `page` when the page's loader
   named it (the open media request's index, else the `sn` of a `FRAG_LOADING`, `PARSING` or `PARSED` stream) and
   `held-test` when the forecast's own test did because the page named none; `state` and `sn` are the page's stream as

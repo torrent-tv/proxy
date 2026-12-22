@@ -801,6 +801,7 @@ export function predictPlaybackReadiness(input = {}) {
     report: input.requestDemand?.report,
     capture: input.requestDemand?.capture,
     receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
+    seekAnsweredAgeMs: input.requestDemand?.seekAnsweredAgeMs ?? null,
     generation: input.requestDemand?.capture?.generation ?? null,
     positionSeconds: finiteNonNegative(input.positionSeconds),
     tracks: trackState.map((state, trackIndex) => {
@@ -832,8 +833,9 @@ export function predictPlaybackReadiness(input = {}) {
   const required = trackState.map((state, trackIndex) => {
     const loader = loaded[trackIndex].loader;
     const heldTestIndex = heldTestPieces[trackIndex]?.index ?? null;
+    const stoppedFor = demand.streams.find(fact => fact.track === (state.track.id ?? trackIndex))?.stoppedFor;
     return { track: state.track.id ?? trackIndex, index: loader.index, source: loader.source, state: loader.state,
-      sn: loader.sn, heldTestIndex,
+      sn: loader.sn, ...(stoppedFor ? { stoppedFor } : {}), heldTestIndex,
       heldShortBySeconds: loader.source === "page" && heldTestIndex !== null && heldTestIndex < loader.index
         ? heldTestShortBy[trackIndex] : null };
   });

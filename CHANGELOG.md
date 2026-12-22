@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.54
+
+### Patch Changes
+
+- After a seek, the start-up forecast counts the stream the page stopped for that seek as released when the proxy answered the seek, so the page keeps showing a start time while it waits.
+
 ## 2.108.53
 
 ### Patch Changes

@@ -524,6 +524,26 @@ test("every leaf of the input is a mark, except the noise of the read rule: a ch
     assert.deepEqual(extra, [], "noise leaves that are compared: a kept result would end on every request");
   });
 
+// The proxy's answer to the viewer's latest seek is an event the generation identifies, and its age grows with the clock; what the
+// page stopped a stream for is a fact of the viewing (torrent-tv/meta#239).
+const seekingInput = (seekAnsweredAgeMs, stoppedFor) => {
+  const input = forecastInput();
+  input.requestDemand.seekAnsweredAgeMs = seekAnsweredAgeMs;
+  input.requestDemand.report.streams.video = { state: "STOPPED", sn: null, releasedAgeMs: null, stoppedFor };
+  return input;
+};
+
+test("the age of the proxy's seek answer is noise: it grows with the clock and ends no kept result", async () => {
+  const { forecastMarks } = await stored();
+  assert.ok(isDeepStrictEqual(forecastMarks(seekingInput(200, "seek-restatement")), forecastMarks(seekingInput(5_200, "seek-restatement"))),
+    "a seek answered 5 s earlier is the same seek");
+});
+
+test("what the page stopped a stream for is a mark: a stream that stops for another reason ends a kept result", async () => {
+  const { forecastMarks } = await stored();
+  assert.ok(!isDeepStrictEqual(forecastMarks(seekingInput(200, "seek-restatement")), forecastMarks(seekingInput(200, undefined))));
+});
+
 test("a piece that gains or loses its arrival time is a mark; a piece whose arrival time moves is not", async () => {
   const { forecastMarks } = await stored();
   const base = forecastMarks(forecastInput());

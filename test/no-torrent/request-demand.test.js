@@ -807,3 +807,119 @@ test("jobs released at the same time keep the order they are given, and a job wi
       linkJob("gated", { kind: "gated" }), linkJob("late", { kind: "released", at: 0.5 })]);
     assert.deepEqual(ordered.map(job => job.id), ["early", "b", "a", "late", "now", "gated"]);
   });
+
+// A stream the page stopped for a seek (torrent-tv/meta#239, field 2026-12-22): its page calls `stopLoad()`, awaits the
+// proxy's `/seek` answer and calls `startLoad()`, so its reports carry the new generation and `STOPPED` meanwhile. The
+// proxy released nothing for `STOPPED`; now the page states why, and the proxy states when it answered.
+const SEEK = "seek-restatement";
+const seekStopped = (over = {}) => ({ ...stream("STOPPED"), stoppedFor: SEEK, ...over });
+
+/** As `demandOf`, with the age of the proxy's answer to the viewer's latest `/seek` and of the report. */
+async function demandAfterSeek(report, { seekAnsweredAgeMs, receivedAtAgeMs = 0, tracks = [trackOf("video", VIDEO)] } = {}) {
+  const { demandJobsOf } = await loadDemand();
+  return demandJobsOf({ report, capture: { ...CAPTURE, generation: 0 }, tracks, positionSeconds: 0, generation: 0,
+    now: 0, receivedAtAgeMs, ...(seekAnsweredAgeMs === undefined ? {} : { seekAnsweredAgeMs }) });
+}
+
+test("a stream stopped for a seek is released when the proxy answered the seek, 0.2 s ago", async () => {
+  const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }), { seekAnsweredAgeMs: 200 });
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(mediaJobs(demand).map(job => job.release), [{ kind: "released", at: -0.2 }]);
+});
+
+test("the stream's fact in the demand carries what the page stopped it for", async () => {
+  const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }), { seekAnsweredAgeMs: 200 });
+  assert.equal(demand.unavailable, null);
+  assert.equal(demand.streams[0].stoppedFor, SEEK);
+  assert.equal(demand.streams[0].state, "STOPPED");
+  assert.equal(demand.streams[0].sn, null);
+});
+
+test("the age of the seek answer is of the forecast, so the age of the page's report is not added to it", async () => {
+  const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }),
+    { seekAnsweredAgeMs: 200, receivedAtAgeMs: 300 });
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(mediaJobs(demand).map(job => job.release), [{ kind: "released", at: -0.2 }]);
+});
+
+test("a stream stopped for a seek asks for the fragment the page does not hold, as an idle stream does", async () => {
+  const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }),
+    { seekAnsweredAgeMs: 200, tracks: [trackOf("video", VIDEO, { clientRanges: [{ start: 0, end: 10 }] })] });
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(mediaJobs(demand).map(job => job.segment), [1]);
+  assert.equal(demand.streams[0].required, 1);
+});
+
+test("a stream stopped for a seek is not held back by the forward limit: the page is about to ask", async () => {
+  // 30 s held ahead is the forward limit of the report: an idle stream would be gated, a restating one asks at once.
+  const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }),
+    { seekAnsweredAgeMs: 200, tracks: [trackOf("video", VIDEO, { clientRanges: [{ start: 0, end: 30 }] })] });
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(mediaJobs(demand).map(job => job.release), [{ kind: "released", at: -0.2 }]);
+});
+
+test("the soundtrack's stream stopped for a seek is released at the answer, beside a picture that is loading", async () => {
+  const demand = await demandAfterSeek(demandReport({
+    streams: { video: stream("FRAG_LOADING", 0, 1000), audio: seekStopped() },
+    open: [request(segmentPath(VIDEO, 0))] }),
+  { seekAnsweredAgeMs: 200, tracks: [trackOf("video", VIDEO), trackOf("audio", AUDIO)] });
+  assert.equal(demand.unavailable, null);
+  assert.deepEqual(mediaJobs(demand, "audio").map(job => job.release), [{ kind: "released", at: -0.2 }]);
+  assert.equal(demand.streams[1].stoppedFor, SEEK);
+  assert.equal(demand.streams[0].stoppedFor ?? null, null, "the picture was not stopped");
+});
+
+test("a stream stopped without a stated reason stays unavailable, whatever answer the proxy gave a seek", async () => {
+  const demand = await demandAfterSeek(demandReport({ streams: { video: stream("STOPPED") } }), { seekAnsweredAgeMs: 200 });
+  assert.equal(demand.unavailable.reason, "request-release-unavailable");
+  assert.deepEqual(mediaJobs(demand), []);
+});
+
+test("a stream stopped for a seek the proxy has no answer of is unavailable, naming the seek answer", async () => {
+  for (const seekAnsweredAgeMs of [null, undefined]) {
+    const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }), { seekAnsweredAgeMs });
+    assert.equal(demand.unavailable?.reason, "request-release-unavailable", String(seekAnsweredAgeMs));
+    assert.equal(demand.unavailable?.detail, "seek-answer-unknown", String(seekAnsweredAgeMs));
+    assert.deepEqual(mediaJobs(demand), []);
+  }
+});
+
+test("the page's report keeps a seek restatement on a stopped stream", async () => {
+  const { requestDemandSnapshot } = await loadDemand();
+  const snapshot = requestDemandSnapshot(demandReport({ streams: { video: seekStopped(), audio: seekStopped() } }));
+  assert.equal(snapshot?.streams.video.stoppedFor, SEEK);
+  assert.equal(snapshot?.streams.audio.stoppedFor, SEEK);
+});
+
+test("a report whose stream states another reason to stop, or a seek restatement on a stream that is not stopped, is refused", async () => {
+  const { requestDemandSnapshot } = await loadDemand();
+  for (const bad of [
+    demandReport({ streams: { video: seekStopped({ stoppedFor: "error" }) } }),
+    demandReport({ streams: { video: seekStopped({ stoppedFor: 7 }) } }),
+    demandReport({ streams: { audio: seekStopped({ stoppedFor: "error" }) } }),
+    demandReport({ streams: { video: { ...stream("IDLE"), stoppedFor: SEEK } } }),
+    demandReport({ streams: { audio: { ...stream("FRAG_LOADING", 0, 1000), stoppedFor: SEEK } } })]) {
+    assert.equal(requestDemandSnapshot(bad), null, JSON.stringify(bad.streams));
+  }
+});
+
+test("a stopped stream without a stated reason is kept as before", async () => {
+  const { requestDemandSnapshot } = await loadDemand();
+  const snapshot = requestDemandSnapshot(demandReport({ streams: { video: stream("STOPPED") } }));
+  assert.equal(snapshot?.streams.video.state, "STOPPED");
+  assert.equal(snapshot?.streams.video.stoppedFor, undefined);
+});
+
+test("a report whose stopped stream states its reason as null is refused: the field is absent or it is the restatement", async () => {
+  const { requestDemandSnapshot } = await loadDemand();
+  assert.equal(requestDemandSnapshot(demandReport({ streams: { video: seekStopped({ stoppedFor: null }) } })), null);
+});
+
+test("an age of the seek answer that is not a finite number is no answer: unavailable, naming the seek answer", async () => {
+  for (const seekAnsweredAgeMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    const demand = await demandAfterSeek(demandReport({ streams: { video: seekStopped() } }), { seekAnsweredAgeMs });
+    assert.equal(demand.unavailable?.reason, "request-release-unavailable", String(seekAnsweredAgeMs));
+    assert.equal(demand.unavailable?.detail, "seek-answer-unknown", String(seekAnsweredAgeMs));
+    assert.deepEqual(mediaJobs(demand), []);
+  }
+});

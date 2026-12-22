@@ -19,6 +19,7 @@ import { handleApiTranscodeSessionNetReportPost } from "../../../routes/api/tran
 import { outputSpec } from "../helpers/output-spec.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "../helpers/manager.js";
 import { outputOn } from "../helpers/output.js";
+import { fastifyReply } from "./fastify-reply.js";
 import { priceByProjection } from "./viewer-forecast.js";
 
 export const SESSION_ID = "aaaaaaaabbbbcccc";
@@ -194,14 +195,12 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
       return manager.viewerRequests.getSessionProgress(session.id, consumerId,
         generation === undefined ? Number.NaN : generation);
     },
-    /** One progress request, through the route; resolves to what the route sent and its status. */
+    /** One progress request, through the route; resolves to what the route sent, its status and the length of its body in bytes. */
     async route(consumerId = "viewer", generation = undefined) {
-      let body;
-      let status = 200;
+      const reply = fastifyReply();
       await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id },
-        query: { consumer: consumerId, ...(generation === undefined ? {} : { generation }) } },
-      { send(value) { body = value; return value; }, code(value) { status = value; return this; } }, manager);
-      return { status, body };
+        query: { consumer: consumerId, ...(generation === undefined ? {} : { generation }) } }, reply, manager);
+      return { status: reply.status, body: reply.body, bytes: reply.bytes };
     },
     /** A report through the route the page posts it to, as the proxy takes it in; resolves to the status. */
     async netReport(fields = {}) {

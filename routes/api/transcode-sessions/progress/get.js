@@ -43,5 +43,9 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
     snapshotAtProxyMs: progress.playbackReadiness?.snapshotAtProxyMs ?? null,
     responsePreparedAtProxyMs
   };
-  return reply.send(progress);
+  // Serialized here so that the size noted is the size of the body written (torrent-tv/meta#239).
+  const body = JSON.stringify(progress);
+  reply.type("application/json; charset=utf-8");
+  viewerRequests.noteProgressAnswer(consumerId, Buffer.byteLength(body));
+  return reply.send(body);
 }

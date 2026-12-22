@@ -22,6 +22,11 @@ const FOREIGN = "ffffeeeedddd0000";
 
 const NET_REPORT = `/api/transcode-sessions/${VIDEO}/net-report`;
 const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress?generation=1`;
+/** The control routes the proxy does not size itself: `release` answers `{ ok: true }`, and the warm route is no session route. */
+const RELEASE = `/api/transcode-sessions/${VIDEO}/release`;
+const WARM = `/transcode/${VIDEO}/warm`;
+const SEEK = `/api/transcode-sessions/${VIDEO}/seek`;
+const FRAGMENT_FAR = `/api/transcode-sessions/${VIDEO}/fragment-far`;
 
 /** A closed request, completed unless said otherwise. */
 const done = (path, { method = "GET", attempt = 1, receivedBytes = 10, closedAgeMs = 1000, outcome = "completed" } = {}) =>
@@ -144,43 +149,70 @@ test("a media request of an output is sized from the proxy's own facts: its clos
   });
 
 test("a control route with three completed twins keeps the newest, and a cancelled request newer than it is not taken", async () => {
-    const twins = [done(NET_REPORT, { method: "POST", attempt: 1, receivedBytes: 5, closedAgeMs: 9000 }),
-      done(NET_REPORT, { method: "POST", attempt: 2, receivedBytes: 10, closedAgeMs: 2000 }),
-      done(NET_REPORT, { method: "POST", attempt: 3, receivedBytes: 7, closedAgeMs: 6000 })];
-    const cancelled = done(NET_REPORT, { method: "POST", attempt: 4, receivedBytes: 3, closedAgeMs: 100, outcome: "cancelled" });
-    const report = await cutOf(demandReport({ open: [request(NET_REPORT, { method: "POST", attempt: 5, link: "control" })],
+    const twins = [done(RELEASE, { method: "POST", attempt: 1, receivedBytes: 5, closedAgeMs: 9000 }),
+      done(RELEASE, { method: "POST", attempt: 2, receivedBytes: 10, closedAgeMs: 2000 }),
+      done(RELEASE, { method: "POST", attempt: 3, receivedBytes: 7, closedAgeMs: 6000 })];
+    const cancelled = done(RELEASE, { method: "POST", attempt: 4, receivedBytes: 3, closedAgeMs: 100, outcome: "cancelled" });
+    const report = await cutOf(demandReport({ open: [request(RELEASE, { method: "POST", attempt: 5, link: "control" })],
       closed: [twins[0], twins[1], twins[2], cancelled] }));
     assert.deepEqual(closedIds(report), [twins[1].id]);
   });
 
 test("the twin of a control route is the one of its method and path, a query aside, of kind control", async () => {
-    const same = done(`${PROGRESS}&x=1`, { attempt: 1, closedAgeMs: 500 });
-    const otherMethod = done(PROGRESS, { method: "POST", attempt: 2, closedAgeMs: 100 });
-    const otherRoute = done(`/api/transcode-sessions/${VIDEO}/seek`, { attempt: 3, closedAgeMs: 50 });
-    const report = await cutOf(demandReport({ open: [request(PROGRESS, { attempt: 9, link: "control" })],
+    const same = done(`${RELEASE}?x=1`, { method: "POST", attempt: 1, closedAgeMs: 500 });
+    const otherMethod = done(RELEASE, { method: "GET", attempt: 2, closedAgeMs: 100 });
+    const otherRoute = done(SEEK, { method: "POST", attempt: 3, closedAgeMs: 50 });
+    const report = await cutOf(demandReport({ open: [request(RELEASE, { method: "POST", attempt: 9, link: "control" })],
       closed: [same, otherMethod, otherRoute] }));
     assert.deepEqual(closedIds(report), [same.id]);
   });
 
-test("each open control request and each unsized media request keeps its own route's twin", async () => {
-  const net = done(NET_REPORT, { method: "POST", attempt: 1 });
-  const progress = done(PROGRESS, { attempt: 1 });
+test("each open control request of a route the proxy does not size and each unsized media request keeps its own route's twin", async () => {
+  const release = done(RELEASE, { method: "POST", attempt: 1 });
+  const warm = done(WARM, { attempt: 1 });
   const media = done(segmentPath(FOREIGN, 2), { attempt: 1 });
   const report = await cutOf(demandReport({
-    open: [request(NET_REPORT, { method: "POST", attempt: 2, link: "control" }), request(PROGRESS, { attempt: 2, link: "control" }),
+    open: [request(RELEASE, { method: "POST", attempt: 2, link: "control" }), request(WARM, { attempt: 2, link: "control" }),
       request(segmentPath(FOREIGN, 2), { attempt: 2 })],
-    closed: [done("/api/client-logs", { method: "POST" }), net, progress, media] }));
-  assert.deepEqual(closedIds(report), [net.id, progress.id, media.id], "in the page's order");
+    closed: [done("/api/client-logs", { method: "POST" }), release, warm, media] }));
+  assert.deepEqual(closedIds(report), [release.id, warm.id, media.id], "in the page's order");
 });
+
+test("a closed request of a route the proxy sizes itself is not in the forecast's report, whatever open request of that route stands: seek, net report, fragment-far and progress",
+  async () => {
+    const routes = [["seek", SEEK, "POST"], ["net-report", NET_REPORT, "POST"], ["fragment-far", FRAGMENT_FAR, "POST"],
+      ["progress", PROGRESS, "GET"]];
+    for (const [name, path, method] of routes) {
+      const open = request(path, { method, attempt: 2, link: "control" });
+      const report = await cutOf(demandReport({ open: [open, request(segmentPath(VIDEO, 0))],
+        closed: [done(path, { method, attempt: 1, receivedBytes: 900 })] }));
+      assert.deepEqual(closedIds(report), [], name);
+      assert.deepEqual(report.open, [open, request(segmentPath(VIDEO, 0))], `${name}: the open request stays, as the forecast's job`);
+    }
+  });
+
+test("all four routes the proxy sizes itself open at once keep no closed request, and a release and a warm request open beside them keep theirs",
+  async () => {
+    const release = done(RELEASE, { method: "POST", attempt: 1 });
+    const warm = done(WARM, { attempt: 1 });
+    const report = await cutOf(demandReport({
+      open: [request(SEEK, { method: "POST", attempt: 2, link: "control" }),
+        request(NET_REPORT, { method: "POST", attempt: 2, link: "control" }),
+        request(FRAGMENT_FAR, { method: "POST", attempt: 2, link: "control" }), request(PROGRESS, { attempt: 2, link: "control" }),
+        request(RELEASE, { method: "POST", attempt: 2, link: "control" }), request(WARM, { attempt: 2, link: "control" })],
+      closed: [done(SEEK, { method: "POST" }), done(NET_REPORT, { method: "POST" }), done(FRAGMENT_FAR, { method: "POST" }),
+        done(PROGRESS), release, warm] }));
+    assert.deepEqual(closedIds(report), [release.id, warm.id]);
+  });
 
 test("the twin the report keeps is the one the forecast's sizing takes: the job's size is the same with and without the cut", async () => {
     const { demandJobsOf } = await loadDemand();
-    const control = request(NET_REPORT, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
+    const control = request(RELEASE, { method: "POST", attempt: 5, link: "control", releasedAgeMs: 1200 });
     const raw = demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [control, request(segmentPath(VIDEO, 0))],
-      closed: [done(NET_REPORT, { method: "POST", attempt: 1, receivedBytes: 5, closedAgeMs: 9000 }),
-        done(NET_REPORT, { method: "POST", attempt: 2, receivedBytes: 10, closedAgeMs: 2000 }),
-        done(NET_REPORT, { method: "POST", attempt: 4, receivedBytes: 3, closedAgeMs: 100, outcome: "cancelled" }),
+      closed: [done(RELEASE, { method: "POST", attempt: 1, receivedBytes: 5, closedAgeMs: 9000 }),
+        done(RELEASE, { method: "POST", attempt: 2, receivedBytes: 10, closedAgeMs: 2000 }),
+        done(RELEASE, { method: "POST", attempt: 4, receivedBytes: 3, closedAgeMs: 100, outcome: "cancelled" }),
         done("/api/client-logs", { method: "POST", receivedBytes: 99 })] });
     const track = { id: "video", outputIndex: 0, sessionId: VIDEO, initFacts: { alternative: "retained", bytes: 100, readyAtSeconds: 0 },
       playlistBytes: 0, segmentSizesBytes: new Map([[0, 10]]), segments: [{ index: 0, startSeconds: 0, endSeconds: 10 }], clientRanges: [] };

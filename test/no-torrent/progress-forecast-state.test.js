@@ -915,6 +915,8 @@ test("a kept result that served nothing says so when a mark ends it: one line wi
 const LOG_ROUTE = "/api/client-logs";
 const segmentOf = (scene, index) => `/transcode/${scene.session.id}/segment-${String(index).padStart(5, "0")}.mp4`;
 const netReportRoute = scene => `/api/transcode-sessions/${scene.session.id}/net-report`;
+/** The control route the proxy does not size itself: its answer is `{ ok: true }`, so its size is read from a closed twin. */
+const releaseRoute = scene => `/api/transcode-sessions/${scene.session.id}/release`;
 const progressRoute = scene => `/api/transcode-sessions/${scene.session.id}/progress?generation=0`;
 
 /** An open request as the page's ledger reports it. */
@@ -927,6 +929,7 @@ const closedRequest = (method, path, attempt, { link = "control", outcome = "com
 
 const logPost = (attempt, over) => openRequest("POST", LOG_ROUTE, attempt, over);
 const netReportPost = (scene, attempt, over) => openRequest("POST", netReportRoute(scene), attempt, over);
+const releasePost = (scene, attempt, over) => openRequest("POST", releaseRoute(scene), attempt, over);
 
 /**
  * The finished requests of the field run (`proxy-window.log`, the consumer's 9 requests in 31 s: the closed list grew from 10 to 39):
@@ -1010,12 +1013,13 @@ test("the same waiting viewer asked with the report of a field run and with a re
 
 test("the input of the forecast holds no request of the page's own log posts, and the recording shows the forecast reads the report of that shape", async t => {
     const { scene, calls, predict } = capturedScene(t);
-    pageReport(scene, { open: [logPost(40), netReportPost(scene, 41), logPost(42)], closed: fieldClosed(scene) });
+    pageReport(scene, { open: [logPost(40), releasePost(scene, 41), logPost(42)],
+      closed: [...fieldClosed(scene), closedRequest("POST", releaseRoute(scene), 1)] });
     await scene.ask();
     const { report } = calls[0].requestDemand;
-    assert.deepEqual(report.open.map(request => request.path), [segmentOf(scene, 0), netReportRoute(scene)],
-      "the first fragment and the net report: the log posts are out, in the page's order");
-    assert.deepEqual(report.closed.map(request => request.path), [netReportRoute(scene)], "the one completed twin the net report is sized from");
+    assert.deepEqual(report.open.map(request => request.path), [segmentOf(scene, 0), releaseRoute(scene)],
+      "the first fragment and the release: the log posts are out, in the page's order");
+    assert.deepEqual(report.closed.map(request => request.path), [releaseRoute(scene)], "the one completed twin the release is sized from");
     assert.deepEqual(report.cut, { open: 0, closed: 0, identity: false });
     const reads = new Set();
     predict(recording(copyOf(calls[0]), reads));
@@ -1098,35 +1102,52 @@ for (const [kind, finished] of CLOSED_KINDS) {
   });
 }
 
-test("a closed request of another route added while a net report is open is served: only the open request's own twin is read", async t => {
-    const twin = scene => closedRequest("POST", netReportRoute(scene), 1);
-    const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 2)], closed: [twin(first)] }));
-    const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 2)],
+test("a closed request of another route added while a release is open is served: only the open request's own twin is read", async t => {
+    const twin = scene => closedRequest("POST", releaseRoute(scene), 1);
+    const scene = await keptWith(t, first => pageReport(first, { open: [releasePost(first, 2)], closed: [twin(first)] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [releasePost(scene, 2)],
       closed: [twin(scene), closedRequest("GET", progressRoute(scene), 1, { closedAgeMs: 100 }), closedRequest("POST", LOG_ROUTE, 1, { closedAgeMs: 50 })] }));
     assert.ok(answer.playbackReadiness.stored, "served");
     assert.equal(scene.forecasts.length, 1);
   });
 
-test("the newest completed twin of an open net report replaced by a newer one ends the kept result, and the line names the closed list", async t => {
-    const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 5)],
-      closed: [closedRequest("POST", netReportRoute(first), 1, { closedAgeMs: 2_000 })] }));
-    const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 5)],
-      closed: [closedRequest("POST", netReportRoute(scene), 1, { closedAgeMs: 2_000 }),
-        closedRequest("POST", netReportRoute(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
+test("the newest completed twin of an open release replaced by a newer one ends the kept result, and the line names the closed list", async t => {
+    const scene = await keptWith(t, first => pageReport(first, { open: [releasePost(first, 5)],
+      closed: [closedRequest("POST", releaseRoute(first), 1, { closedAgeMs: 2_000 })] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [releasePost(scene, 5)],
+      closed: [closedRequest("POST", releaseRoute(scene), 1, { closedAgeMs: 2_000 }),
+        closedRequest("POST", releaseRoute(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
     assert.equal(scene.forecasts.length, 2, "the request calls the forecast");
     assert.equal(answer.playbackReadiness.stored, undefined);
     assert.equal(endedBy(scene, CLOSED_LIST, "0").length, 1, forecastLines(scene));
   });
 
-test("an older completed twin of an open net report added does not end the kept result: the forecast takes the newest", async t => {
-  const scene = await keptWith(t, first => pageReport(first, { open: [netReportPost(first, 5)],
-    closed: [closedRequest("POST", netReportRoute(first), 2, { closedAgeMs: 100 })] }));
-  const answer = await askAfter(scene, () => pageReport(scene, { open: [netReportPost(scene, 5)],
-    closed: [closedRequest("POST", netReportRoute(scene), 2, { closedAgeMs: 100 }),
-      closedRequest("POST", netReportRoute(scene), 1, { closedAgeMs: 9_000 })] }));
+test("an older completed twin of an open release added does not end the kept result: the forecast takes the newest", async t => {
+  const scene = await keptWith(t, first => pageReport(first, { open: [releasePost(first, 5)],
+    closed: [closedRequest("POST", releaseRoute(first), 2, { closedAgeMs: 100 })] }));
+  const answer = await askAfter(scene, () => pageReport(scene, { open: [releasePost(scene, 5)],
+    closed: [closedRequest("POST", releaseRoute(scene), 2, { closedAgeMs: 100 }),
+      closedRequest("POST", releaseRoute(scene), 1, { closedAgeMs: 9_000 })] }));
   assert.ok(answer.playbackReadiness.stored, "served");
   assert.equal(scene.forecasts.length, 1);
 });
+
+test("a completed net report, seek or fragment-far request replaced by a newer one while one is open ends no kept result: the proxy sizes them, no twin is read",
+  async t => {
+    const routeNamed = name => scene => `/api/transcode-sessions/${scene.session.id}/${name}`;
+    const routes = [["POST", netReportRoute], ["POST", routeNamed("seek")], ["POST", routeNamed("fragment-far")]];
+    for (const [method, routeOf] of routes) {
+      const open = scene => openRequest(method, routeOf(scene), 5);
+      const scene = await keptWith(t, first => pageReport(first, { open: [open(first)],
+        closed: [closedRequest(method, routeOf(first), 1, { closedAgeMs: 2_000 })] }), { speed: 0.5 });
+      const answer = await askAfter(scene, () => pageReport(scene, { open: [open(scene)],
+        closed: [closedRequest(method, routeOf(scene), 1, { closedAgeMs: 2_000 }),
+          closedRequest(method, routeOf(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
+      assert.ok(answer.playbackReadiness.stored, `${routeOf(scene)}: served`);
+      assert.equal(scene.forecasts.length, 1, routeOf(scene));
+      assert.deepEqual(endedLines(scene), [], routeOf(scene));
+    }
+  });
 
 test("a completed closed twin of an open media request of a session that is no output, added, ends the kept result and the line names the closed list", async t => {
     const path = "/transcode/ffffeeeedddd0000/segment-00001.mp4";
@@ -1139,12 +1160,12 @@ test("a completed closed twin of an open media request of a session that is no o
     assert.equal(endedBy(scene, CLOSED_LIST, "0").length, 1, forecastLines(scene));
   });
 
-test("an open net report with no completed twin is unavailable as competing-demand-size-unavailable, with the cut and without it",
+test("an open release with no completed twin is unavailable as competing-demand-size-unavailable, with the cut and without it",
   async t => {
     const answers = [];
     for (const closedCut of [0, 26]) {
       const scene = waitingViewerScene(t);
-      pageReport(scene, { open: [logPost(5), netReportPost(scene, 6)], closed: [closedRequest("POST", LOG_ROUTE, 1), closedRequest("GET", progressRoute(scene), 1)],
+      pageReport(scene, { open: [logPost(5), releasePost(scene, 6)], closed: [closedRequest("POST", LOG_ROUTE, 1), closedRequest("GET", progressRoute(scene), 1)],
         cut: { closed: closedCut } });
       answers.push((await scene.ask()).playbackReadiness);
     }
@@ -1154,7 +1175,7 @@ test("an open net report with no completed twin is unavailable as competing-dema
     }
     assert.equal(answers[0].unavailableDemand.closedCut, undefined, "nothing cut: no cut named");
     assert.equal(answers[1].unavailableDemand.closedCut, 26, "the cut is named as before");
-    assert.equal(answers[0].unavailableDemand.id.startsWith("POST /api/transcode-sessions/"), true, "the net report is the request named, not the log post");
+    assert.equal(answers[0].unavailableDemand.id.startsWith("POST /api/transcode-sessions/"), true, "the release is the request named, not the log post");
   });
 
 // AC-9: validation, and the one leaf of the list cap.

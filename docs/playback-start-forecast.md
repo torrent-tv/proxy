@@ -121,8 +121,9 @@ production is served from its release. The jobs of one viewer share one link
 whichever channel they left on: the stream's init (readable when the proxy
 keeps it, when the run opens or when its first piece is made, and shared with
 its fragment rather than before it), the playlist a stream waits for, an open
-link probe or control request (sized by its path or by the newest completed
-request of its route, 0 bytes included). The page's own other requests (its log
+link probe or control request (sized by its path; a control request by the proxy's own
+answer: 0 bytes for `seek`, `net-report` and `fragment-far`, the size of the latest progress answer for `progress`,
+the newest completed request of its route, 0 bytes included, for the other control routes). The page's own other requests (its log
 posts, and any path the proxy's grammar names no kind for) are no demand of the
 link of the viewing: the forecast does not read them. The tail up to
 `position + forwardLimitSeconds` is chained per stream after that stream's last
@@ -182,9 +183,13 @@ could have taken from it (`competing-demand-size-unavailable`, naming `closedCut
 The forecast reads the page's report through `forecastReportOf` of `request-demand.js`:
 without the open requests of kind `other` and, of the closed requests, only the newest
 completed twin (the same method, path without its query and kind) of each open `control`
-request and of each open `media` request of a session that is no output, the one twin
+request of a route the proxy does not size itself (`release`, and `/transcode/<id>/warm`)
+and of each open `media` request of a session that is no output, the one twin
 `demandJobsOf` sizes from (`newestCompletedTwin`); the report the viewer stored is
-unchanged. An open `other` request that reaches `demandJobsOf` uncut, or one whose kind
+unchanged. The proxy owns the answers to `seek`, `net-report` and `fragment-far` (204, no body: 0 bytes) and to
+`progress` (a JSON body whose size the progress route notes with `ViewerRequests.noteProgressAnswer`, kept by `Viewer`,
+read as `requestDemand.controlAnswerBytes.progress`; with no answer yet an open progress request is
+`competing-demand-size-unavailable`), so an open request of those routes is sized by the proxy, not by a closed twin. An open `other` request that reaches `demandJobsOf` uncut, or one whose kind
 cannot be told, makes the capture invalid (`request-demand-invalid`, detail
 `other-in-report`; two open `other` requests of one route answer `open-route-twice`, checked first). Identical open requests of a control or probe route are separate jobs,
 named in `demand.overlap`. What the page did

@@ -240,6 +240,9 @@ export class Viewer {
   /** Told when a report takes this viewer out of the waiting phase; passed in, as this layer imports nothing above itself. */
   #onLeftWaiting;
 
+  /** The size in bytes of the latest progress answer the proxy wrote to this viewer; null before the first. */
+  #progressAnswerBytes = null;
+
   /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
@@ -912,6 +915,24 @@ export class Viewer {
    */
   linkReading() {
     return this.netReport;
+  }
+
+  /**
+   * Keep the size of the progress answer the proxy has just written to this viewer: the forecast sizes an open progress
+   * request by it, as the proxy owns the answer (torrent-tv/meta#239). A value that is not a count of bytes is ignored.
+   *
+   * @param {number} bytes
+   * @returns {void}
+   */
+  noteProgressAnswer(bytes) {
+    if (Number.isSafeInteger(bytes) && bytes >= 0) this.#progressAnswerBytes = bytes;
+  }
+
+  /**
+   * @returns {number | null} The size in bytes of the latest progress answer written to this viewer, null before the first.
+   */
+  progressAnswerBytes() {
+    return this.#progressAnswerBytes;
   }
 
   /**

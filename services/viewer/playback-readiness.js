@@ -802,6 +802,7 @@ export function predictPlaybackReadiness(input = {}) {
     capture: input.requestDemand?.capture,
     receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
     seekAnsweredAgeMs: input.requestDemand?.seekAnsweredAgeMs ?? null,
+    controlAnswerBytes: input.requestDemand?.controlAnswerBytes ?? {},
     generation: input.requestDemand?.capture?.generation ?? null,
     positionSeconds: finiteNonNegative(input.positionSeconds),
     tracks: trackState.map((state, trackIndex) => {

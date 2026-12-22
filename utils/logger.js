@@ -18,6 +18,16 @@
  * assumes Home Assistant or any other host: the addon points it at `/data`,
  * which survives restarts and updates, and a bare npm or Docker run may point
  * it anywhere or leave it off.
+ *
+ * **What a line can be made to say.** The text of a message is not always the
+ * project's own: a torrent's file name is arbitrary bytes chosen by a
+ * stranger, and a viewer's request carries a decoded route parameter
+ * (`x%0a%1b%5b2J.m4s` arrives as `"x\n\u001b[2J.m4s"`). So no text of a
+ * caller can start a record or steer a terminal: control characters are
+ * written as visible escapes (`neutralise`), and every physical line of a
+ * message after the first starts with a marker (`framed`), so a line feed
+ * followed by `[proxy-client] [hh:mm:ss.mmm]` is one record that holds a
+ * continuation, never two records (torrent-tv/meta#239).
  */
 
 import { createWriteStream, renameSync, statSync } from "node:fs";
@@ -92,6 +102,55 @@ function ts() {
 }
 
 /**
+ * What the logger refuses to write as it is: control characters (C0, DEL, C1),
+ * line and paragraph separators, and the bidirectional controls, which
+ * reorder how a line reads. Tab and line feed are kept (below).
+ */
+const UNSAFE_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
+
+/**
+ * Write the characters of a text that could steer a terminal or end a record
+ * as visible escapes: `\xHH` up to U+00FF, `\u{H}` above it, upper-case
+ * hexadecimal. Tab stays, and so does line feed: messages are multi-line on
+ * purpose (stack traces, ffmpeg's stderr) and `framed` marks the lines after
+ * the first.
+ *
+ * Applying it to its own output changes nothing: the escapes hold none of the
+ * characters it looks for. A backslash is not escaped, so a name that holds
+ * the characters `\x1b` as text reads as an escaped ESC; the guard is the line
+ * framing and the terminal, and escaping every backslash would change every
+ * Windows path in the log.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function neutralise(text) {
+  return String(text).replace(UNSAFE_CHARACTER, (character) => {
+    if (character === "\t" || character === "\n") {
+      return character;
+    }
+    const code = character.codePointAt(0) ?? 0;
+    const hexadecimal = code.toString(16).toUpperCase();
+    return code <= 0xff ? `\\x${hexadecimal.padStart(2, "0")}` : `\\u{${hexadecimal}}`;
+  });
+}
+
+/** Starts every physical line of a message after the first. */
+const CONTINUATION = "| ";
+
+/**
+ * The record of a message: its prefix and time on the first line, and the
+ * marker on every line after it, so that only a line the logger began can start
+ * with the prefix.
+ *
+ * @param {string} message - Already through `neutralise`.
+ * @returns {string}
+ */
+function framed(message) {
+  return `${PREFIX} [${ts()}] ${message.replaceAll("\n", `\n${CONTINUATION}`)}`;
+}
+
+/**
  * Start writing every message to a file as well as the console.
  *
  * Appends: a restart must not erase what led up to it, which is the entire
@@ -105,18 +164,19 @@ export function logToFile(pathToFile) {
   if (typeof pathToFile !== "string" || pathToFile.length === 0) {
     return;
   }
+  const shownPath = neutralise(pathToFile);
   try {
     filePath = pathToFile;
     writtenBytes = statSync(pathToFile, { throwIfNoEntry: false })?.size ?? 0;
     fileStream = createWriteStream(pathToFile, { flags: "a" });
     fileStream.on("error", (error) => {
       fileStream = null;
-      console.warn(chalk.yellow(`${PREFIX} [${ts()}] log file ${pathToFile} stopped: ${error?.message}`));
+      console.warn(chalk.yellow(`${PREFIX} [${ts()}] log file ${shownPath} stopped: ${neutralise(error?.message)}`));
     });
-    console.log(chalk.cyan(`${PREFIX} [${ts()}] logging to ${pathToFile} as well as the console`));
+    console.log(chalk.cyan(`${PREFIX} [${ts()}] logging to ${shownPath} as well as the console`));
   } catch (error) {
     fileStream = null;
-    console.warn(chalk.yellow(`${PREFIX} [${ts()}] cannot log to ${pathToFile}: ${error?.message}`));
+    console.warn(chalk.yellow(`${PREFIX} [${ts()}] cannot log to ${shownPath}: ${neutralise(error?.message)}`));
   }
 }
 
@@ -198,11 +258,11 @@ function printed(level, line) {
  * It also filled this thread's bounded map with keys that can never repeat.
  *
  * @param {string} level
- * @param {string} message - Already decided; written as it is.
+ * @param {string} message - Already decided; its text is made safe again, because the sender is not trusted to have done it.
  * @returns {void}
  */
 export function writeAlreadyDecided(level, message) {
-  const line = `${PREFIX} [${ts()}] ${message}`;
+  const line = framed(neutralise(message));
   printed(level, line);
   toFile(line);
 }
@@ -383,11 +443,12 @@ function repeatCheck(level, message) {
  * thread that owns it.
  *
  * @param {string} level
- * @param {string} line - Without the prefix and the time.
+ * @param {string} line - Without the prefix and the time, already through `neutralise`. The thread that owns the file
+ *   gets it as it is and frames it itself.
  * @returns {void}
  */
 function emit(level, line) {
-  const stamped = `${PREFIX} [${ts()}] ${line}`;
+  const stamped = framed(line);
   printed(level, stamped);
   if (forward) {
     try {
@@ -453,7 +514,9 @@ export function closeLogFile() {
  * @returns {void}
  */
 function write(level, message) {
-  const repeat = repeatCheck(level, message);
+  // THE REPEAT TABLE'S KEY IS THE SAFE TEXT, so a key never holds a control character.
+  const text = neutralise(message);
+  const repeat = repeatCheck(level, text);
   if (repeat.hold) {
     return;
   }
@@ -461,5 +524,5 @@ function write(level, message) {
   for (const { level: closedLevel, line } of repeat.closed) {
     emit(closedLevel, line);
   }
-  emit(level, `${message}${repeat.suffix}`);
+  emit(level, `${text}${repeat.suffix}`);
 }

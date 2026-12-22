@@ -261,9 +261,10 @@ export class TorrentWorkerClient {
           this.#fragmentReaders.delete(message.id);
           break;
         case Event.LOG:
-          // Written as it is: the worker holds the same repeat rule and has
+          // Written without the repeat rule: the worker holds it and has
           // already applied it, and deciding again here would be one decision
-          // taken twice on two different histories.
+          // taken twice on two different histories. The text is escaped and
+          // framed here, because the worker is not trusted to have done it.
           writeAlreadyDecided(message.level ?? "info", `torrent-worker: ${message.message}`);
           break;
         case Event.WAIT_TRACE:

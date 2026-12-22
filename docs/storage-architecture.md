@@ -1,6 +1,6 @@
 # Proxy storage policies
 
-The proxy has one `MachineBudget` owner for memory and disk. Memory is one resource; disk is divided separately for each physical device, identified from the storage directory. A claimant reports bytes already held and bytes it currently wants. Pending reservations count before a write starts. The owner divides only the allowance for that resource and passes each share to the store that owns those bytes.
+The proxy has one `MachineBudget` owner for memory and disk. Memory is one resource; disk is divided separately for each physical device, identified from the storage directory. A claimant reports bytes already held and bytes it currently wants. Pending reservations count before a write starts. The owner divides only the allowance for that resource and passes each share to the store that owns those bytes. When every want fits, each claimant gets its want; otherwise each is cut in proportion to its want, after the required parts (`divideAllowance`). The owner also states, for one claimant, the least its next ask would be given whatever it asks (`MachineBudget.grantableFor`): its share now or the allowance less the other claimants' wants on that resource, whichever is more, and nothing before a measured division. The start forecast reads it as the room of encoder inputs, which hold and want nothing between two inputs and are then allowed 0; every real admission reads the share it was given.
 
 ## Representations and lifetimes
 

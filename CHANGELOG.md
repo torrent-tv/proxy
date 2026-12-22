@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.53
+
+### Patch Changes
+
+- The start-up forecast counts the memory the proxy would grant to the next encoder input, so it no longer reports the start time as unknown in the moments between two inputs.
+
 ## 2.108.52
 
 ### Patch Changes

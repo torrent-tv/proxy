@@ -30,7 +30,7 @@ const picture = { outputKey: "picture" };
  * byte/ms; a gated read waits until the test lets it go.
  */
 function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, ranges = null, twoSources = false, allowance = () => 10_000, open = null,
-  wholeFile = false, capacity = () => null } = {}) {
+  wholeFile = false, capacity = () => null, grantable = null, revise = null } = {}) {
   const clock = { at: 0 };
   const gate = { on: false, waiting: [] };
   const lines = [];
@@ -56,8 +56,8 @@ function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, range
       }
       return new Promise(resolve => gate.waiting.push(() => resolve(buffers)));
     },
-    reviseBudget: async () => inputs.allow(allowance()),
-    capacity, openOf: () => open, now: () => clock.at, log: line => lines.push(line),
+    reviseBudget: revise ?? (async () => inputs.allow(allowance())),
+    capacity, ...(grantable === null ? {} : { grantable }), openOf: () => open, now: () => clock.at, log: line => lines.push(line),
     changed: () => {}, failed: (_output, error) => { throw error; }
   });
   return { inputs, clock, gate, lines, resolutions: () => resolved };
@@ -648,4 +648,69 @@ test("reading the memory creates no request, prepares nothing, reserves nothing 
   assert.equal(inputs.held(), 0);
   assert.equal(inputs.wanted(), 0);
   assert.deepEqual(lines, []);
+});
+
+// The memory ledger the start forecast schedules on states the room the budget would grant the next ask, not what the
+// last division gave: between two inputs `EncodeInputs` held and wanted 0 and was allowed 0 (torrent-tv/meta#239).
+const GRANTABLE = 1024 * 1024 * 1024 - 3 * 1024 * 1024;
+
+test("the ledger states the grantable room as the allowed bytes when the budget names it, though the last division gave 0", () => {
+  const { inputs } = rig({ allowance: () => 0, grantable: () => GRANTABLE });
+  assert.equal(inputs.memoryOf().ledger.allowedBytes, GRANTABLE);
+});
+
+test("the ledger states a grantable room of 0 as 0, not the bytes last allowed", () => {
+  const { inputs } = rig({ grantable: () => 0 });
+  inputs.allow(7);
+  assert.equal(inputs.memoryOf().ledger.allowedBytes, 0);
+});
+
+test("the ledger states the bytes last allowed when the grantable room is null, not finite or not given", () => {
+  for (const grantable of [null, () => null, () => Number.NaN, () => Number.POSITIVE_INFINITY]) {
+    const { inputs } = rig({ grantable: grantable ?? undefined });
+    inputs.allow(7);
+    assert.equal(inputs.memoryOf().ledger.allowedBytes, 7, String(grantable));
+  }
+});
+
+test("an admission still reads the bytes last allowed: a grantable room admits nothing", async () => {
+  const absent = rig({ revise: async () => {} });
+  const granted = rig({ revise: async () => {}, grantable: () => GRANTABLE });
+  assert.equal(await absent.inputs.acquire(picture, 0, 0), null);
+  assert.equal(await granted.inputs.acquire(picture, 0, 0), null, "refused as without a grantable room");
+  assert.deepEqual(granted.inputs.admissionOf(picture).pendingMemory, absent.inputs.admissionOf(picture).pendingMemory);
+  assert.equal(granted.inputs.admissionOf(picture).pendingMemory.length, 1, "it waits for memory");
+  assert.equal(granted.inputs.held(), 0);
+});
+
+test("a stretch shared in the store is refused over a grantable room too: only the bytes last allowed admit it", async () => {
+  const absent = rig({ common: [HEADER], revise: async () => {} });
+  const granted = rig({ common: [HEADER], revise: async () => {}, grantable: () => GRANTABLE });
+  assert.equal(await absent.inputs.acquire(picture, 0, 0), null);
+  assert.equal(await granted.inputs.acquire(picture, 0, 0), null, "refused as without a grantable room");
+  assert.deepEqual(granted.inputs.admissionOf(picture).pendingMemory, absent.inputs.admissionOf(picture).pendingMemory);
+  assert.equal(granted.inputs.admissionOf(picture).pendingMemory.length, 1, "it waits for memory");
+  assert.equal(granted.inputs.held(), 0);
+});
+
+test("a packet input is refused over a grantable room too: only the bytes last allowed admit it", async () => {
+  const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
+    track: { type: "video", codecId: "vp8", width: 64, height: 64 },
+    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  }] } };
+  const inputsWith = grantable => new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => {}, ...(grantable === null ? {} : { grantable }),
+    changed: () => {}, failed: (_output, error) => { throw error; } });
+  const absent = inputsWith(null);
+  const granted = inputsWith(() => GRANTABLE);
+  for (const inputs of [absent, granted]) {
+    inputs.take(picture, 3, 3);
+    await pump();
+    assert.equal(inputs.take(picture, 3, 3), null, "no input is ready");
+    assert.equal(inputs.held(), 0);
+  }
+  assert.deepEqual(granted.admissionOf(picture).pendingMemory, absent.admissionOf(picture).pendingMemory);
+  assert.equal(granted.admissionOf(picture).pendingMemory.length, 1, "it waits for memory");
+  absent.forget(picture);
+  granted.forget(picture);
 });

@@ -49,8 +49,10 @@ last one.
    state, not by `Δwall × cores`.
 2. `fix(encode): keep one machine sample across idle and running #ttv-239`. `HostLoad` keeps one previous sample of the
    machine for both its paths, and writes one line at each edge of `hostAvailability.known`.
+3. `fix(viewer): state the memory room the budget would grant #ttv-239`. `MachineBudget.grantableFor(name)` states what
+   the budget gives a claimant on its next ask; `EncodeInputs.memoryOf` states it as `allowedBytes`.
 
-New capability `host-load-availability` (commits 1 and 2).
+New capability `host-load-availability` (commits 1 and 2); delta to `playback-start-forecast` (commit 3).
 
 ## Out of scope
 

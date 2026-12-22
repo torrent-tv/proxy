@@ -17,9 +17,14 @@ npx biome lint . && node --require ./test/no-torrent/support/refuse-torrent.cjs 
   test/no-torrent/host-load.test.js test/no-torrent/processor-bound-shares.test.js
 ```
 
-Commit 2 adds `test/no-torrent/host-load-availability.test.js` (new, or cases in `host-load.test.js`). The test writer adds, from `git grep -l` on 2026-12-22 or later, the
+Commit 2 adds `test/no-torrent/host-load-availability.test.js` (new, or cases in `host-load.test.js`). Commit 3:
+`test/no-torrent/one-budget.test.js`, `test/no-torrent/encode-inputs-admission-of.test.js`,
+`test/no-torrent/run-admission-forecast.test.js`. The kept-result files run beside commit 3 as a regression check:
+`test/no-torrent/progress-forecast-state.test.js`, `test/no-torrent/forecast-kept-replay.test.js`,
+`test/no-torrent/stored-forecast-noise.test.js`. The test writer adds, from `git grep -l` on 2026-12-22 or later, the
 existing test files of every shared file a commit changes (`services/encode/host-load.js`,
-`services/encode/quality/HostLoad.js`) and lists them here.
+`services/encode/quality/HostLoad.js`, `services/storage/MachineBudget.js`, `services/encode/EncodeInputs.js`,
+`services/server/wire-outputs.js`) and lists them here.
 
 No check starts a real torrent: every case uses plain values, fake readers (`readSystemCpu`, `readProcessCpuSeconds`,
 `readEndedChildrenCpuSeconds`, a fake clock through `Date.now` mocks), the fake manager of
@@ -33,6 +38,8 @@ confirm they construct no WebTorrent, torrent worker, DHT node or swarm.
 | AC-27 | Shares over the `/proc/stat` interval (commit 1, fixes #537). 4 cores, two readings whose `takenAt` differ by 4.5 s, `system` counters advancing `busy` 19.2 s, `idle` 0.1 s, `iowait` 0.1 s, process 2.0 s: `systemShare` 19.2/19.4, `processShare` 2.0/19.4, `rejected` empty, `elapsedSec` 4.5 (the old divisor gives 1.067 and `rejected: ["system=107%"]`). The same counters with `takenAt` 4.85 s apart: equal shares. `busy` 4.85 s with `idle` 14.55 s over 4.5 s: `systemShare` 0.25. `system: null`: `processShare` 0.25 for 1 s of one core of four, system and iowait null. A falling `busy` counter: `systemShare` null, `rejected` names `system`. The existing cases of `host-load.test.js` pass unchanged. | `test/no-torrent/host-load.test.js` (new cases beside "waiting for a disk is counted apart from working") |
 | AC-28 | One machine sample (commit 2). `HostLoad` with fake readers and clock, ticks running, running, none running, running, running: `hostAvailability.known` is true after every tick from the second and `ProcessorBudget.leftKnown()` over it is finite at each. The first tick on either path leaves `hostAvailability` unset and `leftKnown()` null. A run alive at one tick and ended at the next, with the ended-children time advanced by its counter: the encoders' share equals that counter over the interval. | `test/no-torrent/host-load-availability.test.js` (new) |
 | AC-29 | Availability edge lines (commit 2). Steady known: exactly one line, `host-load: availability known`, at the second tick. One falling `busy` counter between valid readings 5 s apart: one `host-load: availability unknown (system=...%)` and 5 s later one `host-load: availability known again after 5.0s`, no other availability line. A host whose system reader answers null, three ticks: one `host-load: availability unknown (no reading of /proc/stat)`. Captured logger. | `host-load-availability.test.js` |
+| AC-30 | `MachineBudget.grantableFor` (commit 3). Allowance 1 GiB, `admitted encode inputs` holding and wanting 0, `pieces in memory` wanting 3 MiB: `grantableFor("admitted encode inputs")` is 1 GiB less 3 MiB while `allowedFor` is 0. After the claimant wants exactly that and the budget divides again, it is allowed exactly that; wanting twice the allowance, at least that. Others wanting more than the allowance: the claimant's `allowedFor`. Before a measured division, with free memory unreadable, or for an unknown name: null. | `test/no-torrent/one-budget.test.js` (the file that drives `MachineBudget`) |
+| AC-31 | The ledger states the grantable room (commit 3). `EncodeInputs` last allowed 0 with `grantable` answering 1 GiB less 3 MiB: `memoryOf().ledger.allowedBytes` is that; with `grantable` null or absent: 0. `acquire` with a `reviseBudget` that does not call `allow`: refused as without `grantable`. The forecast of a packet-fed run claiming 2623878 bytes (the field's `encode input #775..#791 ... ready #775..#775, 2623878 bytes`, 08:49:11.889) over that ledger: finite `delaySeconds`, no `encoder-memory-release-unknown`; with `grantable` null, `encoder-memory-release-unknown`; a claim larger than the grantable room with nothing to release: `encoder-memory-release-unknown`. | `test/no-torrent/encode-inputs-admission-of.test.js` (it already reads `memoryOf()`), `test/no-torrent/run-admission-forecast.test.js` |
 | AC-33 | Server: the page states `stoppedFor: "seek-restatement"` while it waits for the `/seek` answer. | server change `stopped-for-seek-reported` |
 | AC-34 | Server: the playlist wait reads the supply line after each progress read. | server change `playlist-wait-supply-line` |
 | AC-35 | Field (Home Assistant host only, skill `ha-field-check`), after the add-on carrying this proxy and both server releases are live: AC-9 of the issue again, the film `c0930.com_chijyo0073.wmv`, about 7 minutes from open to `ended` (08:43:55 to 08:50:37 on 2026-12-22). The page is driven with CDP `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` events and the player is muted before any play (`AGENTS.md`, "Process" rule 11). Readings: (1) after the encode-rate line, 0 `playback readiness` lines with `delaySeconds: null`; (2) 0 `host-load: availability unknown` lines and 0 `host-load: ignored a reading` lines in the window; (3) 0 `encoder-memory-release-unknown`; (4) every readiness stream fact of a seek-stopped stream carries `stoppedFor`; (5) 0 page samples of "Required playback measurements are unavailable" after the encode rate is measured, every sample a nonterminal wait text or the start; (6) AC-9 (3), (4), (5) of the issue as written there; (7) 0 `NotAllowedError` in the client log (this settles the assumption that CDP input events count as trusted for activation). Proxy and page logs copied first, read whole (skill `live-proxy-diagnostics`), attached to the issue. | end to end on HA |
@@ -69,8 +76,12 @@ Files in scope and the tests covering each:
 |---|---|
 | `services/encode/host-load.js` `shareOfMachine` (1) | `host-load.test.js` (AC-27: six marked cases; two unmarked cases that keep the system-less divisor and the refusal of a falling counter), `processor-bound-shares.test.js` (fixtures only) |
 | `services/encode/quality/HostLoad.js` (2) | `host-load-availability.test.js` (new: AC-28, AC-29), `host-load.test.js` |
+| `services/storage/MachineBudget.js`, `services/storage/wire.js` (3) | `one-budget.test.js` (AC-30, through `MachineBudget` and through the wired surface `wireMachineBudget`) |
+| `services/encode/EncodeInputs.js` (3) | `encode-inputs-admission-of.test.js` (AC-31 at the ledger and the admission), `run-admission-forecast.test.js` (AC-31 through the real forecast over `memoryOf()`) |
 
-Files out of scope: `services/encode/memory-ledger.js` and `resource-schedule.js` (unchanged by design),
+Files out of scope: `services/server/wire-outputs.js` (composition only: `grantable: () => parts.machineBudget.grantableFor(...)`;
+`composition-root-states-no-facts.test.js` refuses facts in it, AC-35 shows the wiring in the field; the wired surface it
+reads is tested in `one-budget.test.js`), `services/encode/memory-ledger.js` and `resource-schedule.js` (unchanged by design),
 `readSystemCpu` (unchanged), the server changes (AC-33, AC-34, the server repository's own plans).
 
 Depth per risk area. High risk (every case of part 3): the processor share (a wrong share refused or accepted decides
@@ -94,11 +105,21 @@ node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torre
 |---|---|---|
 | 1 | `host-load.test.js`, `processor-bound-shares.test.js` | unit (plain readings) |
 | 2 | `host-load-availability.test.js`, `host-load.test.js` | unit: real `HostLoad` and `ProcessorBudget` over a fake machine (a clock, the three `/proc/stat` counters, the runs alive, the ended-children time) and a captured logger |
+| 3 | `one-budget.test.js`, `encode-inputs-admission-of.test.js`, `run-admission-forecast.test.js` | unit (budget, ledger); integration (the real forecast over a real `EncodeInputs.memoryOf()`) |
 
-Existing test files of the shared files a commit changes, from `git grep -l` on 2026-12-22 (the implementer runs the ones of
-the files its commit changes):
+Regression runs beside each commit (not changed by it, they must stay green): commit 3 runs
+`progress-forecast-state.test.js`, `forecast-kept-replay.test.js`, `stored-forecast-noise.test.js`. Existing test files of the
+shared files a commit changes, from `git grep -l` on 2026-12-22 (the implementer runs the ones of the files its commit changes):
 
 - `host-load.js`, `HostLoad.js`: `host-load.test.js`, `processor-bound-shares.test.js`, `units.test.js`.
+- `MachineBudget.js`: `cold-start-measurements`, `encode-inputs`, `index-memory`, `one-budget`, `one-resource-divided`, `open-memory-local`.
+- `EncodeInputs.js`: `encode-inputs-admission-of`, `encode-inputs-road`, `encode-inputs`, `failed-encoder-still-serves-what-exists`,
+  `failed-run-production-goes-on`, `forecast-resources`, `input-copy-while-open`, `input-selection-diagnostics`, `open-measurement-stretch`,
+  `open-measurement`, `original-input-disk`, `original-input-sharing`, `original-input-stretch`, `played-outputs-of`,
+  `refused-piece-names-its-ends`, `resource-schedule`, `run-admission-forecast`, `run-copy-split-forecast`,
+  `run-is-told-where-its-pieces-end`, `run-refusal-names-reason`, `run-starts-inside-its-input`, `speed-reading-scope`.
+- `wire-outputs.js`: `composition-root-states-no-facts`, `helpers-renditions`, `manager-surface`, `one-authority`, `startup-readings`,
+  `state-dir-resolved-once`, `units`, `viewer-changes`.
 
 ### 3. Case coverage
 
@@ -150,13 +171,31 @@ AC-29 (`host-load-availability.test.js`, captured `logger.info`).
   no behaviour test of its own.
 - Not covered: `shareOfMachine` answering null (two ticks at one instant): the specification names no line for it.
 
+AC-30 (`one-budget.test.js`).
+- Positive (marked): allowance 1 GiB, `admitted encode inputs` holding and wanting 0, `pieces in memory` wanting 3 MiB:
+  `grantableFor` 1 GiB less 3 MiB while `allowedFor` is 0; an ask of exactly that is given exactly that; of one byte more and
+  of twice the allowance, at least that; the wired budget answers the same.
+- Boundary (marked): others wanting more than the allowance (the claimant's `allowedFor`, a proportional share below its ask) and
+  exactly the allowance (0); only claimants of the same resource are the others.
+- Negative (marked): null before a measured division, when free memory is unreadable, and for an unknown name.
+
+AC-31 (`encode-inputs-admission-of.test.js`, `run-admission-forecast.test.js`).
+- Positive (marked): `memoryOf().ledger.allowedBytes` is the grantable room though the last division gave 0, and a finite 0
+  replaces 7 allowed bytes; the forecast of a packet run claiming 2623878 bytes over a real `memoryOf()` with that room is finite
+  and not `encoder-memory-release-unknown`; a claim of exactly the room is admitted.
+- Negative (unmarked): null, absent, `NaN` or infinite `grantable` states the bytes last allowed; the forecast names
+  `encoder-memory-release-unknown` with no grantable source and with one claim byte over the room; `acquire` with a `reviseBudget`
+  that never allows refuses as without `grantable` and the request waits for memory.
+
 ### 4. Rules and exit
 
 1. Every marked case fails before its code commit, for the reason of its AC, with the commands of part 2. Expected failures,
    seen on 2026-12-22: commit 1, six cases of `host-load.test.js`: `rejected: ["system=107%"]` for the lagging reading, shares
    over `elapsedSec x cores` (0.111, 0.269, 0.980, a null `systemShare`), a share of 0 where the counters did not advance;
    commit 2, ten cases of `host-load-availability.test.js`: `known: false` or an unset availability after a switch, no
-   availability line in `logger.info`.
+   availability line in `logger.info`; commit 3, eleven cases of `one-budget.test.js` (`grantableFor is not a function`, which
+   is that AC's reason: the method does not exist yet), two of `encode-inputs-admission-of.test.js` (`allowedBytes` 0 where
+   1070596096 or 0 is stated) and two of `run-admission-forecast.test.js` (`encoder-memory-release-unknown`).
 2. Determinism: the clock is `Date.now` of the test (`t.mock.method` or an assignment restored in `t.after`); no timer, no
    sleep, no network; a state that did not change is shown by the next tick, never by waiting.
 3. No test of an operation that can block waits for anything but its own promise: `acquire` and `poll` are awaited on fakes

@@ -73,7 +73,7 @@ import { compareInits } from "../encode/segment-formats/init-compat.js";
 import { nominalKbpsFor, AUDIO_TRANSCODE_KBPS } from "../encode/args.js";
 import { audioReadingFor } from "../encode/audio-work-rate.js";
 import { AudioReadings } from "../encode/AudioReadings.js";
-import { wireMachineBudget } from "../storage/wire.js";
+import { ENCODE_INPUTS_CLAIMANT, wireMachineBudget } from "../storage/wire.js";
 import { Returns } from "../storage/returns.js";
 import { freeBytesFor } from "../storage/free.js";
 import { PlaybackStorageDemand } from "../storage/PlaybackStorageDemand.js";
@@ -1170,8 +1170,9 @@ export function wireOutputs({
     openWholeFile: openEncodeWholeFile,
     heldRanges: readEncodeHeldRanges,
     stretchCopied: (...args) => encodeInputResolution.stretchCopied(...args),
-    reviseBudget: () => parts.machineBudget.revise("memory", "admitted encode inputs"),
+    reviseBudget: () => parts.machineBudget.revise("memory", ENCODE_INPUTS_CLAIMANT),
     capacity: () => parts.machineBudget.capacityOf("memory"),
+    grantable: () => parts.machineBudget.grantableFor(ENCODE_INPUTS_CLAIMANT),
     // How long this output's input takes to open, from the one owner of start
     // readings (torrent-tv/meta#184).
     openOf: (output) => parts.encodeOrchestrator?.openOf?.(output.outputKey ?? "") ?? null,

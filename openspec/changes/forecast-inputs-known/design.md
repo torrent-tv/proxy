@@ -21,6 +21,13 @@ Code anchors are proxy `origin/main` 5799eea9. Field facts are from
    `await Promise.all([readSystemCpu(), ..., per-pid reads])`, so it is not the moment `/proc/stat` was read. The system
    reading (`readSystemCpu`, `host-load.js:43-60`) holds `busySeconds`, `idleSeconds`, `iowaitSeconds`: with them the
    interval `/proc/stat` itself covers is known.
+4. `services/encode/memory-ledger.js:146` (whole claim) and `:154` (shared claim): the room is
+   `allowedBytes - held` (capped by `capacityBytes`). `EncodeInputs.js:296-302` (`memoryOf`) states
+   `allowedBytes: this.#allowed`; `:189-194` (`allow`): `#allowed` is what `MachineBudget` last gave.
+   `MachineBudget.js:230` divides with `divideAllowance`; `allowance.js:107-109`: when every want fits, each claimant
+   gets exactly its want. `resource-schedule.js:262-274`: an admission waiting with nothing left to release names
+   `encoder-memory-release-unknown`. `memoryOf` is read by the forecast only (`ViewerRequests.js:1633`); the real
+   admissions read `#allowed` (`EncodeInputs.js:739-740`, `:855`).
 
 ## 2. Decisions
 
@@ -97,12 +104,41 @@ Assumption: the tick moments of the switch (about 08:49:10.1 and 08:49:15.1) are
 because a first idle sample writes no line. AC-28 (running, running, idle, running, running, with fake readers) settles
 the mechanism; the edge lines show it in the field.
 
+### 2.3 Commit 3: the room the budget would grant
+
+`MachineBudget` keeps each claimant's `wanted` in its last reading beside `held` and `allowed`
+(`MachineBudget.js:230-240`). `grantableFor(name)` returns, for the resource of that claimant's last measured reading,
+`max(allowed of the claimant, allowanceBytes - the sum of the other claimants' wanted)`, or null before a measured
+reading or for an unknown name. It is the least the budget gives the claimant on its next ask, whatever it asks:
+`divideAllowance` gives each claimant its want when the wants fit, so a want up to `allowance - others` is granted whole;
+beyond that the claimant gets `allowance × want / (want + others)`, which is at least `allowance - others` because
+`allowance × want - (allowance - others)(want + others) = others × (want + others - allowance) >= 0`. A claimant with a
+`required` part is given that first and the rest divides the same way, so the bound holds for the rest; where the others'
+required parts alone reach the allowance the bound is not above 0 and the claimant's own current share is returned.
+
+`EncodeInputs` takes a constructor option `grantable: () => number | null` (default `() => null`).
+`memoryOf().ledger.allowedBytes` is its value when finite, else `#allowed`. `wire-outputs.js`, beside `capacity`
+(`:1174`), passes `grantable: () => parts.machineBudget.grantableFor("admitted encode inputs")`; the claimant name is
+the one `services/storage/wire.js:99` registers, and one constant is to name it in both places. `memory-ledger.js`, the
+schedule and every real admission (`#allowed`) are unchanged: the forecast reads the fact it needs (what the next ask
+would be given), the admission reads what it was given.
+
+Field figures (08:49:10.775): other claimants' wants 3 MiB (`media metadata` 0 MiB, `pieces in memory` 3 MiB of 3 MiB),
+3826 MiB free; the next ask at 08:49:10.842 was given 76468 bytes held of 76468 allowed.
+
+Kept result: `allowedBytes` is an input leaf the forecast reads; it changes with the other claimants' wants instead of with
+`EncodeInputs`' own want. The rules of "A kept result is true of its stock while the room still holds it" apply to it
+unchanged; the test writer runs the kept-result tests as a regression check.
+
+Principle: a guaranteed share of a proportional division (a lower bound that is true whatever the claimant asks).
+
 ## 3. Alternatives and their cost
 
 | Question | Chosen | Rejected, with the reason |
 |---|---|---|
 | Processor share | read both numerator and denominator from `/proc/stat` | keep wall time and widen the rejection allowance: a chosen threshold, and a wrong divisor still biases every reading by the lag (the field counters read 1.067 where `/proc/stat` itself says 0.990: 8 % high) |
 | Processor share | one sample | resetting only on a switch back to the same path: the first reading after a switch still has no baseline |
+| Memory room | `grantableFor` states the budget's own rule | taking the whole free memory as the limit: ignores the policy's allowance; taking `max(allowed, held)`: still 0 between inputs |
 
 ## 4. Docs
 
@@ -110,4 +146,6 @@ Commit 1 and 2: `docs/logs.md`, a new section "Host-load lines": no document des
 (`git grep -n -i "host.load" -- docs` finds one unrelated sentence, `encode-architecture.md:992`). It lists the machine
 line (`HostLoad.#sayMachine`: `ffmpeg=`, `proxy=`, `system=`, `iowait=`, `over=`, `available=`) with the divisor of
 2.1, the `ignored a reading` warning, and the three availability lines of 2.2. `docs/encode-architecture.md` is read
-for any sentence that states the old divisor and changed with it.
+for any sentence that states the old divisor and changed with it. Commit 3: `docs/playback-start-forecast.md` (the memory
+paragraph that says `memoryOf` states "the allowance", `:341-346`) and `docs/storage-architecture.md` (the division:
+`grantableFor`).

@@ -104,7 +104,7 @@ export class MachineBudget {
 
   #logger;
 
-  /** The last division, for the reading. @type {Map<string, { freeBytes: number, allowanceBytes: number, shares: { name: string, held: number, allowed: number, short: boolean }[] }>} */
+  /** The last division, for the reading. @type {Map<string, { freeBytes: number, allowanceBytes: number, measured: boolean, shares: { name: string, held: number, wanted: number, allowed: number, short: boolean }[] }>} */
   #last = new Map();
 
   /**
@@ -163,6 +163,31 @@ export class MachineBudget {
     for (const reading of this.#last.values()) {
       const share = reading.measured ? reading.shares.find((one) => one.name === name) : null;
       if (share) return share.allowed;
+    }
+    return null;
+  }
+
+  /**
+   * The least one claimant is given on its next ask, whatever it asks, by the
+   * last measured division of its resource: its allowance now, or the
+   * allowance less what the other claimants of that resource want, whichever
+   * is more. `divideAllowance` gives each claimant its want when the wants
+   * fit, so a want up to what the others leave is granted whole; beyond that it
+   * gives `allowance × want / (want + others)`, which is not below
+   * `allowance - others`. A required part is given first and the rest divides
+   * the same way, so the bound holds for the rest. Between two encoder inputs
+   * their claimant holds and wants nothing and is allowed 0, while its next ask
+   * is given what the others leave (torrent-tv/meta#239).
+   *
+   * @param {string} name
+   * @returns {number | null} Null before a measured division, or for a name no claimant has.
+   */
+  grantableFor(name) {
+    for (const reading of this.#last.values()) {
+      const share = reading.measured ? reading.shares.find((one) => one.name === name) : null;
+      if (!share) continue;
+      const others = reading.shares.reduce((sum, one) => (one.name === name ? sum : sum + one.wanted), 0);
+      return Math.max(share.allowed, reading.allowanceBytes - others);
     }
     return null;
   }
@@ -227,11 +252,12 @@ export class MachineBudget {
       // there is how the spill file came to have no limit in the first place.
       const freeBytes = Number.isFinite(free) && free !== null ? Math.max(0, free) : 0;
       const allowanceBytes = this.#allowanceFor(name, resource, freeBytes, held);
-      const shares = divideAllowance(claimants.map((one) => Math.max(0, one.wanted())), allowanceBytes,
-        claimants.map(one => Math.max(0, one.required?.() ?? 0)));
+      const wanted = claimants.map((one) => Math.max(0, one.wanted()));
+      const shares = divideAllowance(wanted, allowanceBytes, claimants.map(one => Math.max(0, one.required?.() ?? 0)));
       const reading = claimants.map((one, position) => ({
         name: one.name,
         held: one.held(),
+        wanted: wanted[position],
         allowed: shares[position],
         short: Number.isFinite(one.minimum) && shares[position] < one.minimum
       }));

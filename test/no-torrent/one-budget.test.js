@@ -20,6 +20,8 @@ import os from "node:os";
 import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { PlaybackStorageDemand } from "../../services/storage/PlaybackStorageDemand.js";
 import { wireMachineBudget } from "../../services/storage/wire.js";
+import { logger } from "../../utils/logger.js";
+import { managerWithOwnStore } from "./helpers/manager.js";
 
 const MEGABYTE = 1024 * 1024;
 
@@ -265,4 +267,129 @@ test("playback stock is required before empty storage categories divide the rema
   assert.equal(demand.bytes(), 40 * MEGABYTE, "leaving viewers release only their own demand");
   demand.release("shared-output", "viewer-b");
   assert.equal(demand.bytes(), 10 * MEGABYTE, "the output demand ends when its last viewer leaves");
+});
+
+// What a claimant is given at its next ask, whatever it asks (torrent-tv/meta#239, field 2026-12-22): between two
+// encoder inputs `admitted encode inputs` held and wanted 0, so it was allowed 0, while the budget would have given the
+// next ask all the allowance the other claimants did not want.
+const GIBIBYTE = 1024 * MEGABYTE;
+const INPUTS = "admitted encode inputs";
+
+/** A memory budget of a 1 GiB allowance; `others` is what `pieces in memory` wants. */
+async function budgetBetweenInputs({ others = 3 * MEGABYTE, free = 4 * GIBIBYTE } = {}) {
+  const budget = new MachineBudget({ policy: { kind: "fixed", bytes: GIBIBYTE }, logger: { info: () => {}, warn: () => {} } });
+  budget.defineResource({ name: "memory", readFree: async () => free });
+  const inputs = claimantOf({ name: INPUTS, resource: "memory", wanted: 0 });
+  const pieces = claimantOf({ name: "pieces in memory", resource: "memory", wanted: others });
+  budget.register(inputs.claimant);
+  budget.register(pieces.claimant);
+  await budget.revise();
+  const ask = async (wanted) => {
+    inputs.claimant.wanted = () => wanted;
+    await budget.revise();
+    return inputs.allowed();
+  };
+  return { budget, inputs, pieces, ask };
+}
+
+test("between two inputs the claimant is granted what the others leave of the allowance, while it is allowed 0", async () => {
+  const { budget } = await budgetBetweenInputs();
+  assert.equal(budget.allowedFor(INPUTS), 0);
+  assert.equal(budget.grantableFor(INPUTS), GIBIBYTE - 3 * MEGABYTE);
+});
+
+test("what grantableFor answers is what an ask for exactly that is given", async () => {
+  const { budget, ask } = await budgetBetweenInputs();
+  const grantable = budget.grantableFor(INPUTS);
+  assert.equal(await ask(grantable), grantable);
+});
+
+test("an ask of twice the allowance is given at least what grantableFor answered", async () => {
+  const { budget, ask } = await budgetBetweenInputs();
+  const grantable = budget.grantableFor(INPUTS);
+  const given = await ask(2 * GIBIBYTE);
+  assert.ok(given >= grantable, `${given} < ${grantable}`);
+});
+
+test("an ask of one byte more than grantableFor is given at least what grantableFor answered", async () => {
+  const { budget, ask } = await budgetBetweenInputs();
+  const grantable = budget.grantableFor(INPUTS);
+  const given = await ask(grantable + 1);
+  assert.ok(given >= grantable, `${given} < ${grantable}`);
+});
+
+test("when the others want more than the allowance grantableFor is the claimant's own allowed bytes, never less", async () => {
+  const { budget, ask } = await budgetBetweenInputs({ others: 2 * GIBIBYTE });
+  const allowed = await ask(5 * MEGABYTE);
+  assert.ok(allowed > 0 && allowed < 5 * MEGABYTE, `the proportional share of 5 MiB: ${allowed}`);
+  assert.equal(budget.grantableFor(INPUTS), allowed);
+  assert.equal(budget.grantableFor(INPUTS), budget.allowedFor(INPUTS));
+});
+
+test("when the others want exactly the allowance the claimant that asks for nothing is granted nothing", async () => {
+  const { budget } = await budgetBetweenInputs({ others: GIBIBYTE });
+  assert.equal(budget.grantableFor(INPUTS), 0);
+});
+
+test("only the claimants of the same resource are the others", async () => {
+  const { budget } = await budgetBetweenInputs();
+  budget.defineResource({ name: "disk:tmp", readFree: async () => 4 * GIBIBYTE });
+  budget.register(claimantOf({ name: "segments", resource: "disk:tmp", wanted: 600 * MEGABYTE }).claimant);
+  await budget.revise();
+  assert.equal(budget.grantableFor(INPUTS), GIBIBYTE - 3 * MEGABYTE, "a claimant of the disk does not take from memory");
+  assert.equal(budget.grantableFor("segments"), GIBIBYTE, "the disk's own allowance, with no other claimant of it");
+});
+
+test("grantableFor is null before the first measured division, even for a registered claimant", () => {
+  const budget = new MachineBudget({ policy: { kind: "fixed", bytes: GIBIBYTE } });
+  budget.defineResource({ name: "memory", readFree: async () => 4 * GIBIBYTE });
+  budget.register(claimantOf({ name: INPUTS, resource: "memory", wanted: 0 }).claimant);
+  assert.equal(budget.grantableFor(INPUTS), null);
+});
+
+test("grantableFor is null when the free memory could not be read", async () => {
+  const budget = new MachineBudget({ policy: { kind: "fixed", bytes: GIBIBYTE }, logger: { info: () => {}, warn: () => {} } });
+  budget.defineResource({ name: "memory", readFree: async () => null });
+  budget.register(claimantOf({ name: INPUTS, resource: "memory", wanted: 0 }).claimant);
+  budget.register(claimantOf({ name: "pieces in memory", resource: "memory", wanted: 3 * MEGABYTE }).claimant);
+  await budget.revise();
+  assert.equal(budget.grantableFor(INPUTS), null);
+});
+
+test("grantableFor is null for a name no claimant has", async () => {
+  const { budget } = await budgetBetweenInputs();
+  assert.equal(budget.grantableFor("nobody"), null);
+});
+
+test("the wired budget states the grantable room of the encoder inputs between two inputs", async () => {
+  const wired = wireMachineBudget({ segmentStore: { root: os.tmpdir(), stats: () => ({ bytes: 0 }) },
+    encodeInputs: { held: () => 0, wanted: () => 0, required: () => 0, allow: () => {} },
+    memory: { held: () => 0, wanted: () => 3 * MEGABYTE, allow: () => {} },
+    readFree: async () => 4 * GIBIBYTE, policy: { kind: "fixed", bytes: GIBIBYTE }, logger: { info: () => {}, warn: () => {} } });
+  assert.equal(wired.grantableFor(INPUTS), null, "unknown before the first measurement");
+  await wired.revise("memory", "test");
+  assert.equal(wired.allowedFor(INPUTS), 0);
+  assert.equal(wired.grantableFor(INPUTS), GIBIBYTE - 3 * MEGABYTE);
+});
+
+test("the assembled encoder inputs are given the room the budget would grant them, and name themselves when they ask for a revision", async t => {
+  const lines = [];
+  t.mock.method(logger, "info", line => lines.push(String(line)));
+  const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
+    track: { type: "video", codecId: "vp8", width: 64, height: 64 },
+    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  }] } };
+  const { manager, cleanup } = managerWithOwnStore({ encodeInputs: null, budgetPolicy: { kind: "fixed", bytes: 64 * MEGABYTE },
+    encodeInputResolution: { resolve: async () => ({ kind: "result", sources: [packetSource] }), stretchCopied: () => {} },
+    readEncodeRanges: async () => [Buffer.from("ab")] });
+  t.after(cleanup);
+  const output = { outputKey: "picture" };
+  manager.encodeInputs.take(output, 3, 3);
+  for (let turn = 0; turn < 12; turn++) await new Promise(resolve => setImmediate(resolve));
+  manager.encodeInputs.forget(output);
+  assert.ok(lines.some(line => line.includes("first by admitted encode inputs")), "the revision the inputs asked for names its asker");
+  const capacity = manager.machineBudget.capacityOf("memory");
+  assert.ok(capacity > 2, `${capacity}`);
+  assert.equal(manager.machineBudget.grantableFor("admitted encode inputs"), capacity, "no other claimant of memory wants any");
+  assert.equal(manager.encodeInputs.memoryOf().ledger.allowedBytes, capacity);
 });

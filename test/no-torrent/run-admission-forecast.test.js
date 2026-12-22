@@ -19,6 +19,7 @@ import { packetRunFacts } from "./support/run-facts.js";
 import { admission, AUDIO_KEY, liveRun, OUTPUT_KEY, pollForecast, SESSION_ID } from "./support/viewer-forecast.js";
 import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
 import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
+import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
 test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
@@ -733,4 +734,38 @@ test("readings of no scope keep the run's measured progress: 10 s already made a
     runs: [liveRun({ from: 0, to: 11, state: "PRODUCING", processedSeconds: 10 })] });
   assert.equal(typeof forecast.delaySeconds, "number", forecast.reason);
   near(forecast.delaySeconds, 0);
+});
+
+// Between two encoder inputs `EncodeInputs` holds nothing and was last allowed 0, while the budget would grant the next
+// ask all that the other claimants leave: the forecast reads the ledger `memoryOf()` states, so it must state that room
+// (torrent-tv/meta#239, field 2026-12-22: `encode input #775..#791 ... ready #775..#775, 2623878 bytes` right after
+// `admitted encode inputs 0MiB of 0MiB`, 3826 MiB free).
+const FIELD_PACKET_RUN_BYTES = 2_623_878;
+const GRANTABLE_BYTES = 1024 * MB - 3 * MB;
+
+/** The memory of encoder inputs last allowed 0 bytes and holding none, whose budget would grant `grantable`. */
+const memoryBetweenInputs = grantable => new EncodeInputs({ resolve: async () => ({ kind: "terminal" }), readRanges: async () => [],
+  reviseBudget: async () => {}, changed: () => {}, failed: () => {}, ...(grantable === undefined ? {} : { grantable }) }).memoryOf();
+
+test("a packet run's claim is admitted over the room the budget would grant, though the last division gave 0", async t => {
+  const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  assert.notEqual(forecast.reason, "encoder-memory-release-unknown");
+  assert.ok(Number.isFinite(forecast.delaySeconds), `${forecast.reason}`);
+});
+
+test("a packet run's claim waits on a release nobody states when the budget names no grantable room", async t => {
+  for (const grantable of [undefined, () => null]) {
+    const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: memoryBetweenInputs(grantable) });
+    assert.equal(forecast.reason, "encoder-memory-release-unknown");
+  }
+});
+
+test("a claim larger than the grantable room, with nothing held that a release could free, is still named", async t => {
+  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES + 1, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  assert.equal(forecast.reason, "encoder-memory-release-unknown");
+});
+
+test("a claim of exactly the grantable room is admitted", async t => {
+  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  assert.ok(Number.isFinite(forecast.delaySeconds), `${forecast.reason}`);
 });

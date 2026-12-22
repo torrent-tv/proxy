@@ -338,8 +338,10 @@ each read half of it; the `stretch copied` line says `beside <k>`, the most
 copies in flight during that copy.
 
 Memory is admission only, and its one owner answers it. `EncodeInputs` states
-the memory of encoder inputs as a ledger (`memoryOf`: the allowance, the
-policy's capacity, every whole reservation by its hold, every part of the
+the memory of encoder inputs as a ledger (`memoryOf`: the allowance the
+machine budget would grant the next ask, `MachineBudget.grantableFor`, or what
+it last gave where that is unknown; the policy's capacity, every whole
+reservation by its hold, every part of the
 shared store of original inputs with the holds that pin it, the files with an
 owner) beside its rule (`services/encode/memory-ledger.js`), and the schedule
 carries that ledger and adds no byte of its own. The rule charges an admission

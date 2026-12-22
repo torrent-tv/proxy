@@ -83,6 +83,15 @@ export class EncodeInputs {
   #changed;
   #failed;
   #capacity;
+  /**
+   * What the budget would grant this claimant's next ask, whatever it asks
+   * (`MachineBudget.grantableFor`); null where it is not known. Read by the
+   * start forecast only, through `memoryOf`: an admission reads what it was
+   * given, `#allowed` (torrent-tv/meta#239).
+   *
+   * @type {() => number | null}
+   */
+  #grantable;
   #urgent;
   #rankAt;
   #demandChanged;
@@ -98,7 +107,7 @@ export class EncodeInputs {
   #observeWait;
   #matroskaIdOf;
 
-  constructor({ resolve, readRanges, openWholeFile = null, heldRanges = null, reviseBudget, changed, failed, capacity = () => null, urgent = () => true,
+  constructor({ resolve, readRanges, openWholeFile = null, heldRanges = null, reviseBudget, changed, failed, capacity = () => null, grantable = () => null, urgent = () => true,
     rankAt = () => null, demandChanged = () => {}, openOf = () => null, log = () => {}, now = Date.now, stretchCopied = () => {},
     observeWait = null, matroskaIdOf }) {
     this.#matroskaIdOf = matroskaIdOf;
@@ -113,6 +122,7 @@ export class EncodeInputs {
     this.#changed = changed;
     this.#failed = failed;
     this.#capacity = capacity;
+    this.#grantable = grantable;
     this.#urgent = urgent;
     this.#rankAt = rankAt;
     this.#demandChanged = demandChanged;
@@ -285,7 +295,8 @@ export class EncodeInputs {
   /**
    * The memory of encoder inputs as a plain ledger, and the rule over it that
    * answers what an admission is charged and what a hold frees
-   * (`memory-ledger.js`): the allowance, the policy's capacity, every whole
+   * (`memory-ledger.js`): the allowance the budget would grant the next ask
+   * (`grantable`, else what it last gave), the policy's capacity, every whole
    * reservation by its hold, every part of the shared store with the holds that
    * pin it, and the files with an owner. The start forecast schedules its runs
    * on it and adds no byte of its own (torrent-tv/meta#257). Read-only, like
@@ -295,7 +306,13 @@ export class EncodeInputs {
    */
   memoryOf() {
     const capacity = this.#capacity();
-    return { ledger: { allowedBytes: this.#allowed, capacityBytes: Number.isFinite(capacity) ? capacity : null,
+    // The allowance is what the budget would grant the next ask: between two
+    // inputs this claimant holds and wants nothing and was last allowed 0,
+    // while the next ask is given what the other claimants leave
+    // (torrent-tv/meta#239, field 2026-12-22).
+    const grantable = this.#grantable();
+    const allowedBytes = Number.isFinite(grantable) ? grantable : this.#allowed;
+    return { ledger: { allowedBytes, capacityBytes: Number.isFinite(capacity) ? capacity : null,
       wholes: [...this.#wholes].map(([hold, bytes]) => ({ hold, bytes })),
       parts: this.#shared.ledgerParts(), ownedFiles: this.#shared.ownedFiles() },
     admit: admitClaim, release: releaseHold };

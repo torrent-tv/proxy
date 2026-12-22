@@ -32,6 +32,9 @@ import { deviceOf } from "./free.js";
 import { MachineBudget } from "./MachineBudget.js";
 import { availableMemoryBytes } from "./machine-memory.js";
 
+/** The name the encoder inputs claim memory under, and are asked about by. */
+export const ENCODE_INPUTS_CLAIMANT = "admitted encode inputs";
+
 /**
  * Build the owner of this machine's room and register everything that takes any.
  *
@@ -96,7 +99,7 @@ export function wireMachineBudget({
   };
 
   budget.defineResource({ name: "memory", readFree: () => availableMemoryBytes() });
-  if (encodeInputs) budget.register({ name: "admitted encode inputs", resource: "memory",
+  if (encodeInputs) budget.register({ name: ENCODE_INPUTS_CLAIMANT, resource: "memory",
     held: () => encodeInputs.held(), wanted: () => encodeInputs.wanted(), required: () => encodeInputs.required(), allow: bytes => encodeInputs.allow(bytes) });
   if (indexMemory) budget.register({ name: "media metadata", resource: "memory",
     held: () => indexMemory.held(), wanted: () => indexMemory.wanted(), required: () => indexMemory.required(), allow: bytes => indexMemory.allow(bytes) });
@@ -212,6 +215,8 @@ export function wireMachineBudget({
     storageResource: segmentsOn,
     /** What one claimant was last allowed, or null before a measured division. */
     allowedFor: name => budget.allowedFor(name),
+    /** The least one claimant is given on its next ask, or null before a measured division (`MachineBudget.grantableFor`). */
+    grantableFor: name => budget.grantableFor(name),
     /**
      * @param {string | null} [resource] - One resource to revise; all when absent.
      * @param {string | null} [because] - Who asked, for the revision's line.

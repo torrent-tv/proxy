@@ -27,8 +27,10 @@ export const LINK_ID = "viewer-path";
 const OUTCOMES = new Set(["completed", "cancelled", "failed", "replaced"]);
 const LINKS = new Set(["media", "control"]);
 const PAGE_REASONS = new Set(["http-transport", "no-player"]);
-// The hls.js 1.7.5 stream states the wire names; the page sends any other as `OTHER`.
-const STATES = new Set(["IDLE", "FRAG_LOADING", "PARSING", "PARSED", "WAITING_LEVEL", "STOPPED", "ERROR", "ENDED", "OTHER"]);
+// The hls.js 1.7.5 stream states the wire names (`WAITING_INIT_PTS` and `WAITING_TRACK` are those of the audio stream);
+// the page sends any other as `OTHER`.
+const STATES = new Set(["IDLE", "FRAG_LOADING", "PARSING", "PARSED", "WAITING_LEVEL", "WAITING_INIT_PTS", "WAITING_TRACK",
+  "STOPPED", "ERROR", "ENDED", "OTHER"]);
 // Why the page stopped a stream, as it states it: from the `stopLoad()` of a seek to its `startLoad()`, while it waits for
 // the proxy's `/seek` answer (torrent-tv/meta#239). No other reason is stated, and none is accepted.
 const SEEK_RESTATEMENT = "seek-restatement";
@@ -497,6 +499,11 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       // Every byte has arrived: the fragment is on the page's processing queue and is no more link work.
       delivered = true;
       release = { kind: "released", at: 0 };
+    } else if (stream.state === "WAITING_INIT_PTS" && stream.sn === required.index) {
+      // The fragment's bytes arrived before the picture's first timestamps: the page holds them and demuxes them when the
+      // picture is parsed. It is no link work; the picture's own job is scheduled as it is.
+      delivered = true;
+      release = { kind: "released", at: 0 };
     } else if ((stream.state === "PARSING" || stream.state === "PARSED") && stream.sn !== null &&
         stream.sn < required.index) {
       release = { kind: "chained", at: 0 };
@@ -511,7 +518,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
       const forward = Number.isFinite(track.forwardSeconds) ? track.forwardSeconds
         : contiguousForward(Array.isArray(track.clientRanges) ? track.clientRanges : [], positionSeconds);
       release = forward < report.forwardLimitSeconds ? { kind: "now" } : { kind: "gated" };
-    } else if (stream.state === "WAITING_LEVEL") {
+    } else if (stream.state === "WAITING_LEVEL" || stream.state === "WAITING_TRACK") {
       const playlist = mine.find(({ path }) => path.kind === "playlist");
       const bytes = knownBytes(track.playlistBytes);
       if (!playlist || bytes === null) return unavailable("playlist-release-unavailable", named);

@@ -163,7 +163,12 @@ that answer (`seekAnsweredAgeMs`, the age of the time `Assignments` kept for the
 seek), not gated by the forward limit; with no answer of the current generation
 the forecast is unavailable (`request-release-unavailable`, detail
 `seek-answer-unknown`). A `STOPPED` stream without `stoppedFor` has no release
-fact. When nothing at the position is held, that is the
+fact. An audio stream in `WAITING_INIT_PTS` (its fragment's bytes arrived before the picture's first
+timestamps, and the page holds them) whose `sn` is the required fragment, with no open request for it, is
+delivered: released at 0, no link work, class `completed`; with another `sn` it is unavailable
+(`request-release-unavailable`). A stream in `WAITING_TRACK` (the audio track's playlist is not there yet) is read as
+one in `WAITING_LEVEL`: an open playlist request of that track of known size is its dependency, else
+`playlist-release-unavailable`. When nothing at the position is held, that is the
 fragment containing the position, not one ending at or before it: hls.js 1.7.5 skips a fragment ending within its seek
 tolerance of the position, which the schedule still prices. A piece past the
 near window has no served ranges placed and is read by its nominal bounds

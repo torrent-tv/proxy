@@ -239,11 +239,21 @@ Written by the proxy while a viewer's session opens and its files are served
   that has no session. A line without a reason comes from a builder that gave none.
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
-  state. A consumer id is written with control characters as JSON escapes (here and in `not opened` and `opened with the session`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `placed on` and `superseded`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
   `the segment is not made yet; an encoder is making it (run from #<n>)`,
   `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
   `its input is being fetched again`, `no published piece carries the header yet`,
   `the header is not written yet`, `the playlist is not written yet`, and `the piece on disk was short of a track and was removed to be made again`.
+- `viewer <consumer> placed on <session> in generation <n> (held <m>)`: a start put the viewer on that output, or
+  found them on it and raised their generation. `<n>` is the generation the page stated; `<m>` is the generation the
+  proxy held for them before the start (0 for a viewer it did not hold). A placement with `<n>` below `<m>` leaves the
+  viewer in `<m>`; a start that neither places nor raises writes no line (torrent-tv/meta#247).
+- `progress refused <session> consumer=<id>: superseded, stated generation=<s> held=<h|none>`: a progress request
+  answered `409` superseded, because the generation it stated is not the one the proxy holds for that consumer
+  (`none`: the proxy holds no viewer of that name). Written once for each change of a consumer's last refusal
+  (output, stated, held), not once per request: a held viewer keeps only its last one, so refusals on two outputs in
+  turn are each written; a consumer the proxy does not hold is remembered only until another
+  unheld consumer is refused on the same output, so its line may be written again (torrent-tv/meta#247).
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
 

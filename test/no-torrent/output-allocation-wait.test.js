@@ -6,7 +6,7 @@ import { handleApiTranscodeSessionsPost } from "../../routes/api/transcode-sessi
 
 function preparation() {
   const reads = new MediaReadRequests({ read: async () => {} });
-  const req = { body: { sourceKey: "source", fileIndex: 0, consumerId: "viewer" } };
+  const req = { body: { sourceKey: "source", fileIndex: 0, consumerId: "viewer", generation: 0 } };
   let sent = null, calls = 0, available = false;
   const reply = { raw: new EventEmitter(), code() { return this; }, send(body) { sent = body; return this; } };
   const deps = { subscribeSource: (...args) => reads.subscribe(...args),

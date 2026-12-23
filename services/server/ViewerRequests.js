@@ -274,6 +274,12 @@ export class ViewerRequests {
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
   /**
+   * The last superseded refusal said, per output, of a consumer the proxy does not hold: one entry, as `?consumer=` is
+   * the page's input and a stream of distinct names must grow nothing. A held viewer's is kept on its record.
+   * @type {WeakMap<object, { consumerId: string, pair: string }>}
+   */
+  #unheldRefusalSaid = new WeakMap();
+  /**
    * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
    */
   constructor(host) {
@@ -461,7 +467,7 @@ export class ViewerRequests {
    *   places nobody on it.
    * @returns {Promise<import("../encode/output/EncodedOutput.js").EncodedOutput>}
    */
-  async createOrGetSession({ consumerId = "", ...request }) {
+  async createOrGetSession({ consumerId = "", generation = Number.NaN, ...request }) {
     request.signal?.throwIfAborted();
     const requestStartedAt = Date.now();
     // What this viewer's link last measured, where the request does not say:
@@ -499,6 +505,7 @@ export class ViewerRequests {
             admitted = true;
             known = this.#host.viewers.of(candidate, consumerId);
             placedHere = this.placeViewerOn(candidate, consumerId, startPositionSeconds) === true;
+            this.#joinViewing(known, candidate, generation, !alreadyOn);
           }
           return answer;
         }
@@ -569,6 +576,28 @@ export class ViewerRequests {
     // wait loop handle output that is still being prepared, and the progress
     // route reports a terminal encoder failure.
     return output;
+  }
+
+  /**
+   * The viewer a start admits is in the viewing the page stated: a proxy that did not hear the page's seeks (before
+   * the first session, after a restart, on another proxy of the pool, or a `/seek` that did not arrive) would otherwise
+   * hold an older generation and refuse every progress request of the page as superseded (torrent-tv/meta#247,
+   * item 10). Taken whether the start puts the viewer on the output or finds it already there. Monotonic, and no seek
+   * answer. Said on a placement or a raise; a start that does neither says nothing.
+   *
+   * @param {{ id: string, assignments: import("../viewer/Assignments.js").Assignments }} viewer
+   * @param {{ id: string }} output
+   * @param {number} generation - What the start stated.
+   * @param {boolean} placed - Whether the start put the viewer on the output (it was not on it).
+   */
+  #joinViewing(viewer, output, generation, placed) {
+    // An output opened on the viewer's behalf (a quality step, a soundtrack) states no generation.
+    if (!Number.isSafeInteger(generation)) return;
+    const held = viewer.assignments.generation;
+    const now = viewer.assignments.joinedIn(generation);
+    if (!placed && now === held) return;
+    const consumer = JSON.stringify(viewer.id).slice(1, -1);
+    logger.info(`viewer ${consumer} placed on ${output.id} in generation ${generation} (held ${held})`);
   }
 
   /**
@@ -838,6 +867,41 @@ export class ViewerRequests {
     return this.#host.viewerSecondsOn(session, consumerId);
   }
 
+  /**
+   * A progress request is answered as superseded: its stated generation is not the one held for its consumer. Said
+   * once for each change of the pair (stated, held) of a consumer on the output, not once per request: a page polls
+   * every few hundred milliseconds, and AC-10 run 3 had 308 such answers and not one line naming a generation
+   * (torrent-tv/meta#247, item 10). Bounded: a held viewer's last pair is on its record and goes with it; for a consumer
+   * the proxy does not hold, each output keeps only the last (consumer, pair).
+   *
+   * @param {{ id: string }} session - The output the progress is about.
+   * @param {string} consumerId
+   * @param {number} stated
+   * @returns {{ superseded: true }}
+   */
+  #refusedAsSuperseded(session, consumerId, stated) {
+    const viewer = consumerId ? this.#host.viewers.get(consumerId) : null;
+    const generation = viewer?.assignments?.generation;
+    const held = Number.isSafeInteger(generation) ? String(generation) : "none";
+    const pair = `${stated}/${held}`;
+    let says;
+    if (viewer) {
+      says = viewer.saysRefusal(`${session.id}/${pair}`);
+    } else {
+      // A consumer the proxy does not hold: `?consumer=` is the page's input, so the output keeps only the last one.
+      const last = this.#unheldRefusalSaid.get(session);
+      says = last?.consumerId !== consumerId || last.pair !== pair;
+      this.#unheldRefusalSaid.set(session, { consumerId, pair });
+    }
+    if (says) {
+      const consumer = JSON.stringify(String(consumerId)).slice(1, -1);
+      logger.info(
+        `progress refused ${session.id} consumer=${consumer}: superseded, stated generation=${stated} held=${held}`
+      );
+    }
+    return { superseded: true };
+  }
+
   async getSessionProgress(sessionId, consumerId = "", statedGeneration = Number.NaN) {
     if (!isOutputName(sessionId)) {
       return null;
@@ -857,7 +921,9 @@ export class ViewerRequests {
     const requestGeneration = consumerId && viewer?.assignments
       ? this.#host.generationOfRequest(consumerId) : null;
     const requestGenerationIsStated = Number.isSafeInteger(statedGeneration);
-    if (requestGenerationIsStated && requestGeneration !== statedGeneration) return { superseded: true };
+    if (requestGenerationIsStated && requestGeneration !== statedGeneration) {
+      return this.#refusedAsSuperseded(session, consumerId, statedGeneration);
+    }
     const requestGenerationIsCurrent = () => !Number.isSafeInteger(requestGeneration) ||
       this.#host.generationOfRequest(consumerId) === requestGeneration;
     const stillOwnsProgress = () => this.#stillOwnsProgress(named, session, consumerId, viewer);
@@ -884,14 +950,18 @@ export class ViewerRequests {
     // Observed output bitrate (Mbit/s) from recently completed segments. The
     // proxy uses it for the viewer-link budget and the readiness forecast.
     const outputMbps = waits ? await this.#host.quality.observedStreamMbps(session) : null;
-    if (!requestGenerationIsCurrent()) return requestGenerationIsStated ? { superseded: true } : null;
+    if (!requestGenerationIsCurrent()) {
+      return requestGenerationIsStated ? this.#refusedAsSuperseded(session, consumerId, statedGeneration) : null;
+    }
     if (!stillOwnsProgress()) return null;
     const progress = this.#host.encodeRuns.progressOf(session);
     const playbackReadiness = waits
       ? await this.#forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
         requestGeneration)
       : viewerNotWaiting(this.#subtitleTermOf(session, viewer));
-    if (!requestGenerationIsCurrent()) return requestGenerationIsStated ? { superseded: true } : null;
+    if (!requestGenerationIsCurrent()) {
+      return requestGenerationIsStated ? this.#refusedAsSuperseded(session, consumerId, statedGeneration) : null;
+    }
     if (!stillOwnsProgress()) return null;
     // A wait whose start stock does not fit the room is refused, not answered: the page moves the viewer to
     // another proxy. The proxy does not let the viewer go: the page may find no other proxy and keep waiting

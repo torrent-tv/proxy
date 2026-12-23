@@ -244,6 +244,12 @@ export class Viewer {
   #progressAnswerBytes = null;
 
   /**
+   * The last superseded progress refusal said of this viewer, as `<output id>/<stated>/<held>`; null before one. Kept on
+   * the record so it goes with the viewer (torrent-tv/meta#247, AC-30).
+   */
+  #refusalSaid = null;
+
+  /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
    * @param {number} [now] - When they arrived. Presence starts here, so a
@@ -926,6 +932,19 @@ export class Viewer {
    */
   noteProgressAnswer(bytes) {
     if (Number.isSafeInteger(bytes) && bytes >= 0) this.#progressAnswerBytes = bytes;
+  }
+
+  /**
+   * A superseded progress refusal of this viewer is about to be said: whether it differs from the last one said, which
+   * it then becomes. A page polls every few hundred milliseconds, so the line is said once per change of the pair.
+   *
+   * @param {string} refusal - `<output id>/<stated>/<held>`.
+   * @returns {boolean} True when the refusal is to be said.
+   */
+  saysRefusal(refusal) {
+    if (this.#refusalSaid === refusal) return false;
+    this.#refusalSaid = refusal;
+    return true;
   }
 
   /**

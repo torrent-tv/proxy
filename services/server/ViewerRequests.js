@@ -888,7 +888,8 @@ export class ViewerRequests {
     if (!stillOwnsProgress()) return null;
     const progress = this.#host.encodeRuns.progressOf(session);
     const playbackReadiness = waits
-      ? await this.#forecastFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, requestGeneration)
+      ? await this.#forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
+        requestGeneration)
       : viewerNotWaiting(this.#subtitleTermOf(session, viewer));
     if (!requestGenerationIsCurrent()) return requestGenerationIsStated ? { superseded: true } : null;
     if (!stillOwnsProgress()) return null;
@@ -1070,9 +1071,11 @@ export class ViewerRequests {
   /**
    * The start forecast of this viewer's output and action, one run at a time: a request that finds a run is told to
    * wait, with no statistics read and nothing measured; one that finds none begins a run. A run's result is kept
-   * while it is true (`#playbackReadinessFor`).
+   * while it is true (`#playbackReadinessFor`). `session` is the output on screen, `named` the output the request
+   * named: the address the page asks by, which a quality move leaves on the picture (`Renditions.js`, "THE ADDRESS
+   * DOES NOT CHANGE").
    */
-  async #forecastFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, generation) {
+  async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, generation) {
     const state = this.#host.viewerPlaybackState;
     const begun = state.beginForecast(viewer, session, generation);
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
@@ -1087,8 +1090,8 @@ export class ViewerRequests {
       return forecastRunning(this.#subtitleTermOf(session, viewer));
     }
     try {
-      return await this.#playbackReadinessFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
-        begun.run);
+      return await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
+        stillOwnsProgress, begun.run);
     } finally {
       this.#sayRunEnded(session, consumerId, state.endForecast(viewer, session, begun.run));
     }
@@ -1124,7 +1127,7 @@ export class ViewerRequests {
     }
   }
 
-  async #playbackReadinessFor(session, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run) {
+  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run) {
     if (!stillOwnsProgress()) return null;
     const waitStartedAt = performance.now();
     const waitFields = { process: "P14", sessionId: session.id, consumerId };
@@ -1136,6 +1139,11 @@ export class ViewerRequests {
     // held viewer's answer took 11.2 s while its forecast took 0.1-0.4 s and
     // the answer crossed the connection in 21 ms (r50, torrent-tv/meta#178).
     const parts = { enteredAt: performance.now(), statsMs: 0, workerForecastMs: 0, qualityMs: 0 };
+    // WHAT THE PAGE STATES IS READ BY THE ADDRESS IT ASKS BY. After a quality move the page keeps the picture's
+    // address and reports under it, while the output on screen is the move's target: its capture, its appends and
+    // its request paths name the address, the producer facts (runs, readings, segments, storage) the output.
+    const address = named.id;
+    const addressField = address === session.id ? "" : ` address=${address}`;
     const viewerReading = viewer?.linkReading() ?? null;
     const generation = consumerId && viewer?.assignments
       ? this.#host.generationOfRequest(consumerId) : null;
@@ -1160,7 +1168,7 @@ export class ViewerRequests {
     }
     const rawBufferCapture = viewerReading?.bufferCapture ?? unknownCapture("browser", actionId, generation,
       "browser-buffer-capture-unavailable");
-    const bufferCaptureValid = rawBufferCapture.validity === "valid" && rawBufferCapture.actionId === session.id &&
+    const bufferCaptureValid = rawBufferCapture.validity === "valid" && rawBufferCapture.actionId === address &&
       rawBufferCapture.generation === generation;
 
     const outputs = [session];
@@ -1299,17 +1307,17 @@ export class ViewerRequests {
         // fragment samples and the page's whole append report
         // (`browserAppends`): a muxed fragment appends to both buffers, so
         // this track's buffer alone does not hold all its appends.
-        appendService: bufferCaptureValid && viewerReading?.appendSessionId === session.id && viewerReading?.appendService?.[trackName]
+        appendService: bufferCaptureValid && viewerReading?.appendSessionId === address && viewerReading?.appendService?.[trackName]
           ? { ...viewerReading.appendService[trackName], epoch: viewerReading.appendEpoch,
             epochStartedAt: viewerReading.appendEpochStartedAt, snapshotAt: viewerReading.appendSnapshotAt,
             receivedAt: viewerReading.appendServiceReceivedAt }
           : null,
-        fragmentService: bufferCaptureValid && viewerReading?.appendSessionId === session.id && viewerReading?.fragmentService?.[trackName]
+        fragmentService: bufferCaptureValid && viewerReading?.appendSessionId === address && viewerReading?.fragmentService?.[trackName]
           ? { ...viewerReading.fragmentService[trackName], epoch: viewerReading.appendEpoch,
             epochStartedAt: viewerReading.appendEpochStartedAt, snapshotAt: viewerReading.appendSnapshotAt,
             receivedAt: viewerReading.appendServiceReceivedAt }
           : null,
-        browserAppends: bufferCaptureValid && viewerReading?.appendSessionId === session.id &&
+        browserAppends: bufferCaptureValid && viewerReading?.appendSessionId === address &&
           viewerReading?.appendService ? viewerReading.appendService : null,
         sourceIds,
         processedSeconds: encoderCaptureValid ? trackProgress?.processedSeconds : null,
@@ -1371,9 +1379,9 @@ export class ViewerRequests {
       return Number.isFinite(segmentSeconds) && segmentSeconds > 0 ? segmentSeconds : 0;
     }));
 
-    // The outputs as the page's paths are read: a soundtrack's files are served under its picture's session at `a/<track>/`.
+    // The outputs as the page's paths are read: under the address the page asks by, a soundtrack's files at `a/<track>/`.
     const demandOutputs = outputs.map(output => ({
-      sessionId: session.id,
+      sessionId: address,
       audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
       segmentFormat: output.segmentFormat
     }));
@@ -1454,7 +1462,7 @@ export class ViewerRequests {
       this.#sayRunEnded(session, consumerId, this.#host.viewerPlaybackState.finishForecast(viewer, session, run,
         { marks, predicted: withoutDiskFigures, stockBytes: cushionBytes }));
     }
-    logger.info(`readiness parts ${session.id} consumer=${consumerId}: source stats ${Math.round(parts.statsMs)}ms ` +
+    logger.info(`readiness parts ${session.id} consumer=${consumerId}${addressField}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +
       `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, marks ${Math.round(marksMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
     const forecast = withSubtitleReadiness(predicted, subtitle,
@@ -1470,7 +1478,7 @@ export class ViewerRequests {
         buffer: bufferCaptureValid || rawBufferCapture.validity === "unknown" ? rawBufferCapture : {
           ...rawBufferCapture, validity: "invalid",
           unknownReason: rawBufferCapture.generation !== generation ? "seek-generation-replaced" :
-            rawBufferCapture.actionId !== session.id ? "viewer-session-replaced" : "viewer-output-cancelled"
+            rawBufferCapture.actionId !== address ? "viewer-session-replaced" : "viewer-output-cancelled"
         }
       };
     }
@@ -1556,7 +1564,7 @@ export class ViewerRequests {
         trackIndex: forecast.subtitles.trackIndex, ready: forecast.subtitles.ready,
         reason: forecast.reason, consumerId
       });
-      logger.info(`playback readiness ${session.id} consumer=${consumerId} ${JSON.stringify({
+      logger.info(`playback readiness ${session.id} consumer=${consumerId}${addressField} ${JSON.stringify({
         ...forecast,
         positionSeconds,
         durationSeconds: input.durationSeconds,

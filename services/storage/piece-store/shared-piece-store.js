@@ -46,6 +46,7 @@ import { divideAllowance, machineAllowanceBytes, OtherDemand } from "../allowanc
 import { availableMemoryBytes as availableMemorySync } from "../machine-memory.js";
 import { PieceLru } from "./piece-lru.js";
 import { PieceDiskStore } from "./piece-disk-store.js";
+import { logger } from "../../../utils/logger.js";
 
 /**
  * Live stores, so the worker can report on them.
@@ -301,6 +302,9 @@ export class SharedPieceStore {
   #lru;
   #disk;
   #closed = false;
+
+  /** The torrent's infohash, for the close line; empty when it was not given. */
+  #infoHash = "";
   #name;
   #counters = {
     fromMemory: 0,
@@ -503,6 +507,7 @@ export class SharedPieceStore {
     this.#growthCeiling = openingCeiling;
     this.#lru = new PieceLru(openingCeiling);
     this.#name = options.name ?? "pieces";
+    this.#infoHash = typeof options.torrent?.infoHash === "string" ? options.torrent.infoHash : "";
     // THE LAST PLACE A PIECE CAN COME FROM, handed in as two plain functions.
     // Where those bytes are, and what a file is, is not this store's business:
     // it holds pieces, and these say whether one can be had elsewhere and how.
@@ -530,6 +535,9 @@ export class SharedPieceStore {
       // torrent are found again by its infohash alone.
       directory: options.path ?? ".",
       name: "pieces",
+      // A file of another length is not this piece (a write cut short, a
+      // different torrent's file): only whole pieces are taken up.
+      lengthOf: (index) => this.#lengthOf(index),
       // What it may hold is settled by the same revision that settles memory,
       // within a minute of the store existing. Until then it is unbounded, which
       // is what it has always been — the difference is that it now stops.
@@ -1967,18 +1975,47 @@ export class SharedPieceStore {
     return { buffer: revived, offset: 0, length: this.#lengthOf(index) };
   }
 
+  /**
+   * Close the store and keep its pieces for the next process.
+   *
+   * The pieces resident in memory are the ones nearest the readers, so they are
+   * written to the disk tier first (within its allowance, as any spill), and
+   * every write under way, those and earlier spills, settles before the disk
+   * tier closes and the callback runs: a piece is kept whole or not at all
+   * (torrent-tv/meta#247, item 11, step 3b).
+   *
+   * @param {(error: Error | null) => void} [callback]
+   * @returns {void}
+   */
   close(callback = () => undefined) {
     this.#closed = true;
     liveStores.delete(this);
-    this.#buffers.clear();
-    this.#spilledAt.clear();
-    this.#counters.blocksReleased += this.#blocksAllocated;
-    this.#blocksAllocated = 0;
-    this.#freeBlocks = [];
+    const startedAt = Date.now();
     // Whoever is waiting for a slot is woken and finds the store closed, which
     // is an error they can report. Left asleep they simply never returned.
     this.#wake();
-    this.#disk.close().then(() => callback(null), (error) => callback(error));
+    let fromMemory = 0;
+    const writes = [];
+    for (const [index, buffer] of this.#buffers) {
+      if (this.#disk.has(index) || this.#evicting.has(index)) continue;
+      writes.push(this.#disk.write(index, Buffer.from(buffer, 0, this.#lengthOf(index))).then(() => {
+        fromMemory += 1;
+      }));
+    }
+    writes.push(...this.#evicting.values());
+    Promise.allSettled(writes).then(() => {
+      // Only now: the writes read out of these blocks.
+      this.#buffers.clear();
+      this.#spilledAt.clear();
+      this.#counters.blocksReleased += this.#blocksAllocated;
+      this.#blocksAllocated = 0;
+      this.#freeBlocks = [];
+      logger.info(
+        `piece store ${this.#infoHash.slice(0, 8) || this.#name} closed: kept ${this.#disk.size} piece(s), ` +
+        `${fromMemory} written from memory in ${Date.now() - startedAt} ms`
+      );
+      return this.#disk.close();
+    }).then(() => callback(null), (error) => callback(error));
   }
 
   destroy(callback = () => undefined) {

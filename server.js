@@ -871,7 +871,8 @@ export async function startProxyServer({
 
   app.addHook("onClose", async () => {
     // Order matters: stop the ffmpeg readers (HLS sessions) before destroying
-    // the torrents whose files they read from, then remove the torrent data.
+    // the torrents whose files they read from. Both keep what they hold on the
+    // disk for the next process (torrent-tv/meta#247, item 11, step 3b).
     try {
       await lifecycle.disposeAll();
     } finally {
@@ -890,6 +891,9 @@ export async function startProxyServer({
   return {
     app,
     port: selectedPort,
+    // Stops placing encoders; the CLI's shutdown calls it first, before the
+    // outputs are closed and kept (torrent-tv/meta#247, item 11, step 3b).
+    stopEncoding: () => encodeRuns.close(),
     // Asked over the tunnel when the proxy a viewer landed on has refused their
     // file: could THIS host sustain it? Answered from the startup benchmarks
     // and a description, so it needs no torrent and costs milliseconds.

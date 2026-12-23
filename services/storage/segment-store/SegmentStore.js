@@ -40,7 +40,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { writeFileAtomic } from "../../../utils/atomic-json.js";
@@ -49,6 +49,36 @@ import { megabytes } from "../../../utils/units.js";
 
 /** The file inside each directory that says which output it holds. */
 const KEY_FILE = "key.txt";
+
+/**
+ * When an output directory a previous process left was last used: the mtime of
+ * its `key.txt`, which `SegmentStore.close` sets to the last read, else that of
+ * its newest file. Null where nothing in it can be read.
+ *
+ * @param {string} dir
+ * @returns {number | null}
+ */
+function lastUseOf(dir) {
+  try {
+    return statSync(path.join(dir, KEY_FILE)).mtimeMs;
+  } catch {
+    // No key file to read: the newest segment says it.
+  }
+  let newest = null;
+  try {
+    for (const name of readdirSync(dir)) {
+      try {
+        const { mtimeMs } = statSync(path.join(dir, name));
+        if (newest === null || mtimeMs > newest) newest = mtimeMs;
+      } catch {
+        // Vanished between the listing and the question.
+      }
+    }
+  } catch {
+    return null;
+  }
+  return newest;
+}
 
 /**
  * The directory name for an output key.
@@ -1235,9 +1265,9 @@ export class SegmentStore {
   /**
    * Throw away everything this store owns.
    *
-   * For a clean exit. What is left on disk afterwards is by definition from a
-   * kill, which is the case the startup sweep exists for — and without this the
-   * sweep adopts, the exit leaves, and the next start adopts again, for ever.
+   * Not the clean exit any more: that keeps the outputs for the next process
+   * (`close`, torrent-tv/meta#247). This is for a caller that means to remove
+   * what the store made.
    *
    * WHAT IT OWNS IS ITS DIRECTORIES, NOT THE ROOT. The root is a fixed path —
    * `<--store-dir>/torrent-tv-hls`, by default under `os.tmpdir()` — so it
@@ -1276,6 +1306,37 @@ export class SegmentStore {
       this.#unwatch(key);
     }
     return dropped;
+  }
+
+  /**
+   * Stop watching every output and keep every directory, for a graceful
+   * shutdown whose next process takes them up (`adoptWhatSurvived`).
+   *
+   * Each output's last read is written as the mtime of its `key.txt`, so the
+   * next process starts the keeping period from that read and not from its own
+   * start (torrent-tv/meta#247, item 11, step 3b). `dropAll` stays for the
+   * callers that mean to throw everything away.
+   *
+   * @param {string} because
+   * @returns {number} How many outputs were kept.
+   */
+  close(because) {
+    for (const key of [...this.#watchers.keys()]) {
+      this.#unwatch(key);
+    }
+    let kept = 0;
+    for (const [key, at] of this.#touched) {
+      const keyFile = path.join(this.#root, directoryNameFor(key), KEY_FILE);
+      try {
+        const when = new Date(at);
+        utimesSync(keyFile, when, when);
+        kept += 1;
+      } catch {
+        // Its directory is gone: nothing of it is kept.
+      }
+    }
+    this.#logger.info(`segment-store closed (${because}): kept ${kept} output(s) with their last read`);
+    return kept;
   }
 
   /** Storage facts only; the output lifecycle decides what may be removed. */
@@ -1425,10 +1486,13 @@ export class SegmentStore {
    * @param {{ selfNamedListFileName?: string | null }} [writers] - The list a
    *   muxer that names its own pieces writes beside them. Every piece in it was
    *   given its served name by that muxer and not by a closure we were told of.
-   * @returns {{ adopted: number, dropped: number, unprovenRemoved: number }}
+   * @returns {{ adopted: number, dropped: number, unprovenRemoved: number, lastUse: Map<string, number> }}
+   *   `lastUse`: each adopted output's last use, the mtime of its `key.txt`
+   *   (its last read, written by `close`), else of its newest segment.
    */
   adoptWhatSurvived(formatFor, { selfNamedListFileName = null } = {}) {
     const swept = this.sweep();
+    const lastUse = new Map();
     let adopted = 0;
     let dropped = 0;
     let unprovenRemoved = 0;
@@ -1464,11 +1528,13 @@ export class SegmentStore {
       // re-encode on the even grid that way. The muxer's own list names them.
       unprovenRemoved += this.#sweepSelfNamed(entry.key, entry.dir, format, selfNamedListFileName);
       adopted += 1;
+      const lastUsedAt = lastUseOf(entry.dir);
+      if (lastUsedAt !== null) lastUse.set(entry.key, lastUsedAt);
       this.#logger.info(
         `segment-store adopted ${path.basename(entry.dir)}: ${this.provenNumbers(entry.key).length} ` +
-        "segments a killed process had already finished"
+        "segments a previous process had finished"
       );
     }
-    return { adopted, dropped, unprovenRemoved };
+    return { adopted, dropped, unprovenRemoved, lastUse };
   }
 }

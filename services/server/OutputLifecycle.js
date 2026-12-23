@@ -259,13 +259,16 @@ export class OutputLifecycle {
   }
 
   /**
-   * Stop the cleanup timer, dispose all active sessions, and attempt to
-   * remove the shared temp root directory if it is empty.
-   * Called by Fastify's `onClose` hook during graceful shutdown.
+   * Stop placing encoders, stop the cleanup timer, dispose all active sessions
+   * and close the segment store, keeping every output's segments for the next
+   * process. Called by Fastify's `onClose` hook during graceful shutdown.
    *
    * @returns {Promise<void>}
    */
   async disposeAll() {
+    // First, so no run starts while the outputs are closed (idempotent: the
+    // CLI has already called it through `stopEncoding`).
+    this.#host.encodeRuns.close();
     clearInterval(this.#host.cleanupTimer);
     clearInterval(this.#host.budgetTimer);
     const activeIds = Array.from(this.#host.outputs.keys());
@@ -273,8 +276,9 @@ export class OutputLifecycle {
       await this.disposeSession(sessionId);
     }
     this.#host.clearWaits?.();
-    // Everything this process owns, root included. See SegmentStore.dropAll.
-    this.#host.segmentStore.dropAll("the proxy is shutting down");
+    // Kept, with each output's last read, for the next process to adopt
+    // (torrent-tv/meta#247, item 11, step 3b).
+    this.#host.segmentStore.close("the proxy is shutting down");
   }
 
   /**
@@ -297,10 +301,14 @@ export class OutputLifecycle {
     // that cannot say is a directory that goes (`encode/output-key-format.js`).
     // The `hls` muxer writes its own list, under the playlist's name, beside the
     // pieces it named itself; none of those pieces is proven whole.
-    return this.#host.segmentStore.adoptWhatSurvived(
+    const { adopted, dropped, unprovenRemoved, lastUse } = this.#host.segmentStore.adoptWhatSurvived(
       (key) => this.#host.segmentFormatOfKey(key),
       { selfNamedListFileName: PLAYLIST_FILE_NAME }
     );
+    // The keeping period of what was adopted runs from its last read in the
+    // previous process, not from this start.
+    for (const [key, since] of lastUse) this.#host.retention.seed(key, since);
+    return { adopted, dropped, unprovenRemoved };
   }
 
   /**

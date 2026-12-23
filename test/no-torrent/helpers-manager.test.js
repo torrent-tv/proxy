@@ -52,8 +52,8 @@ test("disposeAll on one manager does not remove the segments of another", async 
 
   await one.manager.lifecycle.disposeAll();
 
-  assert.equal(existsSync(mine), false, "disposeAll removes what the manager it was called on had written");
-  assert.ok(existsSync(theirs), "and nothing of the other manager's");
+  // What disposeAll does with the manager's own segments is the subject of `kept-outputs.test.js`.
+  assert.ok(existsSync(theirs), "nothing of the other manager's is removed");
 });
 
 test("cleanup removes the root and may be called twice", (t) => {

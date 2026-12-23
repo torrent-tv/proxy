@@ -265,6 +265,29 @@ Written by the proxy while a viewer's session opens and its files are served
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
 
+## Kept store lines
+
+Written when the proxy stops gracefully and starts again over the same `--store-dir`: pieces, segments and torrents
+are kept and taken up again (torrent-tv/meta#247, item 11, step 3b).
+
+- `piece store <hash8> closed: kept <n> piece(s), <m> written from memory in <ms> ms`: a torrent's piece store closed
+  at shutdown. `<n>` pieces are on its disk tier, `<m>` of them written there from memory at close; the callback
+  waited for every write.
+- `segment-store closed (<because>): kept <n> output(s) with their last read`: the segment store closed at shutdown,
+  keeping every output's directory; `<n>` outputs had a read recorded on their `key.txt`.
+- `kept from before the restart: <p> piece file(s), <MB> of <t> torrent(s)`: the torrent thread's inventory of
+  `<store-dir>/webtorrent` at start, once. Only torrents with a `torrent.json` record and whole pieces count;
+  everything else there was removed.
+- `segment-store adopted <dir>: <n> segments a previous process had finished`: an output directory taken up at
+  start; its keeping period runs from its last read in the previous process.
+- `torrent-pool: [<hash8>] <k> kept piece(s) taken as verified, ready <ms> ms after add`: a kept torrent added again;
+  its kept pieces were handed to WebTorrent as verified and not hashed again. `0` means the record did not fit the
+  torrent and every piece is verified.
+- `kept torrent <hash8> removed: <MB>, over the disk share of <MB>`: kept torrents nobody added did not fit the
+  spilled pieces' disk share; the oldest last access goes first, before any live store is cut.
+- `kept torrent <hash8> removed: unused for the keeping period`: a kept torrent not added within `IDLE_KEEP_MS` of
+  its last access.
+
 ## Request demand lines
 
 Written by `Viewer` when the page's net report carries `requestDemand`

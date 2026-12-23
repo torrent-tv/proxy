@@ -403,7 +403,7 @@ test("when there is no room, what is behind the readers goes before what is ahea
 test("a store takes up the pieces a previous life left in its directory", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "adopt-"));
   try {
-    const first = new PieceDiskStore({ directory: root, name: "film.pieces", chunkLength: 1024 });
+    const first = new PieceDiskStore({ directory: root, name: "film.pieces", lengthOf: () => 1024 });
     await first.write(7, Buffer.alloc(1024, 7));
     await first.write(9, Buffer.alloc(1024, 9));
     await first.close();
@@ -412,7 +412,7 @@ test("a store takes up the pieces a previous life left in its directory", async 
     // directory. Before 2026-09-11 its index started empty, so every piece it
     // in fact had read as missing and the film was downloaded a second time
     // while the first copy sat beside it.
-    const second = new PieceDiskStore({ directory: root, name: "film.pieces", chunkLength: 1024 });
+    const second = new PieceDiskStore({ directory: root, name: "film.pieces", lengthOf: () => 1024 });
     assert.equal(second.size, 2, "the pieces already on disk were not taken up");
     assert.equal(second.bytes, 2048, "nor were their bytes counted");
     assert.ok(second.has(7) && second.has(9));
@@ -423,6 +423,22 @@ test("a store takes up the pieces a previous life left in its directory", async 
     await second.destroy();
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("told no piece lengths, a store takes up every piece file with bytes in it", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "adopt-"));
+  try {
+    await fs.mkdir(path.join(root, "pieces"));
+    await fs.writeFile(path.join(root, "pieces", "1.piece"), Buffer.alloc(10, 1));
+    await fs.writeFile(path.join(root, "pieces", "2.piece"), Buffer.alloc(0));
+    const store = new PieceDiskStore({ directory: root, name: "pieces" });
+    assert.equal(store.has(1), true);
+    assert.equal(store.has(2), false, "an empty file is no piece");
+    assert.equal(store.bytes, 10);
+    await store.close();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 
@@ -441,7 +457,10 @@ test("a piece reaches the disk in one write, not one per 512 KiB", async () => {
     hook.enable();
     await store.write(1, piece);
     hook.disable();
-    assert.ok(requests <= 3, `${requests} requests to the file system for one piece`);
+    // Open, one write, close, and the rename of `.piece.part` to `.piece` that
+    // keeps a half-written piece out of the next process's adoption (AC-51,
+    // torrent-tv/meta#247). Sixteen writes would be twenty requests.
+    assert.ok(requests <= 4, `${requests} requests to the file system for one piece`);
     const back = Buffer.alloc(piece.length);
     assert.equal(await store.read(1, back), piece.length);
     assert.ok(back.equals(piece), "and every byte is there");

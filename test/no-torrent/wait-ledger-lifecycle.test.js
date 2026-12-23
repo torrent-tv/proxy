@@ -69,17 +69,23 @@ test("shutdown disposes live outputs and releases all ledger owners", async () =
   outputs.set("two", { id: "two", outputKey: "out:two" });
   ledger.note("out:one", 1, 1, 1, outputs.waitIdentity("one"));
   ledger.note("out:two", 2, 1, 1, outputs.waitIdentity("two"));
+  const calls = [];
+  const host = lifecycleHost(outputs, ledger);
   const lifecycle = new OutputLifecycle({
-    ...lifecycleHost(outputs, ledger),
+    ...host,
+    encodeRuns: { ...host.encodeRuns, close: () => calls.push(`runs closed with ${outputs.size} output(s)`) },
     cleanupTimer: null,
     budgetTimer: null,
-    segmentStore: { dropAll() {} }
+    segmentStore: { close: () => calls.push(`store closed with ${outputs.size} output(s)`) }
   });
 
   await lifecycle.disposeAll();
 
   assert.equal(outputs.size, 0);
   assert.equal(ledger.size, 0);
+  // No run starts once shutdown has begun, and the outputs' files are closed
+  // for the next process, not dropped (AC-51, torrent-tv/meta#247).
+  assert.deepEqual(calls, ["runs closed with 2 output(s)", "store closed with 0 output(s)"]);
 });
 
 function lifecycleHost(outputs, ledger) {

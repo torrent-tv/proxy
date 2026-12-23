@@ -12,6 +12,18 @@ export class OutputRetention {
     else if (!this.#unusedSince.has(key)) this.#unusedSince.set(key, now);
   }
 
+  /**
+   * Start an output's unused period at a time already known: an output a
+   * previous process kept, last read at `since` (torrent-tv/meta#247, item 11,
+   * step 3b). A later `observe` that finds it needed ends the period as usual.
+   *
+   * @param {string} key
+   * @param {number} since
+   */
+  seed(key, since) {
+    this.#unusedSince.set(key, since);
+  }
+
   expired(key, periodMs, now) {
     const since = this.#unusedSince.get(key);
     return since !== undefined && now - since >= periodMs;

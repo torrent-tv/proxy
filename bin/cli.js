@@ -297,6 +297,14 @@ let packetWitness = null;
 /** @type {ReturnType<typeof createUsrsctpStateReader> | null} */
 let usrsctpStateReader = null;
 
+/**
+ * Stops placing encoders (`stopEncoding` of the started server), so shutdown
+ * can call it before anything else is closed.
+ *
+ * @type {(() => void) | null}
+ */
+let stopEncoding = null;
+
 /** @type {ReturnType<typeof createDataChannelHandler> | null} */
 let dataChannelHandler = null;
 
@@ -313,6 +321,9 @@ const proxyShutdown = createProxyShutdown({
     return client?.disconnect(code, reason);
   },
   async closeResources() {
+    // First: no encoder is placed while the outputs are closed and kept for
+    // the next process (torrent-tv/meta#247, item 11, step 3b).
+    stopEncoding?.();
     // Remove the router port mappings before exiting (lease expiry is the
     // backstop if this is skipped on a hard kill).
     if (portMapper) {
@@ -443,6 +454,7 @@ async function startProxy() {
     return;
   }
   actualPort = started.port;
+  stopEncoding = started.stopEncoding;
   describeSelf = async () => {
     // Which films this proxy holds: a viewer sent to a proxy that is
     // downloading their film costs it the encode and nothing else, while the

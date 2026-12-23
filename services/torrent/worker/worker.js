@@ -34,6 +34,7 @@ import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
 import { heldRangesOf, ownsItsMemory, readHeldBytes, readHeldRanges } from "./held-bytes.js";
 import { CompletedFiles, completedFilesRoot } from "../../storage/files/CompletedFiles.js";
+import { bitfieldOf, KeptTorrents, writeTorrentRecord } from "../../storage/piece-store/kept-torrents.js";
 import { pieceFromWholeFiles, pieceIsInWholeFiles } from "../../storage/files/piece-from-whole-file.js";
 import { Command, Event } from "./protocol.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
@@ -102,7 +103,8 @@ const pool = new TorrentPool({
   memoryBytes: workerData?.memoryBytes,
   dhtBootstrap,
   pieceStore: SharedPieceStore,
-  storeRoot: path.join(storeDir, "webtorrent")
+  storeRoot: path.join(storeDir, "webtorrent"),
+  keptStore: { KeptTorrents, writeTorrentRecord, bitfieldOf }
 });
 
 /** Torrents by sourceKey — the main thread names them, this thread owns them. */
@@ -687,7 +689,14 @@ async function runCommand(command, params, id) {
       // The disk has one owner and it is on the main thread, where the segments
       // are. What arrives is this thread’s whole share; the stores divide it
       // between themselves.
-      return reviseSpillBudgets(Number(params.bytes));
+      // The torrents a previous process kept and nobody has added yet are on
+      // the same disk and in the same share: over it, they go first, oldest
+      // last access first, before any live store is cut (torrent-tv/meta#247).
+      const allowance = Number(params.bytes);
+      pool.keptTorrents.trimTo(allowance, collectStoreStats().reduce((sum, stats) => sum + (stats.spilledBytes || 0), 0));
+      const revised = reviseSpillBudgets(allowance);
+      // And what they weigh is in the figure the reply carries.
+      return [...revised, { name: "kept from before the restart", bytes: pool.keptTorrents.bytes }];
     }
 
     case Command.MEMORY_ALLOWANCE: {
@@ -1200,6 +1209,8 @@ const beingKept = new Set();
 async function keepWholeFiles() {
   const expired = await completedFiles.expireIdle();
   if (expired.removed > 0) holdingsChanged();
+  // Kept torrents nobody added within the keeping period of their last access.
+  pool.keptTorrents.expireIdle(Date.now());
 
   for (const [sourceKey, torrent] of [...pool.torrents]) {
     // Lower case, because that is what the source key carries and the main

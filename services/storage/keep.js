@@ -42,8 +42,9 @@
 /**
  * How long material nobody has read is kept, in milliseconds.
  *
- * Read by the torrent pool, the completed-file store, and the session manager
- * for reusable torrents, source files, and generated segments.
+ * Read by the torrent pool, the completed-file store, the session manager and
+ * the kept torrents (`piece-store/kept-torrents.js`) for reusable torrents,
+ * source files, generated segments, and torrents a previous process kept.
  */
 export const IDLE_KEEP_MS = 60 * 60 * 1000;
 

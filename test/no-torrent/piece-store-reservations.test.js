@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SharedPieceStore } from "../../services/storage/piece-store/shared-piece-store.js";
-import { until } from "./helpers/wait.js";
+import { settle, until } from "./helpers/wait.js";
 
 const CHUNK = 1024;
 
@@ -38,6 +38,10 @@ function makeDisk({ failWrite = false, failRead = false, holdWrites = false } = 
     finishWrites() {
       holdWrites = false;
       this.releaseWrites();
+    },
+    /** The writes held now, for the caller to resume; later writes are held apart from them. */
+    takeHeld() {
+      return held.splice(0, held.length);
     },
     get heldCount() {
       return held.length;
@@ -307,12 +311,21 @@ test("closing the store fails whoever is waiting for room", { timeout: 30_000 },
       "the claim is waiting"
     );
 
-    await new Promise((resolve) => store.close(resolve));
+    // The waiter fails at once; the close itself calls back only once the held
+    // write has settled (AC-51, torrent-tv/meta#247).
+    const spill = disk.takeHeld();
+    let closedBack = false;
+    const closed = new Promise((resolve) => store.close(resolve)).then(() => { closedBack = true; });
     await assert.rejects(() => waiting, /closed/);
+    // The writes the close itself starts finish; only the spill stays held.
+    disk.finishWrites();
+    await settle(5);
+    assert.equal(closedBack, false, "the close called back while a write was held");
 
     store.unpin(1);
-    disk.releaseWrites();
+    for (const resume of spill) resume();
     await spilling.catch(() => undefined);
+    await closed;
   } finally {
     disk.releaseWrites();
   }

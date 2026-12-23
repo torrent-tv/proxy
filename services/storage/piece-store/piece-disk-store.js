@@ -31,7 +31,7 @@
  */
 
 import fs from "node:fs/promises";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -43,6 +43,70 @@ import path from "node:path";
  * that, not a wait invented here; on POSIX they never come into play.
  */
 const REMOVAL = { force: true, maxRetries: 10, retryDelay: 20 };
+
+/** The name a piece is written under until its last byte is on the disk. */
+const PART = ".part";
+
+/**
+ * The whole pieces a directory holds, and nothing else: the indexes of its
+ * `<i>.piece` files whose size is the piece's own length (`lengthOf(i)`),
+ * sorted. Every `<i>.piece.part` file in it, a write that never finished, is
+ * removed. A missing or empty directory holds none.
+ *
+ * A piece is written under its final name only after its last byte
+ * (`PieceDiskStore.write`), and WebTorrent stores a piece only after its hash
+ * matched, so a file of the exact length is a piece the torrent had verified
+ * (torrent-tv/meta#247, item 11, step 3b). One reading for the store and the
+ * pool's inventory, so the two cannot disagree about what is kept.
+ *
+ * @param {string} directory
+ * @param {((index: number) => number) | null} [lengthOf] - A piece's length;
+ *   without it any file with bytes in it counts.
+ * @returns {number[]}
+ */
+export function keptPieces(directory, lengthOf = null) {
+  return [...keptPieceSizes(directory, lengthOf).keys()].sort((left, right) => left - right);
+}
+
+/**
+ * `keptPieces` with each piece's size.
+ *
+ * @param {string} directory
+ * @param {((index: number) => number) | null} lengthOf
+ * @returns {Map<number, number>}
+ */
+function keptPieceSizes(directory, lengthOf) {
+  const kept = new Map();
+  let entries = [];
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    // No directory yet: nothing was kept.
+    return kept;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (entry.name.endsWith(`.piece${PART}`)) {
+      try {
+        rmSync(path.join(directory, entry.name), REMOVAL);
+      } catch {
+        // Left for the next reading; it is never taken for a piece.
+      }
+      continue;
+    }
+    if (!entry.name.endsWith(".piece")) continue;
+    const index = Number.parseInt(entry.name.slice(0, -".piece".length), 10);
+    if (!Number.isInteger(index) || index < 0 || `${index}.piece` !== entry.name) continue;
+    try {
+      const { size } = statSync(path.join(directory, entry.name));
+      const whole = typeof lengthOf === "function" ? size === lengthOf(index) : size > 0;
+      if (whole) kept.set(index, size);
+    } catch {
+      // Gone between the listing and the reading.
+    }
+  }
+  return kept;
+}
 
 /**
  * One torrent's pieces on disk.
@@ -99,6 +163,8 @@ export class PieceDiskStore {
    * @param {string} params.directory - Where this torrent's pieces live.
    * @param {string} params.name - A name unique to the torrent; it becomes the
    *   directory inside `directory`.
+   * @param {(index: number) => number} [params.lengthOf] - A piece's length:
+   *   a file of another size is not taken up as that piece.
    * @param {number | null} [params.allowanceBytes] - What it may hold. Null
    *   means nobody has said yet, and nothing is evicted until somebody does.
    * @param {() => number} [params.now]
@@ -106,6 +172,7 @@ export class PieceDiskStore {
   constructor({
     directory,
     name,
+    lengthOf = null,
     allowanceBytes = null,
     now = Date.now,
     readHeads = () => [],
@@ -120,7 +187,7 @@ export class PieceDiskStore {
     this.#canForget = canForget;
     this.#wantedAt = wantedAt;
     this.#onForgotten = typeof onForgotten === "function" ? onForgotten : () => undefined;
-    this.#adoptWhatIsAlreadyHere();
+    this.#adoptWhatIsAlreadyHere(lengthOf);
   }
 
   /**
@@ -138,40 +205,20 @@ export class PieceDiskStore {
    * torrent asks it immediately — a piece reported missing while a scan is
    * still running is a piece fetched again. One directory listing per torrent.
    *
-   * Correctness is not taken on trust: the torrent hashes every piece it means
-   * to use, so a file here that does not match is refused by the layer above
-   * and downloaded again.
+   * Only whole pieces are taken up (`keptPieces`): a `.part` file is a write
+   * a killed process never finished and goes, and a `.piece` file of another
+   * length than the piece's is not the piece. A kept torrent is added with
+   * these pieces marked verified, so nothing else would catch them.
    *
+   * @param {((index: number) => number) | null} lengthOf
    * @returns {void}
    */
-  #adoptWhatIsAlreadyHere() {
-    let entries = [];
-    try {
-      entries = readdirSync(this.#directory, { withFileTypes: true });
-    } catch {
-      // No directory yet: this torrent is new here, which is the ordinary case.
-      return;
-    }
+  #adoptWhatIsAlreadyHere(lengthOf) {
     const born = this.#now();
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".piece")) {
-        continue;
-      }
-      const index = Number.parseInt(entry.name.slice(0, -".piece".length), 10);
-      if (!Number.isInteger(index) || index < 0) {
-        continue;
-      }
-      try {
-        const { size } = statSync(path.join(this.#directory, entry.name));
-        if (size <= 0) {
-          continue;
-        }
-        this.#stored.set(index, size);
-        this.#touched.set(index, born);
-        this.#bytes += size;
-      } catch {
-        // Gone between the listing and the reading: not ours to worry about.
-      }
+    for (const [index, size] of keptPieceSizes(this.#directory, lengthOf)) {
+      this.#stored.set(index, size);
+      this.#touched.set(index, born);
+      this.#bytes += size;
     }
   }
 
@@ -289,16 +336,26 @@ export class PieceDiskStore {
     // a second late while downloading, a piece took that many seconds to reach
     // the disk, and pieces arriving at 20 MB/s waited for their writes: 1.1 GB
     // of them in that thread's memory at once (r61, torrent-tv/meta#178).
-    const handle = await fs.open(this.#pathOf(index), "w");
+    // Under `<i>.piece.part` until the last byte is written, then renamed: a
+    // process killed half way leaves no file under the piece's name, so what
+    // the next process finds as `<i>.piece` is whole (torrent-tv/meta#247).
+    const part = `${this.#pathOf(index)}${PART}`;
     try {
-      let written = 0;
-      while (written < bytes.length) {
-        const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, written);
-        if (!(bytesWritten > 0)) throw new Error(`Piece ${index} could not be written: the disk took nothing.`);
-        written += bytesWritten;
+      const handle = await fs.open(part, "w");
+      try {
+        let written = 0;
+        while (written < bytes.length) {
+          const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, written);
+          if (!(bytesWritten > 0)) throw new Error(`Piece ${index} could not be written: the disk took nothing.`);
+          written += bytesWritten;
+        }
+      } finally {
+        await handle.close();
       }
-    } finally {
-      await handle.close();
+      await fs.rename(part, this.#pathOf(index));
+    } catch (error) {
+      await fs.rm(part, REMOVAL).catch(() => {});
+      throw error;
     }
     if (!this.#stored.has(index)) {
       this.#bytes += bytes.length;

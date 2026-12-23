@@ -12,7 +12,7 @@ import { megabytes } from "../../utils/units.js";
 import { IDLE_KEEP_MS, SWARM_HOLD_MS } from "../storage/keep.js";
 import dns from "node:dns/promises";
 import path from "node:path";
-import { rmSync } from "node:fs";
+import { utimesSync } from "node:fs";
 import WebTorrent from "webtorrent";
 import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
 import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
@@ -1449,6 +1449,17 @@ export class TorrentPool {
   #pieceStore;
   /** Where every torrent's directory lives (`<--store-dir>/webtorrent`). */
   #storeRoot;
+  /** The torrents a previous process kept, not added in this life (`KeptTorrents`). */
+  #keptTorrents;
+  /** Writes a ready torrent's record (`writeTorrentRecord`). */
+  #writeTorrentRecord;
+  /** A kept torrent's startup bitfield (`bitfieldOf`). */
+  #bitfieldOf;
+
+  /** The torrents a previous process kept and nobody has added yet: bounded by the torrent thread. */
+  get keptTorrents() {
+    return this.#keptTorrents;
+  }
 
   get claimsWithdrawn() {
     return this.#claimsWithdrawn;
@@ -1463,28 +1474,33 @@ export class TorrentPool {
    *   thread is assembled.
    * @param {string} params.storeRoot - Where every torrent's directory lives,
    *   `<--store-dir>/webtorrent`: each torrent is given `<storeRoot>/<infohash>`.
+   * @param {{ KeptTorrents: Function, writeTorrentRecord: Function, bitfieldOf: Function }} params.keptStore -
+   *   What a previous process kept in the store root and how a torrent is
+   *   recorded for the next (`storage/piece-store/kept-torrents.js`), handed in
+   *   where the thread is assembled, as the piece store is.
    */
-  constructor({ memoryBytes, dhtBootstrap, pieceStore, storeRoot } = {}) {
+  constructor({ memoryBytes, dhtBootstrap, pieceStore, storeRoot, keptStore } = {}) {
     if (typeof pieceStore !== "function") {
       throw new TypeError("TorrentPool needs the piece store to build torrents with");
     }
     if (typeof storeRoot !== "string" || storeRoot.length === 0) {
       throw new TypeError("TorrentPool needs the directory its torrents are kept in");
     }
+    if (typeof keptStore?.KeptTorrents?.inventory !== "function") {
+      throw new TypeError("TorrentPool needs the kept torrents of its store root");
+    }
     this.#pieceStore = pieceStore;
     this.#storeRoot = storeRoot;
+    const { KeptTorrents, writeTorrentRecord, bitfieldOf } = keptStore;
+    this.#writeTorrentRecord = writeTorrentRecord;
+    this.#bitfieldOf = bitfieldOf;
     this.#memoryBytes = Number.isFinite(memoryBytes) && memoryBytes > 0 ? memoryBytes : undefined;
 
-    // Sweep orphaned torrent data left by a previous hard kill (no graceful
-    // shutdown ran, so destroyAll never cleaned the store). Safe here: no
-    // torrents are loaded yet at construction. Best-effort, synchronous so it
-    // completes before the client starts writing.
-    try {
-      rmSync(this.#storeRoot, { recursive: true, force: true });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn(`torrent-pool: could not sweep orphaned store at startup: ${message}`);
-    }
+    // What a previous process kept in the store root: every torrent with a
+    // record keeps its whole pieces, everything else is removed. Synchronous,
+    // before the client starts writing; no torrent is loaded yet
+    // (torrent-tv/meta#247, item 11, step 3b).
+    this.#keptTorrents = KeptTorrents.inventory({ root: this.#storeRoot });
 
     const bootstrap = Array.isArray(dhtBootstrap) ? dhtBootstrap.filter(Boolean) : [];
     if (bootstrap.length > 0) {
@@ -2189,6 +2205,12 @@ export class TorrentPool {
     }
 
     const torrentId = decodeTorrentSource(sourceType, source);
+    // A torrent a previous process kept is added with its kept pieces marked
+    // verified, so they are not hashed again; with no record, nothing is
+    // assumed and every piece is verified as before.
+    const kept = this.#keptTorrents.take(key);
+    const bitfield = kept ? this.#bitfieldOf(kept.pieceCount, kept.pieces) : undefined;
+    const addedAt = Date.now();
 
     const promise = new Promise((resolve, reject) => {
       const onError = (error) => {
@@ -2260,6 +2282,7 @@ export class TorrentPool {
               this.client.remove(existing, { destroyStore: true }, () => {
                 const addedReplacement = this.client.add(torrentId, {
                   path: path.join(this.#storeRoot, key),
+                  bitfield,
                   store: this.#pieceStore,
                   storeCacheSlots: 0,
                   storeOpts: this.#storeOptions(),
@@ -2304,6 +2327,8 @@ export class TorrentPool {
       const added = this.client.add(torrentId, {
         // Where its pieces spill: `<store root>/<infohash>/pieces/`.
         path: path.join(this.#storeRoot, key),
+        // Its kept pieces, taken as verified (`kept-torrents.js`).
+        bitfield,
         store: this.#pieceStore,
         storeCacheSlots: 0,
         storeOpts: this.#storeOptions(),
@@ -2321,6 +2346,7 @@ export class TorrentPool {
         skipVerify
       }, (readyTorrent) => {
         this.client.off("error", onError);
+        this.#recordReady(readyTorrent, kept, addedAt);
         this.torrents.set(sourceKey, readyTorrent);
         this.#lastAccess.set(readyTorrent, Date.now());
         this.#pending.delete(sourceKey);
@@ -2357,6 +2383,38 @@ export class TorrentPool {
 
     this.#pending.set(sourceKey, promise);
     return promise;
+  }
+
+  /**
+   * A torrent is ready: write its record, which is what lets the next process
+   * keep its pieces, and say how many kept pieces it took as verified.
+   *
+   * @param {import("webtorrent").Torrent} torrent
+   * @param {{ pieces: number[], pieceCount: number } | null} kept
+   * @param {number} addedAt
+   * @returns {void}
+   */
+  #recordReady(torrent, kept, addedAt) {
+    const infoHash = String(torrent?.infoHash ?? "").toLowerCase();
+    if (!infoHash || !Array.isArray(torrent.pieces)) return;
+    try {
+      this.#writeTorrentRecord(path.join(this.#storeRoot, infoHash), {
+        infoHash,
+        pieceLength: torrent.pieceLength,
+        pieceCount: torrent.pieces.length,
+        length: torrent.length
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`torrent-pool: [${infoHash.slice(0, 8)}] could not write its record; its pieces are not kept over a restart: ${message}`);
+    }
+    if (kept) {
+      // WebTorrent takes the bitfield only when its length fits the torrent.
+      const taken = kept.pieceCount === torrent.pieces.length ? kept.pieces.length : 0;
+      logger.info(
+        `torrent-pool: [${infoHash.slice(0, 8)}] ${taken} kept piece(s) taken as verified, ready ${Date.now() - addedAt} ms after add`
+      );
+    }
   }
 
   /**
@@ -2672,15 +2730,15 @@ export class TorrentPool {
   }
 
   /**
-   * Destroy every torrent together with its on-disk store, then tear down the
-   * WebTorrent client. Called from the proxy's graceful-shutdown `onClose`
-   * hook so downloaded torrent data does not linger under the store root after
-   * the process stops.
+   * Destroy every torrent and keep its store, then tear down the WebTorrent
+   * client. Called from the proxy's graceful-shutdown `onClose` hook.
    *
-   * `client.destroy()` on its own destroys the torrents but only *closes* their
-   * stores (data stays on disk), so each torrent is removed explicitly with
-   * `{ destroyStore: true }` first. Best-effort: never rejects and never hangs
-   * on a single store-removal error during shutdown.
+   * Each torrent is destroyed with `{ destroyStore: false }`: its store closes,
+   * writing the pieces it holds in memory, and its directory stays for the next
+   * process (`KeptTorrents.inventory`). The directory's mtime is set to the
+   * torrent's last access, which is where the keeping period of a kept torrent
+   * runs from (torrent-tv/meta#247, item 11, step 3b). Best-effort: never
+   * rejects and never hangs on a single store error during shutdown.
    *
    * @returns {Promise<void>}
    */
@@ -2699,6 +2757,7 @@ export class TorrentPool {
       clearTimeout(timer);
     }
     this.#idleTimers.clear();
+    const lastAccess = new Map(this.#lastAccess);
     this.#lastAccess.clear();
     for (const torrent of this.torrents.values()) {
       releaseSwarmHold(torrent);
@@ -2708,16 +2767,16 @@ export class TorrentPool {
       return;
     }
 
-    // Destroy each torrent with its store so downloaded pieces are removed
-    // from disk. This also removes the torrent from `client.torrents`, so the
-    // subsequent `client.destroy()` only tears down the client internals.
+    // Destroy each torrent and keep its store. This also removes the torrent
+    // from `client.torrents`, so the subsequent `client.destroy()` only tears
+    // down the client internals.
     const torrents = [...this.client.torrents];
     await Promise.all(
       torrents.map(
         (torrent) =>
           new Promise((resolve) => {
             try {
-              torrent.destroy({ destroyStore: true }, () => resolve());
+              torrent.destroy({ destroyStore: false }, () => resolve());
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               logger.warn(`failed to destroy torrent store: ${message}`);
@@ -2726,6 +2785,19 @@ export class TorrentPool {
           })
       )
     );
+
+    // After the stores closed, which may have made the pieces' directory: the
+    // directory's mtime is the torrent's last access.
+    for (const torrent of torrents) {
+      const infoHash = String(torrent?.infoHash ?? "").toLowerCase();
+      const at = lastAccess.get(torrent);
+      if (!infoHash || at === undefined) continue;
+      try {
+        utimesSync(path.join(this.#storeRoot, infoHash), new Date(at), new Date(at));
+      } catch {
+        // No directory: the torrent kept nothing.
+      }
+    }
 
     // Tear down the client itself (DHT, connection pool, TCP server).
     await new Promise((resolve) => {

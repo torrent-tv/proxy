@@ -215,6 +215,13 @@ export class EncodeRuns {
   #planScheduled = false;
 
   /**
+   * Whether shutdown has started (`close`): from then on no plan places a run,
+   * so nothing new is written into the outputs the shutdown keeps.
+   * @type {boolean}
+   */
+  #closed = false;
+
+  /**
    * @param {object} host - `logger`, `viewerSecondsOn`, `noteRunSpeedMeasured`, `inputOf`, `producedNumbers`, `servesAudioSeparately`, `disposeSession`, `contentionPenalties`, `encodeCost`, `encodeOrchestrator`, `encoders`, `ffmpegBin`, `outputTimes`, `outputs`, `priority`, `segmentDurationSec`, `segmentFiles`, `videoEncoder`
    * @param {(session: object, run: object) => void} [host.noteRunSpeedMeasured] -
    *   A run of this output has measured its processing speed.
@@ -614,7 +621,22 @@ export class EncodeRuns {
     };
   }
 
+  /**
+   * Stop placing encoders: every later `planEncodersNow` returns at once.
+   * Called first when the proxy shuts down, so no run starts while the outputs
+   * are closed and kept for the next process (torrent-tv/meta#247, item 11,
+   * step 3b). Calling it again changes nothing.
+   *
+   * @returns {void}
+   */
+  close() {
+    this.#closed = true;
+  }
+
   planEncodersNow() {
+    if (this.#closed) {
+      return;
+    }
     const planStartedAt = performance.now();
     const byOutput = this.#outputsWithSessions();
     for (const [address, sessions] of byOutput) {

@@ -786,9 +786,9 @@ export function createDeliveryProbe({
       // arrives on the direction that goes on working through a freeze.
       // How many requests the far end says it is still waiting for. Theirs to
       // count: this end knows what it has answered, not what reached them.
-      const peerPending = Number(echo?.report?.pending);
+      const peerPending = echo.report?.pending;
       connection.peerPending = Number.isFinite(peerPending) && peerPending >= 0 ? peerPending : null;
-      const peerBytes = Number(echo?.report?.transportBytesReceived);
+      const peerBytes = echo.report?.transportBytesReceived;
       if (Number.isFinite(peerBytes) && peerBytes >= 0) {
         connection.peerBytes = peerBytes;
       }
@@ -814,7 +814,7 @@ export function createDeliveryProbe({
       // is a wait the answer has to fit inside — so this is a term in the
       // arithmetic, not a note. It is the peer's own measurement, taken on the
       // peer, and it arrives on the direction that survives a freeze.
-      const peerLoopLag = Number(echo?.report?.loopLagMs);
+      const peerLoopLag = echo.report?.loopLagMs;
       if (Number.isFinite(peerLoopLag) && peerLoopLag >= 0) {
         connection.peerLoopLagMs = peerLoopLag;
       }

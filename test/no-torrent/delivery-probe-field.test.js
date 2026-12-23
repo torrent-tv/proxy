@@ -180,3 +180,39 @@ test("late reports while film is still arriving are read as flowing", (t) => {
   const named = new Set(link.verdicts(lateAt).map((entry) => entry.verdict));
   assert.deepEqual([...named], ["flowing"], `film is arriving: ${link.lines.at(-1)}`);
 });
+
+test("probe echoes update measurements only with finite non-negative numbers", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+  // Match delivery-probe.js's REPORT_INTERVAL_MS so each tick prints the report.
+  const intervalMs = 5_000;
+  const lines = [];
+  const probe = createDeliveryProbe({ intervalMs, logger: recordingLogger((line) => lines.push(line)) });
+  t.after(() => probe.dispose());
+  probe.attach("s1", "s1", "proxy", { sendMessage() {}, bufferedAmount: () => 0 });
+
+  function readReport(report) {
+    probe.noteEcho("s1", { type: "probe-echo", report });
+    const previousCount = lines.length;
+    t.mock.timers.tick(intervalMs);
+    assert.equal(lines.length, previousCount + 1);
+    return lines.at(-1).match(/\b(?:peerBytes|peerLoopLag|peerWaiting)=\S+/g) ?? [];
+  }
+
+  const measurements = (value) => ({ pending: value, transportBytesReceived: value, loopLagMs: value });
+  assert.deepEqual(readReport({}), []);
+  assert.deepEqual(readReport(measurements(1)), ["peerBytes=advancing", "peerLoopLag=1ms", "peerWaiting=1"]);
+
+  for (const [label, report] of [
+    ["missing", {}],
+    ["null", measurements(null)],
+    ["numeric string", measurements("2")],
+    ["negative", measurements(-1)],
+    ["out of finite range", measurements(JSON.parse("1e309"))]
+  ]) {
+    assert.deepEqual(readReport(report), ["peerBytes=still", "peerLoopLag=1ms"], label);
+    assert.deepEqual(readReport(measurements(1)), ["peerBytes=still", "peerLoopLag=1ms", "peerWaiting=1"], label);
+  }
+
+  assert.deepEqual(readReport(measurements(0)), ["peerBytes=still", "peerLoopLag=0ms", "peerWaiting=0"]);
+  assert.deepEqual(readReport(measurements(1)), ["peerBytes=advancing", "peerLoopLag=1ms", "peerWaiting=1"]);
+});

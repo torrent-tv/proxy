@@ -2339,7 +2339,12 @@ export class Renditions {
    *
    * Asked before the session exists, because the session's KEY depends on the
    * answer: an output that carries no sound must not be told apart by which
-   * soundtrack was asked for, and an output that carries it must be.
+   * soundtrack was asked for, and an output that carries it must be. Asked only
+   * once the opening has the file's playback plan (`OutputOpening.open` reads
+   * it first): the soundtracks and the source height below are the plan's, and
+   * asked without it this answered "mix it in" for a request that the same
+   * request a moment later, with the plan cached, was answered "beside the
+   * picture" — two outputs of one film (torrent-tv/meta#247, item 11, step 5).
    *
    * Three conditions, all of them facts about the request and the file rather
    * than about the machine's load, so the answer cannot move afterwards:
@@ -2389,6 +2394,11 @@ export class Renditions {
    * published at all mean the same thing. This resolves it, once, from the
    * inventory the playback plan built — the very list the menu was drawn from,
    * so the two cannot disagree about what a number means.
+   *
+   * Asked only once the opening has the file's playback plan
+   * (`OutputOpening.open` reads it first), so the inventory is the plan's and
+   * not an empty list standing in for a plan not made yet: the answer is part
+   * of the output's identity (torrent-tv/meta#247, item 11, step 5).
    *
    * A number the inventory does not describe resolves to the picture's own file
    * at that index, which is exactly what every session did before soundtracks in

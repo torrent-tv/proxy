@@ -16,10 +16,13 @@ import { Output } from "../../services/encode/output/Output.js";
 import { qualityStateOf } from "../../services/encode/quality/OutputQualityState.js";
 
 const TORRENT = "torrent:11f0929918e2b5aa2e5b71ecdbe5c0f1a4bbf7d1";
+/** What the file's playback plan says of it, read by the opening through the planner (`readSourceMedia`). */
+const FILM_MEDIA = { durationSeconds: 400, width: 1920, height: 1080, fps: 24 };
 
 function hostWithA1080pOutput(t) {
   const { manager, store, cleanup } = managerWithOwnStore({
     planless: true,
+    readSourceMedia: async () => FILM_MEDIA,
     startupWaitMs: 0,
     videoEncoder: { kind: "vaapi", name: "h264_vaapi", inputArgs: [] }
   });
@@ -27,7 +30,7 @@ function hostWithA1080pOutput(t) {
     await manager.lifecycle.disposeAll();
     cleanup();
   });
-  manager.getCachedMediaInfo = () => ({ durationSeconds: 400, width: 1920, height: 1080, fps: 24 });
+  manager.getCachedMediaInfo = () => FILM_MEDIA;
   // The soundtrack the plan listed, at the rate the file states: a copy of it
   // has a figure, so it stays a copy.
   manager.getCachedAudioTracks = () => [{ index: 0, fileIndex: 0, sourceTrackIndex: 0, bitrateKbps: 128 }];

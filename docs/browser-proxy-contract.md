@@ -147,8 +147,13 @@ become empty arrays. `null` means no offer was supplied, while empty lists
 explicitly offer no heights for their respective playback branch. Only
 `pending: true` asks the browser to poll again.
 
-`POST /api/transcode-sessions` requires `sourceKey`, `fileIndex`, and
-`consumerId`. The browser also sends the requested audio/video transcode flags,
+`POST /api/transcode-sessions` requires `sourceKey`, `fileIndex`, `consumerId`
+and `generation`, the page's current generation of the viewing: a JSON number
+that is a safe integer of 0 or more. A start without a valid `generation` is
+answered `400` with `generation must be a whole number of 0 or more.` before
+any output is opened and places no viewer. The viewer a start admits to an
+output, placed there or already on it, is held in that generation, never
+lowered by it, and no seek answer is recorded for it. The browser also sends the requested audio/video transcode flags,
 the visible picture size, whether audio is requested as separate renditions,
 the start position, selected audio track, and segment format when known. The
 answer contains `sessionId`, `playlistPath`, `offeredHeights`, declared `tracks`,

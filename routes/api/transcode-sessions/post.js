@@ -80,6 +80,14 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
   if (!consumerId) {
     return reply.code(400).send({ error: "consumerId is required." });
   }
+  // The viewing the page is in: it raises its generation with every seek,
+  // sessions or not, and the viewer is placed in it. Without it a proxy that
+  // did not hear those seeks holds 0 and refuses every progress request of the
+  // page as superseded (torrent-tv/meta#247, item 10).
+  const generation = payload.generation;
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    return reply.code(400).send({ error: "generation must be a whole number of 0 or more." });
+  }
 
   const cancellation = new AbortController();
   const timing = { startedAt: performance.now(), openMs: 0, openCalls: 0,
@@ -101,6 +109,7 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
           transcodeVideo,
           transcodeAudio,
           consumerId,
+          generation,
           fileName,
           targetWidth: Number.isInteger(targetWidth) && targetWidth > 0 ? targetWidth : 0,
           targetHeight: Number.isInteger(targetHeight) && targetHeight > 0 ? targetHeight : 0,

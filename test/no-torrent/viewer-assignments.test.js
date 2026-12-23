@@ -224,3 +224,31 @@ test("a generation that no seek stated has no seek answer: a request ahead of th
   assert.equal(viewer.assignments.generation, 2, "accepting it does not state it");
   assert.equal(viewer.assignments.seekAnsweredAt(2), 1_000, "and the seek answer of the current generation stays");
 });
+
+// A start states the generation the page is in (torrent-tv/meta#247, item 10): the viewer joins its viewing in it.
+
+test("a start raises the held generation to the one it states, and the generation left keeps its window", () => {
+  const mine = make();
+  mine.joinedIn(3, 1_000);
+  assert.equal(mine.generation, 3);
+  assert.equal(mine.accepts(0, 1_000 + WINDOW_MS), true, "a request of the generation left is answered inside its window");
+  assert.equal(mine.accepts(0, 1_000 + WINDOW_MS + 1), false, "and not after it");
+});
+
+test("a start whose generation is below the held one leaves the held one", () => {
+  const mine = make();
+  mine.statedGeneration(5, 1_000);
+  mine.joinedIn(3, 2_000);
+  assert.equal(mine.generation, 5, "a start does not take the viewer back");
+  mine.joinedIn(5, 3_000);
+  assert.equal(mine.generation, 5);
+  assert.equal(mine.seekAnsweredAt(5), 1_000, "the seek's answer stays the seek's");
+});
+
+test("a start answers no seek: after a start with no seek there is no seek answer", () => {
+  const mine = make();
+  mine.joinedIn(3, 1_000);
+  assert.equal(mine.seekAnsweredAt(3), null);
+  mine.joinedIn(4, 2_000);
+  assert.equal(mine.seekAnsweredAt(4), null);
+});

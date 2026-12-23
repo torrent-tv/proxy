@@ -62,7 +62,8 @@
  *
  * WHERE EACH FACT IS READ AND WRITTEN (roadmap item 97, step 9):
  *
- * 1. the generation — told by the seek route (`ViewerRequests.requestSeek`),
+ * 1. the generation — told by the seek route (`ViewerRequests.requestSeek`)
+ *    and by the start of a session (`ViewerRequests.createOrGetSession`),
  *    checked by every file route BEFORE anything else the route does
  *    (`routes/transcode/session-file/get.js`, `refusedAsStale`);
  * 2. `given` — written and read by the step route
@@ -174,6 +175,27 @@ export class Assignments {
    */
   statedGeneration(generation, now = Date.now()) {
     if (Number.isInteger(generation) && generation >= this.#generation) this.#seekAnswer = { generation, at: now };
+    return this.joinedIn(generation, now);
+  }
+
+  /**
+   * The start of a session states which viewing the page is in, and the viewer
+   * is placed in it (torrent-tv/meta#247, item 10).
+   *
+   * The page raises its generation with every seek, whether or not a proxy
+   * session exists; a proxy that never heard those seeks (before the first
+   * session, after a restart, on another proxy of the pool) would otherwise
+   * hold 0 and refuse every progress request of the page as superseded.
+   *
+   * Monotonic and marking the generation left, as `statedGeneration` is. Not a
+   * seek: no seek answer is recorded, so `seekAnsweredAt` stays the `/seek`
+   * route's alone.
+   *
+   * @param {number} generation
+   * @param {number} [now]
+   * @returns {number} The generation now current.
+   */
+  joinedIn(generation, now = Date.now()) {
     if (!Number.isInteger(generation) || generation <= this.#generation) {
       return this.#generation;
     }

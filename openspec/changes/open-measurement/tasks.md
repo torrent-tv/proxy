@@ -83,7 +83,7 @@ fails at the planner's commit as stated; guard = passes now):
 
 | test | AC | state | fails now because |
 |---|---|---|---|
-| first reading `fromClosedPiece: false`, second `true` at 10x, on the run's `speedReading` too | AC-1 | todo | the field is absent (`undefined`) |
+| every reading of a run `fromClosedPiece: true`, the run's first piece giving none, the second at 10x, on the run's `speedReading` too (changed by `speed-readings-without-open`, meta#247; first written as: first reading `false`, second `true`) | AC-1 | todo | the field is absent (`undefined`) |
 | the window keeps `true` and `false` | AC-1 | todo | `SpeedReadings.note` drops the field |
 | `openSpeedOf`: run's own closed reading first; output's newest closed reading over a newer first reading; startup; none; zero speed and an unstated reading are not used | AC-1 | todo (5 tests) | `run-open.js` exports no `openSpeedOf` |
 | one-piece run, open 1.0 s, 8 s piece, startup 20x: open 1.0 s | AC-1 | todo | noted open is 0 (speed 5.71x is the run's first reading) |

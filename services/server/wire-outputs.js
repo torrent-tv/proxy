@@ -384,6 +384,7 @@ export function wireOutputs({
     encodersChanged: () => { parts.applyDownloadShare?.(); reviseInputCaches(); onEncodersChanged?.(); },
     // The startup of an audio-only output's codec, measured on a run's input when no reading has it.
     measureAudioStartup: (output, input, piece) => parts.audioReadings.measureFrom(output, input, piece),
+    audioOpenSecondsOf: (output) => audioStartupSecondsOf(output),
   });
   // How much film is ready in front of the viewers, said; and the spare soundtracks fetched once it is full.
   parts.cushion = new CushionReport({
@@ -1231,6 +1232,20 @@ export function wireOutputs({
     void parts.machineBudget.revise(on, "encoder input caches").catch(error => logger.warn(`input cache budget: ${error.message}`));
   }
   /**
+   * The open of an audio-only output: the startup reading of its codec and
+   * operation, the packaged sample's, else the one measured on the opened file
+   * (`AudioReadings`). The start forecast adds it, and a run takes it off its
+   * first piece's working time (`EncodeRun`), so both use this one figure.
+   *
+   * @param {object} output
+   * @returns {number | null} Null where no reading has the codec.
+   */
+  function audioStartupSecondsOf(output) {
+    return audioReadingFor(parts.audioReadings.readingsOf(), { ...audioDescriptionOf(output),
+      codec: audioDescriptionOf(output)?.codec ?? output.file.media?.audioCodec,
+      transcode: output.spec.audio?.transcode })?.startupSeconds ?? null;
+  }
+  /**
    * What starting a run costs this output before its first piece is encoded:
    * its own measured open where it has one (`RunCosts.openOf`), else the
    * host's startup reading of spawn to first piece less that piece's encoding;
@@ -1243,11 +1258,7 @@ export function wireOutputs({
    * @returns {number | null}
    */
   function runStartSecondsOf(output) {
-    if (output.spec.carries === "audio-only") {
-      return audioReadingFor(parts.audioReadings.readingsOf(), { ...audioDescriptionOf(output),
-        codec: audioDescriptionOf(output)?.codec ?? output.file.media?.audioCodec,
-        transcode: output.spec.audio?.transcode })?.startupSeconds ?? null;
-    }
+    if (output.spec.carries === "audio-only") return audioStartupSecondsOf(output);
     const open = parts.encodeOrchestrator?.openOf?.(output.outputKey ?? "");
     if (open?.measured) return open.seconds;
     const firstByteWaitSec = startStopCost?.firstByteWaitSec;

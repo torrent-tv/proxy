@@ -195,21 +195,25 @@ export class EncodeRun {
   #stoppedBeforeFirstNamed = 0;
 
   /**
-   * Where the run's last speed reading ended: the film end of its piece on the
+   * Where the run's last measured piece ended: the film end of its piece on the
    * output's timeline (the run's own start before any), the run's working time
    * when that piece was named closed, and the monotonic time of that moment.
-   * The next reading is measured from here.
+   * The next reading is measured from here. `atRunStart` is true while that is
+   * the run's start: the piece measured from it is the run's first, and its
+   * working time holds the run's open.
    */
   #lastReadingEnd = null;
 
-  /** When the run was built, which the idle time of the first reading is counted from. */
+  /** When the run was built, which the idle time of the first piece's line is counted from. */
   #builtAt = 0;
 
   /**
    * `fromClosedPiece` is true when the reading's baseline is the close of an
-   * earlier piece of this run, false for the run's first reading, whose
-   * baseline is the run's start and whose working time contains the open.
-   * @type {{ speed: number, at: number, fromClosedPiece: boolean } | null}
+   * earlier piece of this run. It is false only for an audio-only run's first
+   * piece, whose baseline is the run's start and from whose working time the
+   * run's open is taken off (`openTakenOffSeconds`). A picture's first piece
+   * gives no reading.
+   * @type {{ speed: number, at: number, fromClosedPiece: boolean, openTakenOffSeconds?: number } | null}
    */
   #speedReading = null;
 
@@ -247,11 +251,18 @@ export class EncodeRun {
    * @param {() => number} [params.now]
    * @param {() => number} [params.monotonicNow]
    * @param {(ended: RunEnded) => void} [params.onEnded]
-   * @param {(reading: { speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean }) => void} [params.onSpeedMeasured] -
+   * @param {(reading: { speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean, openTakenOffSeconds?: number }) => void} [params.onSpeedMeasured] -
    *   Told each time this run has measured its processing speed, once per
    *   reading. `fromClosedPiece` is true when the reading's baseline is the
-   *   close of an earlier piece of this run, false for the first reading,
-   *   whose baseline is the run's start and whose working time contains the open.
+   *   close of an earlier piece of this run, false for an audio-only run's first
+   *   piece, whose baseline is the run's start and whose reading has the run's
+   *   open taken off (`openTakenOffSeconds`).
+   * @param {() => void} [params.onFirstPieceClosed] - Called when the run's first
+   *   piece is measured and gives no reading (`onSpeedMeasured` is not called), so
+   *   that the host marks what was running at that close.
+   * @param {() => number | null} [params.audioOpenSeconds] - The open of this run's
+   *   output measured apart from the run, which only an audio-only output has: the
+   *   host's audio reading of its codec and operation. Null where none is known.
    * @param {(name: string, following: string | null) => string | null} [params.onClosed] - Called with the
    *   WORKING name of every piece the encoder has finished writing, as the
    *   encoder itself names it on its own channel, and answers with the name that
@@ -303,6 +314,8 @@ export class EncodeRun {
     now,
     onEnded,
     onSpeedMeasured,
+    onFirstPieceClosed,
+    audioOpenSeconds,
     onClosed,
     publishesAlone = false,
     onTail,
@@ -333,12 +346,14 @@ export class EncodeRun {
     /** Where this run's time went: its own work, or waiting, or stopped. */
     this.clock = new RunClock({ now: this.now });
     this.#builtAt = this.now();
-    this.#lastReadingEnd = { filmEndSeconds: startSeconds, workingMs: 0, monotonicAt: this.monotonicNow() };
+    this.#lastReadingEnd = { filmEndSeconds: startSeconds, workingMs: 0, monotonicAt: this.monotonicNow(), atRunStart: true };
     this.pieceEndSeconds = typeof pieceEndSeconds === "function" ? pieceEndSeconds : () => null;
     this.onEnded = typeof onEnded === "function" ? onEnded : () => {};
     this.onProgress = typeof onProgress === "function" ? onProgress : () => {};
     this.onProduced = typeof onProduced === "function" ? onProduced : () => {};
     this.onSpeedMeasured = typeof onSpeedMeasured === "function" ? onSpeedMeasured : () => {};
+    this.onFirstPieceClosed = typeof onFirstPieceClosed === "function" ? onFirstPieceClosed : () => {};
+    this.audioOpenSeconds = typeof audioOpenSeconds === "function" ? audioOpenSeconds : () => null;
     // Told the NAME of every piece the encoder has closed. The name is the
     // proof it is whole; nothing else here can prove that.
     this.onClosed = typeof onClosed === "function" ? onClosed : (name) => name;
@@ -385,10 +400,12 @@ export class EncodeRun {
    * The processing speed, its produced media and active working time, with
    * the measurement time; null before a piece supplies a measured interval.
    * `fromClosedPiece` is true when the reading's baseline is the close of an
-   * earlier piece of this run, false for the run's first reading, whose
-   * baseline is the run's start and whose working time contains the open.
+   * earlier piece of this run, false only for an audio-only run's first piece,
+   * whose baseline is the run's start and from whose working time the run's
+   * open is taken off (`openTakenOffSeconds`). A picture's first piece gives no
+   * reading.
    *
-   * @returns {{ speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean } | null}
+   * @returns {{ speed: number, at: number, workSeconds: number, workingSeconds: number, fromClosedPiece: boolean, openTakenOffSeconds?: number } | null}
    */
   get speedReading() {
     return this.#speedReading === null ? null : { ...this.#speedReading };
@@ -774,11 +791,19 @@ export class EncodeRun {
 
   /**
    * A published piece gives a reading: the film between its end on the
-   * output's timeline and where the last reading ended (the run's start for
-   * the first), over the run's own working time between the moments the two
-   * pieces were named closed. Input waits and stops are not working time
-   * (`RunClock`); progress reports do not enter it. No reading when the end of
-   * the piece is unknown or no film or no working time lies between the two.
+   * output's timeline and where the last measured piece ended, over the run's
+   * own working time between the moments the two pieces were named closed.
+   * Input waits and stops are not working time (`RunClock`); progress reports do
+   * not enter it. No reading when the end of the piece is unknown or no film or
+   * no working time lies between the two, and the baseline stays where it was.
+   *
+   * The run's first piece is the one whose baseline is the run's start, and its
+   * working time holds the run's open, which the forecast adds as its own term and
+   * the learned costs must not count again. A picture's first piece therefore gives
+   * no reading: its open is derived from that piece (`EncodeRuns.#noteOpen`). An
+   * audio-only run's first piece gives a reading with the open of its output,
+   * measured apart from the run (`audioOpenSeconds`), taken off; with no such open
+   * or no working time left after it, it gives none.
    *
    * @param {number | null} index - The published piece's number.
    * @param {{ at: number, workingMs: number, monotonicAt: number } | null} closedAt - When it was named closed.
@@ -798,22 +823,33 @@ export class EncodeRun {
     if (work === null) {
       return;
     }
-    const first = this.#speedReading === null;
-    this.#speedReading = { speed: work.workSeconds / work.workingSeconds, at: closedAt.at, ...work,
-      fromClosedPiece: !first,
-      captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
-      captureStartedAtMonotonic: last.monotonicAt,
-      captureCompletedAtMonotonic: closedAt.monotonicAt };
-    this.#lastReadingEnd = { filmEndSeconds, workingMs: closedAt.workingMs, monotonicAt: closedAt.monotonicAt };
-    if (first) {
-      const idleSeconds = Math.max(0, (closedAt.at - this.#builtAt) / 1000 - work.workingSeconds);
-      this.logger.info(
-        `encode-run #${this.from}..#${this.to} on ${this.address}: first speed reading ` +
-        `${this.#speedReading.speed.toFixed(2)}x — ${work.workSeconds.toFixed(3)}s of film to the close of #${index} ` +
-        `over ${work.workingSeconds.toFixed(3)}s of its own work, ${idleSeconds.toFixed(3)}s waiting for input or ` +
-        "stopped left out");
+    this.#lastReadingEnd = { filmEndSeconds, workingMs: closedAt.workingMs, monotonicAt: closedAt.monotonicAt, atRunStart: false };
+    const capture = { captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
+      captureStartedAtMonotonic: last.monotonicAt, captureCompletedAtMonotonic: closedAt.monotonicAt };
+    if (!last.atRunStart) {
+      this.#speedReading = { speed: work.workSeconds / work.workingSeconds, at: closedAt.at, ...work,
+        fromClosedPiece: true, ...capture };
+      this.onSpeedMeasured(this.speedReading);
+      return;
     }
-    this.onSpeedMeasured(this.speedReading);
+    const idleSeconds = Math.max(0, (closedAt.at - this.#builtAt) / 1000 - work.workingSeconds);
+    const open = this.audioOpenSeconds();
+    const lead = `encode-run #${this.from}..#${this.to} on ${this.address}: first piece`;
+    const left = `${idleSeconds.toFixed(3)}s waiting for input or stopped left out`;
+    if (Number.isFinite(open) && open >= 0 && work.workingSeconds > open) {
+      const workingSeconds = work.workingSeconds - open;
+      this.#speedReading = { speed: work.workSeconds / workingSeconds, at: closedAt.at, workSeconds: work.workSeconds,
+        workingSeconds, fromClosedPiece: false, openTakenOffSeconds: open, ...capture };
+      this.logger.info(
+        `${lead} ${this.#speedReading.speed.toFixed(2)}x — ${work.workSeconds.toFixed(3)}s of film over ` +
+        `${work.workingSeconds.toFixed(3)}s of its own work less the run's open of ${open.toFixed(3)}s; ${left}`);
+      this.onSpeedMeasured(this.speedReading);
+      return;
+    }
+    this.logger.info(
+      `${lead} after ${work.workingSeconds.toFixed(3)}s of its own work, the run's open included; ` +
+      `${work.workSeconds.toFixed(3)}s of film; ${left}`);
+    this.onFirstPieceClosed();
   }
 
   /**

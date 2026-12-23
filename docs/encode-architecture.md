@@ -818,9 +818,11 @@ A zero in `firstByte`, `kill` or `refetch` is a measurement nobody has taken, no
 a free operation. It is printed so that reading it as free is a choice.
 
 **`speed` has one owner: the run.** `EncodeRun.speedX` is the film a run made
-from the previous closed piece (the run's start for its first reading) over its own working time (`encode/RunClock.js`), so
+from the previous closed piece over its own working time (`encode/RunClock.js`), so
 the time its input waited for the swarm and the time it was stopped are not in
-it. The run announces each reading once (`onSpeedMeasured`); `EncodeCost` learns
+it. The run's first piece is no reading for a picture, because its working time
+holds the run's open; an audio-only run's first piece gives one with the open of
+its codec taken off (torrent-tv/meta#247). The run announces each reading once (`onSpeedMeasured`); `EncodeCost` learns
 the price of the output from it, the quality budget and the playback forecast
 read the newest reading of the output's runs, and the plan reads the runs
 themselves. Before a run has closed two pieces, and after a restart, the plan

@@ -813,7 +813,8 @@ Round 3 (§1.3 facts 1–5, 8):
       track entry's `readingScope` has `<n>` entries (`<n>` already counts
       the background's runs beside the active chains, `resource-schedule.js:335`
       at 392e8f80); and for each window hold, its `<speed>x` against the
-      `encode-run … first speed reading` of the run that made that piece.
+      speed reading of the run that made that piece (the `encode-run … first piece`
+      line holds the run's open and is no reading, torrent-tv/meta#247).
       Both numbers and their ratio are reported; with picture and soundtrack
       running together, and again after one of them ends.
    4. `readingsByScope.noScope` over all readings, per track, and

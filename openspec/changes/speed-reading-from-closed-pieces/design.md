@@ -184,15 +184,20 @@ already holds the end of the last piece and uses it when it does; the rule is
 
 ### 3.3 The line that shows it worked
 
-Once per run, at its first reading, `EncodeRun` logs:
+Once per run, at its first piece that gives a measurable interval, `EncodeRun`
+logs (as changed by `speed-readings-without-open`, torrent-tv/meta#247: the first
+piece holds the run's open and is no reading of a picture):
 
-`encode-run #<from>..#<to> on <address>: first speed reading <s>x — <film>s of
-film to the close of #<index> over <working>s of its own work, <idle>s waiting
-for input or stopped left out`
+`encode-run #<from>..#<to> on <address>: first piece after <working>s of its own
+work, the run's open included; <film>s of film; <idle>s waiting for input or
+stopped left out`
 
-with `<idle> = (closedAt.at - <run construction time>)/1000 - working`. Field
-pass: for copy outputs on HA the first readings are above 1x and agree with
-the run's own `#N written by the encoder +Xms` line (film / X ≥ reading), and
+with `<idle> = (closedAt.at - <run construction time>)/1000 - working`. An
+audio-only first piece with the run's open taken off is a reading and logs
+`first piece <s>x — <film>s of film over <working>s of its own work less the
+run's open of <o>s; <idle>s waiting for input or stopped left out`. Field
+pass: for copy outputs on HA the readings are above 1x and agree with the run's
+own `#N written by the encoder +Xms` line (film / X ≥ reading), and
 `transcode: <file> copies at <x>x on this host` lines are above 1x.
 
 ### 3.4 Documentation

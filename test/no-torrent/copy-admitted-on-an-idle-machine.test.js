@@ -2,11 +2,13 @@
  * @file A copy the machine makes at many times realtime is admitted on an idle
  * machine (torrent-tv/meta#414).
  *
- * Field 2026-11-10: the one-piece run of #9 of `Below.S01E01` copied 10.417 s
- * of film in 1.284 s of its own work while 16 % of the machine was left to
- * encoders. Its reading was filed as a price, and 48 minutes later, with 83 %
+ * Field 2026-11-10: the run of #9 of `Below.S01E01` copied 10.417 s of film in
+ * 1.284 s of its own work while 16 % of the machine was left to encoders. Its
+ * reading was filed as a price, and 48 minutes later, with 83 %
  * of the machine to spare and nothing running, the output was refused with
- * "0.12x of every output with one more encoder". Here a real `EncodeRun` over
+ * "0.12x of every output with one more encoder". The run here makes #9 and
+ * #10, the second giving the reading: the piece a run closes first contains
+ * the run's open and gives none (torrent-tv/meta#247). A real `EncodeRun` over
  * a fake process makes the reading, the real `EncodeCost` files it, and the
  * real `EncodeAdmission` is asked; the process, the clock and the host's
  * figures are fakes.
@@ -79,16 +81,16 @@ function idleMachineAskingTheCost(cost) {
   });
 }
 
-/** The run of the field: from 93.750 s, its piece ends at 104.167 s, named closed after 1.284 s of work. */
+/** The run of the field: from 93.750 s, its first piece ends at 104.167 s and the next, named closed after 1.284 s of work, at 114.584 s. */
 function theFieldRun(session) {
   const clock = { at: 1000 };
   const process_ = new FakeProcess();
   const run = new EncodeRun({
-    address: ADDRESS, encoder: new SoftwareEncoder(), from: 9, to: 9, startSeconds: 93.75,
+    address: ADDRESS, encoder: new SoftwareEncoder(), from: 9, to: 10, startSeconds: 93.75,
     buildArgs: () => [], spawn: () => process_, logger: { info() {}, warn() {} },
     now: () => clock.at, publishesAlone: true,
     indexOfName: (name) => Number(/(\d+)\.mp4$/.exec(name)?.[1]),
-    pieceEndSeconds: (index) => (index === 9 ? 104.167 : null),
+    pieceEndSeconds: (index) => (index === 9 ? 104.167 : index === 10 ? 114.584 : null),
     onClosed: (name) => name
   });
   session.runs.add(run);
@@ -99,6 +101,8 @@ function theFieldRun(session) {
   run.inputWaitEnds();
   clock.at += 1284;
   process_.stdio[3].emit("data", "making-0-00009.mp4\n");
+  clock.at += 1284;
+  process_.stdio[3].emit("data", "making-0-00010.mp4\n");
   // The encoder lives on after it names the piece, and says so once more.
   clock.at += 700;
   report(10.417);

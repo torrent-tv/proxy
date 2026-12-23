@@ -218,6 +218,10 @@ export class EncodeRuns {
    * @param {object} host - `logger`, `viewerSecondsOn`, `noteRunSpeedMeasured`, `inputOf`, `producedNumbers`, `servesAudioSeparately`, `disposeSession`, `contentionPenalties`, `encodeCost`, `encodeOrchestrator`, `encoders`, `ffmpegBin`, `outputTimes`, `outputs`, `priority`, `segmentDurationSec`, `segmentFiles`, `videoEncoder`
    * @param {(session: object, run: object) => void} [host.noteRunSpeedMeasured] -
    *   A run of this output has measured its processing speed.
+   * @param {(session: object) => number | null} [host.audioOpenSecondsOf] - The
+   *   open, in seconds, of the host's audio reading for the output's codec and
+   *   operation (`startupSeconds`), or null where there is none: what an
+   *   audio-only run's first piece has taken off its working time.
    * @param {() => string[]} [host.runningOutputs] - The output of every encoder
    *   running, one entry per run (`EncodeOrchestrator.runningOutputs`): a speed
    *   reading's scope.
@@ -1369,6 +1373,12 @@ export class EncodeRuns {
         this.#speedReadings.note(session, { ...reading, scopeOutputs });
         this.#host.noteRunSpeedMeasured?.(session, run);
       },
+      // A first piece that gives no reading still closes the interval the next
+      // reading is measured from, so the set running then is marked here.
+      onFirstPieceClosed: () => { run.scopeAtLastReading = this.#host.runningOutputs?.() ?? null; },
+      // The open of an audio-only output is the host's audio reading of its
+      // codec and operation, measured apart from any run.
+      audioOpenSeconds: () => (session.spec.carries === "audio-only" ? this.#host.audioOpenSecondsOf?.(session) ?? null : null),
       onEnded: (ended) => {
         if (run.waitTraceInput?.f2StartedAt && !run.waitTraceInput.f2EndedAt) {
           const endedAt = performance.now();
@@ -1520,9 +1530,10 @@ export class EncodeRuns {
    * encoding that piece costs at a speed that does not contain the open
    * (`openSpeedOf`): the run's own newest reading where it came from a closed
    * piece, else the output's newest such reading, else the host's startup
-   * speed for the output. A run's first reading spans its start and is never
-   * used: it would give an open of about 0 (torrent-tv/meta#481). The output's
-   * learned speed is not used either: it is learned from first readings.
+   * speed for the output. A run's first piece gives no picture reading, and an
+   * audio-only first piece's reading is not used: it was measured with the
+   * audio open already taken off, so it would only give that open back
+   * (torrent-tv/meta#481, #247). The output's learned speed is not used.
    * Nothing is noted where no speed exists or the rest is negative, and the
    * open estimated before stands.
    *

@@ -472,20 +472,36 @@ cross-host clock subtraction. A fact whose epoch or capture marks cannot be
 reconciled has an unknown age. These records do not enable numeric first-frame
 ETA; that ETA remains unavailable.
 
-A speed reading is the film between the ends of two published pieces (the run's
-start for the first reading) over the run's own working time between the moments
-the encoder named them closed; input waits and stops are not working time, and
-`-progress` reports do not enter it (torrent-tv/meta#414). The run is told where
-a piece ends on the output's timeline (`pieceEndSeconds`, given by `EncodeRuns`);
-a piece whose end is unknown gives no reading. Each run logs its first reading
-once (`encode-run #A..#B on <address>: first speed reading …`). A reading states
+A speed reading is the film between the ends of two published pieces over the
+run's own working time between the moments the encoder named them closed; input
+waits and stops are not working time, and `-progress` reports do not enter it
+(torrent-tv/meta#414). The run is told where a piece ends on the output's
+timeline (`pieceEndSeconds`, given by `EncodeRuns`); a piece whose end is unknown
+gives no reading. A reading holds no run's open, which the forecast adds as its
+own term and `EncodeCost.learnFrom` must not learn again (torrent-tv/meta#247).
+The run's first piece is the piece whose baseline is the run's start; its working
+time holds the run's open, and a first piece with no known end, no film or no
+working time since the start leaves the baseline at the start, so the next piece
+is the first. A picture's first piece gives no reading, because the run's open is
+derived from that piece (`runOpenOf`); the run logs it once, as
+`encode-run #A..#B on <address>: first piece after <s>s of its own work, the run's
+open included; <s>s of film; <s>s waiting for input or stopped left out`. An
+audio-only output's first piece gives a reading with the run's open taken off,
+where that open is the host's audio reading of the codec and operation
+(`startupSeconds`, the open the forecast adds for it; `audioStartupSecondsOf` in
+`wire-outputs.js`, asked by the run through `audioOpenSecondsOf`): with that open
+`o` and working time `w > o`, the reading is the film over `w - o`, it states
+`openTakenOffSeconds: o`, and the line is `encode-run #A..#B on <address>: first
+piece <x>x — <s>s of film over <w>s of its own work less the run's open of <o>s;
+<s>s waiting for input or stopped left out`. With no such open, or with `w <= o`,
+it gives no reading and the picture's line is logged. A reading states
 `fromClosedPiece`: true when its baseline is the close of an earlier piece of the
-run, false for the run's first reading, whose baseline is the run's start and
-whose working time contains the open. The open of a run (`run-open.js`) is
+run, false for an audio-only first piece. The open of a run (`run-open.js`) is
 measured only from readings with `fromClosedPiece: true` (the run's, else the
 output's newest), else from the host's startup speed
-(`EncodeCost.startupSpeedForOutput`); a first reading would give an open of
-about 0 (torrent-tv/meta#481).
+(`EncodeCost.startupSpeedForOutput`) (torrent-tv/meta#481). A picture output with
+no reading yet is forecast from `predictedEncodeSpeedOf`, else
+`projectedEncodeSpeedOf`.
 
 The encoder rate trend uses measured speed readings first. While none exists,
 `predictedEncodeSpeedOf` supplies the output's stored encode prediction. At the

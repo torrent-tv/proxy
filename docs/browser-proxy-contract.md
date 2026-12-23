@@ -203,6 +203,9 @@ many-connections-to-one-viewer presence relation. Closing either association alo
 does not release a viewer still present on the other. Probes, counters and silence
 decisions are separate for each association.
 
+The [delivery probe report specification](../openspec/specs/delivery-probe-report/spec.md)
+defines which browser measurements the proxy accepts from a `probe-echo`.
+
 Once the last connection carrying a viewer closes, their presence ends before
 output disposal waits for child processes. Late reports, seeks, media requests
 and completed preparations cannot register that viewer again. Reports and seeks

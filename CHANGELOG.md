@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.67
+
+### Patch Changes
+
+- Validate browser delivery measurements so missing or invalid values do not appear as real readings.
+
 ## 2.108.66
 
 ### Patch Changes

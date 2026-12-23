@@ -31,16 +31,18 @@ import { writeJsonAtomic } from "../../../utils/atomic-json.js";
 import { IDLE_KEEP_MS } from "../keep.js";
 
 /**
- * Where whole files live.
+ * Where whole files live: `<storeDir>/torrent-tv-files`.
  *
  * Beside the torrents' own directories and not inside them: destroying a
  * torrent with its store removes that directory whole, and these files exist to
  * survive exactly that.
  *
+ * @param {string} [storeDir] - The store directory (`--store-dir`); the system
+ *   temporary directory when none is named.
  * @returns {string}
  */
-export function completedFilesRoot() {
-  return path.join(os.tmpdir(), "torrent-tv-files");
+export function completedFilesRoot(storeDir = os.tmpdir()) {
+  return path.join(storeDir, "torrent-tv-files");
 }
 
 /** How a removal is asked for; Windows needs the retries, POSIX ignores them. */

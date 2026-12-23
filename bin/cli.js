@@ -117,6 +117,10 @@ program
     "Where to keep this installation's id, what this host has measured about itself, and diagnostic dumps (default: the installed proxy's own directory; pass an empty value to keep nothing)"
   )
   .option(
+    "--store-dir <path>",
+    "Where pieces, segments and whole files are kept; default the system temporary directory"
+  )
+  .option(
     "--log-file <path>",
     "Also write the log to this file, so a crash or an update does not take it with them"
   )
@@ -153,6 +157,15 @@ if (stateDir) {
   } catch (error) {
     logger.warn(`Could not create the state directory ${stateDir}: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+// THE STORE DIRECTORY, resolved once like the state directory: where pieces
+// (`webtorrent/`), segments (`torrent-tv-hls/`) and whole files
+// (`torrent-tv-files/`) are kept. Every consumer is handed this value.
+const storeDir = path.resolve(String(options.storeDir ?? os.tmpdir()));
+try {
+  mkdirSync(storeDir, { recursive: true });
+} catch (error) {
+  logger.warn(`Could not create the store directory ${storeDir}: ${error instanceof Error ? error.message : String(error)}`);
 }
 if (options.id !== undefined) {
   const keyFile = stateDir ? path.join(stateDir, "identity-key.pem") : "the state directory `identity-key.pem`";
@@ -401,6 +414,7 @@ async function startProxy() {
     memoryBytes,
     segmentFormat: options.segmentFormat,
     stateDir,
+    storeDir,
     diagnostics,
     budgetPolicy,
     logFile: options.logFile ?? "",
@@ -536,7 +550,7 @@ async function startProxy() {
     // read stayed behind the decision to write, so a quiet second costs one
     // call to `process.memoryUsage()`.
     intervalMs: 1_000,
-    diskPath: os.tmpdir(),
+    diskPath: storeDir,
     // WHERE A SNAPSHOT SURVIVES THE PROCESS IT IS ABOUT, and how many are kept
     // — the same answer the torrent worker already had. This scope had neither:
     // snapshots went to the temporary directory, which the container recreates

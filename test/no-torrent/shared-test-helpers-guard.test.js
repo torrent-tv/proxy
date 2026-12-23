@@ -65,7 +65,8 @@ const ABOUT_A_RUNTIME_DIRECTORY = new Set([
   "even-grid-cut-by-list.test.js", // the encode directory: what a cut removes
   "host-calibration-store.test.js", // the state directory: the one store file and no temporary file left behind
   "proxy-key.test.js", // the state directory and a working directory: the key file alone, and nothing written without one
-  "segment-store.test.js" // the segment store's directory: what is written and swept
+  "segment-store.test.js", // the segment store's directory: what is written and swept
+  "store-dir.test.js" // a torrent's directory under the store root: its spilled pieces and nothing else
 ]);
 
 /**

@@ -525,8 +525,11 @@ export class SharedPieceStore {
     // disk tier does not answer immediately or at all, and none of them is
     // reachable from outside without saying so.
     this.#disk = options.disk ?? new PieceDiskStore({
+      // The torrent's own directory (`<store root>/<infohash>`, the `path` the
+      // pool gives WebTorrent), and in it one fixed name, so the pieces of a
+      // torrent are found again by its infohash alone.
       directory: options.path ?? ".",
-      name: `${this.#name}.pieces`,
+      name: "pieces",
       // What it may hold is settled by the same revision that settles memory,
       // within a minute of the store existing. Until then it is unbounded, which
       // is what it has always been — the difference is that it now stops.

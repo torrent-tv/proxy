@@ -16,8 +16,9 @@
  *
  * **Which RESOURCE each takes is read, not assumed.** Memory is one. Disk is
  * one per device, because two filesystems cannot pay for each other: measured
- * on the addon host 2026-09-05, `/tmp` — the segments and the spill — is the
- * overlay, and `/data` — the evidence — is ext4 on the nvme. One figure divided
+ * on the addon host 2026-09-05, `/tmp` — then the segments and the spill — is
+ * the overlay, and `/data` — the evidence — is ext4 on the nvme. The stores
+ * are wherever `--store-dir` names, so the device is read from their roots. One figure divided
  * between claimants on both gave each a share of a disk it does not write to.
  *
  * What is NOT a claimant is anything that merely counts somebody else's bytes.

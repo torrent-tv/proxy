@@ -64,6 +64,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:9090/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 # /data keeps what the host has measured about itself, its identity and its
-# diagnostics across container recreation. Arguments given to `docker run`
-# follow these, so `--server-url` is the one a user must add.
-ENTRYPOINT ["node", "/app/bin/cli.js", "--host", "0.0.0.0", "--port", "9090", "--ffmpeg-bin", "/usr/bin/ffmpeg", "--state-dir", "/data"]
+# diagnostics across container recreation, and in /data/stores the pieces,
+# segments and whole files, so a restart plays on from what it already had.
+# Arguments given to `docker run` follow these, so `--server-url` is the one a
+# user must add.
+ENTRYPOINT ["node", "/app/bin/cli.js", "--host", "0.0.0.0", "--port", "9090", "--ffmpeg-bin", "/usr/bin/ffmpeg", "--state-dir", "/data", "--store-dir", "/data/stores"]

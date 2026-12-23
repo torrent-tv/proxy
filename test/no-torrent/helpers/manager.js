@@ -45,12 +45,16 @@ export const WHOLE_MACHINE = Object.freeze({ share: 1, forEncoders: 1, known: tr
  *   `planEncodersNow` and `planEncodersSoon` do nothing, on the instance, so
  *   the production plan never starts a run under a test that built its output
  *   by hand. Not passed on to the manager.
+ * @param {boolean} [options.wiredStore] - The manager builds its segment store
+ *   itself, under the `storeDir` given (the system temporary directory when
+ *   none is), for a check of where the wiring puts it. Not passed on to the
+ *   manager.
  * @returns {{ manager: object, store: SegmentStore, root: string,
  *   cleanup: () => void }} `cleanup` removes the root; call it from `t.after`.
  */
-export function managerWithOwnStore({ planless = false, availability = null, ...options } = {}) {
+export function managerWithOwnStore({ planless = false, availability = null, wiredStore = false, ...options } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "ttv-store-"));
-  const store = options.segmentStore ?? new SegmentStore({ root });
+  const store = wiredStore ? null : options.segmentStore ?? new SegmentStore({ root });
   const manager = wireOutputs({
     enabled: true,
     ffmpegBin: "ffmpeg",
@@ -72,7 +76,7 @@ export function managerWithOwnStore({ planless = false, availability = null, ...
   }
   return {
     manager,
-    store,
+    store: store ?? manager.segmentStore,
     root,
     cleanup: () => rmSync(root, { recursive: true, force: true })
   };

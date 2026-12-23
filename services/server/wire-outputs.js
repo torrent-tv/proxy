@@ -78,6 +78,7 @@ import { Returns } from "../storage/returns.js";
 import { freeBytesFor } from "../storage/free.js";
 import { PlaybackStorageDemand } from "../storage/PlaybackStorageDemand.js";
 import { inputCacheRoot, probeInputCache } from "../encode/input-cache.js";
+import os from "node:os";
 import path from "node:path";
 import { contentOf, LocalObservations } from "../encode/LocalObservations.js";
 import { configurationKeyOf } from "../encode/fingerprint.js";
@@ -218,6 +219,9 @@ export function wireOutputs({
     getContainerMediaInfo = null,
     segmentFormatId = undefined,
     stateDir = "",
+    // Where segments, pieces and whole files are kept (`--store-dir`): the
+    // segments go in `<storeDir>/torrent-tv-hls`.
+    storeDir = os.tmpdir(),
     segmentStore = null,
     getTorrentTotals,
     startStopCost = null,
@@ -968,7 +972,7 @@ export function wireOutputs({
   // a test can give it a root of its own.
   parts.segmentStore = segmentStore instanceof SegmentStore
     ? segmentStore
-    : new SegmentStore({ logger });
+    : new SegmentStore({ root: path.join(storeDir, "torrent-tv-hls"), logger });
   // The store has grown: whether it still fits its share is asked now rather
   // than on the next cleanup pass.
   parts.segmentStore.onPublished(() => parts.lifecycle.keepWithinRoomSoon());

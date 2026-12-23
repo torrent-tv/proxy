@@ -25,6 +25,7 @@ import { isUsableTorrentHandle, requireCurrentTorrent } from "./handle-state.js"
 import "./install-webrtc-shim.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
 import { pieceSpanInFile, pieceStart, pieceEnd } from "../demand/pieces.js";
@@ -94,10 +95,14 @@ onForecastFailure(error => logger.warn(`download: the arrival forecast failed, t
 // connection (torrent-tv/meta#488).
 const dialledUtpConnections = trackDialledUtp();
 
+/** Where pieces, segments and whole files are kept (`--store-dir`), resolved once by the CLI. */
+const storeDir = workerData.storeDir;
+
 const pool = new TorrentPool({
   memoryBytes: workerData?.memoryBytes,
   dhtBootstrap,
-  pieceStore: SharedPieceStore
+  pieceStore: SharedPieceStore,
+  storeRoot: path.join(storeDir, "webtorrent")
 });
 
 /** Torrents by sourceKey — the main thread names them, this thread owns them. */
@@ -1106,7 +1111,7 @@ function holdingsChanged() {
  * Files this proxy has downloaded whole. One directory, two readers of it: this
  * thread writes them, the main thread serves them without asking anybody.
  */
-const completedFiles = new CompletedFiles({ root: completedFilesRoot() });
+const completedFiles = new CompletedFiles({ root: completedFilesRoot(storeDir) });
 const wholeFileReaders = new Map();
 const wholeSources = createWholeSources({ find: (infoHash, fileIndex) => completedFiles.find(infoHash, fileIndex) });
 

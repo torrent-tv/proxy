@@ -3,9 +3,9 @@
  *
  * Separate from the plain `statfs` reading because of one case that is the
  * normal one, not an edge: the directory may not exist yet. The segments live
- * under `os.tmpdir()/torrent-tv-hls`, which is made when the first session is
- * created and removed when the proxy stops — so at every start, and after every
- * clean exit, `statfs` on it fails. Field 2026-09-10: the first reading said
+ * under `<--store-dir>/torrent-tv-hls` (by default under `os.tmpdir()`), which
+ * is made when the first session is created — so on a first start `statfs` on
+ * it fails. Field 2026-09-10: the first reading said
  * `disk: 0MB free` on a host with 103 GB, and zero means "no room" to everything
  * that reads it.
  *

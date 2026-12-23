@@ -143,17 +143,19 @@ export class TorrentWorkerClient {
   #onWaitTrace;
 
   /**
-   * @param {{ memoryBytes?: number, stateDir?: string, onPiecesArrived?: (event: object) => void,
+   * @param {{ memoryBytes?: number, stateDir?: string, storeDir: string, onPiecesArrived?: (event: object) => void,
    *   createWorker?: typeof makeWorker, onEnded?: (code: number) => void }} [options]
    */
-  constructor({ memoryBytes, stateDir, heapSnapshots = false, onPiecesArrived, onSourceForgotten, onHoldingsChanged,
+  constructor({ memoryBytes, stateDir, storeDir, heapSnapshots = false, onPiecesArrived, onSourceForgotten, onHoldingsChanged,
     onWaitTrace, createWorker = makeWorker, onEnded } = {}) {
     this.#worker = createWorker(fileURLToPath(WORKER_URL), {
       // `stateDir` travels because the worker writes heap snapshots of its own
       // isolate there. It cannot choose a directory any other way: a worker may
       // not change the process's working directory, and the isolate that has
       // died three times is the one no snapshot has ever been taken of.
-      workerData: { memoryBytes, stateDir, heapSnapshots }
+      // `storeDir` travels because the torrents and the whole files the
+      // thread keeps live under it (`--store-dir`).
+      workerData: { memoryBytes, stateDir, storeDir, heapSnapshots }
     });
     this.#caller = createCaller(this.#worker);
     this.#onPiecesArrived = onPiecesArrived ?? (() => undefined);

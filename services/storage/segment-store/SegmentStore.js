@@ -42,13 +42,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../../../utils/atomic-json.js";
 import { megabytes } from "../../../utils/units.js";
 
-/** Where every output's segments live. One root for the process. */
-const DEFAULT_STORE_ROOT = path.join(os.tmpdir(), "torrent-tv-hls");
 
 /** The file inside each directory that says which output it holds. */
 const KEY_FILE = "key.txt";
@@ -188,12 +185,16 @@ export class SegmentStore {
   #now;
 
   /**
-   * @param {object} [params]
-   * @param {string} [params.root] - Where the directories live.
+   * @param {object} params
+   * @param {string} params.root - Where the directories live: one root for the
+   *   process, `<--store-dir>/torrent-tv-hls`.
    * @param {{ info: Function, warn: Function }} [params.logger]
    * @param {() => number} [params.now]
    */
-  constructor({ root = DEFAULT_STORE_ROOT, logger = null, now = Date.now } = {}) {
+  constructor({ root, logger = null, now = Date.now } = {}) {
+    if (typeof root !== "string" || root.length === 0) {
+      throw new TypeError("SegmentStore needs the directory its outputs live in");
+    }
     this.#root = root;
     this.#logger = logger ?? { info: () => {}, warn: () => {} };
     this.#now = now;
@@ -1239,7 +1240,8 @@ export class SegmentStore {
    * sweep adopts, the exit leaves, and the next start adopts again, for ever.
    *
    * WHAT IT OWNS IS ITS DIRECTORIES, NOT THE ROOT. The root is a fixed path —
-   * `os.tmpdir()/torrent-tv-hls` — so it belongs to the machine and not to any
+   * `<--store-dir>/torrent-tv-hls`, by default under `os.tmpdir()` — so it
+   * belongs to the machine and not to any
    * one process, and this used to remove it whole. The comment that stood here
    * named the hazard exactly ("another process may share the root") and did it
    * anyway.

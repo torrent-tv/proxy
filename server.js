@@ -119,6 +119,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {number}  [memoryBytes]  - Per-torrent budget for pieces held in memory (undefined = store default).
  * @property {string}  [segmentFormat] - HLS output container: "fmp4" (default) or "mpegts".
  * @property {string}  [stateDir] - Where to keep what this host has measured about itself.
+ * @property {string}  storeDir - Where pieces, segments and whole files are kept (`--store-dir`, resolved by the CLI).
  * @property {() => string | null} [getHealthReason] - The latched process liveness failure.
  * @property {() => boolean} [isShuttingDown] - Whether process shutdown has started.
  * @property {() => void} [onManagedStartup] - Called before allocating resources that shutdown must close.
@@ -135,7 +136,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
  */
 export async function startProxyServer({
-  host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
+  host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, storeDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -231,6 +232,7 @@ export async function startProxyServer({
     },
     memoryBytes,
     stateDir,
+    storeDir,
     heapSnapshots,
     onHoldingsChanged: () => onStateChanged(),
     onSourceForgotten: ({ sourceKey }) => {
@@ -421,7 +423,7 @@ export async function startProxyServer({
     },
     encodeInputResolution,
     repriceEncodeDemand: demand => downloadMaps.repriceRequest(demand.requestId, demand),
-    ...torrentPoolPorts({ torrentPool, sourceRegistry, wholeFilesRoot: completedFilesRoot() }),
+    ...torrentPoolPorts({ torrentPool, sourceRegistry, wholeFilesRoot: completedFilesRoot(storeDir) }),
     enabled: transcodeAudio,
     keyframeTables,
     ffmpegBin,
@@ -437,6 +439,7 @@ export async function startProxyServer({
     tonemapSupported,
     segmentFormatId: segmentFormat,
     stateDir,
+    storeDir,
     diagnostics,
     // Live download stats accessor for the realtime budget: lets it tell a
     // CPU-bound transcode from a download-starved input before downscaling.

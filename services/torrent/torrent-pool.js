@@ -11,7 +11,6 @@
 import { megabytes } from "../../utils/units.js";
 import { IDLE_KEEP_MS, SWARM_HOLD_MS } from "../storage/keep.js";
 import dns from "node:dns/promises";
-import os from "node:os";
 import path from "node:path";
 import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
@@ -94,11 +93,6 @@ const DHT_EMPTY_REPORT_MS = 60 * 1000;
 // nothing — and the DHT is best-effort, so a name that is slow to resolve is
 // worth less than the delay of waiting for it.
 const DHT_RESOLVE_TIMEOUT_MS = 2000;
-
-// WebTorrent's default download root (see webtorrent lib/torrent.js: TMP =
-// path.join(os.tmpdir(), 'webtorrent')). We use the default store, so all
-// torrent data lives under here.
-const WEBTORRENT_STORE_ROOT = path.join(os.tmpdir(), "webtorrent");
 
 // How long a torrent may sit with zero active file readers before it is removed
 // with its on-disk store. ONE NUMBER for everything nobody is using, shared with
@@ -1453,6 +1447,8 @@ export class TorrentPool {
 
   /** The chunk store class every torrent is built with. @type {Function} */
   #pieceStore;
+  /** Where every torrent's directory lives (`<--store-dir>/webtorrent`). */
+  #storeRoot;
 
   get claimsWithdrawn() {
     return this.#claimsWithdrawn;
@@ -1465,12 +1461,18 @@ export class TorrentPool {
    * @param {Function} params.pieceStore - The chunk store WebTorrent builds per
    *   torrent: the storage component's implementation, handed in where the
    *   thread is assembled.
+   * @param {string} params.storeRoot - Where every torrent's directory lives,
+   *   `<--store-dir>/webtorrent`: each torrent is given `<storeRoot>/<infohash>`.
    */
-  constructor({ memoryBytes, dhtBootstrap, pieceStore } = {}) {
+  constructor({ memoryBytes, dhtBootstrap, pieceStore, storeRoot } = {}) {
     if (typeof pieceStore !== "function") {
       throw new TypeError("TorrentPool needs the piece store to build torrents with");
     }
+    if (typeof storeRoot !== "string" || storeRoot.length === 0) {
+      throw new TypeError("TorrentPool needs the directory its torrents are kept in");
+    }
     this.#pieceStore = pieceStore;
+    this.#storeRoot = storeRoot;
     this.#memoryBytes = Number.isFinite(memoryBytes) && memoryBytes > 0 ? memoryBytes : undefined;
 
     // Sweep orphaned torrent data left by a previous hard kill (no graceful
@@ -1478,7 +1480,7 @@ export class TorrentPool {
     // torrents are loaded yet at construction. Best-effort, synchronous so it
     // completes before the client starts writing.
     try {
-      rmSync(WEBTORRENT_STORE_ROOT, { recursive: true, force: true });
+      rmSync(this.#storeRoot, { recursive: true, force: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`torrent-pool: could not sweep orphaned store at startup: ${message}`);
@@ -2165,10 +2167,14 @@ export class TorrentPool {
   async getTorrent(sourceType, source, waitTrace = null) {
     // Keyed by the torrent's own infohash, not the source bytes — a magnet
     // and a `.torrent` file for the same content must name the same swarm.
-    const key = await deriveSourceKey(sourceType, source);
+    const sourceKey = await deriveSourceKey(sourceType, source);
+    // The torrent's own directory under the store root is named by its
+    // infohash alone: the same name whichever source opened it, and a name
+    // every filesystem accepts (the source key holds a colon).
+    const key = sourceKey.slice("torrent:".length).toLowerCase();
 
     // Already resolved — return immediately.
-    const existing = this.torrents.get(key);
+    const existing = this.torrents.get(sourceKey);
     if (existing) {
       this.#attachSwarmDiagnostics(existing, waitTrace);
       this.#lastAccess.set(existing, Date.now());
@@ -2177,7 +2183,7 @@ export class TorrentPool {
 
     // In-flight — a concurrent request already called client.add() for the
     // same torrent; join that promise instead of calling add() again.
-    const inFlight = this.#pending.get(key);
+    const inFlight = this.#pending.get(sourceKey);
     if (inFlight) {
       return inFlight;
     }
@@ -2208,16 +2214,16 @@ export class TorrentPool {
               "found peers, and this source carries the metadata it lacks"
             );
             existing.destroy({ destroyStore: false }, () => {
-              this.#pending.delete(key);
+              this.#pending.delete(sourceKey);
               resolve(this.getTorrent(sourceType, source, waitTrace));
             });
             return;
           }
           if (existing) {
             const settle = () => {
-              this.torrents.set(key, existing);
+              this.torrents.set(sourceKey, existing);
               this.#lastAccess.set(existing, Date.now());
-              this.#pending.delete(key);
+              this.#pending.delete(sourceKey);
               resolve(existing);
             };
             const decision = duplicateAddDecision({
@@ -2253,14 +2259,15 @@ export class TorrentPool {
               this.#forgetBookkeeping(existing);
               this.client.remove(existing, { destroyStore: true }, () => {
                 const addedReplacement = this.client.add(torrentId, {
+                  path: path.join(this.#storeRoot, key),
                   store: this.#pieceStore,
                   storeCacheSlots: 0,
                   storeOpts: this.#storeOptions(),
                   deselect: true
                 }, (replacement) => {
-                  this.torrents.set(key, replacement);
+                  this.torrents.set(sourceKey, replacement);
                   this.#lastAccess.set(replacement, Date.now());
-                  this.#pending.delete(key);
+                  this.#pending.delete(sourceKey);
                   this.#attachSwarmDiagnostics(replacement, waitTrace);
                   resolve(replacement);
                 });
@@ -2280,7 +2287,7 @@ export class TorrentPool {
             return;
           }
         }
-        this.#pending.delete(key);
+        this.#pending.delete(sourceKey);
         reject(error);
       };
       this.client.once("error", onError);
@@ -2290,11 +2297,13 @@ export class TorrentPool {
       // piece across threads detached memory still in use. Ours owns what it
       // hands out, holds pieces in shared memory the main thread can read
       // directly, and spills to disk instead of losing them.
-      const skipVerify = this.#wholeSources.has(key);
+      const skipVerify = this.#wholeSources.has(sourceKey);
       if (skipVerify && waitTrace?.trace === true) {
         waitTrace.emitWaitTrace?.(waitTrace.sourceKey, "W5", "event", { outcome: "skipped" });
       }
       const added = this.client.add(torrentId, {
+        // Where its pieces spill: `<store root>/<infohash>/pieces/`.
+        path: path.join(this.#storeRoot, key),
         store: this.#pieceStore,
         storeCacheSlots: 0,
         storeOpts: this.#storeOptions(),
@@ -2312,9 +2321,9 @@ export class TorrentPool {
         skipVerify
       }, (readyTorrent) => {
         this.client.off("error", onError);
-        this.torrents.set(key, readyTorrent);
+        this.torrents.set(sourceKey, readyTorrent);
         this.#lastAccess.set(readyTorrent, Date.now());
-        this.#pending.delete(key);
+        this.#pending.delete(sourceKey);
         // The torrent this call ends up with is not always the one it added:
         // on a duplicate infohash WebTorrent destroys the new one and hands
         // back the one it already had. Watching only what `add` returned would
@@ -2346,7 +2355,7 @@ export class TorrentPool {
       this.#attachSwarmDiagnostics(added, waitTrace);
     });
 
-    this.#pending.set(key, promise);
+    this.#pending.set(sourceKey, promise);
     return promise;
   }
 
@@ -2665,7 +2674,7 @@ export class TorrentPool {
   /**
    * Destroy every torrent together with its on-disk store, then tear down the
    * WebTorrent client. Called from the proxy's graceful-shutdown `onClose`
-   * hook so downloaded torrent data does not linger under `os.tmpdir()` after
+   * hook so downloaded torrent data does not linger under the store root after
    * the process stops.
    *
    * `client.destroy()` on its own destroys the torrents but only *closes* their

@@ -94,6 +94,17 @@ function seedOneSession(manager, sound = {}) {
   return session;
 }
 
+/** What the file's playback plan says of it. */
+const KNOWN_MEDIA = { durationSeconds: 8, width: 1920, height: 1080, fps: 24 };
+
+/**
+ * The plan's media facts read through the planner, as the opening reads them
+ * (`readSourceMedia` in `server.js`); passed to the manager when it is made.
+ *
+ * @returns {Promise<object>}
+ */
+const readSourceMedia = async () => KNOWN_MEDIA;
+
 /**
  * What the proxy already knows about the file when a second viewer arrives:
  * what a probe said, and where its keyframes are.
@@ -104,7 +115,7 @@ function knownFile(manager) {
   // This check exercises output identity. Machine admission has its own tests.
   manager.admission.admitsWatching = () => ({ admitted: true, reason: "", speedX: 8 });
   manager.admission.previewCandidate = () => ({ admitted: true, reason: "", speedX: 8 });
-  manager.getCachedMediaInfo = () => ({ durationSeconds: 8, width: 1920, height: 1080, fps: 24 });
+  manager.getCachedMediaInfo = () => KNOWN_MEDIA;
   // The soundtracks the plan listed: the file's own, at the rate it states, and
   // a dub beside it that states nothing — which no link can be asked about as a
   // copy, so it is sent re-encoded.
@@ -116,7 +127,7 @@ function knownFile(manager) {
 }
 
 test("a second viewer of one output is served by the session that exists", async (t) => {
-  const manager = managerWithOwnStore({ planless: true }).manager;
+  const manager = managerWithOwnStore({ planless: true, readSourceMedia }).manager;
   t.after(() => manager.lifecycle.disposeAll());
   // No plan runs here: this file is about which session answers a request, and
   // placing encoders would spawn real processes.
@@ -160,6 +171,7 @@ test("a request whose parameters differ is not that session", async (t) => {
 test("two screens that come to the same format share one output, and a different format does not", async (t) => {
   const manager = managerWithOwnStore({
     planless: true,
+    readSourceMedia,
     startupWaitMs: 0,
     // A host with no ladder to choose from: the box asked for, fitted to the
     // source, is what is produced.
@@ -206,6 +218,7 @@ test("a remembered dub with no stated rate opens on the output that sends it as 
   // refused; it is the AAC output that answers.
   const manager = managerWithOwnStore({
     planless: true,
+    readSourceMedia,
     // A measured copy speed, so this machine can price the output and the
     // admission answers on room rather than on knowing nothing.
     copySpeedX: 20
@@ -231,6 +244,7 @@ test("a remembered dub with no stated rate opens on the output that sends it as 
 test("a track whose rate is stated is still copied for a browser that plays it", async (t) => {
   const manager = managerWithOwnStore({
     planless: true,
+    readSourceMedia,
     // A measured copy speed, so this machine can price the output and the
     // admission answers on room rather than on knowing nothing.
     copySpeedX: 20

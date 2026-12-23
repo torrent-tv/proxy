@@ -30,7 +30,7 @@ the top of design.md first.
 
 ## 3. Stage timings
 
-- [ ] 3.1 `createSession`: one `cold-start …: media-info=<ms> (cached|probed)
+- [ ] 3.1 `createSession`: one `cold-start …: media-info=<ms> (cached|planned)
       keyframes=<ms|skipped> create-total=<ms>` line.
 - [ ] 3.2 First-segment-ready line (`+<ms>` since create entry), once per
       session (timestamp on the session object + boolean guard).
@@ -41,7 +41,7 @@ the top of design.md first.
       probe still runs), seek-restart, quality switch — behaviour unchanged;
       timings visible in the log.
 - [ ] 4.2 Before/after numbers on the dev HA proxy for one cold magnet:
-      media-info ms (probed → cached) and first-segment ms. Record them in
+      media-info ms (planned → cached) and first-segment ms. Record them in
       this file.
 - [ ] 4.3 CHANGELOG entry (current version + 1 patch); `npm run patch`; bump
       ha-addon `config.yaml` + its CHANGELOG; push; update the addon in HA

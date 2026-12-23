@@ -43,7 +43,7 @@ export class OutputOpening {
   #host;
 
   /**
-   * @param {object} host - `logger`, `readSourceMedia`, `enabled`, `segmentFormat`, `renditions`, `sourceFiles`, `getCachedMediaInfo`, `localBaseUrl`, `tonemapSupported`, `videoEncoder`, `hostLoad`, `keyframeTables`, `timelines`, `segmentDurationSec`, `softwarePresetBenchmark`, `decodeCostModel`, `encodeCost`, `admission`, `outputs`, `segmentOutputFiles`, `coldStarts`, `returns`, `encodeRuns`
+   * @param {object} host - `logger`, `readSourceMedia`, `enabled`, `segmentFormat`, `renditions`, `sourceFiles`, `getCachedMediaInfo`, `getCachedAudioTracks`, `localBaseUrl`, `tonemapSupported`, `videoEncoder`, `hostLoad`, `keyframeTables`, `timelines`, `segmentDurationSec`, `softwarePresetBenchmark`, `decodeCostModel`, `encodeCost`, `admission`, `outputs`, `segmentOutputFiles`, `coldStarts`, `returns`, `encodeRuns`
    * @param {SegmentOutputFiles} host.segmentOutputFiles - The storage
    *   operations needed while selecting or opening an output.
    */
@@ -207,6 +207,57 @@ export class OutputOpening {
       ? resolveSegmentFormat(segmentFormatId)
       : this.#host.segmentFormat;
 
+    // The file's media, read through the playback planner before anything
+    // about the output is decided (torrent-tv/meta#247, item 11, step 5).
+    // Whether the sound travels beside the picture, which file and track the
+    // soundtrack is read from and how it is produced are all answered from the
+    // plan; asked before it, they answered from nothing, and a request that
+    // reached a proxy with no plan of the file (every recreate after a restart)
+    // was given another output than the same request made a moment later. With
+    // the plan cached the planner answers at once; without it, the planner builds
+    // the plan, throwing MEDIA_BYTES_UNAVAILABLE only while the bytes it reads are
+    // not stored, and the route opens again when they arrive.
+    // The same reading gives the playlist its whole duration and a seekable
+    // timeline before a single segment exists.
+    const mediaInfoStartMs = Date.now();
+    const cachedMediaInfo = this.#host.getCachedMediaInfo?.({ sourceKey, fileIndex }) ?? null;
+    const cachedUsable =
+      cachedMediaInfo &&
+      Number.isFinite(cachedMediaInfo.durationSeconds) &&
+      cachedMediaInfo.durationSeconds > 0 &&
+      Number.isFinite(cachedMediaInfo.width) &&
+      cachedMediaInfo.width > 0 &&
+      Number.isFinite(cachedMediaInfo.height) &&
+      cachedMediaInfo.height > 0;
+    if (!this.#host.readSourceMedia) {
+      const error = new Error("Source media declarations are not configured.");
+      error.code = "SOURCE_MEDIA_READER_UNAVAILABLE";
+      error.canRetry = false;
+      throw error;
+    }
+    // Always the PICTURE's, even when this session reads a soundtrack from
+    // another file: the timeline, the duration and the cut grid are the
+    // picture's, and a rendition exists to be played WITH it. Only where the
+    // sidecar's own timeline begins is read from the sidecar, further down.
+    // No session id on it: this read is a probe of the picture, not this
+    // session's own delivery, and counting it against the session would tell a
+    // waiting browser that its film is arriving when what arrived was a header.
+    const mediaInfo = await this.#host.readSourceMedia({ sourceKey, fileIndex });
+    const mediaInfoMs = Date.now() - mediaInfoStartMs;
+    const mediaInfoSource = cachedUsable ? "cached" : "planned";
+    // The file itself, held once for every session of it. Its name, its key and
+    // the facts a probe of it returned used to be copied onto each session, so
+    // two viewers of one film held two copies of numbers that cannot differ —
+    // and twenty places assembled its key by hand to reach the caches that are
+    // keyed by a file.
+    const file = this.#host.sourceFiles.get(sourceKey, fileIndex, fileName);
+    // The file takes in what the plan said. It is the same answer for every
+    // session of this file — a quality step, a soundtrack, a second viewer — so
+    // it is kept once instead of being copied into each. A later session with a
+    // fresher reading updates it: on a cold torrent the first probe can come
+    // back without a duration, and the second is the one that has it.
+    file.learn(mediaInfo);
+
     const normalizedTargetWidth = Number.isInteger(targetWidth) && targetWidth > 0 ? targetWidth : 0;
     const normalizedTargetHeight = Number.isInteger(targetHeight) && targetHeight > 0 ? targetHeight : 0;
     // Where the run is asked to begin, as asked. It names no session: a value
@@ -250,12 +301,6 @@ export class OutputOpening {
     // What the requester receives of the sound, handed back so the viewer who
     // asked can be told apart from another viewer of the same output.
     const audio = { trackIndex: normalizedAudioTrack, transcode: audioTranscoded };
-    // The file itself, held once for every session of it. Its name, its key and
-    // the facts a probe of it returned used to be copied onto each session, so
-    // two viewers of one film held two copies of numbers that cannot differ —
-    // and twenty places assembled its key by hand to reach the caches that are
-    // keyed by a file.
-    const file = this.#host.sourceFiles.get(sourceKey, fileIndex, fileName);
     const forceExactSize = exactSize === true && transcodeVideo;
     // Whether this output carries its sound at all — decided HERE, before the
     // key, and never derived a second time.
@@ -280,6 +325,10 @@ export class OutputOpening {
     // a picture carries it only when the browser is not taking it separately.
     const carriesAudio = audioOnly === true || !audioSeparate;
     const carriesVideo = audioOnly !== true;
+    // What the plan held that the decisions above were made from, for the
+    // cold-start line.
+    const planTracks = this.#host.getCachedAudioTracks?.({ sourceKey, fileIndex });
+    const planAudioTracks = Array.isArray(planTracks) ? planTracks.length : 0;
     const createEntryMs = Date.now();
     // The directory belongs to the OUTPUT, not to this session: two sessions
     // whose parameters agree produce interchangeable segments, so they write
@@ -297,48 +346,6 @@ export class OutputOpening {
     // statement as "the file it reads is not the file of the picture", so it is
     // that comparison now and there is nothing to keep in step.
     const audioFile = this.#host.sourceFiles.get(sourceKey, audioSource.fileIndex, audioSource.name);
-    // Media info (duration/resolution/fps/startTime/HDR) up front, so we can
-    // serve a complete VOD playlist (#EXT-X-ENDLIST) with the correct total
-    // duration and a fully seekable timeline before a single segment exists.
-    // Reuse the planner's probe when it is available and complete — the plan
-    // request just ran the same ffmpeg scan over the same input. Fall back to
-    // a fresh probe otherwise (proxy restarted between plan and session, or a
-    // critical field is missing).
-    const mediaInfoStartMs = Date.now();
-    const cachedMediaInfo = this.#host.getCachedMediaInfo?.({ sourceKey, fileIndex }) ?? null;
-    const cachedUsable =
-      cachedMediaInfo &&
-      Number.isFinite(cachedMediaInfo.durationSeconds) &&
-      cachedMediaInfo.durationSeconds > 0 &&
-      Number.isFinite(cachedMediaInfo.width) &&
-      cachedMediaInfo.width > 0 &&
-      Number.isFinite(cachedMediaInfo.height) &&
-      cachedMediaInfo.height > 0;
-    // Always the PICTURE's, even when this session reads a soundtrack from
-    // another file: the timeline, the duration and the cut grid are the
-    // picture's, and a rendition exists to be played WITH it. Only where the
-    // sidecar's own timeline begins is read from the sidecar, just below.
-    // No session id on it: this read is a probe of the picture, not this
-    // session's own delivery, and counting it against the session would tell a
-    // waiting browser that its film is arriving when what arrived was a header.
-    const mediaInfo = cachedUsable
-      ? cachedMediaInfo
-      : this.#host.readSourceMedia
-        ? await this.#host.readSourceMedia({ sourceKey, fileIndex })
-        : (() => {
-          const error = new Error("Source media declarations are not configured.");
-          error.code = "SOURCE_MEDIA_READER_UNAVAILABLE";
-          error.canRetry = false;
-          throw error;
-        })();
-    const mediaInfoMs = Date.now() - mediaInfoStartMs;
-    const mediaInfoSource = cachedUsable ? "cached" : "probed";
-    // The file takes in what the probe said. It is the same answer for every
-    // session of this file — a quality step, a soundtrack, a second viewer — so
-    // it is kept once instead of being copied into each. A later session with a
-    // fresher reading updates it: on a cold torrent the first probe can come
-    // back without a duration, and the second is the one that has it.
-    file.learn(mediaInfo);
     await this.#host.hostLoad.readFileLength(sourceKey, fileIndex);
     const durationSeconds = file.durationSeconds ?? 0;
     const sourceWidth = file.width;
@@ -485,11 +492,17 @@ export class OutputOpening {
         );
       }
     }
-    this.#host.logger.info(
-      `cold-start "${logName}": media-info=${mediaInfoMs}ms (${mediaInfoSource}) ` +
+    // One line per picture output, saying what the plan held that its sound
+    // was arranged from. A soundtrack opened beside it IS the sound, so it has
+    // no arrangement to state and is named as the soundtrack it is.
+    this.#host.logger.info(audioOnly === true
+      ? `cold-start soundtrack ${normalizedAudioTrack} of "${logName}": media-info=${mediaInfoMs}ms ` +
+        `(${mediaInfoSource}) create-total=${Date.now() - createEntryMs}ms`
+      : `cold-start "${logName}": media-info=${mediaInfoMs}ms (${mediaInfoSource}) ` +
         `keyframes=${keyframeMs === -1 ? "skipped" : keyframeMs === -2 ? "background" : `${keyframeMs}ms`} ` +
-        `create-total=${Date.now() - createEntryMs}ms`
-    );
+        `create-total=${Date.now() - createEntryMs}ms ` +
+        `sound=${audioSeparate ? "separate" : "muxed"} ` +
+        `(plan: ${planAudioTracks} audio track(s), height ${Math.round(Number(mediaInfo.height) || 0)})`);
     // Which grid this session is cut on. A copy has no choice: only where the
     // source already has a keyframe. A re-encode normally takes the even grid —
     // it produces every frame and may put keyframes where it likes — unless it

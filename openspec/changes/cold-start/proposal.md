@@ -32,7 +32,7 @@ session startup are invisible.
   session's ffmpeg reads hit already-downloaded data instead of paying piece
   latency at encode time.
 - **Stage timings in the log.** Session create logs probe ms (and
-  cache-hit/probed), keyframe-probe ms, and the time from create to the
+  cache-hit/planned), keyframe-probe ms, and the time from create to the
   first servable segment — so cold-start is measurable per stage in the
   field, next to the client-side summary line (server `cold-start` change).
 

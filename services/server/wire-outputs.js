@@ -593,6 +593,7 @@ export function wireOutputs({
     get encodeCost() { return parts.encodeCost; },
     get encodeRuns() { return parts.encodeRuns; },
     get admission() { return parts.admission; },
+    get getCachedAudioTracks() { return parts.getCachedAudioTracks; },
     get getCachedMediaInfo() { return parts.getCachedMediaInfo; },
     get hostLoad() { return parts.hostLoad; },
     get coldStarts() { return parts.coldStarts; },

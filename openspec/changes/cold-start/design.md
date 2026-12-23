@@ -78,7 +78,7 @@ prefetch must keep absolute priority while the probe is starving).
 - `createSession` measures and logs (one line, existing logger, prefix
   matches the session log style):
 
-      cold-start <sessionId8>: media-info=<ms> (cached|probed) keyframes=<ms|skipped> create-total=<ms>
+      cold-start <sessionId8>: media-info=<ms> (cached|planned) keyframes=<ms|skipped> create-total=<ms>
 
 - When the FIRST segment file of a fresh session becomes servable (the
   long-poll in the session-file path returns it), log once per session:

@@ -38,7 +38,7 @@ plan response and without competing with a still-running header probe.
 ### Requirement: Session startup is measurable per stage
 
 Session creation SHALL log the media-info acquisition time (and whether it
-was cached or probed), the keyframe-probe time when it runs, and — once per
+was cached or planned), the keyframe-probe time when it runs, and — once per
 session — the time from session-create entry to the first servable segment.
 
 #### Scenario: Field regression triage

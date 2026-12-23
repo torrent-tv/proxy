@@ -233,6 +233,14 @@ Written by the proxy while a viewer's session opens and its files are served
   soundtrack's files then opens it as before. `transcode <session> soundtrack not opened with the session for
   <consumer>: the picture carries its own audio` is written, with no track number, for a picture that has no
   separate soundtrack. Every open for a named, admitted viewer writes exactly one of these lines.
+- `cold-start "<file>": media-info=<n>ms (<cached|planned>) keyframes=<skipped|<n>ms> create-total=<n>ms
+  sound=<separate|muxed> (plan: <n> audio track(s), height <h>)`: an output was opened. The media is read through the
+  playback planner before anything about the output is decided: `cached` when the plan was there when the request
+  came, `planned` when the opening waited for it. `sound=separate` means the output's sound travels beside the picture
+  (a rendition group), `muxed` that the picture carries it; the plan's soundtracks and source height are what that was
+  decided from. A request that reached a proxy with no plan gets the same output as one made with it
+  (torrent-tv/meta#247, item 11, step 5). A soundtrack opened beside the picture writes
+  `cold-start soundtrack <n> of "<file>": media-info=<n>ms (<cached|planned>) create-total=<n>ms` instead.
 - `encode: no encoder could be made for #<a>..#<b> of <key>: <reason>`: the plan placed a start and none was
   made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
   a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an output with an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output

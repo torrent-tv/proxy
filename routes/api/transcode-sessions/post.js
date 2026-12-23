@@ -232,8 +232,8 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     const elapsed = (key) => Number.isFinite(timing[key]) ? timing[key].toFixed(1) : "n/a";
     logger.info(
       `transcode-session timing outcome=${cancellation.signal.aborted ? "cancelled" : "handler-return"} ` +
-        `requestId=${forwardedRequestId} ` +
-        `consumer=${consumerId || "unknown"} file=${fileIndex} openCalls=${timing.openCalls} ` +
+        `requestId=${JSON.stringify(forwardedRequestId).slice(1, -1)} ` +
+        `consumer=${consumerId ? JSON.stringify(consumerId).slice(1, -1) : "unknown"} file=${fileIndex} openCalls=${timing.openCalls} ` +
         `openMs=${timing.openMs.toFixed(1)} planWaitInclusiveMs=${elapsed("planWaitInclusiveMs")} ` +
         `masterMs=${elapsed("masterMs")} offerMs=${elapsed("offerMs")} tracksMs=${elapsed("tracksMs")} ` +
         `handlerReturnAtMs=${handlerReturnAt.toFixed(3)} ` +

@@ -171,7 +171,7 @@ test("a process that could not be started ends like any other failure", () => {
   assert.match(ends[0].because, /ENOENT/);
 });
 
-test("its speed is the film of the piece it closed over its own working time, including for a one-piece run", () => {
+test("its speed is the film between two closed pieces over its own working time, the input wait left out", () => {
   const clock = { at: 1000 };
   let monotonic = 100;
   const process_ = new FakeProcess();
@@ -179,6 +179,7 @@ test("its speed is the film of the piece it closed over its own working time, in
   process_.stdio = [null, process_.stdout, null, new EventEmitter()];
   const readings = [];
   const closedPairs = [];
+  const ends = new Map([["a", 3.5], ["b", 7]]);
   const run = new EncodeRun({
     address: "torrent:abc:fmt=fmp4:grid=kf@0:video-only:v=0/copy",
     encoder: new SoftwareEncoder(),
@@ -190,7 +191,8 @@ test("its speed is the film of the piece it closed over its own working time, in
     now: () => clock.at,
     monotonicNow: () => monotonic,
     publishesAlone: true,
-    pieceEndSeconds: () => 3.5,
+    indexOfName: name => name.charCodeAt(0) - "a".charCodeAt(0),
+    pieceEndSeconds: index => ends.get(String.fromCharCode("a".charCodeAt(0) + index)),
     onSpeedMeasured: (reading) => readings.push(reading),
     onClosed: (name, following) => { closedPairs.push([name, following]); return name; }
   });
@@ -203,20 +205,24 @@ test("its speed is the film of the piece it closed over its own working time, in
   clock.at += 1000;
   monotonic = 250;
   closed("a");
-  assert.equal(run.speedX, 3.5, "3.5 s of film over 1 s of work, excluding the input wait");
+  assert.equal(run.speedX, 0, "the first piece has the run's open in it and is no speed");
   assert.deepEqual(closedPairs, [["a", null]], "a completed piece is published on its own");
+  clock.at += 1000;
+  monotonic = 400;
+  closed("b");
+  assert.equal(run.speedX, 3.5, "3.5 s of film between the two ends over the 1 s of work between the two closes");
   assert.deepEqual(readings.map(({ speed, at, workSeconds, workingSeconds }) =>
     ({ speed, at, workSeconds, workingSeconds })),
-  [{ speed: 3.5, at: 32_000, workSeconds: 3.5, workingSeconds: 1 }],
+  [{ speed: 3.5, at: 33_000, workSeconds: 3.5, workingSeconds: 1 }],
   "the measured media and active time reach the forecast with their measurement time");
   assert.equal(readings[0].captureOwner, "proxy-encoder");
   assert.equal(readings[0].captureClock, "performance");
   assert.equal(readings[0].captureClockEpoch, performance.timeOrigin);
-  assert.equal(readings[0].captureStartedAtMonotonic, 100, "the first reading begins where the run began");
-  assert.equal(readings[0].captureCompletedAtMonotonic, 250);
+  assert.equal(readings[0].captureStartedAtMonotonic, 250, "the reading begins where the first piece closed");
+  assert.equal(readings[0].captureCompletedAtMonotonic, 400);
 });
 
-test("a one-piece run is measured from the film of its piece after its input wait", () => {
+test("a one-piece run is published and gives no speed, however the film of its piece compares with its time", () => {
   const clock = { at: 1000 };
   const process_ = new FakeProcess();
   process_.stdout = new EventEmitter();
@@ -237,10 +243,10 @@ test("a one-piece run is measured from the film of its piece after its input wai
   run.inputWaitEnds();
   clock.at += 2000;
   process_.stdio[3].emit("data", "segment-00000.mp4\n");
-  assert.equal(run.speedX, 2, "4 s of film over 2 s of active encoder work");
-  assert.deepEqual(closed, ["segment-00000.mp4"]);
-  assert.deepEqual(readings.map(({ speed, at, workSeconds, workingSeconds }) =>
-    ({ speed, at, workSeconds, workingSeconds })), [{ speed: 2, at: 33_000, workSeconds: 4, workingSeconds: 2 }]);
+  assert.deepEqual(closed, ["segment-00000.mp4"], "the piece is published all the same");
+  assert.equal(run.speedX, 0, "its 2 s of work contain the run's open");
+  assert.equal(run.speedReading, null);
+  assert.deepEqual(readings, [], "nobody is told a speed");
 });
 
 test("a segment number behind its own start is not its to claim", () => {
@@ -477,7 +483,9 @@ test("a stop ordered while an exited run publishes its last piece leaves the end
 // run's own working time between the moments the encoder named them closed.
 // The field run of 2026-11-10: a one-piece copy of #9 that began at 93.750 s,
 // whose piece ends at 104.167 s, was named closed 1.684 s after the run was
-// made, 0.4 s of which its input spent waiting.
+// made, 0.4 s of which its input spent waiting. The first piece of a run
+// contains the run's open and is no speed reading (torrent-tv/meta#247); the
+// reading of a run is taken from its second piece on.
 
 const FIELD_ADDRESS = "torrent:cfbe:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
 const PIECE_NAME = /(\d+)\.mp4$/;
@@ -535,25 +543,29 @@ function runOnAClock({ from, to, startSeconds, pieceEndSeconds, publishesAlone =
   };
 }
 
-const FIELD_END = new Map([[9, 104.167]]);
+/** The field's piece #9 and the one after it, which ends 10.417 s of film later. */
+const FIELD_END = new Map([[9, 104.167], [10, 114.584]]);
 
-test("a one-piece copy is read from the film of its piece, not from the progress report before its last input read ended", () => {
+test("a copy's piece after its first is read from the film of the piece, not from the progress report before its last input read ended", () => {
   // H1: ffmpeg's last report before the input read that ended the waiting said
   // 10.40 s; a reading taken from reports saw only the tail of the piece.
-  const field = runOnAClock({ from: 9, to: 9, startSeconds: 93.75, pieceEndSeconds: index => FIELD_END.get(index) });
+  const field = runOnAClock({ from: 9, to: 10, startSeconds: 93.75, pieceEndSeconds: index => FIELD_END.get(index) });
+  field.work(1000);
+  field.close(9);
+  assert.equal(field.run.speedReading, null, "the first piece is no reading");
   // The input waits 0.4 s in all; the last of its reads is answered after
   // the report that counts nearly the whole piece.
   field.wait(200);
   field.work(100);
   field.wait(200, () => field.report(10.40));
   field.work(1184);
-  field.close(9);
+  field.close(10);
   const reading = field.run.speedReading;
-  assert.ok(reading, "the published piece gave a reading");
+  assert.ok(reading, "the second piece gave a reading");
   assert.ok(near(reading.workSeconds, 10.417), `film ${reading.workSeconds}`);
   assert.equal(reading.workingSeconds, 1.284);
   assert.ok(near(reading.speed, 10.417 / 1.284), `speed ${reading.speed}`);
-  assert.equal(reading.at, field.started + 1684, "taken at the moment the piece was named closed");
+  assert.equal(reading.at, field.started + 2684, "taken at the moment the piece was named closed");
   assert.deepEqual(field.readings.length, 1);
   // What ffmpeg reports after the piece closed is not part of any reading.
   field.report(10.417);
@@ -561,31 +573,35 @@ test("a one-piece copy is read from the film of its piece, not from the progress
 });
 
 test("a piece published when the next is named is measured to the moment it was named closed", () => {
-  const ends = new Map([[4, 40], [5, 50]]);
-  const field = runOnAClock({ from: 4, to: 5, startSeconds: 30, publishesAlone: false,
+  const ends = new Map([[4, 40], [5, 50], [6, 60]]);
+  const field = runOnAClock({ from: 4, to: 6, startSeconds: 30, publishesAlone: false,
     pieceEndSeconds: index => ends.get(index) });
   field.work(2000);
   field.close(4);
-  assert.equal(field.run.speedReading, null, "#4 waits for the file after it");
   field.work(1000);
   field.close(5);
-  assert.equal(field.run.speedX, 5, "10 s of film over the 2.0 s of work up to the close of #4, not the 3.0 s up to its publication");
-  assert.equal(field.run.speedReading.at, field.started + 2000, "dated by the close");
+  assert.equal(field.run.speedReading, null, "#4, the first piece, is published now and is no reading");
+  field.work(1500);
+  field.close(6);
+  assert.equal(field.run.speedX, 10, "10 s of film over the 1.0 s between the closes of #4 and #5, not the 1.5 s up to the close of #6 nor the 2.5 s up to its publication");
+  assert.equal(field.run.speedReading.at, field.started + 3000, "dated by the close of #5");
 });
 
-test("a one-piece copy whose only progress report before publication says 0.04 s is read from the film of its piece", () => {
+test("a copy's second piece, whose only progress report before publication says 0.04 s, is read from the film of its piece", () => {
   // H2: the reading was taken at publication from a report made before the
   // piece closed, which counted almost no film.
-  const field = runOnAClock({ from: 9, to: 9, startSeconds: 93.75, pieceEndSeconds: index => FIELD_END.get(index) });
+  const field = runOnAClock({ from: 9, to: 10, startSeconds: 93.75, pieceEndSeconds: index => FIELD_END.get(index) });
+  field.work(1000);
+  field.close(9);
   field.wait(400, () => field.report(0.04));
   field.work(1284);
-  field.close(9);
+  field.close(10);
   const reading = field.run.speedReading;
-  assert.ok(reading, "the published piece gave a reading");
+  assert.ok(reading, "the second piece gave a reading");
   assert.ok(near(reading.workSeconds, 10.417), `film ${reading.workSeconds}`);
   assert.equal(reading.workingSeconds, 1.284);
   assert.ok(near(reading.speed, 10.417 / 1.284), `speed ${reading.speed}`);
-  assert.equal(field.readings.length, 1, "no report after the close adds one");
+  assert.equal(field.readings.length, 1, "the first piece and no report after a close add one");
 });
 
 test("the second piece of a run is measured from the first, input waits left out", () => {
@@ -594,7 +610,7 @@ test("the second piece of a run is measured from the first, input waits left out
   field.wait(500);
   field.work(2000);
   field.close(4);
-  assert.equal(field.run.speedX, 5, "10 s of film from the run's start over 2.0 s of work");
+  assert.equal(field.run.speedX, 0, "the 2.0 s up to the first piece contain the run's open");
   field.wait(300);
   field.work(1000);
   field.close(5);
@@ -602,7 +618,7 @@ test("the second piece of a run is measured from the first, input waits left out
   const second = field.run.speedReading;
   assert.equal(second.workSeconds, 10);
   assert.equal(second.workingSeconds, 1);
-  assert.deepEqual(field.readings.map(reading => reading.speed), [5, 10], "one reading per published piece");
+  assert.deepEqual(field.readings.map(reading => reading.speed), [10], "one reading, for the second piece");
 });
 
 for (const unknown of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -633,8 +649,10 @@ test("a piece that ends at or before the run's start gives no reading", () => {
 });
 
 test("a piece named closed with no working time since the last reading gives none, and the next is measured from where the last reading was", () => {
-  const ends = new Map([[4, 10], [5, 20]]);
-  const field = runOnAClock({ from: 4, to: 5, startSeconds: 0, pieceEndSeconds: index => ends.get(index) });
+  const ends = new Map([[3, 10], [4, 20], [5, 30]]);
+  const field = runOnAClock({ from: 3, to: 5, startSeconds: 0, pieceEndSeconds: index => ends.get(index) });
+  field.work(1000);
+  field.close(3);
   // #4 is named while the input read still waits: all of its second is idle.
   field.run.inputWaitBegins();
   field.work(1000);
@@ -643,25 +661,26 @@ test("a piece named closed with no working time since the last reading gives non
   assert.equal(field.run.speedReading, null, "film made over no working time is not a speed");
   field.work(2000);
   field.close(5);
-  assert.equal(field.run.speedX, 10, "20 s of film from the start over the 2 s of work there has been");
-  assert.equal(field.readings.length, 1);
+  assert.equal(field.run.speedX, 10, "20 s of film from the end of #3 over the 2 s of work there has been");
+  assert.equal(field.readings.length, 1, "the first piece is no reading and #4 made none");
 });
 
-test("the first reading of a run is logged once, with the film and the time it is made of", () => {
+test("the first piece of a run is logged once, as holding the run's open and not as a speed reading", () => {
   const lines = [];
   const field = runOnAClock({ from: 9, to: 9, startSeconds: 93.75, pieceEndSeconds: index => FIELD_END.get(index),
     logger: { info: line => lines.push(line), warn: line => lines.push(line) } });
   field.wait(400);
   field.work(1284);
   field.close(9);
-  const said = lines.filter(line => line.includes("first speed reading"));
+  const said = lines.filter(line => line.includes("the run's open included"));
   assert.equal(said.length, 1, lines.join("\n"));
   assert.match(said[0], new RegExp(
-    `^encode-run #9\\.\\.#9 on ${FIELD_ADDRESS}: first speed reading 8\\.11x — 10\\.417s of film to the close of #9 ` +
-    "over 1\\.284s of its own work, 0\\.4(?:00)?s waiting for input or stopped left out$"));
+    `^encode-run #9\\.\\.#9 on ${FIELD_ADDRESS}: first piece after 1\\.284s of its own work, the run's open included; ` +
+    "10\\.417s of film; 0\\.4(?:00)?s waiting for input or stopped left out$"));
+  assert.ok(!lines.some(line => line.includes("speed reading")), lines.join("\n"));
 });
 
-test("a run that publishes three pieces logs its first reading once, for the first piece", () => {
+test("a run that publishes three pieces logs its first piece once and takes a reading from each piece after it", () => {
   const lines = [];
   const ends = new Map([[4, 40], [5, 50], [6, 60]]);
   const field = runOnAClock({ from: 4, to: 6, startSeconds: 30, pieceEndSeconds: index => ends.get(index),
@@ -670,8 +689,8 @@ test("a run that publishes three pieces logs its first reading once, for the fir
     field.work(2000);
     field.close(index);
   }
-  assert.equal(field.readings.length, 3, "every piece is a reading");
-  const said = lines.filter(line => line.includes("first speed reading"));
+  assert.deepEqual(field.readings.map(reading => reading.speed), [5, 5], "a reading from each piece after the first");
+  const said = lines.filter(line => line.includes("the run's open included"));
   assert.equal(said.length, 1, lines.join("\n"));
-  assert.match(said[0], /to the close of #4 over 2\.000s of its own work/);
+  assert.match(said[0], /first piece after 2\.000s of its own work/);
 });

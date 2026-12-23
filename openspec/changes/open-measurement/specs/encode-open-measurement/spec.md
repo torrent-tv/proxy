@@ -6,15 +6,20 @@
 
 Every speed reading of an encoder run SHALL carry `fromClosedPiece`: `true`
 when the film and working time it divides start at the close of an earlier
-piece of the same run, `false` for the run's first reading, whose baseline is
-the run's start. The output's speed-readings window SHALL keep it.
+piece of the same run, `false` when its baseline is the run's start. A run's
+first piece gives no reading of a picture, so every reading of a picture is
+`true`; `false` is carried only by the reading of an audio-only run's first
+piece, which has the run's open taken off (as changed by
+`speed-readings-without-open`, torrent-tv/meta#247). The output's
+speed-readings window SHALL keep it.
 
-#### Scenario: The first reading spans the start, the second does not
+#### Scenario: The first piece gives no reading, the second does not span the start
 - **GIVEN** a run built at 0 ms that names piece #5 (ending 4 s after its start)
-  closed at 1500 ms of its own work and piece #6 (ending 4 s later) closed at
-  1900 ms
-- **WHEN** both are published
-- **THEN** the reading at #5 has `fromClosedPiece: false` and the reading at #6
+  closed at 1500 ms of its own work, piece #6 (ending 4 s later) closed at
+  1900 ms, and a third piece after them, each published when the next is named
+  (as changed by `speed-readings-without-open`, torrent-tv/meta#247)
+- **WHEN** #5 and #6 are published
+- **THEN** #5, the run's first piece, gives no reading, and the reading at #6
   has `fromClosedPiece: true` and speed 10x (4 s over 0.4 s)
 
 #### Scenario: The window keeps the statement

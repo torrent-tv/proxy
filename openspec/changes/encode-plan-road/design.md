@@ -198,8 +198,9 @@ speed and costs:
    P1 can differ from those of P0, because the gap finder counts X as placed;
    that case is what the replay and the orchestrator test check.
 
-The speed in force changes when X's first piece closes (`EncodeRun.speedX` is
-0 before, `EncodeRun.js:373–375`), which is after the span AC-3 is about.
+The speed in force changes when X's second piece closes for a picture (the
+first piece holds the run's open and gives no reading, `EncodeRun.speedX` is 0
+before; torrent-tv/meta#247), which is after the span AC-3 is about.
 
 ### 3.5 What the field log shows
 

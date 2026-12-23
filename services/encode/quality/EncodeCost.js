@@ -488,7 +488,7 @@ export class EncodeCost {
    * the benchmark's prediction for an output whose picture is re-encoded,
    * `copySpeedX` for one whose picture is copied. No run reading enters it, so
    * it never contains an open (open-measurement design, section 3.2); unlike
-   * `speedForOutput`, whose first answer is learned from runs' first readings.
+   * `speedForOutput`, whose answer is learned from runs' readings.
    *
    * An audio-only output has none: `copySpeedX` is measured on a picture and no
    * startup measurement describes audio, so zero is answered, the open of its
@@ -979,7 +979,8 @@ export class EncodeCost {
    * Measuring has no such preconditions.
    *
    * The reading is the run's own (`EncodeRun.speedReading`), told once, when
-   * the run has measured it: film made from the previous closed piece (the run's start for its first reading) over the
+   * the run has measured it: film made from the previous closed piece (an audio-only run's first piece:
+   * from the run's start, with the run's open taken off) over the
    * run's own working time (`RunClock`), so neither the time it was stopped
    * nor the time its input waited for the swarm enters it.
    *

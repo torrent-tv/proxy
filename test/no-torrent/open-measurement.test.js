@@ -42,16 +42,15 @@ const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) aw
 
 // ----------------------------------------------------- a reading's statement
 
-test("the first reading of a run spans its start and the second does not", () => {
+test("every reading of a run is taken from a closed piece, the first piece of the run giving none", () => {
   const clock = { at: 1_000_000 };
   const run = startRunOn({ outputKey: "reading-flag" }, { producing: false, clock });
   const readings = [];
   run.onSpeedMeasured = (reading) => readings.push(reading);
   measureSpeed(run, 10, clock);
-  assert.ok(readings.length >= 2, `the run published ${readings.length} reading(s)`);
-  assert.equal(readings[0].fromClosedPiece, false, "its first reading's baseline is the run's start");
-  assert.equal(readings[1].fromClosedPiece, true, "its second reading's baseline is a closed piece");
-  assert.equal(readings[1].speed, 10);
+  // Three names are said and a piece is published when the next is named: two are published, and the first is the run's first piece.
+  assert.deepEqual(readings.map(({ fromClosedPiece, speed }) => [fromClosedPiece, speed]), [[true, 10]],
+    "one reading, from the second published piece; the first piece's was not told");
   assert.equal(run.speedReading.fromClosedPiece, true, "the run's newest reading says so too");
 });
 
@@ -187,6 +186,8 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
     lines,
     /** The opens the orchestrator was told, in order. */
     opens: () => noted.mock.calls.map((call) => call.arguments[1]),
+    /** The speed readings the output's runs have told `EncodeRuns`, oldest first. */
+    readings: () => manager.encodeRuns.speedReadingsOf(session),
     /** The line a run logged about its open. */
     openLine: () => lines.find((line) => /encode input of run #\d+\.\.#\d+ on .*: (opened in|open not measured)/.test(line)),
     openLines: () => lines.filter((line) => /encode input of run #\d+\.\.#\d+ on .*: (opened in|open not measured)/.test(line)),
@@ -222,6 +223,16 @@ test("a one-piece run after a measured open yields that open, not 0", async (t) 
   await run(5, 5, [1400]);
   assert.equal(opens().length, 1, `the open was noted ${opens().length} time(s)`);
   assert.ok(Math.abs(opens()[0] - 1.0) < 0.001, `noted an open of ${opens()[0]}s`);
+});
+
+test("the reading of a run's second piece states the set of outputs that ran since its first piece closed", async (t) => {
+  // The set of running outputs is compared at each reading and a reading that states none is a rate of no
+  // set, which the forecast never summarizes. The first piece's close is where the set is first marked,
+  // though that piece gives no reading itself.
+  const { run, readings } = await rig(t, { pieceSeconds: 4, startupSpeed: 20 });
+  await run(5, 6, [1400, 400]);
+  assert.ok(readings().length > 0, "the run's second piece gave a reading");
+  assert.ok(Array.isArray(readings().at(-1).scopeOutputs), `scopeOutputs ${JSON.stringify(readings().at(-1).scopeOutputs)}`);
 });
 
 test("a two-piece run uses its own reading between the pieces", async (t) => {

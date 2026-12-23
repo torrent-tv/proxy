@@ -176,7 +176,8 @@ does not weigh more than its bytes.
 `ViewerRequests.#playbackReadinessFor` adds to each track
 `browserAppends`: the whole `viewerReading.appendService` under the same
 condition that today guards `appendService` (valid buffer capture and
-`appendSessionId === session.id`), else `null`. `track.fragmentService` stays as
+`appendSessionId` equal to the address the page asks by, the output the
+progress request named), else `null`. `track.fragmentService` stays as
 today. The unused input `track.appendSeconds` is removed from
 `predictPlaybackReadiness` (no caller sets it; the test reference model in
 `test/no-torrent/support/whole-film-forecast.js` keeps its own copy, which

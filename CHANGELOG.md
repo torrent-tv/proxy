@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.61
+
+### Patch Changes
+
+- When the proxy moves a waiting viewer to another quality, the start forecast still reads what the viewer's page reports, instead of giving no estimate of the wait for as long as the viewer stays on the new quality.
+
 ## 2.108.60
 
 ### Patch Changes

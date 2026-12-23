@@ -344,6 +344,13 @@ kept result already ended calls the forecast and its `playback readiness` line i
 `start forecast` and `in all`, is the time `forecastMarks` took to read the facts of the forecast's input (torrent-tv/meta#247);
 every request pays it, a kept one included, because the marks are what the kept result is compared with.
 
+`playback readiness` and `readiness parts` carry `address=<id>` after `consumer=<id>` when the output the progress
+request named (the address the page asks by) is not the output on screen: a quality move (a preset or limit move, a
+height step) leaves the page on the picture's address while the viewer watches the move's target (torrent-tv/meta#247).
+The page's buffer capture, appends and request paths are read by that address; the line's session is the output on
+screen, whose runs, readings and segments the forecast reads. A line with no `address=` is a viewer on the output it
+named.
+
 `viewing advice <session> consumer=<id>: requested <h>p urgent=<b>, cushion <s>s, verdict <v>` is written by
 `ViewerRequests` each time the proxy sends the page the `viewing-advice` message (`browser-proxy-contract.md`, "Viewing
 advice and session end"): after a judgement of the viewer's report that changed one of the four values, and once when the

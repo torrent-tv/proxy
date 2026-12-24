@@ -128,6 +128,8 @@ export class ContainerOrchestrator {
   #loggedStarts = new WeakSet();
   /** The `ctts` entries (one per track) already logged as negative. */
   #loggedOffsets = new WeakSet();
+  /** The subtitle tracks (an entry per track) whose unused index was already logged. */
+  #loggedIndexes = new WeakSet();
 
   activity() { return { epoch: this.#activityEpoch, active: this.#activeReads > 0 }; }
   constructor() {
@@ -303,6 +305,22 @@ export class ContainerOrchestrator {
     }
   }
 
+  /**
+   * Say, once per track, that a subtitle's index is not used and why
+   * (torrent-tv/meta#261): its packets are then read from the first cluster,
+   * which may take minutes, and the line tells that from a slow download.
+   */
+  #logRefusedIndexes(container) {
+    for (const entry of container.refusedSubtitleIndexes?.values() ?? []) {
+      if (this.#loggedIndexes.has(entry)) continue;
+      this.#loggedIndexes.add(entry);
+      // The label is a torrent's file name: untrusted, escaped for a log line.
+      const label = JSON.stringify(String(container.label)).slice(1, -1);
+      logger.info(`${container.formatName} "${label}": Cues not used for subtitle track ${entry.trackNumber}: ` +
+        `${entry.reason}; read from the first cluster`);
+    }
+  }
+
   async #inspectRead(params, statement) {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
@@ -351,7 +369,12 @@ export class ContainerOrchestrator {
         value = await container.readSourceRanges(params.packetInterval);
         if (value.kind !== "result") return { ...value, requestId };
       } else if (statement === "packets") {
-        value = await container.readPacketIndex(params.packetInterval, { isCurrent: params.isCurrent, signal: params.signal, account: params.walkAccount });
+        try {
+          value = await container.readPacketIndex(params.packetInterval, { isCurrent: params.isCurrent, signal: params.signal, account: params.walkAccount });
+        } finally {
+          // Said while the read still waits for bytes, not after it.
+          this.#logRefusedIndexes(container);
+        }
         if (value === null) return { kind: "terminal", reason: "request-obsolete", requestId };
         this.#logNegativeOffsets(container);
         const readRange = (start, end) => container.readRange(start, end, { signal: params.signal });

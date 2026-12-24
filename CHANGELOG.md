@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.72
+
+### Patch Changes
+
+- Keep the opening forecast independent of the operation being measured, with compatible work and missing required inputs reported by their owners.
+
 ## 2.108.71
 
 ### Patch Changes

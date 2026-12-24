@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { codeOf, sourceOf } from "./helpers/source-text.js";
+import { forecastOpeningWork } from "../../services/viewer/playback-readiness.js";
 import { scheduleStartupWork } from "../../services/viewer/startup-work.js";
 
-const service = (key, unit, rate, actionId = "open-1") => ({ key, unit, rate,
-  capture: { validity: "valid", actionId, owner: key, clockEpoch: 1,
+const service = (key, unit, rate, id, amount, actionId = "open-1") => ({ key, unit, rate,
+  rateKey: key,
+  appliesTo: { id, actionId, operationId: `operation:${id}`, amount, unit },
+  capture: { id: `capture:${key}`, validity: "valid", actionId, owner: key, clockEpoch: 1,
     startedAt: 100, completedAt: 200, ageMs: 0 } });
 
 test("a known cache hit contributes zero remaining work", () => {
   const result = scheduleStartupWork([
     { id: "P2", actionId: "open-1", kind: "work", state: "complete" },
-    { id: "P3", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 4, unit: "plan-fields" },
-      service: service("proxy-main", "plan-fields", 2), dependsOn: ["P2"] }
+    { id: "P3", actionId: "open-1", operationId: "operation:P3", kind: "work", state: "pending",
+      remainingWork: { amount: 4, unit: "plan-fields" }, service: service("proxy-main", "plan-fields", 2, "P3", 4), dependsOn: ["P2"] }
   ]);
 
   assert.equal(result.reason, null);
@@ -20,8 +24,8 @@ test("a known cache hit contributes zero remaining work", () => {
 
 test("missing source bytes use the matching measured byte service", () => {
   const result = scheduleStartupWork([
-    { id: "W8", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 300, unit: "bytes" },
-      service: service("torrent:source", "bytes", 100) }
+    { id: "W8", actionId: "open-1", operationId: "operation:W8", kind: "work", state: "pending",
+      remainingWork: { amount: 300, unit: "bytes" }, service: service("torrent:source", "bytes", 100, "W8", 300) }
   ]);
 
   assert.equal(result.reason, null);
@@ -46,8 +50,8 @@ test("an inapplicable absent index is skipped while a required unknown index is 
 test("a retry is extra work under the same original action", () => {
   const result = scheduleStartupWork([
     { id: "A2.1/attempt-0", actionId: "open-1", kind: "work", state: "complete" },
-    { id: "A2.1/attempt-1", actionId: "open-1", kind: "work", state: "pending",
-      remainingWork: { amount: 2, unit: "requests" }, service: service("browser-control", "requests", 1),
+    { id: "A2.1/attempt-1", actionId: "open-1", operationId: "operation:A2.1/attempt-1", kind: "work", state: "pending",
+      remainingWork: { amount: 2, unit: "requests" }, service: service("browser-control", "requests", 1, "A2.1/attempt-1", 2),
       dependsOn: ["A2.1/attempt-0"] }
   ]);
 
@@ -67,10 +71,10 @@ test("pending viewer permission is an external wait and has no numeric completio
 
 test("measured matching work and service are scheduled once with true predecessors", () => {
   const result = scheduleStartupWork([
-    { id: "P2", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 1, unit: "read-units" },
-      service: service("file-read", "read-units", 2) },
-    { id: "P3", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 9, unit: "read-units" },
-      service: service("file-read", "read-units", 2), dependsOn: ["P2"] },
+    { id: "P2", actionId: "open-1", operationId: "operation:P2", kind: "work", state: "pending",
+      remainingWork: { amount: 1, unit: "read-units" }, service: service("file-read", "read-units", 2, "P2", 1) },
+    { id: "P3", actionId: "open-1", operationId: "operation:P3", kind: "work", state: "pending",
+      remainingWork: { amount: 9, unit: "read-units" }, service: service("file-read", "read-units", 2, "P3", 9), dependsOn: ["P2"] },
     { id: "A12", actionId: "open-1", kind: "envelope", children: ["P2", "P3"] }
   ]);
 
@@ -81,10 +85,10 @@ test("measured matching work and service are scheduled once with true predecesso
 
 test("one shared service cannot silently mix incompatible rate captures", () => {
   const result = scheduleStartupWork([
-    { id: "P2", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 1, unit: "read-units" },
-      service: service("file-read", "read-units", 1) },
-    { id: "P3", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 9, unit: "read-units" },
-      service: service("file-read", "read-units", 3), dependsOn: ["P2"] }
+    { id: "P2", actionId: "open-1", operationId: "operation:P2", kind: "work", state: "pending",
+      remainingWork: { amount: 1, unit: "read-units" }, service: service("file-read", "read-units", 1, "P2", 1) },
+    { id: "P3", actionId: "open-1", operationId: "operation:P3", kind: "work", state: "pending",
+      remainingWork: { amount: 9, unit: "read-units" }, service: service("file-read", "read-units", 3, "P3", 9), dependsOn: ["P2"] }
   ]);
 
   assert.equal(result.finishSeconds, null);
@@ -105,16 +109,18 @@ test("required video and audio range merges share one synchronous service but us
   });
   const videoCurrent = current("video-source", 0, "current-video-output");
   const audioCurrent = current("audio-source", 1, "current-audio-output");
-  const video = { key: lane, unit, rate: 2,
-    capture: previous(videoCurrent, "previous-video-output", 1, "prior-video", 4, 100, 2100) };
-  const audio = { key: lane, unit, rate: 4,
-    capture: previous(audioCurrent, "previous-audio-output", 2, "prior-audio", 12, 2600, 5600) };
+  const video = { key: lane, unit, rate: 2, rateKey: "video-prior",
+    capture: { ...previous(videoCurrent, "previous-video-output", 1, "prior-video", 4, 100, 2100), id: "video-capture" } };
+  const audio = { key: lane, unit, rate: 4, rateKey: "audio-prior",
+    capture: { ...previous(audioCurrent, "previous-audio-output", 2, "prior-audio", 12, 2600, 5600), id: "audio-capture" } };
   const videoId = `P4.1/${JSON.stringify(["video-source", 0, "current-video-output", 4])}`;
   const audioId = `P4.1/${JSON.stringify(["audio-source", 1, "current-audio-output", 4])}`;
+  video.appliesTo = { id: videoId, actionId: "open-1", operationId: "video-current", amount: 4, unit };
+  audio.appliesTo = { id: audioId, actionId: "open-1", operationId: "audio-current", amount: 12, unit };
   const result = scheduleStartupWork([
-    { id: videoId, actionId: "open-1", observation: videoCurrent, kind: "work", state: "pending",
+    { id: videoId, actionId: "open-1", operationId: "video-current", observation: videoCurrent, kind: "work", state: "pending",
       remainingWork: { amount: 4, unit }, service: video },
-    { id: audioId, actionId: "open-1", observation: audioCurrent, kind: "work", state: "pending",
+    { id: audioId, actionId: "open-1", operationId: "audio-current", observation: audioCurrent, kind: "work", state: "pending",
       remainingWork: { amount: 12, unit }, service: audio }
   ], { expectedAtomIds: ["P4.1"] });
 
@@ -129,7 +135,7 @@ test("required video and audio range merges share one synchronous service but us
 });
 
 test("missing opening records name the atoms whose work and service are unknown", () => {
-  const result = scheduleStartupWork(null);
+  const result = forecastOpeningWork(null);
 
   assert.equal(result.finishSeconds, null);
   assert.equal(result.reason, "startup-work-records-unavailable");
@@ -152,8 +158,8 @@ test("an empty record set without an explicit coverage list is missing evidence"
 
 test("partial coverage preserves the measured atom and leaves the opening total unknown", () => {
   const result = scheduleStartupWork([
-    { id: "P2", actionId: "open-1", kind: "work", state: "pending",
-      remainingWork: { amount: 4, unit: "read-units" }, service: service("file-read", "read-units", 2) }
+    { id: "P2", actionId: "open-1", operationId: "operation:P2", kind: "work", state: "pending",
+      remainingWork: { amount: 4, unit: "read-units" }, service: service("file-read", "read-units", 2, "P2", 4) }
   ], { expectedAtomIds: ["P2", "P5"] });
 
   assert.equal(result.atoms.find(atom => atom.id === "P2")?.finishSeconds, 2);
@@ -179,4 +185,217 @@ test("explicit completion and inapplicability account for expected atoms", () =>
   const missingInapplicability = scheduleStartupWork([completed], coverage);
   assert.equal(missingInapplicability.finishSeconds, null);
   assert.deepEqual(missingInapplicability.unknownAtoms, ["P5"]);
+});
+
+function measured(id, { lane = "worker-a", scope = "rate-a", owner = "owner-a",
+  unit = "widgets", amount = 6, rate = 3, captureId = "measurement-a", ageMs = 0, dependsOn = [] } = {}) {
+  const operationId = `operation:${id}`;
+  return { id, actionId: "opening", operationId, kind: "work", state: "pending", dependsOn,
+    remainingWork: { amount, unit },
+    observation: { relation: "prior-compatible-merge", pass: -1 },
+    service: { key: lane, rateKey: scope, unit, rate,
+      appliesTo: { id, actionId: "opening", operationId, amount, unit },
+      capture: { id: captureId, owner, validity: "valid", clockEpoch: 5, startedAt: 10,
+        completedAt: 20, ageMs, actionId: "opening", relation: "opaque", sourceKey: "uninterpreted" } }
+  };
+}
+
+test("unrelated owners serialize distinct rate scopes on one lane and overlap on another lane until a true dependency", () => {
+  const records = [
+    measured("alpha"),
+    measured("beta", { scope: "rate-b", owner: "owner-b", unit: "tokens", amount: 8, rate: 2, captureId: "measurement-b" }),
+    measured("gamma", { lane: "worker-b", scope: "rate-c", captureId: "measurement-c", amount: 9 }),
+    measured("delta", { lane: "worker-b", scope: "rate-d", captureId: "measurement-d", dependsOn: ["beta"] })
+  ];
+  const result = scheduleStartupWork(records);
+  assert.equal(result.reason, null);
+  assert.deepEqual(result.atoms.map(atom => [atom.startsAt, atom.finishSeconds]), [[0, 2], [2, 6], [0, 3], [6, 8]]);
+  assert.equal(result.finishSeconds, 8);
+});
+
+for (const [boundary, amount, rate] of [["overflow", 1e308, 1e-308], ["underflow", 1e-308, 1e308]]) {
+  test(`positive work with quotient ${boundary} remains explicitly unknown while independent work stays measurable`, () => {
+    const result = scheduleStartupWork([
+      measured("extreme", { amount, rate }),
+      measured("later-on-extreme-lane", { amount: rate, rate }),
+      measured("dependent", { lane: "worker-b", scope: "rate-b", captureId: "measurement-b", dependsOn: ["extreme"] }),
+      measured("later-on-dependent-lane", { lane: "worker-b", scope: "rate-b", captureId: "measurement-b" }),
+      measured("independent", { lane: "worker-c", scope: "rate-c", captureId: "measurement-c" })
+    ]);
+    const extreme = result.atoms.find(atom => atom.id === "extreme");
+    const dependent = result.atoms.find(atom => atom.id === "dependent");
+    const independent = result.atoms.find(atom => atom.id === "independent");
+    assert.equal(extreme.finishSeconds, null, "unrepresentable positive duration is not a number");
+    assert.notEqual(extreme.state, "scheduled");
+    assert.ok(result.unknownAtoms.includes("extreme"));
+    assert.equal(dependent.finishSeconds, null, "the unknown prerequisite blocks its dependent");
+    assert.notEqual(dependent.state, "scheduled");
+    assert.ok(result.unknownAtoms.includes("dependent"));
+    for (const id of ["later-on-extreme-lane", "later-on-dependent-lane"]) {
+      const later = result.atoms.find(atom => atom.id === id);
+      assert.equal(later.finishSeconds, null, "an unknown earlier operation blocks its serial lane");
+      assert.notEqual(later.state, "scheduled");
+      assert.ok(result.unknownAtoms.includes(id));
+    }
+    assert.equal(independent.state, "scheduled");
+    assert.equal(independent.finishSeconds, 2);
+    assert.equal(result.finishSeconds, null);
+    assert.ok(result.reason?.includes("extreme"), "the reason names the nonrepresentable work");
+  });
+}
+
+for (const [boundary, amount] of [["overflow", 1e308], ["rounding to its start", 1]]) {
+  test(`serial finish ${boundary} leaves later work unknown without erasing finite independent finishes`, () => {
+    const result = scheduleStartupWork([
+      measured("first", { amount: 1e308, rate: 1 }),
+      measured("second", { amount, rate: 1 }),
+      measured("later-on-second-lane", { amount: 1, rate: 1 }),
+      measured("dependent", { lane: "worker-b", scope: "rate-b", captureId: "measurement-b", dependsOn: ["second"] }),
+      measured("later-on-dependent-lane", { lane: "worker-b", scope: "rate-b", captureId: "measurement-b" }),
+      measured("independent", { lane: "worker-c", scope: "rate-c", captureId: "measurement-c" })
+    ]);
+    const first = result.atoms.find(atom => atom.id === "first");
+    const independent = result.atoms.find(atom => atom.id === "independent");
+    assert.equal(first.state, "scheduled");
+    assert.equal(first.finishSeconds, 1e308, "the first finite large duration is representable");
+    for (const id of ["second", "later-on-second-lane", "dependent", "later-on-dependent-lane"]) {
+      const unknown = result.atoms.find(atom => atom.id === id);
+      assert.equal(unknown.finishSeconds, null, `nonrepresentable finish blocks ${id}`);
+      assert.notEqual(unknown.state, "scheduled");
+      assert.ok(result.unknownAtoms.includes(id));
+    }
+    assert.equal(independent.state, "scheduled");
+    assert.equal(independent.finishSeconds, 2);
+    assert.equal(result.finishSeconds, null);
+    assert.ok(result.reason?.includes("second"), "the reason names the nonrepresentable work");
+  });
+}
+
+test("capture age and opaque owner provenance do not change generic rate consistency", () => {
+  const first = measured("alpha");
+  const second = measured("beta", { ageMs: 99 });
+  second.service.capture.sourceKey = "another opaque diagnostic";
+  second.service.capture.relation = "any owner-defined relation";
+  second.service.capture.actionId = "prior-opening";
+  const result = scheduleStartupWork([first, second]);
+  assert.equal(result.finishSeconds, 4);
+  assert.deepEqual(result.atoms.map(atom => atom.serviceCapture), [first.service.capture, second.service.capture]);
+});
+
+test("a rate scope cannot disagree about its lane, rate or capture evidence", () => {
+  for (const changes of [{ lane: "worker-b" }, { rate: 4 }, { captureId: "other-measurement" }, { owner: "other-owner" }]) {
+    const result = scheduleStartupWork([measured("alpha"), measured("beta", changes)]);
+    assert.equal(result.reason, "startup-work-service-mismatch:beta", JSON.stringify(changes));
+    assert.equal(result.finishSeconds, null);
+  }
+});
+
+test("one immutable capture cannot supply conflicting evidence even across distinct scopes and lanes", () => {
+  for (const changes of [{ rate: 4 }, { owner: "other-owner" }, { unit: "other-unit" }]) {
+    const result = scheduleStartupWork([measured("alpha"), measured("beta", { scope: "rate-b", lane: "worker-b", ...changes })]);
+    assert.equal(result.reason, "startup-work-service-mismatch:beta", JSON.stringify(changes));
+    assert.equal(result.finishSeconds, null);
+  }
+  for (const field of ["startedAt", "completedAt", "clockEpoch"]) {
+    const second = measured("beta", { scope: "rate-b", lane: "worker-b" });
+    second.service.capture[field] += 1;
+    assert.equal(scheduleStartupWork([measured("alpha"), second]).reason, "startup-work-service-mismatch:beta", field);
+  }
+});
+
+test("positive work with a missing or unequal exact-work binding is unknown", () => {
+  const invalid = record => {
+    const result = scheduleStartupWork([record]);
+    assert.equal(result.reason, "startup-work-service-unknown:alpha");
+    assert.equal(result.finishSeconds, null);
+  };
+  const withoutBinding = measured("alpha");
+  delete withoutBinding.service.appliesTo;
+  invalid(withoutBinding);
+  for (const [field, value] of Object.entries({ id: "other", actionId: "other", operationId: "other", amount: 7, unit: "other" })) {
+    const missing = measured("alpha");
+    delete missing.service.appliesTo[field];
+    invalid(missing);
+    const wrong = measured("alpha");
+    wrong.service.appliesTo[field] = value;
+    invalid(wrong);
+  }
+});
+
+test("matching absent or empty operation identities cannot schedule positive work", () => {
+  for (const empty of [false, true]) {
+    const record = measured("alpha");
+    if (empty) {
+      record.operationId = "";
+      record.service.appliesTo.operationId = "";
+    } else {
+      delete record.operationId;
+      delete record.service.appliesTo.operationId;
+    }
+    const result = scheduleStartupWork([record]);
+    assert.equal(result.reason, "startup-work-service-unknown:alpha", empty ? "empty identity" : "absent identity");
+    assert.equal(result.finishSeconds, null);
+  }
+});
+
+test("positive work rejects missing identities and invalid measurement boundaries", () => {
+  const invalid = (mutate, description) => {
+    const record = measured("alpha");
+    mutate(record);
+    const result = scheduleStartupWork([record]);
+    assert.equal(result.reason, "startup-work-service-unknown:alpha", description);
+    assert.equal(result.finishSeconds, null);
+  };
+  for (const field of ["operationId"]) {
+    invalid(record => { delete record[field]; }, field);
+    invalid(record => { record[field] = ""; }, field);
+  }
+  for (const field of ["key", "rateKey"]) {
+    invalid(record => { delete record.service[field]; }, field);
+    invalid(record => { record.service[field] = ""; }, field);
+  }
+  for (const field of ["id", "owner"]) {
+    invalid(record => { delete record.service.capture[field]; }, field);
+    invalid(record => { record.service.capture[field] = ""; }, field);
+  }
+  invalid(record => { record.service.capture.completedAt = record.service.capture.startedAt; }, "zero elapsed");
+  invalid(record => { record.service.capture.completedAt = 9; }, "negative elapsed");
+  invalid(record => { record.service.capture.completedAt = Infinity; }, "nonfinite elapsed");
+  invalid(record => { record.service.capture.clockEpoch = NaN; }, "unknown clock");
+  invalid(record => { record.service.capture.validity = "invalid"; }, "invalid capture");
+  for (const age of [-1, NaN, Infinity]) invalid(record => { record.service.capture.ageMs = age; }, String(age));
+  for (const rate of [0, -1, NaN, Infinity]) invalid(record => { record.service.rate = rate; }, String(rate));
+  invalid(record => { record.service.unit = "different"; }, "unit mismatch");
+  invalid(record => { delete record.service.unit; }, "missing service unit");
+});
+
+test("invalid logical identity, mixed actions, invalid remaining work and unknown predecessors do not produce a number", () => {
+  assert.equal(scheduleStartupWork([measured("alpha"), measured("alpha")]).reason, "startup-work-identity-invalid");
+  const second = measured("beta");
+  second.actionId = "other";
+  assert.equal(scheduleStartupWork([measured("alpha"), second]).reason, "startup-work-action-mismatch:beta");
+  for (const amount of [-1, NaN, Infinity, null]) {
+    const record = measured("alpha", { amount });
+    assert.equal(scheduleStartupWork([record]).reason, "startup-work-remaining-unknown:alpha");
+  }
+  const record = measured("alpha");
+  delete record.remainingWork.unit;
+  assert.equal(scheduleStartupWork([record]).reason, "startup-work-remaining-unknown:alpha");
+  assert.equal(scheduleStartupWork([measured("alpha", { dependsOn: ["missing"] })]).reason,
+    "startup-work-predecessor-unknown:alpha:missing");
+  const zero = measured("alpha", { amount: 0 });
+  delete zero.service;
+  assert.equal(scheduleStartupWork([zero]).finishSeconds, 0);
+});
+
+test("the generic scheduler has no opening inventory or range-merge compatibility policy", () => {
+  const code = codeOf(sourceOf("services/viewer/startup-work.js"));
+  assert.doesNotMatch(code, /["'`]P4\.1|["'`]A2\.4\.3|prior-compatible-merge|input-ranges|proxy-playback-resolution|proxy-main-thread|\b(?:sourceKey|fileIndex|outputKey|segmentIndex|pieceLength|sourceLifetime|inputRangeCount|actionIds|revision|relation|pass)\b/);
+  assert.deepEqual(scheduleStartupWork(null).unknownAtoms, []);
+  assert.ok(forecastOpeningWork(null).unknownAtoms.includes("P4.1"));
+});
+
+test("the progress route does not reconstruct range-merge identity or unit", () => {
+  const code = codeOf(sourceOf("services/server/ViewerRequests.js"));
+  assert.doesNotMatch(code, /["'`]P4\.1|["'`]input-ranges/);
 });

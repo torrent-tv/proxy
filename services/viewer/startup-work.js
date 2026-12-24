@@ -10,37 +10,24 @@
  */
 
 const NON_WORK_KINDS = new Set(["event", "envelope", "dependency"]);
-export const OPENING_ATOM_IDS = Object.freeze([
-  "A0.0", "A0.1", "A0.2", "A1", "A2.1", "A2.2.1", "A2.2.2", "A2.2.3", "A2.2.4",
-  "A2.2.5", "A2.2m", "A2.2c", "A2.3", "A2.4.1", "A2.4.2", "A2.4.3", "A2.4.4",
-  "A2.4.5", "A3", "A4", "A6", "A9", "A15", "W2", "W3", "W4", "W5", "P2", "P3",
-  "P4", "P4.1", "P5", "X1"
-]);
 
-/** The merge owner pairs the exact raw input with a prior operation. That
- * operation has its own identity; it is not an observation of this action. */
-function captureMatches(record, capture, amount, unit) {
-  if (capture?.relation !== "prior-compatible-merge") return capture?.actionId === record.actionId;
-  const current = record.observation;
-  return current && typeof current.sourceKey === "string" && Number.isSafeInteger(current.fileIndex) &&
-    typeof current.outputKey === "string" && Number.isSafeInteger(current.segmentIndex) &&
-    record.id === `P4.1/${JSON.stringify([current.sourceKey, current.fileIndex, current.outputKey, current.segmentIndex])}` &&
-    capture.owner === "proxy-playback-resolution" && capture.clock === "performance" && unit === "input-ranges" &&
-    record.service.key === "proxy-main-thread" &&
-    Number.isSafeInteger(amount) && amount > 0 && capture.inputRangeCount === amount &&
-    capture.rate === record.service.rate &&
-    current.sourceKey === capture.sourceKey && current.fileIndex === capture.fileIndex &&
-    Number.isSafeInteger(current.sourceLifetime) && current.sourceLifetime === capture.sourceLifetime &&
-    Number.isFinite(current.pieceLength) && current.pieceLength > 0 && current.pieceLength === capture.pieceLength &&
-    current.clockEpoch === capture.clockEpoch &&
-    Number.isSafeInteger(capture.pass) && Number.isSafeInteger(current.pass) && capture.pass <= current.pass &&
-    Number.isSafeInteger(capture.revision) && Number.isSafeInteger(current.revision) &&
-    (capture.pass !== current.pass || capture.revision === current.revision) &&
-    typeof capture.outputKey === "string" && Number.isSafeInteger(capture.segmentIndex) &&
-    (capture.pass !== current.pass || capture.outputKey !== current.outputKey || capture.segmentIndex !== current.segmentIndex) &&
-    capture.completedAt > capture.startedAt &&
-    Array.isArray(capture.actionIds) && capture.actionIds.every(id => typeof id === "string" && id.length > 0) &&
-    capture.actionId === (capture.actionIds.length === 1 ? capture.actionIds[0] : null);
+function identity(value) {
+  return typeof value === "string" && value.length > 0;
+}
+
+function measuredServiceMatches(record, amount, unit) {
+  const service = record.service;
+  const capture = service?.capture;
+  const binding = service?.appliesTo;
+  return identity(record.operationId) && identity(service?.key) && identity(service.rateKey) &&
+    service.unit === unit && Number.isFinite(service.rate) && service.rate > 0 &&
+    binding?.id === record.id && binding.actionId === record.actionId &&
+    binding.operationId === record.operationId && binding.amount === amount && binding.unit === unit &&
+    capture?.validity === "valid" && identity(capture.id) && identity(capture.owner) &&
+    Number.isFinite(capture.clockEpoch) && Number.isFinite(capture.startedAt) &&
+    Number.isFinite(capture.completedAt) && capture.completedAt > capture.startedAt &&
+    Number.isFinite(capture.completedAt - capture.startedAt) &&
+    Number.isFinite(capture.ageMs) && capture.ageMs >= 0;
 }
 
 /**
@@ -48,10 +35,10 @@ function captureMatches(record, capture, amount, unit) {
  * @param {{ expectedAtomIds?: readonly string[] }} [coverage]
  * @returns {{ finishSeconds: number | null, reason: string | null, unknownAtoms?: string[], atoms: object[] }}
  */
-export function scheduleStartupWork(records, { expectedAtomIds } = {}) {
+export function scheduleStartupWork(records, { expectedAtomIds = [] } = {}) {
   if (!Array.isArray(records) || records.length === 0) {
     return { finishSeconds: null, reason: "startup-work-records-unavailable",
-      unknownAtoms: [...new Set(expectedAtomIds ?? OPENING_ATOM_IDS)], atoms: [] };
+      unknownAtoms: [...new Set(expectedAtomIds)], atoms: [] };
   }
 
   const byId = new Map();
@@ -71,6 +58,7 @@ export function scheduleStartupWork(records, { expectedAtomIds } = {}) {
   const finishes = new Map();
   const services = new Map();
   const serviceRates = new Map();
+  const captures = new Map();
   const atoms = [];
   let reason = null;
 
@@ -150,39 +138,26 @@ export function scheduleStartupWork(records, { expectedAtomIds } = {}) {
       continue;
     }
     const capture = service?.capture;
-    if (!service || typeof service.key !== "string" || service.unit !== unit ||
-      !(Number.isFinite(service.rate) && service.rate > 0) || typeof record.actionId !== "string" ||
-      capture?.validity !== "valid" || !captureMatches(record, capture, amount, unit) ||
-      typeof capture.owner !== "string" || !capture.owner || !Number.isFinite(capture.clockEpoch) ||
-      !Number.isFinite(capture.startedAt) || !Number.isFinite(capture.completedAt) ||
-      capture.completedAt < capture.startedAt || !(Number.isFinite(capture.ageMs) && capture.ageMs >= 0)) {
+    if (!measuredServiceMatches(record, amount, unit)) {
       reason ??= `startup-work-service-unknown:${id}`;
       atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind,
         state: "unknown-service", finishSeconds: null });
       continue;
     }
-    // A prior merge is a measurement of one operation, not a rate for
-    // every input that shares the main thread. Its own rate identity keeps
-    // incompatible measurements apart; all such operations still queue on
-    // the same service lane below.
-    const priorMerge = capture.relation === "prior-compatible-merge";
-    const rateKey = priorMerge
-      ? JSON.stringify(["operation", capture.owner, capture.clockEpoch, capture.sourceKey, capture.fileIndex,
-        capture.sourceLifetime, capture.pass, capture.outputKey, capture.segmentIndex])
-      : JSON.stringify(["service", service.key]);
-    const existingRate = serviceRates.get(rateKey);
-    const captureKey = JSON.stringify([capture.owner, capture.clockEpoch, capture.startedAt,
-      capture.completedAt, priorMerge ? null : capture.ageMs, capture.actionId, capture.relation,
-      capture.sourceKey, capture.fileIndex, capture.outputKey, capture.segmentIndex, capture.pass,
-      capture.revision, capture.sourceLifetime, capture.pieceLength, capture.actionIds]);
-    if (existingRate && (existingRate.unit !== unit || existingRate.rate !== service.rate ||
-      existingRate.captureKey !== captureKey)) {
+    // A rate scope describes consistent evidence, not the execution lane.
+    // The same immutable measurement may also be used in several scopes.
+    const captureEvidence = JSON.stringify([unit, service.rate, capture.owner, capture.clockEpoch,
+      capture.startedAt, capture.completedAt]);
+    const rateEvidence = JSON.stringify([service.key, capture.id, captureEvidence]);
+    if ((serviceRates.has(service.rateKey) && serviceRates.get(service.rateKey) !== rateEvidence) ||
+      (captures.has(capture.id) && captures.get(capture.id) !== captureEvidence)) {
       reason ??= `startup-work-service-mismatch:${id}`;
       atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind,
         state: "unknown-service", finishSeconds: null });
       continue;
     }
-    serviceRates.set(rateKey, { unit, rate: service.rate, captureKey });
+    serviceRates.set(service.rateKey, rateEvidence);
+    captures.set(capture.id, captureEvidence);
 
     const dependencies = Array.isArray(record.dependsOn) ? record.dependsOn : [];
     let readyAt = 0;
@@ -199,19 +174,34 @@ export function scheduleStartupWork(records, { expectedAtomIds } = {}) {
       }
       readyAt = Math.max(readyAt, finishes.get(dependency));
     }
-    if (readyAt === null) {
+    const serviceAvailableAt = services.has(service.key) ? services.get(service.key) : 0;
+    if (readyAt === null || serviceAvailableAt === null) {
+      // Work on this lane must wait for the unresolved earlier work.
+      reason ??= `startup-work-service-lane-unavailable:${id}`;
+      services.set(service.key, null);
       atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind,
         state: "blocked", finishSeconds: null });
       continue;
     }
 
-    const serviceAvailableAt = services.get(service.key) ?? 0;
+    const duration = amount / service.rate;
     const startsAt = Math.max(readyAt, serviceAvailableAt);
-    const finishSeconds = startsAt + amount / service.rate;
+    const finishSeconds = startsAt + duration;
+    // Finite operands can still yield an infinite or zero duration, or a
+    // finish indistinguishable from its start. None is a measured finish.
+    if (!(Number.isFinite(duration) && duration > 0) ||
+      !(Number.isFinite(finishSeconds) && finishSeconds > startsAt)) {
+      reason ??= `startup-work-time-unrepresentable:${id}`;
+      services.set(service.key, null);
+      atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind,
+        state: "unknown-duration", finishSeconds: null });
+      continue;
+    }
     services.set(service.key, finishSeconds);
     finishes.set(id, finishSeconds);
     atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind, state: "scheduled", startsAt, finishSeconds,
-      remainingWork: { amount, unit }, serviceKey: service.key, serviceCapture: { ...capture },
+      operationId: record.operationId, remainingWork: { amount, unit }, serviceKey: service.key,
+      rateKey: service.rateKey, serviceCapture: { ...capture },
       ...(record.observation ? { observation: { ...record.observation } } : {}) });
   }
 
@@ -232,7 +222,6 @@ export function scheduleStartupWork(records, { expectedAtomIds } = {}) {
     return { finishSeconds: null, reason: reason ?? "startup-work-coverage-incomplete",
       unknownAtoms: [...unknownAtoms], atoms };
   }
-  const finishSeconds = atoms.reduce((maximum, atom) => Math.max(maximum,
-    Number.isFinite(atom.finishSeconds) ? atom.finishSeconds : 0), 0);
+  const finishSeconds = atoms.reduce((maximum, atom) => Math.max(maximum, atom.finishSeconds), 0);
   return { finishSeconds, reason: null, unknownAtoms: [], atoms };
 }

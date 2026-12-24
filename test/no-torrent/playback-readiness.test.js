@@ -68,9 +68,10 @@ test("does not create a completion point from absent or malformed probability su
 test("integrates atomic opening work without changing the existing continuity gate", () => {
   const state = input({ startupWork: [
     { id: "P2", actionId: "open-1", kind: "work", state: "complete" },
-    { id: "P3", actionId: "open-1", kind: "work", state: "pending", remainingWork: { amount: 4, unit: "plan-fields" },
-      service: { key: "proxy-main", unit: "plan-fields", rate: 2,
-        capture: { validity: "valid", actionId: "open-1", owner: "proxy-main", clockEpoch: 1,
+    { id: "P3", actionId: "open-1", operationId: "operation-p3", kind: "work", state: "pending", remainingWork: { amount: 4, unit: "plan-fields" },
+      service: { key: "proxy-main", unit: "plan-fields", rate: 2, rateKey: "proxy-main-rate",
+        appliesTo: { id: "P3", actionId: "open-1", operationId: "operation-p3", amount: 4, unit: "plan-fields" },
+        capture: { id: "capture-p3", validity: "valid", actionId: "open-1", owner: "proxy-main", clockEpoch: 1,
           startedAt: 100, completedAt: 200, ageMs: 0 } }, dependsOn: ["P2"] }
   ] });
   const withoutOpeningWork = predictPlaybackReadiness(input());

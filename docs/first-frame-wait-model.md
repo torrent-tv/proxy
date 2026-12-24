@@ -997,11 +997,14 @@ unavailable.
 Each row states whether an entry is work, a dependency, an event, an enclosing
 span, or an external wait. A row classified as work needs a remaining quantity,
 its unit, a matching measured service rate with a valid owner clock epoch,
-capture interval and known age, plus actual predecessor IDs, before it can
-receive a numeric finish. Pending work identifies the current action. Its
-measurement identifies the measured operation and any original actions
-associated with it; a distinct prior capture is usable only under the
-owner's explicit compatibility rule. Completion is zero remaining work only when
+positive capture interval and known age, plus actual predecessor IDs, before
+it can receive a numeric finish. Pending measured work identifies the current
+action and operation. Its owner supplies the service lane (`service.key`),
+rate scope (`service.rateKey`), immutable measurement (`service.capture.id`)
+and binding (`service.appliesTo`) to that exact work ID, action, operation,
+quantity and unit. The measurement keeps the measured operation and any
+original actions associated with it; a distinct prior capture is usable only
+under the owner's explicit compatibility rule. Completion is zero remaining work only when
 the owning operation states completion. Skipped conditional work is marked
 `enabled: false`; a missing byte range, absent required index, retry or pending
 permission prompt is never inferred from elapsed whole-wait time.
@@ -1068,13 +1071,24 @@ the matching torrent service; a non-applicable index is skipped while a
 required absent index with no read service is named unknown. Each retry is a
 separate attempt ID under the same action ID. An active permission prompt is an
 external wait and returns no numeric finish. An enclosing envelope contributes
-no work beside its children. Service rates are accepted only when their unit
-matches the work quantity; jobs on one service queue in predecessor order and
-distinct services can overlap.
+no work beside its children. The scheduler checks generic binding, unit,
+rate and capture fields, not operation-specific provenance. Evidence must
+agree within a rate scope and for the same immutable capture; a change in
+valid capture age alone is not a mismatch. Jobs on one service lane queue
+in predecessor order and distinct lanes can overlap. A positive duration
+must be finite and positive, and its finish must be finite and strictly
+later than its start. If division or addition cannot represent that time,
+the work stays explicitly unknown; later work on its lane and dependent
+work are blocked. Independent finite results remain, but the total is
+unknown. The readiness caller
+supplies the opening atom inventory rather than the scheduler owning it.
 
 `ViewerRequests` asks `PlaybackResolution` for the pending range merge of a
-piece required by the current continuity calculation. A requested segment
-can be inspected as soon as the current projection queues it, including
+piece required by the current continuity calculation, including an explicit
+unknown record when there is no matching live work. A separately required
+audio input remains unknown when its output or timeline is missing rather
+than borrowing video geometry. The progress route does not create operation
+records. A requested segment can be inspected as soon as the current projection queues it, including
 during source navigation and earlier segments' existing yields. The lookup
 reads only this queued segment and its cache; it starts no reads or extra
 yield, and does not report a finished, withdrawn, or already-attempted
@@ -1084,18 +1098,23 @@ clock and counts input ranges. A prior
 merge may price work for another action, output or map pass only when its raw
 range array, piece length, source file lifetime and clock match. The
 measurement keeps its original operation identity; the pending work keeps the
-current action, output and priority-map revision. Independently measured
+current action, output and priority-map revision. The merge owner checks
+these identities, the prior pass and measurement interval before binding the
+sample to the current work. Independently measured
 merges queue on the same proxy main-thread lane even across source files,
 each using its own compatible rate. A known merge already in the cache adds
 no pending range work. The `startupWork` entry in the readiness log names the
-unknown atoms and keeps the result for a merge with matching evidence.
+unknown atoms and keeps the result for a merge with matching evidence. A new
+current operation, rate scope or immutable capture changes its diagnostic
+even if the numerical rate is unchanged; sample age alone does not.
 
 A synchronous merge can finish before any progress request sees it. The
 owner also observes its actual pending edge, after the exact input array is
 known and before joining it, for the current opening's first segment on the
 selected output's published grid. This `[opening-work-pending]` diagnostic
 uses the same opening-work scheduler, with the current operation and prior
-sample identities, and is separate from the readiness response. It never
+sample identities, and is separate from the readiness response. This path
+only reports live work, never the required-input unknown fallback. It never
 retains work as pending after completion or delays the merge; its observation
 and logging are outside the timed merge. Other opening atoms remain unknown.
 

@@ -16,6 +16,7 @@ import { KeyframeTables } from "../media/KeyframeTables.js";
 import { matroskaIdOf } from "../media/tracks/codec-names.js";
 import { bandOf, WaitLedger } from "../encode/OutputWaitLedger.js";
 import { readEndedChildrenCpuSeconds, readMachineState, readProcessCpuSeconds, readProxyCpuSeconds, readSystemCpu, shareOfMachine } from "../encode/host-load.js";
+import { unknownRangeMergeWork } from "../torrent/PlaybackResolution.js";
 import { minimumBufferFrom } from "../torrent/supply-margin.js";
 import { PriorityOrchestrator } from "../viewer/PriorityOrchestrator.js";
 import { urgentOutputsReady } from "../viewer/urgent-output-ready.js";
@@ -619,7 +620,7 @@ export function wireOutputs({
     observeWait,
     onViewingAdvice,
     viewerPlaybackState: parts.viewerPlaybackState,
-    startupWorkOf: request => parts.startupWorkOf?.(request) ?? [],
+    startupWorkOf: request => (parts.startupWorkOf ?? unknownRangeMergeWork)(request),
     outputForecastGeometry: parts.outputForecastGeometry,
     noteForecast: (...args) => parts.forecastDiagnostics.note(...args),
     // Whether this machine has a place for one more viewer on this output —

@@ -1,4 +1,5 @@
 /** QuickTime Chapter Lists and ISO/IEC 14496-12 sample tables/edit lists. */
+import { stripTrailingNuls } from "./container-text.js";
 import { isUnavailable } from "./unavailable.js";
 import { compositionOffsetOf } from "./composition-offset.js";
 import { ChapterBytes, ChapterUnsupported, CHAPTER_LIMITS, chapterResult, chapterSeconds, navigationSections } from "./chapters.js";
@@ -42,7 +43,7 @@ function titleOf(bytes) {
   if (bytes.length > CHAPTER_LIMITS.textBytes) throw new ChapterUnsupported("chapter-title-budget");
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be", { fatal: true }).decode(bytes.subarray(2));
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le", { fatal: true }).decode(bytes.subarray(2));
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\0+$/, "");
+  return stripTrailingNuls(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
 
 const MAC_LANGUAGES = new Map([[0, "eng"], [1, "fra"], [2, "deu"], [3, "ita"],
@@ -53,7 +54,7 @@ function trackTitle(bytes, format, languageCode) {
   const bom = bytes.length >= 2 && ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe));
   if (format === "tx3g" || bom || (languageCode >= 0x400 && languageCode !== 0x7fff)) return titleOf(bytes);
   if (!MAC_LANGUAGES.has(languageCode)) throw new ChapterUnsupported(`chapter-text-encoding:${languageCode}`);
-  return new TextDecoder(languageCode === 32 ? "x-mac-cyrillic" : "macintosh", { fatal: true }).decode(bytes).replace(/\0+$/, "");
+  return stripTrailingNuls(new TextDecoder(languageCode === 32 ? "x-mac-cyrillic" : "macintosh", { fatal: true }).decode(bytes));
 }
 
 function chapter(id, start, end, title, language = "und", order = 0) {

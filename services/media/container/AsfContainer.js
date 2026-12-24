@@ -1,3 +1,4 @@
+import { stripTrailingNuls } from "./container-text.js";
 import { Container } from "./Container.js";
 import { VideoTrack } from "../tracks/VideoTrack.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
@@ -140,7 +141,7 @@ export class AsfContainer extends Container {
         if (at >= bytes.length) throw new Error("ASF language entry is truncated.");
         const length = bytes[at++];
         if (length % 2 || at + length > bytes.length) throw new Error("ASF language entry length is invalid.");
-        languages.push(bytes.toString("utf16le", at, at + length).replace(/\0+$/, ""));
+        languages.push(stripTrailingNuls(bytes.toString("utf16le", at, at + length)));
         at += length;
       }
     }
@@ -170,7 +171,7 @@ export class AsfContainer extends Container {
         if (at + 4 > bytes.length) throw new Error("ASF stream name is truncated.");
         const length = bytes.readUInt16LE(at + 2);
         if (length % 2 || at + 4 + length > bytes.length) throw new Error("ASF stream name length is invalid.");
-        if (!track.name) track.name = bytes.toString("utf16le", at + 4, at + 4 + length).replace(/\0+$/, "");
+        if (!track.name) track.name = stripTrailingNuls(bytes.toString("utf16le", at + 4, at + 4 + length));
         at += 4 + length;
       }
       const extensions = [];

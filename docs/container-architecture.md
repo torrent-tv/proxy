@@ -267,6 +267,12 @@ QuickTime metadata keys and user data text inside the `moov` it already holds
 the numbers the file states, never by a name. The container does not decide
 whether a title is a release name; the server's identification does.
 
+Numbering-only chapter recognition consumes the label, mark and number in
+sequence, without overlapping whitespace searches. Container text readers
+share `container-text.js` for removing terminal NUL padding while preserving
+interior text. Both operations have linear worst-case cost in the decoded
+text length; the existing presentation limits remain unchanged.
+
 `mayFetch` is `edgesOf` in `ContainerOrchestrator`: the pieces that hold the
 file's first and last bytes, which opening a file fetches anyway for its hash
 and its head. A read elsewhere uses only bytes already held; when they are not,

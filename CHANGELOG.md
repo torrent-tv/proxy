@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.74
+
+### Patch Changes
+
+- Keep the proxy responsive when reading unusual chapter titles and container metadata.
+
 ## 2.108.73
 
 ### Patch Changes

@@ -8,18 +8,22 @@ Define how the proxy reads browser measurements from a delivery probe echo.
 
 ### Requirement: Probe report measurements are finite non-negative numbers
 
-For each `probe-echo` report, the proxy SHALL accept `pending`,
-`transportBytesReceived` and `loopLagMs` independently, only as finite
-non-negative JSON numbers. A missing or invalid `pending` SHALL make the
-current pending count unknown. A missing or invalid `transportBytesReceived`
-or `loopLagMs` SHALL retain the last valid measurement for that field, or
-leave it absent if no valid measurement has arrived.
+A `link.report` that does not match its schema SHALL be dropped whole, with a
+`[contract] dropped` line, and SHALL change no measurement. In a report that
+matches, `transportBytesReceived` and the counters of a channel are either a finite
+non-negative number or `null`, "not measured": `null` for `transportBytesReceived`
+SHALL retain the last measurement of that field, or leave it absent if none has
+arrived. `pending` and `loopLagMs` are finite non-negative numbers.
 
 #### Scenario: An echo updates the browser measurements
 
 - **GIVEN** a proxy connection with a delivery probe
-- **WHEN** echoes omit measurements, report invalid values, or report finite non-negative numbers including zero
-- **THEN** only valid numbers update the measurements, and missing or invalid fields follow the rules above
+- **WHEN** reports arrive with finite non-negative numbers including zero, and one with `transportBytesReceived: null`
+- **THEN** the numbers update the measurements, and the `null` keeps the last value
 
-Check: `test/no-torrent/delivery-probe-field.test.js`,
-`probe echoes update measurements only with finite non-negative numbers`.
+#### Scenario: One wrong measurement
+
+- **GIVEN** a connection whose measurements are known
+- **WHEN** a report arrives with one of `pending`, `transportBytesReceived`, `loopLagMs` missing, negative or a text
+- **THEN** no measurement of that report is taken, the earlier ones stay, and one line
+  `[contract] dropped type=link.report reason=schema` with the path of the field is written

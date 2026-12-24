@@ -229,16 +229,17 @@ implementation — only the name of an output and its playlist
 ## `services/transport/`
 
 Tunnel to the server (`tunnel-client.js`, keepalive every 30 s; `tunnel-liveness.js`
-holds, for each connection, how long that ping may wait for the server's `rtt-probe`: the
+holds, for each connection, how long that ping may wait for the server's `link.probe`: the
 keepalive interval until a reply is measured, then the larger of the connection's handshake
 time and its slowest reply; the client opens a replacement before it terminates a
-connection whose ping got none; a viewer's `tunnel-unseen` message on a data channel starts
+connection whose ping got none; a viewer's `link.tunnel-unseen` message on a data channel starts
 that ping early and replaces nothing itself), WebRTC
 (`webrtc-manager.js`, one UDP port multiplexed for all sessions),
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
 server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
-`packet-witness.js`. It imports nothing of another component.
+`packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
+it. It imports nothing of another component.
 
 ## `contract/`
 

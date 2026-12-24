@@ -59,7 +59,7 @@ Each fact names its anchor; anything unmeasured is in §11.
 6. **Where the page issues every request.** Every request of the page passes
    `WebRtcProxy.fetch` (`webrtc-proxy.js` L1184), which holds the open set
    (`#pending`, L259, L1226: `startedAt`, `path`, `channel`, `chunks`) and
-   sends `request-cancel` on abort (L1247). Control and media may use two
+   sends `http.cancel` on abort (L1247). Control and media may use two
    channels or two SCTP associations (`isBulkPath` L114 and
    `#controlChannelFor`) on one network path (`first-frame-wait-model.md` §4:
    R5.m media connection, R5.c control connection, R5.n "the network path…

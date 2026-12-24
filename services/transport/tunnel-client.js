@@ -17,14 +17,14 @@
  * new one does not know that browser.
  *
  * A connection that stops answering is replaced. The server answers each
- * keepalive `ping` with an `rtt-probe` at once, and `ws` detects no dead peer of
+ * keepalive `link.ping` with a `link.probe` at once, and `ws` detects no dead peer of
  * its own, so a ping with no probe for longer than the connection's deadline
  * (`tunnel-liveness.js`: the keepalive interval while no reply is measured, then
  * what the connection measured) is the
  * verdict that the connection is dead. The replacement opens first. A proxy
  * without a key terminates the dead connection once the replacement is open. A
  * proxy with a key sends a ping on the replacement as soon as its proof is sent,
- * and terminates the dead connection on the first `rtt-probe` read on the live
+ * and terminates the dead connection on the first `link.probe` read on the live
  * connection that is not dead: the server answers a ping only on a registered
  * connection, so that first probe is the acknowledgement of the registration,
  * and the dead connection is not terminated before the replacement is known to
@@ -37,6 +37,7 @@
  */
 
 import { WebSocket } from "ws";
+import { bytesOf, createDropLog, MAX_MESSAGE_BYTES, read, sourceOf, write } from "../../contract/envelope.js";
 import { proofText } from "../identity/proxy-key.js";
 import { createReplyWatch } from "./tunnel-liveness.js";
 
@@ -68,7 +69,7 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   bytes are fetched and ffmpeg is not run, so it costs milliseconds and can
  *   be asked of every proxy in the pool at once.
  * @property {{ id?: string, publicKey: string, sign: (text: string) => string }} [identity]
- *   The proxy's key. When the server sends an `identity-challenge`, the proxy
+ *   The proxy's key. When the server sends an `identity.challenge`, the proxy
  *   answers with a proof signed with it, on the connection that was challenged,
  *   and runs `onConnect` again (a new server drops what arrived before the proof).
  *   Nothing is sent without a challenge: an older server sends none.
@@ -106,6 +107,10 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   A viewer says the server does not list this proxy (`tag` is the session's,
  *   for the log). Starts a ping now; never replaces a connection by itself.
  */
+
+/** The types a server may send, and the kinds it still sends in their own form. */
+const INBOUND_TYPES = ["link.probe", "identity.challenge"];
+const INBOUND_LEGACY = ["signal", "can-serve-request", "server-moving"];
 
 const RECONNECT_DELAY_MS = 5_000;
 /** Send a keepalive ping every 30 s to prevent Cloudflare's idle WebSocket timeout (~100 s). */
@@ -177,6 +182,7 @@ export function createTunnelClient({
   // The `Host` header the ws client sends: host and port, lower case, the port
   // omitted when it is the scheme's default. The proof is signed over it.
   const host = new URL(wsUrl).host;
+  const source = sourceOf("proxies", proxyId);
 
   /** @type {WebSocket | null} */
   let socket = null;
@@ -220,7 +226,7 @@ export function createTunnelClient({
    * Live connections judged dead whose replacement has not answered yet. They
    * stay open, so the tunnel is not left without one. A proxy without a key
    * terminates them when a replacement is open; a proxy with a key, on the
-   * first `rtt-probe` read on the live connection when it is not dead: the
+   * first `link.probe` read on the live connection when it is not dead: the
    * server answers only on a registered connection, so that probe is the
    * replacement's registration acknowledged. A probe on an older connection
    * that is not the live one terminates nothing.
@@ -271,6 +277,10 @@ export function createTunnelClient({
     });
     /** @type {ReturnType<typeof setInterval> | null} */
     let keepaliveTimer = null;
+    // Who sends on this connection: any server until its first valid event says
+    // which. During a move two server processes each have a connection.
+    let sender = "/servers/";
+    const drops = createDropLog({ from: "server", warn: (line) => logger?.warn(line) });
     socket = connection;
     connections.add(connection);
 
@@ -315,7 +325,7 @@ export function createTunnelClient({
       // Without a key this connection is established now and the dead one is
       // terminated. With a key the connection is established when its proof has
       // been sent, and the dead one is terminated when the replacement's first
-      // `rtt-probe` arrives (the `identity-challenge` and `rtt-probe` branches).
+      // `link.probe` arrives (the `identity.challenge` and `link.probe` branches).
       if (state.established) {
         terminateUnanswered("the replacement is established");
       }
@@ -325,12 +335,15 @@ export function createTunnelClient({
       if (stopped) {
         return;
       }
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
+      const received = read(event.data, { source: sender, types: INBOUND_TYPES, legacy: INBOUND_LEGACY });
+      if (received.reason) {
+        drops.dropped(received);
         return;
       }
+      if (received.event) {
+        sender = received.event.source;
+      }
+      const message = received.event ?? received.legacy;
 
       // The server is being replaced. A new connection reaches its successor;
       // this one stays open until the old server has finished with the
@@ -347,12 +360,13 @@ export function createTunnelClient({
       // answered on the connection that was challenged (during a move two
       // exist), and the connect actions run again: a server that checks the
       // proof drops what arrived before it.
-      if (message.type === "identity-challenge") {
-        if (typeof message.nonce !== "string" || !identity) {
-          logger?.warn("Tunnel: identity challenge ignored: it has no string nonce or this proxy has no key.");
+      if (message.type === "identity.challenge") {
+        if (!identity) {
+          logger?.warn("Tunnel: identity challenge ignored: this proxy has no key.");
           return;
         }
-        send({ type: "identity-proof", publicKey: identity.publicKey, signature: identity.sign(proofText(message.nonce, host)) }, connection);
+        const proof = { publicKey: identity.publicKey, signature: identity.sign(proofText(message.data.nonce, host)) };
+        sendText(write("identity.proof", source, proof, { causationid: message.id }).text, connection);
         logger?.info(`Tunnel: identity proof sent for ${String(identity.id ?? "").slice(0, 11)}`);
         const state = liveness.get(connection);
         if (state) {
@@ -362,9 +376,9 @@ export function createTunnelClient({
           onConnect();
         }
         // The server registers the connection on this proof and answers a ping
-        // only on a registered one, so the first `rtt-probe` of this connection
+        // only on a registered one, so the first `link.probe` of this connection
         // is the acknowledgement that nothing else gives. The dead connection
-        // stays open until then: it is terminated in the `rtt-probe` branch.
+        // stays open until then: it is terminated in the `link.probe` branch.
         sendPing(connection);
         return;
       }
@@ -381,7 +395,7 @@ export function createTunnelClient({
       // The server's answer to this proxy's keepalive, echoed at once on the
       // same connection: the server measures the tunnel round trip from it on
       // its own clock, and chooses proxies partly by that.
-      if (message.type === "rtt-probe") {
+      if (message.type === "link.probe") {
         // Read first: the watch measures the arrival, not the echo.
         noteReply(connection);
         // A probe on the live connection, when it is not dead, is the
@@ -391,7 +405,7 @@ export function createTunnelClient({
         if (connection === socket && liveness.get(connection)?.dead === false) {
           terminateUnanswered("the replacement answered a ping (registered)");
         }
-        send({ type: "rtt-echo", sentAt: message.sentAt }, connection);
+        sendText(write("link.echo", source, { sentAt: message.data.sentAt }, { causationid: message.id }).text, connection);
         return;
       }
 
@@ -423,6 +437,7 @@ export function createTunnelClient({
       }
       liveness.get(connection)?.watch.stop();
       liveness.delete(connection);
+      drops.close();
       awaitingReplacement.delete(connection);
       connections.delete(connection);
       for (const [sessionId, route] of signalRoutes) {
@@ -488,13 +503,24 @@ export function createTunnelClient({
   }
 
   /**
-   * Serialise a message to JSON and send it through the WebSocket if open.
+   * Serialise a message of a kind that still has its own form, and send it.
    *
    * @param {object} message
    * @param {WebSocket | null} [over]
    * @returns {void}
    */
   function send(message, over = null) {
+    sendText(JSON.stringify(message), over);
+  }
+
+  /**
+   * Send a text through the WebSocket if open.
+   *
+   * @param {string} text
+   * @param {WebSocket | null} [over]
+   * @returns {void}
+   */
+  function sendText(text, over = null) {
     // What the proxy says on its own goes over the LIVE connection. `over` is
     // for what belongs to a particular socket rather than to the tunnel: its
     // own keepalive, and every reply, which goes back over the connection its
@@ -502,12 +528,12 @@ export function createTunnelClient({
     // still waiting for it.
     const target = over ?? socket;
     if (target && target.readyState === WebSocket.OPEN) {
-      target.send(JSON.stringify(message));
+      target.send(text);
     }
   }
 
   /**
-   * Send a `ping` over a connection and start waiting for its `rtt-probe`.
+   * Send a `link.ping` over a connection and start waiting for its `link.probe`.
    * Nothing is sent, and nothing is waited for, when the connection is not
    * established (a server that checks a key answers nothing before the proof),
    * was judged dead, or still has a ping unanswered and inside its deadline.
@@ -524,8 +550,35 @@ export function createTunnelClient({
     ) {
       return false;
     }
-    send({ type: "ping" }, connection);
+    sendText(write("link.ping", source, {}).text, connection);
     return true;
+  }
+
+  /**
+   * The text of a `proxy-state`. The server closes a tunnel that sends it a
+   * longer message than `MAX_MESSAGE_BYTES`, so films are left out from the end
+   * of `holds` until the text fits.
+   *
+   * @param {{ metrics?: object, holds?: object[] }} state
+   * @returns {string}
+   */
+  function stateText(state) {
+    const holds = Array.isArray(state?.holds) ? state.holds : [];
+    const textWith = (films) => JSON.stringify({ type: "proxy-state", metrics: state?.metrics ?? {}, holds: films });
+    const text = textWith(holds);
+    const bytes = bytesOf(text);
+    if (bytes <= MAX_MESSAGE_BYTES) {
+      return text;
+    }
+    let kept = holds.length;
+    let size = bytes;
+    while (size > MAX_MESSAGE_BYTES && kept > 0) {
+      kept -= 1;
+      // The film, and the comma before it unless it is the first.
+      size -= bytesOf(JSON.stringify(holds[kept])) + (kept > 0 ? 1 : 0);
+    }
+    logger?.warn(`[tunnel] state left out films=${holds.length - kept} bytes=${bytes}`);
+    return textWith(holds.slice(0, kept));
   }
 
   /**
@@ -545,7 +598,7 @@ export function createTunnelClient({
   }
 
   /**
-   * The server's `rtt-probe` arrived on a connection. When the ping it answers
+   * The server's `link.probe` arrived on a connection. When the ping it answers
    * was started by a viewer's hint, the outcome is the one line that says the
    * hint found nothing wrong.
    *
@@ -587,10 +640,10 @@ export function createTunnelClient({
   }
 
   /**
-   * A connection's ping got no `rtt-probe` for longer than its deadline. The
+   * A connection's ping got no `link.probe` for longer than its deadline. The
    * live connection is replaced: the new one opens first, and this one is kept
    * until the replacement is known to carry the tunnel: at its `open` for a proxy
-   * without a key, at the first `rtt-probe` on the live connection for a proxy with
+   * without a key, at the first `link.probe` on the live connection for a proxy with
    * one (the server answers a ping only on a registered connection, so that
    * probe is the acknowledgement of the registration). A replacement that closes leaves this
    * connection open. A connection that is no longer the live one is only
@@ -611,7 +664,7 @@ export function createTunnelClient({
       ? `the keepalive interval, no reply measured on this connection yet; handshake ${ms(handshakeMs)}`
       : `max(handshake ${ms(handshakeMs)}, slowest reply ${ms(slowestReplyMs)})`;
     logger?.warn(
-      `Tunnel: no rtt-probe for ${ms(waitedMs)} (deadline ${ms(deadlineMs)} = ${basis}); `
+      `Tunnel: no link.probe for ${ms(waitedMs)} (deadline ${ms(deadlineMs)} = ${basis}); `
       + `judging this connection dead${live ? ", it is the live one: connecting a replacement first" : ""}`
     );
     if (!live) {
@@ -688,8 +741,9 @@ export function createTunnelClient({
      * @returns {void}
      */
     sendState(state) {
+      const text = stateText(state);
       for (const connection of connections) {
-        send({ type: "proxy-state", metrics: state?.metrics ?? {}, holds: Array.isArray(state?.holds) ? state.holds : [] }, connection);
+        sendText(text, connection);
       }
     },
 

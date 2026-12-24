@@ -25,8 +25,8 @@ id. - можно так.", "Доказательство при подключе
    lives for the process. The proxy id is `k1-` + hex SHA-256 of the 32-byte
    raw public key.
 2. `--id` no longer sets the id: the proxy refuses it, naming the key file.
-3. On an `identity-challenge` message the tunnel client answers with an
-   `identity-proof` signed over `torrent-tv proxy tunnel v1\n<nonce>\n<host>`,
+3. On an `identity.challenge` event the tunnel client answers with an
+   `identity.proof` signed over `torrent-tv proxy tunnel v1\n<nonce>\n<host>`,
    `<host>` being the host (and port) of `--server-url`. It never waits for a
    challenge.
 4. The proxy stops calling `POST /api/proxy-clients/register`:

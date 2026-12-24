@@ -15,6 +15,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { eventOf, typeOf } from "./helpers/contract-events.js";
 import { startLoopbackServer } from "./helpers/loopback-server.js";
 import { until } from "./helpers/wait.js";
 
@@ -70,8 +71,8 @@ test("a request frame over the tunnel is neither forwarded to the local server n
   }));
   // Frames are handled in order: once the probe sent after it is echoed, the
   // request frame has been handled.
-  peer.socket.send(JSON.stringify({ type: "rtt-probe", sentAt: 123 }));
-  await until(() => peer.received.some((message) => message.type === "rtt-echo"), "the echo after the request frame");
+  peer.socket.send(JSON.stringify(eventOf("link.probe", "/servers/0b0f3a52-6d43-4d7c-9a53-0a4c2f4be574", { sentAt: 123 })));
+  await until(() => peer.received.some((message) => typeOf(message) === "link.echo"), "the echo after the request frame");
 
   assert.equal(fetchCalls.mock.callCount(), 0, "the request frame was forwarded");
   assert.equal(local.connections(), 0);

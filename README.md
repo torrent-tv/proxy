@@ -57,12 +57,15 @@ graph TB
 Opens one persistent WebSocket to the registry server's `/ws/proxy-tunnel` endpoint on startup.
 Reconnects automatically with back-off on unexpected close.
 
-Handles these inbound message types from the server (any other type is ignored):
+Handles these inbound messages from the server; any other is dropped with one `[contract] dropped` line in the log. The types with a dot are events of `contract/asyncapi.json`, written here without their prefix `courses.webauth.`:
 
 | Message type | What the proxy does |
 |---|---|
-| `health-request` | Calls `HealthCollector`, sends `health-response` back through tunnel |
-| `signal` | Forwards SDP offer or ICE candidate to `WebRtcManager` |
+| `identity.challenge` | Answers with an `identity.proof` signed with its key |
+| `link.probe` | Counts it as the reply to its keepalive `link.ping` and answers with a `link.echo` |
+| `signal` | Forwards an SDP offer or ICE candidate to `WebRtcManager` |
+| `can-serve-request` | Answers from its startup benchmarks whether it could serve a described file |
+| `server-moving` | Opens a second connection, which reaches the server's successor |
 
 ### WebRtcManager
 
@@ -91,19 +94,21 @@ sequenceDiagram
 
 ### DataChannelHandler
 
-Receives JSON `request` messages over the data channel and forwards them to the proxy's local Fastify server through `services/transport/loopback-forward.js`, the one place a relayed request becomes a loopback HTTP call: it refuses paths outside the browser routes (`/api/*`, `/stream`, `/transcode/*`, `/health(z)`) and bodies over 32 MiB before opening a connection. Responses are streamed back as base64 `response-chunk` messages.
+Receives requests over the data channel and forwards them to the proxy's local Fastify server through `services/transport/loopback-forward.js`, the one place a relayed request becomes a loopback HTTP call: it refuses paths outside the browser routes (`/api/*`, `/stream`, `/transcode/*`, `/health(z)`) and bodies over 32 MiB before opening a connection.
 
-**Wire protocol (browser ↔ proxy):**
+**Wire protocol (browser ↔ proxy).** Text messages are events of `contract/asyncapi.json`, checked before anything uses them; the types stand here without their prefix `courses.webauth.`. Bodies, in both directions, are binary frames: a flags byte (bit 0: last frame), the length of the request's id, the id, the bytes.
 
-| Direction | Type | Key fields |
+| Direction | Type | Meaning |
 |---|---|---|
-| Browser → Proxy | `request` | `requestId`, `method`, `path`, `query`, `headers`, `body` |
-| Proxy → Browser | `response-start` | `requestId`, `status`, `headers` |
-| Proxy → Browser | `response-chunk` | `requestId`, `data` (base64), `done: true\|false` |
-| Proxy → Browser | `response-error` | `requestId`, `error` |
-| Browser → Proxy | `ping` | `id` |
-| Proxy → Browser | `pong` | `id` |
-| Browser → Proxy | `tunnel-unseen` | none read: the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
+| Browser → Proxy | `http.request` | `method`, `path`, `query`, `headers`, `bodyBytes`; the event's `id` names the request |
+| Proxy → Browser | `http.response` | `status`, `headers`; `causationid` is the request's id. A request that fails before the local server answers gets a status too, with an `application/problem+json` body |
+| both | `http.cancel` | `causationid` is the request's id: the page no longer wants the answer, or the proxy's answer broke off after its status |
+| Browser → Proxy | `link.ping` | answered by a `link.echo` with the ping's id |
+| Proxy → Browser | `link.probe` | numbered, on every channel every 500 ms |
+| Browser → Proxy | `link.report` | the newest probe seen on each channel, and what the page received |
+| Browser → Proxy | `link.tunnel-unseen` | the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
+
+Five kinds still have a form of their own: `viewer` from the browser, and `subtitle-cues`, `viewing-advice`, `session-gone` and `chapters-changed` from the proxy.
 
 ### HealthCollector
 
@@ -341,13 +346,12 @@ sequenceDiagram
 
   Note over P,S: Startup
   P->>S: WebSocket /ws/proxy-tunnel (persistent; name and base URL in the headers)
-  S-->>P: identity-challenge (nonce)
-  P->>S: identity-proof (public key, signature)
+  S-->>P: identity.challenge (nonce)
+  P->>S: identity.proof (public key, signature)
+  P->>S: proxy-state (load, room for one more encode, films held), again when it changes
 
   Note over B,P: Playback start
   B->>S: GET /api/proxy-clients/health
-  S->>P: health-request via tunnel
-  P-->>S: health-response (cpu, mem, activeSessions)
   S-->>B: scored proxy list
 
   Note over B,P: WebRTC setup
@@ -363,11 +367,11 @@ sequenceDiagram
 
   Note over B,P: Streaming
   B->>P: request via data channel: POST /api/sources
-  P-->>B: response-chunk: { sourceKey }
+  P-->>B: http.response and body frames: { sourceKey }
   B->>P: request via data channel: POST /api/playback-plan
-  P-->>B: response-chunk: { mode, audioCodec, videoCodec, … }
+  P-->>B: http.response and body frames: { mode, audioCodec, videoCodec, … }
   B->>P: request via data channel: POST /api/transcode-sessions
-  P-->>B: response-chunk: { sessionId, playlistPath }
+  P-->>B: http.response and body frames: { sessionId, playlistPath }
   B->>P: HLS.js fetches: GET /transcode/:id/index.m3u8
   B->>P: HLS.js fetches: GET /transcode/:id/seg000.ts …
   Note over B,P: All via data channel — no server relay

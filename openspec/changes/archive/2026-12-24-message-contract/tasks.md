@@ -5,27 +5,27 @@ No test starts a torrent: every channel, socket and local server is a fake or a 
 
 ## 1. Commit "contract package" (changesets: contract `minor`, proxy `minor`)
 
-- [ ] 1.1 `contract/`: `package.json`, `LICENSE`, `asyncapi.json`, `envelope.js`, `replica.js`, generated `validators.js`,
+- [x] 1.1 `contract/`: `package.json`, `LICENSE`, `asyncapi.json`, `envelope.js`, `replica.js`, generated `validators.js`,
       `.changeset/config.json` and `README.md` as at the root; `scripts/build-contract-validators.mjs`. AC 2.1, 2.3.
-- [ ] 1.2 Root `package.json` and lock: `files`, `tinybase`, the development dependencies, `"esbuild@0.28.2": false` in `allowScripts`
+- [x] 1.2 Root `package.json` and lock: `files`, `tinybase`, the development dependencies, `"esbuild@0.28.2": false` in `allowScripts`
       (its binary comes as a platform package); `biome.json`: the generated file is left out. The rule of one importer of
       `tinybase` is a test, not a biome rule: each of the 15 layers has its own `noRestrictedImports`, which replaces a general one.
-- [ ] 1.3 `scripts/check.sh`: `pins` for both packages, with `repository.url` and the same `tinybase`, `contract-changesets` with its self-test, `changeset-format` for both folders. The
+- [x] 1.3 `scripts/check.sh`: `pins` for both packages, with `repository.url` and the same `tinybase`, `contract-changesets` with its self-test, `changeset-format` for both folders. The
       block shared by four repositories does not change: `CHANGESET_DIR` is set for the call.
-- [ ] 1.4 `main.yml` and `dependencies.yml` as in `design.md`, "Release of two packages"; every path of its table is tried and listed
+- [x] 1.4 `main.yml` and `dependencies.yml` as in `design.md`, "Release of two packages"; every path of its table is tried and listed
       in the pull request.
-- [ ] 1.5 `docs/layout.md`, `AGENTS.md` ("Checks", release), `README.md`: the package and its release.
+- [x] 1.5 `docs/layout.md`, `AGENTS.md` ("Checks", release), `README.md`: the package and its release.
 
 ## 2. Commit "envelope on link, identity and HTTP messages" (changeset: proxy `minor`)
 
-- [ ] 2.0 `biome.json`, the layer `services/transport/**` (`:417-433`): `!../../contract/envelope.js` joins its `group`, and its message names that file
+- [x] 2.0 `biome.json`, the layer `services/transport/**` (`:417-433`): `!../../contract/envelope.js` joins its `group`, and its message names that file
       as the form of the messages it carries. No other layer imports the contract in this stage.
-- [ ] 2.1 `services/transport/data-channel-handler.js`, `delivery-probe.js`, `bin/cli.js` (`proxyId`). AC 2.2.
-- [ ] 2.2 `services/transport/tunnel-client.js`, with the bound of `proxy-state`. AC 2.2.
-- [ ] 2.3 The names of the old messages in `README.md` (wire table), `docs/browser-proxy-contract.md`, `docs/layout.md`,
+- [x] 2.1 `services/transport/data-channel-handler.js`, `delivery-probe.js`, `bin/cli.js` (`proxyId`). AC 2.2.
+- [x] 2.2 `services/transport/tunnel-client.js`, with the bound of `proxy-state`. AC 2.2.
+- [x] 2.3 The names of the old messages in `README.md` (wire table), `docs/browser-proxy-contract.md`, `docs/layout.md`,
       `docs/logs.md`, `docs/first-frame-wait-model.md`, code comments and the open changes `chunked-request-bodies`,
       `proxy-identity` and `browser-demand-schedule` (`design.md:62`).
-- [ ] 2.4 Archive this change.
+- [x] 2.4 Archive this change.
 
 ## 3. Outside this repository (the coordinator)
 

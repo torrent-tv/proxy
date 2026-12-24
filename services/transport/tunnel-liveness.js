@@ -1,9 +1,9 @@
 /**
  * @file The reply watch of one tunnel connection: how long the proxy waits for
- * the server's `rtt-probe` after a `ping`, and when it gives up.
+ * the server's `link.probe` after a `link.ping`, and when it gives up.
  *
  * `ws` detects no dead peer of its own, so a connection that stopped answering
- * stays open for ever. The server answers every `ping` with an `rtt-probe` at
+ * stays open for ever. The server answers every `link.ping` with a `link.probe` at
  * once; a ping with no probe for longer than the connection has ever needed is
  * the evidence of a dead path.
  *
@@ -170,7 +170,7 @@ export function createReplyWatch({ handshakeMs, intervalMs, timing, onDead, onLa
     },
 
     /**
-     * The server's `rtt-probe` arrived. Alive when it arrives before the
+     * The server's `link.probe` arrived. Alive when it arrives before the
      * verdict, however long it took; a reply after the verdict is reported late
      * once; a reply no ping waits for is nothing.
      *

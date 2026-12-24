@@ -14,6 +14,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { eventOf, typeOf } from "./helpers/contract-events.js";
 import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until } from "./helpers/wait.js";
 
@@ -102,6 +103,13 @@ test("a move opens a second connection and answers each request where it arrived
   assert.equal(fresh.received.some((m) => m.requestId === "h-old"), false);
   assert.equal(fresh.received.some((m) => m.type === "signal"), false);
   assert.equal(old.received.some((m) => m.requestId === "h-new"), false);
+
+  // So is a probe of the old server.
+  const probe = eventOf("link.probe", "/servers/0b0f3a52-6d43-4d7c-9a53-0a4c2f4be574", { sentAt: 1234 });
+  old.socket.send(JSON.stringify(probe));
+  const isEcho = (message) => typeOf(message) === "link.echo" && message.causationid === probe.id;
+  await until(() => [old, fresh].some(({ received }) => received.some(isEcho)), "the echo");
+  assert.equal(old.received.some(isEcho), true, "the echo went to the other server");
 
   // The old server finishes and closes. Nothing is reconnected: the tunnel
   // never went down.
@@ -200,8 +208,9 @@ test("the server's round-trip probe is echoed at once on the connection it came 
   client.connect();
   await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the connection");
   const [server] = registry.accepted;
-  server.socket.send(JSON.stringify({ type: "rtt-probe", sentAt: 1234 }));
-  await until(() => server.received.some((m) => m.type === "rtt-echo" && m.sentAt === 1234), "the echo");
+  const probe = eventOf("link.probe", "/servers/0b0f3a52-6d43-4d7c-9a53-0a4c2f4be574", { sentAt: 1234 });
+  server.socket.send(JSON.stringify(probe));
+  await until(() => server.received.some((m) => typeOf(m) === "link.echo" && m.data.sentAt === 1234 && m.causationid === probe.id), "the echo");
 });
 
 test("a proxy that is stopping says so, not that a replacement carries its tunnel", async (t) => {

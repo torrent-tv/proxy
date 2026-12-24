@@ -2,31 +2,37 @@
  * @file WebRTC data channel request handler (proxy side).
  *
  * When a browser opens a data channel to this proxy, this handler wires up
- * message handlers that implement an HTTP-over-DataChannel protocol:
- * each incoming `request` message triggers a local `fetch` to the Fastify
- * server, and the response is streamed back as base64-encoded chunks.
+ * message handlers that carry HTTP over it: each request triggers a local
+ * `fetch` to the Fastify server, and the response is streamed back.
  *
  * ## Wire protocol
  *
+ * A text message is an event of the message contract, in the form and with the
+ * data of `contract/asyncapi.json`, or one of the kinds below that still have
+ * a form of their own. Every text goes through `read` (contract/envelope.js)
+ * before anything uses it; what it refuses is one `[contract] dropped` line.
+ * The types here are without their prefix `courses.webauth.`.
+ *
  * Browser → Proxy
  * ```
- * { type: "request",  requestId, method, path, query, headers, body }
- * { type: "request-cancel", requestId }
- * { type: "ping",     id }
- * { type: "probe-echo", seen: { <label>: seq }, report }
- * { type: "tunnel-unseen" }
+ * http.request          its body follows as frames when `bodyBytes` is not 0
+ * http.cancel           ends the request its `causationid` names
+ * link.ping
+ * link.report           which probes the page has seen, and what it received
+ * link.tunnel-unseen
+ * { type: "viewer", consumerId }                            (its own form)
  * ```
  *
  * Proxy → Browser
  * ```
- * { type: "probe",          seq, sentAt }                   (JSON string)
- * { type: "response-start", requestId, status, headers }   (JSON string)
- * { type: "response-error", requestId, error: string }     (JSON string)
- * { type: "pong",           id }                            (JSON string)
- * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor } (JSON string)
+ * http.response         `causationid` is the request's id; its body follows as frames
+ * http.cancel           an answer that broke off after its status, with the reason
+ * link.echo             `causationid` is the ping's id
+ * link.probe
+ * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor }  (its own form)
  * { type: "viewing-advice", sessionId, requestedHeight, requestedUrgent,
- *                           minimumBufferSeconds, servingVerdict }          (JSON string)
- * { type: "session-gone",   sessionId }                                     (JSON string)
+ *                           minimumBufferSeconds, servingVerdict }           (its own form)
+ * { type: "session-gone",   sessionId }                                      (its own form)
  * ```
  * The last three are unsolicited. `subtitle-cues` is sent the moment new cues
  * are read from a file's already-downloaded pieces, to whichever channel last
@@ -35,27 +41,29 @@
  * session changes, and once when the viewer is named; `session-gone`, when the
  * session ends (torrent-tv/meta#539). None is a response to any `requestId`.
  *
- * Response bodies are sent as BINARY data-channel messages (not JSON), to
- * avoid the ~33% base64 overhead and the JSON encode/decode cost. Each binary
- * frame is laid out as:
+ * Bodies are sent as BINARY data-channel messages (not JSON) in both
+ * directions, to avoid the ~33% base64 overhead and the JSON encode/decode
+ * cost. Each binary frame is laid out as:
  * ```
- * byte 0          flags     (bit 0: done)
- * byte 1          idLen     (length of the requestId in bytes)
- * bytes 2..2+N    requestId (ASCII)
- * bytes 2+N..     payload   (raw body bytes; empty on the final done frame)
+ * byte 0          flags     (bit 0: done; no other bit is used)
+ * byte 1          idLen     (length of the request's id in bytes)
+ * bytes 2..2+N    the id of the `http.request` (ASCII)
+ * bytes 2+N..     payload   (raw body bytes; empty on the proxy's done frame)
  * ```
- * Control messages stay JSON strings so the browser can distinguish them from
- * body frames by message type (string vs ArrayBuffer).
+ * Everything else is text, so either side tells the two apart by the message
+ * type (string vs ArrayBuffer).
  */
 
 /** @import { DataChannel } from 'node-datachannel' */
 
+import { STATUS_CODES } from "node:http";
+
+import { createDropLog, read, sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
 import {
   forwardToLoopback,
   isValidRequestPath,
-  LoopbackRefusal,
   MAX_REQUEST_BODY_BYTES
 } from "./loopback-forward.js";
 
@@ -66,6 +74,8 @@ import {
  * @property {number} proxyPort
  *   Local port the proxy's Fastify HTTP server is listening on.
  *   Incoming requests are forwarded to `http://127.0.0.1:{proxyPort}`.
+ * @property {string} proxyId
+ *   This proxy's id, the sender of every event it writes.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
  * @property {{ maybeCapture: (trigger: {
@@ -80,7 +90,8 @@ import {
  */
 
 /**
- * An incoming request message received over the data channel.
+ * A request received over the data channel: the `data` of its `http.request`,
+ * and the event's id, which names it in its frames, its answer and the log.
  *
  * @typedef {Object} DataChannelRequest
  * @property {string}  requestId
@@ -88,7 +99,7 @@ import {
  * @property {string}  path      - Request path (e.g. "/api/sources").
  * @property {string}  query     - Raw query string without the leading "?".
  * @property {Record<string, string>} headers - Headers to forward.
- * @property {string | null} body - Request body string, or null.
+ * @property {number}  bodyBytes - Length of the body that follows as frames, 0 for none.
  */
 
 /**
@@ -239,22 +250,20 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
    * association) even though every data channel is flat — so it gives a false
    * "peer still sending" through every other tick (field 2026-09-06: 6 h 50 min
    * wedge, `flowing`/`association-stopped` alternating every 500 ms). Channel
-   * counters are in the same `probe-echo` report and are flat on a wedge.
+   * counters are in the same `link.report` and are flat on a wedge.
    *
    * @param {string} sessionId
-   * @param {object} report - The `report` object from `probe-echo`.
+   * @param {object} report - The `report` of a `link.report`.
    * @returns {void}
    */
   const noteBrowserReport = (sessionId, report) => {
     const connection = connections.get(sessionId);
-    if (!connection || !report || typeof report !== "object") return;
-    const channels = report.channels;
-    if (!channels || typeof channels !== "object") return;
+    if (!connection) return;
     let total = 0;
     let hasBytes = false;
-    for (const v of Object.values(channels)) {
-      if (v && typeof v.bytes === "number" && Number.isFinite(v.bytes)) {
-        total += v.bytes;
+    for (const { bytes } of Object.values(report.channels)) {
+      if (bytes !== null) {
+        total += bytes;
         hasBytes = true;
       }
     }
@@ -695,13 +704,9 @@ export function bodySender(sendOne, sizeBytes) {
   };
 }
 
-function logProbeField(value) {
-  const type = typeof value;
-  return type === "string" || type === "number" || type === "boolean" ? escapeLogLine(value) : "?";
-}
-
 export function createDataChannelHandler({
   proxyPort,
+  proxyId,
   logger,
   getTransportSnapshot,
   // Who wants pushed subtitle cues for a file, BY NAME. A plain function
@@ -736,6 +741,16 @@ export function createDataChannelHandler({
   // the one branch no capture has been able to close.
   sendChunkBytes = 0
 }) {
+  const source = sourceOf("proxies", proxyId);
+  /**
+   * What each peer connection's incoming messages are judged by, one for all
+   * its channels: who sends on it, any viewer until its first valid event says
+   * which, and the bounded log of what was dropped.
+   *
+   * @type {Map<string, { sender: string, drops: ReturnType<typeof createDropLog> }>}
+   */
+  const peers = new Map();
+
   /**
    * Who is on each connection, by WebRTC session id, and the channel each of
    * them named themselves on — null once that channel has closed.
@@ -869,6 +884,8 @@ export function createDataChannelHandler({
    */
   function connectionGone(sessionId, because) {
     deliveryProbe.forget(sessionId);
+    peers.get(sessionId)?.drops.close();
+    peers.delete(sessionId);
     const viewers = viewersOnConnection.get(sessionId);
     viewersOnConnection.delete(sessionId);
     if (!viewers || viewers.size === 0) {
@@ -988,6 +1005,7 @@ export function createDataChannelHandler({
   // ring was never saved automatically for exactly this reason). So this is
   // wired to the same evidence-gathering as the queue watcher.
   const deliveryProbe = createDeliveryProbe({
+    source,
     logger,
     readDelivery,
     getTransportSnapshot,
@@ -1008,11 +1026,15 @@ export function createDataChannelHandler({
     logger?.info(`[dc] Session ${tag}: channel open`);
     const stopWatchdog = watchSendQueue(sessionId, tag, label, channel);
     deliveryProbe.attach(sessionId, tag, label, channel);
+    let peer = peers.get(sessionId);
+    if (!peer) {
+      peer = { sender: "/viewers/", drops: createDropLog({ from: escapeLogLine(tag), warn: (line) => logger?.warn(line) }) };
+      peers.set(sessionId, peer);
+    }
 
-    // Partial chunked-request bodies in flight on THIS channel, keyed by
-    // requestId. Each entry buffers frames until the done frame, then runs the
-    // assembled request through the same path as a single-message request.
-    /** @type {Map<string, { meta: object, chunks: Buffer[], receivedBytes: number, bodyBytes: number, timer: ReturnType<typeof setTimeout> }>} */
+    // Requests on THIS channel whose body is still arriving, by their id. Each
+    // entry buffers frames until the done frame, then the request is run.
+    /** @type {Map<string, { request: DataChannelRequest, chunks: Buffer[], receivedBytes: number, bodyBytes: number, timer: ReturnType<typeof setTimeout> }>} */
     const partials = new Map();
     const requests = new Map();
     activeRequests.set(channel, requests);
@@ -1026,124 +1048,94 @@ export function createDataChannelHandler({
     };
 
     /**
-     * Begin assembling a chunked request. Validates the path and size up front
-     * so an invalid or oversized request never buffers a body.
+     * Run a request whose body, if it has one, is here.
      *
-     * @param {any} message - The `request-start` control message.
+     * @param {DataChannelRequest} request
+     * @param {Buffer | null} body
      */
-    const startPartialRequest = (message) => {
-      const { requestId, method, path, query, headers, bodyBytes } = message ?? {};
-      if (typeof requestId !== "string" || requestId.length === 0) {
-        return;
-      }
-      if (!isValidRequestPath(path)) {
-        send(channel, { type: "response-error", requestId, error: "Invalid request path." });
-        return;
-      }
-      if (!Number.isInteger(bodyBytes) || bodyBytes < 0 || bodyBytes > MAX_REQUEST_BODY_BYTES) {
-        send(channel, { type: "response-error", requestId, error: "Request body too large." });
-        return;
-      }
-      dropPartial(requestId); // replace any stale entry with the same id
-      const timer = setTimeout(() => {
-        const entry = partials.get(requestId);
-        partials.delete(requestId);
-        logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
-      }, PARTIAL_REQUEST_TTL_MS);
-      partials.set(requestId, {
-        meta: { requestId, method, path, query, headers },
-        chunks: [],
-        receivedBytes: 0,
-        bodyBytes,
-        timer
+    const run = (request, body) => {
+      void handleRequest(channel, request, body).catch((error) => {
+        logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
       });
     };
 
     /**
-     * Handle a binary body frame for a chunked request.
+     * Take an `http.request`. The path and the size are checked before a body is
+     * waited for, so an invalid or oversized request never buffers one.
+     *
+     * @param {DataChannelRequest} request
+     */
+    const startRequest = (request) => {
+      const { requestId, path, bodyBytes } = request;
+      if (requests.has(requestId) || partials.has(requestId)) {
+        // Not answered: an answer under this id would settle the first request.
+        peer.drops.dropped({ type: "http.request", reason: "duplicate", path: "/id" });
+        return;
+      }
+      if (!isValidRequestPath(path)) {
+        sendProblem(channel, requestId, 400, "Invalid request path.");
+        return;
+      }
+      if (bodyBytes > MAX_REQUEST_BODY_BYTES) {
+        sendProblem(channel, requestId, 413, "Request body too large.");
+        return;
+      }
+      if (bodyBytes === 0) {
+        run(request, null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        const entry = partials.get(requestId);
+        partials.delete(requestId);
+        logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
+        sendProblem(channel, requestId, 408, "Request body not received.");
+      }, PARTIAL_REQUEST_TTL_MS);
+      partials.set(requestId, { request, chunks: [], receivedBytes: 0, timer });
+    };
+
+    /**
+     * Handle a binary body frame of a request.
      * Layout: [flags(1)][idLen(1)][requestId(ASCII)][payload].
      *
      * @param {Buffer} buf
      */
     const handleBodyFrame = (buf) => {
-      if (buf.length < 2) {
+      if (buf.length < 2 || buf.length < 2 + buf[1] || (buf[0] & ~1) !== 0) {
+        peer.drops.dropped({ type: "", reason: "frame", path: "" });
         return;
       }
-      const flags = buf[0];
-      const idLen = buf[1];
-      if (buf.length < 2 + idLen) {
-        return;
-      }
-      const requestId = buf.toString("ascii", 2, 2 + idLen);
+      const payloadAt = 2 + buf[1];
+      const requestId = buf.toString("ascii", 2, payloadAt);
       const entry = partials.get(requestId);
       if (!entry) {
-        return; // stale / already-dropped / aborted
+        return; // cancelled, already answered, or never asked
       }
-      if (flags & 2) {
-        // Aborted by the browser — drop silently, no reply.
-        dropPartial(requestId);
-        return;
-      }
-      if (buf.length > 2 + idLen) {
-        const payload = buf.subarray(2 + idLen);
+      if (buf.length > payloadAt) {
+        const payload = buf.subarray(payloadAt);
         entry.chunks.push(Buffer.from(payload));
         entry.receivedBytes += payload.length;
       }
-      if (entry.receivedBytes > entry.bodyBytes || entry.receivedBytes > MAX_REQUEST_BODY_BYTES) {
+      const isLast = buf[0] === 1;
+      const { bodyBytes } = entry.request;
+      if (entry.receivedBytes > bodyBytes || (isLast && entry.receivedBytes < bodyBytes)) {
         dropPartial(requestId);
-        send(channel, { type: "response-error", requestId, error: "Request body size mismatch." });
+        sendProblem(channel, requestId, 400, "Request body size mismatch.");
         return;
       }
-      if (flags & 1) {
-        // Done frame — assemble and execute.
+      if (isLast) {
         dropPartial(requestId);
-        if (entry.receivedBytes !== entry.bodyBytes) {
-          send(channel, { type: "response-error", requestId, error: "Request body size mismatch." });
-          return;
-        }
-        const body = Buffer.concat(entry.chunks).toString("utf8");
-        void handleRequest(channel, { ...entry.meta, body }, true).catch((error) => {
-          logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
-        });
+        run(entry.request, Buffer.concat(entry.chunks));
       }
     };
 
     channel.onMessage((raw) => {
-      // Binary messages are chunked-request body frames; the proxy otherwise
-      // only ever receives JSON strings, so the type discriminates cleanly.
       if (typeof raw !== "string") {
         handleBodyFrame(Buffer.isBuffer(raw) ? raw : Buffer.from(raw));
         return;
       }
-
-      /** @type {DataChannelRequest | { type: string, id?: string }} */
-      let message;
-      try {
-        message = JSON.parse(raw);
-      } catch {
-        return;
-      }
-
-      if (message.type === "request") {
-        void handleRequest(channel, message).catch((error) => {
-          logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
-        });
-        return;
-      }
-
-      if (message.type === "request-start") {
-        startPartialRequest(message);
-        return;
-      }
-
-      if (message.type === "request-cancel") {
-        dropPartial(message.requestId);
-        requests.get(message.requestId)?.abort();
-        return;
-      }
-
-      if (message.type === "ping") {
-        send(channel, { type: "pong", id: message.id });
+      const message = read(raw, { source: peer.sender, types: INBOUND_TYPES, legacy: ["viewer"] });
+      if (message.reason) {
+        peer.drops.dropped(message);
         return;
       }
 
@@ -1156,47 +1148,59 @@ export function createDataChannelHandler({
       // transport underneath a running player. A name minted here would make
       // one person two the first time that happened, each with their own
       // position.
-      if (message.type === "viewer" && typeof message.consumerId === "string" && message.consumerId) {
+      if (message.legacy) {
+        const { consumerId } = message.legacy;
+        if (typeof consumerId !== "string" || !consumerId) return;
         const known = viewersOnConnection.get(sessionId) ?? new Map();
-        const isNew = !known.has(message.consumerId);
-        known.set(message.consumerId, channel);
+        const isNew = !known.has(consumerId);
+        known.set(consumerId, channel);
         viewersOnConnection.set(sessionId, known);
         if (isNew) {
-          logger?.info(`[dc] Session ${tag}: viewer ${escapeLogLine(message.consumerId)} is on this connection`);
+          logger?.info(`[dc] Session ${tag}: viewer ${escapeLogLine(consumerId)} is on this connection`);
         }
-        onViewerPresent(message.consumerId);
+        onViewerPresent(consumerId);
         return;
       }
 
-      // The page says the server does not list this proxy. Nothing is kept for
-      // it, per channel or per session, and no field of it is read.
-      if (message.type === "tunnel-unseen") {
-        onTunnelUnseen(tag);
-        return;
-      }
+      const { type, id, causationid, data } = message.event;
+      peer.sender = message.event.source;
+      switch (type) {
+        case "http.request":
+          startRequest({ requestId: id, ...data });
+          return;
 
-      // The far end's answer to the numbered probes, plus what it can see of
-      // its own receiving. It travels browser to proxy, the direction that goes
-      // on working through a freeze, so it arrives when nothing else does.
-      if (message.type === "probe-echo") {
-        deliveryProbe.noteEcho(sessionId, message);
-        noteBrowserReport(sessionId, message.report);
-        if (message.report && typeof message.report === "object") {
-          const report = message.report;
-          const channels = report.channels && typeof report.channels === "object"
-            ? Object.entries(report.channels)
-                .map(([name, counters]) =>
-                  `${escapeLogLine(name)}=${logProbeField(counters?.messages)}msg/${logProbeField(counters?.bytes)}B`)
-                .join(" ")
-            : "";
+        case "http.cancel":
+          dropPartial(causationid);
+          requests.get(causationid)?.abort();
+          return;
+
+        case "link.ping":
+          sendEvent(channel, write("link.echo", source, {}, { causationid: id }));
+          return;
+
+        // The page says the server does not list this proxy. Nothing is kept
+        // for it, per channel or per session, and no field of it is read.
+        case "link.tunnel-unseen":
+          onTunnelUnseen(tag);
+          return;
+
+        // The far end's answer to the numbered probes, plus what it can see of
+        // its own receiving. It travels browser to proxy, the direction that
+        // goes on working through a freeze, so it arrives when nothing else does.
+        case "link.report": {
+          const { report } = data;
+          deliveryProbe.noteEcho(sessionId, data);
+          noteBrowserReport(sessionId, report);
+          const channels = Object.entries(report.channels)
+            .map(([name, { messages, bytes }]) => `${name}=${messages ?? "?"}msg/${bytes ?? "?"}B`)
+            .join(" ");
           logger?.info(
-            `[dc-far] ${tag} visibility=${logProbeField(report.visibility)} ` +
-            `loopLag=${logProbeField(report.loopLagMs)}ms handler=${logProbeField(report.handlerMaxMs)}ms ` +
-            `transportIn=${logProbeField(report.transportBytesReceived)} ${channels} ` +
-            `pending=${logProbeField(report.pending)} at=${new Date().toISOString()}`
+            `[dc-far] ${tag} visibility=${report.visibility} ` +
+            `loopLag=${report.loopLagMs}ms handler=${report.handlerMaxMs}ms ` +
+            `transportIn=${report.transportBytesReceived ?? "?"} ${channels} ` +
+            `pending=${report.pending} at=${new Date().toISOString()}`
           );
         }
-        return;
       }
     });
 
@@ -1230,39 +1234,27 @@ export function createDataChannelHandler({
    * Fastify routes the request correctly regardless of what the browser sent.
    *
    * @param {DataChannel}        channel
-   * @param {DataChannelRequest} req
+   * @param {DataChannelRequest} request
+   * @param {Buffer | null}      body
    * @returns {Promise<void>}
    */
-  async function handleRequest(channel, req, viaChunks = false) {
+  async function handleRequest(channel, request, body) {
     const requests = activeRequests.get(channel);
-    if (typeof req.requestId !== "string" || !req.requestId || !requests) return;
-    if (requests.has(req.requestId)) {
-      send(channel, { type: "response-error", requestId: req.requestId, error: "Duplicate active request." });
-      return;
-    }
     const controller = new AbortController();
-    requests.set(req.requestId, controller);
+    requests.set(request.requestId, controller);
     try {
-      await forwardRequest(channel, req, viaChunks, controller.signal);
+      await forwardRequest(channel, request, body, controller.signal);
     } finally {
-      if (requests.get(req.requestId) === controller) requests.delete(req.requestId);
+      if (requests.get(request.requestId) === controller) requests.delete(request.requestId);
     }
   }
 
-  async function forwardRequest(channel, req, viaChunks, signal) {
-    const { requestId, method, path, query, headers: forwardedHeaders, body } = req;
-
-    // Reject paths that are not absolute, contain traversal sequences, or
-    // do not start with a known proxy route prefix.  All valid browser-side
-    // requests use /api/*, /stream, /transcode/*, /health, or /healthz.
-    if (!isValidRequestPath(path)) {
-      send(channel, { type: "response-error", requestId, error: "Invalid request path." });
-      return;
-    }
+  async function forwardRequest(channel, request, body, signal) {
+    const { requestId, method, path, query, headers: forwardedHeaders } = request;
 
     const chapterPath = /^\/api\/sources\/([^/]+)\/chapters$/.exec(path);
     if (method === "GET" && chapterPath) {
-      const rawIndex = new URLSearchParams(query ?? "").get("fileIndex");
+      const rawIndex = new URLSearchParams(query).get("fileIndex");
       const fileIndex = rawIndex !== null && /^\d+$/.test(rawIndex) ? Number(rawIndex) : NaN;
       if (Number.isSafeInteger(fileIndex) && fileIndex >= 0) {
         try { chapterChannels.set(channel, { sourceKey: decodeURIComponent(chapterPath[1]), fileIndex }); }
@@ -1274,16 +1266,19 @@ export function createDataChannelHandler({
     const logPath = escapeLogLine(query ? `${path}?${query}` : path);
     const logRequest = `${escapeLogLine(method)} ${logPath}`;
     const logId = escapeLogLine(requestId);
+    let isStatusSent = false;
+    /** Answer with a status while none was sent, and afterwards say that the answer breaks off. */
     function reportFailure(error) {
       if (signal.aborted) return;
       const message = error?.message ?? String(error);
       logger?.warn(`[dc] ${logRequest} requestId=${logId} → error: ${escapeLogLine(message)}`);
-      send(channel, { type: "response-error", requestId, error: message });
+      if (isStatusSent) {
+        sendEvent(channel, write("http.cancel", source, { reason: message }, { causationid: requestId }));
+      } else {
+        sendProblem(channel, requestId, 502, message);
+      }
     }
-    const bodyInfo =
-      body != null && typeof body === "string" && body.length > 0
-        ? ` body=${body.length} bytes${viaChunks ? " (chunked)" : ""}`
-        : "";
+    const bodyInfo = body ? ` body=${body.length} bytes` : "";
     logger?.info(`[dc] ${logRequest}${bodyInfo}`);
 
     let response;
@@ -1291,8 +1286,7 @@ export function createDataChannelHandler({
     // route to return a response — e.g. a request held until its HLS segment is
     // published) vs. the body transfer over the data channel.
     const fetchStartedAt = Date.now();
-    const traceSessionResponse = method === "POST" && path === "/api/transcode-sessions" &&
-      typeof requestId === "string";
+    const traceSessionResponse = method === "POST" && path === "/api/transcode-sessions";
     const fetchStartedAtMonotonic = traceSessionResponse ? performance.now() : null;
     if (traceSessionResponse) {
       logger?.info(`[forecast-http] stage=local-fetch-start requestId=${logId} ` +
@@ -1310,10 +1304,6 @@ export function createDataChannelHandler({
         signal
       });
     } catch (fetchError) {
-      if (fetchError instanceof LoopbackRefusal) {
-        send(channel, { type: "response-error", requestId, error: fetchError.message });
-        return;
-      }
       reportFailure(fetchError);
       return;
     }
@@ -1338,7 +1328,8 @@ export function createDataChannelHandler({
     try {
       if (signal.aborted) return;
       // The response header and each binary frame belong to the same transfer.
-      channel.sendMessage(JSON.stringify({ type: "response-start", requestId, status: response.status, headers: responseHeaders }));
+      channel.sendMessage(write("http.response", source, { status: response.status, headers: responseHeaders }, { causationid: requestId }).text);
+      isStatusSent = true;
       if (!response.body) {
         sendChunk(channel, requestId, null, true);
         return;
@@ -1418,6 +1409,41 @@ export function createDataChannelHandler({
     } finally {
       if (signal.aborted) await reader?.cancel().catch(() => {});
       reader?.releaseLock();
+    }
+  }
+
+  /**
+   * Answer a request that failed before the local server gave it a status.
+   *
+   * @param {DataChannel} channel
+   * @param {string}      requestId
+   * @param {number}      status
+   * @param {string}      detail
+   * @returns {void}
+   */
+  function sendProblem(channel, requestId, status, detail) {
+    const problem = { type: "about:blank", title: STATUS_CODES[status], status, detail };
+    try {
+      channel.sendMessage(write("http.response", source, { status, headers: { "content-type": "application/problem+json" } }, { causationid: requestId }).text);
+      sendChunk(channel, requestId, Buffer.from(JSON.stringify(problem)), false);
+      sendChunk(channel, requestId, null, true);
+    } catch {
+      // The channel closed first: there is nobody left to answer.
+    }
+  }
+
+  /**
+   * Send an event that is lost without harm when the channel closes first.
+   *
+   * @param {DataChannel} channel
+   * @param {{ text: string }} event - From `write`.
+   * @returns {void}
+   */
+  function sendEvent(channel, { text }) {
+    try {
+      channel.sendMessage(text);
+    } catch {
+      // Closed between the message that caused this event and the send.
     }
   }
 
@@ -1551,7 +1577,8 @@ export function createDataChannelHandler({
   }
 
   /**
-   * Serialise `message` to JSON and send it over the data channel.
+   * Serialise `message`, of a kind that still has its own form, to JSON and
+   * send it over the data channel.
    * Best-effort sends can ignore errors from a channel closing after the
    * open check. Callers that report active-channel failures receive the error.
    *
@@ -1578,7 +1605,10 @@ export function createDataChannelHandler({
   };
 }
 
-/** Drop an incomplete chunked body if no further frame arrives within this window. */
+/** The types a page may send; `viewer` still comes in its own form. */
+const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "http.request", "http.cancel"];
+
+/** How long the whole body of a request may take to arrive. */
 const PARTIAL_REQUEST_TTL_MS = 60_000;
 
 /** Pause sending body chunks once the channel buffer exceeds this many bytes. */

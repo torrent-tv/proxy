@@ -8,19 +8,19 @@ TBD - created by archiving change reconnect-dead-tunnel. Update Purpose after ar
 ### Requirement: A tunnel connection that stops answering is replaced
 
 The tunnel client SHALL, for each open tunnel connection that is established, wait
-for the server's `rtt-probe` after every ping it sends on that connection. A
+for the server's `link.probe` after every ping it sends on that connection. A
 connection is established when it is open and, when the proxy has a key, when its
-identity proof has been sent. When no `rtt-probe` has arrived once the deadline of
+identity proof has been sent. When no `link.probe` has arrived once the deadline of
 that connection has passed, the client SHALL judge the connection dead. For the
 live connection (the one the tunnel is using) it SHALL open a new connection first
 and keep the dead connection open until the server has answered on the live connection.
 For a proxy with a key, the client SHALL send a ping on the replacement as soon as
 its identity proof has been sent, and SHALL terminate every connection judged dead on
-the first `rtt-probe` read on the live connection when that connection is not itself
+the first `link.probe` read on the live connection when that connection is not itself
 dead: the server answers a ping only on a registered connection, so the probe shows
 that the replacement is registered. For a proxy without a key (the server registers
 it at the upgrade) it SHALL terminate every connection judged dead as soon as the new
-connection is open, and the probe rule applies to it as well. A `rtt-probe` of a
+connection is open, and the probe rule applies to it as well. A `link.probe` of a
 connection judged dead, and one of an older connection that is not dead and is not the
 live one, SHALL terminate nothing. For a connection that is no longer the live one it SHALL terminate
 it and open nothing. The client SHALL send at most one ping at a time on a
@@ -28,18 +28,18 @@ connection: a ping is not sent while the previous one is unanswered and inside i
 deadline.
 
 #### Scenario: The server stops answering
-- **WHEN** a live connection's ping gets no `rtt-probe` for longer than its deadline
+- **WHEN** a live connection's ping gets no `link.probe` for longer than its deadline
 - **THEN** a new connection is opened and the log states the verdict; the old one is terminated
-  on the first `rtt-probe` of the new, live connection for a proxy with a key (after its proof was
+  on the first `link.probe` of the new, live connection for a proxy with a key (after its proof was
   sent and a ping went out on it), and when the new connection is open for a proxy without a key
 
 #### Scenario: The server answers in time
-- **WHEN** the `rtt-probe` arrives exactly at the deadline
+- **WHEN** the `link.probe` arrives exactly at the deadline
 - **THEN** the connection is alive and nothing is replaced
 
 #### Scenario: A reply is already waiting when the deadline passes
 - **WHEN** the deadline timer fires while the proxy's event loop was busy and the
-  `rtt-probe` is already received but not yet read
+  `link.probe` is already received but not yet read
 - **THEN** the verdict is taken after that message was read, and the connection is
   judged alive
 
@@ -64,28 +64,28 @@ deadline.
   the server, so the server has not registered the new connection and a ping on it is not answered
 - **THEN** the dead connection stays open, and the server's registry is never without a
   registered connection of this proxy; the dead connection is terminated on the first
-  `rtt-probe` read on the new connection
+  `link.probe` read on the new connection
 
 #### Scenario: The proof of the replacement is refused
 - **WHEN** a connection was judged dead and the server refuses the new connection's proof (the
-  new connection closes with code 1008 before any `rtt-probe`)
+  new connection closes with code 1008 before any `link.probe`)
 - **THEN** the dead connection is kept and carries the tunnel again, the existing reconnect
   retries every 5 s, and the registry is never without a registered connection of this proxy
 
 #### Scenario: The replacement stays open but answers nothing
 - **WHEN** a connection was judged dead, the new connection is open and its proof sent, and its
-  first ping gets no `rtt-probe` for one keepalive interval
+  first ping gets no `link.probe` for one keepalive interval
 - **THEN** the new connection is judged dead by its own watch; as the live connection it is
   kept open while a further replacement is opened; every earlier dead connection stays open until
-  an `rtt-probe` is read on the live connection
+  an `link.probe` is read on the live connection
 
 #### Scenario: A dead connection answers late
-- **WHEN** an `rtt-probe` is read on a connection that was judged dead while a replacement has
+- **WHEN** an `link.probe` is read on a connection that was judged dead while a replacement has
   not answered yet
 - **THEN** no connection is terminated
 
 #### Scenario: An older connection that is not dead answers
-- **WHEN** an `rtt-probe` is read on a connection that is not dead and is not the live one (an older
+- **WHEN** an `link.probe` is read on a connection that is not dead and is not the live one (an older
   connection left open by a server move) while the live connection was judged dead and its replacement
   has not answered
 - **THEN** no connection is terminated
@@ -96,7 +96,7 @@ deadline.
   handshake
 
 #### Scenario: A superseded connection stops answering
-- **WHEN** a connection that is not the live one has no `rtt-probe` for longer than its deadline
+- **WHEN** a connection that is not the live one has no `link.probe` for longer than its deadline
 - **THEN** it is terminated and no new connection is opened for it
 
 ### Requirement: The reply deadline is derived from what the connection measured
@@ -105,7 +105,7 @@ A connection that has measured no reply SHALL have, for its first ping, the keep
 as deadline: the time after which the next ping falls due. The deadline of a connection that has
 measured at least one reply SHALL be the larger of two measured times, both on the proxy's own
 monotonic clock: the handshake time of that connection (from the call that opened the WebSocket
-to its `open` event) and the longest time from a ping to its `rtt-probe` seen on that connection,
+to its `open` event) and the longest time from a ping to its `link.probe` seen on that connection,
 counting only replies read before the verdict on their ping. No constant, factor or margin is
 added; the keepalive interval is the existing period of the keepalive, not a new number. The
 deadline SHALL be recomputed after every reply and SHALL not fall once a reply is measured.
@@ -121,7 +121,7 @@ deadline SHALL be recomputed after every reply and SHALL not fall once a reply i
   and the first reply is measured
 
 #### Scenario: A first ping that is never answered
-- **WHEN** a connection's first ping has no `rtt-probe` once the keepalive interval has passed
+- **WHEN** a connection's first ping has no `link.probe` once the keepalive interval has passed
 - **THEN** the connection is judged dead, once, and replaced as in "A tunnel connection that stops
   answering is replaced"
 
@@ -144,9 +144,9 @@ deadline SHALL be recomputed after every reply and SHALL not fall once a reply i
 
 ### Requirement: A viewer's hint starts a check and is never taken as a fact
 
-The data-channel handler SHALL accept the message `{ type: "tunnel-unseen" }` from
-a viewer's channel and call the callback handed to it at construction; it SHALL read
-no other field and keep nothing per viewer, per channel or per session. The tunnel
+The data-channel handler SHALL accept the message `link.tunnel-unseen` from
+a viewer's channel and call the callback handed to it at construction; its `data` is
+empty, and the handler SHALL keep nothing per viewer, per channel or per session. The tunnel
 client SHALL answer the callback by sending a ping at once on the live connection,
 unless a ping is unanswered (then it waits for that one) or the connection is not
 established or no live connection exists (then it does nothing but log). The
@@ -157,22 +157,22 @@ never shortens a deadline: a hint-started ping on a connection that has measured
 keepalive interval as deadline like any first ping.
 
 #### Scenario: A hint on a healthy tunnel
-- **WHEN** a viewer sends `tunnel-unseen` and the server answers the ping within the deadline
+- **WHEN** a viewer sends `link.tunnel-unseen` and the server answers the ping within the deadline
 - **THEN** nothing is replaced, and the log says the server answers this proxy
 
 #### Scenario: A hint on a dead tunnel
-- **WHEN** a viewer sends `tunnel-unseen` and, on a connection that has measured a reply, the ping
+- **WHEN** a viewer sends `link.tunnel-unseen` and, on a connection that has measured a reply, the ping
   gets no reply within the deadline
 - **THEN** the connection is replaced as in "A tunnel connection that stops answering is replaced",
   without waiting for the next keepalive
 
 #### Scenario: A hint before the first reply
-- **WHEN** a viewer sends `tunnel-unseen` while the first ping of the connection is unanswered
+- **WHEN** a viewer sends `link.tunnel-unseen` while the first ping of the connection is unanswered
 - **THEN** no second ping is sent, and the verdict of that first ping, at the keepalive interval,
   decides
 
 #### Scenario: Many hints
-- **WHEN** many viewers, or one viewer many times, send `tunnel-unseen` in one keepalive interval
+- **WHEN** many viewers, or one viewer many times, send `link.tunnel-unseen` in one keepalive interval
 - **THEN** one ping is started; the others write no more than one line per keepalive interval for the whole proxy and are counted, and the count is logged on the hint line of the next hint-started ping
 
 #### Scenario: A flood of hints that start nothing
@@ -188,9 +188,9 @@ keepalive interval as deadline like any first ping.
 - **WHEN** a hint arrives while the tunnel is reconnecting
 - **THEN** nothing is sent and the log says why
 
-#### Scenario: An old page, an unknown message
-- **WHEN** a data channel carries a message type the handler does not know
-- **THEN** it is ignored as before
+#### Scenario: A message of today's old form
+- **WHEN** a data channel carries `{ "type": "tunnel-unseen" }`, the form before `link.tunnel-unseen`
+- **THEN** it is dropped with a `[contract] dropped` line and starts nothing
 
 ### Requirement: Replacing a tunnel connection leaves the viewers' connections alone
 

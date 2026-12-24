@@ -204,7 +204,7 @@ does not release a viewer still present on the other. Probes, counters and silen
 decisions are separate for each association.
 
 The [delivery probe report specification](../openspec/specs/delivery-probe-report/spec.md)
-defines which browser measurements the proxy accepts from a `probe-echo`.
+defines which browser measurements the proxy accepts from a `link.report`.
 
 Once the last connection carrying a viewer closes, their presence ends before
 output disposal waits for child processes. Late reports, seeks, media requests

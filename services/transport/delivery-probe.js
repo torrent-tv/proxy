@@ -28,6 +28,7 @@
  * numbers that produced it.
  */
 
+import { write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 
 /**
@@ -408,6 +409,7 @@ export function readProbeState(state) {
  * Create the probe service. One instance serves every session.
  *
  * @param {Object} options
+ * @param {string} options.source - The proxy's own `source`, for the probes.
  * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {number} [options.intervalMs]
  * @param {(sessionId: string) => object | null} [options.getTransportSnapshot]
@@ -424,6 +426,7 @@ export function readProbeState(state) {
  * }}
  */
 export function createDeliveryProbe({
+  source,
   logger,
   intervalMs = PROBE_INTERVAL_MS,
   readDelivery,
@@ -456,10 +459,10 @@ export function createDeliveryProbe({
         break;
       }
     }
-    const message = JSON.stringify({ type: "probe", seq: connection.seq, sentAt: now });
+    const { text } = write("link.probe", source, { sentAt: now, seq: connection.seq });
     for (const channel of connection.channels.keys()) {
       try {
-        channel.sendMessage(message);
+        channel.sendMessage(text);
       } catch {
         // A channel closing between the check and the send is ordinary.
       }
@@ -746,6 +749,7 @@ export function createDeliveryProbe({
       }
     },
 
+    /** @param {string} sessionId @param {object} echo - The `data` of a `link.report`. */
     noteEcho(sessionId, echo) {
       const connection = connections.get(sessionId);
       if (!connection || !echo || typeof echo !== "object") {

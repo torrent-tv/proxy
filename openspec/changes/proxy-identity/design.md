@@ -32,11 +32,11 @@ coding: `services/identity/installation-id.js`, `services/transport/tunnel-clien
 1. New option `identity` (`{ publicKey, sign }`). `host` is
    `new URL(serverUrl).host`, lower case (port kept only when not the scheme
    default, which is what the `ws` client puts in its `Host` header).
-2. In the `message` listener of `connect`, on `type === "identity-challenge"`
-   with a string `nonce`: send `{ type: "identity-proof", publicKey, signature }`
+2. In the `message` listener of `connect`, on an `identity.challenge`
+   event with its `nonce`: send an `identity.proof` event with `{ publicKey, signature }`
    on that `connection` (not on `socket`: during a renewal two exist), then call
    `onConnect` again (see 3). Log `Tunnel: identity proof sent` (id prefix, never
-   key material). A challenge without a string nonce is ignored and logged.
+   key material). A challenge without a nonce is dropped and logged by `read` (`contract/envelope.js`).
 3. Why `onConnect` runs twice against a new server: `onConnect` makes
    `bin/cli.js` send `proxy-state` and `proxy-endpoint` at `open`. A new server
    handles nothing from a `k1-` connection before its proof, so those two

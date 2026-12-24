@@ -52,6 +52,21 @@ function sameValues(left, right) {
   return true;
 }
 
+/** The first segment on the selected output's published grid. A missing grid
+ * or a position beyond its end cannot identify opening work. */
+function openingSegmentOf(session, seconds) {
+  const grid = session.timeline?.published ?? session.timeline?.boundaries;
+  if (!Array.isArray(grid) || grid.length < 2 || !Number.isFinite(seconds) ||
+    seconds >= grid.at(-1)) return null;
+  let low = 0, high = grid.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (grid[middle + 1] <= seconds) low = middle + 1;
+    else high = middle;
+  }
+  return low < grid.length - 1 ? low : null;
+}
+
 export class PriorityOrchestrator {
   /** Where the map goes once it is built. @type {(published: object) => void} */
   #publish;
@@ -336,13 +351,15 @@ export class PriorityOrchestrator {
               : viewer.playing === true || viewer.waiting === true)
           };
           const opening = watched && stated.playing ? this.#openingFor(session, viewer) : null;
-          if (opening) demand.push(opening.openingId);
+          const firstSegmentIndex = opening ? openingSegmentOf(session, stated.atSeconds) : null;
+          if (opening) demand.push(opening.openingId, firstSegmentIndex);
           const openingDemand = opening ? {
             consumerId: viewer.id, generation: opening.generation, waitId: opening.waitId, actionId: opening.openingId,
-            outputKey: session.outputKey, from: Math.floor(stated.atSeconds), to: durationSeconds,
+            outputKey: session.outputKey, from: Math.floor(stated.atSeconds), to: durationSeconds, firstSegmentIndex,
             isCurrent: () => viewer.pausedAt == null && viewer.wantsFilmNow() &&
               this.#viewers.forOutput(session).get(viewer.id) === viewer &&
-              this.#watchedBy(session, viewer) && this.#openingFor(session, viewer) === opening
+              this.#watchedBy(session, viewer) && this.#openingFor(session, viewer) === opening,
+            firstSegmentIsCurrent: () => firstSegmentIndex === openingSegmentOf(session, viewer.positionSeconds(Date.now()) ?? 0)
           } : null;
           for (const held of helds) {
             held.demandKey.push(demand);

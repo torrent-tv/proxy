@@ -1,0 +1,5 @@
+- [x] Carry exact first-segment identity alongside the opening demand.
+- [x] Observe and schedule actual pending merge at the owner's edge.
+- [x] Keep owner observation separate from the readiness response and merge service measurement.
+- [ ] Independent acceptance regression tests and required CI.
+- [ ] Confirm real positive scheduled owner observation on the deployed proxy.

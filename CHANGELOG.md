@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.70
+
+### Patch Changes
+
+- Observe genuine pending first-segment range merge forecasts at the owner edge even when a progress request cannot catch the synchronous operation.
+
 ## 2.108.69
 
 ### Patch Changes

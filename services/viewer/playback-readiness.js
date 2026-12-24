@@ -45,7 +45,7 @@ import { browserProcessingOf } from "./browser-processing.js";
 import { scheduleLink } from "./link-schedule.js";
 import { runningSetKey, scheduleResources } from "./resource-schedule.js";
 import { demandJobsOf, inReleaseOrder, jobCountsOf, LINK_ID, loaderFragmentOf, sizeOf } from "./request-demand.js";
-import { OPENING_ATOM_IDS, scheduleStartupWork } from "./startup-work.js";
+import { scheduleStartupWork } from "./startup-work.js";
 
 // Match the media element's allowance around a seek target. A fragment's
 // timestamps can extend slightly beyond its nominal playlist boundary.
@@ -1397,6 +1397,13 @@ export function forecastPlaybackContinuity(input) {
   const readiness = predictPlaybackContinuity(input, openingRangeInputs);
   return { ...readiness, openingRangeInputs };
 }
+
+const OPENING_ATOM_IDS = Object.freeze([
+  "A0.0", "A0.1", "A0.2", "A1", "A2.1", "A2.2.1", "A2.2.2", "A2.2.3", "A2.2.4",
+  "A2.2.5", "A2.2m", "A2.2c", "A2.3", "A2.4.1", "A2.4.2", "A2.4.3", "A2.4.4",
+  "A2.4.5", "A3", "A4", "A6", "A9", "A15", "W2", "W3", "W4", "W5", "P2", "P3",
+  "P4", "P4.1", "P5", "X1"
+]);
 
 /** Schedule opening work independently of a new or kept continuity result. */
 export function forecastOpeningWork(records) {

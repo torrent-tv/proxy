@@ -4,5 +4,5 @@ import { forecastOpeningWork } from "./playback-readiness.js";
  * a full opening forecast: uncovered atoms remain unknown. */
 export function observeOpeningWork(records, edge, emit) {
   emit({ ...edge, startupWork: forecastOpeningWork(records),
-    openingWorkObservations: records.map(({ id, actionId, observation }) => ({ id, actionId, ...observation })) });
+    openingWorkObservations: records.map(({ id, actionId, operationId, observation }) => ({ id, actionId, operationId, ...observation })) });
 }

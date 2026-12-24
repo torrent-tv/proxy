@@ -17,6 +17,58 @@ import { takeTurns } from "../../utils/take-turns.js";
 import { joinedWithinPieces } from "./demand/pieces.js";
 import { PlaybackProjection } from "./PlaybackProjection.js";
 
+/** The identity and unit of a required range merge, even when its geometry
+ * or current work is not known. */
+function rangeMergeWork({ sourceKey, fileIndex, outputKey, segmentIndex, trackIndex, actionId },
+  observation = null, amount = null) {
+  const identity = [sourceKey ?? null, fileIndex ?? null, outputKey ?? null, segmentIndex ?? null];
+  if (outputKey === null || outputKey === undefined) identity.push(trackIndex ?? null);
+  return {
+    id: `P4.1/${JSON.stringify(identity)}`, actionId,
+    ...(observation ? { operationId: mergeOperationId(observation), observation } : {}),
+    kind: "work", state: "pending",
+    remainingWork: { amount, unit: "input-ranges" }, service: null
+  };
+}
+
+export function unknownRangeMergeWork(request) {
+  return request.includeUnknown ? [rangeMergeWork(request)] : [];
+}
+
+function mergeOperationId({ clockEpoch, sourceKey, fileIndex, sourceLifetime, pass, revision, outputKey, segmentIndex }) {
+  return JSON.stringify([clockEpoch, sourceKey, fileIndex, sourceLifetime, pass, revision, outputKey, segmentIndex]);
+}
+
+/** A sample is only looked up by the exact input array and piece length
+ * within a file lifetime. Check its provenance before binding it to current
+ * work; the previous operation and its actions keep their own identities. */
+function compatibleMergeService(record, capture, ageMs) {
+  if (!capture) return null;
+  const current = record.observation;
+  const { amount, unit } = record.remainingWork;
+  if (capture.owner !== "proxy-playback-resolution" || capture.clock !== "performance" ||
+    capture.validity !== "valid" || unit !== "input-ranges" ||
+    !Number.isSafeInteger(amount) || amount <= 0 || capture.inputRangeCount !== amount ||
+    !Number.isFinite(capture.rate) || capture.rate <= 0 ||
+    current.sourceKey !== capture.sourceKey || current.fileIndex !== capture.fileIndex ||
+    !Number.isSafeInteger(current.sourceLifetime) || current.sourceLifetime !== capture.sourceLifetime ||
+    !Number.isFinite(current.pieceLength) || current.pieceLength <= 0 || current.pieceLength !== capture.pieceLength ||
+    !Number.isFinite(capture.clockEpoch) || current.clockEpoch !== capture.clockEpoch ||
+    !Number.isSafeInteger(capture.pass) || !Number.isSafeInteger(current.pass) || capture.pass > current.pass ||
+    !Number.isSafeInteger(capture.revision) || !Number.isSafeInteger(current.revision) ||
+    (capture.pass === current.pass && capture.revision !== current.revision) ||
+    typeof capture.outputKey !== "string" || !Number.isSafeInteger(capture.segmentIndex) ||
+    capture.operationId !== mergeOperationId(capture) || capture.operationId === record.operationId ||
+    !Number.isFinite(capture.startedAt) || !Number.isFinite(capture.completedAt) ||
+    capture.completedAt <= capture.startedAt || !Number.isFinite(capture.completedAt - capture.startedAt) ||
+    !Number.isFinite(ageMs) || ageMs < 0 ||
+    !Array.isArray(capture.actionIds) || !capture.actionIds.every(id => typeof id === "string" && id.length > 0) ||
+    capture.actionId !== (capture.actionIds.length === 1 ? capture.actionIds[0] : null)) return null;
+  return { key: "proxy-main-thread", unit, rate: capture.rate, rateKey: capture.id,
+    appliesTo: { id: record.id, actionId: record.actionId, operationId: record.operationId, amount, unit },
+    capture: { ...capture, actionIds: [...capture.actionIds], ageMs } };
+}
+
 export class PlaybackResolution {
   #paramsFor;
   #sourceRanges;
@@ -125,48 +177,48 @@ export class PlaybackResolution {
 
   /** Opening work already queued by the current projection, up until the
    * pass attempts it. Inspect only the requested segment and its cache,
-   * without starting a read or creating a segment record in the cache. */
-  startupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
+   * without starting a read or creating a segment record in the cache.
+   * For required inputs, includeUnknown also accounts for absent live work. */
+  startupWorkOf(request) {
+    const live = this.#liveStartupWorkOf(request);
+    return live ? [live] : unknownRangeMergeWork(request);
+  }
+
+  #liveStartupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
+    if (typeof sourceKey !== "string" || !Number.isSafeInteger(fileIndex) ||
+      typeof outputKey !== "string" || !Number.isSafeInteger(segmentIndex)) return null;
     const fileKey = `${sourceKey}:${fileIndex}`;
     const pass = this.#openingPasses.get(fileKey);
     const queue = pass?.queue;
-    if (!queue || !pass.map.isCurrent() || this.#mergeCaptures.get(fileKey) !== pass.lifetime ||
-      !queue.canMerge || queue.withdrawn.has(JSON.stringify([outputKey, segmentIndex]))) return [];
+    if (!queue || pass.map.sourceKey !== sourceKey || pass.map.fileIndex !== fileIndex ||
+      !pass.map.isCurrent() || this.#mergeCaptures.get(fileKey) !== pass.lifetime ||
+      !queue.canMerge || queue.withdrawn.has(JSON.stringify([outputKey, segmentIndex]))) return null;
     const interval = queue.projection.unresolvedIntervalOf(outputKey, segmentIndex);
     const reader = queue.readers.get(outputKey);
-    if (!interval || !reader) return [];
+    if (!interval || !reader) return null;
     const demand = pass.map.openingDemands.find(one => one.outputKey === outputKey &&
       one.from < interval.to && interval.from < one.to && one.consumerId === consumerId && one.generation === generation &&
       one.waitId === waitId && one.isCurrent() &&
       (one.actionId === actionId || (one.actionId === undefined && actionId === JSON.stringify([consumerId, generation, waitId]))));
-    if (!demand) return [];
+    if (!demand) return null;
     const active = queue.active?.outputKey === outputKey && queue.active.index === segmentIndex ? queue.active : null;
     const record = active?.record ??
-      this.#segmentRecordOf(reader.records, { index: segmentIndex, tracks: reader.choices }, reader.facts);
-    if (!record.reading) return [];
+      this.#segmentRecordOf(reader.records, { index: segmentIndex, tracks: reader.choices }, reader.facts, false);
+    if (!record.reading) return null;
     // The turn may already have pinned its range array, or begun a read
     // whose result is not yet known. Do not price it from a newer cache fact.
     const known = active?.reading ? null : (active?.known ?? this.#knownRangesOf(record));
     const { pieceLength } = queue;
     if (known ? known.ranges.length === 0 || (record.ranges === known.ranges && record.pieceLength === pieceLength)
-      : queue.waiting.has(outputKey)) return [];
+      : queue.waiting.has(outputKey)) return null;
     const openingId = demand.actionId ?? JSON.stringify([consumerId, generation, waitId]);
-    const unit = "input-ranges";
     const capture = known && pass.lifetime.samples.get(known.ranges)?.get(pieceLength);
     const ageMs = capture ? this.#clock() - capture.completedAt : null;
-    return [{
-      id: `P4.1/${JSON.stringify([sourceKey, fileIndex, outputKey, segmentIndex])}`,
-      actionId: openingId,
-      observation: { sourceKey, fileIndex, outputKey, segmentIndex, pass: pass.id, revision: pass.map.revision,
-        pieceLength, sourceLifetime: pass.lifetime.id, clockEpoch: performance.timeOrigin },
-      kind: "work", state: "pending",
-      remainingWork: { amount: known?.ranges.length ?? null, unit },
-      service: capture && Number.isFinite(ageMs) && ageMs >= 0 ? {
-        key: "proxy-main-thread",
-        unit, rate: capture.rate,
-        capture: { ...capture, ageMs }
-      } : null
-    }];
+    const work = rangeMergeWork({ sourceKey, fileIndex, outputKey, segmentIndex, actionId: openingId },
+      { sourceKey, fileIndex, outputKey, segmentIndex, pass: pass.id, revision: pass.map.revision,
+        pieceLength, sourceLifetime: pass.lifetime.id, clockEpoch: performance.timeOrigin }, known?.ranges.length ?? null);
+    work.service = compatibleMergeService(work, capture, ageMs);
+    return work;
   }
 
   /** One output's segments, by index. */
@@ -177,14 +229,17 @@ export class PlaybackResolution {
     return records;
   }
 
-  #choicesKeyOf(choices) {
+  #choicesKeyOf(choices, keep = true) {
     let key = this.#choicesKeys.get(choices);
-    if (key === undefined) this.#choicesKeys.set(choices, key = choices.map(choice => `${choice.type}/${choice.index}/${choice.mode}`).join(","));
+    if (key === undefined) {
+      key = choices.map(choice => `${choice.type}/${choice.index}/${choice.mode}`).join(",");
+      if (keep) this.#choicesKeys.set(choices, key);
+    }
     return key;
   }
 
-  #segmentRecordOf(records, demand, { timeline, trackList, shift, map }) {
-    const choicesKey = this.#choicesKeyOf(demand.tracks);
+  #segmentRecordOf(records, demand, { timeline, trackList, shift, map }, keepChoicesKey = true) {
+    const choicesKey = this.#choicesKeyOf(demand.tracks, keepChoicesKey);
     const kept = records.get(demand.index);
     if (kept && kept.timeline === timeline && kept.trackList === trackList && kept.shift === shift && kept.choicesKey === choicesKey) return kept;
     const sourceInterval = timeline.sourceInterval(demand.index, demand.index, shift);
@@ -432,19 +487,23 @@ export class PlaybackResolution {
             const startedAt = this.#clock();
             record.joined = joinedWithinPieces(ranges, pieceLength);
             const completedAt = this.#clock();
-            const rate = ranges.length / ((completedAt - startedAt) / 1000);
+            const rate = ranges.length * 1000 / (completedAt - startedAt);
             if (canMerge && Number.isSafeInteger(map.revision) && ranges.length > 0 &&
-              completedAt > startedAt && Number.isFinite(rate) && map.isCurrent() &&
+              Number.isFinite(startedAt) && Number.isFinite(completedAt) && completedAt > startedAt &&
+              Number.isFinite(rate) && rate > 0 && map.isCurrent() &&
               this.#mergeCaptures.get(fileKey) === pass.lifetime) {
               const actionIds = [...new Set(openings.filter(opening => opening.isCurrent()).map(opening =>
                 opening.actionId ?? JSON.stringify([opening.consumerId, opening.generation, opening.waitId])))];
               let byPieceLength = pass.lifetime.samples.get(ranges);
               if (!byPieceLength) pass.lifetime.samples.set(ranges, byPieceLength = new Map());
-              byPieceLength.set(pieceLength, { owner: "proxy-playback-resolution", clock: "performance",
-                clockEpoch: performance.timeOrigin, startedAt, completedAt, rate, validity: "valid",
+              const operation = { clockEpoch: performance.timeOrigin, sourceKey: map.sourceKey, fileIndex: map.fileIndex,
+                outputKey: zone.outputKey, segmentIndex: zone.index, pass: pass.id, revision: map.revision,
+                pieceLength, sourceLifetime: pass.lifetime.id };
+              const operationId = mergeOperationId(operation);
+              byPieceLength.set(pieceLength, { ...operation, operationId, id: JSON.stringify([operationId, startedAt, completedAt]),
+                owner: "proxy-playback-resolution", clock: "performance", startedAt, completedAt, rate, validity: "valid",
                 relation: "prior-compatible-merge", actionId: actionIds.length === 1 ? actionIds[0] : null, actionIds,
-                sourceKey: map.sourceKey, fileIndex: map.fileIndex, outputKey: zone.outputKey, segmentIndex: zone.index,
-                pass: pass.id, revision: map.revision, pieceLength, sourceLifetime: pass.lifetime.id, inputRangeCount: ranges.length });
+                inputRangeCount: ranges.length });
             }
             record.ranges = ranges;
             record.pieceLength = pieceLength;

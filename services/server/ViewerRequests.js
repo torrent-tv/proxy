@@ -1617,10 +1617,10 @@ export class ViewerRequests {
     ]) : null;
     const browserEvidenceKey = browserServiceFingerprint(tracks);
     const browserEvidenceChanged = measurement.browserEvidenceKey !== browserEvidenceKey;
-    const openingWorkObservations = openingWork.map(({ id, actionId, observation }) => ({ id, actionId, ...observation }));
+    const openingWorkObservations = openingWork.map(({ id, actionId, operationId, observation }) => ({ id, actionId, operationId, ...observation }));
     // Sample age alone passes without a change of the pending work or its service.
     const openingWorkKey = JSON.stringify([openingWorkObservations, openingWork.map(({ remainingWork, service }) =>
-      [remainingWork, service?.key, service?.rate, service?.capture?.completedAt]), startupWork.reason]);
+      [remainingWork, service?.key, service?.rateKey, service?.rate, service?.capture?.id, service?.capture?.completedAt]), startupWork.reason]);
     // A changed demand is new evidence for the same reason, as a changed browser sample is.
     const requestDemandKey = requestDemandFingerprint(input.requestDemand, forecast.demand);
     // The sources priced by the file's density, from a fresh answer only: a kept answer has no `tail` and would
@@ -1720,20 +1720,12 @@ export class ViewerRequests {
       const sourceKey = sourceId === null ? null : output?.file.sourceKey ?? null;
       const fileIndex = output ? sourceFileIndexesForOutput(output).find(index => `${sourceKey}:${index}` === sourceId) : undefined;
       const outputKey = output?.outputKey ?? null;
-      // Use the owner's identity when available; the required track index
-      // distinguishes unresolved output identities without inventing a key.
-      const identity = [sourceKey, fileIndex ?? null, outputKey, segmentIndex];
-      if (outputKey === null) identity.push(trackIndex);
-      const id = `P4.1/${JSON.stringify(identity)}`;
-      const work = sourceKey !== null && fileIndex !== undefined && outputKey !== null && segmentIndex !== null
-        ? this.#host.startupWorkOf?.({
-          consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex
-        }) : null;
-      const observed = work?.find(record => record.id === id && record.actionId === actionId);
-      records.push(observed ?? {
-        id, actionId, kind: "work", state: "pending",
-        remainingWork: { amount: null, unit: "input-ranges" }, service: null
+      const work = this.#host.startupWorkOf?.({
+        consumerId, generation, waitId, actionId, sourceKey, fileIndex: fileIndex ?? null,
+        outputKey, segmentIndex, trackIndex, includeUnknown: true
       });
+      const observed = work?.find(record => record.actionId === actionId);
+      if (observed) records.push(observed);
     }
     return records;
   }

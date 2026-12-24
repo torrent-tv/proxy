@@ -45,6 +45,7 @@ import { browserProcessingOf } from "./browser-processing.js";
 import { scheduleLink } from "./link-schedule.js";
 import { runningSetKey, scheduleResources } from "./resource-schedule.js";
 import { demandJobsOf, inReleaseOrder, jobCountsOf, LINK_ID, loaderFragmentOf, sizeOf } from "./request-demand.js";
+import { OPENING_ATOM_IDS, scheduleStartupWork } from "./startup-work.js";
 
 // Match the media element's allowance around a seek target. A fragment's
 // timestamps can extend slightly beyond its nominal playlist boundary.
@@ -276,9 +277,11 @@ function mergeCaptureSummary(previous, capture) {
  *   processing is measured ({@link ./browser-processing.js}): one rate for the
  *   page, over the fragments of every track together, and one queue for it.
  * @param {Array<{ at: number, value: number }>} input.linkReadings - Bits/s.
+ * @param {Array<{ trackIndex: number, segmentIndex: number | null, sourceId: string | null }> | null} openingRangeInputs
+ *   - Where to record missing source ranges of the first required pieces.
  * @returns {object}
  */
-export function predictPlaybackReadiness(input = {}) {
+function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   const now = Number.isFinite(input.now) ? input.now : Date.now();
   // WHAT IS BEHIND THE VIEWER IS NOT PLANNED AGAIN. The forecast runs on every
   // progress poll of a waiting viewer, and it converted every piece of the film
@@ -347,15 +350,43 @@ export function predictPlaybackReadiness(input = {}) {
   const sources = new Map((Array.isArray(input.sources) ? input.sources : [])
     .filter((source) => typeof source?.id === "string")
     .map((source) => [source.id, source]));
+  const requiredTracks = input.requiredAudio === true ? 2 : 1;
+  const coversEnd = tracks.length >= requiredTracks && duration > 0 &&
+    (measured ? compare(heldEnd, rescale(fromSeconds(duration), unit)) >= 0 : remaining <= buffered);
+  if (coversEnd) {
+    return result(true, 0, buffered, reserve, 0, "client-buffer-covers-end", 0);
+  }
+  const nearSegmentsOf = segmentsOf.map((segments) => segments.filter((segment) => isPiece(segment) &&
+    segment.endSeconds >= position - PLAYER_SEEK_TOLERANCE_SECONDS && segment.startSeconds < horizonEnd)
+    .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index));
+  const firstRequiredPieces = nearSegmentsOf.slice(0, requiredTracks).map(segments =>
+    segments.find(segment => segment.endSeconds > position));
+  const clientRangesOf = trackIndex => measuredRanges[trackIndex] ??
+    [{ start: at, end: add(at, measured ? nearest(fromSeconds(buffered), unit) :
+      rescale(fromSeconds(buffered), unit)), frame: zero }];
+  if (openingRangeInputs) {
+    // One unresolved input per required track and source. An absent output or
+    // timeline leaves the corresponding identity or index unknown; it must
+    // not hide the known pending work of the other track.
+    for (let trackIndex = 0; trackIndex < requiredTracks; trackIndex++) {
+      const track = tracks[trackIndex];
+      const piece = firstRequiredPieces[trackIndex];
+      if (piece && ((Array.isArray(track.readySegmentIndices) && track.readySegmentIndices.includes(piece.index)) ||
+          pieceHeld(piece, clientRangesOf(trackIndex), at, position))) continue;
+      const exactInputs = Array.isArray(piece?.sourceInputs) ? piece.sourceInputs : [];
+      const sourceIds = track?.sourceIds?.length ? new Set(track.sourceIds) : [null];
+      for (const sourceId of sourceIds) {
+        if (sources.get(sourceId)?.complete !== true && inputRangesOf(exactInputs, sourceId) === null) {
+          openingRangeInputs.push({ trackIndex, segmentIndex: piece?.index ?? null, sourceId });
+        }
+      }
+    }
+  }
   if (!(duration > 0) || tracks.length === 0) {
     return result(false, null, buffered, reserve, null, "incomplete-state", 0);
   }
-  const requiredTracks = input.requiredAudio === true ? 2 : 1;
   if (tracks.length < requiredTracks) {
     return result(false, null, buffered, reserve, null, "separate-audio-not-observed", 0);
-  }
-  if (measured ? compare(heldEnd, rescale(fromSeconds(duration), unit)) >= 0 : remaining <= buffered) {
-    return result(true, 0, buffered, reserve, 0, "client-buffer-covers-end", 0);
   }
   if (tracks.some((track) => !Array.isArray(track.segments) || track.segments.length === 0)) {
     return result(false, null, buffered, reserve, null, "timeline-unavailable", 0);
@@ -375,9 +406,7 @@ export function predictPlaybackReadiness(input = {}) {
 
   const trackState = tracks.map((track, trackIndex) => ({
     track,
-    clientRanges: measuredRanges[trackIndex] ??
-      [{ start: at, end: add(at, measured ? nearest(fromSeconds(buffered), unit) :
-        rescale(fromSeconds(buffered), unit)), frame: zero }],
+    clientRanges: clientRangesOf(trackIndex),
     ready: new Set(Array.isArray(track.readySegmentIndices) ? track.readySegmentIndices : []),
     // Film made over active processing time, summed over the readings retained.
     // Point-only legacy readings retain their equal-work harmonic summary.
@@ -387,10 +416,7 @@ export function predictPlaybackReadiness(input = {}) {
     curve: rateCurve(track.readings, now, "piece"),
     bitsPerMediaSecond: averageBitsPerMediaSecond(track, track.segments,
       new Set(Array.isArray(track.readySegmentIndices) ? track.readySegmentIndices : [])),
-    segments: segmentsOf[trackIndex]
-      .filter((segment) => isPiece(segment) &&
-        segment.endSeconds >= position - PLAYER_SEEK_TOLERANCE_SECONDS && segment.startSeconds < horizonEnd)
-      .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index),
+    segments: nearSegmentsOf[trackIndex],
     // The pieces after the near window, as the playlist cuts them, and the
     // offset the page's player placed them by.
     tail: [],
@@ -406,10 +432,7 @@ export function predictPlaybackReadiness(input = {}) {
     browser: measuredProcessing(browserProcessingOf(track.fragmentService ?? null, track.browserAppends ?? null),
       pageProcessing)
   }));
-  const missingFirstGeometry = trackState.slice(0, requiredTracks).some(({ segments }) => {
-    const first = segments.find(segment => segment.endSeconds > position);
-    return first && first.ranges.length === 0;
-  });
+  const missingFirstGeometry = firstRequiredPieces.some(piece => piece && piece.ranges.length === 0);
   if (missingFirstGeometry) {
     return result(false, null, buffered, reserve, null, "first-required-media-ranges-unavailable", 0);
   }
@@ -966,7 +989,7 @@ export function predictPlaybackReadiness(input = {}) {
     // track has no usable sample, so the fragment's completion is unknown.
     const unmeasuredProcessing = Number.isFinite(state.browser.secondsPerByte) ? {}
       : { browserProcessingReason: state.browser.reason };
-    const first = state.segments.find(segment => segment.endSeconds > position);
+    const first = firstRequiredPieces[trackIndex];
     if (!first) return { track: state.track.id ?? trackIndex, segment: null, alreadyBuffered: true,
       sourceArrivalSeconds: 0, runAdmissionSeconds: null, runOpenSeconds: 0, productionStartSeconds: 0,
       productionCompleteSeconds: 0, deliveryCompleteSeconds: 0, browserLoadToParseSeconds: 0,
@@ -1347,6 +1370,32 @@ function measuredProcessing(own, page) {
   return Number.isFinite(own.secondsPerByte) && Number.isFinite(page.secondsPerByte)
     ? { secondsPerByte: page.secondsPerByte, fragments: own.fragments }
     : { reason: own.reason ?? page.reason };
+}
+
+/**
+ * Combine the existing media-service calculation with the explicitly supplied
+ * atomic opening work. Opening work is diagnostic until its owners provide
+ * complete current work records; it never turns a missing atom into zero or a
+ * displayed first-frame ETA.
+ *
+ * @param {object} input
+ * @returns {object}
+ */
+export function predictPlaybackReadiness(input = {}) {
+  const readiness = predictPlaybackContinuity(input);
+  return { ...readiness, startupWork: forecastOpeningWork(input.startupWork) };
+}
+
+/** The continuity answer and the source ranges still needed by its first pieces. */
+export function forecastPlaybackContinuity(input) {
+  const openingRangeInputs = [];
+  const readiness = predictPlaybackContinuity(input, openingRangeInputs);
+  return { ...readiness, openingRangeInputs };
+}
+
+/** Schedule opening work independently of a new or kept continuity result. */
+export function forecastOpeningWork(records) {
+  return scheduleStartupWork(records, { expectedAtomIds: OPENING_ATOM_IDS });
 }
 
 /** A playlist piece with an index and a positive span in seconds. */

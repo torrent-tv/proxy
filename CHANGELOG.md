@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.68
+
+### Patch Changes
+
+- The proxy records work it can measure while preparing a video to play and leaves the total opening time unknown when required measurements are missing.
+
 ## 2.108.67
 
 ### Patch Changes

@@ -107,6 +107,7 @@ export class PriorityOrchestrator {
    * they merely hold a record on. @type {(session: object, viewer: object) => boolean} */
   #watchedBy;
   #urgentReadyFor;
+  #openingFor;
 
   /**
    * Who watches an output is this component's own registry, handed in as the
@@ -126,7 +127,7 @@ export class PriorityOrchestrator {
    *   this layer does not know; absent, every registered viewer counts, and then
    *   the per-output map says the same as the per-file one.
    */
-  constructor({ publish, viewers, allowanceFor, watchedBy, urgentReadyFor }) {
+  constructor({ publish, viewers, allowanceFor, watchedBy, urgentReadyFor, openingFor = () => null }) {
     if (typeof viewers?.forOutput !== "function") {
       throw new TypeError("PriorityOrchestrator needs the viewer registry");
     }
@@ -135,6 +136,7 @@ export class PriorityOrchestrator {
     this.#allowanceFor = typeof allowanceFor === "function" ? allowanceFor : () => 0;
     this.#watchedBy = typeof watchedBy === "function" ? watchedBy : () => true;
     this.#urgentReadyFor = typeof urgentReadyFor === "function" ? urgentReadyFor : () => false;
+    this.#openingFor = openingFor;
   }
 
   /** Apply the viewer's same pause attenuation to related source preparation. */
@@ -194,7 +196,7 @@ export class PriorityOrchestrator {
    * @returns {import("./PriorityMap.js").PriorityMap} One number per second of
    *   film, merged over everyone watching it.
    */
-  build({ sourceKey, fileIndex, durationSeconds, allowanceSeconds, viewers, demandKey = null }) {
+  build({ sourceKey, fileIndex, durationSeconds, allowanceSeconds, viewers, demandKey = null, openingDemands = [] }) {
     const key = `${sourceKey}:${fileIndex}`;
     // The same map and the same demands publish nothing new: neither is built
     // again (`mapInputsOf`).
@@ -220,7 +222,7 @@ export class PriorityOrchestrator {
       // same statement with nothing in it, and it has to name the file it is
       // about.
       this.#last.set(key, { shape, sourceKey, fileIndex, durationSeconds });
-      this.#publish({ sourceKey, fileIndex, durationSeconds, zones });
+      this.#publish({ sourceKey, fileIndex, durationSeconds, zones, ...(openingDemands.length ? { openingDemands } : {}) });
     }
     return map;
   }
@@ -288,7 +290,8 @@ export class PriorityOrchestrator {
               durationSeconds,
               allowanceSeconds,
               viewers: [],
-              demandKey: []
+              demandKey: [],
+              openingDemands: []
             };
             byFile.set(fileKey, held);
           }
@@ -311,9 +314,10 @@ export class PriorityOrchestrator {
           if (!viewer.isPresent()) {
             continue;
           }
+          const watched = this.#watchedBy(session, viewer);
           const demand = [session.outputKey, viewer.id, viewer.audio?.trackIndex,
             viewer.audio?.transcode, viewer.activeVariantId, viewer.warmingVariantId,
-            viewer.warmingAudioId, this.#watchedBy(session, viewer)];
+            viewer.warmingAudioId, watched];
           const stated = {
             id: viewer.id,
             atSeconds: viewer.positionSeconds(now) ?? 0,
@@ -331,11 +335,21 @@ export class PriorityOrchestrator {
               ? viewer.wantsFilmNow()
               : viewer.playing === true || viewer.waiting === true)
           };
+          const opening = watched && stated.playing ? this.#openingFor(session, viewer) : null;
+          if (opening) demand.push(opening.openingId);
+          const openingDemand = opening ? {
+            consumerId: viewer.id, generation: opening.generation, waitId: opening.waitId, actionId: opening.openingId,
+            outputKey: session.outputKey, from: Math.floor(stated.atSeconds), to: durationSeconds,
+            isCurrent: () => viewer.pausedAt == null && viewer.wantsFilmNow() &&
+              this.#viewers.forOutput(session).get(viewer.id) === viewer &&
+              this.#watchedBy(session, viewer) && this.#openingFor(session, viewer) === opening
+          } : null;
           for (const held of helds) {
             held.demandKey.push(demand);
             held.viewers.push(stated);
+            if (openingDemand) held.openingDemands.push(openingDemand);
           }
-          if (this.#watchedBy(session, viewer)) {
+          if (watched) {
             mine.viewers.push(stated);
           }
         }

@@ -67,7 +67,12 @@ const copyVideo = [{ type: "video", index: 0, mode: "copy" }];
 function rig(options = {}) {
   const { boundaries = [0, 4, 8, 12], pieceLength = 16, shift = 2, container = packetContainer(), turns = () => async () => {} } = options;
   const outputs = options.outputs ?? [{ source: "src", name: "out-a", choices: copyVideo }];
-  const state = { current: true, wall: 1_000_000, tick: 1000, step: 10, pieceLength };
+  const state = { current: true, wall: 1_000_000, tick: 1000, pieceLength };
+  // Model elapsed work, rather than charging time for reading the clock.
+  // Each fake file setup, output enumeration, yield and newly registered
+  // range set costs 10 ms. File setup precedes the measured pass; output
+  // enumeration occurs inside every pass, including cache-only passes.
+  const spend = () => { state.tick += 10; };
   const timeline = new Timeline({ boundaries, cutGrid: "keyframe" });
   const played = outputs.map(output => ({ sourceKey: output.source, outputKey: `${output.source}:${output.name}`, timeline,
     choices: output.choices, revision: 0, sizes: () => new Map(), encodeSpeed: output.encodeSpeed, linkMbps: null, target: null }));
@@ -88,6 +93,7 @@ function rig(options = {}) {
   const resolution = new PlaybackResolution({
     paramsFor: async request => {
       log.requests.push(request);
+      if (!request.packetInterval) spend();
       return hooks.paramsFor ? hooks.paramsFor(request) : { ...request };
     },
     sourceRanges: new SegmentSourceRanges({ orchestrator }),
@@ -96,19 +102,23 @@ function rig(options = {}) {
       return segmentReading(...args);
     },
     playedOutputsOf: (sourceKey, fileIndex) => {
+      spend();
       log.playedAsked.push([sourceKey, fileIndex]);
       // As the output graph states it: a new `choices` array on every call, the same `timeline`.
       return played.filter(entry => entry.sourceKey === sourceKey).map(({ sourceKey: _, ...entry }) =>
         ({ ...entry, choices: entry.choices.map(choice => ({ ...choice })) }));
     },
     pieceLengthOf: () => state.pieceLength,
-    noteSegmentInput: (...args) => { log.noted.push(args); hooks.noted?.(); },
+    noteSegmentInput: (...args) => { spend(); log.noted.push(args); hooks.noted?.(); },
     refresh: (...args) => { log.refreshed.push(args); return hooks.refresh(...args); },
     observeWait: (sourceKey, event, fields) => log.events.push({ sourceKey, event, fields }),
     logger: { info: line => log.lines.push(line), warn: line => log.warnings.push(line), error() {} },
     now: () => state.wall,
-    clock: () => { const at = state.tick; state.tick += state.step; return at; },
-    turns
+    clock: () => state.tick,
+    turns: () => {
+      const turn = turns();
+      return async () => { spend(); await turn(); };
+    }
   });
   const zones = [{ from: 0, to: boundaries.at(-1), priority: 100, urgent: true, deadlineAt: 10_000 }];
   const map = (overrides = {}) => ({ sourceKey: "src", fileIndex: 0, zones, isCurrent: () => state.current,
@@ -540,11 +550,11 @@ test("a resolved zone writes a begin and an end with the fields of the wait-trac
   r.state.tick = 5000;
   await r.resolution.resolve(r.map());
   assert.deepEqual(r.events.slice(0, 2).map(event => [event.sourceKey, event.event]), [["src", "process"], ["src", "process"]]);
-  const resolutionId = "0:src:out-a:0:5000.000";
+  const resolutionId = "0:src:out-a:0:5010.000";
   assert.deepEqual(r.begins()[0], { process: "P4.1", phase: "begin", resolutionId, sourceId: "src:0", fileIndex: 0,
     outputKey: "src:out-a", segment: 0, priority: 100, deadlineAt: 10_000 });
   assert.deepEqual(r.ends()[0], { process: "P4.1", phase: "end", resolutionId, sourceId: "src:0", fileIndex: 0,
-    outputKey: "src:out-a", segment: 0, priority: 100, startedAt: 5010, endedAt: 5020, durationMs: 10,
+    outputKey: "src:out-a", segment: 0, priority: 100, startedAt: 5030, endedAt: 5040, durationMs: 10,
     outcome: "resolved", method: "packet-index", trackCount: 1, rangeCount: 2, rangeBytes: 200,
     trackIds: [1], sourceInterval: { from: 2, to: 6 } });
   assert.deepEqual(r.events.slice(0, 2).map(event => event.fields.phase), ["begin", "end"], "each zone is begun and ended before the next");
@@ -555,9 +565,9 @@ test("a zone is identified by the pass's start, its file, output and segment", a
   r.state.tick = 1234.5;
   await r.resolution.resolve(r.map());
   const third = r.begins().find(fields => fields.segment === 3);
-  assert.equal(third.resolutionId, "0:src:out-a:3:1234.500");
+  assert.equal(third.resolutionId, "0:src:out-a:3:1244.500");
   assert.equal(third.sourceId, "src:0");
-  assert.equal(r.ends().find(fields => fields.segment === 3).resolutionId, "0:src:out-a:3:1234.500");
+  assert.equal(r.ends().find(fields => fields.segment === 3).resolutionId, "0:src:out-a:3:1244.500");
 });
 
 test("an error ends its zone as an error and the pass rejects with it", async () => {

@@ -15,23 +15,31 @@ import { readFileSync } from "node:fs";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
+import { PriorityOrchestrator } from "../../services/viewer/PriorityOrchestrator.js";
+import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
+import { PlaybackResolution } from "../../services/torrent/PlaybackResolution.js";
+import { segmentReading } from "../../services/media/segment-reading.js";
+import { logger } from "../../utils/logger.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 
 /** A session shaped like a live one, registered on the manager; nothing of it is on disk. */
-function fakeSession(manager, { id = SESSION_ID, outputKey = "parity:fmt=fmp4:grid=kf@0:video-only:v=0/copy" } = {}) {
-  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "video.mkv", length: 100_000_000 })
+function fakeSession(manager, { id = SESSION_ID, outputKey = "parity:fmt=fmp4:grid=kf@0:video-only:v=0/copy",
+  audioOnly = false, audioSeparate = false, sourceFileIndex = 0, encodeHeight = 0 } = {}) {
+  const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: sourceFileIndex, name: "video.mkv", length: 100_000_000 })
     .learn({ width: 1920, height: 1080, durationSeconds: 40, bitrateKbps: 20_000 });
   return outputOn(manager, {
     id,
     key: outputKey,
-    spec: outputSpec({ cutGrid: "keyframe", audioSeparate: false }),
+    spec: outputSpec({ sourceKey: file.sourceKey, fileIndex: sourceFileIndex, cutGrid: "keyframe", audioSeparate,
+      audioOnly, transcodeVideo: encodeHeight > 0, height: encodeHeight }),
     dirPath: path.join(os.tmpdir(), "viewer-forecast-parity-unused"),
     file,
     timeline: new Timeline({ boundaries: Array.from({ length: 11 }, (_, index) => index * 4), cutGrid: "keyframe" }),
     segmentFormat: fmp4Format,
-    output: new Output({ encodeWidth: 0, encodeHeight: 0, outputFps: 24, softwarePreset: null, applyTonemap: false }),
-    transcodeVideo: false,
+    output: new Output({ encodeWidth: 0, encodeHeight, outputFps: 24, softwarePreset: null, applyTonemap: false }),
+    audioOnly,
+    transcodeVideo: encodeHeight > 0,
     transcodeAudio: true,
     audioTrackIndex: 0,
     audioSourceTrackIndex: 0,
@@ -327,4 +335,357 @@ test("a seek that happens during the initial rate lookup cancels the progress re
   resolveRate(5);
 
   assert.deepEqual(await pending, { superseded: true }, "a pre-seek request cannot be restamped with the new generation");
+});
+
+const MERGE_CLOCK_STEP_MS = 10;
+// The waiting route uses the same backstop as the neighboring opening tests.
+const PROGRESS_BOUND_MS = 10_000;
+
+function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = true,
+  actualDemand = false, separateAudio = false, audioGeometryKnown = true } = {}) {
+  const { manager, cleanup } = managerWithOwnStore({ planless: true, ffmpegBin: null });
+  t.after(cleanup);
+  const session = fakeSession(manager, { audioSeparate: separateAudio, encodeHeight: actualDemand ? 720 : 0 });
+  const primer = actualDemand ? fakeSession(manager, {
+    id: "ddddddddeeeeffff", outputKey: "opening-primer", encodeHeight: 480, audioSeparate: separateAudio
+  }) : null;
+  const audio = separateAudio ? fakeSession(manager, {
+    id: "1111111122223333", outputKey: "opening-soundtrack", audioOnly: true, sourceFileIndex: 1
+  }) : null;
+  if (audio) {
+    if (!audioGeometryKnown) audio.timeline = null;
+    t.mock.method(manager.renditions, "servesAudioSeparately", output => output === session);
+    t.mock.method(manager.renditions, "playbackAudioOutputFor", () => audio);
+  }
+  const { sourceKey, fileIndex } = session.file;
+  const { timeline } = session;
+  const generation = 0;
+  const waitId = `${sourceKey}:${fileIndex}:${generation}`;
+  const rawRanges = [[100, 109], [140, 149]];
+  const rangeInputs = new Map([
+    [String(timeline.publishedStartOf(0)), { ranges: actualDemand ? [[0, 9]] : rawRanges, method: "source-range-cache" }],
+    [String(timeline.publishedStartOf(1)),
+      secondRangesKnown ? { ranges: compatibleRanges ? rawRanges : rawRanges.map(range => [...range]), method: "source-range-cache" } : null]
+  ]);
+  const trackList = [{ type: "video", trackNumber: 1, declaredIndex: 0 }];
+  const turns = [];
+  const registered = [];
+  const sourceInputs = new Map();
+  const reads = [];
+  const readiness = [];
+  let tick = 0;
+  let duringTurn;
+  let playedOutput = session;
+  let pieceLength = 16;
+  const resolution = new PlaybackResolution({
+    paramsFor: async request => request,
+    sourceRanges: {
+      tracksOf: async () => ({ kind: "result", trackList }),
+      shiftOf: async () => ({ kind: "result", shift: 0 }),
+      navigable: async () => ({ kind: "result", value: false }),
+      keyOf: (_source, _file, interval) => String(interval.from),
+      cached: key => rangeInputs.get(key),
+      resolve: async ({ rangesKey }) => {
+        reads.push(rangesKey);
+        return { kind: "needs-source" };
+      }
+    },
+    segmentReading,
+    playedOutputsOf: () => [{
+      outputKey: playedOutput.outputKey, timeline, choices: [{ type: "video", index: 0, mode: actualDemand ? "transcode" : "copy" }], revision: 0,
+      sizes: () => new Map()
+    }],
+    pieceLengthOf: () => pieceLength,
+    noteSegmentInput: (source, file, output, index, ranges) => {
+      registered.push(index);
+      sourceInputs.set(JSON.stringify([output, index]), [{ sourceId: `${source}:${file}`,
+        ranges: ranges.map(([start, end]) => ({ start, end: end + 1 })) }]);
+    },
+    refresh: async () => {},
+    observeWait: () => {},
+    log: () => {},
+    warn: () => {},
+    clock: () => {
+      const reading = tick;
+      tick += MERGE_CLOCK_STEP_MS;
+      return reading;
+    },
+    turns: () => async () => {
+      turns.push([...registered]);
+      await duringTurn?.(turns.length);
+    }
+  });
+  manager.startupWorkOf = request => resolution.startupWorkOf?.(request);
+  manager.sourceInputsFor = (output, index) => sourceInputs.get(JSON.stringify([output.outputKey, index])) ?? null;
+  manager.getSourceStats = async () => ({
+    fileAvailable: false, fileOffset: 0, fileLength: session.file.length, pieceLength: 16
+  });
+  const readinessPrefix = `playback readiness ${session.id} consumer=`;
+  t.mock.method(logger, "info", line => {
+    if (typeof line !== "string" || !line.startsWith(readinessPrefix)) return;
+    const jsonAt = line.indexOf(" {", readinessPrefix.length);
+    readiness.push({ consumer: line.slice(readinessPrefix.length, jsonAt), value: JSON.parse(line.slice(jsonAt + 1)) });
+  });
+  function recordWait(consumerId, watched = session) {
+    const viewerToken = manager.viewers.get(consumerId);
+    manager.viewerRequests.noteWaitFileSnapshot({
+      consumerId, generation, sourceKey, fileIndex, fileName: watched.file.name, fileLength: watched.file.length, viewerToken
+    });
+    return manager.viewerPlaybackState.getWait(viewerToken, waitId);
+  }
+  function opening(consumerId, neededIndex, watched = session) {
+    // Place the waiting viewer inside the required segment rather than on its cut.
+    const positionSeconds = (timeline.publishedStartOf(neededIndex) + timeline.publishedStartOf(neededIndex + 1)) / 2;
+    manager.viewers.selectsFile(consumerId, sourceKey, fileIndex, Date.now(), { positionSeconds, wantsToPlay: true });
+    const viewer = manager.viewers.of(watched, consumerId);
+    const wait = recordWait(consumerId, watched);
+    return {
+      consumerId, generation, waitId, outputKey: watched.outputKey, actionId: wait.openingId,
+      from: timeline.publishedStartOf(0), to: timeline.publishedStartOf(2),
+      isCurrent: () => manager.viewerPlaybackState.getWait(viewer, waitId) === wait,
+      replaceWait() {
+        manager.viewerPlaybackState.deleteWait(viewer, waitId);
+        recordWait(consumerId);
+      }
+    };
+  }
+  async function progress(consumer) {
+    let body;
+    const reply = {
+      code() { return this; },
+      type() { return this; },
+      send(value) { body = typeof value === "string" ? JSON.parse(value) : value; }
+    };
+    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query: { consumer, generation } },
+      reply, manager);
+    const forecast = body?.playbackReadiness;
+    assert.ok(forecast, "a waiting viewer receives playback readiness through progress");
+    assert.equal(forecast.delaySeconds, null, "there is no kept numeric delay that can answer the next request");
+    return forecast;
+  }
+  function loggedWork(consumer) {
+    const work = readiness.findLast(line => line.consumer === consumer)?.value.startupWork;
+    assert.ok(work, "the readiness calculation reports opening work");
+    return work;
+  }
+  function run(map, onTurn) {
+    duringTurn = onTurn;
+    return resolution.resolve(map);
+  }
+  function map(openingDemands, { revision = 1, isCurrent = () => true } = {}) {
+    return {
+      sourceKey, fileIndex, revision, isCurrent, openingDemands,
+      zones: [{ from: timeline.publishedStartOf(0), to: timeline.publishedStartOf(2),
+        priority: 100, urgent: true, deadlineAt: Date.now() }]
+    };
+  }
+  const maps = new DownloadMaps({ publish: () => {}, resolvePlayback: map => resolution.resolve(map) });
+  let publication;
+  let published;
+  const priorities = new PriorityOrchestrator({
+    viewers: manager.viewers,
+    allowanceFor: () => 8,
+    openingFor: (output, viewer) => manager.viewerPlaybackState.openingFor(viewer, output.file),
+    publish: map => { published = map; publication = maps.playback(map); }
+  });
+  async function publish(output, onTurn) {
+    playedOutput = output;
+    duringTurn = onTurn;
+    publication = null;
+    priorities.publishFor({ sessionGroups: [[output]] });
+    assert.ok(publication, "a real demand change publishes a download map");
+    await publication;
+    return published;
+  }
+  return { opening, map, run, progress, loggedWork, readiness, turns, registered, reads,
+    session, primer, audio, publish, forget: () => { resolution.forget(sourceKey); sourceInputs.clear(); }, setPieceLength: length => { pieceLength = length; } };
+}
+
+function rangeWork(work) {
+  return work.atoms.find(atom => atom.id.split("/", 1)[0] === "P4.1");
+}
+
+test("progress prices a real opening using a measured merge of the same raw range list in a distinct output", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true, separateAudio: true });
+  const prior = rig.opening("primer", 1, rig.primer);
+  const first = await rig.publish(rig.primer);
+  assert.ok(first.openingDemands.length > 0, "the owner supplies the previous action's opening demand");
+  assert.ok(first.openingDemands.every(demand => demand.from >= 4), "the previous segment is not opening demand");
+  const viewer = rig.opening("viewer", 1);
+  let pendingLineAt = -1;
+  await rig.publish(rig.session, async () => {
+    await rig.progress(viewer.consumerId);
+    const work = rig.loggedWork(viewer.consumerId);
+    const atom = work.atoms.find(one => one.id.includes(rig.session.outputKey) && one.state === "scheduled");
+    if (!atom) return;
+    pendingLineAt = rig.readiness.findLastIndex(line => line.consumer === viewer.consumerId);
+    assert.equal(atom.actionId, viewer.actionId, "the current opening remains the pending work's identity");
+    assert.equal(atom.remainingWork.amount, 2, "the merge holds the same two raw ranges");
+    assert.equal(atom.finishSeconds - atom.startsAt, MERGE_CLOCK_STEP_MS / 1000);
+    assert.notEqual(atom.serviceCapture.actionId, viewer.actionId, "the measurement does not masquerade as the pending action");
+    assert.ok(JSON.stringify(atom.serviceCapture).includes(rig.primer.outputKey), "the earlier measured output remains identifiable");
+    assert.ok(JSON.stringify(atom.serviceCapture).includes(prior.consumerId), "the original opening remains identifiable");
+    const sound = work.atoms.find(one => one.id.includes(rig.audio.outputKey));
+    assert.ok(sound, "the independent required soundtrack's missing observation is explicit");
+    assert.equal(sound.finishSeconds, null);
+    assert.ok(work.unknownAtoms.includes(sound.id));
+    assert.equal(work.finishSeconds, null);
+    assert.ok(work.unknownAtoms.includes("A2.4.3"));
+  });
+  assert.ok(pendingLineAt >= 0, "the actual PriorityOrchestrator and DownloadMaps path exposes priced opening work");
+  // A later zone in the same pass can already report the withdrawal. Compare
+  // with the observed pending line, not with the end of the entire pass.
+  await rig.progress(viewer.consumerId);
+  const finalLineAt = rig.readiness.findLastIndex(line => line.consumer === viewer.consumerId);
+  assert.ok(finalLineAt > pendingLineAt, "withdrawing the pending merge produces a new readiness log");
+  assert.ok(!rig.loggedWork(viewer.consumerId).atoms.some(one => one.state === "scheduled" &&
+    one.id.includes(rig.session.outputKey)));
+});
+
+test("a required soundtrack without a timeline remains unknown without inventing a segment", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true, separateAudio: true, audioGeometryKnown: false });
+  rig.opening("primer", 1, rig.primer);
+  await rig.publish(rig.primer);
+  const viewer = rig.opening("viewer", 1);
+  let observed = false;
+  await rig.publish(rig.session, async () => {
+    await rig.progress(viewer.consumerId);
+    const work = rig.loggedWork(viewer.consumerId);
+    if (!work.atoms.some(one => one.id.includes(rig.session.outputKey) && one.state === "scheduled")) return;
+    observed = true;
+    const audio = work.atoms.find(one => one.id.includes(rig.audio.outputKey));
+    assert.ok(audio, "the unknown track is explicitly represented");
+    assert.equal(audio.finishSeconds, null);
+    assert.ok(work.unknownAtoms.includes(audio.id));
+    const identity = JSON.parse(audio.id.slice(audio.id.indexOf("/") + 1));
+    assert.ok(identity.at(-1) == null, "no segment index is manufactured for the missing timeline");
+  });
+  assert.equal(observed, true);
+});
+
+test("progress cannot price a merge with a distinct but equal raw array", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { compatibleRanges: false });
+  const viewer = rig.opening("viewer", 1);
+  await rig.run(rig.map([viewer]), async turn => {
+    if (turn !== 2) return;
+    await rig.progress(viewer.consumerId);
+    assert.equal(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "unknown-service");
+  });
+});
+
+test("a previous merge cannot supply service after the source lifetime ends", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true });
+  rig.opening("primer", 1, rig.primer);
+  await rig.publish(rig.primer);
+  rig.forget();
+  const viewer = rig.opening("viewer", 1);
+  let observed = false;
+  await rig.publish(rig.session, async () => {
+    await rig.progress(viewer.consumerId);
+    const atom = rangeWork(rig.loggedWork(viewer.consumerId));
+    if (atom?.state !== "unknown-service") return;
+    observed = true;
+  });
+  assert.equal(observed, true);
+});
+
+test("a previous merge cannot supply service at a different piece length", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true });
+  rig.opening("primer", 1, rig.primer);
+  await rig.publish(rig.primer);
+  rig.setPieceLength(32);
+  const viewer = rig.opening("viewer", 1);
+  let observed = false;
+  await rig.publish(rig.session, async () => {
+    await rig.progress(viewer.consumerId);
+    const atom = rangeWork(rig.loggedWork(viewer.consumerId));
+    if (atom?.state !== "unknown-service") return;
+    observed = true;
+  });
+  assert.equal(observed, true);
+});
+
+test("progress knows the first merge's work but has no completed merge for its service", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t);
+  const viewer = rig.opening("viewer", 0);
+  await rig.run(rig.map([viewer]), async turn => {
+    if (turn !== 1) return;
+    await rig.progress(viewer.consumerId);
+    const work = rig.loggedWork(viewer.consumerId);
+    assert.equal(rangeWork(work)?.state, "unknown-service");
+    assert.equal(work.finishSeconds, null);
+    assert.deepEqual(rig.reads, [], "observing the work starts no range read");
+  });
+});
+
+test("progress reports unknown work when the required segment has no ranges to merge", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { secondRangesKnown: false });
+  const viewer = rig.opening("viewer", 1);
+  await rig.run(rig.map([viewer]), async turn => {
+    if (turn !== 2) return;
+    await rig.progress(viewer.consumerId);
+    const work = rig.loggedWork(viewer.consumerId);
+    assert.equal(rangeWork(work)?.state, "unknown-work");
+    assert.equal(work.finishSeconds, null);
+    assert.deepEqual(rig.reads, [], "the pending snapshot did not fetch the unknown ranges");
+  });
+});
+
+test("progress does not give a viewer work from somebody else's opening with the same wait identifier", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t);
+  const viewer = rig.opening("viewer", 1);
+  const other = rig.opening("other-viewer", 1);
+  const otherDemand = { ...other, to: (other.to + other.from) / 2 };
+  await rig.run(rig.map([viewer, otherDemand]), async turn => {
+    if (turn !== 2) return;
+    await rig.progress(viewer.consumerId);
+    assert.equal(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "scheduled");
+    await rig.progress(other.consumerId);
+    assert.notEqual(rangeWork(rig.loggedWork(other.consumerId))?.state, "scheduled");
+  });
+});
+
+test("progress withdraws a pending measurement when the opening wait is replaced", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t);
+  const viewer = rig.opening("viewer", 1);
+  await rig.run(rig.map([viewer]), async turn => {
+    if (turn !== 2) return;
+    await rig.progress(viewer.consumerId);
+    assert.equal(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "scheduled");
+    viewer.replaceWait();
+    await rig.progress(viewer.consumerId);
+    assert.notEqual(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "scheduled");
+  });
+});
+
+test("progress withdraws a pending measurement when its map revision is replaced during the yield", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t);
+  const viewer = rig.opening("viewer", 1);
+  const revision = 1;
+  let currentRevision = revision;
+  await rig.run(rig.map([viewer], { revision, isCurrent: () => revision === currentRevision }), async turn => {
+    if (turn !== 2) return;
+    await rig.progress(viewer.consumerId);
+    assert.equal(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "scheduled");
+    currentRevision += 1;
+    await rig.progress(viewer.consumerId);
+    assert.notEqual(rangeWork(rig.loggedWork(viewer.consumerId))?.state, "scheduled");
+  });
+  assert.deepEqual(rig.registered, [0], "the replacement prevents registering the old pending segment");
+});
+
+test("progress adds no merge work for a later segment or for a cached required segment", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t);
+  const viewer = rig.opening("viewer", 0);
+  await rig.run(rig.map([viewer]), async turn => {
+    await rig.progress(viewer.consumerId);
+    const atom = rangeWork(rig.loggedWork(viewer.consumerId));
+    if (turn === 1) {
+      assert.equal(atom?.state, "unknown-service");
+      return;
+    }
+    assert.ok(!atom || atom.state === "complete", "the required segment is already merged and the later segment is nonblocking");
+  });
+  await rig.run(rig.map([viewer]), () => assert.fail("cached segments do not require a resolution turn"));
+  assert.deepEqual(rig.turns, [[], [0]]);
 });

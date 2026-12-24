@@ -1073,8 +1073,14 @@ matches the work quantity; jobs on one service queue in predecessor order and
 distinct services can overlap.
 
 `ViewerRequests` asks `PlaybackResolution` for the pending range merge of a
-piece required by the current continuity calculation. `PlaybackResolution`
-times `joinedWithinPieces` on its own clock and counts input ranges. A prior
+piece required by the current continuity calculation. A requested segment
+can be inspected as soon as the current projection queues it, including
+during source navigation and earlier segments' existing yields. The lookup
+reads only this queued segment and its cache; it starts no reads or extra
+yield, and does not report a finished, withdrawn, or already-attempted
+unresolved segment. If a read is in flight without a known result, work
+remains unknown. `PlaybackResolution` times `joinedWithinPieces` on its own
+clock and counts input ranges. A prior
 merge may price work for another action, output or map pass only when its raw
 range array, piece length, source file lifetime and clock match. The
 measurement keeps its original operation identity; the pending work keeps the

@@ -490,6 +490,12 @@ export class PlaybackProjection {
     this.#track(segment);
   }
 
+  /** The still unresolved demand for one segment, without walking the pass. */
+  unresolvedIntervalOf(outputKey, index) {
+    const segment = this.#outputs.get(outputKey)?.segments[index];
+    return this.#unresolved.has(segment) ? { from: segment.from, to: segment.to } : null;
+  }
+
   /**
    * The demands whose ranges are not worked out yet, in the order the swarm is
    * to fetch them: by deadline, then the higher priority, then the segment.

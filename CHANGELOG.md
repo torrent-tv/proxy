@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.69
+
+### Patch Changes
+
+- Expose compatible, measured opening range work while the current priority-map pass has it queued, not only during its own yield.
+
 ## 2.108.68
 
 ### Patch Changes

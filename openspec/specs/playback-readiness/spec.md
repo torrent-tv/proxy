@@ -43,7 +43,11 @@ with its own compatible measured rate. The forecast SHALL
 reject pending work from an incompatible action, output or map revision.
 It SHALL retain unknown work separately for each still-unmapped required
 input for which the owner cannot provide a matching record. The result of the opening calculation SHALL be observable when its
-known or unknown inputs change.
+known or unknown inputs change. The owner SHALL make current queued required
+merges available from the update of its demand projection until each
+operation resolves or is withdrawn. Lookup SHALL inspect only the requested
+segment and its available cache facts without starting a source read or
+adding a yield.
 
 #### Scenario: A pending merge has compatible evidence
 
@@ -66,3 +70,15 @@ known or unknown inputs change.
 - **WHEN** the current action has a measured pending merge for video and no owner record for an independently required, still-unmapped audio input
 - **THEN** the video result retains its measured value and the audio input remains explicitly unknown
 - **AND** the full opening time remains unknown
+
+#### Scenario: An opening merge waits behind other queued work
+
+- **WHEN** a required segment is queued in the current projection with known ranges and compatible measured service, even before its own turn
+- **THEN** the forecast exposes that measured pending work without advancing or delaying the pass
+- **AND** an obsolete or already-attempted unresolved segment is withdrawn from the current pass rather than reported as a pending merge
+
+#### Scenario: The active turn has pinned its inputs
+
+- **WHEN** a segment's turn has already retained the exact ranges it will merge
+- **THEN** lookup uses those retained ranges, not new cache contents
+- **AND** a source read already underway without its result remains unknown

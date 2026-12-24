@@ -7,6 +7,7 @@
  * reassembled only for an AVI that states no index.
  */
 
+import { stripTrailingNuls } from "./container-text.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { FFMPEG_STREAM_SEARCH_SECONDS } from "./ffmpeg-stream-search.js";
 import { Container } from "./Container.js";
@@ -309,7 +310,7 @@ export class AviContainer extends Container {
       const rate = strh.readUInt32LE(24);
       const params = { trackNumber, declaredIndex: counts[type]++, type,
         isEnabled: !(strh.readUInt32LE(8) & 1), isDefault: false, declaresDefault: false,
-        language: "", name: strn?.toString("utf8").replace(/\0+$/, "") ?? "",
+        language: "", name: strn ? stripTrailingNuls(strn.toString("utf8")) : "",
         codecPrivateB64: (strd ?? Buffer.alloc(0)).toString("base64") };
       let track;
       if (type === "video") {

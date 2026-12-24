@@ -32,6 +32,7 @@
  * only way in.
  */
 
+import { stripTrailingNuls } from "./container-text.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { FFMPEG_STREAM_SEARCH_SECONDS } from "./ffmpeg-stream-search.js";
 import { Container } from "./Container.js";
@@ -137,7 +138,7 @@ const TRACK_TYPE_SUBTITLE = 17;
 const ASS_FIELDS_BEFORE_TEXT = 8;
 
 function readString(buf, el) {
-  return buf.toString("utf8", el.dataOffset, el.dataOffset + el.size).replace(/\0+$/, "");
+  return stripTrailingNuls(buf.toString("utf8", el.dataOffset, el.dataOffset + el.size));
 }
 
 /**
@@ -629,7 +630,8 @@ export class MatroskaContainer extends Container {
           const field = await reader.header(inner, file.end);
           if (!field || field.end === null) break;
           if (field.id === ID_FILE_NAME || field.id === ID_FILE_MEDIA_TYPE) {
-            const value = (await reader.data(field))?.toString("utf8").replace(/\0+$/u, "") ?? "";
+            const bytes = await reader.data(field);
+            const value = bytes ? stripTrailingNuls(bytes.toString("utf8")) : "";
             if (field.id === ID_FILE_NAME) found.name = value;
             else found.mediaType = value.toLowerCase();
           } else if (field.id === ID_FILE_DATA) {

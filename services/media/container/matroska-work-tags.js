@@ -14,6 +14,7 @@
  * container's business.
  */
 
+import { stripTrailingNuls } from "./container-text.js";
 import { iterateElements, readUint } from "./ebml-reader.js";
 import { externalIdsOf, text, textList, wholeNumber, yearOf } from "./work-tags.js";
 
@@ -46,7 +47,7 @@ export const ID_FILE_DATA = 0x465c;
 /** The level a `Tag` applies to when its `Targets` say nothing (Matroska tagging). */
 const DEFAULT_TARGET_TYPE_VALUE = 50;
 
-const string = (buffer, element) => buffer.toString("utf8", element.dataOffset, element.dataOffset + element.size).replace(/\0+$/u, "");
+const string = (buffer, element) => stripTrailingNuls(buffer.toString("utf8", element.dataOffset, element.dataOffset + element.size));
 
 /**
  * Every `SimpleTag` of one `Tag`, nested ones included, as name and value.

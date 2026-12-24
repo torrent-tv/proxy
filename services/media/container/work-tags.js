@@ -131,7 +131,16 @@ export function externalIdsOf({ imdb, tmdb, tvdb }) {
  * @returns {boolean}
  */
 export function isNumberingOnly(title) {
-  return /^\s*(?:chapter|chap|глава|часть|kapitel|chapitre|capitulo|capítulo)?\s*[#№]?\s*[\d:.]+\s*$/iu.test(title);
+  // Consume each optional part separately; the whitespace cannot be divided
+  // among competing matches, and the final token is checked in one pass. A label
+  // that begins with another one (`chapter`, `chapitre`) stands before it (`chap`).
+  let token = title.trim();
+  const prefix = /^(?:chapter|chapitre|chap|глава|часть|kapitel|capitulo|capítulo)/iu.exec(token);
+  if (prefix) token = token.slice(prefix[0].length).trimStart();
+  if (token.startsWith("#") || token.startsWith("№")) token = token.slice(1).trimStart();
+  // One search for a character outside the token: matching `[\d:.]+` over millions of digits
+  // of a two-byte string (`Глава 111…`) exceeds the regexp stack and throws.
+  return token.length > 0 && !/[^\d:.]/u.test(token);
 }
 
 /**

@@ -16,6 +16,7 @@
  * `elng` and alternate_group are handled once for every media type.
  */
 
+import { stripTrailingNuls } from "./container-text.js";
 import { Container } from "./Container.js";
 import { RetainedBytes } from "./RetainedBytes.js";
 import { readMp4Chapters } from "./mp4-chapters.js";
@@ -876,7 +877,7 @@ export class Mp4Container extends Container {
       let languageBcp47 = "";
       const elng = childOf(moov, mdia.dataOffset, mdia.end, "elng");
       if (elng && elng.end - elng.dataOffset >= 4) {
-        languageBcp47 = moov.toString("utf8", elng.dataOffset + 4, elng.end).replace(/\0+$/, "");
+        languageBcp47 = stripTrailingNuls(moov.toString("utf8", elng.dataOffset + 4, elng.end));
       }
       let trackId = 0;
       let isEnabled = true;

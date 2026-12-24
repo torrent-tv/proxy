@@ -50,8 +50,9 @@ The request and response fields the page relies on:
     `AviContainer`, `MpegTsContainer`, `MpegPsContainer`, `AsfContainer`;
     `FfprobeContainer` for other formats when a strict probe reader is given;
     `SubtitleFileContainer` for a plain subtitle document), `KeyframeTable`,
-    `ebml-reader.js` (the byte-level grammar of EBML), `unavailable.js`
-    (`BytesUnavailable`, the strict read). Everything a container states about
+    `ebml-reader.js` (the byte-level grammar of EBML), `container-text.js`
+    (shared terminal-NUL normalization), `unavailable.js` (`BytesUnavailable`,
+    the strict read). Everything a container states about
     itself lives in its own class: track table, Cues, cluster positions, blocks
     inside a cluster, the MP4 sample table, and the walk of what is downloaded
     (`MatroskaContainer.readHeldCues` over `matroska-clusters.js`, which also

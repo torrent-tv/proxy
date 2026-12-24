@@ -404,6 +404,7 @@ export async function startProxyServer({
     onViewingAdvice,
     onSessionGone,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
+    startupWorkOf: request => resolution.startupWorkOf(request),
     pinnedPreset,
     indexMemory,
     readMetadataActivity: () => containerOrchestrator.activity(),
@@ -447,7 +448,7 @@ export async function startProxyServer({
     // thread, so the map crosses the worker channel; what it does with it —
     // seconds into bytes, what to ask the swarm for, what to keep in memory —
     // is its own business.
-    setPriorityMap: async ({ sourceKey, fileIndex, durationSeconds, zones }) => {
+    setPriorityMap: async ({ sourceKey, fileIndex, durationSeconds, zones, openingDemands }) => {
       const record = sourceRegistry.get(sourceKey);
       if (!record) {
         return;
@@ -456,13 +457,14 @@ export async function startProxyServer({
         if (zones.length === 0) {
           mediaReads.retain(sourceKey, fileIndex, params => params.requestId?.startsWith("prepare:"));
           if (!viewers.forSource(sourceKey).length) probeReads.forget(sourceKey, fileIndex);
-          await downloadMaps.forget(sourceKey, fileIndex, { keepPreparation: true });
+          const forgotten = downloadMaps.forget(sourceKey, fileIndex, { keepPreparation: true });
           resolution.clear(sourceKey, fileIndex);
+          await forgotten;
           void sourcePreparation.refresh();
           return;
         }
         await publishPlaybackBeforePreparationRefresh(
-          () => downloadMaps.playback({ sourceKey, fileIndex, durationSeconds, zones }),
+          () => downloadMaps.playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands }),
           () => { void sourcePreparation.refresh(); }
         );
         mediaReads.retain(sourceKey, fileIndex, params => !params.requestId?.startsWith("download:") ||

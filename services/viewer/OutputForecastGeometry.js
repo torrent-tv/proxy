@@ -25,6 +25,11 @@ export class OutputForecastGeometry {
   segmentsOf(output, sessionInit, inventory, positionSeconds) {
     const timeline = output.timeline;
     const count = timeline?.segmentCount ?? 0;
+    // Until the output has a timeline there is no first piece to name.
+    if (!(count > 0)) {
+      this.forget(output);
+      return [];
+    }
     let forecast = this.#byOutput.get(output);
     if (!forecast) {
       forecast = { pieces: [], tailPieces: [], tailSegments: [], geometry: {} };

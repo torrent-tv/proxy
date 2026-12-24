@@ -17,6 +17,7 @@ import { keepable, servedFrom, stillTrue } from "./stored-forecast.js";
 export class ViewerPlaybackState {
   #byViewer = new Map();
   #waitOrder = new Map();
+  #nextOpening = 0;
 
   #stateFor(viewer, create = false) {
     if (!viewer || typeof viewer !== "object") return null;
@@ -329,11 +330,21 @@ export class ViewerPlaybackState {
     return this.#stateFor(viewer)?.waits.has(waitId) ?? false;
   }
 
-  recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId, features }) {
+  openingFor(viewer, { sourceKey, fileIndex }, generation = viewer?.assignments?.generation) {
+    if (!viewer?.isPresent() || !Number.isSafeInteger(generation) || viewer.assignments.generation !== generation ||
+        viewer.source?.sourceKey !== sourceKey || viewer.source.selectedFileIndex !== fileIndex ||
+        viewer.forecastNeeded?.(generation) === false) return null;
+    const wait = this.getWait(viewer, `${sourceKey}:${fileIndex}:${generation}`);
+    return wait?.openingId && wait.observedWaits.size === 0 ? wait : null;
+  }
+
+  recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId, features, opening = false }) {
     const owner = this.#stateFor(viewer, true);
     const current = owner.waits.get(waitId);
     const context = current?.waitId === waitId ? current : {
-      consumerId, generation, sourceKey, fileIndex, waitId, snapshots: [], observedWaits: new Set()
+      consumerId, generation, sourceKey, fileIndex, waitId,
+      openingId: opening ? JSON.stringify([consumerId, waitId, ++this.#nextOpening]) : null,
+      snapshots: [], observedWaits: new Set()
     };
     const measuredAt = performance.now();
     const ageElapsedMs = Number.isFinite(context.featuresMeasuredAt)

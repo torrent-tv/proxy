@@ -52,7 +52,7 @@ import { ViewerRequests } from "./ViewerRequests.js";
 import { OutputLifecycle } from "./OutputLifecycle.js";
 import { SegmentServing } from "./SegmentServing.js";
 import { audioStartSecondsFor } from "../viewer/audio-start.js";
-import { endsWithinPlayerSeekTolerance, forecastRate, rateSummaryOf, predictPlaybackReadiness, RateTrend, SessionRate } from "../viewer/playback-readiness.js";
+import { endsWithinPlayerSeekTolerance, forecastOpeningWork, forecastPlaybackContinuity, forecastRate, rateSummaryOf, RateTrend, SessionRate } from "../viewer/playback-readiness.js";
 import { audioRenditionName } from "../media/audio-inventory.js";
 import { Renditions } from "../encode/Renditions.js";
 import { CushionReport, LOOKAHEAD_PAUSE_SECONDS } from "../encode/CushionReport.js";
@@ -142,6 +142,7 @@ function buildHttpBaseUrl(host, port) {
  * @property {number}  [segmentDurationSec] - HLS segment length in seconds.
  * @property {number}  [sessionTtlMs]       - Session idle TTL in milliseconds.
  * @property {number}  [startupWaitMs]      - Max time to wait for the first playlist file.
+ * @property {(request: object) => object[]} [startupWorkOf] - Opening work read from its owner.
  * @property {string}  [segmentFormatId]    - Output container: "fmp4" (default)
  *   or "mpegts". See `../segment-formats/index.js`.
  * @property {(event: { consumerId: string, sessionId: string, requestedHeight: number, requestedUrgent: boolean,
@@ -180,6 +181,7 @@ export function wireOutputs({
     segmentDurationSec = DEFAULT_SEGMENT_DURATION_SEC,
     sessionTtlMs = DEFAULT_SESSION_TTL_MS,
     startupWaitMs = DEFAULT_STARTUP_WAIT_MS,
+    startupWorkOf = null,
     // Where every file's keyframe table lives, and the only thing that reads
     // one. A session asks for its file's table and is handed the object every
     // other reader of that file holds, so a table that arrives late reaches the
@@ -244,6 +246,7 @@ export function wireOutputs({
   // output key owns its record, and the graph releases it at the last session.
   const waits = new WaitLedger();
   const parts = {};
+  parts.startupWorkOf = startupWorkOf;
   parts.viewerPlaybackState = new ViewerPlaybackState();
   parts.outputForecastGeometry = new OutputForecastGeometry({
     lookaheadSeconds: LOOKAHEAD_PAUSE_SECONDS,
@@ -616,6 +619,7 @@ export function wireOutputs({
     observeWait,
     onViewingAdvice,
     viewerPlaybackState: parts.viewerPlaybackState,
+    startupWorkOf: request => parts.startupWorkOf?.(request) ?? [],
     outputForecastGeometry: parts.outputForecastGeometry,
     noteForecast: (...args) => parts.forecastDiagnostics.note(...args),
     // Whether this machine has a place for one more viewer on this output —
@@ -639,8 +643,8 @@ export function wireOutputs({
     get encodeRuns() { return parts.encodeRuns; },
     // When this viewer's playback can start and run to the end: the viewer
     // component's forecast, which models the viewer's browser.
-    playbackReadiness: { predict: predictPlaybackReadiness, forecastMarks, forecastReportOf, forecastRate, rateSummaryOf, RateTrend, SessionRate,
-      endsWithinPlayerSeekTolerance },
+    playbackReadiness: { predict: forecastPlaybackContinuity, forecastMarks, forecastOpeningWork, forecastReportOf,
+      forecastRate, rateSummaryOf, RateTrend, SessionRate, endsWithinPlayerSeekTolerance },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.
     subtitleReadyFor: (viewer) => parts.subtitleReadyFor?.(viewer) ?? true,
@@ -1061,12 +1065,13 @@ export function wireOutputs({
   // sides that act on it. The downloading lives in another thread, so its
   // copy travels over the worker channel.
   parts.priority = new PriorityOrchestrator({
-    publish: ({ sourceKey, fileIndex, durationSeconds, zones }) => {
+    publish: map => {
       void Promise.resolve(
-        parts.setPriorityMap?.({ sourceKey, fileIndex, durationSeconds, zones })
+        parts.setPriorityMap?.(map)
       ).catch(() => {});
     },
     get viewers() { return parts.viewers; },
+    openingFor: (session, viewer) => parts.viewerPlaybackState.openingFor(viewer, session.file),
     // WHERE THE TWO FACTS MEET, and this is the only place that holds both.
     // Which step is on somebody's screen belongs to the person; which output
     // a step supersedes belongs to the film's shape. Neither layer is handed

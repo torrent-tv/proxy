@@ -280,7 +280,7 @@ export class ViewerRequests {
    */
   #unheldRefusalSaid = new WeakMap();
   /**
-   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
+   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
    */
   constructor(host) {
     this.#host = host;
@@ -359,7 +359,8 @@ export class ViewerRequests {
       headerRemaining: null,
       peers: null
     };
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId, features });
+    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId,
+      features, opening: true });
     this.#host.viewerPlaybackState.pruneWaits();
   }
 
@@ -397,7 +398,8 @@ export class ViewerRequests {
       videoSpeedX: processing.videoSpeedX ?? null,
       audioSpeedX: processing.audioSpeedX ?? null
     };
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId, features });
+    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId,
+      features, opening: true });
     this.#host.viewerPlaybackState.pruneWaits();
   }
 
@@ -1277,12 +1279,8 @@ export class ViewerRequests {
       const segments = this.#host.outputForecastGeometry.segmentsOf(output, sessionInit, inventory,
         Number.isFinite(reportedPosition) ? reportedPosition : this.#host.viewerSecondsOn(session, consumerId, now));
       const forecastGeometry = this.#host.outputForecastGeometry.get(output);
-      const sourceIndexes = [...output.spec.sourceFileIndexes];
-      if (sourceIndexes.length === 0) {
-        sourceIndexes.push(output.file.fileIndex);
-      }
       const sourceIds = [];
-      for (const fileIndex of new Set(sourceIndexes)) {
+      for (const fileIndex of new Set(sourceFileIndexesForOutput(output))) {
         const sourceId = `${output.file.sourceKey}:${fileIndex}`;
         sourceIds.push(sourceId);
         if (sourceMeasurements.has(sourceId)) {
@@ -1514,6 +1512,8 @@ export class ViewerRequests {
     }
     const served = kept?.answer ?? null;
     const predicted = served ?? this.#host.playbackReadiness.predict(input);
+    const openingWork = this.#openingWorkOf(session, viewer, generation, predicted, outputs, tracks);
+    const startupWork = this.#host.playbackReadiness.forecastOpeningWork(openingWork);
     let predictMs = 0;
     if (served) {
       if (kept.served === 1) {
@@ -1537,6 +1537,7 @@ export class ViewerRequests {
       `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, marks ${Math.round(marksMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
     const forecast = withSubtitleReadiness(predicted, subtitle,
       subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
+    delete forecast.openingRangeInputs;
     if (!served) {
       forecast.snapshotAtProxyMs = startedAt;
       forecast.snapshotClockEpoch = performance.timeOrigin;
@@ -1614,6 +1615,10 @@ export class ViewerRequests {
     ]) : null;
     const browserEvidenceKey = browserServiceFingerprint(tracks);
     const browserEvidenceChanged = measurement.browserEvidenceKey !== browserEvidenceKey;
+    const openingWorkObservations = openingWork.map(({ id, actionId, observation }) => ({ id, actionId, ...observation }));
+    // Sample age alone passes without a change of the pending work or its service.
+    const openingWorkKey = JSON.stringify([openingWorkObservations, openingWork.map(({ remainingWork, service }) =>
+      [remainingWork, service?.key, service?.rate, service?.capture?.completedAt]), startupWork.reason]);
     // A changed demand is new evidence for the same reason, as a changed browser sample is.
     const requestDemandKey = requestDemandFingerprint(input.requestDemand, forecast.demand);
     // The sources priced by the file's density, from a fresh answer only: a kept answer has no `tail` and would
@@ -1623,12 +1628,14 @@ export class ViewerRequests {
         .map(part => part.sourceId).sort());
     if (measurement.forecastReason !== forecast.reason || measurement.forecastInputKey !== forecastInputKey ||
         browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey ||
+        measurement.openingWorkKey !== openingWorkKey ||
         measurement.forecastDensityKey !== densityKey) {
       measurement.forecastReason = forecast.reason;
       measurement.forecastInputKey = forecastInputKey;
       measurement.forecastDensityKey = densityKey;
       measurement.browserEvidenceKey = browserEvidenceKey;
       measurement.requestDemandKey = requestDemandKey;
+      measurement.openingWorkKey = openingWorkKey;
       if (forecast.subtitles) this.#host.observeWait?.(session.file.sourceKey, "process", {
         process: "C3", phase: "event", fileIndex: session.file.fileIndex,
         trackIndex: forecast.subtitles.trackIndex, ready: forecast.subtitles.ready,
@@ -1636,6 +1643,8 @@ export class ViewerRequests {
       });
       logger.info(`playback readiness ${session.id} consumer=${consumerId}${addressField} ${JSON.stringify({
         ...forecast,
+        startupWork,
+        ...(openingWorkObservations.length > 0 ? { openingWorkObservations } : {}),
         positionSeconds,
         durationSeconds: input.durationSeconds,
         bufferLimitSeconds: input.bufferLimitSeconds,
@@ -1692,6 +1701,38 @@ export class ViewerRequests {
         startedAt: waitStartedAt, endedAt: waitEndedAt, durationMs: waitEndedAt - waitStartedAt,
         outcome: waitOutcome });
     }
+  }
+
+  /** Read live work for the first required pieces identified by the continuity calculation. */
+  #openingWorkOf(session, viewer, generation, predicted, outputs, tracks) {
+    if (predicted.ready || !predicted.openingRangeInputs?.length) return [];
+    const opening = this.#host.viewerPlaybackState.openingFor(viewer, session.file, generation);
+    if (!opening) return [];
+    const { consumerId, waitId, openingId: actionId } = opening;
+    const records = [];
+    for (const { trackIndex, segmentIndex, sourceId } of predicted.openingRangeInputs) {
+      const output = outputs[trackIndex];
+      // While a result is kept, its output can have made another piece.
+      if (segmentIndex !== null && tracks[trackIndex]?.segmentSizesBytes.has(segmentIndex)) continue;
+      const sourceKey = sourceId === null ? null : output?.file.sourceKey ?? null;
+      const fileIndex = output ? sourceFileIndexesForOutput(output).find(index => `${sourceKey}:${index}` === sourceId) : undefined;
+      const outputKey = output?.outputKey ?? null;
+      // Use the owner's identity when available; the required track index
+      // distinguishes unresolved output identities without inventing a key.
+      const identity = [sourceKey, fileIndex ?? null, outputKey, segmentIndex];
+      if (outputKey === null) identity.push(trackIndex);
+      const id = `P4.1/${JSON.stringify(identity)}`;
+      const work = sourceKey !== null && fileIndex !== undefined && outputKey !== null && segmentIndex !== null
+        ? this.#host.startupWorkOf?.({
+          consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex
+        }) : null;
+      const observed = work?.find(record => record.id === id && record.actionId === actionId);
+      records.push(observed ?? {
+        id, actionId, kind: "work", state: "pending",
+        remainingWork: { amount: null, unit: "input-ranges" }, service: null
+      });
+    }
+    return records;
   }
 
   /**

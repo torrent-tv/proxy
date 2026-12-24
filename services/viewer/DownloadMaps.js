@@ -42,10 +42,11 @@ export class DownloadMaps {
     this.#observeWait = typeof observeWait === "function" ? observeWait : null;
   }
 
-  async playback({ sourceKey, fileIndex, durationSeconds, zones }) {
+  async playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands = [] }) {
     const file = this.#file(sourceKey, fileIndex);
     file.durationSeconds = durationSeconds;
     const revision = ++file.revision;
+    file.openingDemands = openingDemands;
     const now = Date.now();
     file.sourceZones = zones.map(zone => Number.isFinite(zone.deadlineAt) || !Number.isFinite(zone.withinSeconds)
       ? zone : { ...zone, deadlineAt: now + Math.max(0, zone.withinSeconds) * 1000 });
@@ -134,7 +135,7 @@ export class DownloadMaps {
     let resolverOutcome = "ok";
     try {
       resolved = await this.#resolvePlayback({ sourceKey, fileIndex, durationSeconds, zones: file.sourceZones,
-        isCurrent, workingOut });
+        revision, openingDemands, isCurrent, workingOut });
     } catch (error) {
       resolverOutcome = "error";
       throw error;
@@ -159,7 +160,8 @@ export class DownloadMaps {
         do {
           file.refreshAgain = false;
           if (this.#files.get(`${sourceKey}:${fileIndex}`) !== file) return;
-          await this.playback({ sourceKey, fileIndex, durationSeconds: file.durationSeconds, zones: file.sourceZones });
+          await this.playback({ sourceKey, fileIndex, durationSeconds: file.durationSeconds, zones: file.sourceZones,
+            openingDemands: file.openingDemands });
         } while (file.refreshAgain);
       } finally { file.refreshPending = null; }
     })();
@@ -314,6 +316,7 @@ export class DownloadMaps {
     const file = this.#file(sourceKey, fileIndex);
     this.#setZones(file, []);
     file.sourceZones = [];
+    file.openingDemands = [];
     if (!keepPreparation) file.nativeZones = [];
     file.revision++;
     file.epoch = ++this.#nextEpoch;

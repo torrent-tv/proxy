@@ -30,6 +30,12 @@ export class PlaybackResolution {
   #now;
   #clock;
   #turns;
+  #openingPasses = new Map();
+  #nextOpeningPass = 0;
+  #nextSourceLifetime = 0;
+  /** Merge rates by file lifetime, raw range array and piece length. A weak
+   * key lets the sample go with the range array rather than retaining it. */
+  #mergeCaptures = new Map();
   /** What the torrent is told of each played file, kept from map to map (`PlaybackProjection`); forgotten with the source. */
   #projections = new Map();
   /**
@@ -102,6 +108,7 @@ export class PlaybackResolution {
   /** The file has no playback zones: what is told of it is emptied. */
   clear(sourceKey, fileIndex) {
     this.#projections.get(`${sourceKey}:${fileIndex}`)?.clear();
+    this.#openingPasses.delete(`${sourceKey}:${fileIndex}`);
   }
 
   /** The source is forgotten: its projections, records and made rates go. */
@@ -109,6 +116,37 @@ export class PlaybackResolution {
     for (const key of this.#segmentReadings.keys()) if (key.startsWith(`${sourceKey}:`)) this.#segmentReadings.delete(key);
     for (const key of this.#projections.keys()) if (key.startsWith(`${sourceKey}:`)) this.#projections.delete(key);
     for (const key of this.#madeRates.keys()) if (key.startsWith(`${sourceKey}:`)) this.#madeRates.delete(key);
+    for (const key of this.#openingPasses.keys()) if (key.startsWith(`${sourceKey}:`)) this.#openingPasses.delete(key);
+    for (const key of this.#mergeCaptures.keys()) if (key.startsWith(`${sourceKey}:`)) this.#mergeCaptures.delete(key);
+  }
+
+  /** Opening work observable while the current pass yields before merging a segment. */
+  startupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
+    const pass = this.#openingPasses.get(`${sourceKey}:${fileIndex}`);
+    const pending = pass?.pending;
+    if (!pending || !pass.map.isCurrent() || pending.outputKey !== outputKey || pending.index !== segmentIndex) return [];
+    const demand = pending.demands.find(one => one.consumerId === consumerId && one.generation === generation &&
+      one.waitId === waitId && (one.actionId === undefined || one.actionId === actionId) && one.isCurrent());
+    if (!demand) return [];
+    const openingId = demand.actionId ?? JSON.stringify([consumerId, generation, waitId]);
+    const unit = "input-ranges";
+    const fileKey = `${sourceKey}:${fileIndex}`;
+    if (this.#mergeCaptures.get(fileKey) !== pass.lifetime) return [];
+    const capture = pending.capture;
+    const ageMs = capture ? this.#clock() - capture.completedAt : null;
+    return [{
+      id: `P4.1/${JSON.stringify([sourceKey, fileIndex, outputKey, segmentIndex])}`,
+      actionId: openingId,
+      observation: { sourceKey, fileIndex, outputKey, segmentIndex, pass: pass.id, revision: pass.map.revision,
+        pieceLength: pending.pieceLength, sourceLifetime: pass.lifetime.id, clockEpoch: performance.timeOrigin },
+      kind: "work", state: "pending",
+      remainingWork: { amount: pending.amount, unit },
+      service: capture && Number.isFinite(ageMs) && ageMs >= 0 ? {
+        key: "proxy-main-thread",
+        unit, rate: capture.rate,
+        capture: { ...capture, ageMs }
+      } : null
+    }];
   }
 
   /** One output's segments, by index. */
@@ -135,10 +173,13 @@ export class PlaybackResolution {
     // `joined` is the segment's ranges as the torrent is told them, made from
     // the list `ranges` at `pieceLength`; `registered` is the list the input
     // table was last given.
-    const record = { timeline, trackList, shift, choicesKey, sourceInterval, reading,
+    return { timeline, trackList, shift, choicesKey, sourceInterval, reading,
       ranges: null, pieceLength: Number.NaN, joined: null, registered: null };
-    records.set(demand.index, record);
-    return record;
+  }
+
+  #knownRangesOf(record) {
+    return record.ranges ? { ranges: record.ranges, method: "segment-record-cache" }
+      : this.#sourceRanges.cached(record.reading.rangesKey);
   }
 
   #gridOf(timeline) {
@@ -199,11 +240,29 @@ export class PlaybackResolution {
    * One pass over a file's map.
    *
    * @param {{ sourceKey: string, fileIndex: number, zones: object[], isCurrent: () => boolean,
+   *   revision?: number, openingDemands?: object[],
    *   workingOut?: (priority: number, zonesOf: () => object[]) => void }} map
    * @returns {Promise<object[]>} The windows to tell the torrent; empty when the map was replaced meanwhile.
    */
   async resolve(map) {
+    if (!map.isCurrent()) return [];
     const fileKey = `${map.sourceKey}:${map.fileIndex}`;
+    this.#openingPasses.delete(fileKey);
+    let lifetime = this.#mergeCaptures.get(fileKey);
+    if (!lifetime) {
+      lifetime = { id: ++this.#nextSourceLifetime, samples: new WeakMap() };
+      this.#mergeCaptures.set(fileKey, lifetime);
+    }
+    const pass = { map, id: ++this.#nextOpeningPass, lifetime, pending: null };
+    if (map.openingDemands?.length && Number.isSafeInteger(map.revision)) this.#openingPasses.set(fileKey, pass);
+    try {
+      return await this.#resolve(map, fileKey, pass);
+    } finally {
+      if (this.#openingPasses.get(fileKey) === pass) this.#openingPasses.delete(fileKey);
+    }
+  }
+
+  async #resolve(map, fileKey, pass) {
     if (map.zones.length === 0) {
       this.#projections.get(fileKey)?.clear();
       return [];
@@ -219,6 +278,7 @@ export class PlaybackResolution {
     // A zone's ranges are stated to the torrent at the precision it fetches:
     // ranges closer than a piece hold the same pieces as one.
     const pieceLength = this.#pieceLengthOf(map.sourceKey);
+    const canMerge = Number.isFinite(pieceLength) && pieceLength > 0;
     const passStartedAt = this.#clock();
     // THE PROJECTION IS KEPT while what it was made from stands: the file's
     // tracks, where its clock starts and how the torrent fetches. Any of them
@@ -278,7 +338,25 @@ export class PlaybackResolution {
     // full projection.
     for (const zone of projection.unresolved()) {
       if (!map.isCurrent()) return [];
+      const reader = readers.get(zone.outputKey);
+      const demand = reader && { index: zone.index, tracks: reader.choices };
+      const openings = reader && canMerge && Number.isSafeInteger(map.revision) ? (map.openingDemands ?? []).filter(opening => opening.outputKey === zone.outputKey &&
+        opening.from < zone.to && zone.from < opening.to && opening.isCurrent()) : [];
+      // Only inspect cached facts before this turn. Do not update either
+      // segment cache or start a read before the existing currency check.
+      const upcoming = openings.length > 0 ? this.#segmentRecordOf(reader.records, demand, reader.facts) : null;
+      const knownBeforeTurn = upcoming?.reading ? this.#knownRangesOf(upcoming) : null;
+      const needsMerge = knownBeforeTurn
+        ? knownBeforeTurn.ranges.length > 0 &&
+          (upcoming.ranges !== knownBeforeTurn.ranges || upcoming.pieceLength !== pieceLength)
+        : !waiting.has(zone.outputKey);
+      if (upcoming?.reading && needsMerge) {
+        pass.pending = { outputKey: zone.outputKey, index: zone.index, demands: openings,
+          amount: knownBeforeTurn?.ranges.length ?? null, pieceLength,
+          capture: knownBeforeTurn && pass.lifetime.samples.get(knownBeforeTurn.ranges)?.get(pieceLength) };
+      }
       await turn();
+      pass.pending = null;
       if (!map.isCurrent()) return [];
       const resolutionStartedAt = this.#clock();
       const resolution = { outcome: "unresolved", method: null, trackCount: null, rangeCount: null, rangeBytes: null };
@@ -287,7 +365,6 @@ export class PlaybackResolution {
         sourceId: `${map.sourceKey}:${map.fileIndex}`, fileIndex: map.fileIndex, outputKey: zone.outputKey,
         segment: zone.index, priority: zone.priority, deadlineAt: zone.deadlineAt });
       try {
-        const reader = readers.get(zone.outputKey);
         if (!reader) {
           resolution.outcome = "reader-missing";
           continue;
@@ -295,7 +372,8 @@ export class PlaybackResolution {
         // WHAT A SEGMENT READS IS WORKED OUT ONCE (`#segmentRecordOf`). Rebuilt
         // for every segment of the film on every map, this pass held the main
         // thread up to 1.5 s at a time on Home Assistant (torrent-tv/meta#178).
-        const record = this.#segmentRecordOf(reader.records, { index: zone.index, tracks: reader.choices }, reader.facts);
+        const record = upcoming ?? this.#segmentRecordOf(reader.records, demand, reader.facts);
+        if (reader.records.get(zone.index) !== record) reader.records.set(zone.index, record);
         const reading = record.reading;
         if (!reading) {
           resolution.outcome = "segment-reading-unavailable";
@@ -308,9 +386,25 @@ export class PlaybackResolution {
         resolution.sourceInterval = { from: interval.from, to: interval.to };
         const convert = (ranges, method) => {
           if (record.ranges !== ranges || record.pieceLength !== pieceLength) {
+            const startedAt = this.#clock();
+            record.joined = joinedWithinPieces(ranges, pieceLength);
+            const completedAt = this.#clock();
+            const rate = ranges.length / ((completedAt - startedAt) / 1000);
+            if (canMerge && Number.isSafeInteger(map.revision) && ranges.length > 0 &&
+              completedAt > startedAt && Number.isFinite(rate) && map.isCurrent() &&
+              this.#mergeCaptures.get(fileKey) === pass.lifetime) {
+              const actionIds = [...new Set(openings.filter(opening => opening.isCurrent()).map(opening =>
+                opening.actionId ?? JSON.stringify([opening.consumerId, opening.generation, opening.waitId])))];
+              let byPieceLength = pass.lifetime.samples.get(ranges);
+              if (!byPieceLength) pass.lifetime.samples.set(ranges, byPieceLength = new Map());
+              byPieceLength.set(pieceLength, { owner: "proxy-playback-resolution", clock: "performance",
+                clockEpoch: performance.timeOrigin, startedAt, completedAt, rate, validity: "valid",
+                relation: "prior-compatible-merge", actionId: actionIds.length === 1 ? actionIds[0] : null, actionIds,
+                sourceKey: map.sourceKey, fileIndex: map.fileIndex, outputKey: zone.outputKey, segmentIndex: zone.index,
+                pass: pass.id, revision: map.revision, pieceLength, sourceLifetime: pass.lifetime.id, inputRangeCount: ranges.length });
+            }
             record.ranges = ranges;
             record.pieceLength = pieceLength;
-            record.joined = joinedWithinPieces(ranges, pieceLength);
           }
           const joined = record.joined;
           resolution.method = method;
@@ -331,7 +425,7 @@ export class PlaybackResolution {
         // the map changes every few seconds; worked out afresh on every change,
         // a pass over a two-hour AVI never finished and the next segment's bytes
         // were never asked for (Home Assistant 2026-10-08, torrent-tv/meta#151).
-        const known = record.ranges ? { ranges: record.ranges, method: "segment-record-cache" } : this.#sourceRanges.cached(rangesKey);
+        const known = knownBeforeTurn ?? this.#knownRangesOf(record);
         if (known) { convert(known.ranges, known.method); continue; }
         if (waiting.has(zone.outputKey)) {
           resolution.outcome = "waiting-for-output-input";

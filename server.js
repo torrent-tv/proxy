@@ -76,6 +76,7 @@ import { MediaReadRequests } from "./services/media/MediaReadRequests.js";
 import { EncodeInputResolution } from "./services/encode/EncodeInputResolution.js";
 import { SegmentInputs } from "./services/media/SegmentInputs.js";
 import { PlaybackResolution } from "./services/torrent/PlaybackResolution.js";
+import { observeOpeningWork } from "./services/viewer/observe-opening-work.js";
 import { SegmentSourceRanges } from "./services/media/SegmentSourceRanges.js";
 import { readingInterval, segmentReading, selectTracks, trackFor } from "./services/media/segment-reading.js";
 import { pauseCoefficient, viewerStartsOn } from "./services/viewer/PriorityMap.js";
@@ -509,6 +510,8 @@ export async function startProxyServer({
     pieceLengthOf: sourceKey => Number(torrentPool.knownTorrent(sourceKey)?.pieceLength),
     noteSegmentInput: (...args) => segmentInputs.set(...args),
     refresh: (sourceKey, fileIndex) => downloadMaps.refresh(sourceKey, fileIndex),
+    observeOpeningWork: (records, edge) => observeOpeningWork(records, edge,
+      fields => logger.info(`[opening-work-pending] ${JSON.stringify(fields)}`)),
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     logger
   });

@@ -26,6 +26,7 @@ export class PlaybackResolution {
   #noteSegmentInput;
   #refresh;
   #observeWait;
+  #observeOpeningWork;
   #logger;
   #now;
   #clock;
@@ -83,13 +84,14 @@ export class PlaybackResolution {
    * @param {(sourceKey: string, fileIndex: number, outputKey: string, index: number, joined: Array<[number, number]>) => void} ports.noteSegmentInput
    * @param {(sourceKey: string, fileIndex: number) => Promise<unknown>} ports.refresh
    * @param {(sourceKey: string, event: string, fields: object) => void} ports.observeWait
+   * @param {(records: object[], edge: object) => void} [ports.observeOpeningWork] - Synchronous observation of real pending merge work.
    * @param {import("../../utils/logger.js").ProxyLogger} [ports.logger]
    * @param {() => number} [ports.now] - The clock of the once-a-minute reading.
    * @param {() => number} [ports.clock] - Pass and P4.1 timing.
    * @param {() => (() => Promise<unknown>)} [ports.turns]
    */
   constructor({ paramsFor, sourceRanges, segmentReading, playedOutputsOf, pieceLengthOf, noteSegmentInput, refresh,
-    observeWait, logger, now = Date.now, clock = () => performance.now(), turns = takeTurns }) {
+    observeWait, observeOpeningWork = null, logger, now = Date.now, clock = () => performance.now(), turns = takeTurns }) {
     this.#paramsFor = paramsFor;
     this.#sourceRanges = sourceRanges;
     this.#segmentReading = segmentReading;
@@ -98,6 +100,7 @@ export class PlaybackResolution {
     this.#noteSegmentInput = noteSegmentInput;
     this.#refresh = refresh;
     this.#observeWait = observeWait;
+    this.#observeOpeningWork = observeOpeningWork;
     this.#logger = logger;
     this.#now = now;
     this.#clock = clock;
@@ -405,6 +408,27 @@ export class PlaybackResolution {
         resolution.sourceInterval = { from: interval.from, to: interval.to };
         const convert = (ranges, method) => {
           if (record.ranges !== ranges || record.pieceLength !== pieceLength) {
+            // A result from a read is now known, but has not been merged.
+            // Pin that exact array before observing the live pending record.
+            if (pass.queue.active) {
+              pass.queue.active.known = { ranges, method };
+              pass.queue.active.reading = false;
+            }
+            if (this.#observeOpeningWork && pass.queue.active && ranges.length > 0) {
+              const actions = new Set();
+              for (const opening of openings) {
+                if (opening.firstSegmentIndex !== zone.index || !opening.isCurrent() ||
+                  opening.firstSegmentIsCurrent?.() === false) continue;
+                const actionId = opening.actionId ?? JSON.stringify([opening.consumerId, opening.generation, opening.waitId]);
+                if (actions.has(actionId)) continue;
+                const records = this.startupWorkOf({ consumerId: opening.consumerId, generation: opening.generation,
+                  waitId: opening.waitId, actionId, sourceKey: map.sourceKey, fileIndex: map.fileIndex,
+                  outputKey: zone.outputKey, segmentIndex: zone.index });
+                if (records.length === 0) continue;
+                actions.add(actionId);
+                this.#observeOpeningWork(records, { resolutionId, observedAt: this.#clock() });
+              }
+            }
             const startedAt = this.#clock();
             record.joined = joinedWithinPieces(ranges, pieceLength);
             const completedAt = this.#clock();

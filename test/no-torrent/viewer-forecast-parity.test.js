@@ -20,6 +20,8 @@ import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
 import { PlaybackResolution } from "../../services/torrent/PlaybackResolution.js";
 import { segmentReading } from "../../services/media/segment-reading.js";
 import { logger } from "../../utils/logger.js";
+import { forecastOpeningWork } from "../../services/viewer/playback-readiness.js";
+import { observeOpeningWork } from "../../services/viewer/observe-opening-work.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 
@@ -373,6 +375,9 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
   const trackList = [{ type: "video", trackNumber: 1, declaredIndex: 0 }];
   const turns = [];
   const zoneBegins = [];
+  const zoneEnds = [];
+  const ownerEdges = [];
+  const cacheLookups = [];
   const registered = [];
   const registrations = [];
   const sourceInputs = new Map();
@@ -391,7 +396,7 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
       shiftOf: async () => ({ kind: "result", shift: 0 }),
       navigable: async () => ({ kind: "result", value: false }),
       keyOf: (_source, _file, interval) => String(interval.from),
-      cached: key => rangeInputs.get(key),
+      cached: key => { cacheLookups.push(key); return rangeInputs.get(key); },
       resolve: async ({ rangesKey }) => {
         reads.push(rangesKey);
         sourceReadAttempts.push({ key: rangesKey, zone: zoneBegins.at(-1) });
@@ -412,7 +417,17 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
         ranges: ranges.map(([start, end]) => ({ start, end: end + 1 })) }]);
     },
     refresh: async () => {},
-    observeWait: (_source, _event, fields) => { if (fields.phase === "begin") zoneBegins.push(fields); },
+    observeWait: (_source, _event, fields) => {
+      if (fields.phase === "begin") zoneBegins.push(fields);
+      if (fields.phase === "end") zoneEnds.push(fields);
+    },
+    observeOpeningWork: (records, timing) => {
+      observeOpeningWork(records, timing, event => {
+        ownerEdges.push({ records, event, work: event.startupWork,
+          begun: [...zoneBegins], ended: [...zoneEnds], registered: [...registrations],
+          turns: turns.length, cacheLookups: [...cacheLookups], reads: [...reads] });
+      });
+    },
     log: () => {},
     warn: () => {},
     clock: () => {
@@ -520,7 +535,7 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
     const { consumerId, generation, waitId, actionId, outputKey } = opening;
     return resolution.startupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex: index });
   }
-  return { opening, map, run, progress, loggedWork, readiness, turns, zoneBegins, registered, registrations, reads, sourceReadAttempts,
+  return { opening, map, run, progress, loggedWork, readiness, turns, zoneBegins, zoneEnds, ownerEdges, cacheLookups, registered, registrations, reads, sourceReadAttempts,
     session, primer, intermediate, audio, publish, withdraw, ownedWork,
     replaceRanges(index, ranges) { rangeInputs.set(String(timeline.publishedStartOf(index)), { ranges, method: "source-range-cache" }); },
     onSourceRead(hook) { duringSourceRead = hook; },
@@ -717,6 +732,102 @@ test("an attempted unresolved operation cannot reappear when an opening becomes 
   });
   assert.ok(paused && resumed, "eligibility changed twice within one real file map revision");
   assert.ok(!rig.registrations.some(one => one.output === rig.session.outputKey && one.index === 1));
+});
+
+// AC 2–4 owner-edge regression: no browser progress is requested between
+// the existing resolver turns. Observe the actual pending operation with the
+// normal opening scheduler before its registration and P4.1 end. Run in CI
+// only. Distinct actions retain their identities, unrelated later segments and
+// absent/incompatible evidence never become numeric opening work.
+test("the owner schedules its required merge before registration even when no progress request overlaps", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true });
+  const prior = rig.opening("primer", 1, rig.primer);
+  await rig.publish(rig.primer);
+  const initialEdges = rig.ownerEdges.filter(edge => edge.records.some(record => record.actionId === prior.actionId));
+  assert.equal(initialEdges.length, 1, "one required opening, not its later segments");
+  const initial = rangeWork(initialEdges[0].work);
+  assert.equal(initial.state, "unknown-service", "the first merge cannot measure itself");
+  assert.equal(initial.finishSeconds, null);
+  const viewer = rig.opening("viewer", 1);
+  const map = await rig.publish(rig.session);
+  const demand = map.openingDemands.find(one => one.actionId === viewer.actionId);
+  assert.equal(demand.firstSegmentIndex, 1, "real opening demand names the required segment");
+  const edges = rig.ownerEdges.filter(edge => edge.records.some(record => record.actionId === viewer.actionId));
+  assert.equal(edges.length, 1, "only the required operation is observed");
+  const [edge] = edges;
+  const [record] = edge.records;
+  const atom = rangeWork(edge.work);
+  assert.equal(record.observation.outputKey, rig.session.outputKey);
+  assert.equal(record.observation.segmentIndex, 1);
+  assert.equal(record.actionId, viewer.actionId);
+  assert.equal(atom.actionId, viewer.actionId);
+  assert.equal(atom.serviceCapture.actionId, prior.actionId);
+  assert.equal(atom.serviceCapture.outputKey, rig.primer.outputKey);
+  assert.equal(atom.state, "scheduled");
+  assert.equal(atom.finishSeconds - atom.startsAt, MERGE_CLOCK_STEP_MS / 1000);
+  assert.deepEqual(edge.work, forecastOpeningWork(edge.records), "the production observer runs the same scheduler as progress");
+  assert.equal(edge.work.finishSeconds, null, "other opening atoms are still unknown, this is not a first-frame forecast");
+  const same = one => one.outputKey === rig.session.outputKey && one.segment === 1;
+  assert.ok(!edge.ended.some(same), "the callback occurs before the matching P4.1 end");
+  assert.ok(!edge.registered.some(one => one.output === rig.session.outputKey && one.index === 1), "the ranges have not been registered yet");
+  const completed = rig.zoneEnds.find(same);
+  assert.ok(completed, "the exact observed operation subsequently completes");
+  assert.equal(edge.event.resolutionId, completed.resolutionId, "the production log names the actual observed P4.1 operation");
+  assert.ok(Number.isFinite(edge.event.observedAt) && edge.event.observedAt < completed.endedAt, "the observation is stamped before the end");
+  assert.equal(rig.turns.length, rig.zoneBegins.length, "observation adds no turns");
+  assert.ok(!edge.reads.includes("4"), "observation did not start a source read for the known required interval");
+  assert.equal(edge.cacheLookups.filter(key => key === "4").length,
+    initialEdges[0].cacheLookups.filter(key => key === "4").length + 1,
+    "the second actual operation only looks up its own pinned ranges, not another list");
+  assert.deepEqual(rig.ownedWork(viewer, 1), [], "no record remains after the merge");
+  assert.equal(rig.readiness.length, 0, "no progress request was needed to observe the numeric atom");
+});
+
+for (const replacement of ["map", "seek"]) {
+  test(`the owner does not schedule an opening superseded by ${replacement} before its merge`, { timeout: PROGRESS_BOUND_MS }, async t => {
+    const rig = openingRangeMerges(t, { actualDemand: true });
+    rig.opening("primer", 1, rig.primer);
+    await rig.publish(rig.primer);
+    const viewer = rig.opening("viewer", 1);
+    let replaced = false;
+    await rig.publish(rig.session, async () => {
+      if (replaced || !rig.ownedWork(viewer, 1)[0]?.service) return;
+      replaced = true;
+      if (replacement === "map") await rig.withdraw();
+      else viewer.seek();
+    });
+    assert.ok(replaced, "the opening was replaced while its pending merge still had compatible service");
+    assert.ok(!rig.ownerEdges.some(edge => edge.records.some(record => record.actionId === viewer.actionId)), "no obsolete action reaches the scheduler");
+  });
+}
+
+test("the owner edge cannot price required work without compatible measured service", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true, compatibleRanges: false });
+  rig.opening("primer", 0, rig.primer);
+  await rig.publish(rig.primer);
+  // The target has a different range array from earlier work. Explicitly
+  // retire any previous same-array sample from its own source lifetime.
+  rig.forget();
+  const viewer = rig.opening("viewer", 1);
+  await rig.publish(rig.session);
+  const edges = rig.ownerEdges.filter(edge => edge.records.some(record => record.actionId === viewer.actionId));
+  assert.equal(edges.length, 1);
+  const atom = rangeWork(edges[0].work);
+  assert.equal(atom.state, "unknown-service");
+  assert.equal(atom.finishSeconds, null);
+  assert.equal(edges[0].work.finishSeconds, null);
+  assert.deepEqual(rig.ownedWork(viewer, 1), []);
+});
+
+test("the owner does not schedule an unresolved read which never returns a range array", { timeout: PROGRESS_BOUND_MS }, async t => {
+  const rig = openingRangeMerges(t, { actualDemand: true, secondRangesKnown: false });
+  const viewer = rig.opening("viewer", 1);
+  await rig.publish(rig.session);
+  assert.ok(rig.sourceReadAttempts.some(attempt => attempt.zone?.outputKey === rig.session.outputKey && attempt.zone.segment === 1),
+    "the required source read was really attempted");
+  assert.ok(!rig.ownerEdges.some(edge => edge.records.some(record => record.actionId === viewer.actionId)),
+    "no actual pending synchronous merge exists in this pass");
+  assert.deepEqual(rig.ownedWork(viewer, 1), []);
 });
 
 test("a required soundtrack without a timeline remains unknown without inventing a segment", { timeout: PROGRESS_BOUND_MS }, async t => {

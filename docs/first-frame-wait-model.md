@@ -1090,6 +1090,15 @@ each using its own compatible rate. A known merge already in the cache adds
 no pending range work. The `startupWork` entry in the readiness log names the
 unknown atoms and keeps the result for a merge with matching evidence.
 
+A synchronous merge can finish before any progress request sees it. The
+owner also observes its actual pending edge, after the exact input array is
+known and before joining it, for the current opening's first segment on the
+selected output's published grid. This `[opening-work-pending]` diagnostic
+uses the same opening-work scheduler, with the current operation and prior
+sample identities, and is separate from the readiness response. It never
+retains work as pending after completion or delays the merge; its observation
+and logging are outside the timed merge. Other opening atoms remain unknown.
+
 Browser file preparation, connection and registration, peer discovery and
 verification, container reads, plan construction, the rest of the priority-map
 pass, and required index or probe work still lack action-scoped records in

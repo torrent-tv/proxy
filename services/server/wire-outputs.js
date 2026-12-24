@@ -47,6 +47,7 @@ import { viewerSecondsOn, viewerSegmentsOn } from "../viewer/positions.js";
 import { Viewers } from "../viewer/Viewers.js";
 import { forecastMarks } from "../viewer/stored-forecast.js";
 import { forecastReportOf } from "../viewer/request-demand.js";
+import { subtitleTerm, withSubtitleReadiness } from "../viewer/subtitle-readiness.js";
 import { OutputRetention } from "../encode/output/index.js";
 import { OutputCatalog } from "../encode/output/OutputCatalog.js";
 import { ViewerRequests } from "./ViewerRequests.js";
@@ -645,10 +646,14 @@ export function wireOutputs({
     // When this viewer's playback can start and run to the end: the viewer
     // component's forecast, which models the viewer's browser.
     playbackReadiness: { predict: forecastPlaybackContinuity, forecastMarks, forecastOpeningWork, forecastReportOf,
-      forecastRate, rateSummaryOf, RateTrend, SessionRate, endsWithinPlayerSeekTolerance },
+      forecastRate, rateSummaryOf, RateTrend, SessionRate, endsWithinPlayerSeekTolerance, subtitleTerm,
+      withSubtitleReadiness },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.
     subtitleReadyFor: (viewer) => parts.subtitleReadyFor?.(viewer) ?? true,
+    // The read a subtitle not read yet waits for, and what that read still has to do.
+    subtitleReadOf: (viewer) => parts.subtitleReadOf?.(viewer) ?? null,
+    subtitleCueWorkOf: (read, actionId) => parts.subtitleCueWorkOf?.(read, actionId) ?? null,
     sourceInputsFor: (output, index) => parts.sourceInputsFor?.(output, index),
     encodeSpeedReadingsOf: (output) => parts.encodeRuns.speedReadingsOf(output),
     projectedEncodeSpeedOf: (output) => parts.encodeCost.projectedSpeedOf(output),

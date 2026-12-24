@@ -38,7 +38,7 @@ flowchart TD
   Estimate --> Gate
   Aggregate["Remaining duration and measured source, encoder and link rates"] --> Suffix["Aggregate suffix estimate"]
   Suffix --> Gate
-  Subtitle["Required subtitle readiness"] --> Gate
+  Subtitle["Chosen subtitle: finish of its read, or the missing fact"] --> Gate
   Gate --> Frame["Actual advancing audio-ready frame"]
   Browser["Init, remux, append, observation and playback"] --> Frame
 ```
@@ -68,6 +68,16 @@ no delivering peer, the source service is stopped: neither past download rates
 nor queued arrival estimates price missing bytes, in the near window or tail.
 Locally held bytes still count. A change in that observed fact ends a kept
 forecast and the measurements remain available when a supplier returns.
+
+The subtitle the viewer chose inside the file is joined to the media's forecast after it
+(`withSubtitleReadiness`, torrent-tv/meta#261), in a kept answer too. `SourcePreparation.subtitleReadOf`
+states the step its read is at and the cue packets it needs, `SubtitleOrchestrator.cueWorkOf` the packets
+not yet decoded, and `arrivalOfRanges` when their bytes are here, by the held ranges and the torrent
+thread's arrival forecast. The packets are priced by the last measured read of the same track of the same
+source, in packets per second (`scheduleStartupWork`). The start waits for the later of the two. A missing
+fact is named in `subtitles.unknown` and never read as 0: a missing piece without a forecast arrival is
+not estimated from the download rate, because its place in the queue is not known. The contract is in
+[`browser-proxy-contract.md`](browser-proxy-contract.md).
 
 Past the look-ahead, the forecast does not visit each segment. For each
 unfinished source file it estimates remaining bytes from file length, duration

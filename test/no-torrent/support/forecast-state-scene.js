@@ -64,10 +64,11 @@ export function browserServices({ age = 1_000, bytes = 250, buffered = false } =
  * @param {boolean} [facts.soundtrack] - A soundtrack delivered as an output of its own.
  * @param {boolean} [facts.fixedClock] - The monotonic clock starts at one fixed value, so that two scenes asked the same
  *   way see the same times and their inputs and answers can be compared leaf by leaf.
+ * @param {Function | null} [facts.observeWait] - Receives what the proxy says of its waits.
  * @returns {object}
  */
 export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, missingMapAt = null, held = false,
-  soundtrack = false, fixedClock = false, pieces = 10, storageBytes = null } = {}) {
+  soundtrack = false, fixedClock = false, pieces = 10, storageBytes = null, observeWait = null } = {}) {
   const fileBytes = pieces * 10_000_000;
   const realDate = Date.now;
   const realNow = fixedClock ? () => 1_000_000 : performance.now.bind(performance);
@@ -77,7 +78,8 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
   const lines = [];
   const realInfo = logger.info;
   logger.info = message => { lines.push(String(message)); };
-  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE });
+  const { manager, store, cleanup } = managerWithOwnStore({ startStopCost: { firstByteWaitSec: 0 }, availability: WHOLE_MACHINE,
+    ...(observeWait ? { observeWait } : {}) });
   t.after(() => { Date.now = realDate; logger.info = realInfo; cleanup(); });
   manager.lookaheadSeconds = lookaheadSeconds;
   if (storageBytes !== null) manager.machineBudget.storageBytes = () => storageBytes;

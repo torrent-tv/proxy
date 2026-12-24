@@ -156,6 +156,8 @@ export class PreparationReads {
             ? result.value.inputFor({ trackId: params.packetInterval.trackIds[0], ...interval })
             : this.#segmentInputs({ index: result.value, tracks }).forInterval(interval);
           if (work.selected) work.inputRanges = input.kind === "result" ? input.ranges : null;
+          // Which packets the cues of the stretch need: null while the index does not cover it, empty when it has no cue.
+          if (work.role === "subtitle-embedded") work.cuePackets = input.kind === "result" ? input.packets : null;
           await this.#maps.metadata({ sourceKey: work.sourceKey, fileIndex: work.fileIndex,
             statement: inputStatement, result: input.kind === "result" ? { kind: "needs-ranges", ranges: input.ranges, requestId: inputStatement } : input,
             scope: "preparation", ...preparation.demandFor(work) });

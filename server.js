@@ -660,6 +660,8 @@ export async function startProxyServer({
     failed: error => logger.warn(`source preparation failed: ${error?.message ?? error}`)
   });
   outputParts.subtitleReadyFor = viewer => sourcePreparation.subtitleReadyFor(viewer);
+  outputParts.subtitleReadOf = viewer => sourcePreparation.subtitleReadOf(viewer);
+  outputParts.subtitleCueWorkOf = (read, actionId) => subtitleWalk.subtitles.cueWorkOf(read, actionId);
   const playbackPlanner = createPlaybackPlanner({
     ffmpegBin,
     transcodeAudioEnabled: transcodeAudio,

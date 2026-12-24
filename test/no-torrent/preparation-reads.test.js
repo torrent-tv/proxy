@@ -6,11 +6,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
+import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 
 const viewer = (id, fileIndex, outputs = 0, position = 0) =>
   ({ id, source: { selectedFileIndex: fileIndex }, outputs: new Set(Array.from({ length: outputs }, (_, i) => i)), positionSeconds: () => position });
 
-function setup({ params = {}, accepts = () => true, viewers = [], answers = {}, nativeZones = ["zone"] } = {}) {
+function setup({ params = {}, accepts = () => true, viewers = [], answers = {}, nativeZones = ["zone"],
+  tracks = [{ type: "video", trackNumber: 1 }] } = {}) {
   const calls = { params: null, maps: [], native: [], record: [], inspected: [], result: [], bytes: [], planned: 0, interval: [], nativeIn: [] };
   const preparation = {
     accepts: work => accepts(work),
@@ -19,7 +21,7 @@ function setup({ params = {}, accepts = () => true, viewers = [], answers = {}, 
     result: (work, result) => calls.result.push(result),
     urgentReadyFor: () => true
   };
-  const container = { readTracks: async () => [{ type: "video", trackNumber: 1 }] };
+  const container = { readTracks: async () => tracks };
   const reads = new PreparationReads({
     paramsFor: async () => (params === null ? null : (calls.params = { label: "film.mkv", ...params })),
     containers: {
@@ -143,4 +145,44 @@ test("a work withdrawn while the zones were computed publishes nothing", async (
   accepted = false;
   await pending;
   assert.deepEqual(calls.native, []);
+});
+
+/** A packet read of the subtitle a viewer at 0 s chose, answered with `index`: the stretch read is 1 to 7 s on the file's clock. */
+async function subtitlePacketRead(index, accepts) {
+  const { calls, reads, preparation } = setup({ accepts, viewers: [viewer("a", 0)],
+    tracks: [{ type: "subtitle", trackNumber: 5, declaredIndex: 2, isTextBased: () => true }] });
+  const one = work({ statement: "packets", role: "subtitle-embedded", selected: undefined, ownerId: "a", ownerFileIndex: 0, trackIndex: 2 });
+  await reads.inspect(one, preparation);
+  return { calls, one, answer: () => calls.params.onReadResult("packets", { kind: "result", value: index }, {}) };
+}
+
+/** An index of the subtitle track: a packet at 2 s, one at 6 s and one past the stretch. */
+function subtitleIndex(packets = [[2, 10], [6, 20], [9, 30]]) {
+  const index = new PacketIndex();
+  index.declareTrack(5, { type: "subtitle" });
+  for (const [pts, start] of packets) index.append(5, { pts, duration: 1, ranges: [[start, start + 4]] });
+  return index;
+}
+
+test("a packet read of a chosen subtitle keeps the packets of its stretch, beside the ranges it publishes", async () => {
+  const index = subtitleIndex();
+  index.complete(5);
+  const { calls, one, answer } = await subtitlePacketRead(index);
+  await answer();
+  assert.deepEqual(one.cuePackets?.map(packet => [packet.pts, packet.ranges]), [[2, [[10, 14]]], [6, [[20, 24]]]]);
+  assert.deepEqual(calls.maps[0].result.ranges, [[10, 14], [20, 24]]);
+});
+
+test("a packet read of a stretch with no cue keeps an empty list of packets", async () => {
+  const index = subtitleIndex([[9, 30]]);
+  index.complete(5);
+  const { one, answer } = await subtitlePacketRead(index);
+  await answer();
+  assert.deepEqual(one.cuePackets, []);
+});
+
+test("a stretch the index does not cover yet has no known packets", async () => {
+  const { one, answer } = await subtitlePacketRead(subtitleIndex());
+  await answer();
+  assert.equal(one.cuePackets, null);
 });

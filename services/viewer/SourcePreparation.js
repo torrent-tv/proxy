@@ -26,6 +26,9 @@ export function preparationInterval(role, from, segmentDurationSec) {
   return { from, to: from + segments * segmentDurationSec };
 }
 
+/** The reads of a chosen embedded subtitle, in the order they are made. */
+const SUBTITLE_STATEMENTS = Object.freeze(["tracks", "media-info", "packets", "subtitle-cues"]);
+
 /** Source preparation is derived from viewers before any output exists. */
 export class SourcePreparation {
   #viewers;
@@ -164,6 +167,31 @@ export class SourcePreparation {
         : work.role === "subtitle-embedded" && work.ownerId === viewer.id && work.trackIndex === selection.trackIndex &&
           (work.positions === undefined || work.positions === positions()) &&
           (work.statement === "subtitle-cues" || work.result === "terminal")));
+  }
+
+  /**
+   * The read that the subtitle this viewer chose waits for, where they stand.
+   *
+   * Only works accepted now are considered, so a read of another track or of the
+   * position before a seek is never stated. `step` is the first statement that has
+   * no result; it is `not-started` when the preparation holds no work for it.
+   *
+   * @param {object} viewer
+   * @returns {{ operationId: string | null, step: string, sourceKey: string, fileIndex: number,
+   *   trackIndex: number | null, packets: object[] | null } | null} Null when nothing is chosen, or the
+   *   subtitle was read or refused. `packets` is what the cues need, null until the packet read says it.
+   */
+  subtitleReadOf(viewer) {
+    const selection = viewer.subtitle;
+    if (!selection || this.subtitleReadyFor(viewer)) return null;
+    const { sourceKey, fileIndex, trackIndex } = selection;
+    const works = new Map([...this.#work.values()].filter(work => work.role === "subtitle-embedded" &&
+      work.ownerId === viewer.id && work.sourceKey === sourceKey && work.fileIndex === fileIndex &&
+      work.trackIndex === trackIndex && this.accepts(work)).map(work => [work.statement, work]));
+    const statement = SUBTITLE_STATEMENTS.find(name => works.get(name)?.result !== "result");
+    const current = works.get(statement);
+    return { operationId: current?.key ?? null, step: current ? statement : "not-started", sourceKey, fileIndex, trackIndex,
+      packets: current?.statement === "subtitle-cues" ? works.get("packets").cuePackets ?? null : null };
   }
 
   async bytesChanged(sourceKey, fileIndex) {

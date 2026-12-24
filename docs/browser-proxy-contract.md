@@ -299,10 +299,10 @@ The progress response may include `playbackReadiness`:
 |---|---|
 | `version` | Forecast contract version. The browser releases its startup wait only for version `1` with `ready: true`. |
 | `ready` | The measured service model meets the remaining presentation deadlines and real client tracks cover the current position. Browser capacity is not an admission condition. |
-| `delaySeconds` | When `ready` is false, the predicted minimum delay from now to a safe start; `null` means the current measurements do not support a finite forecast. |
-| `measuredAt`, `predictedStartAt` | Proxy-clock observation and conditional start time, in milliseconds. The UI counts down using its own elapsed clock, without comparing clocks across machines. |
+| `delaySeconds` | When `ready` is false, the predicted minimum delay to a safe start, counted from `snapshotTransport.delayStatedAtProxyMs`; `null` means the current measurements do not support a finite forecast. It is the later of the media's delay and the finish of a pending chosen subtitle. While `subtitles.unknown` names a fact, it is the media's own delay (`null` when the media are ready), and the time of the start is not known. |
+| `measuredAt`, `predictedStartAt` | Proxy-clock observation and conditional start time, in milliseconds. `predictedStartAt` is the media's own start, or, when the finish of a pending chosen subtitle is later, the wall-clock moment `delaySeconds` counts from plus that finish; it is absent or `null` while no finite delay is known or `subtitles.unknown` names a fact. The UI counts down using its own elapsed clock, without comparing clocks across machines. |
 | `operations` | Required video/audio output paths, their source/output codecs, current speed and processed position. `sourceFileIndexes` names the torrent files whose urgent source-byte demand contributes to each operation. |
-| `preparedUntilSeconds` | Continuous proxy media predicted to be available at the forecast start. |
+| `preparedUntilSeconds` | Continuous proxy media predicted to be available at the media's own forecast start; a later chosen subtitle does not move it. |
 | `bufferedSeconds` | Client buffer reported to the proxy. |
 | `reserveSeconds` | Maximum interruption reserve across the required video and selected audio outputs, derived from each output's measured supply waits and next segment duration. |
 | `neededSeconds` | Reserve shortfall at the current client buffer. |
@@ -310,8 +310,8 @@ The progress response may include `playbackReadiness`:
 | `stored` | Present only on an answer given from the last run's result: `{ ageMs }`, how long ago that run began. `delaySeconds` is then the wait that remains of the one it stated. |
 | `unavailableSource` | Optional diagnostic for unavailable source service or input ranges. Missing-range reports identify `sourceId`, `trackId`, `segmentIndex` and `phase` (`near` or `tail`); a tail track with no source identity at all is named by `trackId`, `segmentIndex` and `phase: "tail"`, without `sourceId`; these facts explain the unavailable forecast and do not authorize playback. |
 | `preparedSegments` | Number of already-produced output segments available across required tracks. |
-| `bufferedAtStartSeconds` | Forecast playable buffer at the proposed start time, when a finite delay is available. |
-| `subtitles` | The subtitle this viewer chose for the file, as `{ fileIndex, trackIndex, ready }`, or `null` when none is chosen. Always present, so the browser can tell a proxy that weighed the choice from one that predates it. While the chosen track has not been read at the viewer's position, `ready` is false with reason `subtitles-pending` and `delaySeconds: null`. |
+| `bufferedAtStartSeconds` | `null` in every answer: the forecast does not work it out. |
+| `subtitles` | The subtitle this viewer chose for the file, or `null` when none is chosen: `{ fileIndex, trackIndex, ready: true }` once it is read or refused, `{ fileIndex, trackIndex, ready: false, finishSeconds, unknown }` until then. Always present, so the browser can tell a proxy that weighed the choice from one that predates it. The pending form is described below. |
 
 The forecast considers the video output and the selected audio output when audio
 is delivered separately. A mixed output can depend on more than one source
@@ -321,12 +321,41 @@ The browser reports buffer state and delivery measurements, but does not
 calculate or override readiness.
 
 The subtitle the viewer chose (`POST /api/subtitles`) is the last input the
-forecast waits for: one segment of that track at the viewer's position, read at
-the picture's urgency. The wait ends with its cues or with the proxy's refusal
+forecast waits for: two segments of that track from the viewer's position, read
+at the picture's urgency. The wait ends with its cues or with the proxy's refusal
 to read the track, at any of the reads before them (track table, media info,
 packet index, cues). The browser does not decide readiness for subtitles; it
-only does not release the startup wait on a forecast taken before its own
-start choice reached the proxy (torrent-tv/meta#8).
+only does not release the startup wait, or a seek's, on a forecast asked for
+before the viewer's current choice of an embedded track reached the proxy
+(torrent-tv/meta#8, torrent-tv/meta#261).
+
+While that read is pending the answer is never `ready`, and exactly one of
+`subtitles.finishSeconds` and `subtitles.unknown` is `null`
+(torrent-tv/meta#261). `finishSeconds` counts from the same moment as
+`delaySeconds`: the latest forecast arrival of the bytes of the cue packets not
+yet decoded, plus those packets at the rate of the last measured read of the
+same track. It is 0 when no packet remains, which is a read about to end and
+not a ready subtitle. `unknown` is the first missing fact, in this order:
+
+| `unknown` | Fact |
+|---|---|
+| `subtitle-read-not-started` | The proxy has no current read for this choice at this position |
+| `subtitle-tracks-pending`, `subtitle-media-info-pending`, `subtitle-packets-pending` | That read has not ended, so which packets the cues need is not known |
+| `subtitle-arrival-not-read` | The answer carries no forecast (`forecast-running`, `viewer-not-waiting`), so no source statistics were read |
+| `subtitle-source-measurement-unavailable` | No valid statistics of the file |
+| `subtitle-source-not-delivering` | Bytes are missing and no peer delivers |
+| `subtitle-source-arrival-unknown` | A missing piece has no forecast arrival |
+| `subtitle-cue-service-unmeasured` | Packets remain and no read of this track was measured |
+
+The reason is `subtitles-pending` when the media are ready, or when
+`finishSeconds` is known and later than the media's finite delay; otherwise
+`delaySeconds` and `reason` are the media's.
+
+`snapshotTransport.delayStatedAtProxyMs` is the proxy's `performance.now()` at
+the moment `delaySeconds` and `finishSeconds` count from: the start of the
+calculation in a fresh answer (before the source statistics are awaited, so
+before `snapshotAtProxyMs`), the moment of serving in an answer with `stored`,
+and `null` in an answer without a forecast.
 
 Service work is the integral of a nonnegative measured-rate forecast. The latest
 rate relaxes over the observed measurement span toward the lower of its latest

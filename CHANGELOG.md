@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.73
+
+### Patch Changes
+
+- The proxy now works out when the chosen subtitles will be ready.
+
 ## 2.108.72
 
 ### Patch Changes

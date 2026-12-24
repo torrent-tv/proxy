@@ -5,6 +5,8 @@ import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
+import { logger } from "../../utils/logger.js";
+import { filmWithSubtitles } from "./support/subtitle-prerequisite.js";
 
 test("subtitle indexing shares the source's serialized packet reader and publishes only its cue outcome", async () => {
   const track = { type: "subtitle", trackNumber: 3, declaredIndex: 0, codecId: "S_TEXT/UTF8", isTextBased: () => true };
@@ -150,4 +152,32 @@ test("cues read while the viewer's position moved on are kept and published", as
   assert.equal(result.reason, "request-obsolete");
   assert.deepEqual(pushed.map(entry => entry.cues.map(cue => cue.text)), [["One"]]);
   assert.deepEqual((await subtitles.getCues({}, 0, "source", 3)).cues.map(cue => cue.text), ["One"]);
+});
+
+test("the time of a cue read is that of its packets, without the look-up of the cues held before it", async t => {
+  let now = 1_000;
+  const lines = [];
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(logger, "info", message => { lines.push(String(message)); });
+  const film = filmWithSubtitles({ tracks: { 1: [[1, 0, 9]] }, advance: ms => { now += ms; } });
+  film.subtitles.cues = { held: async () => { now += 4_000; return null; } };
+  await film.readCues(1, { from: 0, to: 8, msPerPacket: 250 });
+  assert.deepEqual(lines.filter(line => line.startsWith("subtitle cues read ")), ["subtitle cues read 0:1: packets=1 bytes=10 in 250ms"]);
+});
+
+test("a completed cue read that read a packet says its packets, bytes and milliseconds, one line per read", async t => {
+  let now = 1_000;
+  const lines = [];
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(logger, "info", message => { lines.push(String(message)); });
+  const film = filmWithSubtitles({ tracks: { 1: [[1, 0, 9], [3, 10, 29], [101, 40, 49]] }, advance: ms => { now += ms; } });
+  const read = () => lines.filter(line => line.startsWith("subtitle cues read "));
+  await film.readCues(1, { from: 0, to: 8, msPerPacket: 250 });
+  assert.deepEqual(read(), ["subtitle cues read 0:1: packets=2 bytes=30 in 500ms"]);
+  await film.readCues(1, { from: 0, to: 8, msPerPacket: 250 });
+  await film.readCues(1, { from: 100, to: 108, msPerPacket: 250, missingFrom: 40 });
+  assert.equal(read().length, 1, "a read whose packets were decoded, and one stopped by missing bytes, say nothing");
+  await film.readCues(1, { from: 2, to: 108, msPerPacket: 0 });
+  assert.deepEqual(read().slice(1), ["subtitle cues read 0:1: packets=1 bytes=10 in 0ms"],
+    "only the packet that was not decoded is counted, and a read the clock did not see is said too");
 });

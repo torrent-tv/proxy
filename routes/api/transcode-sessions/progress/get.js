@@ -41,6 +41,8 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
     generation: Number.isSafeInteger(generation) ? generation : null,
     requestReceivedAtProxyMs,
     snapshotAtProxyMs: progress.playbackReadiness?.snapshotAtProxyMs ?? null,
+    // The moment `delaySeconds` and `subtitles.finishSeconds` count from; null for an answer without a forecast.
+    delayStatedAtProxyMs: progress.playbackReadiness?.delayStatedAtProxyMs ?? null,
     responsePreparedAtProxyMs
   };
   // Serialized here so that the size noted is the size of the body written (torrent-tv/meta#239).

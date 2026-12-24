@@ -111,12 +111,12 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
     ranges: [{ start: index * 10_000_000, end: (index + 1) * 10_000_000 }] }];
 
   // The source statistics: counted, and held until released when the check says so.
-  const gate = { calls: [], held, downloadSpeed: 50_000_000, fileAvailable: false, ranges: [], pending: [] };
+  const gate = { calls: [], held, downloadSpeed: 50_000_000, deliveringPeers: undefined, fileAvailable: false, ranges: [], pending: [] };
   const statistics = () => {
     const startedAt = performance.now();
     const capture = { owner: "torrent-worker", clock: "performance", clockEpoch: performance.timeOrigin,
       startedAt, completedAt: performance.now(), revision: 1, validity: "valid", unknownReason: null };
-    return { fileAvailable: gate.fileAvailable, downloadSpeed: gate.downloadSpeed, fileOffset: 0, fileLength: fileBytes,
+    return { fileAvailable: gate.fileAvailable, downloadSpeed: gate.downloadSpeed, deliveringPeers: gate.deliveringPeers, fileOffset: 0, fileLength: fileBytes,
       pieceLength: 1 << 20, sourceCapture: capture,
       downloadForecast: { measuredAt: Date.now(), ranges: gate.ranges.map(range => ({ ...range })), capture: { ...capture } } };
   };

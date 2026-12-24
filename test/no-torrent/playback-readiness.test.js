@@ -1648,3 +1648,35 @@ test("the suffix is not in the page before the page has processed the near windo
 
   near(predictPlaybackReadiness(suffixFilm(1, false, samples)).delaySeconds, 40, "delay: 52 s against 12 s of film");
 });
+
+test("the last delivering peer disappears while the previous rate and arrival are still positive", () => {
+  const state = input();
+  const source = state.sources[0] = {
+    id: "source", complete: false, fileOffset: 0, fileLength: 8, pieceLength: 4,
+    residence: [{ start: 0, end: 4, location: "memory" }],
+    hasDeliveringPeer: true,
+    downloadRateReadings: [{ at: state.now - 1000, value: 4 }, { at: state.now, value: 4 }],
+    downloadForecast: { ranges: [{ start: 4, end: 8, availableAt: state.now + 1000 }] }
+  };
+  assert.ok(Number.isFinite(predictPlaybackReadiness(state).delaySeconds));
+  source.hasDeliveringPeer = false;
+  const stopped = predictPlaybackReadiness(state);
+  assert.equal(stopped.ready, false);
+  assert.equal(stopped.delaySeconds, null);
+  assert.equal(stopped.reason, "service-not-advancing");
+  source.hasDeliveringPeer = true;
+  assert.ok(Number.isFinite(predictPlaybackReadiness(state).delaySeconds));
+});
+
+test("locally held bytes do not need a delivering peer", () => {
+  const state = input();
+  state.sources[0] = {
+    id: "source", complete: false, fileOffset: 0, fileLength: 8, pieceLength: 4,
+    residence: [{ start: 0, end: 8, location: "memory" }],
+    hasDeliveringPeer: true
+  };
+  const expected = predictPlaybackReadiness(state);
+  assert.ok(Number.isFinite(expected.delaySeconds));
+  state.sources[0].hasDeliveringPeer = false;
+  assert.equal(predictPlaybackReadiness(state).delaySeconds, expected.delaySeconds);
+});

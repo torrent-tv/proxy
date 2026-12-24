@@ -63,6 +63,11 @@ tail), the forecast also derives the run's byte range from the same density,
 only to unite it with the container's common ranges and so split the run's
 copy into header and stretch (see the run schedule below).
 A malformed exact map entry remains an explicit refusal.
+The torrent worker also states whether any connected peer has delivered data. With
+no delivering peer, the source service is stopped: neither past download rates
+nor queued arrival estimates price missing bytes, in the near window or tail.
+Locally held bytes still count. A change in that observed fact ends a kept
+forecast and the measurements remain available when a supplier returns.
 
 Past the look-ahead, the forecast does not visit each segment. For each
 unfinished source file it estimates remaining bytes from file length, duration

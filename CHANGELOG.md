@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.71
+
+### Patch Changes
+
+- When the last peer supplying a video leaves, stop predicting arrivals of missing data from its old speed. Keep the buffered video and resume using measured download service when a supplier returns.
+
 ## 2.108.70
 
 ### Patch Changes

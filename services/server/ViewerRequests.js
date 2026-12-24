@@ -1337,6 +1337,8 @@ export class ViewerRequests {
           id: sourceId,
           serviceKey: output.file.sourceKey,
           complete: sourceFactsValid ? stats?.fileAvailable === true : null,
+          hasDeliveringPeer: sourceFactsValid && Number.isSafeInteger(stats?.deliveringPeers) && stats.deliveringPeers >= 0
+            ? stats.deliveringPeers > 0 : null,
           residence: sourceFactsValid ? stats?.residence : null,
           fileOffset: sourceFactsValid ? stats?.fileOffset : null,
           fileLength: sourceFactsValid ? stats?.fileLength : null,
@@ -1650,13 +1652,14 @@ export class ViewerRequests {
         bufferLimitSeconds: input.bufferLimitSeconds,
         lookaheadSeconds: input.lookaheadSeconds,
         link: input.linkReadings,
-        sources: input.sources.map(({ id, complete, residence, downloadForecast, downloadRateReadings,
+        sources: input.sources.map(({ id, complete, hasDeliveringPeer, residence, downloadForecast, downloadRateReadings,
           downloadRateSummaries }) => ({
-          id, complete, residenceRanges: residence?.length ?? 0,
+          id, complete, hasDeliveringPeer, residenceRanges: residence?.length ?? 0,
           forecastAt: downloadForecast?.measuredAt ?? null, plannedPieces: downloadForecast?.ranges.length ?? 0,
           unknownPieces: downloadForecast?.ranges.filter(range => range.availableAt === null).length ?? 0,
           // The rate the forecast reads, and both summaries it was chosen from.
-          downloadRateBytesPerSecond: this.#host.playbackReadiness.forecastRate(downloadRateReadings, now, 0, "time"),
+          downloadRateBytesPerSecond: hasDeliveringPeer === false ? 0
+            : this.#host.playbackReadiness.forecastRate(downloadRateReadings, now, 0, "time"),
           downloadRateSummaries
         })),
         // The runs the schedule charged as other outputs' work: an output of a

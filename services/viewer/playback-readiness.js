@@ -254,7 +254,7 @@ function mergeCaptureSummary(previous, capture) {
  * @param {number} input.lookaheadSeconds
  * @param {number} input.now
  * @param {boolean} [input.requiredAudio]
- * @param {Array<{ id: string, serviceKey?: string, complete: boolean, fileOffset?: number,
+ * @param {Array<{ id: string, serviceKey?: string, complete: boolean, hasDeliveringPeer?: boolean | null, fileOffset?: number,
  *   fileLength?: number, bytesPerMediaSecond?: number, pieceLength?: number, downloadRateReadings?: object,
  *   tailRateReadings?: object,
  *   downloadForecast?: { ranges: Array<{ start: number, end: number, availableAt: number | null }> } }>} input.sources
@@ -479,9 +479,14 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       // Bytes over time across the readings the trend keeps: the last 5 s of a
       // swarm moved between 0.97 and 5.8 MB/s and was carried to the end of the
       // film each time (torrent-tv/meta#178).
-      service = { rate: rateCurve(source.downloadRateReadings, now, "time"),
+      // When the last delivering peer leaves, neither a historical rate nor
+      // its queued requests can bring a missing byte. Keep the measurements
+      // for a new supplier; only the currently available service is stopped.
+      const stopped = source.hasDeliveringPeer === false;
+      const noService = stopped ? rateCurveFrom({ lastValue: 0 }) : null;
+      service = { stopped, rate: noService ?? rateCurve(source.downloadRateReadings, now, "time"),
         // The rest of the film at the mean since the session began (`SessionRate`).
-        tailRate: rateCurve(source.tailRateReadings ?? source.downloadRateReadings, now, "time"), finish: 0 };
+        tailRate: noService ?? rateCurve(source.tailRateReadings ?? source.downloadRateReadings, now, "time"), finish: 0 };
       sourceServices.set(serviceKey, service);
     }
     sourceState.set(id, { source, service });
@@ -660,11 +665,11 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // The earliest legal start is the supremum of completion lateness against
   // presentation deadlines, not a search over guessed delay candidates.
   const sourceByteService = new Map();
-  for (const [id, { source }] of sourceState) {
+  for (const [id, { source, service }] of sourceState) {
     sourceByteService.set(id, Array.isArray(source.residence) ? source.residence
       .filter(({ location, start, end }) => location !== "missing" && Number.isFinite(start) && Number.isFinite(end) && end > start)
       .map(({ start, end }) => ({ start, end, begin: 0, finish: 0 })) : []);
-    if (source.downloadForecast) {
+    if (source.downloadForecast && !service.stopped) {
       for (const range of source.downloadForecast.ranges ?? []) {
         if (!Number.isFinite(range?.availableAt) || !Number.isSafeInteger(range.start) ||
           !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start) continue;

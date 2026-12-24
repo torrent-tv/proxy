@@ -1349,3 +1349,21 @@ test("the room the proxy reads is in the input of the forecast and moves between
   assert.equal(calls.length, 1, "the forecast was called once for three requests whose rooms differ");
   assert.equal(calls[0].sourceStorageBytes, rooms[0], "the one input carries the room of the request that computed");
 });
+
+test("a kept wait is discarded when the last delivering peer leaves and recomputed on return", async t => {
+  const scene = waitingViewerScene(t);
+  scene.gate.deliveringPeers = 1;
+  const first = await scene.ask();
+  assert.ok(first.playbackReadiness.delaySeconds > 0);
+  scene.advance(500);
+  scene.gate.deliveringPeers = 0;
+  // The downloaded-rate counter still has its earlier positive reading.
+  const second = await scene.ask();
+  assert.equal(second.playbackReadiness.stored, undefined);
+  assert.equal(second.playbackReadiness.delaySeconds, null);
+  assert.equal(second.playbackReadiness.reason, "service-not-advancing");
+  scene.advance(500);
+  scene.gate.deliveringPeers = 1;
+  const third = await scene.ask();
+  assert.ok(Number.isFinite(third.playbackReadiness.delaySeconds));
+});

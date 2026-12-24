@@ -601,3 +601,19 @@ test("the same source with planned arrivals inside the tail as well gives the fo
 test("the recorded hold of the same source with planned arrivals inside its tail is a hold of the tail", () => {
   assert.equal(predictPlaybackReadiness(tailFilm({ tailPieces: 11, plannedInside: true })).holdingBy.stage, "tail", "the source of tail piece 4");
 });
+
+test("a missing tail cannot be supplied by a past rate when the last delivering peer has left", () => {
+  const { input } = film(randomFrom(7), { tracks: 1, lookaheadSeconds: 8 });
+  const source = input.sources[0];
+  const near = input.tracks[0].segments.filter(segment =>
+    segment.startSeconds < input.positionSeconds + input.lookaheadSeconds);
+  const end = near.at(-1).sourceInputs[0].ranges[0].end;
+  source.residence = [{ start: 0, end, location: "memory" }];
+  source.hasDeliveringPeer = true;
+  assert.ok(Number.isFinite(predictPlaybackReadiness(input).delaySeconds));
+  source.hasDeliveringPeer = false;
+  const stopped = predictPlaybackReadiness(input);
+  assert.equal(stopped.delaySeconds, null);
+  assert.equal(stopped.reason, "service-not-advancing");
+  assert.equal(stopped.unavailableSource.phase, "tail");
+});

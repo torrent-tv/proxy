@@ -378,6 +378,9 @@ In `readiness parts`, `start forecast 0ms (kept)` is a request answered from a k
 kept result already ended calls the forecast and its `playback readiness` line is the fresh one. `marks <n>ms`, between
 `start forecast` and `in all`, is the time `forecastMarks` took to read the facts of the forecast's input (torrent-tv/meta#247);
 every request pays it, a kept one included, because the marks are what the kept result is compared with.
+The readiness line's source entries carry `hasDeliveringPeer` (current observation;
+null if unavailable) and the effective `downloadRateBytesPerSecond`: zero if
+no peer delivers, independently of the historic `downloadRateSummaries`.
 
 `playback readiness` and `readiness parts` carry `address=<id>` after `consumer=<id>` when the output the progress
 request named (the address the page asks by) is not the output on screen: a quality move (a preset or limit move, a

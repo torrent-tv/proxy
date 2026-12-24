@@ -12,7 +12,6 @@ import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
-import { subtitleTerm, withSubtitleReadiness } from "./subtitle-readiness.js";
 
 /** @param {{ spec: { sourceFileIndexes: number[] }, file: { fileIndex: number } }} output */
 export function sourceFileIndexesForOutput(output) {
@@ -107,6 +106,11 @@ export function forecastInputState(tracks, identity) {
 
 function forecastInputIdentity(state) {
   return state && JSON.stringify([state.sourceId, state.trackId, state.segmentIndex, state.phase]);
+}
+
+/** The identity of what a viewer asked of a file: its open or its latest seek. Null when no generation is held. */
+function actionIdOf(file, generation) {
+  return Number.isSafeInteger(generation) ? `${file.sourceKey}:${file.fileIndex}:${generation}` : null;
 }
 
 function unknownCapture(owner, actionId, generation, reason) {
@@ -280,7 +284,13 @@ export class ViewerRequests {
    */
   #unheldRefusalSaid = new WeakMap();
   /**
-   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
+   * The wait for a chosen subtitle that was said last, per viewer: which choice and action it is of, when a request
+   * first found it, what was said and the first finish stated.
+   * @type {WeakMap<object, { of: string, foundAt: number, said: string, firstFinish: number | null }>}
+   */
+  #subtitleWaits = new WeakMap();
+  /**
+   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
    */
   constructor(host) {
     this.#host = host;
@@ -302,6 +312,7 @@ export class ViewerRequests {
   viewerLeftWaiting(viewer) {
     this.#sayEndings({ viewer }, "the viewer left the waiting phase");
     this.#host.noteViewerWaiting?.(viewer.id, null);
+    this.#subtitleWaits.delete(viewer);
     this.#host.viewerPlaybackState.forgetForecasts(viewer);
   }
 
@@ -960,7 +971,7 @@ export class ViewerRequests {
     const playbackReadiness = waits
       ? await this.#forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
         requestGeneration)
-      : viewerNotWaiting(this.#subtitleTermOf(session, viewer));
+      : viewerNotWaiting(this.#subtitleStateOf(session, viewer).term);
     if (!requestGenerationIsCurrent()) {
       return requestGenerationIsStated ? this.#refusedAsSuperseded(session, consumerId, statedGeneration) : null;
     }
@@ -1134,10 +1145,55 @@ export class ViewerRequests {
       viewer.subtitle.fileIndex === session.file.fileIndex ? viewer.subtitle : null;
   }
 
-  /** The term the answer states for the chosen subtitle, as the forecast states it. */
-  #subtitleTermOf(session, viewer) {
+  /**
+   * The term an answer states for the chosen subtitle, with the read and the work it was made from.
+   *
+   * @param {object} session
+   * @param {object | null} viewer
+   * @param {{ source?: object | null, now?: number, actionId?: string | null }} [forecast] - What a forecast's answer
+   *   has: the file's statistics (undefined when it has none) and the moment its delay counts from. Left out by an
+   *   answer without a forecast.
+   * @returns {{ term: object | null, read: object | null, work: object | null }}
+   */
+  #subtitleStateOf(session, viewer, { source, now, actionId } = { source: null, now: Date.now(), actionId: null }) {
     const subtitle = this.#chosenSubtitleOf(session, viewer);
-    return subtitleTerm(subtitle, subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
+    const ready = !subtitle || this.#host.subtitleReadyFor?.(viewer) !== false;
+    const read = ready ? null : this.#host.subtitleReadOf?.(viewer) ?? null;
+    const work = read ? this.#host.subtitleCueWorkOf?.(read, actionId) ?? null : null;
+    return { term: this.#host.playbackReadiness.subtitleTerm(subtitle, { ready, read, work, source, now }), read, work };
+  }
+
+  /**
+   * What a waiting viewer's chosen subtitle waits for, said when its step, its unknown fact or the measurement that
+   * prices it changes, and once more when it is read or refused. Another choice or another action is another wait, and
+   * the one before it ends unsaid. Only an answer with a forecast is said: the others read no arrival, so each of them
+   * between two forecasts would be said as a change.
+   */
+  #saySubtitleWait(session, viewer, actionId, { term, read, work }) {
+    if (!viewer) return;
+    if (!term) {
+      this.#subtitleWaits.delete(viewer);
+      return;
+    }
+    const of = JSON.stringify([session.file.sourceKey, term.fileIndex, term.trackIndex, actionId]);
+    const last = this.#subtitleWaits.get(viewer);
+    const wait = last?.of === of ? last : null;
+    const secondsOf = seconds => seconds === null ? "unknown" : seconds.toFixed(3);
+    const prefix = `subtitle prerequisite ${session.id} consumer=${viewer.id} track=${term.fileIndex}:${term.trackIndex}:`;
+    if (term.ready) {
+      this.#subtitleWaits.delete(viewer);
+      if (wait) logger.info(`${prefix} met after ${Math.round(performance.now() - wait.foundAt)}ms, ` +
+        `first stated finish ${secondsOf(wait.firstFinish)}`);
+      return;
+    }
+    const step = read?.step ?? "not-started";
+    const said = JSON.stringify([step, term.unknown, work?.record.service?.capture.id ?? null]);
+    if (wait?.said !== said) {
+      logger.info(`${prefix} step=${step} packets=${work?.record.remainingWork.amount ?? "?"} ` +
+        `finish=${secondsOf(term.finishSeconds)} unknown=${term.unknown ?? "none"}`);
+    }
+    this.#subtitleWaits.set(viewer, { of, said, foundAt: wait?.foundAt ?? performance.now(),
+      firstFinish: wait?.firstFinish ?? term.finishSeconds });
   }
 
   /**
@@ -1159,7 +1215,7 @@ export class ViewerRequests {
       }
       this.#host.observeWait?.(session.file.sourceKey, "process", { process: "P14", phase: "event",
         sessionId: session.id, consumerId, at: performance.now(), outcome: "forecast-running" });
-      return forecastRunning(this.#subtitleTermOf(session, viewer));
+      return forecastRunning(this.#subtitleStateOf(session, viewer).term);
     }
     try {
       return await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
@@ -1221,8 +1277,7 @@ export class ViewerRequests {
       ? this.#host.generationOfRequest(consumerId) : null;
     const actionIsCurrent = () => !Number.isSafeInteger(generation) ||
       this.#host.generationOfRequest(consumerId) === generation;
-    const actionId = Number.isSafeInteger(generation)
-      ? `${session.file.sourceKey}:${session.file.fileIndex}:${generation}` : null;
+    const actionId = actionIdOf(session.file, generation);
     const measurement = viewer
       ? this.#host.viewerPlaybackState.rateState(viewer, session, this.#host.playbackReadiness, this.#host.lookaheadSeconds)
       : { link: new this.#host.playbackReadiness.RateTrend(this.#host.lookaheadSeconds), sources: new Map() };
@@ -1537,8 +1592,14 @@ export class ViewerRequests {
     logger.info(`readiness parts ${session.id} consumer=${consumerId}${addressField}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +
       `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, marks ${Math.round(marksMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
-    const forecast = withSubtitleReadiness(predicted, subtitle,
-      subtitle ? this.#host.subtitleReadyFor?.(viewer) !== false : true);
+    // The moment the answer's delays count from: a fresh one's is the start of its calculation, where `now` was taken,
+    // a kept one's is this service, which its remaining wait was computed at.
+    const stated = served ? { at: startedAt, now: Date.now() } : { at: parts.enteredAt, now };
+    const subtitleState = this.#subtitleStateOf(session, viewer, { actionId, now: stated.now,
+      source: sourceMeasurements.get(`${session.file.sourceKey}:${session.file.fileIndex}`) });
+    this.#saySubtitleWait(session, viewer, actionId, subtitleState);
+    const forecast = this.#host.playbackReadiness.withSubtitleReadiness(predicted, subtitleState.term, stated.now);
+    forecast.delayStatedAtProxyMs = stated.at;
     delete forecast.openingRangeInputs;
     if (!served) {
       forecast.snapshotAtProxyMs = startedAt;
@@ -1571,9 +1632,7 @@ export class ViewerRequests {
           outputCodec: output.spec.audio.transcode ? "aac" : null }] : [])
       ];
     });
-    const earlyWaitId = Number.isSafeInteger(generation)
-      ? `${session.file.sourceKey}:${session.file.fileIndex}:${generation}` : null;
-    if (earlyWaitId && this.#host.viewerPlaybackState.hasWait(viewer, earlyWaitId) && primarySourceStats) {
+    if (actionId && this.#host.viewerPlaybackState.hasWait(viewer, actionId) && primarySourceStats) {
       const linkMeasuredAt = Number(viewerReading?.linkMeasuredAt);
       const videoOperation = forecast.operations.find(operation => operation.track === "video");
       const audioOperation = forecast.operations.find(operation => operation.track === "audio");
@@ -1641,6 +1700,7 @@ export class ViewerRequests {
       if (forecast.subtitles) this.#host.observeWait?.(session.file.sourceKey, "process", {
         process: "C3", phase: "event", fileIndex: session.file.fileIndex,
         trackIndex: forecast.subtitles.trackIndex, ready: forecast.subtitles.ready,
+        finishSeconds: forecast.subtitles.finishSeconds ?? null, unknown: forecast.subtitles.unknown ?? null,
         reason: forecast.reason, consumerId
       });
       logger.info(`playback readiness ${session.id} consumer=${consumerId}${addressField} ${JSON.stringify({
@@ -1680,7 +1740,7 @@ export class ViewerRequests {
     // What a run says outside its answer is said by a run: a request answered from the kept result leaves it as
     // the last run said it (`noteViewerWaiting` keeps the last value, with no clock).
     if (!served) {
-      this.#sayHolding(session, consumerId, measurement, forecast, input, now);
+      this.#sayHolding(session, consumerId, measurement, forecast, predicted.delaySeconds, input, now);
       // The encoder this viewer waits for, told to whoever shares the processor
       // (torrent-tv/meta#180): the forecast knows it before the map's deadlines do.
       const holding = forecast.holdingBy;
@@ -1845,17 +1905,19 @@ export class ViewerRequests {
    * @param {string} consumerId
    * @param {object} measurement - This viewer's forecast state.
    * @param {object} forecast
+   * @param {number | null} delaySeconds - The media's own delay, which the piece causes: `forecast` states the later of
+   *   it and the finish of a pending chosen subtitle, whose wait has its own line.
    * @param {object} input
    * @param {number} now
    */
-  #sayHolding(session, consumerId, measurement, forecast, input, now) {
+  #sayHolding(session, consumerId, measurement, forecast, delaySeconds, input, now) {
     const holding = forecast.holdingBy;
     if (!holding) {
       measurement.held = null;
       return;
     }
     const key = `${holding.stage}:${holding.kind}:${holding.track}:${holding.segment}`;
-    const delay = Number.isFinite(forecast.delaySeconds) ? forecast.delaySeconds : null;
+    const delay = Number.isFinite(delaySeconds) ? delaySeconds : null;
     const said = measurement.held;
     if (said && said.key === key && (delay === null || said.delay === null || Math.abs(delay - said.delay) < 1 ||
       now - said.at < 1000)) return;

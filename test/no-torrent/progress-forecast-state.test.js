@@ -121,7 +121,8 @@ test("a viewer with a chosen subtitle is told the subtitle's term in the stub", 
   await scene.settle();
   const told = await scene.outcome(scene.ask());
   assert.equal(told.pending, undefined, "the second request was not told to wait");
-  assert.deepEqual(told.value.playbackReadiness, { ...RUNNING, subtitles: { fileIndex: 0, trackIndex: 2, ready: false } });
+  assert.deepEqual(told.value.playbackReadiness, { ...RUNNING, subtitles: { fileIndex: 0, trackIndex: 2, ready: false,
+    finishSeconds: null, unknown: "subtitle-read-not-started" } });
   scene.gate.release();
   await first;
 });
@@ -521,7 +522,8 @@ test("a served answer carries the subtitle's term as it is now", async t => {
   assert.ok(scene.manager.viewers.selectsSubtitle("viewer", "torrent:abc", 0, 1));
   scene.subtitle.ready = false;
   const first = await scene.ask();
-  assert.deepEqual(first.playbackReadiness.subtitles, { fileIndex: 0, trackIndex: 1, ready: false });
+  assert.deepEqual(first.playbackReadiness.subtitles, { fileIndex: 0, trackIndex: 1, ready: false,
+    finishSeconds: null, unknown: "subtitle-read-not-started" });
   scene.subtitle.ready = true;
   scene.advance(1_000);
   const second = await scene.ask();

@@ -2890,6 +2890,31 @@ export function latestArrival(interval, ranges = [], plan = null) {
   return finish;
 }
 
+/**
+ * When the last byte of some ranges of a source is here: held bytes are here now, and a missing byte comes with the
+ * piece the torrent thread forecasts. Nothing is estimated for a piece without a forecast arrival.
+ *
+ * @param {Array<{ start: number, end: number }>} ranges - File offsets with exclusive ends.
+ * @param {object | undefined} source - The file's statistics, as the forecast takes them in `sources`.
+ * @param {number} now - The wall clock, in milliseconds, `seconds` counts from.
+ * @returns {{ seconds: number } | { unknown: "source-measurement-unavailable" | "source-not-delivering" |
+ *   "source-arrival-unknown" }}
+ */
+export function arrivalOfRanges(ranges, source, now) {
+  if (source?.capture?.validity !== "valid") return { unknown: "source-measurement-unavailable" };
+  const held = numericCoverage(heldBeyond(source.residence, 0));
+  const missing = ranges.flatMap(range => uncoveredIntervals(range, held));
+  if (missing.length === 0) return { seconds: 0 };
+  if (source.hasDeliveringPeer === false) return { unknown: "source-not-delivering" };
+  // A forecast time already past says nothing of when a missing piece comes (torrent-tv/meta#178).
+  const coming = (source.downloadForecast?.ranges ?? []).filter(range => Number.isFinite(range?.availableAt) && range.availableAt > now)
+    .map(({ start, end, availableAt }) => ({ start, end, finish: (availableAt - now) / 1000 }));
+  const covered = numericCoverage(coming);
+  if (missing.some(range => uncoveredIntervals(range, covered).length > 0)) return { unknown: "source-arrival-unknown" };
+  const arrivals = indexedArrivals(coming);
+  return { seconds: missing.reduce((latest, range) => Math.max(latest, latestArrival(range, arrivals)), 0) };
+}
+
 /** A piece that reads no source byte still to arrive; never written to. */
 const NO_SOURCE_BYTES = new Map();
 

@@ -394,6 +394,27 @@ named.
 advice and session end"): after a judgement of the viewer's report that changed one of the four values, and once when the
 viewer is named on a connection. `<h>` is `0` when no quality is asked for.
 
+## Chosen subtitle lines
+
+What a start waits for when the viewer chose a subtitle inside the file (torrent-tv/meta#261). `<track>` is the track's
+declared index among the file's subtitles.
+
+- `subtitle prerequisite <session> consumer=<id> track=<file>:<track>: step=<step> packets=<n|?> finish=<s|unknown>
+  unknown=<name|none>`: written by `ViewerRequests` for an answer that carries a forecast, fresh or kept, when the step,
+  the unknown fact or the measurement that prices the read changes. `<step>` is `not-started`, `tracks`, `media-info`,
+  `packets` or `subtitle-cues`; `<n>` the packets not yet decoded, `?` while they are not known; `<s>` seconds from the
+  moment the answer's delay counts from; `<name>` the names of `subtitles.unknown` in `browser-proxy-contract.md`. A
+  finish that only comes nearer writes nothing.
+- `subtitle prerequisite <session> consumer=<id> track=<file>:<track>: met after <n>ms, first stated finish <s|unknown>`:
+  a request found the subtitle read or refused. `<n>` counts from the first request that found this wait and `<s>` is
+  the first finish known during it. A wait that ends with another choice, a seek or the viewer leaving the waiting phase
+  has no such line.
+- `subtitle cues read <file>:<track>: packets=<n> bytes=<n> in <ms>ms`: written by `SubtitleOrchestrator` for each read
+  that decoded at least one packet and was not stopped by missing bytes. These are the readings the finish is priced
+  with.
+
+The `C3` wait event of the proxy carries `finishSeconds` and `unknown` beside `ready`.
+
 ## Picture rate and decode pricing lines
 
 Written by the proxy while a viewer's session opens (torrent-tv/meta#520).

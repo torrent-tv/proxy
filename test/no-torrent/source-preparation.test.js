@@ -314,3 +314,119 @@ test("a chosen embedded subtitle is read two segments ahead, so windows planned 
   assert.deepEqual(first, { from: 21.3, to: 29.3 });
   assert.ok(next.from < first.to);
 });
+
+/**
+ * A viewer who chose the subtitle track 1 of the file they opened. The reads of `pending` have not ended; a packet read keeps
+ * the packets of its viewer's place, as `PreparationReads` does, or null when the index does not cover it (`covered`).
+ */
+function chosenSubtitle({ pending = ["subtitle-cues"], refused = [], covered = true } = {}) {
+  const viewers = new Viewers();
+  const viewer = viewers.selectsFile("viewer", "source", 0);
+  viewers.of({ id: "output" }, "viewer");
+  viewer.moveTo(100);
+  viewers.selectsSubtitle("viewer", "source", 0, 1);
+  const reads = [];
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0], withdraw: () => {},
+    inspect: async work => {
+      reads.push(work);
+      if (work.role !== "subtitle-embedded") return { kind: "result" };
+      if (refused.includes(work.statement)) return { kind: "terminal", reason: "subtitle-track-not-supported" };
+      if (work.statement === "packets") work.cuePackets = covered
+        ? [{ at: viewers.get(work.ownerId).position.seconds, track: work.trackIndex }] : null;
+      return { kind: pending.includes(work.statement) ? "needs-ranges" : "result" };
+    } });
+  const readOf = (person = viewer) => {
+    assert.equal(typeof preparation.subtitleReadOf, "function", "the preparation does not state the current read of a chosen subtitle");
+    return preparation.subtitleReadOf(person);
+  };
+  const lastRead = statement => reads.findLast(work => work.role === "subtitle-embedded" && work.statement === statement);
+  return { viewers, viewer, preparation, readOf, lastRead };
+}
+
+for (const step of ["tracks", "media-info", "packets"]) {
+  test(`the current read of a chosen subtitle is its ${step} read while that has not ended, and has no packets`, async () => {
+    const { preparation, readOf, lastRead } = chosenSubtitle({ pending: [step] });
+    await preparation.refresh();
+    assert.deepEqual(readOf(), { operationId: lastRead(step).key, step, sourceKey: "source", fileIndex: 0, trackIndex: 1, packets: null });
+  });
+}
+
+test("the current read of a chosen subtitle is the read of its cues, with the packets its packet read kept", async () => {
+  const { preparation, readOf, lastRead } = chosenSubtitle();
+  await preparation.refresh();
+  assert.deepEqual(readOf(), { operationId: lastRead("subtitle-cues").key, step: "subtitle-cues", sourceKey: "source", fileIndex: 0,
+    trackIndex: 1, packets: [{ at: 100, track: 1 }] });
+});
+
+test("of several reads that have not ended the first in the order of the read is the current one", async () => {
+  const { preparation, readOf, lastRead } = chosenSubtitle({ pending: ["tracks", "media-info"] });
+  await preparation.refresh();
+  assert.ok(lastRead("media-info"), "both were asked");
+  assert.equal(readOf().step, "tracks");
+});
+
+test("a packet read that ended without known packets leaves the read of the cues with none known", async () => {
+  const { preparation, readOf } = chosenSubtitle({ covered: false });
+  await preparation.refresh();
+  const { step, packets } = readOf();
+  assert.deepEqual({ step, packets }, { step: "subtitle-cues", packets: null });
+});
+
+test("a chosen subtitle the preparation has not come to is not started", () => {
+  assert.deepEqual(chosenSubtitle().readOf(), { operationId: null, step: "not-started", sourceKey: "source", fileIndex: 0,
+    trackIndex: 1, packets: null });
+});
+
+test("a subtitle that was read, one that was refused and none chosen have no current read", async () => {
+  const read = chosenSubtitle({ pending: [] });
+  await read.preparation.refresh();
+  assert.equal(read.readOf(), null, "read");
+  const refused = chosenSubtitle({ refused: ["packets"] });
+  await refused.preparation.refresh();
+  assert.equal(refused.readOf(), null, "refused");
+  const off = chosenSubtitle();
+  await off.preparation.refresh();
+  off.viewers.clearsSubtitle("viewer", "source");
+  assert.equal(off.readOf(), null, "turned off");
+});
+
+test("another chosen track has nothing of the read of the track before it", async () => {
+  const { viewers, preparation, readOf } = chosenSubtitle();
+  await preparation.refresh();
+  viewers.selectsSubtitle("viewer", "source", 0, 2);
+  const { step, trackIndex, packets } = readOf();
+  assert.deepEqual({ step, trackIndex, packets }, { step: "not-started", trackIndex: 2, packets: null });
+  await preparation.refresh();
+  assert.deepEqual(readOf().packets, [{ at: 100, track: 2 }]);
+});
+
+test("a seek leaves the packets of the old position: the packet read starts again at the new one", async () => {
+  const { viewer, preparation, readOf, lastRead } = chosenSubtitle();
+  await preparation.refresh();
+  const before = readOf().operationId;
+  viewer.moveTo(900);
+  const { operationId, step, packets } = readOf();
+  assert.deepEqual({ operationId, step, packets }, { operationId: null, step: "not-started", packets: null },
+    "the reads of the old position are no read of the new one");
+  await preparation.refresh();
+  assert.deepEqual(readOf().packets, [{ at: 900, track: 1 }]);
+  assert.equal(readOf().operationId, lastRead("subtitle-cues").key);
+  assert.notEqual(readOf().operationId, before);
+});
+
+test("the read of one viewer is not the read of another who chose the same track", async () => {
+  const { viewers, preparation, readOf } = chosenSubtitle();
+  await preparation.refresh();
+  assert.equal(readOf().step, "subtitle-cues");
+  const other = viewers.selectsFile("other", "source", 0);
+  viewers.selectsSubtitle("other", "source", 0, 1);
+  assert.equal(readOf(other).step, "not-started");
+});
+
+test("a forgotten source has no read of the chosen subtitle left", async () => {
+  const { preparation, readOf } = chosenSubtitle();
+  await preparation.refresh();
+  assert.equal(readOf().step, "subtitle-cues");
+  preparation.forget("source");
+  assert.deepEqual([readOf().step, readOf().packets], ["not-started", null]);
+});

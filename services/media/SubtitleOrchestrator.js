@@ -24,6 +24,11 @@ import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
 import { detectLanguage } from "./tracks/language-detect.js";
 import { strictReader, isUnavailable } from "./container/unavailable.js";
 
+/** One packet of a track, as the decoded cues are kept by. */
+function packetIdentity(packet) {
+  return JSON.stringify([packet.ranges, packet.pts, packet.duration]);
+}
+
 export class SubtitleOrchestrator {
   #documents = new Map();
   #documentListeners = new Map();
@@ -62,12 +67,15 @@ export class SubtitleOrchestrator {
         await state.seed;
         const read = strictReader(params.readRange, params.fileSize);
         const pending = [];
+        let readBytes = 0;
+        const startedAt = performance.now();
         for (const packet of input.packets) {
-          const identity = JSON.stringify([packet.ranges, packet.pts, packet.duration]);
+          const identity = packetIdentity(packet);
           if (state.packets.has(identity)) continue;
           const portions = [];
           for (const [from, to] of packet.ranges) portions.push(await read(from, to));
           const bytes = Buffer.concat(portions);
+          readBytes += bytes.length;
           if (packet.expectedHash && createHash("sha256").update(bytes).digest("hex") !== packet.expectedHash) {
             throw new Error("Subtitle packet bytes do not match the declared source addresses.");
           }
@@ -76,6 +84,7 @@ export class SubtitleOrchestrator {
             endSeconds: packet.duration > 0 ? packet.pts + packet.duration : null, text };
           pending.push({ identity, cue });
         }
+        if (pending.length > 0) this.#noteCueRead(state, params, { startedAt, packets: pending.length, bytes: readBytes });
         // A cue read from the file is a fact about the file, not about where
         // the viewer stood when the read began. A position report moves that
         // stand every 1.5 s, so a read that crossed one used to throw away the
@@ -123,6 +132,54 @@ export class SubtitleOrchestrator {
     return result;
   }
 
+  /**
+   * A cue read that read a packet has ended: it is said, and kept with the track's cues as the measurement that prices
+   * the next read of the same track. A read during which the clock did not advance measures no rate.
+   */
+  #noteCueRead(state, { sourceKey, fileIndex }, { startedAt, packets, bytes }) {
+    const completedAt = performance.now();
+    const trackIndex = state.track.declaredIndex;
+    const elapsedMs = completedAt - startedAt;
+    logger.info(`subtitle cues read ${fileIndex}:${trackIndex}: packets=${packets} bytes=${bytes} in ${Number(elapsedMs.toFixed(1))}ms`);
+    if (!(elapsedMs > 0)) return;
+    state.sample = { id: JSON.stringify([sourceKey, fileIndex, trackIndex, startedAt, completedAt]),
+      owner: "subtitle-orchestrator", clockEpoch: performance.timeOrigin, startedAt, completedAt, packets, bytes,
+      rate: packets / (elapsedMs / 1000) };
+  }
+
+  /**
+   * The work a pending cue read still has: its record for `scheduleStartupWork`, and the bytes it needs.
+   *
+   * The unit is the packet, because `inspectPackets` awaits one packet after another. The rate is that of the last
+   * measured read of the same track of the same source; without one `service` is null, which the scheduler reports as
+   * an unknown service.
+   *
+   * @param {{ operationId: string | null, sourceKey: string, fileIndex: number, trackIndex: number,
+   *   packets: Array<{ ranges: number[][], pts: number, duration: number }> | null }} read - What
+   *   `SourcePreparation.subtitleReadOf` states.
+   * @param {string | null} actionId
+   * @returns {{ record: object, ranges: Array<{ start: number, end: number }> } | null} `ranges` are the file's bytes
+   *   of the packets not yet decoded, with exclusive ends. Null while the packets are not known.
+   */
+  cueWorkOf({ operationId, sourceKey, fileIndex, trackIndex, packets }, actionId) {
+    if (!packets) return null;
+    const state = this.#packetCuesOf(sourceKey, fileIndex, trackIndex);
+    const remaining = packets.filter(packet => !state?.packets.has(packetIdentity(packet)));
+    const id = `C3/${JSON.stringify([sourceKey, fileIndex, trackIndex])}`;
+    const amount = remaining.length;
+    const unit = "subtitle-packets";
+    const sample = state?.sample;
+    const service = sample?.clockEpoch === performance.timeOrigin ? {
+      key: "proxy-main-thread", unit, rate: sample.rate, rateKey: sample.id,
+      appliesTo: { id, actionId, operationId, amount, unit },
+      capture: { ...sample, validity: "valid", ageMs: performance.now() - sample.completedAt }
+    } : null;
+    return {
+      record: { id, actionId, operationId, kind: "work", state: "pending", remainingWork: { amount, unit }, service },
+      ranges: remaining.flatMap(packet => packet.ranges.map(([from, to]) => ({ start: from, end: to + 1 })))
+    };
+  }
+
   /** Read a text document through the same missing-byte declarations as media. */
   async inspectFile(params) {
     const statement = "subtitle-file";
@@ -164,8 +221,14 @@ export class SubtitleOrchestrator {
   }
 
   hasPacketCues(sourceKey, fileIndex, declaredIndex) {
+    return this.#packetCuesOf(sourceKey, fileIndex, declaredIndex) !== null;
+  }
+
+  /** What is held of the track declared at this index: the cues are kept by the container's own track number. */
+  #packetCuesOf(sourceKey, fileIndex, declaredIndex) {
     const prefix = `${sourceKey}:${fileIndex}:`;
-    return [...this.#packetCues].some(([key, state]) => key.startsWith(prefix) && state.track.declaredIndex === declaredIndex);
+    const found = [...this.#packetCues].find(([key, state]) => key.startsWith(prefix) && state.track.declaredIndex === declaredIndex);
+    return found?.[1] ?? null;
   }
 
   hasTrackDeclaration(sourceKey, fileIndex) {

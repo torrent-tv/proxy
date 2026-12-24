@@ -167,6 +167,8 @@ them (pure; the forecast hands it the jobs and the link's service curve).
 `resource-schedule.js` schedules the forecast's chains of work, one per track, on the processor, the copy
 service and the memory of encoder inputs they share (pure; the forecast hands it the chains and the facts
 `ViewerRequests` reads from their owners).
+`subtitle-readiness.js` states when the subtitle the viewer chose will be read, or the first fact missing to say so,
+and joins it to the forecast (pure; `ViewerRequests` is handed it with the forecast).
 `ViewerPlaybackState` keeps, per viewer and output, the rate readings and wait history, the start forecast's RUN
 (the one computation in progress) and its KEPT RESULT (the last not-ready result and the marks it is true of), and the
 advice last sent to the page. `stored-forecast.js` says which result is kept, which facts of the forecast's input are

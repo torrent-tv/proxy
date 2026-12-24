@@ -247,6 +247,32 @@ preparation. Held payloads are decoded by their container, published once with
 retained delivery cursors, and updated when later timestamps resolve cue ends.
 SubRip, ASS, WebVTT and MP4 text framing retain their declared times and text.
 
+The packets of an embedded Matroska subtitle are read from the clusters of the
+lines shown in the asked stretch, where the Cues state the track's lines
+(`MatroskaContainer.#clustersOfLines`): they were read to their end with every
+entry understood, the track has an entry, and every entry of it carries its
+time, a `CueDuration` above 0 and a place from the first cluster to the end of
+the Segment. The walk starts at the earliest of these clusters, of all the
+subtitle tracks asked for together, and ends once it has passed the track's last
+one. With no line in the stretch no cluster is read and the answer has no
+packets.
+
+A track the Cues do not state is read from the first cluster until a line at or
+past the end of the stretch, and the tracks asked for with it start there too.
+So is a track once a block of it without a duration of its own was read, since
+such a line ends with the next one, and a stretch whose walk would start at a
+place where no Cluster starts: the walk finds that out there, and inside a
+stretch already read the Clusters its walk entered tell it (`#clusterStarts`).
+`ContainerOrchestrator` logs once per track that its Cues are not used, and why
+(`docs/logs.md`).
+
+A line that whole Cues leave out, or place in another cluster than its own, is
+lost: `SubtitleWalk` does not publish the lines of a track read by its packets,
+though it meets such a line once its cluster is held for the picture. FFmpeg
+(`mkv_assemble_cues`, n7.1) and mkvmerge write an entry for every subtitle line,
+and publishing those lines needs code that joins the cues of the two reads
+without a line published twice.
+
 External subtitle documents declare their missing ranges through the same
 viewer preparation. Cancelled selection withdraws obsolete demand. An incomplete
 read never becomes an empty document. Embedded subtitle delivery does not launch

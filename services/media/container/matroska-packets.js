@@ -44,12 +44,17 @@ function recordedTracks(tracks, trackIds) {
  * `start` on, where the caller knows it: those are read a portion at a time
  * across clusters too.
  *
+ * `clusterAt` is a place a Cluster must start at: a walk that comes to it and
+ * finds another element, or none, stops there and answers "misplaced". It looks
+ * at the header it reads next in any case, through the same reader.
+ * `clusterStarts`, when given, is told where each Cluster the walk enters starts.
+ *
  * A walk whose `isCurrent` turns false stops at the next cluster, where its
  * state is whole, and answers "obsolete".
  *
- * @returns {Promise<"covered" | "until" | "end" | "obsolete">}
+ * @returns {Promise<"covered" | "until" | "end" | "obsolete" | "misplaced">}
  */
-export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, layout, tracks, trackIds, interval, packetMemory, state, until = null, isCovered = null, readsThrough = null, isCurrent = null, holdsUntil = null }) {
+export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, layout, tracks, trackIds, interval, packetMemory, state, until = null, isCovered = null, readsThrough = null, isCurrent = null, holdsUntil = null, clusterAt = null, clusterStarts = null }) {
   // INSIDE A CLUSTER EVERY BLOCK HEADER IS READ, so its bytes are read a
   // portion at a time up to the cluster's end, and never past it. Read a
   // header at a time, each a read of a few bytes from the torrent thread, the
@@ -81,6 +86,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
   let at = state.at;
   while (at < limit) {
     if (!state.cluster && isCurrent?.() === false) return "obsolete";
+    if (!state.cluster && at === clusterAt && (await reader.header(at, layout.segmentEnd))?.id !== CLUSTER) return "misplaced";
     const element = state.cluster?.element ?? await validHeader(reader, at, layout.segmentEnd);
     if (element.id !== CLUSTER) {
       if (element.end === null) throw new Error("An unknown-sized Matroska element is not a Cluster.");
@@ -89,12 +95,16 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
       continue;
     }
     const limit = element.end ?? layout.segmentEnd;
-    if (!state.cluster) state.cluster = { element, cursor: element.dataOffset, clusterTicks: null };
+    if (!state.cluster) {
+      state.cluster = { element, cursor: element.dataOffset, clusterTicks: null };
+      clusterStarts?.set(at, true);
+    }
     readableUntil = limit;
     let { cursor, clusterTicks } = state.cluster;
     while (cursor < limit) {
       const child = await validHeader(reader, cursor, limit);
       if (element.end === null && LEVEL_ONE.has(child.id)) break;
+      if (cursor === clusterAt) return "misplaced";
       if (child.end === null) throw new Error("Matroska Cluster child has unknown size.");
       if (child.id === 0xe7) {
         clusterTicks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
@@ -132,6 +142,8 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
               keyframe: child.id === 0xa3 ? !!(header.flags & 0x80) : !block.referenced,
               ranges: [ranges[frame]] });
           }
+          // Its end is the next line's beginning, which only a reading that goes on to it knows.
+          if (track.type === "subtitle" && !(duration > 0)) state.holdsUnended = true;
           } catch (error) {
             records.length = previousLength;
             throw error;
@@ -148,6 +160,9 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
     state.at = at;
     state.cluster = null;
     readableUntil = null;
+    // Asked before the next header is read: a caller may need the walk past
+    // this cluster and no byte of the one after it.
+    if (covered()) return "covered";
   }
   if (at < layout.segmentEnd) return "until";
   state.reachedEnd = true;

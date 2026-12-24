@@ -53,6 +53,7 @@ import { iterateElements, readFloat, readUint } from "./ebml-reader.js";
 import { ElementReader } from "./ebml-stream.js";
 import { firstFrameOffset, readBlockHeader, walkHeldClusters } from "./matroska-clusters.js";
 import { buildMatroskaIndex, matroskaIntervalCovered, walkMatroskaPackets } from "./matroska-packets.js";
+import { PacketRecords } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
 import { RetainedReads } from "./RetainedReads.js";
 import { isUnavailable, strictReader } from "./unavailable.js";
@@ -84,6 +85,9 @@ const ID_CUE_TIME = 0xb3;
 const ID_CUE_TRACK_POSITIONS = 0xb7;
 const ID_CUE_TRACK = 0xf7;
 const ID_CUE_CLUSTER_POSITION = 0xf1;
+const ID_CUE_DURATION = 0xb2;
+const ID_CRC32 = 0xbf;
+const ID_VOID = 0xec;
 const ID_TIMESTAMP = 0xe7;
 const ID_SIMPLE_BLOCK = 0xa3;
 const ID_BLOCK_GROUP = 0xa0;
@@ -158,6 +162,21 @@ function readString(buf, el) {
  * @property {number | null} firstClusterAt
  */
 
+/**
+ * @typedef {object} CuePoint
+ * @property {number} ticks
+ * @property {Array<{ track: number, clusterAt: number, durationTicks: number | null }>} positions -
+ *   `durationTicks` is null where the entry states no CueDuration.
+ */
+
+/**
+ * @typedef {object} CuesTable
+ * @property {CuePoint[]} points - Every entry that was read, for whoever needs some of them.
+ * @property {string | null} unread - Why the table may hold entries that are not in `points`, of any track: it was not
+ *   read to its end, or an entry was not understood. Null when it was read whole.
+ * @property {Map<number, string>} lacking - Per track, what an entry of it lacks to be used: its time or its place.
+ */
+
 export class MatroskaContainer extends Container {
   async readChapters(held) {
     return readMatroskaChapters(this, held);
@@ -179,17 +198,36 @@ export class MatroskaContainer extends Container {
    * once it reaches it. One table per track per stretch of the file, and no
    * packet in two of them (torrent-tv/meta#178).
    *
-   * @type {Map<number, Array<{ startAt: number, at: number, cluster: object | null, packets: Map<number, import("./PacketRecords.js").PacketRecords>, next?: object, reachedEnd?: boolean }>>}
+   * @type {Map<number, Array<{ startAt: number, at: number, cluster: object | null, packets: Map<number, import("./PacketRecords.js").PacketRecords>, next?: object, reachedEnd?: boolean, holdsUnended?: boolean }>>}
    */
   #packetReadings = new Map();
   /** Per track, the walk under way: one at a time, so two cannot record one block. */
   #packetWalks = new Map();
+  /**
+   * Whether a Cluster starts at a place: true for each one a subtitle's walk
+   * has entered, false for a place the Cues name for a line and where none
+   * starts. Of the file, not of a track. Only subtitles' walks write it, since
+   * only they are asked about: an entry per Cluster, 46 bytes each measured
+   * over 7200 (Node 24), 0.3 MB.
+   *
+   * @type {Map<number, boolean>}
+   */
+  #clusterStarts = new Map();
+  /**
+   * One entry per subtitle track whose Cues are not used to find its lines,
+   * with the first reason met; the owner of the logger says it.
+   *
+   * @type {Map<number, { trackNumber: number, reason: string }>}
+   */
+  refusedSubtitleIndexes = new Map();
 
   /**
    * The Cues reading: undefined until read, null when the file has none.
-   * @type {{ points: Array<{ ticks: number, positions: Array<{ track: number, clusterAt: number }> }> } | null | undefined}
+   * @type {CuesTable | null | undefined}
    */
   #cues = undefined;
+  /** Why Cues the file is said to have could not be read at all; null where they were read, or the file names none. */
+  #cuesUnreadable = null;
 
   /** @type {import("./work-tags.js").WorkTags | null} */
   #workTags = null;
@@ -902,16 +940,38 @@ export class MatroskaContainer extends Container {
     // when it names none, and every track for the whole file.
     const requested = [...declared.values()].filter(track => interval?.trackIds ? interval.trackIds.includes(track.trackNumber)
       : !interval || ["video", "audio"].includes(track.type));
-    const start = interval ? await this.#packetStart(layout, tracks, interval) : (layout.firstClusterAt ?? layout.segmentEnd);
+    let lines = await this.#clustersOfLines(layout, requested, interval);
+    let start = interval ? await this.#packetStart(layout, tracks, interval, lines) : (layout.firstClusterAt ?? layout.segmentEnd);
+    if (lines.size > 0 && this.#clusterStarts.get(start) === false) {
+      // The Cues are wrong about this stretch, as this request's walk or an earlier one of any track found: it is read
+      // as if they stated no line.
+      for (const [id, { first }] of lines) if (first === start) this.#refuseIndex(id, "an entry names a place where no cluster starts");
+      lines = new Map();
+      start = await this.#packetStart(layout, tracks, interval, lines);
+    }
     // The last frame ends where the film does, on the packets' own clock.
     const endSeconds = info.durationSeconds === null ? null : info.durationSeconds + (info.startTimeSeconds ?? 0);
     const streams = new Map();
     const complete = new Set();
     let whole = true;
     for (const track of requested) {
+      const lastLineAt = lines.get(track.trackNumber)?.last ?? null;
+      if (lines.has(track.trackNumber) && lastLineAt === null) {
+        // No line of this track is shown in the interval: nothing to read, and the answer is an empty one.
+        streams.set(track.trackNumber, new PacketRecords());
+        continue;
+      }
       const chain = await this.#readTrackPackets(layout, tracks, track, start, interval, isCurrent,
-        readRange ? strictReader(readRange, this.fileSize) : this.readRange, account, readRange ? holdsUntil : null);
+        readRange ? strictReader(readRange, this.fileSize) : this.readRange, account, readRange ? holdsUntil : null, lastLineAt);
       if (!chain) return null;
+      if (chain.misplaced) {
+        this.#clusterStarts.set(start, false);
+        return this.readPacketIndex(interval, { isCurrent, readRange, holdsUntil, account });
+      }
+      // Found in this read: `#clustersOfLines` refuses the track's index now.
+      if (lines.has(track.trackNumber) && this.#holdsUnendedLine(track.trackNumber)) {
+        return this.readPacketIndex(interval, { isCurrent, readRange, holdsUntil, account });
+      }
       streams.set(track.trackNumber, chain.records);
       if (chain.reachesEnd) complete.add(track.trackNumber);
       if (!chain.reachesEnd || chain.startAt !== layout.firstClusterAt) whole = false;
@@ -962,9 +1022,21 @@ export class MatroskaContainer extends Container {
    * asked 147 of them and held 38.7 MB of mostly empty tables in its first
    * minute, and the rest was refused memory (r47, torrent-tv/meta#178).
    *
-   * @returns {Promise<{ records: PacketRecordsChain, startAt: number, reachesEnd: boolean }>}
+   * `lastLineAt` is the last cluster of the interval's lines where the Cues
+   * state them (`#clustersOfLines`): the walk ends once it has passed that
+   * cluster. Without it the walk ends at a packet at or past the interval's
+   * end, which for a subtitle before a silence may lie far on.
+   *
+   * With it, `start` is a place the Cues name for a line, and a Cluster must
+   * start there. A reading that has gone past it knows (`#clusterStarts`);
+   * otherwise the walk finds out when it comes to it. A reading begun there is
+   * kept only once it has: left inside a cluster, it would be joined by every
+   * later walk that reaches it.
+   *
+   * @returns {Promise<{ records: PacketRecordsChain, startAt: number, reachesEnd: boolean } | { misplaced: true } | null>}
+   *   `misplaced` where `start` is a line's place with no Cluster at it; null for a request no longer current.
    */
-  async #readTrackPackets(layout, tracks, track, start, interval, isCurrent, reader, account = null, holdsUntil = null) {
+  async #readTrackPackets(layout, tracks, track, start, interval, isCurrent, reader, account = null, holdsUntil = null, lastLineAt = null) {
     const id = track.trackNumber;
     const previous = this.#packetWalks.get(id) ?? Promise.resolve();
     let finished;
@@ -979,13 +1051,15 @@ export class MatroskaContainer extends Container {
       return bytes;
     } : reader;
     if (account) account.lockMs += Date.now() - waitedFrom;
+    const readings = this.#packetReadings.get(id) ?? [];
+    this.#packetReadings.set(id, readings);
+    let begun = null;
     try {
-      const readings = this.#packetReadings.get(id) ?? [];
-      this.#packetReadings.set(id, readings);
       const position = reading => reading.cluster ? reading.cluster.cursor : reading.at;
       let first = readings.find(reading => reading.startAt <= start && position(reading) >= start);
+      if (lastLineAt !== null && first && position(first) > start && !this.#clusterStarts.get(start)) return { misplaced: true };
       if (!first) {
-        first = { startAt: start, at: start, cluster: null };
+        first = begun = { startAt: start, at: start, cluster: null };
         readings.push(first);
         readings.sort((left, right) => left.startAt - right.startAt);
       }
@@ -1007,14 +1081,19 @@ export class MatroskaContainer extends Container {
       // about sixteen reads of the torrent thread, each waiting for its loop
       // (0.5-0.8 s late on Home Assistant), and 7-12 s to prepare with every
       // byte held (r56, torrent-tv/meta#178).
-      const walked = interval ? await this.packetWalkRanges(interval) : null;
-      const readsThrough = walked ? start => {
+      // The lines' own clusters are read up to the last one's header, which
+      // states where that cluster ends.
+      const walked = interval && lastLineAt === null ? await this.packetWalkRanges(interval) : null;
+      const readsThrough = lastLineAt !== null ? () => lastLineAt : walked ? start => {
         const range = walked.ranges.find(([from, to]) => from <= start && start <= to);
         return range ? range[1] + 1 : null;
       } : null;
+      // A reading stands at the start of a cluster until it has read it whole.
+      const passedLastLine = reading => reading.at > lastLineAt;
       let current = null;
       const covered = () => {
         if (!asked) return false;
+        if (lastLineAt !== null) return passedLastLine(current);
         const own = current?.packets?.get(id);
         if (own && Number.isSafeInteger(depth) && own.length > depth) {
           return matroskaIntervalCovered(declared, new Map([[id, own]]), asked);
@@ -1029,8 +1108,10 @@ export class MatroskaContainer extends Container {
         const following = readings.find(reading => reading.startAt > current.startAt);
         const outcome = await walkMatroskaPackets({ readRange: read, fileSize: this.fileSize,
           portionBytes: this.portionBytes, layout, tracks, trackIds: [id], interval, packetMemory: this.packetMemory,
-          state: current, until: following?.startAt ?? null, isCovered: covered, readsThrough, isCurrent, holdsUntil });
+          state: current, until: following?.startAt ?? null, isCovered: covered, readsThrough, isCurrent, holdsUntil,
+          clusterAt: lastLineAt === null ? null : start, clusterStarts: track.type === "subtitle" ? this.#clusterStarts : null });
         if (outcome === "obsolete") return null;
+        if (outcome === "misplaced") return { misplaced: true };
         if (outcome !== "until") break;
         current.next = following;
       }
@@ -1039,6 +1120,7 @@ export class MatroskaContainer extends Container {
       const parts = chainOf();
       if (asked && Number.isSafeInteger(depth)) {
         const reaching = parts.findIndex(reading => {
+          if (lastLineAt !== null) return passedLastLine(reading);
           const own = reading.packets.get(id);
           return own.length > depth && matroskaIntervalCovered(declared, new Map([[id, own]]), asked);
         });
@@ -1046,20 +1128,101 @@ export class MatroskaContainer extends Container {
       }
       return { records: viewOf(parts), startAt: first.startAt, reachesEnd: parts.at(-1).reachedEnd === true };
     } finally {
+      if (begun && lastLineAt !== null && !this.#clusterStarts.get(start)) {
+        readings.splice(readings.indexOf(begun), 1);
+        begun.packets?.get(id)?.dispose();
+      }
       finished();
       if (this.#packetWalks.get(id) === walk) this.#packetWalks.delete(id);
     }
   }
 
-  async #packetStart(layout, tracks, interval) {
-    const first = layout.firstClusterAt ?? layout.segmentEnd;
-    if (!Number.isFinite(interval?.from) || interval.from <= 0) return first;
+  /**
+   * Per subtitle track, the first and the last cluster of its lines shown in
+   * `interval`, where the Cues state every line of the track: null for both
+   * when no line is shown there. A track the Cues do not state is absent, and
+   * its reason is in `refusedSubtitleIndexes`: the table was not read whole, it
+   * has no entry of the track, an entry of it has no time, no place, no duration
+   * or one of 0, or names a place outside the clusters, or a block of it was
+   * read that has no duration. Such a line ends with the next one, which a read
+   * of the stretch alone does not see. Every track of a request for picture or
+   * sound is absent too.
+   *
+   * On Home Assistant a seek to 900 s with an embedded subtitle chosen took
+   * 185 s where the picture was there after 40 s: the subtitle was read through
+   * the file from where its last read had stopped (torrent-tv/meta#261).
+   *
+   * One pass over the Cues a request, with no table of its own beside them.
+   *
+   * @returns {Promise<Map<number, { first: number | null, last: number | null }>>}
+   */
+  async #clustersOfLines(layout, requested, interval) {
+    const lines = new Map();
+    if (!Number.isFinite(interval?.from) || !Number.isFinite(interval.to) || layout.firstClusterAt === null ||
+      !requested.every(track => track.type === "subtitle")) return lines;
     const cues = await this.readCues();
+    if (!cues && !this.#cuesUnreadable) return lines;
+    const asked = new Set(requested.map(track => track.trackNumber));
+    const refuse = (track, reason) => {
+      this.#refuseIndex(track, reason);
+      asked.delete(track);
+      lines.delete(track);
+    };
+    for (const track of [...asked]) {
+      const reason = this.#cuesUnreadable ?? cues.unread ?? cues.lacking.get(track) ?? (this.#holdsUnendedLine(track) ? "a block has no duration" : null);
+      if (reason) refuse(track, reason);
+    }
+    for (const { ticks, positions } of cues?.points ?? []) {
+      if (asked.size === 0) break;
+      const seconds = ticks * layout.secondsPerTick;
+      for (const { track, clusterAt, durationTicks } of positions) {
+        if (!asked.has(track)) continue;
+        if (!durationTicks) {
+          refuse(track, durationTicks === null ? "an entry has no CueDuration" : "an entry has a CueDuration of 0");
+          continue;
+        }
+        if (clusterAt < layout.firstClusterAt || clusterAt >= layout.segmentEnd) {
+          refuse(track, "an entry names a place outside the clusters");
+          continue;
+        }
+        let clusters = lines.get(track);
+        if (!clusters) lines.set(track, clusters = { first: null, last: null });
+        // Seconds are added as the packets' own are (`PacketIndex.inputFor`), so both agree on a line that ends at `from`.
+        if (seconds >= interval.to || seconds + durationTicks * layout.secondsPerTick <= interval.from) continue;
+        clusters.first = Math.min(clusters.first ?? clusterAt, clusterAt);
+        clusters.last = Math.max(clusters.last ?? clusterAt, clusterAt);
+      }
+    }
+    for (const track of asked) if (!lines.has(track)) refuse(track, "they have no entry of it");
+    return lines;
+  }
+
+  #refuseIndex(trackNumber, reason) {
+    if (!this.refusedSubtitleIndexes.has(trackNumber)) this.refusedSubtitleIndexes.set(trackNumber, { trackNumber, reason });
+  }
+
+  /** Whether a block of this subtitle track that has no duration of its own was read. */
+  #holdsUnendedLine(trackNumber) {
+    return this.#packetReadings.get(trackNumber)?.some(reading => reading.holdsUnended) === true;
+  }
+
+  /**
+   * The cluster a request's walk starts at. `lines` is what `#clustersOfLines`
+   * answers for it.
+   */
+  async #packetStart(layout, tracks, interval, lines) {
+    const first = layout.firstClusterAt ?? layout.segmentEnd;
     const requested = tracks.filter(track => interval.trackIds ? interval.trackIds.includes(track.trackNumber)
       : ["video", "audio"].includes(track.type));
     // A subtitle can remain visible across arbitrarily many picture Clusters;
-    // picture cues alone cannot prove that an earlier subtitle has ended.
-    if (requested.every(track => track.type === "subtitle")) return first;
+    // only its own cues can say that an earlier line has ended. Where a track's
+    // do not, the request starts at the first cluster.
+    if (requested.every(track => track.type === "subtitle")) {
+      const starts = [...lines.values()].map(clusters => clusters.first).filter(at => at !== null);
+      return starts.length > 0 && requested.every(track => lines.has(track.trackNumber)) ? Math.min(...starts) : first;
+    }
+    if (!Number.isFinite(interval.from) || interval.from <= 0) return first;
+    const cues = await this.readCues();
     const cueTrack = requested.find(track => track.type === "video") ??
       ContainerTrack.firstUsable(tracks, "video") ?? requested[0];
     if (!cueTrack) return first;
@@ -1085,9 +1248,10 @@ export class MatroskaContainer extends Container {
   /**
    * The Cues table, read once, every CuePoint with every track it names.
    *
-   * @returns {Promise<{ points: Array<{ ticks: number, positions: Array<{ track: number, clusterAt: number }> }> } | null>}
-   *   Null where the file has no Cues element — a statement about the file,
-   *   kept. A Cues element that has not downloaded throws and is not kept.
+   * @returns {Promise<CuesTable | null>}
+   *   Null where the file has no Cues element, or one that cannot be read at
+   *   all (`#cuesUnreadable`) — a statement about the file, kept. A Cues
+   *   element that has not downloaded throws and is not kept.
    */
   async readCues() {
     if (this.#cues !== undefined) {
@@ -1102,30 +1266,44 @@ export class MatroskaContainer extends Container {
     const cues = await reader.header(layout.cuesAt, layout.segmentEnd);
     if (!cues || cues.id !== ID_CUES || cues.end === null) {
       // The SeekHead names a position with no Cues element at it. The file is
-      // wrong there, and the same bytes will say the same thing next time.
+      // wrong there, and the same bytes will say the same thing next time. Or
+      // they have no stated size, which only a Segment and a Cluster may.
       this.#cues = null;
+      this.#cuesUnreadable = cues?.id === ID_CUES ? "they have no stated size" : "the SeekHead names a place that holds none";
       return null;
     }
     const points = [];
+    const lacking = new Map();
+    let unread = null;
     const within = this.#readerWithin(cues.end);
     let at = cues.dataOffset;
     while (at < cues.end) {
       const point = await within.header(at, cues.end);
       if (!point || point.end === null) {
+        unread ??= "they could not be read to their end";
         break;
+      }
+      if (point.end > cues.end) {
+        unread ??= "their last element is cut short";
       }
       if (point.id === ID_CUE_POINT) {
         const data = await within.data(point);
         if (data) {
           const parsed = parseCuePoint(data, layout.segmentDataOffset);
-          if (parsed) {
-            points.push(parsed);
+          unread ??= parsed.unread;
+          for (const [track, reason] of parsed.lacking) if (!lacking.has(track)) lacking.set(track, reason);
+          if (parsed.point) {
+            points.push(parsed.point);
           }
+        } else {
+          unread ??= "an entry is larger than one read";
         }
+      } else if (point.id !== ID_VOID && point.id !== ID_CRC32) {
+        unread ??= "they hold an element that is no entry";
       }
       at = point.end;
     }
-    this.#cues = { points };
+    this.#cues = { points, unread, lacking };
     return this.#cues;
   }
 
@@ -1571,12 +1749,20 @@ async function clusterBlockTimes(reader, cluster, layout, track) {
  *
  * @param {Buffer} data
  * @param {number} segmentDataOffset - CueClusterPosition is relative to it.
- * @returns {{ ticks: number, positions: Array<{ track: number, clusterAt: number }> } | null}
+ * @returns {{ point: CuePoint | null, unread: string | null, lacking: Array<[number, string]> }}
+ *   `point` is what was read of it, null without a time; `unread` and `lacking`
+ *   are this entry's part of what {@link CuesTable} says.
  */
 function parseCuePoint(data, segmentDataOffset) {
   let ticks = null;
   const positions = [];
-  for (const field of iterateElements(data)) {
+  const named = [];
+  const lacking = [];
+  const { elements, whole } = elementsWithin(data, 0, data.length);
+  let unread = whole ? null : "an entry could not be read whole";
+  // A size changed to reach over what follows still parses to its end, but the entries it covers are not read.
+  if (elements.some(field => field.id === ID_CUE_POINT)) unread ??= "an entry holds another entry";
+  for (const field of elements) {
     if (field.id === ID_CUE_TIME) {
       ticks = readUint(data, field.dataOffset, field.size);
       continue;
@@ -1587,18 +1773,40 @@ function parseCuePoint(data, segmentDataOffset) {
     const end = Math.min(data.length, field.dataOffset + field.size);
     let track = null;
     let cluster = null;
-    for (const inner of iterateElements(data, field.dataOffset, end)) {
+    let durationTicks = null;
+    const inside = elementsWithin(data, field.dataOffset, end);
+    if (!inside.whole) unread ??= "an entry could not be read whole";
+    if (inside.elements.some(({ id }) => id === ID_CUE_POINT || id === ID_CUE_TRACK_POSITIONS)) unread ??= "an entry holds another entry";
+    for (const inner of inside.elements) {
       if (inner.id === ID_CUE_TRACK) {
         track = readUint(data, inner.dataOffset, inner.size);
       } else if (inner.id === ID_CUE_CLUSTER_POSITION) {
         cluster = readUint(data, inner.dataOffset, inner.size);
+      } else if (inner.id === ID_CUE_DURATION) {
+        durationTicks = readUint(data, inner.dataOffset, inner.size);
       }
     }
-    if (track !== null && cluster !== null) {
-      positions.push({ track, clusterAt: segmentDataOffset + cluster });
+    if (track === null) {
+      unread ??= "an entry names no track";
+      continue;
+    }
+    named.push(track);
+    if (cluster === null) {
+      lacking.push([track, "an entry has no CueClusterPosition"]);
+    } else {
+      positions.push({ track, clusterAt: segmentDataOffset + cluster, durationTicks });
     }
   }
-  return ticks === null ? null : { ticks, positions };
+  if (named.length === 0) unread ??= "an entry names no track";
+  if (ticks === null) lacking.push(...named.map(track => [track, "an entry has no CueTime"]));
+  return { point: ticks === null ? null : { ticks, positions }, unread, lacking };
+}
+
+/** The elements directly inside a span, and whether they fill it to its end. */
+function elementsWithin(data, start, end) {
+  const elements = [...iterateElements(data, start, end)];
+  const last = elements.at(-1);
+  return { elements, whole: (last ? last.dataOffset + last.size : start) === end };
 }
 
 /**

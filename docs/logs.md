@@ -456,6 +456,26 @@ quote, a backslash and a control character (`\n`, `\r`, `\t`, `\uXXXX`) appear e
 timescale. The reader takes every offset signed, as ffmpeg's mov demuxer does, for version 0 and version 1. No line is
 written for a version 1 `ctts` or for a version 0 `ctts` with no negative offset.
 
+## Where a subtitle's Cues are not used
+
+Written once per subtitle track of a Matroska file by the container orchestrator, at the first packet read that finds
+that the Cues cannot tell where the track's lines are (torrent-tv/meta#261):
+`matroska "<file>": Cues not used for subtitle track <n>: <reason>; read from the first cluster`.
+`<file>` is escaped as in the line above and `<n>` is the file's track number. The line comes while the read still waits
+for its bytes: reading from the first cluster may take minutes, and the `needs bytes=` lines after it are of that read. `<reason>` is one of:
+
+1. of the whole table: `they have no stated size`, `the SeekHead names a place that holds none`,
+   `they could not be read to their end`, `their last element is cut short`, `an entry could not be read whole`,
+   `an entry is larger than one read`, `an entry holds another entry`, `they hold an element that is no entry`,
+   `an entry names no track`;
+2. of the track: `they have no entry of it`, `an entry has no CueTime`, `an entry has no CueClusterPosition`,
+   `an entry has no CueDuration`, `an entry has a CueDuration of 0`, `an entry names a place outside the clusters`,
+   `a block has no duration`;
+3. of a stretch: `an entry names a place where no cluster starts`. The track's other stretches are still read from their own places.
+
+A track with several reasons has the first one met. No line is written for a file without Cues,
+one in which neither the elements before the first cluster nor the SeekHead name any.
+
 ## Host-load lines
 
 Written by `HostLoad` (`services/encode/quality/HostLoad.js`), each from a reading of the machine and the one before it.

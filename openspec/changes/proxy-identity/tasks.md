@@ -6,7 +6,7 @@ Issue torrent-tv/meta#475. Each step is one commit that builds and passes
 - [ ] 1. `services/identity/proxy-key.js`: `loadProxyKey`, `proofText` (new
       file, not yet used). Covers AC-1, AC-8 (key never exposed).
 - [ ] 2. `services/transport/tunnel-client.js`: option `identity`, answer
-      `identity-challenge` on the same connection, call `onConnect` again after
+      `identity.challenge` on the same connection, call `onConnect` again after
       the proof; the existing tests pass unchanged. Covers AC-6, AC-8.
 - [ ] 3. `bin/cli.js`: use `loadProxyKey`, refuse `--id`,
       pass `identity`; remove `registerClientSafe`, `registerWithRetry`,
@@ -93,5 +93,5 @@ Assistant host, outside this plan.
    `services/identity/proxy-key.js`; `tunnel-identity.test.js` on "no
    identity proof arrives"; the source-text tests on the existing
    `registry-api.js` and `registerWithRetry`.
-2. No timers or sleeps: events and a probe round trip (`rtt-probe` and
-   `rtt-echo`) show that something did not happen.
+2. No timers or sleeps: events and a probe round trip (`link.probe` and
+   `link.echo`) show that something did not happen.

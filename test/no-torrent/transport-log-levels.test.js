@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { WebSocketServer } from "ws";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
+import { eventOf, typeOf } from "./helpers/contract-events.js";
+
+const VIEWER = `/viewers/${randomUUID()}`;
+/** A request of the page as an event; `cancelOf` ends the one of that id. */
+const requestOf = (path, over = {}) =>
+  eventOf("http.request", VIEWER, { method: "GET", path, query: "", headers: {}, bodyBytes: 0, ...over });
+const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id });
 
 // The same bound used by tunnel-identity.test.js for a loopback exchange.
 const LOOPBACK_TIMEOUT_MS = 3_000;
@@ -66,7 +75,7 @@ function attachChannel(t, options, onSend = () => {}, onBinary = () => {}) {
     sendMessage(message) { onSend(JSON.parse(message)); },
     sendMessageBinary: onBinary
   };
-  const handler = createDataChannelHandler(options);
+  const handler = createDataChannelHandler({ proxyId: "p1", ...options });
   handler.handleChannel("log-test", channel);
   t.after(() => onClosed());
   return {
@@ -80,6 +89,37 @@ test("a data-channel error is logged at warn or error", (t) => {
   const channel = attachChannel(t, options);
   channel.fail("fixture transport failure");
   assertFailureLevel(lines, /channel error: fixture transport failure/);
+});
+
+test("a page's dropped message is logged at warn", (t) => {
+  const { lines, options } = captureLogs();
+  attachChannel(t, options).receive({ type: "nothing" });
+  assert.deepEqual(lines.filter(({ message }) => message.startsWith("[contract]")), [
+    { level: "warn", message: "[contract] dropped type=nothing reason=type path=/type from=log-test" }
+  ]);
+});
+
+test("a server's dropped message is logged at warn", { timeout: LOOPBACK_TIMEOUT_MS }, async (t) => {
+  const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await once(server, "listening");
+  const { promise: dropped, resolve: report } = Promise.withResolvers();
+  const { lines, options } = captureLogs((message) => { if (message.startsWith("[contract]")) report(); });
+  const client = createTunnelClient({
+    serverUrl: `http://127.0.0.1:${server.address().port}`,
+    proxyId: "test-proxy",
+    token: "test-token",
+    ...options
+  });
+  t.after(async () => {
+    await client.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  server.on("connection", (socket) => { socket.send(JSON.stringify({ type: "nothing" })); });
+  client.connect();
+  await dropped;
+  assert.deepEqual(lines.filter(({ message }) => message.startsWith("[contract]")), [
+    { level: "warn", message: "[contract] dropped type=nothing reason=type path=/type from=server" }
+  ]);
 });
 
 async function openPendingResponse(t) {
@@ -100,18 +140,19 @@ async function openPendingResponse(t) {
       })
     }
   }));
-  const requestId = "body-logs";
   const path = "/api/video-response";
+  const request = requestOf(path);
+  const requestId = request.id;
   const messages = [];
   const { lines, options } = captureLogs();
   const channel = attachChannel(t, options, (message) => messages.push(message));
-  channel.receive({ type: "request", requestId, method: "GET", path });
+  channel.receive(request);
   await reading;
-  assert.equal(messages[0]?.type, "response-start");
-  assert.equal(messages[0]?.requestId, requestId);
+  assert.equal(typeOf(messages[0]), "http.response");
+  assert.equal(messages[0].causationid, requestId);
   return {
     requestId, path, messages, lines, released, failBody,
-    cancel: () => channel.receive({ type: "request-cancel", requestId })
+    cancel: () => channel.receive(cancelOf(requestId))
   };
 }
 
@@ -122,7 +163,7 @@ test("a body transfer failure after response headers is logged with its request 
   const error = "fixture upstream body read failed";
   failBody(new Error(error));
   await released;
-  assert.deepEqual(messages.slice(1), [{ type: "response-error", requestId, error }]);
+  assert.deepEqual(messages.slice(1).map((message) => [typeOf(message), message.causationid, message.data]), [["http.cancel", requestId, { reason: error }]]);
   const failures = lines.filter(({ message }) => message.includes(error));
   assert.equal(failures.length, 1, "the failed body transfer is logged once");
   assert.match(failures[0].level, /^(warn|error)$/);
@@ -137,7 +178,7 @@ test("viewer cancellation during a body read produces no transport failure", {
   cancel();
   failBody(new Error("fixture cancelled body read"));
   await released;
-  assert.equal(messages.some(({ type }) => type === "response-error"), false);
+  assert.equal(messages.some((message) => typeOf(message) === "http.cancel"), false);
   assert.deepEqual(lines.filter(({ level }) => level === "warn" || level === "error"), []);
 });
 
@@ -149,8 +190,9 @@ for (const { label, hasBody, final } of [
   test(`failure to send ${label} is reported as a failed transfer`, {
     timeout: LOOPBACK_TIMEOUT_MS
   }, async (t) => {
-    const requestId = "failed-send";
     const path = "/api/video-response";
+    const request = requestOf(path);
+    const requestId = request.id;
     const error = "fixture frame send failed";
     const messages = [];
     const { lines, options } = captureLogs();
@@ -167,10 +209,10 @@ for (const { label, hasBody, final } of [
       throw new Error(error);
     });
 
-    channel.receive({ type: "request", requestId, method: "GET", path });
+    channel.receive(request);
     await settled;
-    assert.deepEqual(messages.map(({ type }) => type), ["response-start", "response-error"]);
-    assert.equal(messages[1].requestId, requestId);
+    assert.deepEqual(messages.map(typeOf), ["http.response", "http.cancel"]);
+    assert.equal(messages[1].causationid, requestId);
     const failures = lines.filter(({ level }) => level === "warn" || level === "error");
     assert.equal(failures.length, 1);
     for (const context of [path, requestId, error]) assert.ok(failures[0].message.includes(context));
@@ -181,18 +223,21 @@ for (const { label, hasBody, final } of [
 test("a failed loopback request before headers logs its escaped context on one line", {
   timeout: LOOPBACK_TIMEOUT_MS
 }, async (t) => {
-  const method = "POST\rmethod-context";
+  const method = "POST";
   const path = "/api/preheaders-path\tpath-tail";
   const query = "preheaders-query=hello\u2028query-tail";
-  const requestId = "preheaders-id\nrequest-tail";
   const error = "fixture loopback failed\u001bmessage-tail";
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error(error); });
   const { promise: replied, resolve: reply } = Promise.withResolvers();
   const { lines, options } = captureLogs();
   const channel = attachChannel(t, options, reply);
-  channel.receive({ type: "request", method, path, query, requestId });
+  // The method and the id cannot hold a control character any more: the schema refuses such a request.
+  const request = requestOf(path, { method, query });
+  const requestId = request.id;
+  channel.receive(request);
 
-  assert.deepEqual(await replied, { type: "response-error", requestId, error });
+  const response = await replied;
+  assert.deepEqual([typeOf(response), response.causationid, response.data.status], ["http.response", requestId, 502]);
   assert.equal(fetch.mock.callCount(), 1);
   const failures = lines.filter(({ level }) => level === "warn" || level === "error");
   assert.equal(failures.length, 1);

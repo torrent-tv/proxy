@@ -16,12 +16,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { typeOf } from "./helpers/contract-events.js";
 import { KEEPALIVE_MS, startBench } from "./helpers/tunnel-bench.js";
 
 /** A backstop only: a check that never gets its event fails here and names what it waited for. */
 const BOUND = 10_000;
 
-const VERDICT = /^Tunnel: no rtt-probe for /;
+const VERDICT = /^Tunnel: no link\.probe for /;
 const HINT = /^Tunnel: a viewer says the server does not list this proxy \(session /;
 const NO_TUNNEL = /hint ignored: no live tunnel/;
 const JOINED = /hint joined the ping already waiting/;
@@ -93,7 +94,7 @@ test("a hint that starts the first ping of a proxy without a key, with no answer
   await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
 
   assert.equal(bench.linesMatching(VERDICT).length, 1);
-  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no rtt-probe for 30000ms \(deadline 30000ms = the keepalive interval, no reply measured on this connection yet; handshake 40ms\)/);
+  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no link\.probe for 30000ms \(deadline 30000ms = the keepalive interval, no reply measured on this connection yet; handshake 40ms\)/);
   assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"]);
 });
 
@@ -266,7 +267,7 @@ test("a hint on a connection that has not sent its proof sends nothing and logs 
   assert.equal(bench.linesMatching(NO_TUNNEL).length, 1, bench.lines.join("\n"));
 
   bench.challenge(first);
-  await bench.waitFor(() => first.received.some((message) => message.type === "identity-proof"), "the identity proof");
+  await bench.waitFor(() => first.received.some((message) => typeOf(message) === "identity.proof"), "the identity proof");
   bench.client.verify("after-proof");
   await bench.pinged(first, 1);
 });

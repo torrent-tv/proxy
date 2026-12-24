@@ -663,6 +663,7 @@ async function startProxy() {
 
   dataChannelHandler = createDataChannelHandler({
     proxyPort: actualPort,
+    proxyId: clientId,
     logger,
     // Who wants pushed subtitle cues for a file, by name. Late-bound like the
     // rest: the registry lives on the manager, built inside `startProxyServer`

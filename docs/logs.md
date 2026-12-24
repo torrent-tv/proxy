@@ -191,6 +191,19 @@ ssh ha "sudo docker exec app_b34a1737_torrent_tv_proxy sh -c 'cat /data/client-2
 
 Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.js`.
 
+## Dropped messages and a shortened state
+
+- `[contract] dropped type=<type> reason=<reason> path=<path> from=<session|server>`: a message of a page (`from` is
+  the first 8 characters of the session) or of the server was refused and nothing was done with it. `reason` is
+  `size`, `json`, `type`, `source` (another sender than the connection's first) or `schema`, with the path of
+  the wrong field; `id` for a `*.sync` message whose request id is longer than TinyBase makes it; `duplicate` for an `http.request` with the id of one still open, `frame` for a binary message that
+  is no body frame. The type and the path are the other side's text: escaped, at most 64 characters, `-` when
+  there is none.
+- `[contract] dropped more=<n> from=<session|server>`: at the end of a connection that had more than 20
+  (`MAX_DROP_LINES`), how many got no line.
+- `[tunnel] state left out films=<n> bytes=<bytes before>`: the `proxy-state` was longer than the 262 144 bytes the
+  server takes, and its last films were left out.
+
 ## Dial queue lines (torrent worker)
 
 Measurement of the address queue WebTorrent dials from (`torrent._queue`), by

@@ -19,11 +19,11 @@ should be symmetric.
 
 - **Inbound binary body frames.** The proxy accepts request bodies as
   binary frames with EXACTLY the response-frame layout
-  (`[flags][idLen][requestId][payload]`, bit 0 = done; new bit 1 = aborted),
-  announced by a new `{type:"request-start", …, bodyBytes}` control message.
+  (`[flags][idLen][request id][payload]`, bit 0 = done),
+  announced by the `bodyBytes` of the `http.request` event.
   On the done frame the assembled body runs through the SAME request
-  execution path as a legacy request. Bounded: per-body cap 32 MB, partial
-  bodies dropped after a 60 s TTL or an abort frame, all per-channel state
+  execution path as a request without a body. Bounded: per-body cap 32 MB, partial
+  bodies dropped after a 60 s TTL or an `http.cancel`, all per-channel state
   freed on channel close.
 - **No capability negotiation.** POC: the pool is one proxy, released in
   lockstep with the site (proxy first, then server). The browser just uses
@@ -31,8 +31,8 @@ should be symmetric.
 - **The 16 MB `max-message-size` advertisement (pending 2.9.35) stays** —
   a single config value, no logic: it covers the transition window while
   already-open tabs still run the single-send bundle.
-- **Observability**: the `[dc]` request log line reports chunked bodies
-  (`body=<bytes> bytes (chunked)`).
+- **Observability**: the `[dc]` request log line reports the size of
+  the body (`body=<bytes> bytes`).
 
 Browser-side counterpart (chunk writer, threshold, backpressure, abort) is
 the server repo's `chunked-request-bodies` change. Release order: proxy
@@ -47,7 +47,7 @@ the server repo's `chunked-request-bodies` change. Release order: proxy
 ## Impact
 
 - `services/transport/data-channel-handler.js` — binary inbound frame parsing;
-  per-channel partial-body assembly with caps/TTL; `request-start`
+  per-channel partial-body assembly with caps/TTL; `http.request`
   handling; shared execution path.
 - Release: folds into the PENDING proxy 2.9.35 (extend its CHANGELOG entry;
   do not create a new version) + ha-addon 0.2.56 (same rule).

@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { eventOf, typeOf } from "./helpers/contract-events.js";
+
+/** A backstop only: a check that never gets its event fails here instead of holding the run. */
+const BOUND = 5_000;
+
+const VIEWER = `/viewers/${randomUUID()}`;
+/** A request of the page as an event; `cancelOf` ends the one of that id. */
+const requestOf = (path, over = {}) =>
+  eventOf("http.request", VIEWER, { method: "GET", path, query: "", headers: {}, bodyBytes: 0, ...over });
+const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id });
 
 class FakeDataChannel {
   constructor(label) {
@@ -98,7 +109,7 @@ function manualClock(t) {
 
 // First in this file: once any request has put undici's clock on a real timer,
 // no check in this process can move it.
-test("a response held past undici's default five-minute timeouts still reaches the browser", async (t) => {
+test("a response held past undici's default five-minute timeouts still reaches the browser", { timeout: BOUND }, async (t) => {
   // undici's default for both the headers and the body wait. Its clock moves in
   // half-second steps and a timeout starts counting on the step after it is
   // armed, so two seconds more passes either default.
@@ -110,7 +121,7 @@ test("a response held past undici's default five-minute timeouts still reaches t
   const server = createServer((_request, response) => arrived(response));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const channel = new FakeDataChannel("proxy");
-  const handler = createDataChannelHandler({ proxyPort: server.address().port });
+  const handler = createDataChannelHandler({ proxyPort: server.address().port, proxyId: "p1" });
   handler.handleChannel("held-peer", channel);
   t.after(async () => {
     channel.close();
@@ -120,7 +131,10 @@ test("a response held past undici's default five-minute timeouts still reaches t
   const events = [];
   let recheck = () => {};
   const record = (event) => { events.push(event); recheck(); };
-  channel.sendMessage = message => record(JSON.parse(message));
+  channel.sendMessage = (text) => {
+    const message = JSON.parse(text);
+    if (typeOf(message)) record({ type: typeOf(message), status: message.data.status, reason: message.data.reason });
+  };
   channel.sendMessageBinary = frame =>
     record(frame[0] === 1 ? { type: "done" } : { type: "body", bytes: Buffer.from(frame.subarray(2 + frame[1])) });
   // The first message of one of `types`, once the channel has carried it.
@@ -132,30 +146,30 @@ test("a response held past undici's default five-minute timeouts still reaches t
     recheck();
   });
 
-  channel.message(JSON.stringify({ type: "request", requestId: "held", method: "GET", path: "/stream" }));
+  channel.message(JSON.stringify(requestOf("/stream")));
   const response = await held;
   assert.ok(clock.armed() > 0, "undici's clock is on this check's setTimeout");
 
   clock.advance(pastDefault);
   response.writeHead(200, { "content-type": "video/mp4" });
   response.write("first-");
-  const started = await first("response-start", "response-error");
-  assert.equal(started.type, "response-start", `the headers wait ended the request: ${started.error}`);
+  const started = await first("http.response");
+  assert.equal(started.status, 200, "the headers wait ended the request");
 
   clock.advance(pastDefault);
   response.end("rest");
-  const ended = await first("done", "response-error");
-  assert.equal(ended.type, "done", `the body wait ended the request: ${ended.error}`);
+  const ended = await first("done", "http.cancel");
+  assert.equal(ended.type, "done", `the body wait ended the request: ${ended.reason}`);
   const body = Buffer.concat(events.filter(event => event.type === "body").map(event => event.bytes));
   assert.equal(body.toString(), "first-rest");
 });
 
-test("the loopback dispatcher forwards a real HTTP response through the channel", async (t) => {
+test("the loopback dispatcher forwards a real HTTP response through the channel", { timeout: BOUND }, async (t) => {
   // A synthetic HTTP response only; no proxy or torrent client is started.
   const server = createServer((_request, response) => response.end("held-media"));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const channel = new FakeDataChannel("proxy");
-  const handler = createDataChannelHandler({ proxyPort: server.address().port });
+  const handler = createDataChannelHandler({ proxyPort: server.address().port, proxyId: "p1" });
   handler.handleChannel("loopback-peer", channel);
   t.after(async () => {
     channel.close();
@@ -169,19 +183,19 @@ test("the loopback dispatcher forwards a real HTTP response through the channel"
   channel.sendMessage = message => {
     send(message);
     const parsed = JSON.parse(message);
-    if (parsed.type === "response-error") failed(new Error(parsed.error));
+    if (typeOf(parsed) === "http.cancel") failed(new Error(parsed.data.reason));
   };
   channel.sendMessageBinary = frame => {
     if (frame[0] === 1) finish();
     else chunks.push(frame.subarray(2 + frame[1]));
   };
-  channel.message(JSON.stringify({ type: "request", requestId: "loopback", method: "GET", path: "/healthz" }));
+  channel.message(JSON.stringify(requestOf("/healthz")));
   await completed;
-  assert.equal(JSON.parse(channel.messages.find(message => JSON.parse(message).type === "response-start")).status, 200);
+  assert.equal(channel.messages.map(message => JSON.parse(message)).find(message => typeOf(message) === "http.response").data.status, 200);
   assert.equal(Buffer.concat(chunks).toString(), "held-media");
 });
 
-test("the loopback request carries its data-channel request ID", async (t) => {
+test("the loopback request carries its data-channel request ID", { timeout: BOUND }, async (t) => {
   let received;
   const server = createServer((request, response) => {
     received = request.headers["x-ttv-forwarded-request-id"];
@@ -189,7 +203,7 @@ test("the loopback request carries its data-channel request ID", async (t) => {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const channel = new FakeDataChannel("proxy");
-  const handler = createDataChannelHandler({ proxyPort: server.address().port });
+  const handler = createDataChannelHandler({ proxyPort: server.address().port, proxyId: "p1" });
   handler.handleChannel("request-id-peer", channel);
   t.after(async () => {
     channel.close();
@@ -200,18 +214,18 @@ test("the loopback request carries its data-channel request ID", async (t) => {
     const send = channel.sendMessage.bind(channel);
     channel.sendMessage = message => {
       send(message);
-      if (JSON.parse(message).type === "response-start") resolve();
+      if (typeOf(JSON.parse(message)) === "http.response") resolve();
     };
   });
-  channel.message(JSON.stringify({ type: "request", requestId: "trace-request", method: "GET", path: "/healthz",
-    headers: { "x-ttv-forwarded-request-id": "untrusted-value" } }));
+  const request = requestOf("/healthz", { headers: { "x-ttv-forwarded-request-id": "untrusted-value" } });
+  channel.message(JSON.stringify(request));
   await completed;
-  assert.equal(received, "trace-request");
+  assert.equal(received, request.id);
 });
 
 test("chapter changes reach only the requested file and stop after channel closure", (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const selected = new FakeDataChannel("proxy");
   const other = new FakeDataChannel("proxy");
   selected.sendMessageBinary = () => {};
@@ -219,10 +233,8 @@ test("chapter changes reach only the requested file and stop after channel closu
   handler.handleChannel("chapter-peer", selected);
   handler.handleChannel("other-peer", other);
   t.after(() => { selected.close(); other.close(); });
-  selected.message(JSON.stringify({ type: "request", requestId: "chapters", method: "GET",
-    path: "/api/sources/source/chapters", query: "fileIndex=1" }));
-  other.message(JSON.stringify({ type: "request", requestId: "invalid-chapters", method: "GET",
-    path: "/api/sources/source/chapters" }));
+  selected.message(JSON.stringify(requestOf("/api/sources/source/chapters", { query: "fileIndex=1" })));
+  other.message(JSON.stringify(requestOf("/api/sources/source/chapters")));
   const notices = (channel) => channel.messages.filter((message) => JSON.parse(message).type === "chapters-changed");
   handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 0, revision: 1 });
   assert.equal(notices(other).length, 0);
@@ -234,7 +246,7 @@ test("chapter changes reach only the requested file and stop after channel closu
   assert.equal(notices(selected).length, 1);
 });
 
-test("cancellation releases a response stalled on a full outgoing channel", async (t) => {
+test("cancellation releases a response stalled on a full outgoing channel", { timeout: BOUND }, async (t) => {
   let cancelled;
   let reachedQueue;
   const released = new Promise((resolve) => { cancelled = resolve; });
@@ -243,20 +255,21 @@ test("cancellation releases a response stalled on a full outgoing channel", asyn
     start(controller) { controller.enqueue(new Uint8Array(1024)); },
     cancel() { cancelled(); }
   })));
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new FakeDataChannel("proxy");
   channel.sendMessageBinary = () => {};
   channel.bufferedAmount = () => { reachedQueue(); return 16 * 1024 * 1024; };
   handler.handleChannel("queue-peer", channel);
   t.after(() => channel.close());
-  channel.message(JSON.stringify({ type: "request", requestId: "queued", method: "GET", path: "/healthz" }));
+  const request = requestOf("/healthz");
+  channel.message(JSON.stringify(request));
   await queued;
-  channel.message(JSON.stringify({ type: "request-cancel", requestId: "queued" }));
+  channel.message(JSON.stringify(cancelOf(request.id)));
   await released;
-  assert.equal(channel.messages.some((message) => JSON.parse(message).type === "response-error"), false);
+  assert.equal(channel.messages.some((message) => typeOf(JSON.parse(message)) === "http.cancel"), false);
 });
 
-test("cancelling a browser request aborts its local HTTP wait", async (t) => {
+test("cancelling a browser request aborts its local HTTP wait", { timeout: BOUND }, async (t) => {
   let receivedSignal;
   let requestEnded;
   const ended = new Promise((resolve) => { requestEnded = resolve; });
@@ -269,13 +282,14 @@ test("cancelling a browser request aborts its local HTTP wait", async (t) => {
       }, { once: true });
     });
   });
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new FakeDataChannel("proxy");
   handler.handleChannel("cancel-peer", channel);
   t.after(() => channel.close());
-  channel.message(JSON.stringify({ type: "request", requestId: "cancel-me", method: "GET", path: "/healthz" }));
-  assert.equal(receivedSignal.aborted, false);
-  channel.message(JSON.stringify({ type: "request-cancel", requestId: "cancel-me" }));
+  const request = requestOf("/healthz");
+  channel.message(JSON.stringify(request));
+  assert.equal(receivedSignal?.aborted, false);
+  channel.message(JSON.stringify(cancelOf(request.id)));
   await ended;
   assert.equal(receivedSignal.aborted, true);
 });
@@ -288,15 +302,16 @@ test("a different channel cannot cancel another connection's request", (t) => {
       options.signal.addEventListener("abort", () => reject(new DOMException("Closed", "AbortError")), { once: true });
     });
   });
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new FakeDataChannel("proxy");
   const other = new FakeDataChannel("proxy");
   handler.handleChannel("one-peer", channel);
   handler.handleChannel("other-peer", other);
   t.after(() => { channel.close(); other.close(); });
-  channel.message(JSON.stringify({ type: "request", requestId: "same-id", method: "GET", path: "/healthz" }));
-  other.message(JSON.stringify({ type: "request-cancel", requestId: "same-id" }));
-  assert.equal(receivedSignal.aborted, false);
+  const request = requestOf("/healthz");
+  channel.message(JSON.stringify(request));
+  other.message(JSON.stringify(cancelOf(request.id)));
+  assert.equal(receivedSignal?.aborted, false);
   channel.close();
   assert.equal(receivedSignal.aborted, true);
 });
@@ -305,6 +320,7 @@ test("a viewer remains present until every data channel on the connection closes
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerGone: (consumerId, reason) => gone.push({ consumerId, reason })
   });
@@ -333,6 +349,7 @@ test("a closing connection does not release a viewer already named on its replac
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerGone: (consumerId, reason) => gone.push({ consumerId, reason })
   });
@@ -367,6 +384,7 @@ test("a closing connection does not release a viewer already named on its replac
 function trialBeside(gone) {
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     viewersWantingCues: () => ["viewer-1"],
     onViewerGone: (consumerId, reason) => gone.push({ consumerId, reason })
@@ -435,6 +453,7 @@ test("a connection the transport no longer knows is not probed any more, though 
   let alive = true;
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     getTransportSnapshot: () => (alive ? { bytesSent: 0, bytesReceived: 0 } : null),
     onViewerGone: () => {}
   });
@@ -443,7 +462,7 @@ test("a connection the transport no longer knows is not probed any more, though 
     handler.handleChannel("trial-peer", channel);
   }
   const probes = () =>
-    channels.reduce((sum, channel) => sum + channel.messages.filter((message) => message.includes('"probe"')).length, 0);
+    channels.reduce((sum, channel) => sum + channel.messages.filter((message) => typeOf(JSON.parse(message)) === "link.probe").length, 0);
   t.mock.timers.tick(2_000);
   assert.ok(probes() > 0, "an open connection is probed");
 
@@ -466,6 +485,7 @@ test("a live chapter notification send failure is logged at warn or error", (t) 
   const failures = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     logger: {
       info() {},
       warn: (line) => failures.push(line),
@@ -485,8 +505,7 @@ test("a live chapter notification send failure is logged at warn or error", (t) 
   channel.sendMessageBinary = () => {};
   handler.handleChannel("chapter-peer", channel);
   t.after(() => channel.close());
-  channel.message(JSON.stringify({ type: "request", requestId: "chapters", method: "GET",
-    path: "/api/sources/source/chapters", query: "fileIndex=1" }));
+  channel.message(JSON.stringify(requestOf("/api/sources/source/chapters", { query: "fileIndex=1" })));
 
   handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 1, revision: 1 });
 

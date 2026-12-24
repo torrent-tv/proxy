@@ -246,20 +246,29 @@ If the merge happens first, the publish job fails at the contract, before the pr
 
 ## Order of release
 
-1. The proxy is merged and published with the contract; the add-on's release follows by itself. Measured on three releases: 15 min 17 s, 15 min
-   46 s and 17 min 47 s from the merge to the end of the add-on's `Main`. Nothing changes for a viewer: the host still runs the old proxy.
-2. The server is merged once npm serves the contract. Measured on two releases: 7 min 20 s and 8 min 4 s from the merge to live.
-3. The host is updated (`ha-addon/docs/host-update.md`: about 90 s of build).
+The server runs in two slots, and a new version serves only when the old one has handed over. The old slot asks each proxy that follows moves
+to connect to the new slot, and tells the new slot to serve once each of them has arrived there or has left the old one
+(`services/instance-role.js:216-228`, `:330-336` and `:364-367` in the server). A proxy with a key arrives by its proof. The old proxy
+does not know the new challenge and sends none, so the new slot closes its connection with 1008 after 10 s (`routes/ws/proxy-tunnel/get.js:6`), and
+the proxy tries again 5 s later. Measured on loopback with the released `tunnel-client.js`: it was closed every 15 s, after 80 s the slots
+were still `handing-over` and `taking-over`, and the new slot served as soon as the old proxy stopped.
 
-What the viewer has while only one side is new:
+1. The proxy is merged, and npm gets both packages; the add-on's release follows by itself. Measured on three releases: 15 min 17 s, 15 min
+   46 s and 17 min 47 s from the merge to the end of the add-on's `Main`. The add-on is not installed yet, so nothing changes for a viewer.
+2. The server is merged once npm serves the contract and the add-on is published. Its new slot starts and waits for the proxy. The old
+   slot goes on serving the old page with the old proxy: films open and play.
+3. When the new slot runs and waits, the host's add-on is updated (`ha-addon/docs/host-update.md`: about 90 s of build). Its restart ends the old
+   tunnel, the new slot serves at once, and the new proxy connects to it.
 
-1. **New server, old proxy** (from the server going live to the restart of the host's proxy). The old proxy ignores the new challenge, as a type
-   it does not know, and sends no proof; the server closes the tunnel after 10 s (`routes/ws/proxy-tunnel/get.js:5`). No film can be opened: the
-   page says that there is no proxy. A film that plays goes on: its data channel does not use the tunnel, and page and proxy both have the old form.
-2. **The host restarts the proxy.** Every playing film stops with its connection. A page opened before the server went live keeps its old code, whose
-   requests the new proxy drops, and has to be reloaded.
-3. **New proxy, old server** (if the host is updated first). The new proxy drops the old `identity-challenge` and sends no proof, so the old server
-   closes the tunnel in the same way. No film can be opened until the server is live.
+Step 3 follows step 2 at once: the server's `install` job waits at most 1 200 s for the site to run the new version (`.github/workflows/main.yml`,
+"Wait until the site runs this version") and fails after that.
 
-To keep this short, the host's update is started when the server goes live: it then lasts the update and the proxy's start, of which only the build is
-measured. If the host updates add-ons by itself, case 3 begins with that update. There is one proxy, one server and no user yet.
+What the viewer sees:
+
+1. A film that plays stops when the host restarts the proxy, because its connection ends with it.
+2. A page opened before the restart keeps its old code, whose requests the new proxy drops, and has to be reloaded.
+3. A new page opens films as soon as the new proxy is connected.
+
+The other order, the host first, is worse: the new proxy drops the old `identity-challenge` and sends no proof, so the old server closes its
+tunnel after 10 s, and no film can be opened until the server is new. If the host updates add-ons by itself, this begins with that update.
+There is one proxy, one server and no user yet.

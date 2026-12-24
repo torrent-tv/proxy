@@ -1,5 +1,5 @@
 /**
- * @file A viewer's `tunnel-unseen` on a data channel reaches the tunnel client as
+ * @file A viewer's `link.tunnel-unseen` on a data channel reaches the tunnel client as
  * a hint, and replacing the tunnel leaves the channel and its request alone
  * (torrent-tv/meta#541, AC-6, AC-7 and AC-8 of the proxy change
  * `reconnect-dead-tunnel`).
@@ -13,10 +13,12 @@
  */
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
 
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { eventOf, typeOf } from "./helpers/contract-events.js";
 import { KEEPALIVE_MS, startBench } from "./helpers/tunnel-bench.js";
 import { until } from "./helpers/wait.js";
 
@@ -56,15 +58,16 @@ class FakeDataChannel {
 
 /** A handler that hands every hint to `onTunnelUnseen`, with one open channel under `sessionId`. */
 function openChannel(onTunnelUnseen, sessionId = "abcdefgh-session") {
-  const handler = createDataChannelHandler({ proxyPort: 9090, onTunnelUnseen });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1", onTunnelUnseen });
   const channel = new FakeDataChannel("proxy-control");
   handler.handleChannel(sessionId, channel);
   return { handler, channel };
 }
 
-const hint = JSON.stringify({ type: "tunnel-unseen" });
+const VIEWER = `/viewers/${randomUUID()}`;
+const hint = JSON.stringify(eventOf("link.tunnel-unseen", VIEWER));
 
-test("a tunnel-unseen message calls the callback with the session tag and nothing else, and is answered by no message", { timeout: BOUND }, (t) => {
+test("a link.tunnel-unseen event calls the callback with the session tag and nothing else, and is answered by no message", { timeout: BOUND }, (t) => {
   const calls = [];
   const { channel } = openChannel((...args) => { calls.push(args); });
   t.after(() => channel.close());
@@ -76,21 +79,23 @@ test("a tunnel-unseen message calls the callback with the session tag and nothin
   assert.deepEqual(channel.frames, []);
 });
 
-test("only a message whose type is exactly tunnel-unseen is a hint, whatever else it carries; every other message is ignored as before", { timeout: BOUND }, (t) => {
+test("only a valid link.tunnel-unseen event is a hint; its old form, one that carries something and every other message start nothing", { timeout: BOUND }, (t) => {
   const calls = [];
   const { channel } = openChannel((...args) => { calls.push(args); });
   t.after(() => channel.close());
 
-  channel.message(JSON.stringify({ type: "tunnel-unseen", consumerId: "viewer-1", anything: { deep: [1, 2, 3] } }));
+  channel.message(JSON.stringify(eventOf("link.tunnel-unseen", VIEWER, { consumerId: "viewer-1" })));
+  channel.message(JSON.stringify({ type: "tunnel-unseen" }));
   channel.message(JSON.stringify({ type: ["tunnel-unseen"] }));
-  channel.message(JSON.stringify({ type: "Tunnel-Unseen" }));
+  channel.message(JSON.stringify(eventOf("Link.Tunnel-Unseen", VIEWER)));
   channel.message(JSON.stringify({ type: 7 }));
   channel.message(JSON.stringify("tunnel-unseen"));
-  channel.message(JSON.stringify({ type: "tunnel-seen" }));
+  channel.message(JSON.stringify(eventOf("link.tunnel-seen", VIEWER)));
   channel.message("tunnel-unseen");
-  channel.message(hint);
+  assert.deepEqual(calls, []);
 
-  assert.deepEqual(calls, [["abcdefgh"], ["abcdefgh"]]);
+  channel.message(hint);
+  assert.deepEqual(calls, [["abcdefgh"]]);
   assert.deepEqual(channel.messages, []);
 });
 
@@ -100,6 +105,7 @@ test("a thousand hints from a thousand channels are all handed on, make no viewe
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerPresent: (consumerId) => { present.push(consumerId); },
     onViewerGone: (consumerId, reason) => { gone.push({ consumerId, reason }); },
@@ -180,6 +186,7 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   const gone = [];
   const handler = createDataChannelHandler({
     proxyPort: route.address().port,
+    proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerPresent: (consumerId) => { present.push(consumerId); },
     onViewerGone: (consumerId, reason) => { gone.push({ consumerId, reason }); },
@@ -188,7 +195,8 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   const channel = new FakeDataChannel("proxy");
   handler.handleChannel("viewer-session", channel);
   channel.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
-  channel.message(JSON.stringify({ type: "request", requestId: "held", method: "GET", path: "/healthz" }));
+  const held = eventOf("http.request", VIEWER, { method: "GET", path: "/healthz", query: "", headers: {}, bodyBytes: 0 });
+  channel.message(JSON.stringify(held));
   const response = await requested;
 
   channel.message(hint);
@@ -203,7 +211,7 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   response.end("held-media");
   await until(() => channel.frames.some((frame) => (frame[0] & 1) === 1), "the end of the held request's answer");
 
-  assert.equal(channel.messages.find((message) => message.requestId === "held" && message.type === "response-start")?.status, 200);
+  assert.equal(channel.messages.find((message) => message.causationid === held.id && typeOf(message) === "http.response")?.data.status, 200);
   assert.deepEqual(present, ["viewer-1"]);
   assert.deepEqual(gone, []);
   channel.close();

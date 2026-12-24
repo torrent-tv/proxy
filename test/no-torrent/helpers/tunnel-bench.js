@@ -12,10 +12,12 @@
  * a failure that names it.
  */
 
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../../services/transport/tunnel-client.js";
+import { eventOf, typeOf } from "./contract-events.js";
 import { recordingLogger } from "./logger.js";
 
 // Taken at load: a check may replace the global `setTimeout` (to move the
@@ -109,7 +111,7 @@ export function fakeTiming() {
  * - `handshakeMs`: fake time one upgrade takes, a number or `(attempt) => number`
  *   (attempts count from 0, refused ones included);
  * - `refuse(attempt)`: true turns the upgrade away with 503;
- * - `autoAnswer`: answer each `ping` with `rtt-probe` (a connection with `deaf`
+ * - `autoAnswer`: answer each `link.ping` with `link.probe` (a connection with `deaf`
  *   set is never answered); `replyMs` is the fake time a reply takes;
  * - `supersede`: a new registration closes the previous connection, as the real
  *   server does (`everEmpty` then says whether the registry was ever left with none).
@@ -117,11 +119,11 @@ export function fakeTiming() {
  * A keyed registry (`keyed`) is the real server's behaviour for a proxy with a
  * key (server `routes/ws/proxy-tunnel/get.js:96-140`, `services/proxy-tunnel-server.js:196-199, 280`):
  * - the client gets an identity (unless `client.identity` is given);
- * - a connection is registered only after its `identity-proof` was processed,
+ * - a connection is registered only after its `identity.proof` was processed,
  *   and every message before it is discarded; an unkeyed registry registers at
  *   the upgrade;
- * - a `ping` is answered with `rtt-probe` only on a registered connection;
- * - `autoChallenge` (default: the value of `keyed`) sends the `identity-challenge`
+ * - a `link.ping` is answered with `link.probe` only on a registered connection;
+ * - `autoChallenge` (default: the value of `keyed`) sends the `identity.challenge`
  *   at the upgrade; with false the check sends it with `challenge`;
  * - `refuseProof(index)`: true closes that connection with code 1008 when its
  *   proof is processed (a proof the server refuses);
@@ -138,6 +140,8 @@ export function fakeTiming() {
  */
 export async function startBench(t, options = {}) {
   const clock = fakeTiming();
+  /** The registry is one server process: every event of it has this sender. */
+  const source = `/servers/${randomUUID()}`;
   const changed = new EventEmitter();
   changed.setMaxListeners(0);
   /** @type {string[]} */
@@ -153,6 +157,11 @@ export async function startBench(t, options = {}) {
   const registry = { autoAnswer: options.autoAnswer ?? true, replyMs: options.replyMs ?? 0, attempts: 0, everEmpty: false, holdProofs: false };
   let current = null;
   let probes = 0;
+  const say = (connection, type, data) => {
+    const event = eventOf(type, source, data);
+    connection.socket.send(JSON.stringify(event));
+    return event.id;
+  };
   let challenges = 0;
 
   const server = new WebSocketServer({
@@ -190,7 +199,7 @@ export async function startBench(t, options = {}) {
   function handleMessage(connection, message) {
     if (keyed && !connection.registered) {
       // A keyed connection is not listed before its proof; the server discards the rest.
-      if (message.type !== "identity-proof") {
+      if (typeOf(message) !== "identity.proof") {
         return;
       }
       if (options.refuseProof?.(connection.index)) {
@@ -201,7 +210,7 @@ export async function startBench(t, options = {}) {
       register(connection);
       return;
     }
-    if (message.type === "ping" && registry.autoAnswer && !connection.deaf) {
+    if (typeOf(message) === "link.ping" && registry.autoAnswer && !connection.deaf) {
       clock.skip(registry.replyMs);
       probe(connection);
     }
@@ -221,10 +230,10 @@ export async function startBench(t, options = {}) {
     socket.on("message", (data) => {
       const message = JSON.parse(data.toString());
       connection.received.push(message);
-      if (message.type === "ping") {
+      if (typeOf(message) === "link.ping") {
         connection.pings += 1;
       }
-      if (message.type === "rtt-echo") {
+      if (typeOf(message) === "link.echo") {
         connection.echoes += 1;
       }
       if (connection.held) {
@@ -245,7 +254,7 @@ export async function startBench(t, options = {}) {
       changed.emit("change");
     });
     if (keyed && (options.autoChallenge ?? true)) {
-      socket.send(JSON.stringify({ type: "identity-challenge", nonce: "n" }));
+      say(connection, "identity.challenge", { nonce: "n" });
     }
     changed.emit("change");
   });
@@ -286,10 +295,10 @@ export async function startBench(t, options = {}) {
     ask();
   });
 
-  /** Sends `rtt-probe` over a connection: an answer the registry gives by hand. */
+  /** Sends `link.probe` over a connection: an answer the registry gives by hand. */
   function probe(connection) {
     probes += 1;
-    connection.socket.send(JSON.stringify({ type: "rtt-probe", sentAt: probes }));
+    say(connection, "link.probe", { sentAt: probes });
   }
 
   return {
@@ -299,6 +308,9 @@ export async function startBench(t, options = {}) {
     accepted,
     events,
     registry,
+    /** The sender of every event of this registry, and an event from it over a connection. */
+    source,
+    say,
     waitFor,
     probe,
     /** The proxy has opened its n-th connection and its `open` listener has run (keepalive armed). */
@@ -321,7 +333,7 @@ export async function startBench(t, options = {}) {
       );
     },
     /** The registry has received the identity proof of a connection (held or not). */
-    proved: (connection) => waitFor(() => connection.received.some((message) => message.type === "identity-proof"), `the identity proof on connection ${connection.index}`),
+    proved: (connection) => waitFor(() => connection.received.some((message) => typeOf(message) === "identity.proof"), `the identity proof on connection ${connection.index}`),
     /** The registry has listed a connection (its proof was processed and accepted). */
     listed: (connection) => waitFor(() => connection.registered, `connection ${connection.index} to be registered`),
     /** The registry processes what a held connection received, in the order it arrived, and holds nothing more. */
@@ -332,7 +344,7 @@ export async function startBench(t, options = {}) {
       }
       changed.emit("change");
     },
-    challenge: (connection, nonce = "n") => { connection.socket.send(JSON.stringify({ type: "identity-challenge", nonce })); },
+    challenge: (connection, nonce = "n") => { say(connection, "identity.challenge", { nonce }); },
     moving: (connection) => { connection.socket.send(JSON.stringify({ type: "server-moving" })); },
     /** The log lines that match. */
     linesMatching: (pattern) => lines.filter((line) => pattern.test(line)),

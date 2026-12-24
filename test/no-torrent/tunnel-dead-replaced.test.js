@@ -3,7 +3,7 @@
  * it is derived from what the connection measured (torrent-tv/meta#541, AC-1 to
  * AC-5 and AC-9 of the proxy change `reconnect-dead-tunnel`; AC-17 to AC-21 of
  * `bound-first-tunnel-reply`: a connection with no measured reply is judged dead
- * only when one keepalive interval has passed with no rtt-probe, from its first
+ * only when one keepalive interval has passed with no link.probe, from its first
  * measured reply on by the larger of its handshake and its slowest reply).
  *
  * Two levels. The reply watch (`services/transport/tunnel-liveness.js`) is the
@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { typeOf } from "./helpers/contract-events.js";
 import { fakeTiming, KEEPALIVE_MS, startBench } from "./helpers/tunnel-bench.js";
 
 /** A backstop only: a check that never gets its event fails here and names what it waited for. */
@@ -100,7 +101,7 @@ async function judgeFirstDead(bench) {
   return bench.accepted[1];
 }
 
-const VERDICT = /^Tunnel: no rtt-probe for /;
+const VERDICT = /^Tunnel: no link\.probe for /;
 const CONNECTING = /^Connecting tunnel to /;
 const CONNECTED = /^Tunnel connected\.$/;
 const TERMINATED = /^Tunnel: the unanswered connection is terminated; the replacement is /;
@@ -125,7 +126,7 @@ const raisedLine = (replyMs, handshakeMs) =>
 
 /** The verdict line of a connection with no measured reply: the keepalive interval is its bound. */
 const firstPingVerdict = (waitedMs, handshakeMs, live = true) =>
-  `Tunnel: no rtt-probe for ${waitedMs}ms (deadline ${KEEPALIVE_MS}ms = the keepalive interval, no reply measured on this connection yet; handshake ${handshakeMs}ms); judging this connection dead${live ? ", it is the live one: connecting a replacement first" : ""}`;
+  `Tunnel: no link.probe for ${waitedMs}ms (deadline ${KEEPALIVE_MS}ms = the keepalive interval, no reply measured on this connection yet; handshake ${handshakeMs}ms); judging this connection dead${live ? ", it is the live one: connecting a replacement first" : ""}`;
 
 /**
  * A server move left connection 0 open and answering by hand only; connection 1,
@@ -564,7 +565,7 @@ test("the terminated dead connection of a keyed proxy is announced by the line t
   );
 });
 
-test("the dead connection of a keyed proxy stays open when the replacement's proof is sent and is terminated when the replacement's first rtt-probe is read", { timeout: BOUND }, async (t) => {
+test("the dead connection of a keyed proxy stays open when the replacement's proof is sent and is terminated when the replacement's first link.probe is read", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, autoChallenge: false, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -577,7 +578,7 @@ test("the dead connection of a keyed proxy stays open when the replacement's pro
 
   // The replacement is open and has sent no proof: the server does not list it yet.
   await bench.barrier(second);
-  assert.equal(second.received.some((message) => message.type === "identity-proof"), false);
+  assert.equal(second.received.some((message) => typeOf(message) === "identity.proof"), false);
   assert.equal(first.closed, false, "the dead connection was terminated before the replacement's proof was sent");
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1"]);
 
@@ -588,10 +589,10 @@ test("the dead connection of a keyed proxy stays open when the replacement's pro
   assert.equal(first.closed, false, "the dead connection was terminated when the proof was sent, before the server answered on the replacement");
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1"]);
 
-  // The server lists the replacement and answers the ping: the first rtt-probe ends the dead connection.
+  // The server lists the replacement and answers the ping: the first link.probe ends the dead connection.
   bench.release(second);
   await bench.echoed(second, 1);
-  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first rtt-probe of the replacement");
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first link.probe of the replacement");
 
   assert.equal(first.closeCode, 1006);
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
@@ -640,7 +641,7 @@ test("when the replacement's proof is refused the dead connection is kept and ca
   assert.equal(bench.registry.attempts, 2, "a retry came before the reconnect delay");
   t.mock.timers.tick(1);
   await bench.connected(3);
-  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the retry's first rtt-probe");
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the retry's first link.probe");
 
   assert.equal(first.closeCode, 1006);
   assert.equal(bench.registry.everEmpty, false);
@@ -686,7 +687,7 @@ test("a replacement that stays open and silent is judged dead by its own first-p
   assert.deepEqual(bench.events.slice(6).sort(), ["close:0:1006", "close:1:1006"]);
 });
 
-test("an rtt-probe read on a connection judged dead terminates nothing while the replacement has not answered", { timeout: BOUND }, async (t) => {
+test("a link.probe read on a connection judged dead terminates nothing while the replacement has not answered", { timeout: BOUND }, async (t) => {
   const bench = await startBench(t, { handshakeMs: 40, keyed: true, silent: (index) => index === 0 });
   bench.client.connect();
   await bench.connected(1);
@@ -706,7 +707,7 @@ test("an rtt-probe read on a connection judged dead terminates nothing while the
   assert.equal(bench.linesMatching(TERMINATED).length, 0);
 
   bench.release(second);
-  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first rtt-probe of the replacement");
+  await bench.waitFor(() => first.closed, "the dead connection to be terminated by the first link.probe of the replacement");
   assert.deepEqual(bench.events, ["accept:0", "register:0", "accept:1", "register:1", "close:0:1006"]);
 });
 
@@ -715,7 +716,7 @@ test("an rtt-probe read on a connection judged dead terminates nothing while the
 for (const keyed of [false, true]) {
   const who = keyed ? "a proxy with a key" : "a proxy without a key";
 
-  test(`an rtt-probe read on an older connection that is not the live one terminates no dead connection; ${who} ends it when a later replacement answers`, { timeout: BOUND }, async (t) => {
+  test(`a link.probe read on an older connection that is not the live one terminates no dead connection; ${who} ends it when a later replacement answers`, { timeout: BOUND }, async (t) => {
     const { bench, old, live } = await moveWithDeadLive(t, keyed);
     assert.deepEqual(
       bench.events,
@@ -751,7 +752,7 @@ for (const keyed of [false, true]) {
     );
   });
 
-  test(`an rtt-probe read on an older connection that is not the live one does not write the line that the replacement answered a ping, ${who}`, { timeout: BOUND }, async (t) => {
+  test(`a link.probe read on an older connection that is not the live one does not write the line that the replacement answered a ping, ${who}`, { timeout: BOUND }, async (t) => {
     const { bench, old } = await moveWithDeadLive(t, keyed);
 
     const echoesBefore = old.echoes;
@@ -761,7 +762,7 @@ for (const keyed of [false, true]) {
     assert.deepEqual(bench.linesMatching(REGISTERED), [], "the log says the replacement answered a ping that no replacement answered");
   });
 
-  test(`an rtt-probe read on the dead connection that carries the tunnel again after a refused replacement terminates nothing, ${who}`, { timeout: BOUND }, async (t) => {
+  test(`a link.probe read on the dead connection that carries the tunnel again after a refused replacement terminates nothing, ${who}`, { timeout: BOUND }, async (t) => {
     const { bench, live } = await moveWithDeadLive(t, keyed);
 
     // The connection judged dead is the live one again (the survivor rule) and answers late.
@@ -818,7 +819,7 @@ test("the verdict line names the time waited, the deadline, the handshake, the s
 
   assert.deepEqual(
     bench.linesMatching(VERDICT),
-    ["Tunnel: no rtt-probe for 40ms (deadline 40ms = max(handshake 40ms, slowest reply 25ms)); judging this connection dead, it is the live one: connecting a replacement first"]
+    ["Tunnel: no link.probe for 40ms (deadline 40ms = max(handshake 40ms, slowest reply 25ms)); judging this connection dead, it is the live one: connecting a replacement first"]
   );
 });
 
@@ -917,7 +918,7 @@ test("the first ping of a proxy with a key, unanswered, is judged one keepalive 
   assert.equal(bench.linesMatching(VERDICT).length, 0, "judged before the interval");
   bench.clock.advance(1);
   await bench.connected(2);
-  await bench.waitFor(() => first.closed, "the unanswered connection to be terminated by the replacement's first rtt-probe");
+  await bench.waitFor(() => first.closed, "the unanswered connection to be terminated by the replacement's first link.probe");
 
   assert.deepEqual(bench.linesMatching(VERDICT), [firstPingVerdict(KEEPALIVE_MS, 40)]);
   assert.deepEqual(
@@ -1093,7 +1094,7 @@ test("after a first reply of 235 ms the next ping is judged at that time, not at
 
   assert.deepEqual(
     bench.linesMatching(VERDICT),
-    ["Tunnel: no rtt-probe for 235ms (deadline 235ms = max(handshake 116ms, slowest reply 235ms)); judging this connection dead, it is the live one: connecting a replacement first"]
+    ["Tunnel: no link.probe for 235ms (deadline 235ms = max(handshake 116ms, slowest reply 235ms)); judging this connection dead, it is the live one: connecting a replacement first"]
   );
 });
 
@@ -1218,7 +1219,7 @@ test("a reply read after the timer fired and before the deferred verdict is lear
   assert.equal(bench.linesMatching(VERDICT).length, 0, "the deadline stayed at the handshake time");
   bench.clock.advance(1);
 
-  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no rtt-probe for 55ms \(deadline 55ms = max\(handshake 40ms, slowest reply 55ms\)\)/);
+  assert.match(bench.linesMatching(VERDICT)[0], /^Tunnel: no link\.probe for 55ms \(deadline 55ms = max\(handshake 40ms, slowest reply 55ms\)\)/);
 });
 
 // The tunnel client: a connection that is not established.

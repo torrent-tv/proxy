@@ -29,8 +29,8 @@ The proxy SHALL refuse `--id` at startup with a message that names the key file.
 
 ### Requirement: The tunnel client answers an identity challenge
 
-On a message `{ type: "identity-challenge", nonce }` the tunnel client SHALL
-send `{ type: "identity-proof", publicKey, signature }` on the connection the
+On an `identity.challenge` event with a `nonce` the tunnel client SHALL
+send an `identity.proof` event with `{ publicKey, signature }` on the connection the
 challenge arrived on: `publicKey` the raw key in base64url, `signature` the
 Ed25519 signature, in base64url, of the UTF-8 text
 `torrent-tv proxy tunnel v1\n<nonce>\n<host>`, `<host>` being the lower-case

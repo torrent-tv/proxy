@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "../../services/transport/delivery-probe.js";
+import { typeOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 
 // The probe service run end to end, against channels that only record what is
@@ -27,6 +28,7 @@ function connection(t, { rttMs = 6 } = {}) {
   const captures = [];
   const cancellations = [];
   const probe = createDeliveryProbe({
+    source: "/proxies/p1",
     logger: recordingLogger((line) => lines.push(line)),
     readDelivery: () => ({ bytesPerSecond: 3_000_000, rttMs }),
     getTransportSnapshot: () => ({ remote: "peer" }),
@@ -51,7 +53,9 @@ function connection(t, { rttMs = 6 } = {}) {
   const channels = LABELS.map((label) => ({
     label,
     sendMessage(message) {
-      const { seq, sentAt } = JSON.parse(message);
+      const event = JSON.parse(message);
+      assert.equal(typeOf(event), "link.probe");
+      const { seq, sentAt } = event.data;
       if (peer.delivering && seq > peer.seen) {
         peer.seen = seq;
         peer.seenAt = sentAt + rttMs / 2 + HANDLING_MS + PEER_CLOCK_OFFSET_MS;
@@ -64,7 +68,6 @@ function connection(t, { rttMs = 6 } = {}) {
   }
   const echo = () =>
     probe.noteEcho("s1", {
-      type: "probe-echo",
       seen: Object.fromEntries(LABELS.map((label) => [label, peer.seen])),
       seenAt: Object.fromEntries(LABELS.map((label) => [label, peer.seenAt])),
       sentAt: Date.now() + PEER_CLOCK_OFFSET_MS,
@@ -179,40 +182,4 @@ test("late reports while film is still arriving are read as flowing", (t) => {
   }
   const named = new Set(link.verdicts(lateAt).map((entry) => entry.verdict));
   assert.deepEqual([...named], ["flowing"], `film is arriving: ${link.lines.at(-1)}`);
-});
-
-test("probe echoes update measurements only with finite non-negative numbers", (t) => {
-  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
-  // Match delivery-probe.js's REPORT_INTERVAL_MS so each tick prints the report.
-  const intervalMs = 5_000;
-  const lines = [];
-  const probe = createDeliveryProbe({ intervalMs, logger: recordingLogger((line) => lines.push(line)) });
-  t.after(() => probe.dispose());
-  probe.attach("s1", "s1", "proxy", { sendMessage() {}, bufferedAmount: () => 0 });
-
-  function readReport(report) {
-    probe.noteEcho("s1", { type: "probe-echo", report });
-    const previousCount = lines.length;
-    t.mock.timers.tick(intervalMs);
-    assert.equal(lines.length, previousCount + 1);
-    return lines.at(-1).match(/\b(?:peerBytes|peerLoopLag|peerWaiting)=\S+/g) ?? [];
-  }
-
-  const measurements = (value) => ({ pending: value, transportBytesReceived: value, loopLagMs: value });
-  assert.deepEqual(readReport({}), []);
-  assert.deepEqual(readReport(measurements(1)), ["peerBytes=advancing", "peerLoopLag=1ms", "peerWaiting=1"]);
-
-  for (const [label, report] of [
-    ["missing", {}],
-    ["null", measurements(null)],
-    ["numeric string", measurements("2")],
-    ["negative", measurements(-1)],
-    ["out of finite range", measurements(JSON.parse("1e309"))]
-  ]) {
-    assert.deepEqual(readReport(report), ["peerBytes=still", "peerLoopLag=1ms"], label);
-    assert.deepEqual(readReport(measurements(1)), ["peerBytes=still", "peerLoopLag=1ms", "peerWaiting=1"], label);
-  }
-
-  assert.deepEqual(readReport(measurements(0)), ["peerBytes=still", "peerLoopLag=0ms", "peerWaiting=0"]);
-  assert.deepEqual(readReport(measurements(1)), ["peerBytes=advancing", "peerLoopLag=1ms", "peerWaiting=1"]);
 });

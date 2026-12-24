@@ -170,6 +170,7 @@ function room(t, managerOptions = {}) {
   let manager;
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     // The host's presence wiring (`bin/cli.js`, `onViewerPresent`): the viewer a connection names is present, and is
     // then told the advice of each picture it is on. That is the only place a naming sends advice: `Viewers.present`
     // itself sends nothing, for the sources and playback-plan routes call it too.

@@ -160,7 +160,7 @@ What is specific to the proxy:
 - The changeset front matter names `"@torrent-tv/proxy"`. A commit that changes a file of the contract's
   package adds a second changeset, in `contract/.changeset/`, that names `"@torrent-tv/contract"`: the
   proxy ships those files too, so both get a version. The two packages are no npm workspace (the reason is in
-  [`openspec/changes/message-contract/design.md`](openspec/changes/message-contract/design.md), "Release of
+  [`openspec/changes/archive/2026-12-24-message-contract/design.md`](openspec/changes/archive/2026-12-24-message-contract/design.md), "Release of
   two packages"), so `changeset` is run in each folder. In `contract/.changeset/config.json` `format` is
   `false`: `changeset version` would otherwise start `npx @biomejs/biome` in `contract/`, which has no
   `node_modules`.

@@ -11,8 +11,19 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { eventOf } from "./helpers/contract-events.js";
 import { settle } from "./helpers/wait.js";
+
+/** A backstop only: a check that never gets its event fails here instead of holding the run. */
+const BOUND = 5_000;
+
+const VIEWER = `/viewers/${randomUUID()}`;
+/** A request of the page as an event; `cancelOf` ends the one of that id. */
+const requestOf = (path, over = {}) =>
+  eventOf("http.request", VIEWER, { method: "GET", path, query: "", headers: {}, bodyBytes: 0, ...over });
+const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id });
 
 /** A channel whose library queue the check fills and empties by hand. */
 class QueueingChannel {
@@ -69,14 +80,14 @@ function framesHanded(channel, count) {
 }
 
 
-test("the next frame waits until the library has handed every earlier one to usrsctp", async (t) => {
+test("the next frame waits until the library has handed every earlier one to usrsctp", { timeout: BOUND }, async (t) => {
   t.mock.method(globalThis, "fetch", async () => bodyOf(1000, 1000, 1000));
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new QueueingChannel("proxy");
   handler.handleChannel("queue-peer", channel);
   t.after(() => channel.close());
 
-  channel.message(JSON.stringify({ type: "request", requestId: "piece", method: "GET", path: "/healthz" }));
+  channel.message(JSON.stringify(requestOf("/healthz")));
   await framesHanded(channel, 1);
   await settle();
   assert.equal(channel.threshold, 0, "the library is asked to say when its queue is empty");
@@ -94,15 +105,15 @@ test("the next frame waits until the library has handed every earlier one to usr
   assert.equal(channel.frames.at(-1)[0], 1, "and the response ends");
 });
 
-test("one emptying wakes every response waiting on the channel", async (t) => {
+test("one emptying wakes every response waiting on the channel", { timeout: BOUND }, async (t) => {
   t.mock.method(globalThis, "fetch", async () => bodyOf(500, 500));
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new QueueingChannel("proxy");
   handler.handleChannel("two-peer", channel);
   t.after(() => channel.close());
 
-  channel.message(JSON.stringify({ type: "request", requestId: "video", method: "GET", path: "/healthz" }));
-  channel.message(JSON.stringify({ type: "request", requestId: "audio", method: "GET", path: "/healthz" }));
+  channel.message(JSON.stringify(requestOf("/healthz")));
+  channel.message(JSON.stringify(requestOf("/healthz")));
   await framesHanded(channel, 2);
   await settle();
   assert.equal(channel.frames.length, 2, "each response handed its first frame and waits");
@@ -113,21 +124,22 @@ test("one emptying wakes every response waiting on the channel", async (t) => {
   assert.equal(channel.frames.length, 4, "both resumed on the one event");
 });
 
-test("a request cancelled while its frames wait is released without the queue emptying", async (t) => {
+test("a request cancelled while its frames wait is released without the queue emptying", { timeout: BOUND }, async (t) => {
   let cancelled;
   const released = new Promise((resolve) => { cancelled = resolve; });
   t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
     start(controller) { controller.enqueue(new Uint8Array(1024)); controller.enqueue(new Uint8Array(1024)); },
     cancel() { cancelled(); }
   })));
-  const handler = createDataChannelHandler({ proxyPort: 9090 });
+  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
   const channel = new QueueingChannel("proxy");
   handler.handleChannel("cancel-peer", channel);
   t.after(() => channel.close());
 
-  channel.message(JSON.stringify({ type: "request", requestId: "old", method: "GET", path: "/healthz" }));
+  const old = requestOf("/healthz");
+  channel.message(JSON.stringify(old));
   await framesHanded(channel, 1);
-  channel.message(JSON.stringify({ type: "request-cancel", requestId: "old" }));
+  channel.message(JSON.stringify(cancelOf(old.id)));
   await released;
   assert.equal(channel.frames.length, 1, "nothing further of the cancelled response");
 });
@@ -137,6 +149,7 @@ test("a stalled send queue warning keeps the browser label on one line", (t) => 
   const warnings = [];
   const handler = createDataChannelHandler({
     proxyPort: 9090,
+    proxyId: "p1",
     logger: {
       info() {},
       warn: (line) => warnings.push(line),

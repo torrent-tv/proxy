@@ -231,7 +231,9 @@ jobs:
           # Held back: WebTorrent 2.8.5 accepts uint8-util ^2.2.5, but the 2.3.x it would be
           # moved to breaks WebTorrent (`arr2hex`), which no check that starts no real torrent
           # can see; both are pinned on purpose (knip.jsonc, CHANGELOG 2.9.44, commit 37ebe441).
-          npx --no-install ncu --upgrade --target minor --dep prod,dev,optional --reject uint8-util,webtorrent
+          # tinybase: contract/package.json pins the same version, and this would raise only the root
+          # one, which `check.sh pins` refuses.
+          npx --no-install ncu --upgrade --target minor --dep prod,dev,optional --reject uint8-util,webtorrent,tinybase
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm update --package-lock-only --ignore-scripts --no-audit --no-fund
           if git diff --quiet -- package.json package-lock.json; then

@@ -3,7 +3,8 @@
 # which one failed; dependencies.yml runs `all` on every commit it prepares.
 #
 #   bash scripts/check.sh tools | pins | install | guard | test | image
-#   bash scripts/check.sh copies | changeset-format | commit-changesets [<base> [<head>]]   (a pull request; main.yml)
+#   bash scripts/check.sh copies | changeset-format | commit-changesets | contract-changesets [<base> [<head>]]
+#     (a pull request; main.yml)
 #   bash scripts/check.sh changesets-selftest
 #   bash scripts/check.sh workflow-pins | workflow-tokens | workflow-refs | commit-msg-bot [<dir or file>]
 #   bash scripts/check.sh workflow-selftest
@@ -73,9 +74,11 @@ tools() {
 
 pins() {
   # Security rule 6: no range and no `latest`, in dependencies, devDependencies,
-  # optionalDependencies and overrides; an `npm:` alias names an exact version.
+  # optionalDependencies and overrides; an `npm:` alias names an exact version. Both packages of this
+  # repository: npm refuses a trusted publish whose package names another repository, and the proxy
+  # runs the contract's files with its own tinybase, so the two pin the same one.
   node -e '
-    const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"));
+    const url = "git+https://github.com/torrent-tv/proxy.git";
     const exact = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
     const bad = [];
     const walk = (where, value) => {
@@ -86,12 +89,23 @@ pins() {
         for (const [key, inner] of Object.entries(value)) walk(where + "." + key, inner);
       }
     };
-    for (const field of ["dependencies", "devDependencies", "optionalDependencies", "overrides"]) walk(field, pkg[field]);
-    if (bad.length) {
-      console.error("::error::not an exact version: " + bad.join("; "));
+    const errors = [];
+    const tinybase = [];
+    for (const file of ["package.json", "contract/package.json"]) {
+      const pkg = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+      for (const field of ["dependencies", "devDependencies", "optionalDependencies", "overrides"]) walk(file + ": " + field, pkg[field]);
+      if (pkg.repository?.url !== url) errors.push(file + ": repository.url is " + pkg.repository?.url + ", not " + url);
+      tinybase.push(pkg.dependencies?.tinybase);
+    }
+    if (bad.length) errors.push("not an exact version: " + bad.join("; "));
+    if (!tinybase[0] || tinybase[0] !== tinybase[1]) {
+      errors.push("tinybase is " + tinybase[0] + " in package.json and " + tinybase[1] + " in contract/package.json");
+    }
+    if (errors.length) {
+      for (const error of errors) console.error("::error::" + error);
       process.exit(1);
     }
-    console.log("every dependency is pinned exactly");'
+    console.log("every dependency of both packages is pinned exactly");'
 }
 
 install() {
@@ -117,6 +131,78 @@ image() {
   # every module and the native binding.
   bound "$IMAGE_LIMIT_SECONDS" "docker build" docker build -t torrent-tv-proxy .
 }
+
+# The second package of this repository, contract/ (@torrent-tv/contract), has its own .changeset/. The
+# checks of the block "The checks on the changesets" below run on it with CHANGESET_DIR set for the call.
+CONTRACT_CHANGESET_DIR=contract/.changeset
+
+changeset_formats() {
+  # changeset_formats <base> <head>: changeset_format on the changesets of both packages.
+  local status=0
+  changeset_format "$1" "$2" || status=1
+  CHANGESET_DIR=$CONTRACT_CHANGESET_DIR changeset_format "$1" "$2" || status=1
+  return "$status"
+}
+
+contract_changesets() {
+  # contract_changesets <base> <head>: every commit of <base>..<head> that changes a file of the
+  # contract's package adds a changeset for it. These files ship inside the proxy's package too, whose
+  # changeset commit_changesets asks for, so such a commit releases both packages.
+  local base=$1 head=$2 status=0 commit shipped changed
+  revisions_readable "$base" "$head" || return 1
+  # npm packs package.json whether or not `files` names it.
+  shipped=$(node -p '["package.json", ...require("./contract/package.json").files].map((file) => "contract/" + file).join(" ")') || return 1
+  while read -r commit; do
+    # shellcheck disable=SC2086
+    changed=$(git diff-tree --no-commit-id --no-renames --name-only -r "$commit" -- $shipped)
+    if [ -n "$changed" ] && [ -z "$(CHANGESET_DIR=$CONTRACT_CHANGESET_DIR changeset_files "$commit")" ]; then
+      echo "::error::$(git log -1 --format='%h %s' "$commit"): changes $(printf '%s' "$changed" | tr '\n' ' ') and adds no changeset in $CONTRACT_CHANGESET_DIR/"
+      status=1
+    fi
+  done < <(git rev-list --reverse "$base..$head")
+  if [ "$status" -eq 0 ]; then
+    echo "every commit that changes the contract's package adds a changeset for it"
+  fi
+  return "$status"
+}
+
+contract_selftest() (
+  # contract_changesets on bad input and on good, in a scratch repository.
+  local scratch failures=0 root=$PWD
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  isolate_git
+  change() {
+    # change <branch> <file> [<changeset folder>...]: a branch from main with one commit that changes a file.
+    local branch=$1 file=$2 folder
+    shift 2
+    git checkout -q -b "$branch" main
+    mkdir -p "$(dirname "$file")"
+    printf 'changed\n' >> "$file"
+    for folder in "$@"; do printf -- '---\n"selftest": patch\n---\n\nA film opens faster.\n' > "$folder/$branch.md"; done
+    git add -A
+    git commit -q -m "fix(contract): $branch #ttv-1"
+  }
+  mkdir "$scratch/repo"
+  cd "$scratch/repo"
+  git init -q -b main
+  mkdir -p .changeset "$CONTRACT_CHANGESET_DIR"
+  printf '# Changesets\n' | tee .changeset/README.md > "$CONTRACT_CHANGESET_DIR/README.md"
+  cp "$root/contract/package.json" contract/package.json
+  printf 'one\n' > contract/envelope.js
+  git add -A
+  git commit -q -m "chore: start the repository"
+  change both contract/envelope.js .changeset "$CONTRACT_CHANGESET_DIR"
+  expect pass "a contract change with both changesets" contract_changesets main HEAD
+  change proxy-only contract/envelope.js .changeset
+  expect fail "a contract change with the proxy's changeset only" contract_changesets main HEAD
+  change manifest contract/package.json .changeset
+  expect fail "a change of the contract's package.json with the proxy's changeset only" contract_changesets main HEAD
+  change elsewhere bin/x.js .changeset
+  expect pass "a commit that does not change the contract" contract_changesets main HEAD
+  expect fail "an unresolvable base of the contract check" contract_changesets origin/nonexistent HEAD
+  [ "$failures" -eq 0 ]
+)
 
 # Helpers of the self-tests of every check below. isolate_git clears every variable that points git at a
 # repository (`git rev-parse --local-env-vars`: GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_COMMON_DIR, ...), so that
@@ -1410,9 +1496,10 @@ case "${1:-}" in
   test) tests ;;
   image) image ;;
   copies) copies "${2:-origin/main}" "${3:-HEAD}" ;;
-  changeset-format) changeset_format "${2:-origin/main}" "${3:-HEAD}" ;;
+  changeset-format) changeset_formats "${2:-origin/main}" "${3:-HEAD}" ;;
   commit-changesets) commit_changesets "${2:-origin/main}" "${3:-HEAD}" ;;
-  changesets-selftest) changesets_selftest ;;
+  contract-changesets) contract_changesets "${2:-origin/main}" "${3:-HEAD}" ;;
+  changesets-selftest) changesets_selftest && contract_selftest ;;
   yq-install) yq_install ;;
   workflow-pins) workflow_pins "${2:-.github/workflows}" ;;
   workflow-tokens) workflow_tokens "${2:-.github/workflows}" ;;
@@ -1420,5 +1507,5 @@ case "${1:-}" in
   commit-msg-bot) commit_msg_bot "${2:-.github/workflows/dependencies.yml}" ;;
   workflow-selftest) workflow_selftest ;;
   all) tools && pins && workflow_pins && workflow_tokens && workflow_refs && commit_msg_bot && install && guard && tests && image ;;
-  *) echo "usage: bash scripts/check.sh tools|pins|install|guard|test|image|copies [<base> [<head>]]|changeset-format [<base> [<head>]]|commit-changesets [<base> [<head>]]|changesets-selftest|yq-install|workflow-pins|workflow-tokens|workflow-refs|commit-msg-bot|workflow-selftest|all" >&2; exit 2 ;;
+  *) echo "usage: bash scripts/check.sh tools|pins|install|guard|test|image|copies [<base> [<head>]]|changeset-format [<base> [<head>]]|commit-changesets [<base> [<head>]]|contract-changesets [<base> [<head>]]|changesets-selftest|yq-install|workflow-pins|workflow-tokens|workflow-refs|commit-msg-bot|workflow-selftest|all" >&2; exit 2 ;;
 esac

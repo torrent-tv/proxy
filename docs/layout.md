@@ -240,6 +240,19 @@ server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
 `packet-witness.js`. It imports nothing of another component.
 
+## `contract/`
+
+The form of the messages between page, server and proxy, and its checks: a second npm package,
+`@torrent-tv/contract`, with its own version and changesets, versioned and published by this repository's
+workflow. The proxy imports the files from this folder and ships them in its own package, so it never runs
+with another version of them.
+
+- `asyncapi.json` — the document: every event and every fact of a synchronized store, with its schema.
+- `validators.js` — generated from it by `scripts/build-contract-validators.mjs`; never edited.
+- `envelope.js` — writes an event, reads a received text or says why it is refused, and bounds the log
+  lines of refused ones.
+- `replica.js` — a store with one writer and its read-only replica. The only file that imports TinyBase.
+
 ## Other folders
 
 - `services/identity/` — the installation key and id, outside the seven components
@@ -248,6 +261,7 @@ server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of
   shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges, no
   imports of its own) is the one `utils/` file that `torrent/demand/`,
   `media/container/` and `media/tracks/` may import (`biome.json`).
-- `scripts/` — `check-tests-start-no-torrent.mjs` and build helpers;
+- `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
+  (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.
 - `openspec/` — specifications and changes of this repository.

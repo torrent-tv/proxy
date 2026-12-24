@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.109.0
+
+### Minor Changes
+
+- The proxy now carries one shared description of the messages between the page, the server and itself, with the checks that refuse a damaged or foreign message.
+
 ## 2.108.80
 
 ### Patch Changes

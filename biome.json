@@ -3,7 +3,8 @@
   "files": {
     "includes": [
       "**/*.js",
-      "!**/node_modules/**"
+      "!**/node_modules/**",
+      "!contract/validators.js"
     ]
   },
   "formatter": {

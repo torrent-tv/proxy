@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.108.80",
+  "version": "2.109.0",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -21,6 +21,11 @@
   "files": [
     "assets/",
     "bin/",
+    "contract/LICENSE",
+    "contract/asyncapi.json",
+    "contract/envelope.js",
+    "contract/replica.js",
+    "contract/validators.js",
     "routes/",
     "services/",
     "store/",
@@ -48,6 +53,7 @@
     "get-port": "7.2.0",
     "node-datachannel": "0.33.7",
     "parse-torrent": "11.0.24",
+    "tinybase": "10.1.0",
     "uint8-util": "2.2.6",
     "undici": "7.30.5",
     "webtorrent": "2.8.5",
@@ -55,8 +61,11 @@
     "ws": "8.23.4"
   },
   "devDependencies": {
+    "@asyncapi/specs": "6.11.1",
     "@biomejs/biome": "2.6.12",
     "@changesets/cli": "3.2.0",
+    "ajv": "8.20.0",
+    "esbuild": "0.28.2",
     "npm-check-updates": "23.1.1",
     "semver": "7.8.6"
   },
@@ -69,6 +78,7 @@
     "@ffprobe-installer/linux-x64@5.2.0": true,
     "@torrent-tv/utp-native@2.5.3-ttv.10": true,
     "bufferutil@4.1.0": true,
+    "esbuild@0.28.2": false,
     "ffmpeg-static@5.3.0": true,
     "node-datachannel@0.32.3": true,
     "utf-8-validate@6.0.6": true,

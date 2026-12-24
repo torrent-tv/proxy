@@ -1,0 +1,540 @@
+{
+  "asyncapi": "3.1.0",
+  "info": {
+    "title": "Torrent TV messages",
+    "version": "1.0.0",
+    "description": "Every text message in the new form between page, proxy and server. The bodies of requests and answers are binary frames and are not described here. `<type>.values` and `<type>.tables` are the facts a store of that type may hold."
+  },
+  "defaultContentType": "application/cloudevents+json",
+  "channels": {
+    "dataChannel": {
+      "address": null,
+      "description": "The WebRTC data channels of a page and a proxy.",
+      "messages": {
+        "link.ping": { "$ref": "#/components/messages/link.ping" },
+        "link.probe": { "$ref": "#/components/messages/link.probe" },
+        "link.echo": { "$ref": "#/components/messages/link.echo" },
+        "link.report": { "$ref": "#/components/messages/link.report" },
+        "link.tunnel-unseen": { "$ref": "#/components/messages/link.tunnel-unseen" },
+        "http.request": { "$ref": "#/components/messages/http.request" },
+        "http.response": { "$ref": "#/components/messages/http.response" },
+        "http.cancel": { "$ref": "#/components/messages/http.cancel" },
+        "viewer.sync": { "$ref": "#/components/messages/viewer.sync" },
+        "viewing.sync": { "$ref": "#/components/messages/viewing.sync" },
+        "material.sync": { "$ref": "#/components/messages/material.sync" }
+      }
+    },
+    "tunnel": {
+      "address": "/ws/proxy-tunnel",
+      "description": "The WebSocket a proxy opens to the server.",
+      "messages": {
+        "link.ping": { "$ref": "#/components/messages/link.ping" },
+        "link.probe": { "$ref": "#/components/messages/link.probe" },
+        "link.echo": { "$ref": "#/components/messages/link.echo" },
+        "identity.challenge": { "$ref": "#/components/messages/identity.challenge" },
+        "identity.proof": { "$ref": "#/components/messages/identity.proof" }
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "link.ping": {
+        "name": "courses.webauth.link.ping",
+        "summary": "Asks the other side for a sign of life. Page to proxy; proxy to server.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.link.ping" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/link.ping" }
+              }
+            }
+          ]
+        }
+      },
+      "link.probe": {
+        "name": "courses.webauth.link.probe",
+        "summary": "A numbered probe of a channel, or the server's answer to a ping. Proxy to page; server to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.link.probe" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/link.probe" }
+              }
+            }
+          ]
+        }
+      },
+      "link.echo": {
+        "name": "courses.webauth.link.echo",
+        "summary": "Answers a ping of the page or a probe of the server. Proxy to page; proxy to server.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": {
+                "type": { "const": "courses.webauth.link.echo" },
+                "subject": false,
+                "data": { "$ref": "#/components/schemas/link.echo" }
+              }
+            }
+          ]
+        }
+      },
+      "link.report": {
+        "name": "courses.webauth.link.report",
+        "summary": "What the page saw of the probes and of its own receiving. Page to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.link.report" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/link.report" }
+              }
+            }
+          ]
+        }
+      },
+      "link.tunnel-unseen": {
+        "name": "courses.webauth.link.tunnel-unseen",
+        "summary": "The server does not list this proxy. Page to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.link.tunnel-unseen" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/link.tunnel-unseen" }
+              }
+            }
+          ]
+        }
+      },
+      "identity.challenge": {
+        "name": "courses.webauth.identity.challenge",
+        "summary": "Asks the proxy for a proof of its key. Server to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.identity.challenge" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/identity.challenge" }
+              }
+            }
+          ]
+        }
+      },
+      "identity.proof": {
+        "name": "courses.webauth.identity.proof",
+        "summary": "The proof, signed with the proxy's key. Proxy to server; answers the challenge.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": {
+                "type": { "const": "courses.webauth.identity.proof" },
+                "subject": false,
+                "data": { "$ref": "#/components/schemas/identity.proof" }
+              }
+            }
+          ]
+        }
+      },
+      "http.request": {
+        "name": "courses.webauth.http.request",
+        "summary": "A request for the proxy's HTTP routes; its body follows as frames under this event's id. Page to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.http.request" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/http.request" }
+              }
+            }
+          ]
+        }
+      },
+      "http.response": {
+        "name": "courses.webauth.http.response",
+        "summary": "The status and headers of an answer; its body follows as frames under the request's id. Proxy to page; answers the request.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": {
+                "type": { "const": "courses.webauth.http.response" },
+                "subject": false,
+                "data": { "$ref": "#/components/schemas/http.response" }
+              }
+            }
+          ]
+        }
+      },
+      "http.cancel": {
+        "name": "courses.webauth.http.cancel",
+        "summary": "Ends the request that causationid names. Page to proxy; proxy to page, when an answer breaks off after its status.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": {
+                "type": { "const": "courses.webauth.http.cancel" },
+                "subject": false,
+                "data": { "$ref": "#/components/schemas/http.cancel" }
+              }
+            }
+          ]
+        }
+      },
+      "viewer.sync": {
+        "name": "courses.webauth.viewer.sync",
+        "summary": "The viewer's intents. Page writes, proxy reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.viewer.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "viewing.sync": {
+        "name": "courses.webauth.viewing.sync",
+        "summary": "The proxy's answers to one viewer. Proxy writes, page reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.viewing.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "material.sync": {
+        "name": "courses.webauth.material.sync",
+        "summary": "The chapters or one text track of a file. Proxy writes, page reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.material.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "schemas": {
+      "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+      "time": { "type": "number", "description": "Milliseconds on the clock of whoever wrote it." },
+      "count": { "type": "number", "minimum": 0 },
+      "index": { "type": "integer", "minimum": 0 },
+      "position": { "type": "number", "minimum": 0, "description": "Seconds from the start of the film." },
+      "name": { "type": "string", "minLength": 1, "maxLength": 256, "description": "The bound is chosen." },
+      "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+      "envelope": {
+        "type": "object",
+        "description": "A CloudEvents 1.0.2 event in the JSON format.",
+        "additionalProperties": false,
+        "required": ["specversion", "id", "source", "type", "data"],
+        "properties": {
+          "specversion": { "const": "1.0" },
+          "id": { "$ref": "#/components/schemas/uuid" },
+          "source": {
+            "type": "string",
+            "pattern": "^/(viewers|proxies|servers)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$",
+            "description": "The sender; its id is passed through encodeURIComponent."
+          },
+          "type": { "type": "string" },
+          "subject": { "$ref": "#/components/schemas/uuid" },
+          "causationid": { "$ref": "#/components/schemas/uuid" },
+          "data": true
+        }
+      },
+      "sync": {
+        "type": "array",
+        "description": "The message of TinyBase's synchronizer: request id, message, body.",
+        "minItems": 3,
+        "items": [{ "type": ["string", "null"] }, { "type": "integer" }, true],
+        "additionalItems": false
+      },
+      "link.ping": { "type": "object", "additionalProperties": false, "properties": {} },
+      "link.probe": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sentAt"],
+        "properties": { "sentAt": { "$ref": "#/components/schemas/time" }, "seq": { "type": "integer", "minimum": 1 } }
+      },
+      "link.echo": { "type": "object", "additionalProperties": false, "properties": { "sentAt": { "$ref": "#/components/schemas/time" } } },
+      "link.report": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seen", "seenAt", "sentAt", "report"],
+        "properties": {
+          "seen": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "proxy": { "type": "integer", "minimum": 1 },
+              "proxy-fast": { "type": "integer", "minimum": 1 },
+              "proxy-control": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "seenAt": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "proxy": { "$ref": "#/components/schemas/time" },
+              "proxy-fast": { "$ref": "#/components/schemas/time" },
+              "proxy-control": { "$ref": "#/components/schemas/time" }
+            }
+          },
+          "sentAt": { "$ref": "#/components/schemas/time" },
+          "report": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["visibility", "loopLagMs", "handlerMaxMs", "transportBytesReceived", "channels", "pending"],
+            "properties": {
+              "visibility": { "enum": ["visible", "hidden", "?"], "description": "`?` without a document." },
+              "loopLagMs": { "$ref": "#/components/schemas/count" },
+              "handlerMaxMs": { "$ref": "#/components/schemas/count" },
+              "transportBytesReceived": { "type": ["number", "null"], "minimum": 0, "description": "null: not measured." },
+              "channels": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "proxy": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["messages", "bytes"],
+                    "properties": {
+                      "messages": { "type": ["number", "null"], "minimum": 0 },
+                      "bytes": { "type": ["number", "null"], "minimum": 0 }
+                    }
+                  },
+                  "proxy-fast": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["messages", "bytes"],
+                    "properties": {
+                      "messages": { "type": ["number", "null"], "minimum": 0 },
+                      "bytes": { "type": ["number", "null"], "minimum": 0 }
+                    }
+                  },
+                  "proxy-control": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["messages", "bytes"],
+                    "properties": {
+                      "messages": { "type": ["number", "null"], "minimum": 0 },
+                      "bytes": { "type": ["number", "null"], "minimum": 0 }
+                    }
+                  }
+                }
+              },
+              "pending": { "$ref": "#/components/schemas/count" }
+            }
+          }
+        }
+      },
+      "link.tunnel-unseen": { "type": "object", "additionalProperties": false, "properties": {} },
+      "identity.challenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nonce"],
+        "properties": { "nonce": { "type": "string", "minLength": 1 } }
+      },
+      "identity.proof": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["publicKey", "signature"],
+        "properties": { "publicKey": { "type": "string", "minLength": 1 }, "signature": { "type": "string", "minLength": 1 } }
+      },
+      "http.request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path", "query", "headers", "bodyBytes"],
+        "properties": {
+          "method": { "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] },
+          "path": { "type": "string" },
+          "query": { "type": "string", "description": "Without the question mark; may be empty." },
+          "headers": { "$ref": "#/components/schemas/headers" },
+          "bodyBytes": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "http.response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "headers"],
+        "properties": { "status": { "type": "integer", "minimum": 200, "maximum": 599 }, "headers": { "$ref": "#/components/schemas/headers" } }
+      },
+      "http.cancel": { "type": "object", "additionalProperties": false, "properties": { "reason": { "type": "string" } } },
+      "viewer.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sourceKey", "fileIndex"],
+            "properties": { "sourceKey": { "$ref": "#/components/schemas/name" }, "fileIndex": { "$ref": "#/components/schemas/index" } }
+          },
+          "seek": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "positionSeconds"],
+            "properties": { "id": { "$ref": "#/components/schemas/uuid" }, "positionSeconds": { "$ref": "#/components/schemas/position" } }
+          },
+          "paused": { "type": "boolean" },
+          "report": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seekId", "positionSeconds"],
+            "properties": { "seekId": { "$ref": "#/components/schemas/uuid" }, "positionSeconds": { "$ref": "#/components/schemas/position" } }
+          }
+        }
+      },
+      "viewing.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "viewing": { "$ref": "#/components/schemas/uuid" },
+          "seekAnswer": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "adopted"],
+            "properties": {
+              "id": { "$ref": "#/components/schemas/uuid" },
+              "adopted": { "type": "boolean" },
+              "reason": { "$ref": "#/components/schemas/name" }
+            }
+          },
+          "material": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tracks"],
+            "properties": {
+              "chapters": { "$ref": "#/components/schemas/uuid" },
+              "tracks": {
+                "type": "object",
+                "description": "By track number.",
+                "additionalProperties": false,
+                "patternProperties": { "^(0|[1-9][0-9]*)$": { "$ref": "#/components/schemas/uuid" } }
+              }
+            }
+          }
+        }
+      },
+      "material.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "track": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["language", "clusters", "cut"],
+            "properties": {
+              "language": { "$ref": "#/components/schemas/name" },
+              "clusters": { "$ref": "#/components/schemas/index" },
+              "cut": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "material.sync.tables": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cues": {
+            "type": "object",
+            "description": "By record key, a safe integer. At most MAX_RECORDS of replica.js.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cue"],
+              "properties": { "cue": { "oneOf": [{ "$ref": "#/components/schemas/cue" }, { "$ref": "#/components/schemas/withdrawn" }] } }
+            }
+          }
+        }
+      },
+      "cue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["start", "end", "text"],
+        "properties": {
+          "start": { "$ref": "#/components/schemas/position" },
+          "end": { "$ref": "#/components/schemas/position" },
+          "text": { "type": "string", "maxLength": 8192, "description": "At most 8 192 bytes in UTF-8, which replica.js counts." }
+        }
+      },
+      "withdrawn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["withdrawn"],
+        "properties": { "withdrawn": { "const": true } }
+      }
+    }
+  }
+}

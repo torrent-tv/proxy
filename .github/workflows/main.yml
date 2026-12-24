@@ -7,7 +7,8 @@ name: Main
 #     version (state=current) and does the rest.
 #  2. `checks` checks the commit and `build` builds its image; `publish` publishes
 #     @torrent-tv/proxy@<version> to npm for every new version, then tags it and creates
-#     its GitHub Release, and starts the add-on's dependency workflow with the newest
+#     its GitHub Release, after doing the same for @torrent-tv/contract (contract/, tags
+#     contract-v<version>), and starts the add-on's dependency workflow with the newest proxy
 #     version, which installs it into torrent-tv/ha-addon once npm serves it;
 #     `rebase-prs` rebases the open pull requests onto the rewritten main.
 # The rules are in openspec/changes/archive/2026-11-11-release-with-changesets/design.md.
@@ -68,14 +69,17 @@ jobs:
             exit 0
           fi
           # A changeset file left in the tree marks a commit not yet versioned.
-          pending=$(git ls-files .changeset | grep -vxE '\.changeset/(README\.md|config\.json)' || true)
+          pending=$(git ls-files .changeset contract/.changeset | grep -vxE '(contract/)?\.changeset/(README\.md|config\.json)' || true)
           if [ -z "$pending" ]; then
             echo "no pending changesets"
             state current
             exit 0
           fi
           # shellcheck disable=SC2086
-          first=$(git log --reverse --format=%H --diff-filter=A -- $pending | head -n 1)
+          first=$(git log --reverse --format=%H --diff-filter=A -- $pending)
+          # Not `| head -n 1`: with several commits git can still be writing when head ends, and pipefail
+          # then stops the step with 141.
+          first=${first%%$'\n'*}
           if ! git rev-parse --verify --quiet "$first^" > /dev/null; then
             echo "::error::$first is the first commit; it cannot be versioned"
             exit 1
@@ -85,49 +89,60 @@ jobs:
             exit 1
           fi
           for c in $(git rev-list "$first^..HEAD"); do
-            if [ -n "$(git tag --points-at "$c" --list 'v*')" ]; then
+            if [ -n "$(git tag --points-at "$c" --list 'v*' 'contract-v*')" ]; then
               echo "::error::commit $c carries a release tag and cannot be rewritten"
               exit 1
             fi
           done
           old_tip=$(git rev-parse HEAD)
-          # Replayed for every commit of the range; only a commit that added a changeset is amended.
+          # Replayed for every commit of the range; only a commit that added a changeset is amended, and
+          # only the packages it added one for get a version.
           amend="$RUNNER_TEMP/amend.sh"
           cat > "$amend" <<'AMEND'
           set -e
-          added=$(git diff-tree --no-commit-id --no-renames --name-only --diff-filter=A -r HEAD -- .changeset | grep -vxE "\.changeset/(README\.md|config\.json)" || true)
+          added=$(git diff-tree --no-commit-id --no-renames --name-only --diff-filter=A -r HEAD -- .changeset contract/.changeset | grep -vxE "(contract/)?\.changeset/(README\.md|config\.json)" || true)
           if [ -z "$added" ]; then exit 0; fi
           git reset --soft HEAD~1
-          npx --no-install changeset version
+          if printf '%s\n' "$added" | grep -q '^contract/'; then (cd contract && ../node_modules/.bin/changeset version); fi
+          if printf '%s\n' "$added" | grep -q '^\.changeset/'; then npx --no-install changeset version; fi
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          other=$(git diff --name-only ORIG_HEAD | grep -vxE "package\.json|package-lock\.json|CHANGELOG\.md|\.changeset/.+\.md" || true)
+          git add -A
+          other=$(git diff --cached --no-renames --name-only ORIG_HEAD | grep -vxE "package-lock\.json|(contract/)?(package\.json|CHANGELOG\.md|\.changeset/.+\.md)" || true)
           if [ -n "$other" ]; then
             echo "::error::the version step changed paths it may not change: $other"
             exit 1
           fi
-          git add -A
           git commit --quiet --no-verify -C ORIG_HEAD
           AMEND
-          # A later commit that edits a line next to "version" in package.json conflicts with the
+          version_at() {
+            # version_at <commit> <package.json>: nothing for a commit without that file, which is every
+            # commit before the one that created contract/.
+            if git cat-file -e "$1:$2" 2>/dev/null; then git show "$1:$2" | jq -r .version; fi
+          }
+          # A later commit that edits a line next to "version" in a package.json conflicts with the
           # rewritten parent. The rewritten parent differs from the original one only in the
           # version fields, so the commit's own text is taken and the parent's version is set back.
           resolve_conflict() {
-            local unmerged other parent_version
+            local unmerged other manifest parent_version
             unmerged=$(git diff --name-only --diff-filter=U)
             if [ -z "$unmerged" ]; then
               echo "::error::rebase stopped at a failed step after $(git rev-parse --short HEAD)"
               return 1
             fi
-            other=$(printf '%s\n' "$unmerged" | grep -vxE 'package\.json|package-lock\.json' || true)
+            other=$(printf '%s\n' "$unmerged" | grep -vxE '(contract/)?package\.json|package-lock\.json' || true)
             if [ -n "$other" ]; then
               echo "::error::rebase stopped at $(git rev-parse --short REBASE_HEAD) with a conflict in: $(printf '%s' "$unmerged" | tr '\n' ' ')"
               return 1
             fi
-            parent_version=$(git show HEAD:package.json | jq -r .version)
             for f in $unmerged; do git checkout --theirs -- "$f"; done
-            npm pkg set "version=$parent_version" > /dev/null
+            for manifest in package.json contract/package.json; do
+              parent_version=$(version_at HEAD "$manifest")
+              if [ -z "$parent_version" ] || [ ! -f "$manifest" ]; then continue; fi
+              (cd "$(dirname "$manifest")" && npm pkg set "version=$parent_version" > /dev/null)
+              git add "$manifest"
+            done
             npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-            git add package.json package-lock.json
+            git add package-lock.json
             GIT_EDITOR=true git rebase --continue || true
           }
           if ! git rebase --exec "bash $amend" "$first^"; then
@@ -145,10 +160,14 @@ jobs:
           new_tip=$(git rev-parse HEAD)
           if git push --force-with-lease="refs/heads/main:$GITHUB_SHA" origin HEAD:refs/heads/main; then
             versions=''
-            previous=$(git show "$first^:package.json" | jq -r .version)
-            for c in $(git rev-list --reverse "$first^..HEAD"); do
-              v=$(git show "$c:package.json" | jq -r .version)
-              if [ "$v" != "$previous" ]; then versions="$versions $v"; previous=$v; fi
+            for tag in contract-v v; do
+              manifest=package.json
+              if [ "$tag" = contract-v ]; then manifest=contract/package.json; fi
+              previous=$(version_at "$first^" "$manifest")
+              for c in $(git rev-list --reverse "$first^..HEAD"); do
+                v=$(version_at "$c" "$manifest")
+                if [ "$v" != "$previous" ]; then versions="$versions $tag$v"; previous=$v; fi
+              done
             done
             echo "versioned $(git rev-list --count "$first^..HEAD") commits: ${old_tip:0:7}..${new_tip:0:7}, versions:${versions:- none}"
             state rewritten
@@ -182,7 +201,7 @@ jobs:
           legs='{"ref":"","head":true,"name":"Checks"}'
           if [ -n "$HEAD_SHA" ]; then
             for c in $(git log --reverse --format=%H "origin/main..$HEAD_SHA"); do
-              added=$(git diff-tree --no-commit-id --no-renames --name-only --diff-filter=A -r "$c" -- .changeset | grep -vxE '\.changeset/(README\.md|config\.json)' || true)
+              added=$(git diff-tree --no-commit-id --no-renames --name-only --diff-filter=A -r "$c" -- .changeset contract/.changeset | grep -vxE '(contract/)?\.changeset/(README\.md|config\.json)' || true)
               if [ -n "$added" ] && [ "$c" != "$HEAD_SHA" ]; then
                 legs="$legs,{\"ref\":\"$c\",\"head\":false,\"name\":\"Checks of ${c:0:7}\"}"
               fi
@@ -359,12 +378,15 @@ jobs:
       - name: Every commit of the pull request adds a changeset and holds more than openspec/ or changeset files
         if: github.event_name == 'pull_request' && matrix.head
         run: bash scripts/check.sh commit-changesets origin/main "$HEAD_SHA"
+      - name: Every commit that changes the contract's package adds a changeset for it
+        if: github.event_name == 'pull_request' && matrix.head
+        run: bash scripts/check.sh contract-changesets origin/main "$HEAD_SHA"
       - name: Commits do not change an existing changeset
         # The rewrite replays each commit onto a parent that already lost the
         # changesets of the commits before it; a later edit of one would conflict.
         if: github.event_name == 'pull_request' && matrix.head
         run: |
-          edited=$(git log --format= --name-only --diff-filter=MR "origin/main..$HEAD_SHA" -- '.changeset/*.md' | grep -vxE '\.changeset/README\.md' || true)
+          edited=$(git log --format= --name-only --diff-filter=MR "origin/main..$HEAD_SHA" -- '.changeset/*.md' 'contract/.changeset/*.md' | grep -vxE '(contract/)?\.changeset/README\.md' || true)
           if [ -n "$edited" ]; then
             echo "::error::a commit of the pull request modifies or renames a changeset file: $edited"
             exit 1
@@ -427,8 +449,9 @@ jobs:
       group: publish
       cancel-in-progress: false
       queue: max
-    # `id-token` is the OIDC token of npm trusted publishing (npmjs.com: torrent-tv/proxy,
-    # workflow main.yml, environment production); no npm token is stored anywhere.
+    # `id-token` is the OIDC token of npm trusted publishing (npmjs.com, for each of the two
+    # packages: torrent-tv/proxy, workflow main.yml, environment production); no npm token is
+    # stored anywhere.
     permissions:
       contents: read
       id-token: write
@@ -469,73 +492,93 @@ jobs:
           git config user.name 'torrent-tv-release[bot]'
           git config user.email '337444158+torrent-tv-release[bot]@users.noreply.github.com'
           tip=$(git rev-parse HEAD)
-          name=$(jq -r .name package.json)
+          changeset=$PWD/node_modules/.bin/changeset
+          newest=''
           git fetch --quiet --tags origin
-          # A version is a commit that changed the version in package.json and added a
-          # "## <version>" heading to CHANGELOG.md. The range starts at the newest tag's own
-          # commit, so a run that failed after the tag was pushed finishes that release;
-          # versions before it were released earlier. Commits that only move released
-          # sections into CHANGELOG.md (the migration) change no version and are skipped.
-          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-          range=(HEAD)
-          if [ -n "$last" ]; then range=("$last^..HEAD"); fi
-          candidates=$(git log -G'^## [0-9]' --format=%H --reverse "${range[@]}" -- CHANGELOG.md)
-          commits=''
-          for c in $candidates; do
-            parent=$(git rev-parse --verify --quiet "$c^" || true)
-            if [ -n "$parent" ] && [ "$(git show "$parent:package.json" | jq -r .version)" = "$(git show "$c:package.json" | jq -r .version)" ]; then
+          version_at() {
+            # version_at <commit> <package.json>: nothing for a commit without that file, which is every
+            # commit before the one that created contract/.
+            if git cat-file -e "$1:$2" 2>/dev/null; then git show "$1:$2" | jq -r .version; fi
+          }
+          # The contract first: when its publish fails, no proxy goes out whose contract npm lacks.
+          for dir in contract .; do
+            if [ "$dir" = contract ]; then
+              prefix=contract-v title='contract v' manifest=contract/package.json changelog=contract/CHANGELOG.md
+            else
+              prefix=v title=v manifest=package.json changelog=CHANGELOG.md
+            fi
+            name=$(jq -r .name "$manifest")
+            # A version is a commit that changed the version in package.json and added a
+            # "## <version>" heading to CHANGELOG.md. The range starts at the newest tag's own
+            # commit, so a run that failed after the tag was pushed finishes that release;
+            # versions before it were released earlier. Commits that only move released
+            # sections into CHANGELOG.md (the migration) change no version and are skipped.
+            last=$(git describe --tags --abbrev=0 --match "$prefix*" 2>/dev/null || true)
+            range=(HEAD)
+            if [ -n "$last" ]; then range=("$last^..HEAD"); fi
+            candidates=$(git log -G'^## [0-9]' --format=%H --reverse "${range[@]}" -- "$changelog")
+            commits=''
+            for c in $candidates; do
+              parent=$(git rev-parse --verify --quiet "$c^" || true)
+              if [ -n "$parent" ] && [ "$(version_at "$parent" "$manifest")" = "$(version_at "$c" "$manifest")" ]; then
+                continue
+              fi
+              commits="$commits $c"
+            done
+            if [ -z "$commits" ]; then
+              echo "$name: no version after ${last:-the first commit}; nothing to release"
               continue
             fi
-            commits="$commits $c"
+            for c in $commits; do
+              v=$(version_at "$c" "$manifest")
+              tag=$prefix$v
+              if git rev-parse --verify --quiet "refs/tags/$tag" > /dev/null && [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$c" ]; then
+                echo "::error::tag $tag exists and does not point to ${c:0:7}, the commit that versioned it"
+                exit 1
+              fi
+              # The package, published from the version's own commit unless npm has the version.
+              # A version npm has is not published again, whatever commit it was published from:
+              # the one rewrite of main by hand (torrent-tv/meta#545) gave released versions new
+              # commits. npm serves a new version only after it has processed it (6.5 minutes for
+              # 2.89.8), so a re-run inside that time may not see it: publishing it again is
+              # refused as "already published", which changeset publish passes over.
+              if [ -z "$(npm view "$name@$v" version 2>/dev/null || true)" ]; then
+                git switch --quiet --detach "$c"
+                (cd "$dir" && "$changeset" publish --no-git-tag)
+                git switch --quiet --detach "$tip"
+                echo "published $name@$v from ${c:0:7}"
+              else
+                echo "$name@$v is on npm already"
+              fi
+              if git rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
+                echo "tag $tag is on ${c:0:7} already"
+              elif [ "$dir" = contract ]; then
+                # changeset git-tag would name it v<version>, as it names the proxy's.
+                git tag -a "$tag" -m "$tag" "$c"
+              else
+                git switch --quiet --detach "$c"
+                "$changeset" git-tag
+                git switch --quiet --detach "$tip"
+              fi
+              # Pushed with the release App token (no workflow listens to tags, so no run starts).
+              if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+                git push origin "refs/tags/$tag"
+                echo "pushed tag $tag on ${c:0:7}"
+              fi
+              if gh release view "$tag" > /dev/null 2>&1; then
+                echo "GitHub Release $tag exists already"
+              else
+                git show "$c:$changelog" | awk -v heading="## $v" '$0 == heading { keep = 1; next } /^## / { keep = 0 } keep' > "$RUNNER_TEMP/notes-$tag.md"
+                # The latest release of the repository is the proxy's.
+                latest=()
+                if [ "$dir" = contract ]; then latest=(--latest=false); fi
+                gh release create "$tag" --verify-tag --title "$title$v" --notes-file "$RUNNER_TEMP/notes-$tag.md" "${latest[@]}"
+                echo "created GitHub Release $tag"
+              fi
+              if [ "$dir" = . ]; then newest=$v; fi
+            done
           done
-          if [ -z "$commits" ]; then
-            echo "no version after ${last:-the first commit}; nothing to release"
-            echo 'newest=' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          newest=''
-          for c in $commits; do
-            v=$(git show "$c:package.json" | jq -r .version)
-            if git rev-parse --verify --quiet "refs/tags/v$v" > /dev/null && [ "$(git rev-parse "refs/tags/v$v^{commit}")" != "$c" ]; then
-              echo "::error::tag v$v exists and does not point to ${c:0:7}, the commit that versioned it"
-              exit 1
-            fi
-            # The package, published from the version's own commit unless npm has the version.
-            # A version npm has is not published again, whatever commit it was published from:
-            # the one rewrite of main by hand (torrent-tv/meta#545) gave released versions new
-            # commits. npm serves a new version only after it has processed it (6.5 minutes for
-            # 2.89.8), so a re-run inside that time may not see it: publishing it again is
-            # refused as "already published", which changeset publish passes over.
-            if [ -z "$(npm view "$name@$v" version 2>/dev/null || true)" ]; then
-              git switch --quiet --detach "$c"
-              npx --no-install changeset publish --no-git-tag
-              git switch --quiet --detach "$tip"
-              echo "published $name@$v from ${c:0:7}"
-            else
-              echo "$name@$v is on npm already"
-            fi
-            if git rev-parse --verify --quiet "refs/tags/v$v" > /dev/null; then
-              echo "tag v$v is on ${c:0:7} already"
-            else
-              git switch --quiet --detach "$c"
-              npx --no-install changeset git-tag
-              git switch --quiet --detach "$tip"
-            fi
-            # Pushed with the release App token (no workflow listens to tags, so no run starts).
-            if ! git ls-remote --exit-code --tags origin "refs/tags/v$v" > /dev/null; then
-              git push origin "refs/tags/v$v"
-              echo "pushed tag v$v on ${c:0:7}"
-            fi
-            if gh release view "v$v" > /dev/null 2>&1; then
-              echo "GitHub Release v$v exists already"
-            else
-              git show "$c:CHANGELOG.md" | awk -v heading="## $v" '$0 == heading { keep = 1; next } /^## / { keep = 0 } keep' > "$RUNNER_TEMP/notes-$v.md"
-              gh release create "v$v" --verify-tag --title "v$v" --notes-file "$RUNNER_TEMP/notes-$v.md"
-              echo "created GitHub Release v$v"
-            fi
-            newest=$v
-          done
-          echo "released up to $newest"
+          echo "newest proxy version released: ${newest:-none}"
           echo "newest=$newest" >> "$GITHUB_OUTPUT"
       # The add-on installs the newest proxy once npm serves it; its own dependency workflow
       # waits for npm. A started run on the default branch only: a dispatch reaches no other.

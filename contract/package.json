@@ -1,0 +1,31 @@
+{
+  "name": "@torrent-tv/contract",
+  "version": "0.0.0",
+  "description": "The messages between the page, the proxy and the server of Torrent TV, and their checks.",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/torrent-tv/proxy.git",
+    "directory": "contract"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "exports": {
+    "./asyncapi.json": "./asyncapi.json",
+    "./envelope.js": "./envelope.js",
+    "./replica.js": "./replica.js",
+    "./validators.js": "./validators.js"
+  },
+  "files": [
+    "LICENSE",
+    "asyncapi.json",
+    "envelope.js",
+    "replica.js",
+    "validators.js"
+  ],
+  "dependencies": {
+    "tinybase": "10.1.0"
+  }
+}

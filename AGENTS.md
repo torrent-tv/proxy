@@ -29,6 +29,9 @@ back; do not assume Linux (a POSIX-only signal must degrade elsewhere).
   [`docs/component-architecture.md`](docs/component-architecture.md); each
   module and its owner: [`docs/layout.md`](docs/layout.md). The import rules
   themselves are the `overrides` in `biome.json`.
+- `contract/` — `@torrent-tv/contract`, a second npm package: the messages between page, server
+  and proxy, and their checks. After a change of `asyncapi.json` run
+  `node scripts/build-contract-validators.mjs`; `validators.js` is never edited by hand.
 - `test/no-torrent/`, `test/with-torrent/` — see "Checks".
 - `docs/` — architecture by subject:
   `browser-proxy-contract.md` (request and response fields the page relies
@@ -134,10 +137,11 @@ are split by that property:
 
 `scripts/check.sh` runs the same checks as CI one by one: `tools` (Node and npm
 are the versions of `.node-version` and `packageManager`), `pins` (every
-dependency, dev dependency and override is an exact version), `install`
+dependency, dev dependency and override of both packages is an exact version, both name this repository in
+`repository.url`, and both pin the same `tinybase`), `install`
 (`npm ci` with its install scripts, retried), `guard` (the no-torrent guard),
 `test` (`npm test`), `image` (`docker build`), `copies` and `changeset-format` (a
-pull request carries no copy of a commit on `main` and every changeset it adds is plain text), `commit-changesets` (refuses a commit of a pull request that adds no changeset, a commit whose paths are all under `openspec/` or a `.changeset/` folder, and a merge commit; `.githooks/pre-push` runs it before a push, `Checks` runs it on every pull request), `changesets-selftest` (all three and the hook on bad input), `workflow-pins` (every action, image, Node version and npm or docker install in a workflow is an exact
+pull request carries no copy of a commit on `main` and every changeset it adds is plain text), `commit-changesets` (refuses a commit of a pull request that adds no changeset, a commit whose paths are all under `openspec/` or a `.changeset/` folder, and a merge commit; `.githooks/pre-push` runs it before a push, `Checks` runs it on every pull request), `contract-changesets` (refuses a commit of a pull request that changes a file of the contract's package and adds no changeset in `contract/.changeset/`), `changesets-selftest` (all four and the hook on bad input), `workflow-pins` (every action, image, Node version and npm or docker install in a workflow is an exact
 version), `workflow-tokens` (the dependency job `update` gives no token to package code, and each job
 that pushes holds the App token with the permissions it needs, listed in `WORKFLOW_PUSHES`; it reads the
 workflows with the yq that `yq-install` installs at `YQ_VERSION`, its SHA-256 checked against the digest in
@@ -153,14 +157,21 @@ Changesets, versions, the release and the daily dependency update are shared by
 every repository and are written once, in [`../AGENTS.md`](../AGENTS.md) ("Process" rule 10).
 What is specific to the proxy:
 
-- The changeset front matter names `"@torrent-tv/proxy"`.
-- The release builds the image and, for each version, `publish` publishes
-  `@torrent-tv/proxy@<version>` to npm from that version's commit
-  (`changeset publish`) before it tags it. Its last step starts `dependencies.yml`
-  of `torrent-tv/ha-addon` with the newest version (`proxy-version`); that
+- The changeset front matter names `"@torrent-tv/proxy"`. A commit that changes a file of the contract's
+  package adds a second changeset, in `contract/.changeset/`, that names `"@torrent-tv/contract"`: the
+  proxy ships those files too, so both get a version. The two packages are no npm workspace (the reason is in
+  [`openspec/changes/message-contract/design.md`](openspec/changes/message-contract/design.md), "Release of
+  two packages"), so `changeset` is run in each folder. In `contract/.changeset/config.json` `format` is
+  `false`: `changeset version` would otherwise start `npx @biomejs/biome` in `contract/`, which has no
+  `node_modules`.
+- The release builds the image and, for each version, `publish` publishes the package
+  to npm from that version's commit (`changeset publish`) before it tags it: first
+  `@torrent-tv/contract` (tags `contract-v<version>`), then `@torrent-tv/proxy` (tags
+  `v<version>`, the repository's latest Release). Its last step starts `dependencies.yml`
+  of `torrent-tv/ha-addon` with the newest proxy version (`proxy-version`); that
   workflow installs it into the add-on.
 - `dependencies.yml` pushes `fix(deps)` when `dependencies` in `package.json`
-  changes, else `chore(deps)`. WebTorrent and uint8-util are held back on
+  changes, else `chore(deps)`. WebTorrent, uint8-util and TinyBase are held back on
   purpose (see the comment in the workflow).
 - The rules, the states of a commit and the unknowns:
   [`openspec/changes/archive/2026-11-11-release-with-changesets/design.md`](openspec/changes/archive/2026-11-11-release-with-changesets/design.md).

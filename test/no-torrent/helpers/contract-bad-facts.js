@@ -1,0 +1,117 @@
+/**
+ * @file What a faulty or hostile writer can put into a store, one case for each
+ * reason a reader refuses a fact (torrent-tv/meta#574, AC 2.3).
+ *
+ * `spoil(writer)` puts the bad fact into a raw writer's store; `tamper` changes
+ * the library's message on its way. `first` tells whether the case is tried in
+ * the first synchronization as well as after it. `carried(line)` shows that the
+ * bad fact did cross, so that a refusal is for that and nothing else. `fact` is
+ * what the refusal names.
+ */
+
+import { randomUUID } from "node:crypto";
+
+import { DAY_MS } from "./contract-stores.js";
+
+const cue = (text = "line") => ({ start: 1, end: 2, text });
+
+/** A message with every stamp of the library replaced by a text that is none. */
+const withoutStamps = (data) => (data[1] === 0 || data[1] === 3
+  ? JSON.parse(JSON.stringify(data).replace(/"[-\w]{16}"/g, '"no stamp"'))
+  : data);
+/** A message whose content is no content; the hashes and the changes only, which start a pull or are one. */
+const withoutBody = (data) => (data[1] === 2 || data[1] === 3 ? [data[0], data[1], "x"] : data);
+/** Each foreign table of a message loses its rows. */
+const emptyTable = (name) => (data) => {
+  const strip = (value) => {
+    if (value === null || typeof value !== "object") return;
+    if (Array.isArray(value[name])) value[name][0] = {};
+    for (const inner of Object.values(value)) strip(inner);
+  };
+  strip(data);
+  return data;
+};
+
+/** Record 2 of a message loses its cells. */
+const withoutCells = (data) => {
+  const strip = (value) => {
+    if (value === null || typeof value !== "object") return;
+    if (!Array.isArray(value) && Array.isArray(value["2"])) value["2"][0] = {};
+    for (const inner of Object.values(value)) strip(inner);
+  };
+  strip(data);
+  return data;
+};
+
+const crossed = (pattern) => (line) => line.toReader.some(({ data }) => pattern.test(JSON.stringify(data)));
+
+/** The message of the library's error, without the error's name, measured with tinybase 10.1.0. */
+const MALFORMED = "tinybase:14";
+const TOO_FAR_AHEAD = "tinybase:18";
+
+/** A valid fact that a case starts from, by type. */
+export const GOOD = {
+  "viewer.sync": (store) => store.setValue("file", { sourceKey: "torrent:abc", fileIndex: 0 }),
+  "viewing.sync": (store) => store.setValue("viewing", randomUUID()),
+  "material.sync": (store) => store.setCell("cues", "1", "cue", cue())
+};
+
+/**
+ * @type {Array<{ what: string, type: string, reason: string, fact: string | RegExp,
+ *   spoil: (writer: { store: any, clock: { offset: number } }) => void, tamper?: (data: any[]) => any[],
+ *   carried: (line: object) => boolean }>}
+ */
+export const BAD_FACTS = [
+  { what: "a foreign fact", type: "viewer.sync", reason: "foreign", fact: "seekAnswer",
+    spoil: ({ store }) => store.setValue("seekAnswer", { id: randomUUID(), adopted: true }), carried: crossed(/seekAnswer/) },
+  { what: "a foreign fact named as a property every object has", type: "viewer.sync", reason: "foreign", fact: "constructor",
+    spoil: ({ store }) => store.setValue("constructor", 1), carried: crossed(/constructor/) },
+  { what: "a foreign fact", type: "viewing.sync", reason: "foreign", fact: "seek",
+    spoil: ({ store }) => store.setValue("seek", { id: randomUUID(), positionSeconds: 1 }), carried: crossed(/"seek"/) },
+  { what: "a foreign table without a row", type: "viewer.sync", reason: "foreign", fact: "extras",
+    spoil: ({ store }) => store.setCell("extras", "1", "x", 1), tamper: emptyTable("extras"), carried: crossed(/"extras":\[\{\}/) },
+  { what: "a foreign table with a row", type: "viewing.sync", reason: "foreign", fact: "cues",
+    spoil: ({ store }) => store.setCell("cues", "1", "cue", cue()), carried: crossed(/"cues"/) },
+  { what: "a value of a wrong type", type: "viewer.sync", reason: "schema", fact: "paused",
+    spoil: ({ store }) => store.setValue("paused", "yes"), carried: crossed(/"yes"/) },
+  { what: "a value with a field too many", type: "viewer.sync", reason: "schema", fact: "seek",
+    spoil: ({ store }) => store.setValue("seek", { id: randomUUID(), positionSeconds: 1, by: "x" }), carried: crossed(/positionSeconds/) },
+  { what: "a text longer than its bound", type: "viewer.sync", reason: "size", fact: "file",
+    spoil: ({ store }) => store.setValue("file", { sourceKey: "k".repeat(257), fileIndex: 0 }), carried: crossed(/k{257}/) },
+  { what: "a deletion", type: "viewer.sync", reason: "deleted", fact: "paused",
+    spoil: ({ store }) => store.setValue("paused", true).delValue("paused"), carried: crossed(/"paused":\[null/) },
+  { what: "a malformed change, its stamps no stamps", type: "viewer.sync", reason: "library", fact: MALFORMED,
+    spoil: ({ store }) => store.setValue("paused", true), tamper: withoutStamps, carried: crossed(/no stamp/) },
+  { what: "a malformed change, its content no content", type: "viewer.sync", reason: "library", fact: MALFORMED,
+    spoil: ({ store }) => store.setValue("paused", true), tamper: withoutBody, carried: crossed(/"x"\]$/) },
+  { what: "a change stamped 91 days ahead", type: "viewer.sync", reason: "library", fact: TOO_FAR_AHEAD,
+    spoil: ({ store, clock }) => { clock.offset = 91 * DAY_MS; store.setValue("paused", true); }, carried: crossed(/"paused":\[true/) },
+  { what: "a foreign fact", type: "material.sync", reason: "foreign", fact: "seek",
+    spoil: ({ store }) => store.setValue("seek", 1), carried: crossed(/"seek"/) },
+  { what: "a foreign table without a row", type: "material.sync", reason: "foreign", fact: "extras",
+    spoil: ({ store }) => store.setCell("extras", "1", "x", 1), tamper: emptyTable("extras"), carried: crossed(/"extras":\[\{\}/) },
+  { what: "a foreign fact named as a table with a slash, its value a row", type: "material.sync", reason: "foreign", fact: "cues/",
+    spoil: ({ store }) => store.setValue("cues/", { cue: cue() }), carried: crossed(/"cues\/":/) },
+  ...["x", "1.5", "9007199254740992", "", " 1", "0x1"].map((key) => ({
+    what: `the record key "${key}"`, type: "material.sync", reason: "schema", fact: "cues",
+    spoil: ({ store }) => store.setCell("cues", key, "cue", cue()), carried: crossed(new RegExp(`"${key.replace(".", "\\.")}":`))
+  })),
+  { what: "a record of a wrong type", type: "material.sync", reason: "schema", fact: "cues/2",
+    spoil: ({ store }) => store.setCell("cues", "2", "cue", { start: "1", end: 2, text: "" }), carried: crossed(/"2":\[/) },
+  { what: "a cell the table does not have", type: "material.sync", reason: "foreign", fact: "cues/2",
+    spoil: ({ store }) => store.setRow("cues", "2", { cue: cue(), extra: 1 }), carried: crossed(/"extra"/) },
+  { what: "a cue text of 8193 bytes in 4097 characters", type: "material.sync", reason: "size", fact: "cues/2",
+    spoil: ({ store }) => store.setCell("cues", "2", "cue", cue(`${"é".repeat(4096)}a`)), carried: crossed(/é{4096}a/) },
+  { what: "a deletion of a record", type: "material.sync", reason: "deleted", fact: "cues/2",
+    spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()).delRow("cues", "2"), carried: crossed(/"cue":\[null/) },
+  { what: "a record without a cell", type: "material.sync", reason: "deleted", fact: "cues/2",
+    spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()), tamper: withoutCells, carried: crossed(/"2":\[\{\}/) },
+  { what: "record 10001", type: "material.sync", reason: "size", fact: /^cues\/\d+$/,
+    spoil: ({ store }) => store.transaction(() => {
+      for (let key = 1; key <= 10_001; key += 1) store.setCell("cues", String(key), "cue", cue());
+    }), carried: crossed(/"10001":/) },
+  { what: "a malformed change, its stamps no stamps", type: "material.sync", reason: "library", fact: MALFORMED,
+    spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()), tamper: withoutStamps, carried: crossed(/no stamp/) },
+  { what: "a change stamped 91 days ahead", type: "material.sync", reason: "library", fact: TOO_FAR_AHEAD,
+    spoil: ({ store, clock }) => { clock.offset = 91 * DAY_MS; store.setCell("cues", "2", "cue", cue()); }, carried: crossed(/"2":\[/) }
+];

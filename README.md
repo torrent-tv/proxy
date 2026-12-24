@@ -373,6 +373,10 @@ sequenceDiagram
   Note over B,P: All via data channel — no server relay
 ```
 
+## Messages
+
+The messages between the page, the server and the proxy are described in `contract/asyncapi.json`, with their checks beside it. That folder is published from this repository as its own npm package, `@torrent-tv/contract`, which the server installs; the proxy carries the same files in its own package.
+
 ## Notes
 
 - HLS session temp files are in the OS temp directory and cleaned up automatically.

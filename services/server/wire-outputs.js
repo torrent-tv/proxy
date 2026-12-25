@@ -1067,8 +1067,10 @@ export function wireOutputs({
       costPerMegabyte: parts.hostLoad.observedTorrentCostPerMegabyte
     })
   });
-  // The priority map, built from where the viewers are and handed to both
-  // sides that act on it. The downloading lives in another thread, so its
+  // The priority map, built from where the viewers are — or from the segment
+  // just before, while their player waits for it, or from the start of an
+  // output's last segment, for a place at its end or after it — and handed to
+  // both sides that act on it. The downloading lives in another thread, so its
   // copy travels over the worker channel.
   parts.priority = new PriorityOrchestrator({
     publish: map => {

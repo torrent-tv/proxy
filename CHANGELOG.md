@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.77
+
+### Patch Changes
+
+- A seek to a place right at the start of a stretch of the film, or to its very end, no longer waits without end.
+
 ## 2.108.76
 
 ### Patch Changes

@@ -1707,8 +1707,7 @@ export class EncodeRuns {
     // ffmpeg exiting 0 having produced less than the playlist promises —
     // returns before reaching. That ending is terminal (`ENDED_FAILED`), so a
     // request arriving after it is answered with the failure at once while a
-    // wait that BEGAN before it sat out its whole deadline, or, where the page
-    // states none, until the viewer disconnected.
+    // wait that BEGAN before it lasted until the requester went.
     //
     // THE CONDITION IS THE OUTPUT'S ACTUAL STATE, not this run's ending.
     // `stateOf` answers from the LIVE runs and falls back to the last ending

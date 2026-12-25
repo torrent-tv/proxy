@@ -179,7 +179,7 @@ flowchart TB
   end
 
   VW --> VS
-  VS -->|"positions, presence"| PO
+  VS -->|"positions, presence, the segment waited for"| PO
   PM --> PO
   PO -->|"per FILE, in bytes"| DR
   DR --> SS
@@ -194,6 +194,25 @@ flowchart TB
 ## Two scopes of one map, and both are right
 
 The map is built from where the viewers are, once, and read at two scopes.
+
+A viewer is counted from their place, with two exceptions. The player can mean
+the segment just before the one that holds the place: hls.js holds a picture's
+fragments up to its edit offset later than the playlist states them, so at
+780.0 s it asked for #103 while the published grid puts 780.0 s in #104, which
+starts at 779.947 s. While a request of the current viewing for exactly that
+segment is held, the viewer is counted from its published start on that output
+and in the files it reads, and from their place everywhere else. The viewer
+keeps which segments their player waits for (`Viewer.startsWaiting`, told by
+`SegmentServing.noteHeld`), and `PriorityOrchestrator` asks it when it builds
+the map. The place itself does not change, and the start and the end of such a
+hold ask for the plan again (torrent-tv/meta#261).
+
+The other is the end. At the end of an output's published grid or after it the
+player asks for the last segment, while the map takes every second before the
+place as passed. So a viewer standing there is counted on that output from the
+published start of its last segment, or of the one before it while that one is
+waited for; a sound that ends before the picture is counted so while the picture
+is still counted from the place.
 
 **Per FILE, for the swarm.** The picture, a quality step and a soundtrack of one
 film read the same bytes, so every viewer of any of them wants that file's
@@ -892,14 +911,22 @@ Four things follow, and each replaced a guess:
 
 ## How a request for a segment ends
 
-A request steers no encoder. The file is served if the store holds it whole;
-otherwise the request waits for the store's own announcement that the segment
-was published (`SegmentStore.waitFor`), for the waits of that output to be
-invalidated (a viewer left the rung), or for the requester to go. How long it
-may wait is the requester's: the page states it (`X-Hold-Ms`, its own deadline
-less the round trip it has measured) and the route answers "retry" by then. A
-requester that states nothing is held until it closes the connection. There is
-no poll and no hold time chosen by the proxy.
+A request steers no encoder; the map counts its viewer from one held request
+alone, the one for the segment just before their place (above, "Two scopes of
+one map"). The file is served if the store holds it whole;
+otherwise the request is held (`waitForSessionFile`). It is looked at again on
+every change of the output's files (`SegmentStore.subscribeChanges`) and
+whenever the waits of that output are invalidated (a seek, a production or an
+input that failed, an address given to another output, a viewer leaving a
+quality step or a soundtrack nobody else is on, the output being disposed of),
+both of which it hears through `SegmentServing.subscribeFileChange`.
+The hold ends in an answer (the file, or an error when production failed or the
+output is gone), in a supersession (a seek left the segment behind, or nobody's
+map wants it: `409`
+`request-obsolete`), in the address being given to another output, where the
+request is resolved again, or in the requester going. There is no poll and no
+deadline: how long it may wait is the requester's, who ends it by closing the
+connection.
 
 Which output a request is answered by is decided in the encoding component
 (`encode/OutputOpening.js`), without knowing who asked; the server operation

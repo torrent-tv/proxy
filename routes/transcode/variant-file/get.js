@@ -92,9 +92,9 @@ async function serveResolved(req, reply, { renditions, serving, viewerRequests, 
   }
   if (resolved.error) {
     // Preparing the variant failed — a probe, a keyframe index, an input that
-    // is not there yet. Retryable, like every other not-ready answer on this
-    // path: a 500 for a level playlist is fatal to hls.js, which would end the
-    // stream over something the next attempt may well get past.
+    // is not there yet. Retryable, unlike a file that is only not ready, whose
+    // request is held: a 500 for a level playlist is fatal to hls.js,
+    // which would end the stream over something the next attempt may well get past.
     reply.header("Retry-After", "1");
     return reply.code(503).send({ error: `Could not prepare the quality variant: ${resolved.error}` });
   }

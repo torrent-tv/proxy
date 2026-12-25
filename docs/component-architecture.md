@@ -54,6 +54,12 @@ Details per component:
    and manual quality mode: `services/encode/quality/serving-output.js`.
 7. Viewer produces the priority map that torrent, storage and encode read: the
    map is where the viewers stand and what they need, in units of material.
+   Which segments a viewer's player waits for is the viewer's fact too: the
+   server component tells it, and the segment just before the place, while it is
+   waited for, is where the viewer is counted from. A place at the end of an
+   output or after it is counted from the start of that output's last segment,
+   unless the segment before that one is waited for. Everywhere else a viewer is
+   counted from their place.
 
 Nothing else lives under `services/`. Code that belongs to none of the seven and
 is not the composition root is not covered by this design. Known exception:

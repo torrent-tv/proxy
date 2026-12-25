@@ -6,25 +6,11 @@ import {
 } from "../../../services/server/transcode-session-files.js";
 
 /**
- * How long a request for a file not yet produced is held: AS LONG AS THE
- * REQUESTER SAYS IT WILL WAIT, and no longer than it stays.
- *
- * The patience is the requester's. It used to be a figure of this route's own,
- * 60 s, beside the page's own 60 s — two chosen numbers that happened to agree,
- * so the "retry" this route sent at its deadline reached a page that had given
- * up at the same instant. The page now states how long it will hold the answer
- * open (`X-Hold-Ms`, its own deadline less the round trip it has measured), and
- * this route answers by then. A requester that states nothing is held until it
- * closes the connection, which every HTTP client does when it stops waiting.
- */
-
-/**
  * Serve HLS playlist and segment files from an active transcode session.
  *
- * Briefly waits for the requested file to appear, then answers with a
- * retryable 503 rather than holding the connection, so clients — in
- * particular iOS's native HLS player — never hit their own response
- * deadline while a segment is still being produced.
+ * A file not yet produced is held, with no deadline: until it can be served,
+ * its production has failed, the request is obsolete (a seek has left it behind), or the
+ * requester closes the connection (`waitForSessionFile`).
  *
  * GET /transcode/:sessionId/:fileName
  *

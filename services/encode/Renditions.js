@@ -1849,8 +1849,8 @@ export class Renditions {
     );
     // Requests still held on the rung they came off are for segments nobody
     // will produce now, and the player stopped waiting for them the moment it
-    // switched. Answering "retry" at once frees them instead of holding each for
-    // the full minute.
+    // switched. Invalidating the waits has each looked at again now; without it
+    // a request is held until a file changes or its requester goes.
     //
     // WHETHER ITS ENCODER GOES ON IS NOT DECIDED HERE. It used to be stopped
     // from this line whenever no viewer had it on screen — the plan, handed the

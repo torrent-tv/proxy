@@ -5,7 +5,8 @@
  * A segment is served from the store when it is made and whole; otherwise the
  * request is held until it is, or until nobody wants it any more, and a hold
  * that lasts says why. A request is an operation on material that exists; where
- * encoders work is the plan's, and a request does not move one.
+ * encoders work is the plan's, and a request does not move one. A player's held
+ * request is told to its viewer (`noteHeld`), and the map reads it from there.
  */
 
 import { createReadStream } from "node:fs";
@@ -226,8 +227,8 @@ export class SegmentServing {
     // playback (hls.js can never initialize its SourceBuffer from an empty
     // init segment) while the transcode itself kept encoding normally. Guard
     // on non-empty content on both the cache check and the fresh read, so an
-    // empty read is treated as not-yet-ready and the caller's long-poll keeps
-    // retrying until ffmpeg has actually written the header.
+    // empty read is treated as not-yet-ready: the caller holds the request and looks
+    // again when the output's files change, until the header is written.
     const { initFileName } = session.segmentFormat;
     if (initFileName !== null && fileName === initFileName) {
       const kept = this.#host.segmentStore.initOf(session.outputKey ?? "");
@@ -253,7 +254,7 @@ export class SegmentServing {
           // arrives HERE and not in the catch below: `#initFromFirstSegment`
           // answers null rather than throwing `ENOENT`. A production that has
           // ended in an error is not going to produce one either, and saying
-          // "still warming up" to that holds the request for its whole deadline.
+          // "still warming up" to that holds the request until the requester goes.
           return this.#failedOrWarming(session, "no published piece carries the header yet");
         }
         return {
@@ -265,7 +266,7 @@ export class SegmentServing {
       } catch (error) {
         if (error?.code === "ENOENT") {
           // Not produced yet — the encode run started at session creation
-          // writes it early; the caller long-polls until it appears. Unless
+          // writes it early; the caller holds the request until it appears. Unless
           // production has ended in an error, in which case nothing is going to
           // write it and holding the request only spends the viewer's patience.
           return this.#failedOrWarming(session, "the header is not written yet");
@@ -290,7 +291,7 @@ export class SegmentServing {
       // A REQUEST SAYS THE VIEWER IS HERE, AND NOTHING ELSE. It does not say
       // where they are — that is what they state themselves — and it steers no
       // encoder: the segment either exists and is served, or does not and is
-      // waited for.
+      // waited for (`noteHeld`).
       const requested = session.segmentFormat.segmentIndexFromName(fileName);
       if (requested >= 0) {
         this.#noteViewerSeen(session, consumerId);
@@ -720,15 +721,13 @@ export class SegmentServing {
     if (!isPlaylist) {
       this.#explainHold(session, fileName, "the file is not on disk");
     }
-    // A segment was requested that ffmpeg has not produced yet.  Decide whether
-    // to wait for the current encode run to reach it or to restart the encoder
-    // at this position (server-side seeking).  The caller long-polls.
+    // A segment was requested that ffmpeg has not produced yet. The caller holds
+    // the request; where encoders work is the plan's, and nothing here moves one.
     if (!isPlaylist) {
       const requestedIndex = session.segmentFormat.segmentIndexFromName(fileName);
-      // Unanswerable, and known to be: behind a run that only moves forward,
-      // too far behind for the repair to fetch it, and no seek on its way to
-      // move the encoder there. Holding it changes nothing about whether it can
-      // be produced — it only spends the player's patience.
+      // A segment in nobody's zone has been refused above and is not held:
+      // nothing is going to produce it, and holding it only spends the player's
+      // patience.
       //
       // This is what a track change costs when it is held instead: measured
       // 2026-08-15, hls.js asked the new track for segment #0 while the run was
@@ -785,6 +784,11 @@ export class SegmentServing {
    * on". What is missing in front of a viewer is stated by the priority map,
    * and placing encoders on it is the plan's work. What is left here is a
    * record for the restart accounting and a line for whoever reads the log.
+   *
+   * The map does count one held request: the one for the segment just before
+   * its viewer's place, which is the same place read on the player's own times
+   * (`noteHeld`, torrent-tv/meta#261). Being one step from the place, it cannot
+   * send an encoder from one request to another.
    *
    * @param {HlsSession} session
    * @param {number} index
@@ -1063,14 +1067,7 @@ export class SegmentServing {
   }
 
   /**
-   * Record where one viewer of this session is, and answer with the furthest
-   * any of them has reached.
-   *
-   * The furthest is what the single encoder is steered by: it has to serve
-   * everyone, and what lies behind the leader has already been produced and is
-   * served from disk without a wait. The individual positions exist for the
-   * opposite question — whether a particular held request is still wanted —
-   * which cannot be answered from a shared field.
+   * Note that one viewer of this session is still here.
    *
    * A REQUEST IS NOT A POSITION. It says the viewer is still here and nothing
    * more: where they are is what they themselves state, on the viewer, and a
@@ -1095,9 +1092,56 @@ export class SegmentServing {
   }
 
   /**
+   * A request of a viewer's player is held: the viewer keeps which segment it
+   * waits for until `noteReleased`, and the encoders are planned again when that
+   * is the segment just before their place, the one the map counts them from
+   * (`PriorityOrchestrator`). Asked again on every look at a held request: one
+   * the viewer already keeps changes nothing, one a seek dropped is kept again.
+   *
+   * A playlist or an init segment belongs to no position, and a request that
+   * names nobody states nothing about anybody.
+   *
+   * @param {{ sessionId: string, fileName: string, consumerId: string, generation: number }} request -
+   *   The same object until the request ends.
+   * @returns {void}
+   */
+  noteHeld(request) {
+    const session = isOutputName(request.sessionId) ? this.#host.outputs.get(request.sessionId) : null;
+    const viewer = session ? this.#host.viewers.getForOutput(session, request.consumerId) : null;
+    const segment = session?.segmentFormat.segmentIndexFromName(request.fileName) ?? -1;
+    if (!viewer || !(segment >= 0)) {
+      return;
+    }
+    const isNew = viewer.startsWaiting(request, { outputId: session.id, segment, generation: request.generation });
+    if (isNew && segment === this.#segmentOfPlace(session, request.consumerId) - 1) {
+      this.#host.encodeRuns.planEncodersSoon();
+    }
+  }
+
+  /**
+   * A held request has ended, whichever way it did. Where its viewer was counted
+   * from it the encoders are planned again: the viewer is counted from their place,
+   * or still from that segment while another request for it is held.
+   *
+   * @param {{ consumerId: string }} request - The object given to `noteHeld`.
+   * @returns {void}
+   */
+  noteReleased(request) {
+    if (this.#host.viewers.get(request.consumerId)?.stopsWaiting(request)) {
+      this.#host.encodeRuns.planEncodersSoon();
+    }
+  }
+
+  /** The segment of the player's grid a viewer stands in. @returns {number} */
+  #segmentOfPlace(session, consumerId) {
+    return this.#host.outputTimes.segmentIndexForTime(session, this.#host.viewerSecondsOn(session, consumerId));
+  }
+
+  /**
    * Whether a held request is for a segment the viewer STILL needs.
    *
-   * The epoch alone says a seek happened; it cannot say whether this particular
+   * The epoch alone says the waits of the output were invalidated, by a seek or
+   * by another cause (`seekEpoch`); it cannot say whether this particular
    * request was made for the position left behind or for the one just arrived
    * at. That distinction is the whole of the failure measured 2026-08-18: the
    * viewer seeked to 1061.0 s, the request for `segment-00101` — the segment AT
@@ -1109,6 +1153,12 @@ export class SegmentServing {
    * A request is stale when its segment lies behind where the viewer now is, or
    * so far ahead that the running encode will not reach it. Anything between is
    * exactly what the viewer is waiting for, and holding it is the point.
+   *
+   * The segment just before the viewer's is wanted too, by a request of the
+   * viewing now current: beside a boundary the player can mean that one by the
+   * same place, and its request may arrive before the seek that explains it
+   * (torrent-tv/meta#261). The map counts the viewer from it while it is held;
+   * one of an earlier viewing is counted by nobody, so it is released.
    *
    * "So far ahead" is the encoder's own look-ahead, measured on this session's
    * own cut grid — the same figure the browser sizes its forward buffer from.
@@ -1128,9 +1178,10 @@ export class SegmentServing {
    * @param {string} fileName
    * @param {string} [consumerId] - Who is asking. Without it the one shared
    *   position decides, which is what a single viewer means anyway.
+   * @param {number} [generation] - The viewing the request was made in, NaN when it names none.
    * @returns {boolean} True when the request should keep waiting.
    */
-  requestStillWanted(sessionId, fileName, consumerId = "") {
+  requestStillWanted(sessionId, fileName, consumerId = "", generation = Number.NaN) {
     const session = isOutputName(sessionId) ? this.#host.outputs.get(sessionId) : null;
     if (!session) {
       return false;
@@ -1141,6 +1192,8 @@ export class SegmentServing {
     }
     const position = this.#host.viewerSecondsOn(session, consumerId);
     const at = this.#host.outputTimes.segmentIndexForTime(session, position);
+    const viewer = this.#host.viewers.getForOutput(session, consumerId);
+    const first = viewer?.isOfThisViewing(generation) ? at - 1 : at;
     // The far edge on THIS session's own grid rather than a count of nominal
     // segments: a copied picture is cut at the source's keyframes, so its
     // segments are not four seconds long and dividing by that figure would put
@@ -1148,14 +1201,18 @@ export class SegmentServing {
     // wanted — it is the one the deepest allowed request lands in, and it
     // already reaches past the cushion by whatever is left of its own duration.
     const edge = this.#host.outputTimes.segmentIndexForTime(session, position + this.#host.lookaheadSeconds);
-    return index >= at && index <= edge;
+    return index >= first && index <= edge;
   }
 
   /**
-   * How many times the viewer has moved since this session started.
+   * How many times the waits of this output have been invalidated: by a seek of
+   * a viewer who watches it, by a failure of its production or input, by a
+   * segment given to another output, by a viewer leaving a quality step or a
+   * soundtrack nobody else is on, and by the output being disposed of.
    *
-   * A request being held for a segment answers "retry" as soon as this changes,
-   * because it was made for a position the viewer has left — see `requestSeek`.
+   * A request being held for a segment is judged again when this changes
+   * (`requestStillWanted`): it may have been made for a position the viewer has
+   * left — see `requestSeek`.
    *
    * @param {string} sessionId
    * @returns {number}

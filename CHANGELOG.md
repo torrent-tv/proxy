@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.80
+
+### Patch Changes
+
+- Describe how the player observes the first advancing frame with its required audio.
+
 ## 2.108.79
 
 ### Patch Changes

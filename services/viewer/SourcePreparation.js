@@ -29,6 +29,9 @@ export function preparationInterval(role, from, segmentDurationSec) {
 /** The reads of a chosen embedded subtitle, in the order they are made. */
 const SUBTITLE_STATEMENTS = Object.freeze(["tracks", "media-info", "packets", "subtitle-cues"]);
 
+/** One key for two parts: a source and its file, or a sidecar file and the film it belongs to. */
+const pairKey = (first, second) => JSON.stringify([first, second]);
+
 /** Source preparation is derived from viewers before any output exists. */
 export class SourcePreparation {
   #viewers;
@@ -44,6 +47,14 @@ export class SourcePreparation {
   #readyChanged;
   #playbackAppliedFor;
   #work = new Map();
+  /** The same works by source and file, for the questions about one file; `#keep` and `#drop` hold it in step. */
+  #byFile = new Map();
+  /** The listed files of a viewer as a set. Their array is replaced when they change, never edited. */
+  #visible = new WeakMap();
+  /** A read answered during the running pass, so the works are priced again and read from the first torrent once more. */
+  #resultWaiting = false;
+  /** The running pass is waiting for a torrent's candidates; nothing limits how long that takes. */
+  #awaitingCandidates = false;
   #revision = 0;
   #completedRevision = null;
   #pending = null;
@@ -67,20 +78,13 @@ export class SourcePreparation {
   }
 
   refresh() {
-    this.#revision++;
-    this.#candidateAbort.abort();
-    this.#candidateAbort = new AbortController();
-    for (const [key, work] of this.#work) {
-      const demand = this.demandFor(work);
-      if (demand) { this.#reprice(work, demand); continue; }
-      this.#work.delete(key);
-      this.#withdraw(work);
-    }
+    this.#restartPass();
+    this.#applyDemand();
     if (!this.#pending) {
       let succeeded = false;
       this.#pending = this.#run().then(() => { succeeded = true; }).catch(error => this.#failed?.(error)).finally(() => {
         this.#pending = null;
-        if (succeeded && this.#completedRevision !== this.#revision) void this.refresh();
+        if (this.#resultWaiting || (succeeded && this.#completedRevision !== this.#revision)) void this.refresh();
       });
     }
     return this.#pending;
@@ -108,7 +112,7 @@ export class SourcePreparation {
         (work.role !== "source-rest" || viewer.outputs.size === 0 || opening);
       if (work.statement !== "packets") return selected === null || selected === work.fileIndex;
       if (selected !== null) return selected === work.fileIndex && (viewer.outputs.size === 0 || opening) && work.selected;
-      return !work.selected && viewer.source.visibleFileIndices.includes(work.fileIndex);
+      return !work.selected && this.#visibleSet(viewer.source.visibleFileIndices).has(work.fileIndex);
     });
     if (!owners.length) return null;
     const selected = work.ownerFileIndex === undefined && owners.some(viewer => viewer.source.selectedFileIndex !== null);
@@ -129,21 +133,16 @@ export class SourcePreparation {
 
   /** A retired torrent cannot retain completed preparation or accept late reads. */
   forget(sourceKey) {
-    this.#revision++;
-    this.#candidateAbort.abort();
-    this.#candidateAbort = new AbortController();
-    for (const [key, work] of this.#work) {
-      if (work.sourceKey !== sourceKey) continue;
-      this.#work.delete(key);
-      this.#withdraw(work);
+    this.#restartPass();
+    for (const work of this.#work.values()) {
+      if (work.sourceKey === sourceKey) this.#drop(work);
     }
   }
 
   urgentReadyFor(viewer) {
     if (!this.subtitleReadyFor(viewer)) return false;
-    return [...this.#work.values()].some(work => work.selected && work.ownerId === viewer.id &&
-      work.urgentReady === true && viewer.source?.sourceKey === work.sourceKey &&
-      viewer.source.selectedFileIndex === work.fileIndex && viewer.outputs.size === 0 &&
+    return [...this.#worksOf(viewer.source?.sourceKey, viewer.source?.selectedFileIndex)].some(work => work.selected &&
+      work.ownerId === viewer.id && work.urgentReady === true && viewer.outputs.size === 0 &&
       work.positions === this.#positionsFor(work.sourceKey, work.fileIndex, viewer.id));
   }
 
@@ -161,8 +160,8 @@ export class SourcePreparation {
     const selection = viewer.subtitle;
     if (!selection) return true;
     const positions = () => this.#positionsFor(selection.sourceKey, selection.fileIndex, viewer.id, true);
-    return [...this.#work.values()].some(work => work.sourceKey === selection.sourceKey &&
-      work.fileIndex === selection.fileIndex && ["result", "terminal"].includes(work.result) &&
+    return [...this.#worksOf(selection.sourceKey, selection.fileIndex)].some(work =>
+      ["result", "terminal"].includes(work.result) &&
       (selection.trackIndex === null ? work.statement === "subtitle-file" && work.ownerFileIndex === viewer.source.selectedFileIndex
         : work.role === "subtitle-embedded" && work.ownerId === viewer.id && work.trackIndex === selection.trackIndex &&
           (work.positions === undefined || work.positions === positions()) &&
@@ -185,9 +184,9 @@ export class SourcePreparation {
     const selection = viewer.subtitle;
     if (!selection || this.subtitleReadyFor(viewer)) return null;
     const { sourceKey, fileIndex, trackIndex } = selection;
-    const works = new Map([...this.#work.values()].filter(work => work.role === "subtitle-embedded" &&
-      work.ownerId === viewer.id && work.sourceKey === sourceKey && work.fileIndex === fileIndex &&
-      work.trackIndex === trackIndex && this.accepts(work)).map(work => [work.statement, work]));
+    const works = new Map([...this.#worksOf(sourceKey, fileIndex)].filter(work => work.role === "subtitle-embedded" &&
+      work.ownerId === viewer.id && work.trackIndex === trackIndex && this.accepts(work))
+      .map(work => [work.statement, work]));
     const statement = SUBTITLE_STATEMENTS.find(name => works.get(name)?.result !== "result");
     const current = works.get(statement);
     return { operationId: current?.key ?? null, step: current ? statement : "not-started", sourceKey, fileIndex, trackIndex,
@@ -196,8 +195,8 @@ export class SourcePreparation {
 
   async bytesChanged(sourceKey, fileIndex) {
     let changed = false;
-    for (const work of this.#work.values()) {
-      if (!work.selected || work.sourceKey !== sourceKey || work.fileIndex !== fileIndex || !work.inputRanges) continue;
+    for (const work of this.#worksOf(sourceKey, fileIndex)) {
+      if (!work.selected || !work.inputRanges) continue;
       const revision = work.readinessRevision = (work.readinessRevision ?? 0) + 1;
       const ready = await this.#inputReady(work);
       if (revision !== work.readinessRevision || !this.accepts(work)) continue;
@@ -214,8 +213,52 @@ export class SourcePreparation {
   }
 
   ownsFile(sourceKey, fileIndex) {
-    return [...this.#work.values()].some(work => work.sourceKey === sourceKey &&
-      work.fileIndex === fileIndex && this.demandFor(work));
+    return [...this.#worksOf(sourceKey, fileIndex)].some(work => this.demandFor(work));
+  }
+
+  /** The running pass, if any, is out of date: its wait for candidates ends and it starts again from the first torrent. */
+  #restartPass() {
+    this.#revision++;
+    this.#candidateAbort.abort();
+    this.#candidateAbort = new AbortController();
+  }
+
+  /** Every work is priced or withdrawn by its demand now, which takes in all the results so far. */
+  #applyDemand() {
+    this.#resultWaiting = false;
+    for (const work of this.#work.values()) {
+      const demand = this.demandFor(work);
+      if (demand) this.#reprice(work, demand);
+      else this.#drop(work);
+    }
+  }
+
+  #worksOf(sourceKey, fileIndex) { return this.#byFile.get(pairKey(sourceKey, fileIndex)) ?? []; }
+
+  #keep(work) {
+    this.#work.set(work.key, work);
+    const file = pairKey(work.sourceKey, work.fileIndex);
+    const works = this.#byFile.get(file);
+    if (works) works.add(work);
+    else this.#byFile.set(file, new Set([work]));
+  }
+
+  #drop(work) {
+    this.#work.delete(work.key);
+    const file = pairKey(work.sourceKey, work.fileIndex);
+    const works = this.#byFile.get(file);
+    works.delete(work);
+    if (!works.size) this.#byFile.delete(file);
+    this.#withdraw(work);
+  }
+
+  #visibleSet(indices) {
+    let visible = this.#visible.get(indices);
+    if (!visible) {
+      visible = new Set(indices);
+      this.#visible.set(indices, visible);
+    }
+    return visible;
   }
 
   #positionsFor(sourceKey, fileIndex, ownerId, includeOutputs = false) {
@@ -229,24 +272,41 @@ export class SourcePreparation {
     const current = this.#work.get(work.key);
     if (current !== work || !this.demandFor(work)) return;
     current.result = result.kind;
-    if (!["needs-ranges", "needs-memory"].includes(result.kind)) void this.refresh();
+    if (["needs-ranges", "needs-memory"].includes(result.kind)) return;
+    if (!this.#pending) {
+      void this.refresh();
+      return;
+    }
+    // A torrent that is being read is read to its end: breaking off for every answer costs files times files.
+    // One that waits for candidates starts again, because the reads this answer allows must not wait with it.
+    this.#resultWaiting = true;
+    if (this.#awaitingCandidates) this.#restartPass();
   }
 
   async #run() {
     let revision;
     do {
       revision = this.#revision;
+      if (this.#resultWaiting) this.#applyDemand();
       for (const sourceKey of this.#viewers.sourceKeys()) {
+        if (revision !== this.#revision) break;
+        // No read is asked twice, so the results that start the pass again here come to an end.
+        if (this.#resultWaiting) {
+          this.#revision++;
+          break;
+        }
         let candidates;
+        this.#awaitingCandidates = true;
         try { candidates = await this.#availableCandidates(sourceKey, this.#candidateAbort.signal); }
         catch (error) {
           if (error?.name === "AbortError") break;
           throw error;
-        }
+        } finally { this.#awaitingCandidates = false; }
         if (revision !== this.#revision) break;
         const people = this.#viewers.forSource(sourceKey);
         const selected = people.map(viewer => viewer.source.selectedFileIndex).filter(index => index !== null);
-        const files = [...new Set([...candidates, ...selected])];
+        const listed = new Set([...candidates, ...selected]);
+        const files = [...listed];
         const related = [...new Set(selected)].flatMap(ownerFileIndex =>
           this.#related(sourceKey, ownerFileIndex).map(file => ({ ...file, ownerFileIndex })));
         for (const viewer of people) {
@@ -256,12 +316,10 @@ export class SourcePreparation {
               ownerId: viewer.id, trackIndex: viewer.subtitle.trackIndex, role: "subtitle-embedded" });
           }
         }
-        for (const [key, work] of this.#work) {
-          if (work.sourceKey === sourceKey && !files.includes(work.fileIndex) &&
-            !related.some(file => file.fileIndex === work.fileIndex && file.ownerFileIndex === work.ownerFileIndex)) {
-            this.#work.delete(key);
-            this.#withdraw(work);
-          }
+        const sidecars = new Set(related.map(file => pairKey(file.fileIndex, file.ownerFileIndex)));
+        for (const work of this.#work.values()) {
+          if (work.sourceKey === sourceKey && !listed.has(work.fileIndex) &&
+            !sidecars.has(pairKey(work.fileIndex, work.ownerFileIndex))) this.#drop(work);
         }
         const metadata = [];
         for (const [order, fileIndex] of files.entries()) {
@@ -325,7 +383,7 @@ export class SourcePreparation {
     }
     if (!work) {
       work = { ...address, key, requestId: `prepare:${key}`, result: null };
-      if (this.demandFor(work)) this.#work.set(key, work);
+      if (this.demandFor(work)) this.#keep(work);
     }
     return work;
   }

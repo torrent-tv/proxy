@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.110.3
+
+### Patch Changes
+
+- The proxy now prepares the videos of a torrent with less repeated work.
+
 ## 2.110.2
 
 ### Patch Changes

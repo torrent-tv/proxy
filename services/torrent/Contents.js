@@ -42,7 +42,7 @@ import {
   SUBTITLE_SIDECAR_EXTENSIONS,
   VIDEO_FILE_EXTENSIONS,
   extensionOf,
-  matchSidecarFiles,
+  matchSidecarsOfVideos,
   splitTorrentPath
 } from "./files.js";
 
@@ -163,7 +163,13 @@ export class TorrentContents {
     if (!Number.isSafeInteger(fileIndex) || !this.#files[fileIndex] || typeof hasVideo !== "boolean") return false;
     if (this.#videoFacts.get(fileIndex) === hasVideo) return false;
     this.#videoFacts.set(fileIndex, hasVideo);
-    this.#rebuild();
+    const file = this.#described[fileIndex];
+    if (file.isVideo === hasVideo) {
+      // Items and leftovers follow from what the files are, and that is as it was.
+      file.provisional = false;
+    } else {
+      this.#rebuild();
+    }
     return true;
   }
 
@@ -197,16 +203,18 @@ export class TorrentContents {
       };
     });
     this.#described = described;
-    this.#videoCount = described.filter((file) => file.isVideo && !file.excludedReason).length;
+    const videos = described.filter((file) => file.isVideo && !file.excludedReason).sort(inReadingOrder);
+    this.#videoCount = videos.length;
+    const matched = matchSidecarsOfVideos({
+      files: list,
+      videoIndices: videos.map((file) => file.fileIndex),
+      torrentName: name,
+      videoCount: this.#videoCount
+    });
 
     const claimed = new Set();
-    for (const file of described.filter((one) => one.isVideo && !one.excludedReason).sort(inReadingOrder)) {
-      const { audio, subtitles, images } = matchSidecarFiles({
-        files: list,
-        videoIndex: file.fileIndex,
-        torrentName: name,
-        videoCount: this.#videoCount
-      });
+    for (const [position, file] of videos.entries()) {
+      const { audio, subtitles, images } = matched[position];
       /** @type {TorrentItem} */
       const item = {
         fileIndex: file.fileIndex,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourcePreparation, preparationInterval } from "../../services/viewer/SourcePreparation.js";
 import { pauseCoefficient } from "../../services/viewer/PriorityMap.js";
+import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
 
 test("retired source preparation is withdrawn and a late result cannot restore it", async () => {
   const viewers = new Viewers();
@@ -429,4 +430,658 @@ test("a forgotten source has no read of the chosen subtitle left", async () => {
   assert.equal(readOf().step, "subtitle-cues");
   preparation.forget("source");
   assert.deepEqual([readOf().step, readOf().packets], ["not-started", null]);
+});
+
+/** Lets every read that answers at once be asked, with no wait for a time. */
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+const files = count => Array.from({ length: count }, (_, index) => index);
+
+/** One read, in words. */
+const readName = work => [work.fileIndex, work.statement, work.selected ? "selected" : null, work.role ?? null]
+  .filter(part => part !== null).join(" ");
+
+/**
+ * A preparation whose every read answers at once and says so while the pass runs, as `PreparationReads` does. `asked`
+ * holds each read with its priority, `!` for urgent, and its place in the order; `passes` counts the passes over the
+ * source.
+ */
+function answering({ viewers, candidates = () => [0], related = () => [], kindOf = () => "result", answered = () => {} }) {
+  const asked = [], works = [], repriced = [], withdrawn = [];
+  const log = { asked, works, repriced, withdrawn, passes: 0 };
+  const preparation = new SourcePreparation({ viewers, relatedFilesFor: related,
+    candidatesFor: async source => { log.passes++; return candidates(source); },
+    reprice: work => repriced.push(work), withdraw: work => withdrawn.push(work),
+    inspect: async work => {
+      const { priority, urgent, order } = preparation.demandFor(work);
+      asked.push(`${readName(work)} @${priority}${urgent ? "!" : ""} #${order}`);
+      works.push(work);
+      const result = { kind: kindOf(work) };
+      preparation.result(work, result);
+      answered(work);
+      return result;
+    } });
+  const prepare = async () => { await preparation.refresh(); await settle(); };
+  return { preparation, log, prepare };
+}
+
+/** A film with a second soundtrack, a subtitle file and a next episode, as the proxy states them. */
+const filmWithSidecars = (_source, fileIndex) => fileIndex === 0
+  ? [{ fileIndex: 0, role: "source-rest" }, { fileIndex: 1, role: "audio" }, { fileIndex: 2, role: "subtitle" },
+    { fileIndex: 3, role: "next-episode" }]
+  : [];
+
+function watching(fileIndex = 0, consumer = "viewer", viewers = new Viewers(), source = "source") {
+  const viewer = viewers.selectsFile(consumer, source, fileIndex);
+  return { viewers, viewer };
+}
+
+test("a chosen embedded subtitle and the sidecars of the opened film are read in this order, at these priorities", async () => {
+  const { viewers, viewer } = watching();
+  viewers.selectsSubtitle("viewer", "source", 0, 2);
+  const { log, prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars });
+  await prepare();
+  assert.deepEqual(log.asked, ["0 tracks @100! #0", "0 media-info @100! #0", "0 packets selected @100! #0",
+    "0 tracks source-rest @1 #2", "0 media-info source-rest @1 #2", "0 packets source-rest @1 #2",
+    "1 tracks audio @10 #3", "1 media-info audio @10 #3", "1 packets audio @10 #3", "2 subtitle-file subtitle @10 #4",
+    "3 tracks next-episode @5 #5", "3 media-info next-episode @5 #5", "3 packets next-episode @5 #5",
+    "0 tracks subtitle-embedded @100! #6", "0 media-info subtitle-embedded @100! #6",
+    "0 packets subtitle-embedded @100! #6", "0 subtitle-cues subtitle-embedded @100! #6"]);
+  assert.equal(preparation.subtitleReadyFor(viewer), true);
+});
+
+test("a chosen subtitle file is read urgently in its turn among the film's sidecars, and then is ready", async () => {
+  const { viewers, viewer } = watching();
+  viewers.selectsSubtitle("viewer", "source", 2);
+  const { log, prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars });
+  await prepare();
+  assert.deepEqual(log.asked, ["0 tracks @100! #0", "0 media-info @100! #0", "0 packets selected @100! #0",
+    "0 tracks source-rest @1 #2", "0 media-info source-rest @1 #2", "0 packets source-rest @1 #2",
+    "1 tracks audio @10 #3", "1 media-info audio @10 #3", "1 packets audio @10 #3", "2 subtitle-file subtitle @100! #4",
+    "3 tracks next-episode @5 #5", "3 media-info next-episode @5 #5", "3 packets next-episode @5 #5"]);
+  assert.equal(preparation.subtitleReadyFor(viewer), true);
+});
+
+test("a read that answers after its pass has ended lets the reads that waited for it be asked", async () => {
+  const viewers = new Viewers();
+  viewers.selectsSource("person", "source");
+  viewers.visibleFiles("person", "source", [0, 1]);
+  let late = true;
+  const { log, prepare, preparation } = answering({ viewers, candidates: () => [0, 1],
+    kindOf: work => late && work.fileIndex === 0 && work.statement === "tracks" ? "needs-ranges" : "result" });
+  await prepare();
+  assert.deepEqual(log.asked, ["0 tracks @100 #0", "0 media-info @100 #0", "1 tracks @100 #1", "1 media-info @100 #1"]);
+  late = false;
+  preparation.result(log.works[0], { kind: "result" });
+  await settle();
+  assert.deepEqual(log.asked.slice(4), ["0 packets @100 #0", "1 packets @100 #1"]);
+});
+
+test("a refused declaration is an answer: the film's packets are read and the refused sidecar's are not", async () => {
+  const { viewers } = watching();
+  const { log, prepare } = answering({ viewers, related: filmWithSidecars,
+    kindOf: work => (work.fileIndex === 0 && work.statement === "tracks" && !work.role) ||
+      (work.role === "audio" && work.statement === "media-info") ? "terminal" : "result" });
+  await prepare();
+  assert.deepEqual(log.asked, ["0 tracks @100! #0", "0 media-info @100! #0", "0 packets selected @100! #0",
+    "0 tracks source-rest @1 #1", "0 media-info source-rest @1 #1", "0 packets source-rest @1 #1",
+    "1 tracks audio @10 #2", "1 media-info audio @10 #2", "2 subtitle-file subtitle @10 #3",
+    "3 tracks next-episode @5 #4", "3 media-info next-episode @5 #4", "3 packets next-episode @5 #4"]);
+});
+
+test("opening another film withdraws the reads of the sidecars of the first and reads the new film", async () => {
+  const { viewers } = watching();
+  const { log, prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars });
+  await prepare();
+  const before = log.asked.length;
+  viewers.selectsFile("viewer", "source", 3);
+  await prepare();
+  assert.deepEqual(log.withdrawn.map(readName).sort(), ["0 media-info", "0 media-info source-rest", "0 packets selected",
+    "0 packets source-rest", "0 tracks", "0 tracks source-rest", "1 media-info audio", "1 packets audio", "1 tracks audio",
+    "2 subtitle-file subtitle", "3 media-info next-episode", "3 packets next-episode", "3 tracks next-episode"]);
+  assert.deepEqual(log.asked.slice(before), ["3 tracks @100! #1", "3 media-info @100! #1", "3 packets selected @100! #1"]);
+  assert.deepEqual([0, 1, 2, 3].map(index => preparation.ownsFile("source", index)), [false, false, false, true]);
+  viewers.selectsFile("viewer", "source", 0);
+  await prepare();
+  assert.equal(preparation.ownsFile("source", 1), true, "a withdrawn sidecar is read again when its film is opened again");
+  assert.ok(log.asked.slice(before).some(read => read.startsWith("1 tracks audio ")));
+});
+
+/** Three videos on the screen; the media report of the first changes which files are videos. */
+function changingShelf(before, after) {
+  const viewers = new Viewers();
+  viewers.selectsSource("person", "source");
+  viewers.visibleFiles("person", "source", [0, 1, 2]);
+  let videos = before;
+  return answering({ viewers, candidates: () => videos,
+    answered: work => { if (work.fileIndex === 0 && work.statement === "media-info") videos = after; } });
+}
+
+test("a video that a media report adds is read once, like the others", async () => {
+  const { log, prepare, preparation } = changingShelf([0, 1], [0, 1, 2]);
+  await prepare();
+  assert.deepEqual(log.works.map(readName).sort(), files(3).flatMap(index =>
+    [`${index} media-info`, `${index} packets`, `${index} tracks`]));
+  assert.ok(log.works.every(work => preparation.accepts(work)));
+});
+
+test("a video that a media report removes is not owned afterwards and every read made of it is withdrawn", async () => {
+  const { log, prepare, preparation } = changingShelf([0, 1, 2], [0, 1]);
+  await prepare();
+  assert.equal(preparation.ownsFile("source", 2), false);
+  assert.ok(log.works.filter(work => work.fileIndex === 2).every(work => log.withdrawn.includes(work) && !preparation.accepts(work)));
+  assert.deepEqual(log.works.filter(work => work.fileIndex !== 2).map(readName).sort(),
+    files(2).flatMap(index => [`${index} media-info`, `${index} packets`, `${index} tracks`]));
+});
+
+test("reads that answer while their pass runs lead to one more pass, which reprices each read once", async () => {
+  const viewers = new Viewers();
+  viewers.selectsSource("person", "source");
+  viewers.visibleFiles("person", "source", files(5));
+  const { log, prepare } = answering({ viewers, candidates: () => files(5) });
+  await prepare();
+  assert.equal(log.works.length, 15);
+  assert.equal(log.passes, 2);
+  assert.deepEqual(log.repriced.map(readName).sort(), log.works.map(readName).sort());
+});
+
+test("what a result changes is applied when the running pass has ended, in one more pass", async () => {
+  const { log, prepare } = changingShelf([0, 1, 2], [0, 1]);
+  await prepare();
+  assert.deepEqual(log.works.map(readName), ["0 tracks", "0 media-info", "1 tracks", "1 media-info", "2 tracks", "2 media-info",
+    "0 packets", "1 packets", "2 packets"]);
+  assert.deepEqual(log.withdrawn.map(readName).sort(), ["2 media-info", "2 packets", "2 tracks"]);
+  assert.equal(log.passes, 2);
+});
+
+test("a read that needs bytes or memory, answering while its pass runs, starts no pass", async () => {
+  for (const kind of ["needs-ranges", "needs-memory"]) {
+    const { viewers } = watching();
+    const { log, prepare } = answering({ viewers, kindOf: () => kind });
+    await prepare();
+    assert.equal(log.passes, 1, kind);
+  }
+});
+
+test("the questions about a file answer for that source alone, and nothing is left of a forgotten one", async () => {
+  const viewers = new Viewers();
+  const { viewer: first } = watching(0, "first", viewers, "one");
+  const { viewer: second } = watching(0, "second", viewers, "two");
+  viewers.selectsSubtitle("first", "one", 1);
+  viewers.selectsSubtitle("second", "two", 1);
+  const { prepare, preparation } = answering({ viewers,
+    related: () => [{ fileIndex: 1, role: "subtitle" }],
+    kindOf: work => work.sourceKey === "two" ? "needs-ranges" : "result" });
+  await prepare();
+  const answers = () => [preparation.ownsFile("one", 0), preparation.ownsFile("one", 1), preparation.ownsFile("two", 0),
+    preparation.ownsFile("one", 9), preparation.subtitleReadyFor(first), preparation.subtitleReadyFor(second)];
+  assert.deepEqual(answers(), [true, true, true, false, true, false]);
+  preparation.forget("one");
+  assert.deepEqual(answers(), [false, false, true, false, false, false]);
+});
+
+test("a chosen subtitle file is waited for until its own read has answered, a refusal included", async () => {
+  for (const [kind, ready] of [["needs-ranges", false], ["terminal", true], ["result", true]]) {
+    const { viewers, viewer } = watching();
+    viewers.selectsSubtitle("viewer", "source", 2);
+    const { prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars,
+      kindOf: work => work.statement === "subtitle-file" ? kind : "result" });
+    await prepare();
+    assert.equal(preparation.subtitleReadyFor(viewer), ready, kind);
+    viewers.selectsFile("viewer", "source", 3);
+    viewers.selectsSubtitle("viewer", "source", 2);
+    assert.equal(preparation.subtitleReadyFor(viewer), false, `${kind}: read for another film`);
+  }
+});
+
+test("bytes that arrive for a file are weighed against the reads of that file of that source alone", async () => {
+  const viewers = new Viewers();
+  watching(0, "first", viewers, "one");
+  watching(1, "other", viewers, "one");
+  watching(0, "second", viewers, "two");
+  watching(0, "later", viewers, "one");
+  const weighed = [], changed = [];
+  let held = false;
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0, 1], withdraw: () => {},
+    inputReady: async work => { weighed.push(work); return held; },
+    readyChanged: (work, ready) => changed.push([work, ready]),
+    inspect: async work => { if (work.selected) work.inputRanges = [[0, 9]]; return { kind: "result" }; } });
+  await preparation.refresh();
+  await settle();
+  weighed.length = 0;
+  changed.length = 0;
+  held = true;
+  await preparation.bytesChanged("one", 0);
+  assert.deepEqual(weighed.map(work => [work.sourceKey, work.fileIndex, work.ownerId]), [["one", 0, "first"], ["one", 0, "later"]]);
+  assert.deepEqual(changed.map(([work, ready]) => [work.sourceKey, work.fileIndex, ready]),
+    [["one", 0, true], ["one", 0, true]]);
+});
+
+test("a withdrawn read says nothing about its file when the file is opened again, until it is read again", async () => {
+  const { viewers, viewer } = watching();
+  viewers.selectsSubtitle("viewer", "source", 2);
+  const { prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars });
+  await prepare();
+  viewers.selectsFile("viewer", "source", 3);
+  await prepare();
+  viewers.selectsFile("viewer", "source", 0);
+  viewers.selectsSubtitle("viewer", "source", 2);
+  assert.equal(preparation.subtitleReadyFor(viewer), false);
+  assert.equal(preparation.ownsFile("source", 1), false);
+});
+
+test("videos that come onto the screen later have their packets read", async () => {
+  const viewers = new Viewers();
+  viewers.selectsSource("person", "source");
+  viewers.visibleFiles("person", "source", [0]);
+  const { log, prepare } = answering({ viewers, candidates: () => [0, 1] });
+  await prepare();
+  viewers.visibleFiles("person", "source", [0, 1]);
+  await prepare();
+  assert.ok(log.asked.includes("1 packets @100 #1"), log.asked.join("; "));
+});
+
+test("an opened film that is not listed among the videos is read and kept", async () => {
+  const { viewers } = watching();
+  const { log, prepare, preparation } = answering({ viewers, candidates: () => [] });
+  await prepare();
+  assert.deepEqual(log.asked, ["0 tracks @100! #0", "0 media-info @100! #0", "0 packets selected @100! #0"]);
+  assert.equal(preparation.ownsFile("source", 0), true);
+});
+
+test("a sidecar that stops belonging to one opened film is withdrawn for that film alone", async () => {
+  const viewers = new Viewers();
+  watching(0, "first", viewers);
+  watching(3, "second", viewers);
+  const sidecars = { 0: [1, 2], 3: [1] };
+  const { log, prepare } = answering({ viewers, candidates: () => [0, 3],
+    related: (_source, film) => sidecars[film].map(fileIndex => ({ fileIndex, role: "audio" })) });
+  const withdrawnSidecars = () => log.withdrawn.map(work => `${work.fileIndex} of ${work.ownerFileIndex} ${work.statement}`)
+    .sort();
+  await prepare();
+  sidecars[3] = [];
+  await prepare();
+  assert.deepEqual(withdrawnSidecars(), ["1 of 3 media-info", "1 of 3 packets", "1 of 3 tracks"]);
+  log.withdrawn.length = 0;
+  sidecars[0] = [2];
+  await prepare();
+  assert.deepEqual(withdrawnSidecars(), ["1 of 0 media-info", "1 of 0 packets", "1 of 0 tracks"]);
+});
+
+test("a refresh asked for while a pass runs covers the results that arrived before it", async () => {
+  const { viewers } = watching();
+  let passes = 0, reads = 0;
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => { passes++; return [0]; },
+    withdraw: () => {},
+    inspect: async work => {
+      if (reads++ === 0) {
+        preparation.result(work, { kind: "result" });
+        preparation.refresh();
+      }
+      return { kind: "result" };
+    } });
+  await preparation.refresh();
+  await settle();
+  assert.equal(passes, 2);
+});
+
+test("one read answering after its pass leads to exactly one pass", async () => {
+  const { viewers } = watching();
+  const works = [];
+  let passes = 0;
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => { passes++; return [0]; },
+    withdraw: () => {},
+    inspect: async work => { works.push(work); return { kind: works.length === 1 ? "needs-ranges" : "result" }; } });
+  await preparation.refresh();
+  await settle();
+  assert.equal(passes, 1);
+  preparation.result(works[0], { kind: "result" });
+  await settle();
+  assert.equal(passes, 2);
+});
+
+test("a pass that fails after a read has answered is followed by one more, which asks what is left", async () => {
+  const { viewers } = watching();
+  const asked = [], failures = [];
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0], withdraw: () => {},
+    failed: error => failures.push(error.message),
+    inspect: async work => {
+      asked.push(readName(work));
+      if (asked.length === 1) preparation.result(work, { kind: "result" });
+      if (asked.length === 2) throw new Error("the read failed");
+      return { kind: "result" };
+    } });
+  await preparation.refresh();
+  await settle();
+  assert.deepEqual(failures, ["the read failed"]);
+  assert.deepEqual(asked, ["0 tracks", "0 media-info", "0 media-info", "0 packets selected"]);
+});
+
+/**
+ * Two torrents: the files of the first are known, those of the second come when `metadataArrives` is called. `asked`
+ * holds each read with its torrent, `calls` how often each torrent's files were asked for; `kindOf` answers a read.
+ */
+function twoTorrents({ viewers, files: first, kindOf, related = () => [] }) {
+  let metadataArrives;
+  const metadata = new Promise(resolve => { metadataArrives = () => resolve([0]); });
+  const asked = [], works = [], calls = { first: 0, second: 0 };
+  const preparation = new SourcePreparation({ viewers, withdraw: () => {}, relatedFilesFor: related,
+    candidatesFor: source => { calls[source]++; return source === "first" ? first : metadata; },
+    inspect: async work => {
+      asked.push(`${work.sourceKey} ${readName(work)}`);
+      works.push(work);
+      return kindOf(work);
+    } });
+  return { preparation, asked, works, calls, metadataArrives };
+}
+
+test("a late result ends the wait for another torrent's files, and the opened film is read on at once",
+  async () => {
+    const { viewers } = watching(0, "one", new Viewers(), "first");
+    viewers.selectsSource("two", "second");
+    viewers.visibleFiles("two", "second", [0]);
+    const { preparation, asked, works, calls, metadataArrives } = twoTorrents({ viewers, files: [0],
+      kindOf: work => ({ kind: work.sourceKey === "first" && work.statement !== "packets" ? "needs-ranges" : "result" }) });
+    void preparation.refresh();
+    await settle();
+    assert.deepEqual(asked, ["first 0 tracks", "first 0 media-info"]);
+    for (const work of [...works]) preparation.result(work, { kind: "result" });
+    await settle();
+    assert.deepEqual(asked.slice(2), ["first 0 packets selected"], "the second torrent's files have not come");
+    assert.ok(calls.second > 1, "the second torrent's files are asked for again");
+    metadataArrives();
+    await settle();
+    assert.deepEqual(asked.slice(3), ["second 0 tracks", "second 0 media-info", "second 0 packets"]);
+  });
+
+test("results that arrive together during a wait, and one during a read, lead to one more pass each time, not one each",
+  async () => {
+    const viewers = new Viewers();
+    viewers.selectsSource("one", "first");
+    viewers.visibleFiles("one", "first", [0, 1]);
+    viewers.selectsSource("two", "second");
+    viewers.visibleFiles("two", "second", [0]);
+    let answer;
+    const held = new Promise(resolve => { answer = () => resolve({ kind: "result" }); });
+    const { preparation, asked, works, calls, metadataArrives } = twoTorrents({ viewers, files: [0, 1],
+      kindOf: work => {
+        if (work.sourceKey === "first") return { kind: work.statement === "packets" ? "result" : "needs-ranges" };
+        return work.statement === "tracks" ? held : { kind: "result" };
+      } });
+    void preparation.refresh();
+    await settle();
+    const unanswered = [...works];
+    assert.equal(unanswered.length, 4);
+    for (const work of unanswered.slice(0, 3)) preparation.result(work, { kind: "result" });
+    await settle();
+    metadataArrives();
+    await settle();
+    assert.equal(asked.at(-1), "second 0 tracks", "the pass is reading");
+    const passes = calls.first;
+    assert.ok(passes <= 2, `${passes} passes for three results that arrived together`);
+    preparation.result(unanswered[3], { kind: "result" });
+    await settle();
+    assert.equal(calls.first, passes, "a pass that is reading is not broken off");
+    answer();
+    await settle();
+    assert.equal(calls.first, passes + 1);
+    assert.equal(new Set(asked).size, asked.length, `a read was asked twice: ${asked.join("; ")}`);
+  });
+
+/** A film opened in the first torrent, with audio sidecars, and a video on the screen from the second. */
+function filmBeforeAnotherTorrent(sidecarIndices) {
+  const { viewers } = watching(0, "one", new Viewers(), "first");
+  viewers.selectsSource("two", "second");
+  viewers.visibleFiles("two", "second", [0]);
+  const sidecars = source => source === "first" ? sidecarIndices.map(fileIndex => ({ fileIndex, role: "audio" })) : [];
+  return { viewers, sidecars };
+}
+
+/** The reads of the sidecars in `early` need ranges; they all answer while the tracks of `during` are being read. */
+function answeredDuringALaterSidecar(early, during) {
+  const { viewers, sidecars } = filmBeforeAnotherTorrent([...early, during]);
+  const waiting = [];
+  const two = twoTorrents({ viewers, files: [0], related: sidecars, kindOf: work => {
+    if (early.includes(work.fileIndex) && work.statement === "tracks") {
+      waiting.push(work);
+      return { kind: "needs-ranges" };
+    }
+    if (work.fileIndex === during && work.statement === "tracks") {
+      for (const read of waiting) two.preparation.result(read, { kind: "result" });
+    }
+    return { kind: "result" };
+  } });
+  return two;
+}
+
+test("a read that answers while its torrent is read is used before another torrent's files are waited for",
+  async () => {
+    const { preparation, asked } = answeredDuringALaterSidecar([1], 2);
+    void preparation.refresh();
+    await settle();
+    assert.ok(asked.includes("first 1 packets audio"), asked.join("; "));
+  });
+
+test("several results that wait at the next torrent start the preparation again once", async () => {
+  const { preparation, asked, calls, metadataArrives } = answeredDuringALaterSidecar([1, 2], 3);
+  void preparation.refresh();
+  await settle();
+  assert.ok(["first 1 packets audio", "first 2 packets audio"].every(read => asked.includes(read)), asked.join("; "));
+  assert.deepEqual(calls, { first: 2, second: 1 });
+  metadataArrives();
+  await settle();
+  assert.deepEqual(calls, { first: 2, second: 1 });
+});
+
+test("results in every reading of the first torrent do not keep the second from being reached, and nothing is read twice",
+  async () => {
+    const { viewers } = filmBeforeAnotherTorrent([]);
+    /** Chosen: a torrent has a finite number of reads, so the readings that bring a result come to an end. */
+    const readingsSupplied = 10;
+    let readings = 0, supplying = true;
+    const answer = work => {
+      if (supplying && readings <= readingsSupplied) two.preparation.result(work, { kind: "result" });
+    };
+    const two = twoTorrents({ viewers, files: [0],
+      related: source => {
+        if (source === "first") {
+          readings++;
+          if (two.works.length) answer(two.works[0]);
+        }
+        return [];
+      },
+      kindOf: work => {
+        if (work.sourceKey === "first") answer(work);
+        return { kind: "result" };
+      } });
+    void two.preparation.refresh();
+    await settle();
+    assert.ok(two.calls.second > 0, "the second torrent is reached");
+    supplying = false;
+    two.metadataArrives();
+    await settle();
+    assert.deepEqual(two.asked.filter(read => read.startsWith("second")),
+      ["second 0 tracks", "second 0 media-info", "second 0 packets"]);
+    assert.equal(new Set(two.asked).size, two.asked.length, `a read was asked twice: ${two.asked.join("; ")}`);
+  });
+
+test("a result that arrives in the reading a result caused is used before another torrent is waited for too",
+  async () => {
+    const { viewers, sidecars } = filmBeforeAnotherTorrent([1, 2, 3]);
+    const waiting = new Map();
+    const two = twoTorrents({ viewers, files: [0], related: sidecars, kindOf: work => {
+      if ([1, 2].includes(work.fileIndex) && work.statement === "tracks") {
+        waiting.set(work.fileIndex, work);
+        return { kind: "needs-ranges" };
+      }
+      if (work.fileIndex === 3 && work.statement === "tracks") {
+        two.preparation.result(waiting.get(2), { kind: "result" });
+      }
+      // Sidecar 2's packets are first asked in the reading its tracks caused.
+      if (work.fileIndex === 2 && work.statement === "packets") {
+        two.preparation.result(waiting.get(1), { kind: "result" });
+      }
+      return { kind: "result" };
+    } });
+    void two.preparation.refresh();
+    await settle();
+    assert.ok(two.asked.includes("first 1 packets audio"), two.asked.join("; "));
+  });
+
+test("a read answering after its pass reprices each read there is once", async () => {
+  const { viewers } = watching();
+  const works = [], repriced = [];
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0], withdraw: () => {},
+    reprice: work => repriced.push(work.statement),
+    inspect: async work => { works.push(work); return { kind: works.length === 1 ? "needs-ranges" : "result" }; } });
+  await preparation.refresh();
+  await settle();
+  repriced.length = 0;
+  preparation.result(works[0], { kind: "result" });
+  await settle();
+  assert.deepEqual(repriced, ["tracks", "media-info"]);
+});
+
+test("forgetting a torrent whose files are awaited ends the wait, and the next torrent is read", async () => {
+  const { viewers } = watching(0, "one", new Viewers(), "first");
+  const asked = [];
+  const preparation = new SourcePreparation({ viewers, withdraw: () => {},
+    candidatesFor: source => source === "first" ? new Promise(() => {}) : [0],
+    inspect: async work => { asked.push(`${work.sourceKey} ${readName(work)}`); return { kind: "result" }; } });
+  void preparation.refresh();
+  await settle();
+  viewers.selectsFile("one", "second", 0);
+  preparation.forget("first");
+  await settle();
+  assert.deepEqual(asked, ["second 0 tracks", "second 0 media-info", "second 0 packets selected"]);
+});
+
+test("a refresh while the first torrent is read does not leave what an answer allows waiting for the second",
+  async () => {
+    const { viewers, sidecars } = filmBeforeAnotherTorrent([]);
+    const two = twoTorrents({ viewers, files: [0], related: sidecars, kindOf: () => {
+      if (two.works.length === 1) return { kind: "needs-ranges" };
+      if (two.works.length === 2) {
+        two.preparation.result(two.works[0], { kind: "result" });
+        void two.preparation.refresh();
+      }
+      return { kind: "result" };
+    } });
+    void two.preparation.refresh();
+    await settle();
+    assert.ok(two.asked.includes("first 0 packets selected"), two.asked.join("; "));
+  });
+
+test("forgetting a third torrent while the first is read does not leave the first's reads waiting for the second",
+  async () => {
+    const { viewers } = filmBeforeAnotherTorrent([]);
+    viewers.selectsSource("three", "third");
+    const two = twoTorrents({ viewers, files: [0], kindOf: () => {
+      if (two.works.length === 1) two.preparation.forget("third");
+      return { kind: "result" };
+    } });
+    void two.preparation.refresh();
+    await settle();
+    assert.deepEqual(two.asked, ["first 0 tracks", "first 0 media-info", "first 0 packets selected"]);
+  });
+
+/** `size` videos on the screen, none opened. */
+function shelf(size, viewers = new Viewers()) {
+  viewers.selectsSource("person", "source");
+  viewers.visibleFiles("person", "source", files(size));
+  return viewers;
+}
+
+test("preparing videos whose reads answer during the pass takes time in proportion to the videos", async () => {
+  await assertGrowsInProportion(40, async size => async () => {
+    const { prepare } = answering({ viewers: shelf(size), candidates: () => files(size) });
+    return prepare;
+  });
+});
+
+test("preparing a film with a chosen subtitle and many sidecars takes time in proportion to the sidecars",
+  async () => {
+    await assertGrowsInProportion(32, async size => {
+      const sidecars = files(size).map(index => ({ fileIndex: index + 1, role: "audio" }));
+      return async () => {
+        const { viewers } = watching();
+        viewers.selectsSubtitle("viewer", "source", 0, 2);
+        const { prepare } = answering({ viewers, related: () => sidecars });
+        return prepare;
+      };
+    });
+  });
+
+/**
+ * A preparation that has run with a third of its packet reads not answered. Each run of the step is one of them
+ * answering, after the pass that asked it has ended.
+ */
+async function oneLateResult({ viewers, candidates, related = () => [] }) {
+  const late = [];
+  let packetReads = 0;
+  const preparation = new SourcePreparation({ viewers, relatedFilesFor: related, candidatesFor: async () => candidates,
+    withdraw: () => {},
+    inspect: async work => {
+      if (work.statement === "packets" && packetReads++ % 3 === 0) { late.push(work); return { kind: "needs-ranges" }; }
+      return { kind: "result" };
+    } });
+  await preparation.refresh();
+  await settle();
+  return async () => {
+    const work = late.pop();
+    return async () => { preparation.result(work, { kind: "result" }); await settle(); };
+  };
+}
+
+test("one read answering after its pass takes time in proportion to the videos", async () => {
+  await assertGrowsInProportion(2000, size => oneLateResult({ viewers: shelf(size), candidates: files(size) }));
+});
+
+test("one read answering after its pass takes time in proportion to the sidecars", async () => {
+  await assertGrowsInProportion(1000, size => {
+    const sidecars = files(size).map(index => ({ fileIndex: index + 1, role: "audio" }));
+    return oneLateResult({ viewers: watching().viewers, candidates: [0], related: () => sidecars });
+  });
+});
+
+/** The reads of `size` videos, and a viewer who opened the first of them, with or without a subtitle track chosen. */
+async function preparedShelf(size, { subtitle }) {
+  const viewers = shelf(size);
+  const { viewer } = watching(0, "reader", viewers);
+  if (subtitle) viewers.selectsSubtitle("reader", "source", 0, 2);
+  const works = [];
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => files(size), withdraw: () => {},
+    inspect: async work => { works.push(work); return { kind: work.statement === "subtitle-cues" ? "needs-ranges" : "result" }; } });
+  await preparation.refresh();
+  await settle();
+  return { preparation, viewer, works };
+}
+
+const QUESTIONS = [
+  { name: "whether each file is owned", subtitle: false,
+    ask: ({ preparation }, index) => preparation.ownsFile("source", index) },
+  { name: "what arrived bytes of each file make ready", subtitle: false,
+    ask: ({ preparation }, index) => preparation.bytesChanged("source", index) },
+  { name: "once per file whether a viewer's chosen subtitle is read", subtitle: true,
+    ask: ({ preparation, viewer }) => preparation.subtitleReadyFor(viewer) },
+  { name: "once per file whether a viewer's input is urgently ready", subtitle: false,
+    ask: ({ preparation, viewer }) => preparation.urgentReadyFor(viewer) },
+  { name: "once per file which read a viewer's chosen subtitle waits for", subtitle: true,
+    ask: ({ preparation, viewer }) => preparation.subtitleReadOf(viewer) }
+];
+
+for (const { name, subtitle, ask } of QUESTIONS) {
+  test(`asking ${name} takes time in proportion to the files`, async () => {
+    await assertGrowsInProportion(200, async size => {
+      const prepared = await preparedShelf(size, { subtitle });
+      return async () => async () => { for (let index = 0; index < size; index++) await ask(prepared, index); };
+    });
+  });
+}
+
+test("asking whether each read is still wanted takes time in proportion to the reads", async () => {
+  await assertGrowsInProportion(2000, async size => {
+    const { preparation, works } = await preparedShelf(size, { subtitle: false });
+    return async () => () => { for (const work of works) preparation.accepts(work); };
+  });
 });

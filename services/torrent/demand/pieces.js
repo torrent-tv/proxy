@@ -10,7 +10,8 @@
  * for 96 MB each want six, and the shortage was invisible because both figures
  * had already been floored.
  *
- * Pure arithmetic on numbers: no torrent, no file object, nothing to stub.
+ * Pure arithmetic: numbers, and in `bytesOfPiece` the lengths and offsets a
+ * torrent states. No client, nothing to stub.
  *
  * Conventions. A byte offset is torrent-absolute unless its name says it is
  * relative to a file. A piece index is an integer. An end named `byteEnd` is
@@ -140,6 +141,44 @@ export function pieceStart(index, pieceLength) {
  */
 export function pieceEnd(index, pieceLength) {
   return (index + 1) * pieceLength;
+}
+
+/**
+ * The bytes of one piece, as each file it covers counts them: what a reader
+ * waiting for named bytes compares against, so a piece of another part of the
+ * file wakes nobody (torrent-tv/meta#178).
+ *
+ * Files lie in the torrent in index order, so their last bytes do not decrease,
+ * empty files included: the first file the piece reaches is found by halving,
+ * and no file beyond the piece is read.
+ *
+ * @param {object} torrent - `pieceLength`, `length` and `files`, each file with
+ *   its `offset` in the torrent and its `length`.
+ * @param {number} piece
+ * @returns {Array<{ fileIndex: number, start: number, end: number }>} Inclusive,
+ *   relative to each file, in file-index order.
+ */
+export function bytesOfPiece(torrent, piece) {
+  const pieceLength = Number(torrent.pieceLength);
+  const length = Number(torrent.length);
+  if (!(pieceLength > 0) || !(length > 0)) return [];
+  const start = pieceStart(piece, pieceLength);
+  const end = Math.min(length, pieceEnd(piece, pieceLength)) - 1;
+  const files = torrent.files ?? [];
+  let first = 0;
+  let past = files.length;
+  while (first < past) {
+    const middle = Math.floor((first + past) / 2);
+    if (files[middle].offset + files[middle].length - 1 < start) first = middle + 1;
+    else past = middle;
+  }
+  const arrived = [];
+  for (let fileIndex = first; fileIndex < files.length && files[fileIndex].offset <= end; fileIndex++) {
+    const file = files[fileIndex];
+    const from = Math.max(start, file.offset), to = Math.min(end, file.offset + file.length - 1);
+    if (to >= from) arrived.push({ fileIndex, start: from - file.offset, end: to - file.offset });
+  }
+  return arrived;
 }
 
 /**

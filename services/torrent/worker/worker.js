@@ -27,7 +27,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
-import { pieceSpanInFile, pieceStart, pieceEnd } from "../demand/pieces.js";
+import { pieceSpanInFile, pieceStart, pieceEnd, bytesOfPiece } from "../demand/pieces.js";
 import { createSendStream } from "./channel.js";
 import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
@@ -1020,30 +1020,6 @@ function announceArrivals(sourceKey, torrent, reason = "verified", piece = null)
   parentPort.postMessage({ type: Event.PIECES_CHANGED, sourceKey, fileIndexes, reason,
     ...(Number.isSafeInteger(piece) ? { arrived: bytesOfPiece(torrent, piece) } : {}) });
 }
-
-/**
- * The bytes of one piece, as each file it covers counts them: what a reader
- * waiting for named bytes compares against, so a piece of another part of the
- * file wakes nobody (torrent-tv/meta#178).
- *
- * @param {object} torrent
- * @param {number} piece
- * @returns {Array<{ fileIndex: number, start: number, end: number }>} Inclusive.
- */
-function bytesOfPiece(torrent, piece) {
-  const pieceLength = Number(torrent.pieceLength);
-  const length = Number(torrent.length);
-  if (!(pieceLength > 0) || !(length > 0)) return [];
-  const start = pieceStart(piece, pieceLength);
-  const end = Math.min(length, pieceEnd(piece, pieceLength)) - 1;
-  const arrived = [];
-  (torrent.files ?? []).forEach((file, fileIndex) => {
-    const from = Math.max(start, file.offset), to = Math.min(end, file.offset + file.length - 1);
-    if (to >= from) arrived.push({ fileIndex, start: from - file.offset, end: to - file.offset });
-  });
-  return arrived;
-}
-
 
 /**
  * Torrents already wired to warm their subtitle cues the moment a piece

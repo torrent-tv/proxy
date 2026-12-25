@@ -4,30 +4,15 @@
  */
 
 import assert from "node:assert/strict";
+import { GROWTH, LIMIT, timeOf } from "./thread-time.js";
 
-/** How much longer the second text is. */
-export const GROWTH = 16;
-
-/** The geometric mean of 16, which linear work gives, and 256, which quadratic work gives. */
-const LIMIT = 64;
+export { GROWTH };
 
 /** Chosen: how many times each size is measured; the least time is taken. */
 const RUNS = 3;
 
-/** Chosen: how long a run at `n` lasts at least, far above the microsecond steps of `process.threadCpuUsage()`. */
-const MEASURED_MS = 2;
-
-/** Milliseconds of processor time this thread spends on the calls; what else runs on the machine is not counted. */
-function timed(operation, calls) {
-  const from = process.threadCpuUsage();
-  for (let call = 0; call < calls; call += 1) operation();
-  const { user, system } = process.threadCpuUsage(from);
-  return (user + system) / 1000;
-}
-
 /**
  * The time of one operation at `n` and at `16n`, each the least of several runs, must differ less than 64 times.
- * Both sizes are called the same number of times, as many as make a run at `n` long enough to be read.
  *
  * @param {number} n
  * @param {(size: number) => () => unknown} prepare - Builds the text of one size and gives the operation over it.
@@ -35,17 +20,16 @@ function timed(operation, calls) {
 export function assertLinear(n, prepare) {
   const small = prepare(n);
   const large = prepare(GROWTH * n);
-  let calls = 1;
-  while (timed(small, calls) < MEASURED_MS) calls *= 2;
   let atSmall = Number.POSITIVE_INFINITY;
   let atLarge = Number.POSITIVE_INFINITY;
   for (let run = 0; run < RUNS; run += 1) {
-    atSmall = Math.min(atSmall, timed(small, calls));
-    atLarge = Math.min(atLarge, timed(large, calls));
+    // The long text goes first: the short one is then timed on compiled code, not on code still being compiled.
+    atLarge = Math.min(atLarge, timeOf(large));
+    atSmall = Math.min(atSmall, timeOf(small));
   }
   assert.ok(atLarge < LIMIT * atSmall,
-    `${GROWTH} times the text took ${(atLarge / atSmall).toFixed(0)} times as long: ${atSmall.toFixed(2)} ms at ${n}, ` +
-    `${atLarge.toFixed(2)} ms at ${GROWTH * n}, ${calls} calls each`);
+    `${GROWTH} times the text took ${(atLarge / atSmall).toFixed(0)} times as long: ${atSmall.toFixed(4)} ms at ${n}, ` +
+    `${atLarge.toFixed(4)} ms at ${GROWTH * n}`);
 }
 
 /** Mulberry32: the same seed gives the same texts in every run. */

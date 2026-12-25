@@ -10,6 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as pieces from "../../services/torrent/demand/pieces.js";
+import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
 
 const PIECE = 16;
 
@@ -98,4 +99,81 @@ test("a piece starts where the previous one ends, exclusive", () => {
   for (const index of [0, 1, 7]) {
     assert.equal(pieceEnd(index, PIECE), pieceStart(index + 1, PIECE));
   }
+});
+
+/** The files of a torrent in index order, one after another, as a torrent lays them out. */
+function torrentOf(pieceLength, lengths) {
+  let length = 0;
+  const files = lengths.map(size => {
+    const file = { offset: length, length: size };
+    length += size;
+    return file;
+  });
+  return { pieceLength, length, files };
+}
+
+/** The bytes of a piece by the rule of `2a9c2e02`: every file of the torrent is looked at. */
+function scanningBytesOfPiece(torrent, piece) {
+  const pieceLength = Number(torrent.pieceLength);
+  const length = Number(torrent.length);
+  if (!(pieceLength > 0) || !(length > 0)) return [];
+  const start = pieces.pieceStart(piece, pieceLength);
+  const end = Math.min(length, pieces.pieceEnd(piece, pieceLength)) - 1;
+  const arrived = [];
+  (torrent.files ?? []).forEach((file, fileIndex) => {
+    const from = Math.max(start, file.offset), to = Math.min(end, file.offset + file.length - 1);
+    if (to >= from) arrived.push({ fileIndex, start: from - file.offset, end: to - file.offset });
+  });
+  return arrived;
+}
+
+function bytesOfPiece(torrent, piece) {
+  assert.equal(typeof pieces.bytesOfPiece, "function", "pieces.js does not say which bytes of which files a piece holds");
+  return pieces.bytesOfPiece(torrent, piece);
+}
+
+test("a piece over several small and empty files names the bytes of each file that has any", () => {
+  const torrent = torrentOf(10, [0, 4, 0, 0, 3, 8, 0, 25, 0]);
+  assert.deepEqual(bytesOfPiece(torrent, 0),
+    [{ fileIndex: 1, start: 0, end: 3 }, { fileIndex: 4, start: 0, end: 2 }, { fileIndex: 5, start: 0, end: 2 }]);
+  assert.deepEqual(bytesOfPiece(torrent, 1), [{ fileIndex: 5, start: 3, end: 7 }, { fileIndex: 7, start: 0, end: 4 }]);
+  assert.deepEqual(bytesOfPiece(torrent, 2), [{ fileIndex: 7, start: 5, end: 14 }]);
+  assert.deepEqual(bytesOfPiece(torrent, 3), [{ fileIndex: 7, start: 15, end: 24 }]);
+  assert.deepEqual(bytesOfPiece(torrent, 4), []);
+});
+
+test("a piece of a torrent without a usable geometry or without files names nothing", () => {
+  const files = torrentOf(10, [30]).files;
+  for (const torrent of [{ pieceLength: 0, length: 30, files }, { length: 30, files }, { pieceLength: 10, length: 0, files },
+    { pieceLength: 10, files }, { pieceLength: 10, length: 30 }, { pieceLength: 10, length: 30, files: [] }]) {
+    assert.deepEqual(bytesOfPiece(torrent, 0), [], JSON.stringify(torrent));
+  }
+});
+
+test("generated torrents name the same bytes of each piece as a look at every file does", () => {
+  let value = 1;
+  const below = limit => {
+    value = (value * 48271) % 2147483647;
+    return value % limit;
+  };
+  for (let run = 0; run < 500; run++) {
+    const pieceLength = 1 + below(16);
+    // Empty, smaller than a piece, exactly a piece and over several pieces.
+    const lengths = Array.from({ length: below(30) },
+      () => [0, below(pieceLength), pieceLength, pieceLength * (1 + below(4)) + below(pieceLength)][below(4)]);
+    const torrent = torrentOf(pieceLength, lengths);
+    for (let piece = -1; piece <= Math.ceil(torrent.length / pieceLength) + 1; piece++) {
+      assert.deepEqual(bytesOfPiece(torrent, piece), scanningBytesOfPiece(torrent, piece),
+        `piece ${piece} of ${pieceLength} bytes over files of ${lengths.join(",")}`);
+    }
+  }
+});
+
+test("naming the files of every arrived piece takes time in proportion to the files", async () => {
+  await assertGrowsInProportion(1000, async size => {
+    const torrent = torrentOf(16, Array.from({ length: size }, () => 16));
+    return async () => () => {
+      for (let piece = 0; piece < size; piece++) assert.equal(bytesOfPiece(torrent, piece).length, 1);
+    };
+  });
 });

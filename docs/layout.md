@@ -102,7 +102,8 @@ The request and response fields the page relies on:
 - `torrent/demand/` — what anybody wants, in bytes: `Window` (claimant, file,
   byte range, urgency), `Urgency` (BLOCKED / NEAR / AHEAD / TAIL / BEHIND),
   `DemandRegister` (live windows by claimant), `pieces.js` (the one place bytes
-  become piece numbers). No WebTorrent and no piece store.
+  become piece numbers, and which bytes of which files a piece holds). No
+  WebTorrent and no piece store.
 - `torrent/download/` — `SwarmSelection`, the only caller of `select`,
   `deselect` and `critical`; `registry.js`, one selection per torrent and the
   cross-torrent rule that withholds the speculative levels while anything urgent

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.79
+
+### Patch Changes
+
+- Subtitles and downloaded parts of a film are now processed with less delay when there are very many subtitle lines or files.
+
 ## 2.108.78
 
 ### Patch Changes

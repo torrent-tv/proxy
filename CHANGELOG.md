@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.76
+
+### Patch Changes
+
+- Update dependencies: none directly; 1 package(s) changed in the lock file.
+
 ## 2.108.75
 
 ### Patch Changes

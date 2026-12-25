@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.110.2
+
+### Patch Changes
+
+- Reading a film takes the proxy less work.
+
 ## 2.110.1
 
 ### Patch Changes

@@ -23,7 +23,7 @@ export function hevcConfiguration(hvcc) {
   if (sequences.some(sequence => sequence.width !== first.width || sequence.height !== first.height || sequence.bitDepth !== first.bitDepth)) {
     throw new Error("HEVC SPS changes require packet-specific decoder configuration.");
   }
-  return { ...first, reorderDepth: Math.max(...sequences.map(sequence => sequence.reorderDepth)), nalLengthBytes: (hvcc[21] & 3) + 1 };
+  return { ...first, reorderDepth: sequences.reduce((depth, sequence) => Math.max(depth, sequence.reorderDepth), 0), nalLengthBytes: (hvcc[21] & 3) + 1 };
 }
 
 export function hevcSequence(nal) {

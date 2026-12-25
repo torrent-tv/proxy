@@ -8,7 +8,8 @@ export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, s
   state.offset ??= 0;
   state.elementary.index.flushPending();
   if (state.complete) return state.elementary.index;
-  if (interval && ready(state.elementary.index, tracks, interval)) return state.elementary.index;
+  const asked = interval && askedTracks(tracks, interval);
+  if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
   const wanted = new Set(tracks.filter(track => ["audio", "video"].includes(track.type)).map(track => track.trackNumber));
   const { width, sync } = layout;
   while (state.offset + width <= fileSize) {
@@ -42,7 +43,7 @@ export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, s
     state.offset += width;
     state.elementary.index.flushPending();
     if (stopWhen?.(state.elementary.index)) return state.elementary.index;
-    if (interval && ready(state.elementary.index, tracks, interval)) return state.elementary.index;
+    if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
   }
   if (state.offset !== fileSize) throw new Error("MPEG-TS ends inside a transport packet.");
   for (const pes of state.pids.values()) {
@@ -86,8 +87,21 @@ function payload(index, pid, pes, bytes, sourceStart) {
 }
 
 export function ready(index, tracks, interval) {
-  const results = tracks.filter(track => ["audio", "video"].includes(track.type) &&
-    (!interval.trackIds || interval.trackIds.includes(track.trackNumber))).map(track =>
-    index.inputFor({ trackId: track.trackNumber, from: interval.from, to: interval.to }));
-  return results.some(result => result.kind === "terminal") || results.every(result => result.kind === "result");
+  return allReady(index, askedTracks(tracks, interval), interval);
+}
+
+/**
+ * The numbers of the video and audio tracks an interval asks for, each once: a
+ * program table may declare one PID any number of times. A reader chooses them
+ * once per call, not after every packet (torrent-tv/meta#582).
+ */
+export function askedTracks(tracks, { trackIds }) {
+  return [...new Set(tracks.filter(track => ["audio", "video"].includes(track.type) &&
+    (!trackIds || trackIds.includes(track.trackNumber))).map(track => track.trackNumber))];
+}
+
+/** Whether reading for the interval can stop, for the numbers `askedTracks` chose; for none it can at once. */
+export function allReady(index, trackNumbers, { from, to }) {
+  const kinds = trackNumbers.map(trackId => index.kindFor({ trackId, from, to }));
+  return kinds.includes("terminal") || kinds.every(kind => kind === "result");
 }

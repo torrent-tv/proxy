@@ -12,6 +12,9 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
     state.at = 0;
     state.media = [];
   }
+  // The first declared track of each number.
+  const declared = new Map(tracks.toReversed().map(track => [track.id, track]));
+  let firstTracksRead = 0;
   while (state.at < fileSize) {
     const at = state.at;
     if (fileSize - at < 8) throw new Error("MP4 ends inside a fragment box header.");
@@ -24,8 +27,8 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
     if (type === "mdat") state.media.push([at + width, at + size]);
     if (type === "moof") {
       const allocation = new RetainedBytes(memory);
-      const lengths = new Map([...state.frames].map(([id, frames]) => [id, frames.length]));
-      const clocks = new Map(state.clocks);
+      // What the tracks this fragment names held before it.
+      const before = new Map();
       try {
         const bytes = await allocation.read(size, () => readRange(at, at + size - 1));
         let precedingEnd = at;
@@ -36,8 +39,9 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
           if (!tfhd || tfhd.dataOffset + 8 > tfhd.end) throw new Error("MP4 fragment has no complete track header.");
           const flags = bytes.readUIntBE(tfhd.dataOffset + 1, 3);
           const id = bytes.readUInt32BE(tfhd.dataOffset + 4);
-          const track = tracks.find(track => track.id === id);
+          const track = declared.get(id);
           if (!track) throw new Error("MP4 fragment names an undeclared track.");
+          if (!before.has(id)) before.set(id, { length: state.frames.get(id).length, clock: state.clocks.get(id) });
           let cursor = tfhd.dataOffset + 8;
           const take = width => {
             if (cursor + width > tfhd.end) throw new Error("MP4 fragment defaults are truncated.");
@@ -102,19 +106,25 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
           precedingEnd = address;
         }
       } catch (error) {
-        for (const [id, length] of lengths) state.frames.get(id).length = length;
-        state.clocks = clocks;
+        for (const [id, { length, clock }] of before) {
+          state.frames.get(id).length = length;
+          if (clock === undefined) state.clocks.delete(id);
+          else state.clocks.set(id, clock);
+        }
         throw error;
       } finally { allocation.dispose(); }
     }
     state.at += size;
-    if (firstTrackIds?.every(id => state.frames.get(id)?.length > 0)) return null;
+    if (firstTrackIds) {
+      while (state.frames.get(firstTrackIds[firstTracksRead])?.length > 0) firstTracksRead++;
+      if (firstTracksRead === firstTrackIds.length) return null;
+    }
   }
   const index = new PacketIndex({ packetMemory: memory });
   for (const track of tracks) {
     const frames = state.frames.get(track.id);
     for (const packet of frames) for (const [start, end] of packet.ranges) {
-      if (!state.media.some(([from, to]) => from <= start && end < to)) throw new Error("MP4 fragment sample is outside its media data boxes.");
+      if (!insideMedia(state.media, start, end)) throw new Error("MP4 fragment sample is outside its media data boxes.");
     }
     index.declareTrack(track.id, { type: track.track.type, codecId: track.track.codecId,
       prerollSeconds: track.track.seekPrerollSeconds ?? 0, reorderDepth: track.track.reorderDepth ?? 0 });
@@ -122,6 +132,17 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
     index.complete(track.id);
   }
   return index;
+}
+
+/** Whether one media data box holds bytes `start` to `end`; the boxes are in file order and do not overlap. */
+function insideMedia(media, start, end) {
+  let low = 0, high = media.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (media[middle][0] <= start) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && end < media[low - 1][1];
 }
 
 function children(bytes, start, end, wanted) {

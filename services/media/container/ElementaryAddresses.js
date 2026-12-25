@@ -1,3 +1,5 @@
+import { Queue } from "./Queue.js";
+
 /**
  * Where the bytes of one elementary stream came from, and the PES stamps that arrived with them. A transport
  * stream is walked once and its packets discarded; this keeps just enough to give every access unit or audio
@@ -5,7 +7,7 @@
  */
 export class ElementaryAddresses {
   #mappings = [];
-  #stamps = [];
+  #stamps = new Queue();
   #incomplete;
 
   /** @param {string} incomplete - The error message when some byte of a range has no source address. */
@@ -26,7 +28,7 @@ export class ElementaryAddresses {
   /** @returns {{ position: number, pts: number, dts: number } | null} the last stamp at or before `position`, consumed with the ones before it */
   stampAt(position) {
     let latest = null;
-    while (this.#stamps[0]?.position <= position) latest = this.#stamps.shift();
+    while (this.#stamps.first?.position <= position) latest = this.#stamps.shift();
     return latest;
   }
 

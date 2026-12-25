@@ -25,7 +25,8 @@ export class PacketIndex {
       throw new TypeError("Invalid packet track parameters.");
     }
     const prerollFrames = isMp3Codec(codecId) || ["aac", "aac_latm", "mp4a"].includes(codecId) || /^A_AAC(?:\/|$)/.test(codecId) ? 1 : 0;
-    this.#tracks.set(id, { type, codecId, codecRanges: normalizeRanges(codecRanges), prerollSeconds, prerollFrames, reorderDepth, packets: new PacketRecords(this.#packetMemory), coveredThrough: 0, complete: false, endStated: true });
+    this.#tracks.set(id, { type, codecId, codecRanges: normalizeRanges(codecRanges), prerollSeconds, prerollFrames, reorderDepth, packets: new PacketRecords(this.#packetMemory), coveredThrough: 0, complete: false, endStated: true,
+      heldBack: 0, settled: null });
   }
 
   /**
@@ -43,7 +44,7 @@ export class PacketIndex {
     if (track.complete) throw new Error("Cannot append to a completed packet index.");
     const ranges = validatePacket(packet);
     if (packet.decodeFromIndex !== undefined && (!Number.isSafeInteger(packet.decodeFromIndex) || packet.decodeFromIndex < 0 ||
-        packet.decodeFromIndex > track.packets.length + this.#pending.slice(this.#pendingAt).filter(one => one?.id === id).length)) {
+        packet.decodeFromIndex > track.packets.length + track.heldBack)) {
       throw new TypeError("A packet decoder dependency must name an existing or current packet.");
     }
     const record = { pts: packet.pts, duration: packet.duration, keyframe: packet.keyframe === true, ranges,
@@ -54,15 +55,21 @@ export class PacketIndex {
     if (packet.decodeFromIndex !== undefined) record.decodeFromIndex = packet.decodeFromIndex;
     if (packet.decodeDependencyUnknown) record.decodeDependencyUnknown = true;
     if (track.type === "audio" && isMp3Codec(track.codecId) && record.decodeFromIndex === undefined) {
-      record.decodeFromIndex = track.packets.length + this.#pending.slice(this.#pendingAt).filter(one => one?.id === id).length;
+      record.decodeFromIndex = track.packets.length + track.heldBack;
       record.decodeDependencyUnknown = true;
     }
-    if (this.#pending.length) { this.#pending.push({ id, record }); return; }
+    if (this.#pending.length) { this.#holdBack(id, record); return; }
     try { track.packets.push(record); }
     catch (error) {
       if (!this.#deferMemory || !(error instanceof IndexMemoryUnavailable)) throw error;
-      this.#pending.push({ id, record });
+      this.#holdBack(id, record);
     }
+  }
+
+  /** Keep a record until memory admits it, counted on its track. */
+  #holdBack(id, record) {
+    this.#pending.push({ id, record });
+    this.#track(id).heldBack++;
   }
 
   /** Drain facts from the last transport read before accepting another read. */
@@ -70,7 +77,9 @@ export class PacketIndex {
     if (!this.#pending.length) return;
     while (this.#pendingAt < this.#pending.length) {
       const { id, record } = this.#pending[this.#pendingAt];
-      this.#track(id).packets.push(record);
+      const track = this.#track(id);
+      track.packets.push(record);
+      track.heldBack--;
       this.#pending[this.#pendingAt++] = null;
     }
     this.#pending = [];
@@ -205,16 +214,73 @@ export class PacketIndex {
    * Assistant 2026-10-26, `2026-08-03 QUICK RELIEF 0364 BY KARA_C.mp4`,
    * torrent-tv/meta#239).
    */
-  inputFor({ trackId, from, to, mode = "transcode", endsWithSource = false }) {
+  inputFor(request) {
+    const { trackId, from, to, endsWithSource = false } = request;
+    const track = this.#askedTrack(request);
+    const { answer, first, last } = this.#decide(track, request);
+    if (first === undefined) return answer;
+    const packets = track.packets, input = packets.slice(first, last + 1);
+    return {
+      kind: "result",
+      trackId,
+      ranges: normalizeRanges([...track.codecRanges, ...input.flatMap(packet => packet.ranges)]),
+      decodeFrom: packets.ptsAt(first),
+      from,
+      to,
+      ...(track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
+      packets: input
+    };
+  }
+
+  /**
+   * The `kind` of what `inputFor` answers, with nothing built. A reader asks it
+   * after every packet, so the last answer that no later packet can change is
+   * kept: an append only adds records after those the answer rests on, and
+   * coverage only grows (torrent-tv/meta#582). While no record falls inside the
+   * interval, how many were examined is kept instead, and the next question
+   * reads the later ones. Such an index only appends to its tables: those a
+   * container shares, and may truncate, are read through `inputFor`.
+   *
+   * @returns {"result" | "needs-index" | "terminal"}
+   */
+  kindFor(request) {
+    const { from, to, mode = "transcode" } = request;
+    const track = this.#askedTrack(request);
+    const { settled } = track;
+    const known = settled?.from === from && settled.to === to && settled.mode === mode ? settled : null;
+    if (!track.complete && known?.kind) return known.kind;
+    const { answer: { kind }, lasting, examined } = this.#decide(track, request, known?.examined);
+    if (lasting) track.settled = { from, to, mode, kind };
+    else if (examined !== undefined) track.settled = { from, to, mode, examined };
+    return kind;
+  }
+
+  /** The track of a valid request, with every record held back for memory in its table. */
+  #askedTrack({ trackId, from, to, mode = "transcode" }) {
     this.flushPending();
     if (!["copy", "transcode"].includes(mode)) throw new TypeError("Unknown segment input mode.");
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from) {
       throw new TypeError("A segment requires a finite nonempty presentation interval.");
     }
-    const track = this.#track(trackId);
-    if (track.refusal) return { kind: "terminal", reason: track.refusal, trackId };
+    return this.#track(trackId);
+  }
+
+  /**
+   * What a request is answered: the whole answer, or, when it needs packets, its
+   * kind and the first and last of them. `lasting` marks an answer that stands
+   * until the track is complete. `examined` is how many records are known to
+   * lie outside the interval: given, only the later ones are read, and the last
+   * of them again, because `extendLastPresentation` can lengthen it; returned,
+   * when no record lies inside.
+   */
+  #decide(track, { trackId, from, to, mode = "transcode", endsWithSource = false }, examined = 0) {
+    if (track.refusal) return { answer: { kind: "terminal", reason: track.refusal, trackId } };
     const packets = track.packets;
     const startAt = from - (track.type === "audio" && mode === "transcode" ? track.prerollSeconds : 0);
+    const needsIndex = { kind: "needs-index", trackId, from: startAt, to };
+    const covered = track.complete || track.coveredThrough >= to;
+    // Only a copied picture can be refused before the interval is covered.
+    if (!covered && !(track.type === "video" && mode === "copy")) return { answer: needsIndex };
     const selected = [];
     // Records in time order are searched: only one starting within the
     // longest duration before the interval can reach into it. Read in full,
@@ -228,15 +294,13 @@ export class PacketIndex {
       if (pts < to && (pts >= startAt ||
         ((mode === "transcode" || track.type === "audio") && pts + packets.durationAt(index) > startAt))) selected.push(index);
     };
-    if (ordered) for (let index = scanFrom; index < scanTo; index++) consider(index);
+    if (ordered || examined) for (let index = Math.max(scanFrom, examined - 1); index < scanTo; index++) consider(index);
     else packets.forEachInTimeRange(startAt, to, consider);
     if (selected.length === 0) {
-      if (track.type === "subtitle" && (track.complete || track.coveredThrough >= to)) {
-        return { kind: "result", trackId, ranges: [], packets: [], from, to, decodeFrom: from };
+      if (track.type === "subtitle") {
+        return { answer: { kind: "result", trackId, ranges: [], packets: [], from, to, decodeFrom: from }, lasting: mode !== "copy" };
       }
-      return track.complete
-        ? { kind: "terminal", reason: "track-has-no-packets-in-interval" }
-        : { kind: "needs-index", trackId, from: startAt, to };
+      return { answer: track.complete ? { kind: "terminal", reason: "track-has-no-packets-in-interval" } : needsIndex, examined: packets.length };
     }
     let first = selected[0];
     let last = selected[selected.length - 1];
@@ -248,17 +312,17 @@ export class PacketIndex {
     if (track.type === "video") {
       while (first >= 0 && (!packets.keyframeAt(first) || packets.ptsAt(first) > from)) first--;
       if (first < 0) return track.complete
-        ? { kind: "terminal", reason: "video-interval-has-no-decode-start" }
-        : { kind: "needs-index", trackId, from: startAt, to };
+        ? { answer: { kind: "terminal", reason: "video-interval-has-no-decode-start" } }
+        : { answer: needsIndex, lasting: true };
       let endsAtKeyframe = false;
       if (mode === "copy") endsAtKeyframe = packets.someAtTime(to, index => packets.keyframeAt(index));
       const reachesEnd = track.complete && (endsWithSource || to >= this.boundsOf(trackId).end);
       if (mode === "copy" && (packets.ptsAt(first) !== from || (!endsAtKeyframe && !reachesEnd))) {
         const bounds = track.complete ? this.boundsOf(trackId) : null;
-        return { kind: "terminal", reason: "video-copy-cut-is-not-a-keyframe",
+        return { answer: { kind: "terminal", reason: "video-copy-cut-is-not-a-keyframe",
           message: `copy of ${from}..${to}${endsWithSource ? " (the last piece)" : ""} begins at the keyframe of ` +
             `${packets.ptsAt(first)}, ${endsAtKeyframe ? "ends at a keyframe" : "ends at no keyframe"}; ` +
-            (bounds ? `the track ends at ${bounds.end}` : "the track is not indexed to its end yet") };
+            (bounds ? `the track ends at ${bounds.end}` : "the track is not indexed to its end yet") } };
       }
     }
     // A transcoder needs the first audio packet at or after the cut to flush
@@ -269,21 +333,8 @@ export class PacketIndex {
       const trailing = packets.firstAtOrAfter(to);
       if (trailing < packets.length) last = Math.max(last, trailing);
     }
-    if (!track.complete && track.coveredThrough < to) {
-      return { kind: "needs-index", trackId, from: startAt, to };
-    }
-    last = Math.min(last, packets.length - 1);
-    const input = packets.slice(first, last + 1);
-    return {
-      kind: "result",
-      trackId,
-      ranges: normalizeRanges([...track.codecRanges, ...input.flatMap(packet => packet.ranges)]),
-      decodeFrom: packets.ptsAt(first),
-      from,
-      to,
-      ...(track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
-      packets: input
-    };
+    if (!covered) return { answer: needsIndex };
+    return { answer: { kind: "result" }, lasting: mode !== "copy", first, last: Math.min(last, packets.length - 1) };
   }
 
   #track(id) {

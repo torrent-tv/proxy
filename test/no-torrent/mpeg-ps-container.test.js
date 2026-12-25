@@ -1,8 +1,9 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { MpegPsContainer, pesPayload } from "../../services/media/container/MpegPsContainer.js";
 import { mpegSectionCrc } from "../../services/media/container/MpegTsContainer.js";
 import { isUnavailable } from "../../services/media/container/unavailable.js";
+import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 
 function packet(id, payload) {
   const bytes = Buffer.alloc(6);
@@ -74,4 +75,49 @@ test("a video PES without a length ends at the next system packet rather than a 
   const container = new MpegPsContainer({ fileSize: bytes.length, portionBytes: 7,
     readRange: async (a, b) => bytes.subarray(a, b + 1) });
   assert.deepEqual((await container.readTracks()).map(track => track.codecId), ["mpeg2video", "mp3"]);
+});
+
+// torrent-tv/meta#582: the reading of an interval stops at the packet that covers it, and asking whether it has
+// builds no answer.
+
+/** The five bytes of a PES presentation time stamp of less than 32768 ticks. */
+const stamp = ticks => Buffer.from([0x21, 0, 1, ticks >> 7, ((ticks & 0x7f) << 1) | 1]);
+
+/** A program stream of twelve MPEG Layer II frames of 24 ms, one a PES packet. */
+function soundStream() {
+  const frame = Buffer.alloc(384);
+  frame.set([0xff, 0xfd, 0x84, 0x00]);
+  const packets = Array.from({ length: 12 }, (_, at) => packet(0xc0,
+    Buffer.concat([Buffer.from([0x80, 0x80, 5]), stamp(at * 2160), frame])));
+  return Buffer.concat([pack(), ...packets, Buffer.from([0, 0, 1, 0xb9])]);
+}
+
+function soundContainer() {
+  const bytes = soundStream();
+  return new MpegPsContainer({ fileSize: bytes.length, portionBytes: 4096,
+    readRange: async (a, b) => bytes.subarray(a, b + 1) });
+}
+
+/** Reads the soundtrack's first 119 ms. */
+const readSound = () => soundContainer().readPacketIndex({ from: 0, to: 0.119 });
+
+test("the reading of a program stream interval stops at the packet whose frame covers it", async () => {
+  assert.equal((await readSound()).frameCountOf(0xc0), 5);
+});
+
+test("asking whether a program stream has been read far enough builds no list of packets", async t => {
+  const lists = mock.method(PacketRecords.prototype, "slice");
+  t.after(() => lists.mock.restore());
+  await readSound();
+  assert.equal(lists.mock.callCount(), 0);
+});
+
+test("a program stream interval that asks for no sound and no picture reads no packet, and a later one for the sound does", async () => {
+  const container = soundContainer();
+  assert.equal((await container.readPacketIndex({ from: 0, to: 0.119, trackIds: [0xe0] })).frameCountOf(0xc0), 0);
+  assert.equal((await container.readPacketIndex({ from: 0, to: 0.119, trackIds: [0xc0] })).frameCountOf(0xc0), 5);
+});
+
+test("a program stream asked for no interval is read to its end", async () => {
+  assert.equal((await soundContainer().readPacketIndex()).frameCountOf(0xc0), 12);
 });

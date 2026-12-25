@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readAsfPackets, readAsfWindow } from "../../services/media/container/asf-packets.js";
 import { strictReader, isUnavailable } from "../../services/media/container/unavailable.js";
+import { assertProportional } from "./helpers/packet-growth.js";
 
 function uint(value, width) { const result = Buffer.alloc(width); result.writeUIntLE(value, 0, width); return result; }
 function packet({ stream = 1, number = 0, offset = 0, size = 4, pts = 0, data, compressed = false }) {
@@ -159,3 +160,88 @@ test("a window that reaches the end of an ASF file whose last audio record state
   assert.equal(input.kind, "result");
   assert.equal(input.sourceEndSeconds, 0.06 + 0.02);
 });
+
+// torrent-tv/meta#582: a packet that throws leaves what was assembled before it, and reading many fragments of one
+// object takes time in proportion to their number.
+
+/** One data packet of several payloads, each a whole or a fragment of a media object. */
+function packetOfPayloads(payloads) {
+  const bodies = payloads.map(({ stream, number = 0, offset = 0, size = 4, data }) => Buffer.concat([
+    Buffer.from([0x80 | stream, number]), uint(offset, 4), Buffer.from([8]), uint(size, 4), uint(0, 4),
+    uint(data.length, 2), data]));
+  const header = Buffer.concat([Buffer.from([0x82, 0, 0, 0x29, 0x5d, 0, 0]), uint(0, 4), uint(20, 2),
+    Buffer.from([0x80 | payloads.length])]);
+  const body = Buffer.concat(bodies);
+  header[5] = header.length + body.length;
+  return { bytes: Buffer.concat([header, body]) };
+}
+
+const threeStreams = () => [{ trackNumber: 1, type: "video" }, { trackNumber: 2, type: "audio" }, { trackNumber: 3, type: "audio" }];
+
+/**
+ * Two objects begun; a packet that completes one, begins two and adds to one; the rest. `bad` is the same file with
+ * the middle packet's last payload naming an undeclared stream, so every length is the same.
+ */
+function interruptedObjects(bad) {
+  const begin = packetOfPayloads([{ stream: 1, data: Buffer.from("ab") }, { stream: 2, data: Buffer.from("ef") }]);
+  const middle = packetOfPayloads([{ stream: 1, offset: 2, data: Buffer.from("cd") }, { stream: 3, data: Buffer.from("ij") },
+    { stream: 2, offset: 2, data: Buffer.from("g") }, { stream: bad ? 9 : 1, number: 1, data: Buffer.from("m") }]);
+  const end = packetOfPayloads([{ stream: 2, offset: 3, data: Buffer.from("h") }, { stream: 3, offset: 2, data: Buffer.from("kl") },
+    { stream: 1, number: 1, offset: 1, data: Buffer.from("nop") }]);
+  return file([begin, middle, end]);
+}
+
+const assembled = state => [...state.assembling].map(([id, object]) => [id, object.received, object.ranges.map(range => [...range])]);
+
+test("a packet that throws leaves every object being assembled as it was, in the same order, and no frame of its own", async () => {
+  const { bytes, info } = interruptedObjects(true);
+  const state = {};
+  const params = { info, state, fileSize: bytes.length, tracks: threeStreams(),
+    readRange: async (a, b) => bytes.subarray(a, b + 1) };
+  await assert.rejects(readAsfPackets(params), /names an undeclared stream/);
+  // The first payload's data: after the 50 bytes of the Data Object's header, 14 of the packet's and 17 of the payload's.
+  const firstAt = 50 + 14 + 17;
+  // The first packet: its 14 bytes of header and two payloads of 17 and 2.
+  assert.equal(state.at, 50 + 14 + 2 * 19);
+  assert.equal(state.packets, 1);
+  assert.deepEqual(assembled(state).map(([id, received]) => [id, received]), [[1, 2], [2, 2]]);
+  assert.deepEqual(assembled(state)[0][2], [[firstAt, firstAt + 1]]);
+  assert.equal(assembled(state)[1][2].length, 1);
+  assert.deepEqual([1, 2, 3].map(id => state.frames.get(id).length), [0, 0, 0]);
+});
+
+test("a reading that goes on after a packet that threw indexes what a reading that never threw does", async () => {
+  const broken = interruptedObjects(true), whole = interruptedObjects(false);
+  const state = {};
+  const reading = (bytes, info) => ({ info, tracks: threeStreams(), fileSize: bytes.length,
+    readRange: async (a, b) => bytes.subarray(a, b + 1) });
+  await assert.rejects(readAsfPackets({ ...reading(broken.bytes, broken.info), state }));
+  const resumed = await readAsfPackets({ ...reading(whole.bytes, whole.info), state });
+  const once = await readAsfPackets(reading(whole.bytes, whole.info));
+  for (const [id, frames] of [[1, 2], [2, 1], [3, 1]]) {
+    assert.equal(resumed.frameCountOf(id), frames, `track ${id}`);
+    assert.deepEqual(resumed.inputFor({ trackId: id, from: 0, to: 1 }).packets,
+      once.inputFor({ trackId: id, from: 0, to: 1 }).packets, `track ${id}`);
+  }
+});
+
+/** One object of `n` fragments of one byte, a fragment a packet, then a packet naming an undeclared stream. */
+function fragmentsThenBadPacket(n) {
+  const packets = Array.from({ length: n }, (_, offset) => packet({ size: n + 1, offset, data: Buffer.from("a") }));
+  packets.push(packet({ stream: 9, data: Buffer.from("a") }));
+  return file(packets);
+}
+
+test("one media object of n fragments is read, and restored after a packet that throws, in time proportional to n",
+  { timeout: 90_000 }, async () => {
+    await assertProportional(4000, {
+      build: fragmentsThenBadPacket,
+      work: async ({ bytes, info }, n) => {
+        const state = {};
+        await assert.rejects(readAsfPackets({ info, state, fileSize: bytes.length, tracks: [{ trackNumber: 1, type: "video" }],
+          readRange: async (a, b) => bytes.subarray(a, b + 1) }), /names an undeclared stream/);
+        assert.equal(state.assembling.get(1).ranges.length, n);
+        assert.equal(state.assembling.get(1).received, n);
+      }
+    });
+  });

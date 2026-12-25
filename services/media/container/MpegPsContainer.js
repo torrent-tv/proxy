@@ -7,7 +7,7 @@ import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { mpegSectionCrc } from "./MpegTsContainer.js";
 import { mpegVideoConfiguration } from "./mpeg-video-configuration.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
-import { ready } from "./mpeg-ts-packets.js";
+import { allReady, askedTracks } from "./mpeg-ts-packets.js";
 import { FPS_SOURCE } from "./picture-rate.js";
 
 const TYPES = new Map([[1, ["video", "mpeg1video"]], [2, ["video", "mpeg2video"]],
@@ -130,7 +130,8 @@ export class MpegPsContainer extends Container {
       this.#noteDuration(state.elementary.index, tracks);
       return state.elementary.index;
     }
-    if (interval && ready(state.elementary.index, tracks, interval)) return state.elementary.index;
+    const asked = interval && askedTracks(tracks, interval);
+    if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
     while (state.offset < this.fileSize) {
       if (!state.current) {
         const prefix = await this.readRange(state.offset, state.offset + 3);
@@ -187,7 +188,7 @@ export class MpegPsContainer extends Container {
       }
       state.offset = current.end;
       state.current = null;
-      if (interval && ready(state.elementary.index, tracks, interval)) return state.elementary.index;
+      if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
     }
     if (state.offset !== this.fileSize) throw new Error("MPEG-PS has bytes after its program end.");
     const index = state.elementary.complete();

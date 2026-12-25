@@ -1177,7 +1177,13 @@ function trackDefaults(moov, header) {
   }) : []);
 }
 
+/** The first declared track of each number. */
+function tracksByNumber(tracks) {
+  return new Map(tracks.toReversed().map(track => [track.trackNumber, track]));
+}
+
 function fragmentTracks({ moov, header }, tracks) {
+  const declared = tracksByNumber(tracks);
   const movie = childOf(moov, header, moov.length, "mvhd");
   const movieScale = movie && moov.readUInt32BE(movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12));
   const defaults = trackDefaults(moov, header);
@@ -1186,7 +1192,7 @@ function fragmentTracks({ moov, header }, tracks) {
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
     if (!tkhd || !mdia) throw new Error("MP4 fragment track declaration is absent.");
     const id = moov.readUInt32BE(tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12));
-    const track = tracks.find(track => track.trackNumber === id);
+    const track = declared.get(id);
     const mdhd = childOf(moov, mdia.dataOffset, mdia.end, "mdhd");
     const scale = mdhd && moov.readUInt32BE(mdhd.dataOffset + (moov[mdhd.dataOffset] === 1 ? 20 : 12));
     if (!track || !scale || !defaults.has(id)) throw new Error("MP4 fragment track settings are incomplete.");
@@ -1272,6 +1278,7 @@ const TEXT_FORMATS = new Set(["tx3g", "text", "wvtt"]);
  */
 function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, declaredTracks, packetMemory) {
   const index = new PacketIndex({ packetMemory });
+  const declared = tracksByNumber(declaredTracks);
   try {
   const movie = childOf(moov, header, moov.length, "mvhd");
   const movieScaleAt = movie ? movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12) : 0;
@@ -1281,7 +1288,7 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
     if (!tkhd || !mdia) throw new Error("MP4 track address is absent.");
     const id = moov.readUInt32BE(tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12));
-    const track = declaredTracks.find(one => one.trackNumber === id);
+    const track = declared.get(id);
     if (!track || (!["video", "audio"].includes(track.type) &&
       !(track.type === "subtitle" && track.isTextBased()))) continue;
     const mdhd = childOf(moov, mdia.dataOffset, mdia.end, "mdhd");

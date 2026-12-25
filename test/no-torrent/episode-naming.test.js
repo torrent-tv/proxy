@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readEpisodeMarker } from "../../services/torrent/episode-naming.js";
 import { TorrentContents } from "../../services/torrent/Contents.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 test("season and episode with the episode title after them", () => {
   assert.deepEqual(readEpisodeMarker({ name: "s01e02_Murder.in.the.Mews.avi", folders: ["Season_01"] }), {
@@ -128,4 +129,43 @@ test("two differently named shows are not one series", () => {
     contents("Drifters", ["[HorribleSubs] Drifters - 01 [1080p].mkv", "[Other] Drifters - 02 [720p].mkv"]).shape,
     "series"
   );
+});
+
+/** What a hint was before its ends were moved in character by character. */
+const hintByExpression = (text) => text.replace(/^[\s._\-–—]+|[\s._\-–—]+$/g, "").slice(0, 160);
+/** The class the expression names: `\s` in full, the dot, the underscore and three dashes. */
+const SEPARATORS = [" ", "\t", "\n", "\v", "\f", "\r", "\u00a0", "\u1680", "\u2000", "\u200a", "\u2028", "\u2029", "\u202f",
+  "\u205f", "\u3000", "\ufeff", ".", "_", "-", "–", "—"];
+
+test("separators are taken off both ends of a hint and kept inside it", () => {
+  const marker = readEpisodeMarker({ name: "__ Show — Spin-Off – _.S01E02. – Part.2.of-it ..mkv" });
+  assert.equal(marker.showHint, "Show — Spin-Off");
+  assert.equal(marker.titleHint, "of-it", "the part is taken out before the ends are trimmed");
+  const bare = readEpisodeMarker({ name: "-_.S01E02._-.mkv" });
+  assert.deepEqual([bare.showHint, bare.titleHint], ["", ""]);
+});
+
+test("a hint is trimmed as the expression before the scan trimmed it", () => {
+  // No `s`, `e`, `p` or digit, so that the one marker and no part is found. A Braille blank is not whitespace.
+  forGeneratedTexts(5821, [...SEPARATORS, "a", "я", "(", "]", "\u2800", "\u2010"], (text) => {
+    for (const [before, after] of [[text, "a"], ["a", text], [text, text]]) {
+      const marker = readEpisodeMarker({ name: `${before}.S01E01.${after}.mkv` });
+      assert.equal(marker.showHint, hintByExpression(`${before}.`), JSON.stringify(before));
+      assert.equal(marker.titleHint, hintByExpression(`.${after}`), JSON.stringify(after));
+    }
+  });
+});
+
+test("a hint is cut to 160 characters after its ends are trimmed", () => {
+  const marker = readEpisodeMarker({ name: `___${"a".repeat(161)}.S01E01.___${"b".repeat(161)}.mkv` });
+  assert.equal(marker.showHint, "a".repeat(160));
+  assert.equal(marker.titleHint, "b".repeat(160));
+});
+
+test("a name with a long run of separators inside its hints is read in linear time", () => {
+  assertLinear(1000, (size) => {
+    const run = "_".repeat(size);
+    const name = `a${run}b.S01E01.a${run}b.mkv`;
+    return () => readEpisodeMarker({ name });
+  });
 });

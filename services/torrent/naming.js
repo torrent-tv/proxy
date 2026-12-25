@@ -239,24 +239,40 @@ export function tokenizeName(baseName) {
  * @returns {string[]}
  */
 function splitTrailingFlags(token) {
-  let text = String(token ?? "").trim();
+  const text = String(token ?? "").trim();
+  // What is left before a flag is one line.
+  const lineBreak = text.search(/[\n\r\u2028\u2029]/);
   const flags = [];
+  let end = text.length;
   for (;;) {
+    // Read from the end, and cut once: matching the whole token again for every flag takes the square of its length.
+    let start = end;
+    while (start > 0 && /[A-Za-z]/.test(text[start - 1])) {
+      start -= 1;
+    }
     // Only a trailing FLAG is peeled. The token is otherwise left exactly as it
     // is, because a dash is also what BCP-47 puts between subtags: splitting
     // `pt-BR` here would destroy the region before anything could read it.
-    const match = /^(.*\S)[ -]+([A-Za-z]+)$/.exec(text);
-    if (!match) {
-      break;
-    }
-    const candidate = match[2].toLowerCase();
+    const flag = text.slice(start, end);
+    const candidate = flag.toLowerCase();
     if (!FORCED_FLAGS.has(candidate) && !HEARING_IMPAIRED_FLAGS.has(candidate) && !DEFAULT_FLAGS.has(candidate)) {
       break;
     }
-    flags.unshift(match[2]);
-    text = match[1];
+    if (text[start - 1] !== " " && text[start - 1] !== "-") {
+      break;
+    }
+    // At least one space or dash separates; a dash before it stays with what is left.
+    let rest = start - 1;
+    while (text[rest - 1] === " ") {
+      rest -= 1;
+    }
+    if (rest === 0 || /\s/.test(text[rest - 1]) || (lineBreak >= 0 && lineBreak < rest)) {
+      break;
+    }
+    flags.push(flag);
+    end = rest;
   }
-  return [text, ...flags].filter((word) => word.length > 0);
+  return [text.slice(0, end), ...flags.reverse()].filter((word) => word.length > 0);
 }
 
 /**
@@ -383,7 +399,7 @@ export function readSidecarName(baseName, videoBaseName = "") {
     if (!followsVideo) {
       break;
     }
-    leftovers.unshift(token.trim());
+    leftovers.push(token.trim());
   }
 
   if (sawHiToken) {
@@ -394,7 +410,8 @@ export function readSidecarName(baseName, videoBaseName = "") {
     }
   }
 
-  const title = leftovers.filter((part) => part.length > 0).join(" ").trim();
+  // Collected from the end of the name; a title reads from its start.
+  const title = leftovers.reverse().filter((part) => part.length > 0).join(" ").trim();
   reading.title = title.length > 0 ? title : null;
   return reading;
 }
@@ -463,19 +480,27 @@ export function stripExtension(name) {
 }
 
 /**
- * The bracketed groups of a name, in order.
+ * Bracketed groups of a name, in order: `[HorribleSubs] X [1080p]` → both.
+ *
+ * One pass: an expression searches for `]` again from every `[`, which takes the square of the length of a name.
  *
  * @param {string} text
  * @returns {string[]}
  */
-function bracketTokens(text) {
+export function bracketTokensOf(text) {
   const source = typeof text === "string" ? text : "";
   const tokens = [];
-  for (const match of source.matchAll(/\[([^\]]+)\]/g)) {
-    const token = match[1].trim();
+  let open = source.indexOf("[");
+  while (open >= 0) {
+    const close = source.indexOf("]", open + 1);
+    if (close < 0) {
+      break;
+    }
+    const token = source.slice(open + 1, close).trim();
     if (token.length > 0) {
       tokens.push(token);
     }
+    open = source.indexOf("[", close + 1);
   }
   return tokens;
 }
@@ -566,12 +591,12 @@ function titleOf(title) {
  */
 export function releaserFrom({ folders, fileName, videoName = "" }) {
   const shared = new Set(
-    bracketTokens(stripExtension(String(videoName ?? ""))).map((token) => token.toLowerCase())
+    bracketTokensOf(stripExtension(String(videoName ?? ""))).map((token) => token.toLowerCase())
   );
   const sources = [...(Array.isArray(folders) ? folders : [])].reverse();
   sources.push(stripExtension(String(fileName ?? "")));
   for (const source of sources) {
-    for (const token of bracketTokens(source)) {
+    for (const token of bracketTokensOf(source)) {
       if (shared.has(token.toLowerCase()) || isTechnicalToken(token)) {
         continue;
       }

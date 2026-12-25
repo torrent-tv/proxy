@@ -27,7 +27,9 @@
  * container declares and must stay free of torrent knowledge.
  */
 
-import { nameFollows, sidecarNaming } from "./naming.js";
+import { bracketTokensOf, nameFollows, sidecarNaming } from "./naming.js";
+
+export { bracketTokensOf };
 
 /**
  * Containers and elementary streams that can carry a soundtrack on their own.
@@ -226,24 +228,6 @@ export function splitTorrentPath(path, torrentName) {
   const segments = relative.split("/").filter((segment) => segment.length > 0);
   const name = segments.length > 0 ? segments[segments.length - 1] : "";
   return { folders: segments.slice(0, -1), name };
-}
-
-/**
- * Bracketed groups of a name, in order: `[HorribleSubs] X [1080p]` → both.
- *
- * @param {string} text
- * @returns {string[]}
- */
-export function bracketTokensOf(text) {
-  const source = typeof text === "string" ? text : "";
-  const tokens = [];
-  for (const match of source.matchAll(/\[([^\]]+)\]/g)) {
-    const token = match[1].trim();
-    if (token.length > 0) {
-      tokens.push(token);
-    }
-  }
-  return tokens;
 }
 
 /**

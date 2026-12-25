@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.108.78
+
+### Patch Changes
+
+- Unusual file names and subtitle text no longer delay playback, and tracker passkeys stay out of the log.
+
 ## 2.108.77
 
 ### Patch Changes

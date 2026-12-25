@@ -73,6 +73,24 @@ const MARKUP_BY_CODEC = new Map([
 /** How long a cue with no stated end is shown, when no cue follows it. */
 const OPEN_ENDED_CUE_SECONDS = 4;
 
+/**
+ * `text` without its groups from `open` to the next `close`. An `open` with no `close` after it stays. One pass: an
+ * expression searches for `close` again from every `open`, which takes the square of the length of a cue.
+ */
+function withoutGroups(text, open, close) {
+  let kept = "";
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf(open, from);
+    const end = start < 0 ? -1 : text.indexOf(close, start + 1);
+    if (end < 0) {
+      return kept + text.slice(from);
+    }
+    kept += text.slice(from, start);
+    from = end + 1;
+  }
+}
+
 export class TextSubtitleTrack extends SubtitleTrack {
   constructor(params) {
     super(params);
@@ -116,10 +134,9 @@ export class TextSubtitleTrack extends SubtitleTrack {
     if (TextSubtitleTrack.markupKindOf(codecId) !== MarkupKind.ASS) {
       return raw.trim();
     }
-    return raw
-      // An override group. Any brace content is a directive, never dialogue:
-      // drawing commands, karaoke timing, positioning, font changes.
-      .replace(/\{[^}]*\}/g, "")
+    // An override group. Any brace content is a directive, never dialogue:
+    // drawing commands, karaoke timing, positioning, font changes.
+    return withoutGroups(raw, "{", "}")
       // Both breaks reach a player as a break. ASS distinguishes them — `\N` is
       // always a break, `\n` only where the style does not wrap — and a WebVTT
       // cue has no way to express the difference, so it takes the break.
@@ -234,9 +251,7 @@ export class TextSubtitleTrack extends SubtitleTrack {
         spoken.push(line);
       }
     }
-    return spoken
-      .join("\n")
-      .replace(/<[^>]*>/g, "")
+    return withoutGroups(spoken.join("\n"), "<", ">")
       // A character reference stands for one character and never for a word, so a
       // space in its place keeps the neighbouring words apart and adds nothing.
       .replace(/&[a-z]+;|&#\d+;|&#x[0-9a-f]+;/gi, " ")

@@ -139,3 +139,20 @@ test("a narrow interval reads fewer timestamp entries than the reordered table c
     ordered.slice(selected[0], selected.at(-1) + 1));
   assert.ok(reads < records.length, `${reads} timestamp reads for ${records.length} records`);
 });
+
+test("an interval of records in time order is found without reading those before it", () => {
+  const records = new PacketRecords();
+  for (let at = 0; at < 12_000; at++) {
+    records.push({ pts: at / 24, duration: 1 / 24, keyframe: true, ranges: [[at, at]] });
+  }
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio" });
+  index.sharePackets(1, records);
+  index.complete(1);
+  let reads = 0;
+  const ptsAt = records.ptsAt.bind(records);
+  records.ptsAt = position => { reads++; return ptsAt(position); };
+  const before = 6000;
+  assert.equal(index.kindFor({ trackId: 1, from: before / 24, to: (before + 10) / 24, mode: "copy" }), "result");
+  assert.ok(reads < before, `${reads} timestamp reads, ${before} records before the interval`);
+});

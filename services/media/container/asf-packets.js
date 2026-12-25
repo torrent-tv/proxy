@@ -31,7 +31,8 @@ export async function readAsfPackets({ readRange, fileSize, tracks, info, firstP
   const declared = new Map(tracks.map(track => [track.trackNumber, track]));
   while (at < end && (!count || packets < count)) {
     if (isCurrent?.() === false) return null;
-    const previousObjects = new Map([...assembling].map(([id, object]) => [id, { ...object, ranges: [...object.ranges] }]));
+    // A packet changes an object being assembled only by adding fragments to it.
+    const previousObjects = [...assembling].map(([id, object]) => ({ id, object, fragments: object.ranges.length, received: object.received }));
     const previousLengths = new Map([...frames].map(([id, stream]) => [id, stream.length]));
     try {
     ({ next: at } = await readPacket({ readRange, at, end, info, declared, frames, assembling }));
@@ -46,7 +47,11 @@ export async function readAsfPackets({ readRange, fileSize, tracks, info, firstP
     }
     } catch (error) {
       assembling.clear();
-      for (const [id, object] of previousObjects) assembling.set(id, object);
+      for (const { id, object, fragments, received } of previousObjects) {
+        object.ranges.length = fragments;
+        object.received = received;
+        assembling.set(id, object);
+      }
       for (const [id, length] of previousLengths) frames.get(id).length = length;
       throw error;
     }

@@ -214,6 +214,14 @@ ends, which a cold start fetches as a piece of its own.
 Packet indexes retain physical
 ranges separately from presentation order and decode order.
 
+Reading packets takes work in proportion to what is read
+(`openspec/specs/packet-reading/spec.md`): where a file may state any number of
+tracks, one is found by a map from its number, a packet or fragment that throws
+restores only what it changed, and pictures and stamps that wait are held in a
+`Queue`. A reader that stops once an interval can be read asks
+`PacketIndex.kindFor` after each packet: the `kind` `inputFor` would answer, with
+no packets built.
+
 ## Download demand and encoder input
 
 1. `SourcePreparation` registers a selecting viewer before output preparation

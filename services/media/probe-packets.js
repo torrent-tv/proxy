@@ -17,7 +17,8 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     "-show_entries", entries, "-of", "compact=p=1:nk=0:escape=c", "-i", url];
   return new Promise((resolve, reject) => {
     const records = [];
-    let remainder = "", diagnostics = "", failure = null;
+    // The pieces of the line whose end has not come.
+    let openLine = [], diagnostics = "", failure = null;
     const child = spawnProcess(ffprobeBin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const aborted = () => { failure = signal.reason ?? new Error("Probe cancelled."); child.kill(); };
     signal?.addEventListener("abort", aborted, { once: true });
@@ -32,13 +33,15 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     };
     child.stdout.on("data", chunk => {
       if (failure) return;
-      remainder += chunk;
       try {
-        let newline;
-        while ((newline = remainder.indexOf("\n")) >= 0) {
-          accept(remainder.slice(0, newline));
-          remainder = remainder.slice(newline + 1);
+        let start = 0, newline;
+        while ((newline = chunk.indexOf("\n", start)) >= 0) {
+          openLine.push(chunk.slice(start, newline));
+          accept(openLine.join(""));
+          openLine = [];
+          start = newline + 1;
         }
+        if (start < chunk.length) openLine.push(chunk.slice(start));
       } catch (error) { failure = error; child.kill(); }
     });
     child.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
@@ -46,7 +49,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     child.once("close", code => {
       signal?.removeEventListener("abort", aborted);
       try {
-        if (!failure && remainder) accept(remainder);
+        if (!failure) accept(openLine.join(""));
         if (!failure && code === 0 && !diagnostics.trim()) onRecord({ kind: "scan-end" });
       }
       catch (error) { failure = error; }

@@ -28,6 +28,7 @@ const indexed = track => track.type === "video" || track.type === "audio" ||
 export class FfprobeContainer extends Container {
   #probe;
   #tracks;
+  #tracksByNumber;
   #info;
   #index;
   #records;
@@ -59,14 +60,14 @@ export class FfprobeContainer extends Container {
     if (this.#tracks) return this.#tracks;
     const records = await this.#read("streams");
     const counts = { video: 0, audio: 0, subtitle: 0 };
-    const tracks = [];
+    const tracks = [], byNumber = new Map();
     // What the probe states as each picture's and sound's `start_time`; a stream
     // that states none (`N/A`) has no entry, never 0.
     const trackStarts = [];
     for (const record of records) {
       if (record.kind !== "stream" || !Object.hasOwn(counts, record.codec_type)) continue;
       const stream = integer(record.index, "stream index");
-      if (tracks.some(track => track.trackNumber === stream + 1)) throw new Error("Duplicate ffprobe stream.");
+      if (byNumber.has(stream + 1)) throw new Error("Duplicate ffprobe stream.");
       const privateSize = record.extradata_size === undefined ? 0 : integer(record.extradata_size, "extradata size");
       const base = { trackNumber: stream + 1, declaredIndex: counts[record.codec_type]++, codecId: record.codec_name,
         language: record["tag:language"] ?? "", declaresLanguage: Object.hasOwn(record, "tag:language"),
@@ -103,6 +104,7 @@ export class FfprobeContainer extends Container {
         track = new Type({ ...base, ...(codecId ? { codecId } : {}), isForced: record["disposition:forced"] === "1" });
       }
       tracks.push(track);
+      byNumber.set(track.trackNumber, track);
       const startSeconds = number(record.start_time);
       if (startSeconds !== null && ["video", "audio"].includes(track.type)) {
         trackStarts.push({ trackNumber: track.trackNumber, type: track.type, startSeconds, source: "probe-stream" });
@@ -125,6 +127,7 @@ export class FfprobeContainer extends Container {
       startTimeSeconds, trackStarts,
       ...(pictureStart ? { startTimeSource: pictureStart.source } : {}) };
     this.#tracks = tracks;
+    this.#tracksByNumber = byNumber;
     return tracks;
   }
 
@@ -144,7 +147,7 @@ export class FfprobeContainer extends Container {
       }
       if (record.kind !== "packet") return;
       const streamId = integer(record.stream_index, "packet stream") + 1;
-      const track = tracks.find(track => track.trackNumber === streamId);
+      const track = this.#tracksByNumber.get(streamId);
       if (!track || !indexed(track)) return;
       const start = integer(record.pos, "packet address"), size = integer(record.size, "packet size");
       if (!size || !Number.isSafeInteger(start + size) || start + size > this.fileSize) throw new Error("Packet bytes are outside the source file.");
@@ -181,7 +184,7 @@ export class FfprobeContainer extends Container {
     while (this.#indexedRecords < this.#records.length) {
       const record = this.#records.at(this.#indexedRecords);
       const id = record.streamId;
-      const track = tracks.find(track => track.trackNumber === id);
+      const track = this.#tracksByNumber.get(id);
       const start = record.ranges[0][0], size = record.ranges[0][1] - start + 1;
       const { pts, dts, duration } = record;
       const ranges = this.#info.format.split(",").includes("flv")

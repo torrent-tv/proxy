@@ -399,7 +399,7 @@ export class AviContainer extends Container {
       .map(track => track.durationSeconds)
       .filter(seconds => seconds > 0);
     if (stated.length > 0) {
-      info.durationSeconds = Math.max(...stated);
+      info.durationSeconds = stated.reduce((longest, seconds) => Math.max(longest, seconds));
     } else {
       const { avih } = await this.#readHeaders();
       const microsecondsPerFrame = avih?.readUInt32LE(0) ?? 0;
@@ -551,9 +551,9 @@ export class AviContainer extends Container {
         const offset = at === first ? firstOffset : 0;
         if (bytes.length > offset) elementary.push(track.trackNumber, bytes.subarray(offset), stream.starts[at] + offset,
           at === first ? { pts: stream.times[first] } : {});
-        const input = elementary.index.inputFor({ trackId: track.trackNumber, from: interval.from, to: interval.to,
+        const kind = elementary.index.kindFor({ trackId: track.trackNumber, from: interval.from, to: interval.to,
           mode: interval.modes?.[track.trackNumber] ?? "transcode" });
-        if (input.kind === "result") {
+        if (kind === "result") {
           elementary.index.disposeAfterUse = true;
           return elementary.index;
         }
@@ -628,9 +628,10 @@ export class AviContainer extends Container {
   async #readUnindexed(interval) {
     const state = this.#scan;
     state.index.flushPending();
-    const ready = () => interval && state.tracks.filter(track => state.clocks.has(track.trackNumber) &&
-      (!interval.trackIds || interval.trackIds.includes(track.trackNumber))).every(track =>
-      state.index.inputFor({ trackId: track.trackNumber, from: interval.from, to: interval.to }).kind === "result");
+    const asked = interval && state.tracks.filter(track => state.clocks.has(track.trackNumber) &&
+      (!interval.trackIds || interval.trackIds.includes(track.trackNumber)));
+    const ready = () => asked?.every(track =>
+      state.index.kindFor({ trackId: track.trackNumber, from: interval.from, to: interval.to }) === "result");
     try {
       while (state.stack.length) {
         if (ready()) return state.index;

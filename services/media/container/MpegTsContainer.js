@@ -23,6 +23,9 @@ export class MpegTsContainer extends Container {
   #sections = new Map();
   #programs = new Map();
   #programTables = new Map();
+  /** How many programs have their table on each PID that carries one. */
+  #tablePids = new Map();
+  #programsWithoutTable = 0;
   #patSections = new Set();
   #lastPatSection = null;
   #tracks = null;
@@ -70,8 +73,7 @@ export class MpegTsContainer extends Container {
       this.#consumePacket(raw);
       this.#offset += width;
       const patComplete = this.#lastPatSection !== null && this.#patSections.size === this.#lastPatSection + 1;
-      if (!patComplete || this.#programs.size === 0 ||
-        [...this.#programs.keys()].some(program => !this.#programTables.has(program))) continue;
+      if (!patComplete || this.#programs.size === 0 || this.#programsWithoutTable > 0) continue;
       const streams = [...this.#programs.keys()].flatMap(program => this.#programTables.get(program));
       const counts = new Map();
       this.#tracks = streams.map(stream => {
@@ -175,7 +177,7 @@ export class MpegTsContainer extends Container {
     if (packet[0] !== 0x47) throw new Error("MPEG-TS packet lost synchronization.");
     if (packet[1] & 0x80) throw new Error("MPEG-TS packet declares a transport error.");
     const pid = ((packet[1] & 0x1f) << 8) | packet[2];
-    if (pid !== 0 && ![...this.#programs.values()].includes(pid)) return;
+    if (pid !== 0 && !this.#tablePids.has(pid)) return;
     const control = (packet[3] >> 4) & 3;
     if (control === 0) throw new Error("MPEG-TS adaptation control is invalid.");
     if (control === 2) return;
@@ -229,8 +231,19 @@ export class MpegTsContainer extends Container {
     this.#patSections.add(section[6]);
     for (let offset = 8; offset + 4 <= section.length - 4; offset += 4) {
       const program = section.readUInt16BE(offset);
-      if (program !== 0) this.#programs.set(program, section.readUInt16BE(offset + 2) & 0x1fff);
+      if (program !== 0) this.#placeProgram(program, section.readUInt16BE(offset + 2) & 0x1fff);
     }
+  }
+
+  /** The table of `program` is on `pid`, wherever an earlier association table put it. */
+  #placeProgram(program, pid) {
+    const previous = this.#programs.get(program);
+    if (previous === pid) return;
+    if (previous === undefined) this.#programsWithoutTable++;
+    else if (this.#tablePids.get(previous) === 1) this.#tablePids.delete(previous);
+    else this.#tablePids.set(previous, this.#tablePids.get(previous) - 1);
+    this.#programs.set(program, pid);
+    this.#tablePids.set(pid, (this.#tablePids.get(pid) ?? 0) + 1);
   }
 
   #readPmt(section) {
@@ -263,6 +276,7 @@ export class MpegTsContainer extends Container {
       streams.push({ pid, type, codecId, language, declaresLanguage: language.length > 0 });
       offset = end;
     }
+    if (!this.#programTables.has(program)) this.#programsWithoutTable--;
     this.#programTables.set(program, streams);
   }
 }

@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { ContainerFactory } from "../../services/media/container/ContainerFactory.js";
 import { ProbeRequests } from "../../services/media/ProbeRequests.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
+import { FfprobeContainer } from "../../services/media/container/FfprobeContainer.js";
+import { assertProportional } from "./helpers/packet-growth.js";
 
 test("retained demuxer facts and the final index share admitted memory without duplicate packets", async () => {
   let allowance = 0, held = 0, scans = 0;
@@ -151,3 +153,77 @@ test("a complete early interval is usable while later packet bytes are missing",
   assert.equal(early.inputFor({ trackId: 1, from: 0, to: 0.1 }).kind, "result");
   await assert.rejects(container.readPacketIndex({ from: 0, to: 0.2 }), error => error.name === "BytesUnavailable");
 });
+
+// torrent-tv/meta#582: a stream is found by its number, and doing so takes time in proportion to the streams and
+// packets the probe states.
+
+/** A container over a probe that declares `streams` and, when its packets are asked, states `packetsOf`. */
+function probed({ streams, packetsOf = [], fileSize = 1000 }) {
+  return new FfprobeContainer({ fileSize, readRange: async (a, b) => Buffer.alloc(b - a + 1),
+    probe: async (statement, onRecord) => {
+      if (statement === "streams") return { kind: "result", value: [...streams, { kind: "format", format_name: "other" }] };
+      onRecord({ kind: "scan-start" });
+      packetsOf.forEach(onRecord);
+      onRecord({ kind: "scan-end" });
+      return { kind: "result", value: [] };
+    } });
+}
+
+const streamOf = (index, type = "audio", codec = "aac") => ({ kind: "stream", index: String(index), codec_type: type, codec_name: codec });
+const packetOf = (stream, position) => ({ kind: "packet", stream_index: String(stream), pos: String(position), size: "1",
+  pts_time: String(position), dts_time: String(position), duration_time: "1", flags: "K_", data_hash: `SHA256:${"0".repeat(64)}` });
+
+test("a stream declared twice is refused before its own facts are read, and an attachment of its number is not one", async () => {
+  await assert.rejects(probed({ streams: [streamOf(0), streamOf(1), { ...streamOf(0, "video", "vp8"), extradata_size: "x" }] })
+    .readTracks(), { message: "Duplicate ffprobe stream." });
+  const tracks = await probed({ streams: [streamOf(0, "attachment"), streamOf(0), streamOf(1, "subtitle", "srt")] }).readTracks();
+  assert.deepEqual(tracks.map(track => [track.trackNumber, track.type]), [[1, "audio"], [2, "subtitle"]]);
+});
+
+test("packets are indexed for their own stream, and those of no indexed stream are left out", async () => {
+  const container = probed({ streams: [streamOf(5), streamOf(0, "subtitle", "dvd_subtitle"), streamOf(2)],
+    packetsOf: [packetOf(2, 10), packetOf(0, 11), packetOf(9, 12), packetOf(5, 13), packetOf(2, 14)] });
+  const index = await container.readPacketIndex();
+  assert.equal(index.frameCountOf(3), 2);
+  assert.equal(index.frameCountOf(6), 1);
+  assert.throws(() => index.frameCountOf(1), /Packet track 1 is not declared/);
+  assert.deepEqual(index.inputFor({ trackId: 3, from: 0, to: 20 }).ranges, [[10, 10], [14, 14]]);
+});
+
+const streamsOf = n => Array.from({ length: n }, (_, at) => streamOf(at));
+
+test("n probed streams are declared in time proportional to n", { timeout: 90_000 }, async () => {
+  await assertProportional(2000, {
+    build: streamsOf,
+    work: async (streams, n) => assert.equal((await probed({ streams }).readTracks()).length, n)
+  });
+});
+
+test("indexing packets reads each declared track's number a few times at most, not once for every packet",
+  async () => {
+    const count = 100;
+    const container = probed({ streams: streamsOf(count),
+      packetsOf: Array.from({ length: count }, (_, at) => packetOf(count - 1, at)), fileSize: count });
+    let reads = 0;
+    for (const track of await container.readTracks()) {
+      const number = track.trackNumber;
+      Object.defineProperty(track, "trackNumber", { get: () => { reads++; return number; } });
+    }
+    assert.equal((await container.readPacketIndex()).frameCountOf(count), count);
+    assert.ok(reads <= 8 * count, `${reads} reads of a track's number for ${count} tracks and ${count} packets`);
+  });
+
+test("n packets of a stream among n probed streams are indexed in time proportional to n",
+  { timeout: 90_000 }, async () => {
+    await assertProportional(700, {
+      // Four streams that are not indexed for each packet, then the soundtrack every packet is of.
+      build: n => ({ streams: [...Array.from({ length: 4 * n }, (_, at) => streamOf(at, "subtitle", "dvd_subtitle")), streamOf(4 * n)],
+        packetsOf: Array.from({ length: n }, (_, at) => packetOf(4 * n, at)), fileSize: n }),
+      prepare: async built => {
+        const container = probed(built);
+        await container.readTracks();
+        return container;
+      },
+      work: async (container, n) => assert.equal((await container.readPacketIndex()).frameCountOf(4 * n + 1), n)
+    });
+  });

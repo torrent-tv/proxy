@@ -1,8 +1,10 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
+import { ready } from "../../services/media/container/mpeg-ts-packets.js";
+import { assertProportional } from "./helpers/packet-growth.js";
 
 test("a final copied interval retains all video packets when the movie ends after the proven video end", () => {
   const index = new PacketIndex();
@@ -61,6 +63,14 @@ test("an empty subtitle interval is a fact only after its index covers that inte
   assert.equal(result.kind, "result");
   assert.deepEqual(result.ranges, []);
   assert.deepEqual(result.packets, []);
+});
+
+test("an empty subtitle interval asked for a copy is not a fact before its index covers it", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "subtitle" });
+  const request = { trackId: 1, from: 2, to: 4, mode: "copy" };
+  assert.equal(index.inputFor(request).kind, "needs-index");
+  assert.equal(index.kindFor(request), "needs-index");
 });
 
 test("a video segment includes its decode start, reordering and codec bytes without filling file gaps", () => {
@@ -184,3 +194,328 @@ test("a last piece is not taken as reaching the end before the track is indexed 
   assert.equal(early.reason, "video-copy-cut-is-not-a-keyframe");
   assert.match(early.message, /\(the last piece\).*the track is not indexed to its end yet/);
 });
+
+// torrent-tv/meta#582: the records held back for memory are counted without reading them all, and whether an interval
+// can be read is asked after every packet without building the answer.
+
+/** A memory owner that grants what is left of `allowance.bytes`. */
+const memoryOf = allowance => ({ reserve: bytes => {
+  if (bytes > allowance.bytes) return false;
+  allowance.bytes -= bytes;
+  return true;
+} });
+const addressed = (at, extra = {}) => ({ pts: at, duration: 1, keyframe: true, ranges: [[at * 10, at * 10 + 9]], ...extra });
+const DEPENDENCY = /must name an existing or current packet/;
+
+test("a decoder dependency counts its own track's records, written and held back, across a refused and a resumed drain", () => {
+  const allowance = { bytes: 0 };
+  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf(allowance) });
+  index.declareTrack(1, { type: "audio", codecId: "mp3" });
+  index.declareTrack(2, { type: "audio", codecId: "mp3" });
+  for (const [id, at] of [[1, 0], [2, 1], [1, 2], [2, 3], [1, 4]]) index.append(id, addressed(at));
+  // The first record of a table takes 8 KiB: track 1's table is written and track 2's is refused.
+  allowance.bytes = 8192;
+  assert.throws(() => index.flushPending(), IndexMemoryUnavailable);
+  assert.throws(() => index.append(1, addressed(5, { decodeFromIndex: 4 })), DEPENDENCY);
+  index.append(1, addressed(5, { decodeFromIndex: 3 }));
+  assert.throws(() => index.append(2, addressed(6, { decodeFromIndex: 3 })), DEPENDENCY);
+  index.append(2, addressed(6, { decodeFromIndex: 2 }));
+  index.append(1, addressed(7));
+  allowance.bytes = Infinity;
+  index.flushPending();
+  for (const [id, expected] of [[1, [0, 1, 2, 3, 4]], [2, [0, 1, 2]]]) {
+    index.complete(id);
+    const input = index.inputFor({ trackId: id, from: 0, to: 8, mode: "copy" });
+    assert.deepEqual(input.packets.map(packet => packet.decodeFromIndex), expected, `track ${id}`);
+  }
+});
+
+test("a record refused and not held back is not counted as a packet a decoder may depend on", () => {
+  const allowance = { bytes: 0 };
+  const index = new PacketIndex({ packetMemory: memoryOf(allowance) });
+  index.declareTrack(1, { type: "audio" });
+  assert.throws(() => index.append(1, addressed(0)), IndexMemoryUnavailable);
+  allowance.bytes = Infinity;
+  assert.throws(() => index.append(1, addressed(0, { decodeFromIndex: 1 })), DEPENDENCY);
+});
+
+test("disposing an index forgets the records it held back", () => {
+  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf({ bytes: 0 }) });
+  index.declareTrack(1, { type: "audio" });
+  index.append(1, addressed(0));
+  index.append(1, addressed(1));
+  index.dispose();
+  index.declareTrack(1, { type: "audio" });
+  assert.throws(() => index.append(1, addressed(0, { decodeFromIndex: 1 })), DEPENDENCY);
+});
+
+for (const [sound, declaration, packetAt] of [
+  ["that state their decoder dependency", { type: "audio" }, at => addressed(at, { decodeFromIndex: at })],
+  ["of MP3, whose dependency the index names", { type: "audio", codecId: "mp3" }, at => addressed(at)]
+]) {
+  test(`n appends ${sound} while memory is refused are counted in time proportional to n`, { timeout: 90_000 }, async () => {
+    await assertProportional(1500, {
+      build: n => Array.from({ length: n }, (_, at) => packetAt(at)),
+      work: packets => {
+        const index = new PacketIndex({ deferMemory: true, packetMemory: { reserve: () => false } });
+        index.declareTrack(1, declaration);
+        for (const packet of packets) index.append(1, packet);
+        assert.equal(index.allocatedBytes(), 0);
+      }
+    });
+  });
+}
+
+/** A generator of the same numbers on every run. */
+function numbers(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+/** What a question answers: the kind, or the error it throws. */
+function outcomeOf(ask) {
+  try { return ask(); }
+  catch (error) { return `${error.constructor.name}: ${error.message}`; }
+}
+
+/**
+ * Runs one generated life of an index of a video, a soundtrack and a subtitle track, calling `check` after every step
+ * with the index, the requests asked of it, the same ones again and again, the step and what it did.
+ *
+ * In every second life the tracks are covered from the start and their times go anywhere, so that a record can enter an
+ * asked interval late. One request is asked there after step upon step, now and then replaced by one of the same track
+ * for another interval or mode.
+ */
+function generatedIndexStates(seed, check) {
+  const random = numbers(seed);
+  const whole = count => Math.floor(random() * count);
+  const half = count => whole(count) / 2;
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video" });
+  index.declareTrack(2, { type: "audio", codecId: "aac", prerollSeconds: random() < 0.5 ? 0.5 : 0 });
+  index.declareTrack(3, { type: "subtitle" });
+  const clock = { 1: half(4), 2: half(4), 3: half(4) }, covered = { 1: 0, 2: 0, 3: 0 }, closed = new Set();
+  const wandering = seed % 2 === 0;
+  const keyframes = random() < 0.2 ? 0 : wandering ? 0.7 : 0.3;
+  const requests = Array.from({ length: 6 }, () => {
+    const from = half(12);
+    return { trackId: 1 + whole(3), from, to: from + 0.5 + half(8), ...(random() < 0.3 ? {} : { mode: random() < 0.5 ? "copy" : "transcode" }),
+      ...(random() < 0.2 ? { endsWithSource: true } : {}) };
+  });
+  if (wandering && random() < 0.5) requests[0].trackId = 1;
+  // A second request of one track, so that a remembered answer is asked for another interval and mode.
+  requests.push({ ...requests[0], from: requests[0].from + 1, to: requests[0].to + 1 },
+    { ...requests[0], mode: requests[0].mode === "copy" ? "transcode" : "copy" });
+  const alternatives = [requests[0], ...requests.slice(-2), { ...requests[0], from: Math.max(0, requests[0].from - 2) },
+    { ...requests[0], to: requests[0].to + 2 }];
+  let asked = requests[0];
+  if (wandering) for (const id of [1, 2, 3]) index.coverThrough(id, covered[id] = 40);
+  if (random() < 0.2) requests.push({ trackId: 1, from: 2, to: 2 }, { trackId: 9, from: 0, to: 1 }, { trackId: 1, from: 0, to: 1, mode: "other" });
+  for (let step = 0; step < 40; step++) {
+    const id = wandering && random() < 0.8 ? asked.trackId : 1 + whole(3), which = random();
+    let done = "nothing";
+    if (closed.has(id)) {
+      if (which < 0.05) index.refuse(id, "unreadable");
+    } else if (which < 0.65) {
+      // Times mostly advance, sometimes stay and now and then go back.
+      const pts = wandering ? half(24) : random() < 0.1 ? Math.max(0, clock[id] - half(5)) : clock[id];
+      index.append(id, { pts, duration: (1 + whole(2)) / 2, keyframe: id !== 1 || random() < keyframes,
+        ranges: [[step * 10, step * 10 + 9]] });
+      clock[id] += random() < 0.15 ? 0 : (1 + whole(2)) / 2;
+      done = "append";
+    } else if (id === 1 && which < (wandering ? 0.9 : 0.7)) {
+      index.extendLastPresentation(id, 0.5 + half(6));
+      done = "extend";
+    } else if (which < 0.93) {
+      covered[id] += half(5);
+      index.coverThrough(id, covered[id]);
+    } else if (which < 0.97) {
+      index.complete(id);
+      closed.add(id);
+    } else if (which < 0.975) {
+      index.refuse(id, "unreadable");
+      closed.add(id);
+    }
+    if (wandering && random() < 0.15) asked = alternatives[whole(alternatives.length)];
+    check(index, wandering ? [asked] : requests, step, done);
+  }
+}
+
+test("kindFor answers the kind inputFor answers, errors included, for generated index states in every mode",
+  () => {
+    const answered = {}, entered = { append: 0, extend: 0, nothing: 0 };
+    for (let seed = 1; seed <= 2000; seed++) {
+      const last = new Map();
+      generatedIndexStates(seed, (index, requests, step, done) => {
+        for (const request of requests) {
+          const kind = outcomeOf(() => index.kindFor(request));
+          const expected = outcomeOf(() => index.inputFor(request).kind);
+          assert.equal(kind, expected, `seed ${seed}, step ${step}: ${JSON.stringify(request)}`);
+          const key = `${request.mode ?? "unstated"} ${expected}`;
+          answered[key] = (answered[key] ?? 0) + 1;
+          if (requests.length === 1 && last.get(request) === "needs-index" && kind === "result") entered[done]++;
+          last.set(request, kind);
+        }
+      });
+    }
+    for (const mode of ["copy", "transcode", "unstated"]) for (const kind of ["result", "needs-index", "terminal"]) {
+      assert.ok(answered[`${mode} ${kind}`] > 100, `${mode} ${kind} was generated: ${answered[`${mode} ${kind}`]}`);
+    }
+    assert.ok(entered.append > 30 && entered.extend > 10,
+      `a covered interval got its first record by an append and by a longer presentation: ${JSON.stringify(entered)}`);
+  });
+
+/** A video with no keyframe, or with one at the start, indexed and covered through 6 s. */
+function videoCoveredToSix({ keyframe }) {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video" });
+  for (let at = 0; at < 6; at++) index.append(1, addressed(at, { keyframe: keyframe && at === 0 }));
+  index.coverThrough(1, 6);
+  return index;
+}
+
+test("a remembered answer of kindFor gives way to a refusal and to the end of the track", () => {
+  const request = { trackId: 1, from: 2, to: 4 };
+  const undecodable = videoCoveredToSix({ keyframe: false });
+  assert.equal(undecodable.kindFor(request), "needs-index");
+  assert.equal(undecodable.kindFor(request), "needs-index");
+  undecodable.complete(1);
+  assert.equal(undecodable.kindFor(request), "terminal");
+  const readable = videoCoveredToSix({ keyframe: true });
+  assert.equal(readable.kindFor(request), "result");
+  assert.equal(readable.kindFor(request), "result");
+  readable.refuse(1, "unreadable");
+  assert.equal(readable.kindFor(request), "terminal");
+});
+
+test("an interval no record falls inside needs the index until the track is complete, and is terminal then", () => {
+  const index = videoCoveredToSix({ keyframe: true });
+  index.coverThrough(1, 9);
+  const request = { trackId: 1, from: 7, to: 9 };
+  assert.equal(index.kindFor(request), "needs-index");
+  index.complete(1);
+  assert.equal(index.kindFor(request), "terminal");
+});
+
+test("kindFor answers terminal for a video copy that cannot be cut before the interval is covered", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video" });
+  index.append(1, addressed(0));
+  index.append(1, addressed(1, { keyframe: false }));
+  assert.equal(index.kindFor({ trackId: 1, from: 1, to: 2, mode: "copy" }), "terminal");
+  assert.equal(index.kindFor({ trackId: 1, from: 1, to: 2 }), "needs-index");
+});
+
+test("kindFor refuses as inputFor does while records are held back for memory", () => {
+  const allowance = { bytes: 0 };
+  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf(allowance) });
+  index.declareTrack(1, { type: "audio" });
+  index.append(1, addressed(0));
+  index.coverThrough(1, 1);
+  const request = { trackId: 1, from: 0, to: 1 };
+  assert.throws(() => index.kindFor(request), IndexMemoryUnavailable);
+  allowance.bytes = Infinity;
+  assert.equal(index.kindFor(request), "result");
+});
+
+const pictureAndSound = [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }];
+
+/** The rule before this change: stop when any asked track is terminal or every one has its interval. */
+function readyByRule(index, tracks, interval) {
+  const results = tracks.filter(track => ["audio", "video"].includes(track.type) &&
+    (!interval.trackIds || interval.trackIds.includes(track.trackNumber))).map(track =>
+    index.inputFor({ trackId: track.trackNumber, from: interval.from, to: interval.to }));
+  return results.some(result => result.kind === "terminal") || results.every(result => result.kind === "result");
+}
+
+test("the reading of an interval stops at the same generated index states as by the answers of inputFor", () => {
+  // A program table may state one number more than once.
+  const tracks = [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }, { type: "subtitle", trackNumber: 3 },
+    { type: "audio", trackNumber: 2 }, { type: "video", trackNumber: 1 }];
+  const answers = { true: 0, false: 0 };
+  for (let seed = 1; seed <= 600; seed++) {
+    generatedIndexStates(seed, (index, requests, step) => {
+      for (const { from, to, trackId } of requests.slice(0, 6)) {
+        for (const interval of [{ from, to }, { from, to, trackIds: [trackId] }, { from, to, trackIds: [trackId, 1, trackId] }]) {
+          const actual = ready(index, tracks, interval);
+          assert.equal(actual, readyByRule(index, tracks, interval), `seed ${seed}, step ${step}: ${JSON.stringify(interval)}`);
+          answers[actual]++;
+        }
+      }
+    });
+  }
+  assert.ok(answers.true > 1000 && answers.false > 1000, `both answers were generated: ${JSON.stringify(answers)}`);
+});
+
+test("an interval that asks for no video and no audio track is ready before any packet", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video" });
+  index.declareTrack(3, { type: "subtitle" });
+  const tracks = [{ type: "video", trackNumber: 1 }, { type: "subtitle", trackNumber: 3 }];
+  for (const trackIds of [[], [3], [3, 3], [9]]) assert.equal(ready(index, tracks, { from: 0, to: 1, trackIds }), true, `${trackIds}`);
+  assert.equal(ready(index, tracks, { from: 0, to: 1, trackIds: [3, 1] }), false);
+});
+
+test("asking whether to stop reading builds no list of packets", t => {
+  const index = videoCoveredToSix({ keyframe: true });
+  const lists = mock.method(PacketRecords.prototype, "slice");
+  t.after(() => lists.mock.restore());
+  assert.equal(ready(index, [pictureAndSound[0]], { from: 2, to: 4 }), true);
+  assert.equal(lists.mock.callCount(), 0);
+});
+
+/** A video and a soundtrack of which only the video gets packets, asked after each whether `interval` can be read. */
+function askedAfterEachPacket(n, { interval, packetAt, coveredAt }) {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video" });
+  index.declareTrack(2, { type: "audio" });
+  let stopped = 0;
+  for (let at = 0; at < n; at++) {
+    index.append(1, packetAt(at));
+    if (coveredAt) index.coverThrough(1, coveredAt(at));
+    if (ready(index, pictureAndSound, interval)) stopped++;
+  }
+  assert.equal(stopped, 0);
+}
+
+for (const [name, n, shape] of [
+  ["whose time stamps do not advance", 1000,
+    () => ({ interval: { from: 0, to: 10 }, packetAt: at => addressed(0, { keyframe: at === 0, ranges: [[at, at]] }) })],
+  ["with no keyframe, asked for an interval in its middle", 1500,
+    count => ({ interval: { from: count / 4, to: count / 2 }, packetAt: at => addressed(at, { keyframe: false }),
+      coveredAt: at => at + 1 })],
+  ["that is ready beside a soundtrack with no packet", 200,
+    count => ({ interval: { from: 0, to: count / 2 }, packetAt: at => addressed(at, { keyframe: at === 0 }),
+      coveredAt: at => at + 1 })]
+]) {
+  test(`n packets of a video ${name} are asked about in time proportional to n`, { timeout: 90_000 }, async () => {
+    await assertProportional(n, {
+      build: count => shape(count),
+      work: (built, count) => askedAfterEachPacket(count, built)
+    });
+  });
+}
+
+for (const [name, extended] of [["", false], [" while the presentation of its last picture grows", true]]) {
+  test(`n pictures on both sides of a covered interval, their times going back, are asked about in time proportional to n${name}`,
+    { timeout: 90_000 }, async () => {
+      await assertProportional(250, {
+        build: n => Array.from({ length: n }, (_, at) => addressed(at % 2 ? 0 : 50, { ranges: [[at, at]] })),
+        work: pictures => {
+          const index = new PacketIndex(), request = { trackId: 1, from: 10, to: 20 };
+          index.declareTrack(1, { type: "video" });
+          index.coverThrough(1, 40);
+          for (const picture of pictures) {
+            index.append(1, picture);
+            assert.equal(index.kindFor(request), "needs-index");
+            if (!extended) continue;
+            index.extendLastPresentation(1, 0.5);
+            assert.equal(index.kindFor(request), "needs-index");
+          }
+        }
+      });
+    });
+}

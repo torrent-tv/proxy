@@ -4,6 +4,7 @@ import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { isUnavailable } from "../../services/media/container/unavailable.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { box, fullBox, u32 } from "./helpers/mp4-file.js";
+import { assertProportional } from "./helpers/packet-growth.js";
 
 test("a declared MP4 table requests its complete memory instead of reparsing one block at a time", async () => {
   const { bytes } = fileOf({ uniformCount: 10000 });
@@ -85,3 +86,70 @@ test("MP4 packet index refuses inconsistent timing instead of inventing packets"
   const container = new Mp4Container({ readRange: async (a, b) => bytes.subarray(a, b + 1), fileSize: bytes.length });
   await assert.rejects(container.readPacketIndex(), /timing count differs/);
 });
+
+/** A soundtrack `trak` of one `hdlr` type, its sample table empty when `tables` is set. */
+function soundTrak(id, { handler = "soun", tables = false } = {}) {
+  const tkhd = fullBox("tkhd", Buffer.concat([u32(0, 0, id, 0, 0), Buffer.alloc(60)]));
+  const mdhd = fullBox("mdhd", Buffer.concat([u32(0, 0, 1000, 0), Buffer.alloc(4)]));
+  const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from(handler), Buffer.alloc(12)]));
+  const empty = type => fullBox(type, u32(0));
+  const stbl = tables ? [box("minf", box("stbl", fullBox("stsd", u32(0)), empty("stts"), empty("stsc"),
+    fullBox("stsz", u32(0, 0)), empty("stco")))] : [];
+  return box("trak", tkhd, box("mdia", mdhd, hdlr, ...stbl));
+}
+
+/** A whole file of the given `trak` boxes, fragmented with no fragment when `defaults` names track ids. */
+function movieOfTraks(traks, defaults = null) {
+  const mvex = defaults ? [box("mvex", Buffer.concat(defaults.map(id => fullBox("trex", u32(id, 1, 100, 2, 0)))))] : [];
+  const ftyp = box("ftyp", Buffer.from("isom"), u32(0), Buffer.from("isom"));
+  return Buffer.concat([ftyp, box("moov", Buffer.concat(traks), ...mvex)]);
+}
+
+const containerOf = bytes => new Mp4Container({ readRange: async (a, b) => bytes.subarray(a, b + 1), fileSize: bytes.length });
+
+const oneToN = n => Array.from({ length: n }, (_, place) => place + 1);
+
+for (const [shape, defaults] of [["a movie with sample tables", null], ["a fragmented movie", [1]]]) {
+  test(`two tracks of one number in ${shape} are refused as one declared twice`, async () => {
+    const bytes = movieOfTraks([soundTrak(1, { tables: true }), soundTrak(1, { tables: true })], defaults);
+    await assert.rejects(containerOf(bytes).readPacketIndex(), /Packet track 1 was already declared/);
+  });
+}
+
+test("a fragmented movie with a track that declares no picture, sound or text is refused as incomplete", async () => {
+  const bytes = movieOfTraks([soundTrak(1), soundTrak(2, { handler: "meta" })], [1, 2]);
+  await assert.rejects(containerOf(bytes).readPacketIndex(), /MP4 fragment track settings are incomplete/);
+});
+
+test("a movie with sample tables leaves out a track that declares no picture, sound or text", async () => {
+  const bytes = movieOfTraks([soundTrak(2, { handler: "meta", tables: true }), soundTrak(1, { tables: true })]);
+  const index = await containerOf(bytes).readPacketIndex();
+  assert.equal(index.frameCountOf(1), 0);
+  assert.throws(() => index.frameCountOf(2), /Packet track 2 is not declared/);
+});
+
+/** A container that has read its track table, the one thing the timed reading does not measure. */
+async function containerWithTracks(bytes) {
+  const container = containerOf(bytes);
+  await container.readTracks();
+  return container;
+}
+
+test("n tracks of a fragmented movie are matched to their declarations in time proportional to n",
+  { timeout: 90_000 }, async () => {
+    await assertProportional(4000, {
+      // Four bytes after the movie end the reading at the first thing after the tracks are matched.
+      build: n => containerWithTracks(Buffer.concat([movieOfTraks(oneToN(n).map(id => soundTrak(id)), oneToN(n)), Buffer.alloc(4)])),
+      work: container => assert.rejects(container.readPacketIndex(), /ends inside a fragment box header/)
+    });
+  });
+
+test("n tracks of a movie with sample tables are looked up among n declarations in time proportional to n",
+  { timeout: 90_000 }, async () => {
+    await assertProportional(2000, {
+      // `n` tracks that declare nothing, then `n` soundtracks of which the first has no sample table.
+      build: n => containerWithTracks(movieOfTraks([...oneToN(n).map(id => soundTrak(n + id, { handler: "meta" })),
+        ...oneToN(n).map(id => soundTrak(id))])),
+      work: container => assert.rejects(container.readPacketIndex(), /MP4 track sample table is absent/)
+    });
+  });

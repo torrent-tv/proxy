@@ -75,6 +75,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
       return Number.isFinite(held) ? Math.min(reach, held) : reach;
     } });
   const declared = recordedTracks(tracks, trackIds);
+  const declaredNumbers = new Set(tracks.map(track => track.trackNumber));
   if (!state.packets) {
     state.packets = new Map([...declared.keys()].map(id => [id, new PacketRecords(packetMemory)]));
     state.at ??= layout.firstClusterAt ?? layout.segmentEnd;
@@ -121,7 +122,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
           const track = header && declared.get(header.trackNumber);
           if (!header) throw new Error("Matroska block header is truncated.");
           if (!track) {
-            if (!tracks.some(track => track.trackNumber === header.trackNumber)) throw new Error("Matroska block names an undeclared media track.");
+            if (!declaredNumbers.has(header.trackNumber)) throw new Error("Matroska block names an undeclared media track.");
             cursor = child.end;
             state.cluster.cursor = cursor;
             continue;

@@ -32,12 +32,14 @@ const ID_SIMPLE_TAG = 0x67c8;
 const ID_TAG_NAME = 0x45a3;
 const ID_TAG_STRING = 0x4487;
 const ID_TAG_DEFAULT = 0x4484;
+const NESTING_TAGS = new Set([ID_SIMPLE_TAG]);
 
 const ID_EDITION_ENTRY = 0x45b9;
 const ID_CHAPTER_ATOM = 0xb6;
 const ID_CHAPTER_DISPLAY = 0x80;
 const ID_CHAP_STRING = 0x85;
 const ID_CHAPTER_FLAG_HIDDEN = 0x98;
+const NESTING_CHAPTERS = new Set([ID_EDITION_ENTRY, ID_CHAPTER_ATOM]);
 
 export const ID_ATTACHED_FILE = 0x61a7;
 export const ID_FILE_NAME = 0x466e;
@@ -50,6 +52,35 @@ const DEFAULT_TARGET_TYPE_VALUE = 50;
 const string = (buffer, element) => stripTrailingNuls(buffer.toString("utf8", element.dataOffset, element.dataOffset + element.size));
 
 /**
+ * The elements of a span and those inside them at any depth: an element, then
+ * what it holds, then the one after it. The open elements are kept in a list and
+ * not on the call stack, which a file could nest past its end.
+ *
+ * @param {Buffer} buffer
+ * @param {number} start
+ * @param {number} end
+ * @param {Set<number>} entered - The ids of the elements that are looked into.
+ * @returns {Generator<{ element: { id: number, dataOffset: number, size: number }, limit: number }>}
+ *   `limit` is one past the element's last byte within what holds it.
+ */
+function* nestedElements(buffer, start, end, entered) {
+  const open = [{ elements: iterateElements(buffer, start, end), end }];
+  while (open.length > 0) {
+    const holder = open.at(-1);
+    const { done, value: element } = holder.elements.next();
+    if (done) {
+      open.pop();
+      continue;
+    }
+    const limit = Math.min(holder.end, element.dataOffset + element.size);
+    yield { element, limit };
+    if (entered.has(element.id)) {
+      open.push({ elements: iterateElements(buffer, element.dataOffset, limit), end: limit });
+    }
+  }
+}
+
+/**
  * Every `SimpleTag` of one `Tag`, nested ones included, as name and value.
  *
  * @param {Buffer} buffer
@@ -58,9 +89,8 @@ const string = (buffer, element) => stripTrailingNuls(buffer.toString("utf8", el
  * @param {Array<{ name: string, value: string, isDefault: boolean }>} out
  */
 function simpleTags(buffer, start, end, out) {
-  for (const element of iterateElements(buffer, start, end)) {
+  for (const { element, limit } of nestedElements(buffer, start, end, NESTING_TAGS)) {
     if (element.id !== ID_SIMPLE_TAG) continue;
-    const limit = Math.min(end, element.dataOffset + element.size);
     let name = null;
     let value = null;
     let isDefault = true;
@@ -70,7 +100,6 @@ function simpleTags(buffer, start, end, out) {
       else if (field.id === ID_TAG_DEFAULT) isDefault = readUint(buffer, field.dataOffset, field.size) !== 0;
     }
     if (name && value !== null) out.push({ name, value, isDefault });
-    simpleTags(buffer, element.dataOffset, limit, out);
   }
 }
 
@@ -96,10 +125,8 @@ function tagsByLevel(data) {
       }
     }
     if (particular) continue;
-    const found = [];
-    simpleTags(data, tag.dataOffset, end, found);
     if (!levels.has(level)) levels.set(level, []);
-    levels.get(level).push(...found);
+    simpleTags(data, tag.dataOffset, end, levels.get(level));
   }
   return levels;
 }
@@ -261,29 +288,23 @@ export function workFromTags(data) {
  */
 export function chapterTitlesOf(data) {
   const titles = [];
-  const atoms = (start, end) => {
-    for (const element of iterateElements(data, start, end)) {
-      const limit = Math.min(end, element.dataOffset + element.size);
-      if (element.id === ID_EDITION_ENTRY) atoms(element.dataOffset, limit);
-      if (element.id !== ID_CHAPTER_ATOM) continue;
-      let hidden = false;
-      let title = null;
-      for (const field of iterateElements(data, element.dataOffset, limit)) {
-        if (field.id === ID_CHAPTER_FLAG_HIDDEN) hidden = readUint(data, field.dataOffset, field.size) !== 0;
-        if (field.id === ID_CHAPTER_DISPLAY && title === null) {
-          for (const display of iterateElements(data, field.dataOffset, Math.min(limit, field.dataOffset + field.size))) {
-            if (display.id === ID_CHAP_STRING) {
-              title = string(data, display);
-              break;
-            }
+  for (const { element, limit } of nestedElements(data, 0, data.length, NESTING_CHAPTERS)) {
+    if (element.id !== ID_CHAPTER_ATOM) continue;
+    let hidden = false;
+    let title = null;
+    for (const field of iterateElements(data, element.dataOffset, limit)) {
+      if (field.id === ID_CHAPTER_FLAG_HIDDEN) hidden = readUint(data, field.dataOffset, field.size) !== 0;
+      if (field.id === ID_CHAPTER_DISPLAY && title === null) {
+        for (const display of iterateElements(data, field.dataOffset, Math.min(limit, field.dataOffset + field.size))) {
+          if (display.id === ID_CHAP_STRING) {
+            title = string(data, display);
+            break;
           }
         }
       }
-      if (!hidden && title) titles.push(title);
-      atoms(element.dataOffset, limit);
     }
-  };
-  atoms(0, data.length);
+    if (!hidden && title) titles.push(title);
+  }
   return titles;
 }
 

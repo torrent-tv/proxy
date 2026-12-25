@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.1
+
+### Patch Changes
+
+- The proxy's log now more often says how long the first pieces of picture and sound can take, because it no longer waits for observations of work that cannot delay them.
+
 ## 2.111.0
 
 ### Minor Changes

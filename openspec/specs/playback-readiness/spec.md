@@ -242,11 +242,23 @@ a window.
 
 The forecast SHALL name the services the completion rests on: the processing of
 every fragment the page takes from its queue up to and including the last first
-required fragment, by the queue's own order, and every other service that begins
-before the last of those fragments enters the page, which can be one ahead in
-the queue that is still on the link. A transfer behind the last first required
-fragment in the queue, and a service that begins at or after that entry, SHALL
-NOT be named. For each joint
+required fragment, by the queue's own order; the link's delivery, when a transfer
+with bits to send starts before the last of those fragments enters the page,
+which can be one ahead in the queue that is still on the link; and every encoder
+interval, run opening, input copy and download that begins before the link's
+last choice. The link's last choice SHALL be the latest moment at which a job
+became eligible, among the jobs the link had chosen when the last first required
+fragment entered the page. A planned arrival SHALL be named when, before that
+moment, the schedule first asks whether bytes that wait for it are here: a chain
+comes to the piece they are for, or, later than the snapshot, a new run looks at
+that piece for its stretch or a run fed packet by packet looks at it as its next.
+Bytes SHALL count as waiting for a plan also when they queue behind the planned
+bytes of an earlier piece. A transfer behind the last first required
+fragment in the queue, and a service that begins at or after the moment that
+bounds it, SHALL NOT be named. A change of the speed of a service that is not
+named, or of the time of a plan that is not named, SHALL NOT change the
+completion. An immediate completion SHALL name no service, and one that never
+comes SHALL name everything the schedule put to work. For each joint
 window of those services the same forecast function SHALL run on the same input
 with the rates of that window's observations, read by the owners' own
 summaries. It SHALL stop once the transfers and the page's queue are scheduled
@@ -313,6 +325,7 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
   0.21 s (0.1 s on the link, 0.01 s and 0.1 s in the page) and 0.27 s (0.05 s,
   0.02 s and 0.2 s), and without a link observation there is no point and
   `delivery` is named, reason `no-matching-sample`
+- **AND** no `encoding` is among the services
 
 #### Scenario: Two fragments enter the page at the same moment
 - **GIVEN** `video` #0 (1,000,000 bytes, required) and `audio` #1 (100,000 bytes,
@@ -329,11 +342,16 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
 - **GIVEN** the worked example with two `audio` pieces, the page holding `audio`
   from 0 to 4 s, and in both windows `video` 2x, link 4 Mbit/s, 1,000 ms of
   processing for a `video` fragment and 10 ms for an `audio` fragment
-- **WHEN** `audio` runs at 0.9x and so ends at 4.44 s, after `video` #0 entered the
-  page at 4 s
+- **WHEN** `audio` runs at 0.9x and so ends at 4.44 s, after `video` #0, made and
+  chosen by the link at 2 s, entered the page at 4 s
 - **THEN** the intrinsic price of `video` is not named, and both completions are
   4 s + 1,000,000 bytes at 1,010 ms / 1,100,000 bytes = 4.918 s
-- **AND WHEN** `audio` runs at 1.25x and so ends at 3.2 s
+- **AND WHEN** `audio` runs at 1.25x and so ends at 3.2 s, while `video` #0 is on
+  the link
+- **THEN** the same holds
+- **AND WHEN** `audio` runs at 2x and so ends at 2 s, at the choice itself
+- **THEN** the same holds
+- **AND WHEN** `audio` runs at 2.1x and so ends at 1.905 s
 - **THEN** there is no point and the intrinsic price of `video` is named
 
 #### Scenario: An opening that ends while its run waits for bytes
@@ -341,7 +359,69 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
   arrive at 2 s
 - **WHEN** the shared resources are scheduled
 - **THEN** the opening is noted at 2 s, when the run came to it, and is named when
-  the last first required fragment enters the page later than that
+  the link's last choice is later than that
+
+#### Scenario: Everything first required is made while other work runs
+- **GIVEN** the worked example with both first pieces made and nothing of them
+  received, both live runs making later pieces at their price outside the
+  measured running set; in one window link 4 Mbit/s and page 1e-7 s per byte, in
+  the other 8 Mbit/s and 2e-7 s per byte
+- **WHEN** the support is asked for
+- **THEN** only `delivery` and the page processing of both tracks are named, the
+  support is 2.21 s and 1.22 s with probability 1/2 each, and the point is 1.22 s
+
+#### Scenario: A made fragment waits for its init
+- **GIVEN** the worked example with link 4 Mbit/s, page 1e-7 s per byte, `video`
+  #0 made and wholly received, its init of 100,000 bytes ready at 3 s, and the
+  page holding `audio` from 0 to 4 s
+- **WHEN** `audio` runs at 2x
+- **THEN** the completion is 3.3 s and `encoding` of `audio` is named
+- **AND WHEN** `audio` #1 takes 2.9 s to make, so that it is on the link when the
+  init is ready
+- **THEN** the completion is 3.4 s and `encoding` of `audio` is named
+
+#### Scenario: A plan that could come early is named
+- **GIVEN** the worked example with link 4 Mbit/s and page 1e-7 s per byte, both
+  encoders served by a price of 0.5 machine seconds per film second, the page
+  holding `audio` from 0 to 4 s, and `audio` #1 waiting for bytes planned at 10 s
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.1 s and `planned-arrival` is named
+- **AND WHEN** the same bytes are planned at 1 s
+- **THEN** the completion is 5.1 s
+
+#### Scenario: A download that queues behind a plan
+- **GIVEN** the same with the page holding `audio` from 0 to 8 s, `video` #1
+  waiting for 1,000,000 bytes planned at 10 s and 1,000,000 bytes at the measured
+  rate of 10,000,000 bytes per second, and `audio` #2 for 1,000,000 bytes of the
+  same source at that rate
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.1 s and `planned-arrival` is named
+- **AND WHEN** the planned bytes are planned at 0.5 s
+- **THEN** the completion is 5.4 s
+
+#### Scenario: A plan that a new run's stretch asks for
+- **GIVEN** the run of the design, section 3.7, admitted at 1 s for a piece whose
+  bytes come then, the next piece's bytes planned at 50 s
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.11 s and `planned-arrival` is named
+- **AND WHEN** the next piece's bytes are planned at 0.9 s
+- **THEN** the stretch takes both pieces and the completion is 5.11 s
+
+#### Scenario: A plan first asked for at the link's last choice
+- **GIVEN** the worked example with link 4 Mbit/s and page 1e-7 s per byte,
+  `video` 2x, the page holding `audio` to the end, and `video` #1 waiting for
+  bytes planned at 10 s
+- **WHEN** the forecast runs
+- **THEN** `video` #0 is made at 2 s, when its run first comes to `video` #1, the
+  completion is 4.1 s and `planned-arrival` is not named
+- **AND WHEN** the bytes are planned at 0.5 s
+- **THEN** the same holds
+
+#### Scenario: What is not named does not move the completion
+- **GIVEN** any input with a positive completion
+- **WHEN** a service that is not named, or all of them at once, runs faster or
+  slower, or an unnamed plan comes earlier or later
+- **THEN** the completion is the same
 
 ### Requirement: The point follows the support and its uncertainty comes from it alone
 
@@ -411,8 +491,8 @@ named.
 
 #### Scenario: Only one scenario needs an unobserved service
 - **GIVEN** two joint windows, and rates in the older one at which one track's
-  last piece is made before the completion, which the forecast's own rates and
-  the newer window's do not
+  last piece is made before the link's last choice, which the forecast's own
+  rates and the newer window's do not give
 - **WHEN** the support is asked for
 - **THEN** there is no point, and the intrinsic price is named with the older
   window

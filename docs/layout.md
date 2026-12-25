@@ -248,6 +248,6 @@ server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of
   shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges, no
   imports of its own) is the one `utils/` file that `torrent/demand/`,
   `media/container/` and `media/tracks/` may import (`biome.json`).
-- `scripts/` — `check-tests-start-no-torrent.mjs` and build helpers;
+- `scripts/` — `check.sh`, `commit-msg.sh` and build helpers;
   `assets/calibration/` — encode calibration samples.
 - `openspec/` — specifications and changes of this repository.

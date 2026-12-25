@@ -41,7 +41,7 @@ says so in its comment. Every test file runs under `refuse-torrent.cjs`.
 ### Test plan
 
 Command for one file (the whole of `npm test` is not run for this change; the owner's rule allows only
-the files of the change, and `scripts/check.sh:46` gives 900 s as the limit of the whole suite):
+the files of the change, and `scripts/check.sh:20` gives 900 s as the limit of the whole suite):
 `timeout 900 node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<file>`.
 Lint: `npx biome lint <files>`. The exit command of the repository is `npm test` (lint plus every
 `no-torrent` test); the implementer runs it after the code commit.
@@ -224,7 +224,7 @@ Stage A
 - [x] 2.4 `docs/container-architecture.md:44-46` (the MP4 sentence and the table, naming only the
   containers that state the table at this commit; the edit-list limit of design "MP4" item 3),
   `docs/logs.md` (the line, its `earlier-rule` source); `.changeset/fix-ttv-502-track-start-record.md`,
-  a plain description, simple and as short as possible (`scripts/check.sh` `changeset-format`).
+  a plain description, simple and as short as possible.
 
 Stage B (one commit each, each with its docs sentence, adding its container to the docs' list of
 containers that state the table, and its own changeset)

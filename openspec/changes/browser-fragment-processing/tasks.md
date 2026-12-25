@@ -114,7 +114,7 @@ the existing fakes of `ViewerRequests` tests.
    5. Torrent startup: not touched. Every test is plain values or the existing
       `managerWithOwnStore` wiring with `getSourceStats` given; no test reaches
       `TorrentPool`, WebTorrent or the worker
-      (`node scripts/check-tests-start-no-torrent.mjs` passes on these files).
+      (the hook of the agents (`bots/claude-hook.mjs` in `meta`) accepts these files).
 
 ### 2. Types and levels
 

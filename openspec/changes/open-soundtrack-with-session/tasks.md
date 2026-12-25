@@ -127,7 +127,7 @@ the bounded header read are high risk: every case of part 3. The two log-only ch
 reason, `waits:` line) are low risk beyond their own text, but each line is a field signal, so each
 has its positive case, its "not repeated" case and its absence case. Nothing here touches torrent
 startup; no test constructs a torrent client, the torrent thread or the proxy entry point
-(`node scripts/check-tests-start-no-torrent.mjs` passes).
+(the hook of the agents (`bots/claude-hook.mjs` in `meta`) accepts it).
 
 ### 2. Types and levels
 

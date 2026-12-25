@@ -14,8 +14,8 @@
 // one without the class. The packages that run a DHT node, a tracker client or
 // local peer discovery on their own are refused at import: no check has a reason to load them.
 //
-// scripts/check-tests-start-no-torrent.mjs is the other half: it reads the checks before they
-// run and names the line that would have tried.
+// The hook of the agents in meta (bots/claude-hook.mjs) is the other half: it reads the tests
+// before they are written or run and names the line that would have tried.
 const { registerHooks } = require("node:module");
 
 const REFUSAL = "a check in test/no-torrent/ tried to start a real torrent";

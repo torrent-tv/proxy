@@ -282,7 +282,7 @@ All tests are `node:test` in `test/no-torrent/`, run under the refusing guard. O
 node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torrent/<name>.test.js
 ```
 
-Torrent check (static, before any run): `node scripts/check-tests-start-no-torrent.mjs`.
+Torrent check (static, before any run): the hook of the agents (`bots/claude-hook.mjs` in `meta`) reads each test before it is written or run.
 No test constructs a torrent pool, worker or client; `EncodeRuns` is built by the manager
 helper with fakes for resolution and reads and an encoder path that names no program
 (`speed-reading-scope.test.js`).

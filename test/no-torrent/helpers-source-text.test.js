@@ -3,7 +3,7 @@
  * static check reads the proxy's own source.
  *
  * Eight checks each carried a reader, three their own directory walker, and
- * only `scripts/check-tests-start-no-torrent.mjs` took comments out, so a rule
+ * only the check of that time took comments out, so a rule
  * that something must not appear was tripped by a comment explaining why. A
  * check that asks "is this still called" asks `codeOf`: comments gone, strings
  * kept, because a string is code and a `//` inside one is not a comment.

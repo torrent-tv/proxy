@@ -254,8 +254,8 @@ Not covered, and why:
    `{ todo: '<AC id>' }`, each shown to fail for its AC's reason; mutation
    tests on the new and changed tests only. Commit
    `test(calibration): keep calibration records between starts, AC-1 to AC-9 AC-L #ttv-524`
-   (the subject starts with a lower-case word, as `.githooks/commit-msg` and
-   commitlint `subject-case` require).
+   (the subject starts with a lower-case word, as the commit-message rule of the
+   rulesets of the repository and `scripts/commit-msg.sh` (App commits) require).
 4. [ ] Implementer, worktree from the test commit, one commit
    `feat(calibration): keep calibration records between starts #ttv-524`:
    1. `fingerprint.js`: `machine`, `platform`, the per-part view of a section's

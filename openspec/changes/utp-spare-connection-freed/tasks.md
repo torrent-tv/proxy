@@ -23,7 +23,7 @@ Written by the test writer. Test file: `test/no-torrent/utp-spare-connection.tes
   read instead); accepting a real incoming connection (needs a second peer on the loopback; the free path of an
   *used* spare is the module's earlier behaviour and unchanged).
 - Torrent safety: the test imports only `utp-native` and `node:dgram`, constructs no WebTorrent, DHT or tracker, and
-  no socket leaves 127.0.0.1; `scripts/check-tests-start-no-torrent.mjs` and `refuse-torrent.cjs` stay in force.
+  no socket leaves 127.0.0.1; the hook of the agents (`bots/claude-hook.mjs` in `meta`) and `refuse-torrent.cjs` stay in force.
 
 ### 2.2 Level and commands
 

@@ -4,8 +4,10 @@
  *
  * The forecast names the services the completion of the first required
  * fragments rests on: the page's processing of what its queue holds up to the
- * last of them, and every other service that begins before the latest of those
- * fragments enters the page. A page report is a cut
+ * last of them, the link's delivery before the latest of those fragments enters
+ * the page, and every other service that begins before the link's last choice up
+ * to the last of them (a planned arrival begins when it is first asked for). A
+ * page report is a cut
  * of both histories: what finished on the page before it was sent and what
  * finished on the proxy before it was received lie on one side, so the two
  * clocks are never compared. A joint window is the shortest run of intervals

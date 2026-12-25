@@ -83,13 +83,16 @@ function assertAcyclic(jobs, requires) {
  * A transfer enters the page when its completion becomes known to it: at its
  * delivery, or at the later completion of what it waits for. That is its
  * `enteredPageAt`, and `pageOrder` its place in the page's queue, which decides
- * between transfers that enter at the same moment.
+ * between transfers that enter at the same moment. Its `decidedAt` is the latest
+ * eligibility among the jobs the link had chosen, its own included, when it
+ * entered the page: what becomes ready after that moment changes none of those
+ * choices.
  *
  * @param {LinkJob[]} jobs
  * @param {{ finish: (bits: number, startAt: number) => number }} link
  * @returns {{ transfers: Array<LinkJob & { startAt: number, deliveryAt: number, completionAt: number,
- *   enteredPageAt: number, pageOrder: number }>, pageFreeAt: number }} The schedule in service order, and when the page has processed the last
- *   measured fragment (0 when there is none).
+ *   enteredPageAt: number, pageOrder: number, decidedAt: number }>, pageFreeAt: number }} The schedule in service
+ *   order, and when the page has processed the last measured fragment (0 when there is none).
  */
 export function scheduleLink(jobs, link) {
   const byId = new Map();
@@ -118,6 +121,7 @@ export function scheduleLink(jobs, link) {
   let linkFreeAt = 0;
   let pageFreeAt = 0;
   let pageOrder = 0;
+  let decidedAt = 0;
   // A scheduled job completes once everything its completion waits for has: in the order they become known.
   const complete = () => {
     for (let progressed = true; progressed;) {
@@ -128,6 +132,7 @@ export function scheduleLink(jobs, link) {
         const readyAt = Math.max(transfer.deliveryAt, ...waits.map(id => completion.get(id)));
         transfer.enteredPageAt = readyAt;
         transfer.pageOrder = pageOrder++;
+        transfer.decidedAt = decidedAt;
         transfer.completionAt = transfer.measured ? Math.max(readyAt, pageFreeAt) + transfer.browserSeconds : readyAt;
         if (transfer.measured) pageFreeAt = transfer.completionAt;
         completion.set(transfer.id, transfer.completionAt);
@@ -155,6 +160,7 @@ export function scheduleLink(jobs, link) {
     }
     if (!selected) throw new Error("link schedule: no job can start");
     const eligibleAt = selectedKey[1];
+    decidedAt = Math.max(decidedAt, eligibleAt);
     // Bytes that have all arrived are no link work: such a job is delivered when it is eligible.
     const startAt = selected.sizeBits > 0 ? Math.max(linkFreeAt, eligibleAt) : eligibleAt;
     const deliveryAt = selected.sizeBits > 0 ? link.finish(selected.sizeBits, startAt) : eligibleAt;

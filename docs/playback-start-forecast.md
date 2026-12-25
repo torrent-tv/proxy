@@ -476,27 +476,45 @@ estimate.
 
 The schedule never looks ahead, and the page processes one fragment at a time in
 the order of its queue. The moment is the end of the processing of the last
-first required fragment in that queue. A fragment behind it cannot change the
-moment, and neither can anything the link, the encoders, the copies or the
-torrent begin at or after the ENTRY, the latest moment at which that fragment or
-one ahead of it in the queue enters the page. A fragment ahead can enter after
-that last required one, when the latter has no bits left to send and the one
-ahead, released earlier, is still on the link. When the processing of everything
-ahead is measured, the moment is later than the ENTRY; an unmeasured fragment
-ahead is charged nothing, so the ENTRY can then be the later of the two, and
-that fragment leaves the answer unsupported anyway. The forecast names the
-services that are left (`firstRequiredServices`):
+first required fragment in that queue; a fragment behind it cannot change it.
+Two other moments bound the rest:
+
+- the ENTRY, the latest moment at which that fragment or one ahead of it in the
+  queue enters the page. A fragment ahead can enter after that last required
+  one, when the latter has no bits left to send and the one ahead, released
+  earlier, is still on the link. When the processing of everything ahead is
+  measured, the moment is later than the ENTRY; an unmeasured fragment ahead is
+  charged nothing, so the ENTRY can then be the later of the two, and that
+  fragment leaves the answer unsupported anyway;
+- the LAST CHOICE (`decidedAt`), the latest moment at which a job became
+  eligible, among the jobs the link had chosen when the last first required
+  fragment entered the page. The link chooses among eligible jobs and never
+  interrupts a transfer. What an encoder, a copy, an opening or a download
+  begins at or after the last choice is ready later still, however fast it is,
+  so it cannot get in front of that fragment. Only the link and the page can
+  then change the moment.
+
+A planned arrival has no beginning, only a planned time, and bytes can come
+earlier. It counts from the moment the schedule first ASKS for them: a chain
+comes to the piece they are for; or, after the snapshot, a new run looks at the
+piece for its stretch, or a run fed packet by packet looks at it as its next.
+Downloads queue behind each other, so a piece whose bytes come after the
+snapshot also waits for the plans of the pieces before it. The forecast names
+the services that are left (`firstRequiredServices`):
 
 | Service | Resource | Named when | Observation |
 |---|---|---|---|
 | `delivery` | `link` | a transfer with bits to send starts before the entry | the link readings of the page's current clock |
 | `page-processing` of a track | `page` | a fragment of the track, of the near window or the tail, is that fragment or ahead of it in the queue | the fragments the processing rate would use |
-| `encoding` of a track | `processor` | an interval that begins before the entry serves the track at its measured rate | the readings of the newest running set |
-| `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the entry serves the track at its price | none |
-| `download` of a source | `torrent` | a transfer priced from the measured rate for a near piece starts before the entry | the torrent's rate readings |
-| `planned-arrival` of a source | `torrent` | a near piece waits for a planned arrival after the snapshot and before the entry | none: a plan |
-| `run-open` of a track | `encoder-run` | a run comes to an opening before the entry, a live run's remainder included, also one that ended while the run waited for bytes | none |
-| `input-copy` | `copy` | a copy is under way before the entry | none |
+| `encoding` of a track | `processor` | an interval that begins before the last choice serves the track at its measured rate | the readings of the newest running set |
+| `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the last choice serves the track at its price | none |
+| `download` of a source | `torrent` | a transfer priced from the measured rate for a near piece starts before the last choice | the torrent's rate readings |
+| `planned-arrival` of a source | `torrent` | the schedule asks before the last choice for bytes that wait for a plan of the source | none: a plan |
+| `run-open` of a track | `encoder-run` | a run comes to an opening before the last choice, a live run's remainder included, also one that ended while the run waited for bytes | none |
+| `input-copy` | `copy` | a copy is under way before the last choice | none |
+
+What begins exactly at its bound is not named. A moment that never comes rests
+on everything the schedule put to work.
 
 Fragments that enter the page at the same moment have an order in the queue, the
 one `link-schedule.js` gives them (`pageOrder`), and that order decides. A

@@ -732,10 +732,11 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // WHEN EACH PIECE'S SOURCE BYTES ARRIVE, for every piece before any run is
   // scheduled: the stretch a run is given is the pieces whose bytes are held
   // when it is admitted, so a run's admission reads the arrivals after it.
-  // What a near piece's bytes rest on, per download service: when its first transfer priced from the measured rate
-  // starts, and the first planned arrival it waits for.
+  // What a near piece's bytes rest on: per download service, when its first transfer priced from the measured rate
+  // starts; per piece, the services whose plan it or a piece before it in media order waits for, as downloads queue
+  // behind each other.
   const downloadStarts = new Map();
-  const plannedArrivals = new Map();
+  const waitedPlans = new Set();
   for (const job of jobs) {
     const { segment, sourceByteIntervals, estimatedSourceBytes } = job;
     let sourceArrivalAt = 0;
@@ -787,7 +788,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         sourceService.finish = finish;
       }
       if (planned.finish > 0) {
-        noteEarliest(plannedArrivals, source.service.key, planned.finish);
+        waitedPlans.add(source.service.key);
         plan.finish = Math.max(plan.finish, planned.finish);
       }
     }
@@ -810,6 +811,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     }
     job.sourceArrivalAt = sourceArrivalAt;
     job.sourcePlanned = sourceArrivalAt > 0 && plan.finish >= sourceArrivalAt;
+    job.plans = sourceArrivalAt > 0 ? [...waitedPlans] : [];
   }
   // THE TAIL'S WORK, before the schedule: what each track's tail costs to
   // produce, and the runs it needs, so its chain can carry it.
@@ -1018,8 +1020,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   const firstRequiredSegmentsSeconds = firstRequiredTrackSeconds.every(Number.isFinite)
     ? Math.max(0, ...firstRequiredTrackSeconds) : null;
   const firstRequiredServices = firstRequiredServicesOf({ completionSeconds: firstRequiredSegmentsSeconds,
-    stages: firstRequiredStages, trackState, transfers, firstServed: schedule.firstServed, downloadStarts,
-    plannedArrivals });
+    stages: firstRequiredStages, trackState, transfers, firstServed: schedule.firstServed, downloadStarts });
   // A scenario of the completion's support reads nothing more (torrent-tv/meta#263): what follows only reads the
   // schedules. A completion that is unknown says the unmeasured processing, else that it never comes.
   if (input.stopAfter === "first-required-fragments") {
@@ -1429,11 +1430,14 @@ function noteEarliest(moments, key, at) {
  * The services the first required fragments' completion rests on (torrent-tv/meta#263). The schedule is made event by
  * event and never looks ahead, and the page processes one fragment at a time in the order of its queue, so the
  * completion is that of the first required fragment last in the queue. It rests on the processing of that fragment and
- * of what is ahead of it, and on every other service that begins before the latest moment at which one of them enters
- * the page: one ahead can enter later than the last required one, when that one has no bits left to send and an earlier
- * released transfer is still on the link. An unmeasured one counts too. What is behind in the queue, or begins at or
- * after that entry, cannot change the completion. A completion unknown for a required track's unmeasured
- * processing names that processing alone; one that never comes rests on everything the schedule put to work.
+ * of what is ahead of it, an unmeasured one too; on the link's delivery before the latest moment at which one of them
+ * enters the page (one ahead can enter later than the last required one, when that one has no bits left to send and an
+ * earlier released transfer is still on the link); and on every other service that begins before the link's last choice
+ * up to that fragment (`decidedAt` of {@link scheduleLink}): what begins at or after it is ready later than every job
+ * the link had chosen, however fast it is. A plan begins when the schedule first asks for bytes that wait for it. What
+ * is behind in the queue, or begins at or after its bound, cannot change the completion. A completion unknown for a
+ * required track's unmeasured processing names that processing alone; one that never comes rests on everything the
+ * schedule put to work.
  *
  * @param {object} params
  * @param {number | null} params.completionSeconds
@@ -1442,12 +1446,10 @@ function noteEarliest(moments, key, at) {
  * @param {ReturnType<typeof scheduleLink>["transfers"]} params.transfers
  * @param {ReturnType<typeof scheduleProduction>["firstServed"]} params.firstServed
  * @param {Map<string, number>} params.downloadStarts - Per download service key.
- * @param {Map<string, number>} params.plannedArrivals - Per download service key.
  * @returns {Array<{ service: string, resource: string, track?: string, source?: string, term?: string,
  *   reason?: string }>}
  */
-function firstRequiredServicesOf({ completionSeconds, stages, trackState, transfers, firstServed, downloadStarts,
-  plannedArrivals }) {
+function firstRequiredServicesOf({ completionSeconds, stages, trackState, transfers, firstServed, downloadStarts }) {
   const trackId = trackIndex => trackState[trackIndex].track.id ?? trackIndex;
   const processingOf = trackIndex => {
     const { browser } = trackState[trackIndex];
@@ -1468,12 +1470,13 @@ function firstRequiredServicesOf({ completionSeconds, stages, trackState, transf
   }, null);
   const never = completionSeconds === null;
   const upToLast = transfer => last !== null && transfer.pageOrder <= last.pageOrder;
-  const end = never ? Number.POSITIVE_INFINITY
+  const entry = never ? Number.POSITIVE_INFINITY
     : processed.filter(upToLast).reduce((latest, transfer) => Math.max(latest, transfer.enteredPageAt), 0);
-  const before = at => at !== null && at < end;
-  const ahead = transfer => never ? before(transfer.deliveryAt) : upToLast(transfer);
+  const lastChoice = never ? Number.POSITIVE_INFINITY : last?.decidedAt ?? 0;
+  const before = at => at !== null && at < lastChoice;
+  const ahead = transfer => never ? transfer.deliveryAt < entry : upToLast(transfer);
   const services = [];
-  if (transfers.some(transfer => transfer.sizeBits > 0 && before(transfer.startAt))) {
+  if (transfers.some(transfer => transfer.sizeBits > 0 && transfer.startAt < entry)) {
     services.push({ service: "delivery", resource: "link" });
   }
   for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
@@ -1492,7 +1495,7 @@ function firstRequiredServicesOf({ completionSeconds, stages, trackState, transf
   for (const [source, at] of downloadStarts) {
     if (before(at)) services.push({ service: "download", resource: "torrent", source });
   }
-  for (const [source, at] of plannedArrivals) {
+  for (const [source, at] of firstServed.plans) {
     if (before(at)) services.push({ service: "planned-arrival", resource: "torrent", source });
   }
   return services;
@@ -2061,7 +2064,8 @@ function splitOfRun(input, pieces, rangesOf) {
  *
  * @param {object} params
  * @param {object[]} params.trackState
- * @param {object[]} params.jobs - Every piece still to make, in media order, with its source's arrival.
+ * @param {object[]} params.jobs - Every piece still to make, in media order, with its source's arrival and the
+ *   download services whose plan it waits for.
  * @param {ReturnType<typeof runFactsOf>[]} params.runFacts
  * @param {{ processor: object | null, memory: { ledger: object, admit: Function, release: Function } | null }} params.resources
  *   The memory is the ledger of `EncodeInputs` and its rule (`memoryOf`), carried by the schedule unchanged.
@@ -2070,7 +2074,7 @@ function splitOfRun(input, pieces, rangesOf) {
  * @returns {{ made: Map<object, object>, trackFinish: number[], tails: Map<number, { productionStart: number, finishedAt: number, work: number, model: string | null, running: number | null }>,
  *   summary: object, penaltyMeasured: boolean,
  *   firstServed: { tracks: Array<{ effective: number | null, intrinsic: number | null, delay: number | null }>,
- *     copy: number | null } }
+ *     copy: number | null, plans: Map<string, number> } }
  *   | { reason: string, unavailableRun: object } | { reason: string, unavailableResource: object }}
  */
 function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, rangesOf }) {
@@ -2082,6 +2086,11 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
   /** Each chain's track and the piece it is at, to name what an unavailable term stopped. */
   const owners = new Map();
   let failed = null;
+  // When the schedule first asks, per download service, for bytes that wait for a plan of it.
+  const plans = new Map();
+  const ask = (job, at) => {
+    for (const key of job.plans) noteEarliest(plans, key, at);
+  };
   trackState.forEach((state, trackIndex) => {
     const { track } = state;
     const id = track.id ?? `track ${trackIndex}`;
@@ -2123,7 +2132,7 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
       owners.set(chainId, { trackIndex, at });
       service.set(chainId, service.get(id));
       chains.push({ id: chainId, output: id, stages: trackChain({ chainId, trackIndex, state, facts, copies, at, made, tails, rangesOf,
-        jobs: trackJobs, ownerOf, runChains, deferred, ...fields,
+        jobs: trackJobs, ownerOf, runChains, deferred, ask, ...fields,
         // A term of a run is named with the run; a term of a shared resource, with the resource.
         fail: named => {
           const where = { trackId: track.id, segmentIndex: at.segmentIndex, ...(named.term ? { term: named.term } : {}) };
@@ -2148,7 +2157,7 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
     job.trackIndex === trackIndex ? Math.max(finish, made.get(job).at) : finish, 0));
   // When each track's encoder was first served and first opened, over every chain of the track.
   const firstServed = { tracks: trackState.map(() => ({ effective: null, intrinsic: null, delay: null })),
-    copy: scheduled.firstServed.copy };
+    copy: scheduled.firstServed.copy, plans };
   for (const [chainId, { trackIndex }] of owners) {
     const own = scheduled.firstServed.chains.get(chainId);
     const track = firstServed.tracks[trackIndex];
@@ -2176,7 +2185,9 @@ const chargeUnavailable = claim => ({ reason: "encoder-memory-charge-unavailable
  * media order, then its tail; a live run that makes a window piece has a chain
  * of its own for that run's pieces (`only`, below).
  *
- * A piece waits for its input's bytes. The first piece of a live run waits for
+ * A piece waits for its input's bytes, and the chain asks for them (`ask`) when
+ * it comes to the piece, or when a run fed packet by packet or a new run's
+ * stretch looks at it. The first piece of a live run waits for
  * what remains of its opening and its copy; of a prepared stretch, for its
  * opening beside the copy that remains; any other piece begins a run of its
  * own: it is admitted when the memory of encoder inputs admits the claim of its
@@ -2215,7 +2226,7 @@ const chargeUnavailable = claim => ({ reason: "encoder-memory-charge-unavailable
  * @returns {Generator<import("./resource-schedule.js").Stage, void, import("./resource-schedule.js").StageResult>}
  */
 function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made, tails, tail, rangesOf, fail,
-  only, ownerOf, runChains, deferred }) {
+  only, ownerOf, runChains, deferred, ask }) {
   const { input, openSeconds } = facts;
   const packets = input.path === "packets";
   let now = 0;
@@ -2309,6 +2320,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
       yield* giveBack(job);
       continue;
     }
+    ask(job, now);
     ({ at: now } = yield until(job.sourceArrivalAt));
     let run = runOf.get(job);
     if (run?.packets && !run.holds.has(job)) {
@@ -2360,7 +2372,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
         }
       } else {
         const started = yield* newRun({ job, place, jobs: list, facts: runFacts, ended, rangesOf: rangesOfPiece, trackPieces: state.segments,
-          asked: now, hold: newHold() });
+          asked: now, hold: newHold(), ask });
         if (started.reason) return fail(started);
         ({ run, now } = started);
         for (const piece of started.pieces) runOf.set(piece, run);
@@ -2369,6 +2381,8 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
     }
     if (run.packets) {
       const next = nextOfRun(run, place);
+      // At the snapshot a plan's time cannot change the answer: what is planned comes after it.
+      if (next !== null && !run.holds.has(next) && now > 0) ask(next, now);
       if (next !== null && !run.holds.has(next) && next.sourceArrivalAt <= now) {
         // The input ahead, admitted now if the memory admits it once the input
         // of the piece made just before is given back, in this instant; else
@@ -2436,7 +2450,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
  * @returns {Generator<object, { run: object, now: number, pieces: object[], pieceHold: string | null }
  *   | { reason: string, term?: string, resource?: string }>}
  */
-function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked, hold }) {
+function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked, hold, ask }) {
   const { input, openSeconds } = facts;
   const holdsPiece = (span, piece) => piece.segment.startSeconds >= span.start && piece.segment.startSeconds < span.end;
   const pending = input.pendingMemory.find(span => holdsPiece(span, job)) ?? null;
@@ -2471,6 +2485,7 @@ function* newRun({ job, place, jobs, facts, ended, rangesOf, trackPieces, asked,
     for (let next = place + 1; limit !== null && next < jobs.length; next += 1) {
       const candidate = jobs[next];
       if (candidate.produced || candidate.encodeWork === 0) continue;
+      if (at > 0) ask(candidate, at);
       const placed = span => !ended.has(span) && holdsPiece(span, candidate);
       if (candidate.sourceArrivalAt > at || bytes + candidate.copyBytes > limit || facts.runs.some(placed) ||
         input.prepared.some(placed) || input.pendingMemory.some(span => span !== pending && placed(span))) break;

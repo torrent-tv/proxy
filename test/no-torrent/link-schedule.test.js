@@ -333,3 +333,59 @@ test("every transfer, measured or not, has the moment it entered the page and a 
       assert.deepEqual(placesOf(transfers), transfers.map(({ id }) => id), where);
     }
   });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The latest eligibility among the link's choices when a transfer entered the page (torrent-tv/meta#263)
+// ---------------------------------------------------------------------------------------------------------------
+
+const decided = byId => Object.fromEntries(Object.entries(byId).map(([id, { decidedAt }]) => [id, decidedAt]));
+
+test("a transfer is decided when the last of the link's choices up to its entry became eligible, not when it is served",
+  async () => {
+    const { byId } = await schedule([
+      job("audio", { stream: "audio", order: 0 }),
+      job("video", { stream: "video", order: 1 }),
+      job("later", { stream: null, order: 2, readyAt: 7 })
+    ]);
+    assert.equal(byId.video.startAt, 1);
+    assert.deepEqual(decided(byId), { audio: 0, video: 0, later: 7 });
+  });
+
+test("a fragment that waits for its init is decided with the init, and one the page took before it is not",
+  async () => {
+    // The link serves the fragment from 5 to 6 s, the other stream's from 6 to 7 s and the init from 8 to 9 s.
+    const { byId } = await schedule([
+      job("init", { kind: "init", stream: null, order: 0, readyAt: 8 }),
+      job("fragment", { order: 1, readyAt: 5, completeAfter: ["init"], measured: true, browserSeconds: 1 }),
+      job("other", { stream: "audio", order: 2, readyAt: 6, measured: true, browserSeconds: 1 })
+    ]);
+    assert.deepEqual(decided(byId), { init: 8, fragment: 8, other: 6 });
+  });
+
+test("a gated transfer that was eligible first is decided with the ones the link chose before it",
+  async () => {
+    const { byId } = await schedule([
+      job("gated", { stream: "audio", order: 0, release: { kind: "gated" } }),
+      job("video", { stream: "video", order: 1, readyAt: 5 })
+    ]);
+    assert.deepEqual(decided(byId), { video: 5, gated: 5 });
+  });
+
+test("a transfer is eligible when its release and what its start waits for are done, though it was ready before",
+  async () => {
+    // The first is delivered at 1 s and processed until 5 s.
+    const { byId } = await schedule([
+      job("first", { stream: null, order: 0, measured: true, browserSeconds: 4 }),
+      job("dependent", { stream: null, order: 1, after: ["first"] }),
+      job("released", { stream: null, order: 2, release: { kind: "released", at: 7 } })
+    ]);
+    assert.deepEqual(decided(byId), { first: 0, dependent: 5, released: 7 });
+  });
+
+test("a gated transfer's own eligibility is among the choices it is decided by", async () => {
+  const { byId } = await schedule([
+    job("video", { stream: "video", order: 0 }),
+    job("gated", { stream: "audio", order: 1, readyAt: 7, release: { kind: "gated" } })
+  ]);
+  assert.deepEqual(decided(byId), { video: 0, gated: 7 });
+});

@@ -891,8 +891,14 @@ test("a price that begins while the page processes the last required fragment le
     assertBoth(await ask(slowPage(0.9, { audioPieces: 2 })), 4 + 1.01 / 1.1);
   });
 
-test("a price that begins before the last required fragment enters the page leaves no number", async () => {
-  const answer = await ask(slowPage(1.25, { audioPieces: 2 }));
+test("a price that begins while the last required fragment is on the link, or when the link chooses it, leaves both completions",
+  async () => {
+    // The soundtrack ends at 3.2 s and at 2 s; the picture's fragment is made and chosen at 2 s.
+    for (const audioSpeed of [1.25, 2]) assertBoth(await ask(slowPage(audioSpeed, { audioPieces: 2 })), 4 + 1.01 / 1.1);
+  });
+
+test("a price that begins before the link chooses the last required fragment leaves no number", async () => {
+  const answer = await ask(slowPage(2.1, { audioPieces: 2 }));
 
   assert.equal(answer.pointSeconds, null);
   assert.deepEqual(answer.unsupported.filter(entry => entry.term !== undefined),
@@ -941,4 +947,71 @@ test("a link observed in the newer interval alone leaves that interval as the on
     assert.deepEqual(answer.unsupported, [], JSON.stringify(answer));
     assert.equal(answer.supportCount, 1);
     near(answer.support[0].completionSeconds, 0.27);
+  });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The first required fragments are made: other work does not take the support's number
+// ---------------------------------------------------------------------------------------------------------------
+
+const PAGE = { service: "page-processing", resource: "page" };
+
+/**
+ * The worked example with both first pieces made and nothing of them received, both encoders at later pieces and
+ * served by their price: their readings are of another running set.
+ */
+function firstPiecesMade() {
+  const example = workedExample({ scope: ["other"] });
+  for (const [track, bytes] of [[example.input.tracks[0], 1_000_000], [example.input.tracks[1], 100_000]]) {
+    track.readySegmentIndices = [0];
+    track.segmentSizesBytes = new Map([[0, bytes]]);
+  }
+  return example;
+}
+
+/** 2 + 0.1 + 0.2 s and 1 + 0.2 + 0.02 s: the link and the page alone. */
+async function assertLinkAndPageAlone(example) {
+  const byName = list => [...list].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  assert.deepEqual(byName(predictPlaybackReadiness(example.input).firstRequiredServices),
+    byName([DELIVERY, { ...PAGE, track: "video" }, { ...PAGE, track: "audio" }]));
+
+  const answer = await ask(example);
+
+  assert.deepEqual(answer.unsupported, [], JSON.stringify(answer));
+  const support = byCompletion(answer.support);
+  assert.deepEqual(support.map(entry => entry.probability), [0.5, 0.5]);
+  near(support[0].completionSeconds, 1.22);
+  near(support[1].completionSeconds, 2.21);
+  near(answer.pointSeconds, 1.22);
+}
+
+test("first pieces already made give 1.22 s and 2.21 s while both encoders make later ones at an unobserved price",
+  async () => {
+    await assertLinkAndPageAlone(firstPiecesMade());
+  });
+
+test("first pieces already made give the same while a run opens, input is copied and later pieces wait for bytes",
+  async () => {
+    const example = firstPiecesMade();
+    const { input } = example;
+    const [video, audio] = input.tracks;
+    const megabyte = 1_000_000;
+    // The picture's second piece begins a new run at once: 0.1 s of copy, an opening of 1 s beside 0.1 s more.
+    video.openSeconds = 1;
+    video.runs = [{ ...video.runs[0], end: 4 }];
+    video.segments = video.segments.map(segment => ({ ...segment, sourceInputs: [{ sourceId: "source",
+      ranges: [{ start: segment.index * megabyte, end: (segment.index + 1) * megabyte }] }] }));
+    video.input = { ...video.input, path: "original-copy", copyBytesPerSecond: 10 * megabyte, stretchBytes: 4 * megabyte,
+      copySplitAt: () => ({ headerBytes: megabyte, deferredBytes: megabyte, singleRange: false }),
+      claimOf: () => ({ kind: "shared", files: [],
+        fixtureSplit: { headerBytes: megabyte, deferredBytes: megabyte } }) };
+    // The soundtrack's second piece waits for bytes at the measured rate, its third for planned ones.
+    input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: 2 * megabyte,
+      pieceLength: megabyte, residence: [], downloadRateReadings: [{ at: input.now, value: 10 * megabyte }],
+      downloadForecast: { measuredAt: input.now,
+        ranges: [{ start: megabyte, end: 2 * megabyte, availableAt: input.now + 500 }] } });
+    audio.segments[1] = { ...audio.segments[1], sourceInputs: [{ sourceId: "late", ranges: [{ start: 0, end: megabyte }] }] };
+    audio.segments[2] = { ...audio.segments[2],
+      sourceInputs: [{ sourceId: "late", ranges: [{ start: megabyte, end: 2 * megabyte }] }] };
+
+    await assertLinkAndPageAlone(example);
   });

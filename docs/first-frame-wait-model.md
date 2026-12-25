@@ -9,7 +9,8 @@ reliability must be measured.
 
 
 This document describes the wait between a viewer's action and the first
-presented frame as a set of atomic processes taken from the current code, with
+advancing frame with required audio ready (or a declared video-only frame) as
+a set of processes taken from the code, with
 their dependencies, alternatives, parallelism and shared resources
 (torrent-tv/meta#185, plan step 3.3.4). It describes what the code does. Timing examples are observations, not estimates; this document changes no formula. The original process review read server `2645345`
 (0.50.32), proxy `2ac8c25` (2.101.43), and the libraries they install:
@@ -21,6 +22,13 @@ This revision applies the review in torrent-tv/meta#185 (comment
 Section 13 describes the additional opt-in observations introduced for actual
 startup validation; the historical observability table in section 8 refers to
 the source revisions above.
+
+The endpoint definitions in sections 1, 3.3, 6, 7 and 10 describe the browser
+after the server release carrying torrent-tv/meta#262 is installed. Earlier
+server releases used a single-picture observation and an independent opt-in
+trace observer. The historical measurements and trace examples below retain
+their original boundaries; installing this proxy documentation alone does not
+change browser behaviour or the proxy wire contract.
 
 The 2026-10-24 mathematical coverage audit checked proxy `230cdb3` (2.107.6)
 and server `2a62d48` (0.66.6). Its
@@ -48,7 +56,7 @@ measurement gap instead of being presented as an atomic duration.
       with `originalOpen: true`.
    2. Multi-file torrent: the file choice. The time spent choosing is not part
       of the wait.
-   3. Seek: player controls are timestamped at `media-seek-request`;
+   3. Seek: player controls are timestamped at `mediaseekrequest`;
       `#onMediaSeekRequest` starts trace `S0` and calls `#moveToPosition`.
       Native controls and Media Session expose no physical-input timestamp:
       `S0` starts at the first element `seeking` event, then measures the
@@ -65,28 +73,30 @@ measurement gap instead of being presented as an atomic duration.
    `#waitForPrebuffer`, logged as `[evt] cold-start total= transport= plan=
    prepare= prebuffer=`. Section 6 states what each interval contains, and
    when `t0` of these marks differs from the wait's `t0`.
-3. `tFrame` — the first `requestVideoFrameCallback` with `presentedFrames > 0`
-   after the element's `playing` event (`player.js`
-   `#watchFirstPresentedFrame`, logged `[first-frame]`). Observation stops at
-   this one callback.
-4. `audioReady` — computed once, at `tFrame`, from the audio buffered ranges at
-   that media time (`loading.js` `#onFirstPresentedFrame`, logged
-   `[first-frame-observation] … audioReady=`). When it is `false` nothing
-   continues to observe until the sound is ready.
-5. With `?waitTrace=1`, the separate `observeVideoWait` observer confirms
-   increasing `mediaTime` and frame count while unpaused, required audio
-   buffered at both observations, and nonzero decoded audio bytes when audio
-   is required. It logs `firstAdvancingFrameAt` from the original action and
-   `confirmedAt` separately. Cold startup records the earlier confirmed frame;
-   a seek records the advancing callback to exclude the seek's initial still
-   frame. This is the canonical measured endpoint for startup/seek comparison
-   in the current traces. It establishes browser progress with decoded audio,
-   not acoustic output. Unsupported audio observation is an explicit outcome.
-   The single `[first-frame]` callback and its listener remain different event
-   boundaries; they must not replace the canonical endpoint.
-6. Outcomes of a wait, each distinct:
-   1. frame observed with `audioReady=true`;
-   2. frame observed with `audioReady=false`;
+3. `tFrame` — the canonical first advancing frame of the current action and
+   revision. The media element supplies actual frame callbacks;
+   `first-advancing-frame.js` establishes advancement and required track
+   readiness. A paused target, a still-seeking or stale frame, or a picture
+   without established required audio is not completion. The page observes
+   this independently of `?waitTrace=1`.
+4. The owner in `loading.js` uses actual video/audio presentation ranges and
+   decoded audio evidence of the current action or the declared video-only
+   case. A missing selected audio range or decoder observation leaves the
+   endpoint unavailable, not completed. This establishes browser progress
+   with required decoded audio, not acoustic output. The frame timestamp and
+   later confirmation timestamp are separate.
+5. `PLAYER:FIRST_FRAME`, `PLAYER:FRAME_ENDPOINT`, the optional wait trace
+   and the legacy proxy-consumed `[first-frame-observation]` record use the
+   same canonical frame mark. The latter is emitted with `audioReady=true`
+   at observed completion when the consumer and source identity are
+   available; its elapsed is the original action-to-frame time, not the
+   notification or confirmation time. `PLAYER:FRAME_ENDPOINT` also reports
+   pending prerequisites or external waits; it is a browser event, not a
+   proxy response field.
+6. Outcomes or pending states of a wait, each distinct:
+   1. canonical advancing frame observed with required audio ready or
+      declared no audio;
+   2. pending: required frame/audio evidence is missing (not a completed wait);
    3. paused: the viewer had stopped, the state goes to `PAUSED` and `play()`
       is not called;
    4. waiting for the viewer: the local-network permission click (A2.4) or a
@@ -204,10 +214,10 @@ with `--segment-format mpegts`.
 | C2 | Net report delivered over the control connection: buffered ranges per track, position, link samples | B2, `reportNow` | proxy records the reading | gate input to P14 |
 | C3 | Subtitle hold (`subtitleStartHold`): a ready answer requested before the proxy knew the chosen embedded subtitle track is not taken; a separate span starts at the first pending gate check and ends when a later answer releases it. While the track is not read, the proxy's answer states when the read finishes (`subtitles.finishSeconds`) or the first fact that is missing (`subtitles.unknown`), and its work record is `C3/[source, file, track]`, in cue packets (torrent-tv/meta#261) | A14 | proxy states the track read or refused | part of C1; separate C3 span is nested in the C1 gate |
 | C4 | Application state on `PLAYBACK_READY`: `ADVANCING`, or `PAUSED` when the viewer had stopped (outcome 3) | C1 | state published | blocking |
-| C5 | `video.play()` → `playing`. Branch: autoplay refused → waits for a viewer gesture (outcome 4) | C4 (`ADVANCING`) | `playing` | blocking |
-| C6 | Presentation envelope from the first `seeking` event (seek) or `playing` event (initial open) until the first advancing frame (`tFrame`); group duration only, not an atomic stage | S0 seek event / C5 | callback | contains frame observation and may finish before seek debounce or load control |
-| C6a | On a seek where `playing` precedes `tFrame`, `playing` → first advancing frame. Nested inside C6; absent when the frame advances before `playing` | C5 | `C6.frame-presentation-tail` span | blocking for the first frame; separately exposes the final presentation delay |
-| C7 | `audioReady` at `tFrame`'s media time (outcome 1 or 2) | C6 | logged | observation |
+| C5 | `video.play()` and playback permission; observes `playing` separately. Branch: autoplay refused → waits for a viewer gesture (outcome 4) | C4 (`ADVANCING`) | permission granted | permission is required where playback is not already moving; the `playing` event is not a frame prerequisite |
+| C6 | Presentation envelope from the original observable seek action (first `seeking` for native controls, `mediaseekrequest` for explicit controls) or `playing` for an initial open when that event precedes the canonical frame; ends at the advancing audio-ready frame (`tFrame`); group duration only, not an atomic stage | S0 seek action / C5 where applicable | canonical observation mark | contains frame observation and may finish before seek debounce or load control |
+| C6a | On a seek where `playing` precedes `tFrame`, `playing` → first advancing frame. Nested inside C6; absent when the frame advances before `playing` | C5 | `C6.frame-presentation-tail` span | observes the actual final presentation delay; no independent work cost |
+| C7 | Required audio readiness (or declared absence) at the canonical frame's media time | current frame evidence | same canonical mark | observation; missing evidence leaves outcome 2 pending |
 
 ### 3.7 Browser: atomic seek actions and gate waits
 
@@ -355,15 +365,15 @@ orchestration. The torrent runs in one worker thread
    B8 (section 3.2).
 3. When `#playVideoFile` runs again on another proxy (branch 10), the cold-start
    `t0` (`#coldStart.t0`) is the time of that run, while the overlay and
-   `[first-frame] elapsedMs` keep the original `t0`. `presentationMs`, logged as
+   `[first-frame-observation] elapsedMs` keep the original `t0`. `presentationMs`, logged as
    `elapsedMs − totalMs`, then also contains the abandoned attempt; the proxy
    records these values for the stage medians (`routes/api/client-logs/post.js`
    → `noteFirstFrameObservation`). Durations from such a wait are not
    comparable until the cold-start `t0` keeps the original action.
-4. The original coarse intervals end at the single-frame event `tFrame`.
-   Current validation reconciles them against the independent trace endpoint
-   in section 1, item 5, retaining the measured callback difference rather
-   than assuming those timestamps are equal.
+4. The coarse intervals through presentation now end at the canonical frame
+   mark, shared with the optional trace. Earlier field measurements used a
+   single-picture observation and an independent trace endpoint; historical
+   differences in the recorded callbacks below are not silently rewritten.
 
 ## 7. What the current calculations cover
 
@@ -416,8 +426,11 @@ orchestration. The torrent runs in one worker thread
    answers are stubs of the proxy and carry no forecast: `forecast-running` (the
    viewer's forecast is already being computed) and `viewer-not-waiting` (the
    viewer plays or has paused); neither is ever `ready: true`.
-4. The browser receives no numeric first-frame estimate until the full
-   action-to-frame model is implemented. `delaySeconds` remains the proxy's
+4. The browser joins the actual required track, metadata, readiness/hold and
+   play/presentation dependencies into the first advancing audio-ready frame
+   endpoint. It names pending prerequisites and separately reports the observed
+   frame; unsupported decoder/presentation service or an external wait still
+   prevents a numeric end-to-end point. `delaySeconds` remains the proxy's
    current full-film continuity constraint for its playback-start gate; it is
    not displayed as the time to the first frame. On the pre-correction
    2026-10-28 Below S01E01 run, that partial delay briefly mapped to 42,053 s,
@@ -1127,7 +1140,7 @@ its measured source, encoder and link services.
 
 ## 9. Seek, soundtrack and quality change
 
-1. Player controls provide `media-seek-request`, which starts `S0` at the
+1. Player controls provide `mediaseekrequest`, which starts `S0` at the
    browser monotonic input timestamp. Native controls and Media Session expose
    no physical-input event; their first observable boundary is the element's
    `seeking` event. `S0.seek-debounce` ends when the target settles after at
@@ -1234,16 +1247,16 @@ flowchart TB
     C1{{"C1 prebuffer envelope; atomic actions in 10.2"}}
     T4(["t4 release"])
     C4{"C4 viewer had stopped?"}
-    C5["C5 play to playing"]
+    C5["C5 play and permission"]
     QC5{"autoplay refused?"}
     C5G["C5 wait for a viewer gesture"]
-    C6(["C6 tFrame: first presented frame"])
-    C7{"C7 audio buffered at that media time?"}
+    C6(["C6 observe advancing-frame candidate"])
+    C7{"C7 current required tracks and advancing evidence established?"}
   end
 
   subgraph OUTCOMES["Outcomes"]
-    O1(["outcome 1: frame, audioReady=true"])
-    O2(["outcome 2: frame, audioReady=false"])
+    O1(["outcome 1: canonical advancing audio-ready frame"])
+    O2(["outcome 2: pending required evidence"])
     O3(["outcome 3: paused"])
     O6(["outcome 6: error"])
   end
@@ -1449,9 +1462,14 @@ flowchart TB
   QC5 -- no --> C6
   C6 --> C7
   C7 -- yes --> O1
-  C7 -- no --> O2
+  C7 -- no --> O2 --> C6
 
 ```
+
+C6 and C7 describe observation of actual playback, not a new release
+condition. Missing observation capability leaves the endpoint unavailable;
+it does not itself block playback. C5's observed `playing` event need not
+precede the canonical frame.
 
 The three edges into P13.v (and into P13.a) carry mutually exclusive
 conditions: exactly one is present for an fMP4 output, and P13 does not exist
@@ -1580,7 +1598,7 @@ flowchart LR
     P11a -.-> P14
     B2 --> C2["C2 buffered ranges and link report"] --> P14
     A14 --> C3["C3 subtitle hold"] --> C1
-    P14 --> C1 --> C4["C4 PLAYBACK_READY"] --> C5["C5 play and playing"] --> C6["C6 first presented frame"] --> C7["C7 audio-ready observation"]
+    P14 --> C1 --> C4["C4 PLAYBACK_READY"] --> C5["C5 play and permission"] --> C6["C6 advancing-frame observation envelope"] --> C7["C7 canonical advancing audio-ready frame"]
     R6["R6 browser long-task observation"]
   end
 ```
@@ -1698,7 +1716,7 @@ flowchart LR
 flowchart TB
   IN(["player-control input / first observable seeking event"])
   QC{"which control?"}
-  MSR["player controls: S0 media-seek-request timestamp"]
+  MSR["player controls: S0 mediaseekrequest timestamp"]
   SEEK["element seeking event"]
   OWN{"a move the player made itself?"}
   IGN(["not a viewer seek"])
@@ -1709,36 +1727,45 @@ flowchart TB
   LOAD["restart loading at target"]
   GATE{{"S2: seek readiness gate"}}
   REL(["hold released"])
-  READY{"advancing frame already available?"}
-  C6["C6 seek-to-frame envelope starts at seeking"]
+  READY{"required video and audio coverage at target (or declared no audio), and no hold?"}
+  EVIDENCE{"current eligible advancing frame evidence established?"}
+  C6["C6 seek-to-frame envelope from observable seek action"]
   PLAY["C5 playing event"]
   C6T["C6a: playing to first advancing frame"]
   PX["parallel proxy work: P4 / P4.1 / W / encoders"]
-  FRAME["first advancing frame"]
+  FRAME["first advancing audio-ready frame"]
   IN --> QC
   QC -- player controls --> MSR --> MOVE --> SEEK
   QC -- native controls or Media Session --> SEEK
-  SEEK --> C6
+  MSR -. starts observation .-> C6
   SEEK --> OWN
   OWN -- yes --> IGN
   OWN -- no --> DEB
-  C6 --> READY
-  READY -- buffered path --> FRAME
-  READY -- more data required --> DEB
+  OWN -- no, native viewer seek --> C6
+  C6 -. observes .-> READY
+  READY -- yes --> EVIDENCE
+  READY -- no --> DEB
   DEB --> MOVE
-  MOVE --> STOP --> REP --> LOAD --> GATE --> REL --> PLAY --> C6T --> FRAME
-  C6 --> FRAME
+  MOVE --> STOP --> REP --> LOAD --> GATE --> REL --> EVIDENCE
+  EVIDENCE -- yes --> FRAME
+  EVIDENCE -- no --> EVIDENCE
+  C6 -. closes at .-> FRAME
+  REL -. playing may be observed .-> PLAY
+  PLAY -. if before canonical frame .-> C6T
+  FRAME -. closes applicable tail .-> C6T
   LOAD -. asynchronous request .-> PX
   PX -. readiness inputs .-> GATE
   C6 -. concurrent observation .-> DEB
 ```
 
-Player-control waits start at the `media-seek-request` timestamp. Native/system
+Player-control waits start at the `mediaseekrequest` timestamp. Native/system
 control waits start at the first `seeking` event because the physical input
-time is not exposed; `[wait-start]` is a separate state record. C6 observation
-starts on that same `seeking` event, before the debounced seek report. If the
-target is already buffered, the first advancing frame can precede the 300 ms
-debounce, the S1 command, the S2 gate, and `playing`; C6a is then absent. When
+time is not exposed; `[wait-start]` is a separate state record. The C6
+envelope starts at the observable seek action, before its report (the first
+`seeking` event for native controls; the `mediaseekrequest` for explicit
+controls). If the target is covered by the required tracks and no hold is
+taken, the first advancing frame can precede the 300 ms debounce, the S1
+command, the S2 gate, and `playing`; C6a is then absent. When
 `playing` precedes the first advancing frame, C6a measures that final
 presentation delay inside the C6 envelope. Those control spans are concurrent
 and must not be added as if they were serial prerequisites for the frame.
@@ -1810,6 +1837,12 @@ Against proxy `aa67015` (the second review in torrent-tv/meta#185):
    the pass that matters for the first frame.
 
 ## 13. Actual execution observations
+
+The instrumentation description and field runs that follow are recorded from
+the pre-#262 server releases; section 1 describes the canonical observation
+after the server release carrying #262. In the revised trace the enclosing
+`outcome` uses the canonical frame time and elapsed, with confirmation as a
+separate mark, rather than ending at the later confirming callback.
 
 Add `?waitTrace=1` to the page address before an initial open. This enables
 `[wait-trace]` JSON records without changing the forecast, admission or playback

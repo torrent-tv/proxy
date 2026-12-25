@@ -542,7 +542,7 @@ async function runCommand(command, params, id) {
             validity: stats ? "valid" : "unknown", unknownReason: stats ? null : "source-stats-unavailable"
           },
           ...(params.forecast === true ? { downloadForecast: {
-            measuredAt: forecast?.measuredAt ?? Date.now(), global: true, ranges,
+            measuredAt: forecast?.measuredAt ?? Date.now(), plannedBytes: forecast?.plannedBytes ?? 0, global: true, ranges,
             capture: {
               owner: "torrent-worker", clock: "performance", clockEpoch: WORKER_CLOCK_EPOCH,
               startedAt: forecastAt, completedAt: forecastCompletedAt, revision: sourceRevision,

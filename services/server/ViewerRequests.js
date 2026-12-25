@@ -1377,6 +1377,7 @@ export class ViewerRequests {
           : capturedForecast;
         const downloadForecast = sourceCapture.validity !== "valid" || forecastCapture.validity !== "valid"
           ? { ranges: [] } : sharedForecast.global ? { measuredAt: sharedForecast.measuredAt,
+          plannedBytes: sharedForecast.plannedBytes,
           ranges: !stats ? [] : sharedForecast.ranges.map(range => ({ ...range,
             start: Math.max(0, range.start - stats.fileOffset),
             end: Math.min(stats.fileLength, range.end - stats.fileOffset)
@@ -1739,6 +1740,7 @@ export class ViewerRequests {
           downloadRateSummaries }) => ({
           id, complete, hasDeliveringPeer, residenceRanges: residence?.length ?? 0,
           forecastAt: downloadForecast?.measuredAt ?? null, plannedPieces: downloadForecast?.ranges.length ?? 0,
+          plannedBytes: downloadForecast?.plannedBytes ?? null,
           unknownPieces: downloadForecast?.ranges.filter(range => range.availableAt === null).length ?? 0,
           // The rate the forecast reads, and both summaries it was chosen from.
           downloadRateBytesPerSecond: hasDeliveringPeer === false ? 0
@@ -1773,6 +1775,7 @@ export class ViewerRequests {
     delete forecast.firstRequiredStages;
     delete forecast.holdingRun;
     delete forecast.holdingTail;
+    delete forecast.partlyPlanned;
     // No figure of the proxy's room leaves the proxy: the stock the start asks for and the room it must fit are the
     // proxy's own decision, which the log line and the storage demand above have read. A start whose stock exceeds
     // the room keeps its reason here; `getSessionProgress` turns it into the refusal and sends neither.

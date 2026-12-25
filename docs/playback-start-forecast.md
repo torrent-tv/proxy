@@ -54,7 +54,17 @@ equal-work summary until measured work quantities are available.
 
 Inside the configured look-ahead, the forecast uses exact segment boundaries,
 mapped source ranges, held bytes, planned piece arrivals, measured encoding and
-client delivery. If a nearby map entry is unresolved, it estimates the input
+client delivery. When a range a piece reads has planned bytes and bytes neither held
+nor planned, the piece waits for the later of the planned arrival and the end of
+the rest at the measured rate. The time of a plan delays no download of bytes without one:
+a plan is the queue of one peer, and the measured rate is of all peers together. Its bytes
+do take capacity. What a torrent brings at that rate is one queue: the bytes still missing
+of its planned pieces, for any file or viewer (`plannedBytes`, counted at `measuredAt`),
+then the bytes without a plan, near window first. With peers of unequal speed a start can
+still be stated early: a block not yet asked for may go to a slow peer, which no plan shows.
+What is held is read from the residence alone: a time stated for held bytes is no plan.
+`partlyPlanned` of the readiness line counts such ranges (`docs/logs.md`).
+If a nearby map entry is unresolved, it estimates the input
 volume from selected-file length and duration, reduced by the held fraction.
 That volume is charged at the measured torrent rate; the estimate creates no
 address for held bytes, arrivals or download demand, and never treats guessed
@@ -498,8 +508,11 @@ A planned arrival has no beginning, only a planned time, and bytes can come
 earlier. It counts from the moment the schedule first ASKS for them: a chain
 comes to the piece they are for; or, after the snapshot, a new run looks at the
 piece for its stretch, or a run fed packet by packet looks at it as its next.
-Downloads queue behind each other, so a piece whose bytes come after the
-snapshot also waits for the plans of the pieces before it. The forecast names
+A piece waits for the plans of its own bytes only, because no download queues
+behind the time of a plan. What a torrent brings, the bytes still missing of
+planned pieces first, is one queue that its rate moves from the beginning, so a
+download has no beginning to compare: it is named whenever the last choice is
+later than the snapshot. The forecast names
 the services that are left (`firstRequiredServices`):
 
 | Service | Resource | Named when | Observation |
@@ -508,7 +521,7 @@ the services that are left (`firstRequiredServices`):
 | `page-processing` of a track | `page` | a fragment of the track, of the near window or the tail, is that fragment or ahead of it in the queue | the fragments the processing rate would use |
 | `encoding` of a track | `processor` | an interval that begins before the last choice serves the track at its measured rate | the readings of the newest running set |
 | `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the last choice serves the track at its price | none |
-| `download` of a source | `torrent` | a transfer priced from the measured rate for a near piece starts before the last choice | the torrent's rate readings |
+| `download` of a source | `torrent` | a near piece has bytes priced from the measured rate, and the last choice is later than the snapshot | the torrent's rate readings |
 | `planned-arrival` of a source | `torrent` | the schedule asks before the last choice for bytes that wait for a plan of the source | none: a plan |
 | `run-open` of a track | `encoder-run` | a run comes to an opening before the last choice, a live run's remainder included, also one that ended while the run waited for bytes | none |
 | `input-copy` | `copy` | a copy is under way before the last choice | none |
@@ -599,7 +612,7 @@ capture time.
 
 | Input family | Owner and units | Capture interval and epoch | Action, generation and revision | Validity and unknown reason |
 |---|---|---|---|---|
-| Source | Torrent worker; byte ranges and arrival times in milliseconds on the proxy host | `sourceCapture.startedAt..completedAt` bounds file stats; `downloadForecast.capture.startedAt..completedAt` separately bounds arrival-range calculation. Rate histories retain each reading or their aggregate capture interval. All use the worker thread's `performance.timeOrigin` | The proxy adds the active wait action and viewer generation; worker revision advances for each snapshot | Valid only when the owner returns complete ordered intervals and current source facts. No source handle, failed stats, unavailable arrival forecast, old epoch or malformed interval stays unknown with a reason. |
+| Source | Torrent worker; byte ranges, arrival times in milliseconds on the proxy host and the bytes still missing of planned pieces | `sourceCapture.startedAt..completedAt` bounds file stats; `downloadForecast.capture.startedAt..completedAt` separately bounds arrival-range calculation. Rate histories retain each reading or their aggregate capture interval. All use the worker thread's `performance.timeOrigin` | The proxy adds the active wait action and viewer generation; worker revision advances for each snapshot | Valid only when the owner returns complete ordered intervals and current source facts. No source handle, failed stats, unavailable arrival forecast, old epoch or malformed interval stays unknown with a reason. |
 | Link | Browser; raw delivery rate in Mbit/s, converted to byte/s for the forecast | `linkSampleStartedAtBrowser..linkSampleCompletedAtBrowser` bounds the transfer that produced the rate; the browser's `performance.timeOrigin` is `clockEpoch` | Link sample action and generation are retained when the transfer belongs to an active session; its revision advances only for a new transfer. The report separately carries its own reporter epoch, generation and increasing revision | Valid only when rate, sample interval, age and clock epoch agree. No transfer remains unknown; a newer invalid marked sample clears the prior forecast sample. |
 | Encoder | Proxy encoder owner; media seconds per active second and processed media seconds | A measured speed reading carries its own monotonic capture interval; proxy process `performance.timeOrigin` is the epoch. Run progress carries its monotonic update point. A projected speed has no capture interval or epoch. | The proxy attaches `waitId`, viewer generation and the ordered measured-rate revision. A projection records its source (`stored-encode-prediction` or `current-cost-projection`) without inventing a revision. | Measured samples are valid only with complete ordered intervals in one epoch. A prediction may still seed the numeric rate trend, but its capture is `unknown` with reason `projected-encoder-speed-has-no-capture`; it contributes no age. Missing owner marks, reordered samples or mixed epochs remain unknown. |
 | Browser buffer | Browser; seconds and media-time ranges | `captureStartedAtBrowser..captureCompletedAtBrowser` bounds the report's viewer and buffer reads; the browser page's `performance.timeOrigin` is the epoch | Browser reporter epoch, session id, seek generation and increasing report revision accompany the snapshot | Valid only for the address the page asks by (the output the progress request named, which a quality move leaves on the picture) and the current generation. Missing/invalid capture, an older/duplicate report, a seek-replaced generation or a cancelled output cannot supply fresh ranges. |

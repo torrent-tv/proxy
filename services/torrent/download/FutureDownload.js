@@ -11,6 +11,8 @@ import { BLOCK_BYTES, hasBlockBuffer, hasReceivedBlock, wireRequests } from "../
  * order (`viewer/playback-readiness.js`), one model of supply rather than a
  * second one here (torrent-tv/meta#185). No requests are changed.
  * Times are conditional on the measured rate and successful verification.
+ * `missingBytes` states the bytes not yet received of each piece with a time
+ * ahead: the peers bring them before any piece left unknown.
  */
 export async function futureDownload(entries, { now = Date.now(), findStore = pieceStoreOf, isCurrent = () => true } = {}) {
   if (!isCurrent()) return new Map();
@@ -57,6 +59,7 @@ export async function futureDownload(entries, { now = Date.now(), findStore = pi
     }
     const store = findStore(torrent);
     const arrivals = new Map();
+    const missingBytes = new Map();
     for (const index of wanted) {
       const present = store?.locationOf ? store.locationOf(index) !== "missing" : torrent.bitfield?.get(index);
       if (present) {
@@ -65,6 +68,7 @@ export async function futureDownload(entries, { now = Date.now(), findStore = pi
       }
       const piece = torrent.pieces?.[index];
       let at = now;
+      let bytes = 0;
       if (!piece || !Number.isSafeInteger(piece.length) || piece.length <= 0 ||
           (piece.missing !== piece.length && !hasBlockBuffer(piece))) at = null;
       else for (let block = 0; block * BLOCK_BYTES < piece.length; block++) {
@@ -72,14 +76,16 @@ export async function futureDownload(entries, { now = Date.now(), findStore = pi
         const arrival = queued.get(index)?.get(block);
         if (!Number.isFinite(arrival)) { at = null; break; }
         at = Math.max(at, arrival);
+        bytes += Math.min(BLOCK_BYTES, piece.length - block * BLOCK_BYTES);
       }
       arrivals.set(index, at);
+      if (at !== null && at > now) missingBytes.set(index, bytes);
       if (++steps % 256 === 0) {
         await nextTurn();
         if (!isCurrent()) return new Map();
       }
     }
-    forecasts.set(torrent, { measuredAt: now, arrivals });
+    forecasts.set(torrent, { measuredAt: now, arrivals, missingBytes });
   }
   return isCurrent() ? forecasts : new Map();
 }

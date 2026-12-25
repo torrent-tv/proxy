@@ -142,7 +142,8 @@ const DESIGN = [
   // and of the arrival forecast say nothing predict uses).
   ["sources[].downloadRateSummaries", "not-read"],
   ["sources[].capture", "not-read"],
-  ["sources[].downloadForecast.measuredAt", "not-read"],
+  ["sources[].downloadForecast.measuredAt", "progress"],
+  ["sources[].downloadForecast.plannedBytes", "progress"],
   ["sources[].downloadForecast.capture", "not-read"],
   ["sources[].downloadForecast.ranges[].availableAt", "progress"],
   ["sources[]", "mark"],
@@ -238,7 +239,7 @@ test("the table holds the entries of the design: each leaf of the real input is 
   const required = ["requestDemand.capture.revision", "requestDemand.capture.startedAt", "requestDemand.capture.completedAt",
     "requestDemand.report.snapshotAt", "requestDemand.report.open[].attempt", "requestDemand.report.closed[].attempt",
     "requestDemand.report.closed[].link", "requestDemand.report.closed[].releasedAgeMs", "requestDemand.report.cut.closed", "bufferLimitSeconds",
-    "sources[].capture", "sources[].downloadForecast.measuredAt", "sources[].downloadForecast.capture", "sources[].downloadRateSummaries",
+    "sources[].capture", "sources[].downloadForecast.capture", "sources[].downloadRateSummaries",
     "tracks[].capture", "tracks[].appendService.snapshotAt", "tracks[].appendService.receivedAt", "tracks[].appendService.epochStartedAt",
     "tracks[].fragmentService.snapshotAt", "tracks[].fragmentService.receivedAt", "tracks[].fragmentService.epochStartedAt"];
   for (const leaf of required) {

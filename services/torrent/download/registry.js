@@ -43,7 +43,8 @@ let speculativeHeld = false;
  * whether nothing has changed since; overdue once a missing piece outlived its
  * forecast time.
  *
- * @type {{ result: Map<object, { measuredAt: number, arrivals: Map<number, number | null> }>,
+ * @type {{ result: Map<object, { measuredAt: number, arrivals: Map<number, number | null>,
+ *     missingBytes: Map<number, number> }>,
  *   versions: Map<object, { demand: number, withdrawal: number }>, describes: () => boolean, overdue?: boolean } | null}
  */
 let latestForecast = null;
@@ -85,9 +86,13 @@ export function onForecastFailure(report) {
  * verification — and is unknown, not available: read as `max(0, at - now)`,
  * 2.99.11's stale time made a missing piece count as held.
  *
+ * `plannedBytes` is what was missing at `measuredAt` of the plans that stand: a
+ * piece that arrived since stays in it, the count being of that moment, and a
+ * piece that did not come when forecast has no plan any more.
+ *
  * @param {object} torrent
  * @param {{ now?: number, findStore?: (torrent: object) => object | null }} [options]
- * @returns {{ measuredAt: number, arrivals: Map<number, number | null> } | null}
+ * @returns {{ measuredAt: number, arrivals: Map<number, number | null>, plannedBytes: number } | null}
  */
 export function downloadForecastOf(torrent, { now = Date.now(), findStore = pieceStoreOf } = {}) {
   const entry = byTorrent.get(torrent);
@@ -100,9 +105,11 @@ export function downloadForecastOf(torrent, { now = Date.now(), findStore = piec
   const store = findStore(torrent);
   const arrivals = new Map();
   let overdue = false;
+  let plannedBytes = 0;
   for (const [piece, at] of forecast.arrivals) {
     const held = store?.locationOf ? store.locationOf(piece) !== "missing" : torrent.bitfield?.get(piece) === true;
     if (!held && Number.isFinite(at) && at <= now) overdue = true;
+    else plannedBytes += forecast.missingBytes.get(piece) ?? 0;
     arrivals.set(piece, held ? now : Number.isFinite(at) && at > now ? at : null);
   }
   // A piece that did not come when forecast is a change no event announces:
@@ -111,7 +118,7 @@ export function downloadForecastOf(torrent, { now = Date.now(), findStore = piec
     latestForecast.overdue = true;
     refreshForecast();
   }
-  return { measuredAt: forecast.measuredAt, arrivals };
+  return { measuredAt: forecast.measuredAt, arrivals, plannedBytes };
 }
 
 /**

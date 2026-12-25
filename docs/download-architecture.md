@@ -117,7 +117,10 @@ FutureDownload observes outstanding peer queues and measured peer rates. A
 piece whose every missing block is asked for arrives when its queues say: a
 block is reserved to the wire it was asked of. Every other missing piece is
 left unknown, and the start forecast brings it at the source's measured service
-in its own media order (`viewer/playback-readiness.js`). Until 2.101.4 this
+in its own media order (`viewer/playback-readiness.js`). For the pieces with a
+time it also counts the bytes not yet received; the registry states their sum,
+over every file and viewer of the torrent, as `plannedBytes`, and the start
+forecast brings those first. Until 2.101.4 this
 module also shared the holders' own speeds out over the bands of the map; that
 second model of the same supply came back on the polls where the forecast
 answered 21 846 s and 160 774 s while the torrent carried 3.5-5.5 MB/s (r78,
@@ -129,7 +132,9 @@ finished one only for a torrent whose map and withdrawals are the ones it was
 worked out on; a newer one is worked out beside them, one at a time, once the
 maps change, storage is withdrawn or a piece arrives. What is held is read from
 the store at the answer: a held piece is available now, and a missing piece
-whose forecast time has passed is unknown. A torrent the last forecast does not
+whose forecast time has passed is unknown. That "now" is the torrent thread's clock,
+later than the moment the start forecast counts from, so the start forecast reads
+what is held from the residence and takes a time only for bytes that are not. A torrent the last forecast does not
 describe has its missing bytes estimated from the measured rate. A forecast
 whose maps change while it is worked out is not kept. Unknown arrival affects the estimate, not download
 selection or encoder admission of bytes that have actually arrived.

@@ -408,7 +408,20 @@ kept result already ended calls the forecast and its `playback readiness` line i
 every request pays it, a kept one included, because the marks are what the kept result is compared with.
 The readiness line's source entries carry `hasDeliveringPeer` (current observation;
 null if unavailable) and the effective `downloadRateBytesPerSecond`: zero if
-no peer delivers, independently of the historic `downloadRateSummaries`.
+no peer delivers, independently of the historic `downloadRateSummaries`. `plannedBytes`
+is the bytes still missing, at `forecastAt`, of the torrent's pieces with a planned
+arrival, for every file and viewer: the forecast brings them at that rate before any
+byte without a plan. Every source entry of one torrent carries the same value; null
+when the torrent thread's arrival forecast was not valid.
+
+The line carries `partlyPlanned: { intervals, largestMoveSeconds }` when a piece of the near window reads a range with
+both planned bytes (the torrent's queues say when they come) and bytes neither held nor planned: `intervals` counts such
+ranges, once per piece and range, and only with the first piece that reads the bytes; `largestMoveSeconds` is the most
+seconds by which the latest plan of one piece with such a range comes after everything the piece reads that has no plan,
+0 when none does. Held bytes are not planned ones, also when the torrent thread states a time for them; `plannedPieces` of
+a source entry does count them, being every piece the thread listed.
+No field means no such range, or a refused forecast, which states no `delaySeconds`. The page's answer does not
+have it (torrent-tv/meta#263).
 
 `playback readiness` and `readiness parts` carry `address=<id>` after `consumer=<id>` when the output the progress
 request named (the address the page asks by) is not the output on screen: a quality move (a preset or limit move, a

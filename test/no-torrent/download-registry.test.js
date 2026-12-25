@@ -138,6 +138,55 @@ test("a missing piece whose forecast time has passed is unknown, not held", asyn
     "a piece held now is available now, whatever was forecast");
 });
 
+test("the forecast states the sum of the plans that stand, each leaving it when its time passes", async t => {
+  const entry = source(t);
+  // One wire at 16,384 bytes a second: piece 1 is due 1 s after the forecast, piece 2 a second later.
+  entry.torrent.wires.push({ downloadSpeed: () => 16384,
+    requests: [{ piece: 1, offset: 0, length: 16384 }, { piece: 2, offset: 0, length: 16384 }] });
+  state(entry.register, 1);
+  state(entry.register, 2);
+  const { measuredAt, plannedBytes } = await settled(entry.torrent);
+  assert.equal(plannedBytes, 2 * 16384);
+  assert.equal(downloadForecastOf(entry.torrent, { now: measuredAt + 1001 }).plannedBytes, 16384);
+  assert.equal(downloadForecastOf(entry.torrent, { now: measuredAt + 2001 }).plannedBytes, 0);
+  await forecastSettled();
+});
+
+test("a held piece and a piece nobody was asked for add nothing to the count of planned bytes", async t => {
+  const entry = source(t);
+  queueOn(entry.torrent);
+  entry.held.add(0);
+  state(entry.register, 0);
+  state(entry.register, 1);
+  state(entry.register, 2);
+  const { arrivals, plannedBytes } = await settled(entry.torrent);
+  assert.equal(arrivals.get(2), null);
+  assert.equal(plannedBytes, 16384);
+});
+
+test("a plan leaves the count at the moment it was due and the piece is missing", async t => {
+  const entry = source(t);
+  queueOn(entry.torrent);
+  state(entry.register, 1);
+  const { arrivals } = await settled(entry.torrent);
+  const due = arrivals.get(1);
+  assert.equal(downloadForecastOf(entry.torrent, { now: due - 1 }).plannedBytes, 16384);
+  assert.equal(downloadForecastOf(entry.torrent, { now: due }).plannedBytes, 0);
+  assert.equal(downloadForecastOf(entry.torrent, { now: due + 1 }).plannedBytes, 0);
+  await forecastSettled();
+});
+
+test("a piece that arrived after the count was made stays in it", async t => {
+  const entry = source(t);
+  queueOn(entry.torrent);
+  state(entry.register, 1);
+  const { measuredAt, arrivals } = await settled(entry.torrent);
+  entry.held.add(1);
+  assert.equal(downloadForecastOf(entry.torrent, { now: measuredAt + 5 }).plannedBytes, 16384);
+  assert.equal(downloadForecastOf(entry.torrent, { now: arrivals.get(1) + 1 }).plannedBytes, 16384,
+    "a held piece is not overdue");
+});
+
 test("a forecast made before the map changed or a piece was withdrawn does not describe the torrent", async t => {
   const entry = source(t);
   queueOn(entry.torrent);

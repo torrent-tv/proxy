@@ -136,6 +136,18 @@ test("track titles are separate from teams, and legacy releaser identity is pres
   assert.equal(naming.releaser, "Anilibria");
 });
 
+test("a track with a title and a team answers the title as its releaser and keeps the team", () => {
+  const naming = sidecarNaming({ folders: ["[Anilibria]"], fileName: "Film.Full.rus.ass", videoName: "Film.mkv" });
+  assert.equal(naming.releaser, "Full");
+  assert.equal(naming.team, "Anilibria");
+});
+
+test("a group is no team only when the whole of it is a generic track title, in any case", () => {
+  const teamOf = (group) => sidecarNaming({ folders: [`[${group}]`], fileName: "x.ass" }).team;
+  for (const title of ["FULL", "sign", "Signs", "commentary"]) assert.equal(teamOf(title), null, title);
+  for (const team of ["Skyfull", "Signum"]) assert.equal(teamOf(team), team);
+});
+
 test("a subtitle file takes its author from the folder the release put it in", () => {
   const info = readPath("Sub/[Stan WarHammer & Nesitach]/[HorribleSubs] Drifters - 02 [1080p].ass", VIDEO_NAME);
   assert.equal(info.group, "Stan WarHammer & Nesitach");

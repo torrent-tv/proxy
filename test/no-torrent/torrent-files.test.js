@@ -250,3 +250,56 @@ test("a name of many `[` is read in linear time", () => {
     return () => bracketTokensOf(name);
   });
 });
+
+test("a name continues the video's only at a delimiter", () => {
+  for (let unit = 0; unit <= 0xffff; unit += 1) {
+    const next = String.fromCharCode(unit);
+    assert.equal(namesPair(`Film${next}x.srt`, "Film.mkv"), /[._\-([\s]/.test(next), `U+${unit.toString(16)}`);
+  }
+});
+
+test("a video with no name pairs with nothing", () => {
+  assert.equal(namesPair(".rus.srt", ""), false);
+});
+
+test("a name that only holds the video's name further on does not continue it", () => {
+  assert.equal(namesPair("b.a.srt", "a.mkv"), false);
+});
+
+test("a file with no path is read by its name, and a length it does not state is 0", () => {
+  const files = [{ name: "ep1.mkv" }, { name: "ep1.srt" }, { name: "ep2.mkv" }];
+  const { subtitles } = matchSidecarFiles({ files, videoIndex: 0, videoCount: 2 });
+  assert.deepEqual(subtitles.map(({ fileIndex, length }) => ({ fileIndex, length })), [{ fileIndex: 1, length: 0 }]);
+});
+
+test("where the video's name ends is counted in the names as they are written", () => {
+  // `İ` is one code unit and its lowercase is two, the same two as of `i̇`.
+  const pairs = (sidecar, video) => namesPair(`${sidecar}.srt`, `${video}.mkv`);
+  assert.equal(pairs("İİ.rus", "İİ"), true);
+  assert.equal(pairs("İİ", "i̇i̇"), true, "equal once lowercased");
+  assert.equal(pairs("i̇i̇.rus", "İİ"), false, "two units in stands `i`");
+  assert.equal(pairs("İİ.", "i̇i̇"), false, "shorter than the video's name");
+  assert.equal(pairs("İİ.a", "i̇i̇"), true, "as long as the video's name");
+  assert.equal(pairs("İİ.ab", "i̇i̇"), false, "four units in stands `b`");
+  assert.equal(pairs("İİ.a.b", "i̇i̇"), true, "four units in stands `.`");
+  // `Σ` lowercases to `ς` at the end of a word and to `σ` before a letter, over a full stop too.
+  assert.equal(pairs("ΑΣ", "ας"), true);
+  assert.equal(pairs("ΑΣ.rus", "ΑΣ"), false);
+  assert.equal(pairs("ΑΣ rus", "ΑΣ"), true);
+});
+
+test("many files beside one video with a long name are matched in linear time", () => {
+  assertLinear(500, (size) => {
+    const files = [{ path: `${"a".repeat(400 * size)}.mkv`, length: 1 }];
+    for (let at = 0; at < size; at += 1) files.push({ path: `Sub/${at}.srt`, length: 1 });
+    return () => matchSidecarFiles({ files, videoIndex: 0, videoCount: 1 });
+  });
+});
+
+test("files that share a hash a video's name repeats are matched in linear time", () => {
+  assertLinear(500, (size) => {
+    const files = [{ path: `${"[abcd]".repeat(size)}.mkv`, length: 1 }];
+    for (let at = 0; at < size; at += 1) files.push({ path: `Sub/${at} [abcd].srt`, length: 1 });
+    return () => matchSidecarFiles({ files, videoIndex: 0 });
+  });
+});

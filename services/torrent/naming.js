@@ -324,16 +324,19 @@ function splitTrailingFlags(token) {
  * @returns {boolean}
  */
 export function nameFollows(base, video) {
-  if (video.length === 0 || base.length < video.length) {
-    return false;
-  }
-  if (!base.toLowerCase().startsWith(video.toLowerCase())) {
-    return false;
-  }
-  if (base.length === video.length) {
-    return true;
-  }
-  return /^[._\-\s([]/.test(base.slice(video.length));
+  return video.length > 0 && nameBreaksAt(base, video.length) && base.toLowerCase().startsWith(video.toLowerCase());
+}
+
+/**
+ * Whether a name ends at this position or has a delimiter there: the boundary
+ * of {@link nameFollows}.
+ *
+ * @param {string} base
+ * @param {number} position - In code units of the name as it is written.
+ * @returns {boolean}
+ */
+export function nameBreaksAt(base, position) {
+  return base.length === position || /[._\-\s([]/.test(base.charAt(position));
 }
 
 export function readSidecarName(baseName, videoBaseName = "") {
@@ -569,6 +572,26 @@ function titleOf(title) {
 }
 
 /**
+ * What the names beside a video are read against.
+ *
+ * @typedef {object} VideoNameReading
+ * @property {string} base - The video's name without its extension.
+ * @property {Set<string>} tokens - Its bracketed groups, lowercased.
+ */
+
+/**
+ * Read a video's name once for all the files beside it: a name is as long as
+ * the torrent states it, and a video may have many files beside it.
+ *
+ * @param {string} videoName
+ * @returns {VideoNameReading}
+ */
+export function readVideoName(videoName) {
+  const base = stripExtension(String(videoName ?? ""));
+  return { base: base.trim(), tokens: new Set(bracketTokensOf(base).map((token) => token.toLowerCase())) };
+}
+
+/**
  * Who made a track that ships as its own file, when the torrent says so.
  *
  * The rule that keeps this honest: a bracketed group is only a releaser of the
@@ -587,17 +610,15 @@ function titleOf(title) {
  * @param {string[]} params.folders - Folders above the file, innermost last.
  * @param {string} params.fileName
  * @param {string} [params.videoName] - The picture's own file name.
+ * @param {VideoNameReading} [params.video] - The same name already read.
  * @returns {string | null}
  */
-export function releaserFrom({ folders, fileName, videoName = "" }) {
-  const shared = new Set(
-    bracketTokensOf(stripExtension(String(videoName ?? ""))).map((token) => token.toLowerCase())
-  );
+export function releaserFrom({ folders, fileName, videoName = "", video = readVideoName(videoName) }) {
   const sources = [...(Array.isArray(folders) ? folders : [])].reverse();
   sources.push(stripExtension(String(fileName ?? "")));
   for (const source of sources) {
     for (const token of bracketTokensOf(source)) {
-      if (shared.has(token.toLowerCase()) || isTechnicalToken(token)) {
+      if (video.tokens.has(token.toLowerCase()) || isTechnicalToken(token)) {
         continue;
       }
       return token;
@@ -624,23 +645,21 @@ export function releaserFrom({ folders, fileName, videoName = "" }) {
  * @param {string[]} params.folders
  * @param {string} params.fileName
  * @param {string} [params.videoName]
+ * @param {VideoNameReading} [params.video] - The same name already read.
  * @returns {{ code: string | null, name: string | null, releaser: string | null,
  *   isForced: boolean, isHearingImpaired: boolean, isDefault: boolean }}
  */
-export function sidecarNaming({ folders, fileName, videoName = "" }) {
-  const fromName = readSidecarName(
-    stripExtension(String(fileName ?? "")),
-    stripExtension(String(videoName ?? ""))
-  );
+export function sidecarNaming({ folders, fileName, videoName = "", video = readVideoName(videoName) }) {
+  const fromName = readSidecarName(stripExtension(String(fileName ?? "")), video.base);
   const language = fromName.language ?? languageFromFolderNames(folders);
   const title = titleOf(fromName.title);
-  const team = teamFrom({ folders, fileName, videoName });
+  const releaser = releaserFrom({ folders, fileName, video });
   return {
     code: language?.code ?? null,
     name: language?.name ?? null,
     // Keep releaser unchanged: subtitle identity uses this value across episodes.
-    releaser: title ?? releaserFrom({ folders, fileName, videoName }),
-    team,
+    releaser: title ?? releaser,
+    team: teamOf(releaser),
     title,
     isForced: fromName.isForced,
     isHearingImpaired: fromName.isHearingImpaired,
@@ -650,13 +669,12 @@ export function sidecarNaming({ folders, fileName, videoName = "" }) {
 
 /**
  * A team is only a distinct bracketed name. Generic track titles are not teams.
- * @param {{ folders: string[], fileName: string, videoName?: string }} params
+ * @param {string | null} releaser
  * @returns {string | null}
  */
-function teamFrom({ folders, fileName, videoName = "" }) {
-  const team = releaserFrom({ folders, fileName, videoName });
-  if (!team || /^(?:full|signs?|commentary)$/iu.test(team.trim())) {
+function teamOf(releaser) {
+  if (!releaser || /^(?:full|signs?|commentary)$/iu.test(releaser.trim())) {
     return null;
   }
-  return team;
+  return releaser;
 }

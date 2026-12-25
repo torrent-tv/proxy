@@ -27,7 +27,7 @@
  * container declares and must stay free of torrent knowledge.
  */
 
-import { bracketTokensOf, nameFollows, sidecarNaming } from "./naming.js";
+import { bracketTokensOf, nameBreaksAt, readVideoName, sidecarNaming } from "./naming.js";
 
 export { bracketTokensOf };
 
@@ -235,12 +235,12 @@ export function splitTorrentPath(path, torrentName) {
  * carry the CRC of the file, and two files sharing one are certainly a pair.
  *
  * @param {string} text
- * @returns {string[]}
+ * @returns {Set<string>}
  */
 function hashTokensOf(text) {
-  return bracketTokensOf(text)
+  return new Set(bracketTokensOf(text)
     .filter((token) => /^[0-9a-f]{4,10}$/i.test(token))
-    .map((token) => token.toLowerCase());
+    .map((token) => token.toLowerCase()));
 }
 
 /**
@@ -275,55 +275,132 @@ function hashTokensOf(text) {
  * @returns {boolean}
  */
 export function namesPair(sidecarName, videoName) {
-  if (sameRelease(sidecarName, videoName)) {
-    return true;
-  }
-  return nameFollows(baseNameOf(sidecarName), baseNameOf(videoName));
+  let paired = false;
+  pairNames([videoName], [{ name: sidecarName, isImage: false }], () => {
+    paired = true;
+  });
+  return paired;
 }
 
 /**
- * The same question for an IMAGE, which has one shape of its own.
+ * Every pair of a sidecar and a video whose names belong together: the one
+ * place the rules of {@link namesPair} are applied.
  *
- * A contact sheet is commonly named by the video's WHOLE name with the image
- * extension appended — `Movie.mp4.jpg` beside `Movie.mp4` — verified on a pack
- * of 106 videos with 106 sheets. That is not the base-name rule: the sheet's
- * base name is `Movie.mp4` and the video's is `Movie`.
+ * An IMAGE has a rule of its own in place of rule 2. A contact sheet is
+ * commonly named by the video's WHOLE name with the image extension appended —
+ * `Movie.mp4.jpg` beside `Movie.mp4` — verified on a pack of 106 videos with
+ * 106 sheets. That is not the base-name rule: the sheet's base name is
+ * `Movie.mp4` and the video's is `Movie`.
  *
- * @param {string} imageName
- * @param {string} videoName
- * @returns {boolean}
+ * The names are walked once in the order of their code units, where a name
+ * comes right after those it begins with: the videos a sidecar's name begins
+ * with are then exactly the ones still open, and no name is compared with
+ * every other.
+ *
+ * @param {string[]} videoNames
+ * @param {Array<{ name: string, isImage: boolean }>} sidecars
+ * @param {(sidecar: number, video: number) => void} onPair - Called once for
+ *   each pair with the two positions, in no order a caller may rely on.
  */
-function imageNamesPair(imageName, videoName) {
-  if (sameRelease(imageName, videoName)) {
-    return true;
+function pairNames(videoNames, sidecars, onPair) {
+  /** @type {Map<string, number[]>} */
+  const videosByWholeName = new Map();
+  /** @type {Map<string, number[]>} */
+  const videosByHash = new Map();
+  const names = [];
+  for (const [index, name] of videoNames.entries()) {
+    const base = baseNameOf(name);
+    if (base.length === 0) {
+      continue;
+    }
+    const lower = base.toLowerCase();
+    names.push({ index, isVideo: true, base, lower });
+    addTo(videosByWholeName, name.toLowerCase(), index);
+    for (const token of hashTokensOf(lower)) {
+      addTo(videosByHash, token, index);
+    }
   }
-  const imageBase = baseNameOf(imageName).toLowerCase();
-  return imageBase.length > 0 && imageBase === String(videoName ?? "").toLowerCase();
-}
+  for (const [index, { name }] of sidecars.entries()) {
+    const base = baseNameOf(name);
+    names.push({ index, isVideo: false, base, lower: base.toLowerCase() });
+  }
+  names.sort(byLowerName);
 
-/**
- * @param {string} sidecarName
- * @param {string} videoName
- * @returns {boolean}
- */
-function sameRelease(sidecarName, videoName) {
-  const sidecarBase = baseNameOf(sidecarName).toLowerCase();
-  const videoBase = baseNameOf(videoName).toLowerCase();
-  if (sidecarBase.length === 0 || videoBase.length === 0) {
-    return false;
-  }
-  if (sidecarBase === videoBase) {
-    return true;
-  }
-  const videoHashes = new Set(hashTokensOf(videoBase));
-  if (videoHashes.size > 0) {
-    for (const token of hashTokensOf(sidecarBase)) {
-      if (videoHashes.has(token)) {
-        return true;
+  // The videos whose lowercased name the current one begins with, shortest first.
+  const open = [];
+  // The same videos by the length of their name as it is written, which is where the sidecar's name must break. It is
+  // not the lowercased length: `İ` is one code unit and its lowercase is two.
+  /** @type {Map<number, number[]>} */
+  const openByLength = new Map();
+  // The last sidecar each video was paired with: two rules may name the same pair.
+  const lastPaired = new Int32Array(videoNames.length).fill(-1);
+
+  for (const { index, isVideo, base, lower } of names) {
+    while (open.length > 0 && !lower.startsWith(open[open.length - 1].lower)) {
+      const { length } = open.pop().base;
+      const videos = openByLength.get(length);
+      videos.pop();
+      if (videos.length === 0) {
+        openByLength.delete(length);
+      }
+    }
+    if (isVideo) {
+      open.push({ index, base, lower });
+      addTo(openByLength, base.length, index);
+      continue;
+    }
+
+    const pairWith = (video) => {
+      if (lastPaired[video] !== index) {
+        lastPaired[video] = index;
+        onPair(index, video);
+      }
+    };
+    for (let at = open.length - 1; at >= 0 && open[at].lower.length === lower.length; at -= 1) {
+      pairWith(open[at].index);
+    }
+    for (const token of hashTokensOf(lower)) {
+      videosByHash.get(token)?.forEach(pairWith);
+    }
+    if (sidecars[index].isImage) {
+      videosByWholeName.get(lower)?.forEach(pairWith);
+      continue;
+    }
+    for (const [length, videos] of openByLength) {
+      if (nameBreaksAt(base, length)) {
+        videos.forEach(pairWith);
       }
     }
   }
-  return false;
+}
+
+/**
+ * By code unit, a video before a sidecar of the same name.
+ *
+ * @param {{ lower: string, isVideo: boolean }} left
+ * @param {{ lower: string, isVideo: boolean }} right
+ * @returns {number}
+ */
+function byLowerName(left, right) {
+  if (left.lower === right.lower) {
+    return Number(right.isVideo) - Number(left.isVideo);
+  }
+  return left.lower < right.lower ? -1 : 1;
+}
+
+/**
+ * @template Key
+ * @param {Map<Key, number[]>} lists
+ * @param {Key} key
+ * @param {number} value
+ */
+function addTo(lists, key, value) {
+  const list = lists.get(key);
+  if (list) {
+    list.push(value);
+  } else {
+    lists.set(key, [value]);
+  }
 }
 
 /**
@@ -362,56 +439,97 @@ function sameRelease(sidecarName, videoName) {
  *   one is merely nothing.
  */
 export function matchSidecarFiles({ files, videoIndex, torrentName = "", videoCount = 0 }) {
-  const list = Array.isArray(files) ? files : [];
-  const video = list[videoIndex];
-  if (!video) {
-    return { audio: [], subtitles: [], images: [] };
-  }
-  const videoPath = splitTorrentPath(video.path ?? video.name ?? "", torrentName);
-  const onlyVideo = videoCount === 1;
-  /** @type {SidecarFile[]} */
-  const audio = [];
-  /** @type {SidecarFile[]} */
-  const subtitles = [];
-  /** @type {SidecarFile[]} */
-  const images = [];
+  return matchSidecarsOfVideos({ files, videoIndices: [videoIndex], torrentName, videoCount })[0];
+}
 
+/**
+ * The same answer for several videos of one torrent, from one pass over its
+ * files: asked one video at a time, every file is read again for each of them.
+ *
+ * @param {object} params
+ * @param {Array<{ path?: string, name?: string, length?: number }>} params.files
+ * @param {number[]} params.videoIndices
+ * @param {string} [params.torrentName]
+ * @param {number} [params.videoCount]
+ * @returns {Array<{ audio: SidecarFile[], subtitles: SidecarFile[], images: SidecarFile[] }>}
+ *   One for each of `videoIndices`, in their order; each list in file order.
+ */
+export function matchSidecarsOfVideos({ files, videoIndices, torrentName = "", videoCount = 0 }) {
+  const list = Array.isArray(files) ? files : [];
+  const nameOfVideo = (videoIndex) => {
+    const video = list[videoIndex];
+    return splitTorrentPath(video?.path ?? video?.name ?? "", torrentName).name;
+  };
+  const sidecars = [];
   for (const [fileIndex, file] of list.entries()) {
-    if (fileIndex === videoIndex) {
-      continue;
-    }
     const { folders, name } = splitTorrentPath(file?.path ?? file?.name ?? "", torrentName);
     const extension = extensionOf(name);
-    const isAudio = AUDIO_SIDECAR_EXTENSIONS.has(extension);
-    const isSubtitle = !isAudio && SUBTITLE_SIDECAR_EXTENSIONS.has(extension);
-    const isImage = !isAudio && !isSubtitle && IMAGE_SIDECAR_EXTENSIONS.has(extension);
-    if (!isAudio && !isSubtitle && !isImage) {
-      continue;
-    }
-    if (isImage ? !imageNamesPair(name, videoPath.name) : !onlyVideo && !namesPair(name, videoPath.name)) {
-      continue;
-    }
-    const entry = {
-      fileIndex,
-      name,
-      folders,
-      extension,
-      length: Number.isFinite(file?.length) ? file.length : 0,
-      declaresTracks: declaresItsOwnTracks(extension),
-      // What this file's own path says about the track in it: its language, the
-      // flags a releaser wrote, and who made it. Read HERE, by the same grammar
-      // that decided the pairing, so the two answers cannot disagree — which is
-      // what they did while the browser read the name and this side did not.
-      naming: sidecarNaming({ folders, fileName: name, videoName: videoPath.name })
-    };
-    if (isAudio) {
-      audio.push(entry);
-    } else if (isSubtitle) {
-      subtitles.push(entry);
-    } else {
-      images.push(entry);
+    const group = sidecarGroupOf(extension);
+    if (group) {
+      const length = Number.isFinite(file?.length) ? file.length : 0;
+      sidecars.push({ group, isImage: group === "images", fileIndex, name, folders, extension, length });
     }
   }
 
-  return { audio, subtitles, images };
+  const matched = videoIndices.map(() => ({ audio: [], subtitles: [], images: [] }));
+  const take = (sidecar, video) => {
+    if (list[videoIndices[video]] && sidecar.fileIndex !== videoIndices[video]) {
+      matched[video][sidecar.group].push(sidecar);
+    }
+  };
+  const onlyVideo = videoCount === 1;
+  if (onlyVideo) {
+    for (const track of sidecars.filter((sidecar) => !sidecar.isImage)) {
+      for (const video of videoIndices.keys()) {
+        take(track, video);
+      }
+    }
+  }
+  const pairedByName = onlyVideo ? sidecars.filter((sidecar) => sidecar.isImage) : sidecars;
+  pairNames(videoIndices.map(nameOfVideo), pairedByName, (sidecar, video) => take(pairedByName[sidecar], video));
+
+  return matched.map(({ audio, subtitles, images }, video) => {
+    const videoName = readVideoName(nameOfVideo(videoIndices[video]));
+    const describe = (group) => group
+      .sort((left, right) => left.fileIndex - right.fileIndex)
+      .map((sidecar) => describeSidecar(sidecar, videoName));
+    return { audio: describe(audio), subtitles: describe(subtitles), images: describe(images) };
+  });
+}
+
+/**
+ * Which of the three lists a file of this extension goes to, if any.
+ *
+ * @param {string} extension - Lowercased, with the dot.
+ * @returns {"audio" | "subtitles" | "images" | null}
+ */
+function sidecarGroupOf(extension) {
+  if (AUDIO_SIDECAR_EXTENSIONS.has(extension)) {
+    return "audio";
+  }
+  if (SUBTITLE_SIDECAR_EXTENSIONS.has(extension)) {
+    return "subtitles";
+  }
+  return IMAGE_SIDECAR_EXTENSIONS.has(extension) ? "images" : null;
+}
+
+/**
+ * @param {{ fileIndex: number, name: string, folders: string[], extension: string, length: number }} sidecar
+ * @param {import("./naming.js").VideoNameReading} video
+ * @returns {SidecarFile}
+ */
+function describeSidecar({ fileIndex, name, folders, extension, length }, video) {
+  return {
+    fileIndex,
+    name,
+    folders,
+    extension,
+    length,
+    declaresTracks: declaresItsOwnTracks(extension),
+    // What this file's own path says about the track in it: its language, the
+    // flags a releaser wrote, and who made it. Read HERE, by the same grammar
+    // that decided the pairing, so the two answers cannot disagree — which is
+    // what they did while the browser read the name and this side did not.
+    naming: sidecarNaming({ folders, fileName: name, video })
+  };
 }

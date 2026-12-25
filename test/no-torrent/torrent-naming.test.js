@@ -252,6 +252,7 @@ test("a name continues the video's only at a token boundary", () => {
   assert.equal(nameFollows("Film [rus]", "Film"), true);
   // Nothing to measure against, and nothing to continue.
   assert.equal(nameFollows("Film.rus", ""), false);
+  assert.equal(nameFollows(".rus", ""), false, "no video name, though a delimiter opens the other");
   assert.equal(nameFollows("Fil", "Film"), false);
 });
 

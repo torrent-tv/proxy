@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.110.1
+
+### Patch Changes
+
+- A torrent with many videos, soundtracks and subtitle files opens faster.
+
 ## 2.110.0
 
 ### Minor Changes

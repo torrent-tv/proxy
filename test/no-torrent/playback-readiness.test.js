@@ -7,7 +7,8 @@ import { predictWithReleasedDemand as predictPlaybackReadiness, releasedDemandOf
 import { packetRunFacts } from "./support/run-facts.js";
 import { MB, NOW, copied, run, scene } from "./support/run-admission-scene.js";
 import { NEWER, OLDER, pictureBeingParsed, workedExample } from "./support/completion-scene.js";
-import { generatedInput, isNamed, kindOf, seeded, servicesOf, withService } from "./support/changed-services.js";
+import { generatedInput, isNamed, kindOf, readsBothParts, readsBothSources, readsTwoRanges, seeded, servicesOf, sharesService,
+  withPlannedBytes, withService } from "./support/changed-services.js";
 
 /** Served ranges in milliseconds, as the format states them for a piece. */
 function servedMs(...pairs) {
@@ -361,6 +362,579 @@ test("mapped piece arrivals retain other viewers' wait and require the whole pie
   assert.equal(predictPlaybackReadiness(state).delaySeconds, 4);
   state.sources[0].downloadForecast.ranges[0].availableAt = null;
   assert.equal(predictPlaybackReadiness(state).reason, "download-rate-unavailable");
+});
+
+/**
+ * `input()` with no reserve and #1 reading bytes 4 to 8 of a source of 8 bytes in torrent pieces of 2 bytes: bytes 0 to 4
+ * held, bytes 4 to 6 planned `plannedAt` seconds from now (none when null), the rest with no plan, at a measured rate of
+ * 4 bytes per second.
+ */
+function partlyPlannedScene({ plannedAt = null, plannedEnd = 6, ...facts } = {}) {
+  const state = input({ reserveSeconds: 0, ...facts });
+  state.sources[0] = { id: "source", complete: false, fileOffset: 0, fileLength: 8, pieceLength: 2,
+    residence: [{ start: 0, end: 4, location: "memory" }],
+    downloadForecast: { measuredAt: state.now, ranges: plannedAt === null ? []
+      : [{ start: 4, end: plannedEnd, availableAt: state.now + plannedAt * 1000 }] },
+    downloadRateReadings: [{ at: state.now, value: 4 }] };
+  return state;
+}
+
+test("a piece that reads planned bytes and bytes with no plan waits for the planned ones when they come last",
+  () => {
+    const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 10 }));
+
+    assert.equal(forecast.delaySeconds, 9);
+    assert.equal(forecast.holdingBy.segment, 1);
+    assert.equal(forecast.holdingBy.kind, "delivery");
+    assert.equal(forecast.holdingBy.sourceArrivalSeconds, 10);
+    assert.equal(forecast.holdingBy.sourcePlanned, true);
+  });
+
+test("a start is not stated before the planned part of a range has come", () => {
+  const state = partlyPlannedScene({ plannedAt: 10, bufferedAheadSeconds: 4 });
+  state.tracks[0].clientRanges = [{ start: 0, end: 4 }];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.ready, false, forecast.reason);
+  // 9 s, less the 3 microseconds by which a page's buffered range is taken to reach the next fragment.
+  assert.ok(Math.abs(forecast.delaySeconds - 9) < 1e-5, `${forecast.delaySeconds} seconds`);
+});
+
+test("the bytes with no plan do not queue behind the planned ones of the same range", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 0.25, reserveSeconds: 4 }));
+
+  assert.equal(forecast.delaySeconds, 2.5);
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingBy.kind, "production");
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 0.5);
+  assert.equal(forecast.holdingBy.sourcePlanned, false);
+});
+
+test("a range with no planned bytes is priced at the measured rate and not counted", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene());
+
+  assert.equal(forecast.delaySeconds, 1);
+  assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+});
+
+test("a range planned whole waits for its plan and is not counted", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 10, plannedEnd: 8 }));
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+});
+
+test("a range after one planned whole of the same piece does not queue behind the plan, and is not counted",
+  () => {
+  const state = partlyPlannedScene({ plannedAt: 10 });
+  state.tracks[0].segments[1].sourceInputs = [
+    { sourceId: "source", ranges: [{ start: 4, end: 6 }, { start: 6, end: 8 }] }
+  ];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingBy.kind, "delivery");
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 10);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+  assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+});
+
+test("a plan that moves a piece is counted with the seconds it moved it", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 10 }));
+
+  assert.deepEqual(forecast.partlyPlanned, { intervals: 1, largestMoveSeconds: 9.5 });
+});
+
+test("a plan that comes before the other bytes is counted with a move of 0", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 0.25 }));
+
+  assert.deepEqual(forecast.partlyPlanned, { intervals: 1, largestMoveSeconds: 0 });
+});
+
+test("two ranges with both parts are counted and the larger move is kept, the queue not waiting for a plan",
+  () => {
+    // Neither piece is made. #0's other bytes come at 0.5 s and #1's at 1 s, whatever the plan of #0's range.
+    for (const [first, second, largestMoveSeconds] of [[2, 10, 9], [10, 2, 9.5]]) {
+      const state = partlyPlannedScene();
+      state.tracks[0].readySegmentIndices = [];
+      state.sources[0].residence = [];
+      state.sources[0].downloadForecast.ranges = [{ start: 0, end: 2, availableAt: state.now + first * 1000 },
+        { start: 4, end: 6, availableAt: state.now + second * 1000 }];
+
+      assert.deepEqual(predictPlaybackReadiness(state).partlyPlanned, { intervals: 2, largestMoveSeconds },
+        `planned at ${first} and ${second} s`);
+    }
+  });
+
+test("a range over two planned torrent pieces waits for the later plan, though it is the first in the file", () => {
+  const state = partlyPlannedScene({ plannedAt: 10 });
+  state.sources[0].downloadForecast.ranges.push({ start: 6, end: 8, availableAt: state.now + 3_000 });
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 10);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+});
+
+test("a range with bytes with no plan on both sides of its planned ones is counted once", () => {
+  const state = partlyPlannedScene();
+  state.sources[0].fileLength = 10;
+  state.sources[0].downloadForecast.ranges = [{ start: 6, end: 8, availableAt: state.now + 10_000 }];
+  secondPieceReads(state, [4, 10]);
+
+  // The 4 bytes with no plan come at 1 s.
+  assert.deepEqual(predictPlaybackReadiness(state).partlyPlanned, { intervals: 1, largestMoveSeconds: 9 });
+});
+
+test("the move is that of a piece with such a range, not of a later piece that waits for a plan alone", () => {
+  const state = partlyPlannedScene({ plannedAt: 10, durationSeconds: 12, lookaheadSeconds: 12 });
+  state.sources[0].fileLength = 12;
+  state.sources[0].downloadForecast.ranges.push({ start: 10, end: 12, availableAt: state.now + 20_000 });
+  addThirdPiece(state, [10, 12]);
+
+  assert.deepEqual(predictPlaybackReadiness(state).partlyPlanned, { intervals: 1, largestMoveSeconds: 9.5 });
+});
+
+test("a plan that comes when the bytes with no plan do is said as the torrent's", () => {
+  const forecast = predictPlaybackReadiness(partlyPlannedScene({ plannedAt: 0.5, reserveSeconds: 4 }));
+
+  assert.equal(forecast.delaySeconds, 2.5);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 0.5);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+});
+
+/** The scene above with bytes 0 to 6 held, and bytes `from` to `to` stated `statedAt` seconds from now. */
+function heldStatedScene(statedAt, { from = 4, to = 6, residence = [{ start: 0, end: 6, location: "memory" }] } = {}) {
+  const state = partlyPlannedScene();
+  state.sources[0].residence = residence;
+  state.sources[0].downloadForecast.ranges = [{ start: from, end: to, availableAt: state.now + statedAt * 1000 }];
+  return state;
+}
+
+for (const statedAt of [0.003, 10]) {
+  test(`held bytes stated ${statedAt} s after the forecast's moment are read as held, not as planned`,
+    () => {
+      const forecast = predictPlaybackReadiness(heldStatedScene(statedAt));
+
+      assert.equal(forecast.delaySeconds, 1);
+      assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+    });
+}
+
+test("bytes held in two adjoining ranges of the residence, listed in either order, are read as held whatever time is stated",
+  () => {
+    const inFileOrder = [{ start: 0, end: 5, location: "memory" }, { start: 5, end: 6, location: "disk" }];
+    for (const residence of [inFileOrder, [...inFileOrder].reverse()]) {
+      const forecast = predictPlaybackReadiness(heldStatedScene(10, { residence }));
+
+      assert.equal(forecast.delaySeconds, 1, `${residence[0].location} listed first`);
+      assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+    }
+  });
+
+test("a time stated for a range with held bytes inside it is that of the missing bytes on both sides and of no held one",
+  () => {
+    const residence = [{ start: 0, end: 4, location: "memory" }, { start: 5, end: 6, location: "memory" }];
+    for (const [start, end, delaySeconds] of [[4, 5, 9], [5, 6, 1], [6, 8, 9]]) {
+      const state = heldStatedScene(10, { to: 8, residence });
+      secondPieceReads(state, [start, end]);
+
+      assert.equal(predictPlaybackReadiness(state).delaySeconds, delaySeconds, `#1 reads bytes ${start} to ${end}`);
+    }
+  });
+
+test("a piece whose bytes are all held waits for no time stated for them", () => {
+  const residence = [{ start: 0, end: 8, location: "memory" }];
+
+  const forecast = predictPlaybackReadiness(heldStatedScene(10, { residence }));
+
+  assert.equal(forecast.delaySeconds, 1);
+  assert.notEqual(forecast.holdingBy.sourcePlanned, true);
+});
+
+test("a time stated for a range with held and missing bytes is the time of the missing ones", () => {
+  const forecast = predictPlaybackReadiness(heldStatedScene(10, { to: 8 }));
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+  assert.equal(Object.hasOwn(forecast, "partlyPlanned"), false);
+});
+
+/** A piece of the film of 4 s after the two of `input()`, reading those ranges of the source; with none it has no source map. */
+function addThirdPiece(state, ...ranges) {
+  state.tracks[0].segments.push({ index: 2, startSeconds: 8, endSeconds: 12, ...(ranges.length === 0 ? {}
+    : { sourceInputs: [{ sourceId: "source", ranges: ranges.map(([start, end]) => ({ start, end })) }] }) });
+}
+
+/** Has #1 of the scene read those ranges of the source. */
+function secondPieceReads(state, ...ranges) {
+  state.tracks[0].segments[1].sourceInputs =
+    [{ sourceId: "source", ranges: ranges.map(([start, end]) => ({ start, end })) }];
+}
+
+test("a range after a partly planned one does not queue behind the plan", () => {
+  const state = partlyPlannedScene({ plannedAt: 10 });
+  state.sources[0].fileLength = 10;
+  secondPieceReads(state, [4, 8], [8, 10]);
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingBy.kind, "delivery");
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 10);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+  assert.deepEqual(forecast.partlyPlanned, { intervals: 1, largestMoveSeconds: 9 });
+});
+
+test("two partly planned ranges of one piece give one move", () => {
+  const state = partlyPlannedScene({ plannedAt: 10 });
+  state.sources[0].fileLength = 12;
+  state.sources[0].downloadForecast.ranges.push({ start: 8, end: 10, availableAt: state.now + 3_000 });
+  secondPieceReads(state, [4, 8], [8, 12]);
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.deepEqual(forecast.partlyPlanned, { intervals: 2, largestMoveSeconds: 9 });
+});
+
+test("the plan of one piece leaves the download queue to the next", () => {
+  const state = partlyPlannedScene({ plannedAt: 10, durationSeconds: 12, lookaheadSeconds: 12 });
+  state.sources[0].fileLength = 14;
+  state.sources[0].downloadForecast.ranges.push({ start: 10, end: 12, availableAt: state.now + 20_000 });
+  secondPieceReads(state, [4, 8], [8, 10]);
+  addThirdPiece(state, [10, 14]);
+
+  // The bytes of #2 with no plan come at 1.5 s, and its plan at 20 s.
+  assert.deepEqual(predictPlaybackReadiness(state).partlyPlanned, { intervals: 2, largestMoveSeconds: 18.5 });
+});
+
+test("a later piece with no source map does not queue behind the plan of an earlier one", () => {
+  const state = partlyPlannedScene({ plannedAt: 10, durationSeconds: 12, lookaheadSeconds: 12 });
+  state.sources[0].fileLength = 12;
+  state.sources[0].downloadRateReadings = [{ at: state.now, value: 0.5 }];
+  secondPieceReads(state, [4, 6], [6, 8]);
+  addThirdPiece(state);
+
+  assert.equal(predictPlaybackReadiness(state).delaySeconds, 9);
+});
+
+/** #1 reads bytes 4 to 6 of the source and the 2 bytes of a second source, of the download service `serviceKey`. */
+function twoSourcesScene(serviceKey, facts) {
+  const state = partlyPlannedScene(facts);
+  state.sources[0].serviceKey = "source";
+  state.sources.push({ ...state.sources[0], id: "second", serviceKey, fileLength: 2, residence: [],
+    downloadForecast: { measuredAt: state.now, ranges: [] } });
+  state.tracks[0].sourceIds = ["source", "second"];
+  secondPieceReads(state, [4, 6]);
+  state.tracks[0].segments[1].sourceInputs.push({ sourceId: "second", ranges: [{ start: 0, end: 2 }] });
+  return state;
+}
+
+test("another source of the same download service does not queue behind a plan", () => {
+  const forecast = predictPlaybackReadiness(twoSourcesScene("source", { plannedAt: 10 }));
+
+  assert.equal(forecast.delaySeconds, 9);
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingBy.kind, "delivery");
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 10);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+});
+
+test("the move is from the last byte with no plan, whichever piece downloads it and wherever it lies in the file", () => {
+  // #0 reads bytes 2 to 4 of the first source, then 0 to 2: they come at 0.5 s and 1 s. #1 reads all four again, and
+  // of a second source 2 bytes planned at 10 s and 2 with no plan.
+  const state = twoSourcesScene("second");
+  state.tracks[0].readySegmentIndices = [];
+  state.tracks[0].sourceIds = ["source"];
+  state.sources[0].residence = [];
+  Object.assign(state.sources[1], { fileLength: 4,
+    downloadForecast: { measuredAt: state.now, ranges: [{ start: 0, end: 2, availableAt: state.now + 10_000 }] } });
+  state.tracks[0].segments[0].sourceInputs =
+    [{ sourceId: "source", ranges: [{ start: 2, end: 4 }, { start: 0, end: 2 }] }];
+  state.tracks[0].segments[1].sourceInputs = [{ sourceId: "source", ranges: [{ start: 0, end: 4 }] },
+    { sourceId: "second", ranges: [{ start: 0, end: 4 }] }];
+
+  assert.deepEqual(predictPlaybackReadiness(state).partlyPlanned, { intervals: 1, largestMoveSeconds: 9 });
+});
+
+test("a piece with no source map downloads from two download services at once", () => {
+  // #1 is priced by each file's density: 2 bytes of the half held first source, 4 of the second, at 4 bytes a second.
+  const state = twoSourcesScene("second", { reserveSeconds: 4 });
+  state.sources[1].fileLength = 8;
+  delete state.tracks[0].segments[1].sourceInputs;
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 3);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 1);
+});
+
+test("a download of another download service does not wait for the end of this one's", () => {
+  const forecast = predictPlaybackReadiness(twoSourcesScene("second", { reserveSeconds: 4 }));
+
+  assert.equal(forecast.delaySeconds, 2.5);
+  assert.equal(forecast.holdingBy.segment, 1);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 0.5);
+});
+
+/**
+ * The scene above as a film of 12 s with #2 in the tail: bytes 0 to 8 held, #2 reading bytes 8 to 12, bytes 8 to 10
+ * stated 20 s from now.
+ */
+function tailPlannedScene() {
+  const state = partlyPlannedScene({ durationSeconds: 12 });
+  state.sources[0].fileLength = 12;
+  state.sources[0].residence = [{ start: 0, end: 8, location: "memory" }];
+  state.sources[0].downloadForecast.ranges = [{ start: 8, end: 10, availableAt: state.now + 20_000 }];
+  addThirdPiece(state, [8, 12]);
+  state.tracks[0].tailSegments = [state.tracks[0].segments[2]];
+  return state;
+}
+
+/** The tail piece `segment` holds the start at 8 s with the plan of bytes 8 to 10. */
+function assertHeldByTailPlan(forecast, segment) {
+  assert.equal(forecast.delaySeconds, 8);
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assert.equal(forecast.holdingBy.kind, "source");
+  assert.equal(forecast.holdingBy.segment, segment);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 20);
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+}
+
+test("a torrent piece of the tail does not queue behind the plan", () => {
+  assertHeldByTailPlan(predictPlaybackReadiness(tailPlannedScene()), 2);
+});
+
+test("the tail pieces after a partly planned torrent piece do not queue behind its plan", () => {
+  // Torrent pieces of 4 bytes: bytes 8 to 12 are one, partly planned; #3 reads the 40 bytes after it, with no plan.
+  const state = tailPlannedScene();
+  state.durationSeconds = 16;
+  Object.assign(state.sources[0], { fileLength: 52, pieceLength: 4 });
+  state.tracks[0].segments.push({ index: 3, startSeconds: 12, endSeconds: 16,
+    sourceInputs: [{ sourceId: "source", ranges: [{ start: 12, end: 52 }] }] });
+  state.tracks[0].tailSegments.push(state.tracks[0].segments[3]);
+
+  assertHeldByTailPlan(predictPlaybackReadiness(state), 2);
+});
+
+test("a partly planned torrent piece of the tail whose other bytes come last is not said as planned", () => {
+  // Bytes 8 to 12 are one torrent piece: 8 to 10 planned at 10 s, 10 to 12 at 0.1 bytes per second, so at 20 s.
+  const state = tailPlannedScene();
+  state.sources[0].pieceLength = 4;
+  state.sources[0].downloadForecast.ranges[0].availableAt = state.now + 10_000;
+  state.sources[0].downloadRateReadings = [{ at: state.now, value: 0.1 }];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 8);
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 20);
+  assert.equal(forecast.holdingBy.sourcePlanned, false);
+});
+
+test("a held torrent piece of the tail waits for no time stated for it", () => {
+  const state = tailPlannedScene();
+  state.sources[0].residence = [{ start: 0, end: 12, location: "memory" }];
+  const unstated = structuredClone(state.sources[0]);
+  unstated.downloadForecast.ranges = [];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds,
+    predictPlaybackReadiness({ ...state, sources: [unstated] }).delaySeconds);
+  assert.notEqual(forecast.holdingBy?.sourcePlanned, true);
+});
+
+/** The scene with `plannedBytes` stated by each of its sources, counted `countedSecondsAgo` before the forecast's moment. */
+function countPlanned(state, plannedBytes, countedSecondsAgo = 0) {
+  for (const source of state.sources) {
+    Object.assign(source.downloadForecast, { plannedBytes, measuredAt: state.now - countedSecondsAgo * 1000 });
+  }
+  return state;
+}
+
+/** The piece that holds the start, with when its source bytes come and whether a plan says so. */
+function assertHeldBySource(forecast, delaySeconds, sourceArrivalSeconds, sourcePlanned) {
+  assert.equal(forecast.delaySeconds, delaySeconds, forecast.reason);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, sourceArrivalSeconds);
+  assert.equal(forecast.holdingBy.sourcePlanned, sourcePlanned);
+}
+
+for (const [how, ranges] of [["two ranges", [[4, 6], [6, 8]]], ["one range", [[4, 8]]]]) {
+  test(`the bytes with no plan are downloaded after the planned ones, the piece reading them as ${how}`, () => {
+      const state = countPlanned(partlyPlannedScene({ plannedAt: 0.5, reserveSeconds: 4 }), 2);
+      secondPieceReads(state, ...ranges);
+
+      const forecast = predictPlaybackReadiness(state);
+
+      assertHeldBySource(forecast, 3, 1, false);
+      assert.equal(forecast.holdingBy.segment, 1);
+      assert.equal(forecast.holdingBy.kind, "production");
+    });
+}
+
+// Nothing is planned in the source: the 8 planned bytes are for another file or viewer of its torrent, and take 2 s.
+for (const [counted, countedSecondsAgo, delaySeconds, arrival] of [["at the forecast's moment", 0, 5, 3],
+  ["1 s before the forecast's moment", 1, 4, 2], ["1 s after the forecast's moment", -1, 6, 4]]) {
+  test(`bytes planned for others, counted ${counted}, are downloaded first`, () => {
+    const state = countPlanned(partlyPlannedScene({ reserveSeconds: 4 }), 8, countedSecondsAgo);
+
+    assertHeldBySource(predictPlaybackReadiness(state), delaySeconds, arrival, false);
+  });
+}
+
+test("planned bytes whose time at the measured rate has already passed leave the download to begin at the forecast's moment",
+  () => {
+    const state = countPlanned(partlyPlannedScene({ reserveSeconds: 4 }), 8, 3);
+
+    assertHeldBySource(predictPlaybackReadiness(state), 3, 1, false);
+  });
+
+test("the planned bytes of one download service do not delay the download of another", () => {
+  const state = twoSourcesScene("second", { plannedAt: 0.5, reserveSeconds: 4 });
+  state.sources[0].downloadForecast.plannedBytes = 8;
+
+  assertHeldBySource(predictPlaybackReadiness(state), 2.5, 0.5, true);
+});
+
+for (const [who, stating] of [["both files", ["source", "second"]], ["the first file alone", ["source"]],
+  ["the second file alone", ["second"]]]) {
+  test(`two files of one torrent carry the planned bytes once, stated by ${who}`, () => {
+    const state = twoSourcesScene("source", { plannedAt: 0.5, reserveSeconds: 4 });
+    for (const source of state.sources.filter(({ id }) => stating.includes(id))) source.downloadForecast.plannedBytes = 8;
+
+    assertHeldBySource(predictPlaybackReadiness(state), 4.5, 2.5, false);
+  });
+}
+
+for (const [first, second] of [[8, 4], [4, 8]]) {
+  test(`of two files of one torrent that state ${first} and ${second} planned bytes, the larger count is charged`, () => {
+    const state = twoSourcesScene("source", { plannedAt: 0.5, reserveSeconds: 4 });
+    state.sources[0].downloadForecast.plannedBytes = first;
+    state.sources[1].downloadForecast.plannedBytes = second;
+
+    assertHeldBySource(predictPlaybackReadiness(state), 4.5, 2.5, false);
+  });
+}
+
+test("the planned bytes are priced at the rate of the near window, not at the tail's", () => {
+  const state = countPlanned(partlyPlannedScene({ reserveSeconds: 4 }), 8);
+  state.sources[0].tailRateReadings = [{ at: state.now, value: 1 }];
+
+  assertHeldBySource(predictPlaybackReadiness(state), 5, 3, false);
+});
+
+/** The film of 12 s with #2 in the tail reading bytes 8 to 12 with no plan, at 0.25 bytes a second. */
+function tailMissingScene(plannedBytes) {
+  const state = tailPlannedScene();
+  state.sources[0].downloadForecast.ranges = [];
+  state.sources[0].downloadRateReadings = [{ at: state.now, value: 0.25 }];
+  return countPlanned(state, plannedBytes);
+}
+
+test("the tail's download waits for no planned bytes when none is counted", () => {
+  const forecast = predictPlaybackReadiness(tailMissingScene(0));
+
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assertHeldBySource(forecast, 4, 16, false);
+});
+
+test("the tail's download begins after the planned bytes", () => {
+  const forecast = predictPlaybackReadiness(tailMissingScene(8));
+
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assertHeldBySource(forecast, 36, 48, false);
+});
+
+test("the planned bytes are downloaded once before both the near window and the tail", () => {
+  // #1 reads bytes 4 to 8 with no plan as well: after the 32 s of the planned bytes come its 16 s and then the tail's.
+  const state = tailMissingScene(8);
+  state.sources[0].residence = [{ start: 0, end: 4, location: "memory" }];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.holdingBy.stage, "tail");
+  assertHeldBySource(forecast, 52, 64, false);
+});
+
+// The near window's bytes are held, so nothing there asks for the recent rate, and the tail has the session's one.
+test("planned bytes of a source whose recent rate is zero leave the tail to begin at the forecast's moment", () => {
+  const state = tailMissingScene(8);
+  state.sources[0].downloadRateReadings = [{ at: state.now, value: 0 }];
+  state.sources[0].tailRateReadings = [{ at: state.now, value: 0.25 }];
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.holdingBy?.stage, "tail", forecast.reason);
+  assertHeldBySource(forecast, 4, 16, false);
+});
+
+test("planned bytes do not delay the piece they are planned for", () => {
+  const state = countPlanned(partlyPlannedScene({ plannedAt: 0.5, plannedEnd: 8, reserveSeconds: 4 }), 40);
+
+  assertHeldBySource(predictPlaybackReadiness(state), 2.5, 0.5, true);
+});
+
+test("planned bytes do not delay the torrent piece of the tail they are planned for", () => {
+  const state = tailPlannedScene();
+  state.sources[0].downloadForecast.ranges[0].end = 12;
+
+  assertHeldByTailPlan(predictPlaybackReadiness(countPlanned(state, 120)), 2);
+});
+
+/** Bytes 4 to 8 of #1 take 1 s from the forecast's moment: nothing is charged before them. */
+function assertNothingCharged(facts, message) {
+  const state = partlyPlannedScene({ reserveSeconds: 4 });
+  Object.assign(state.sources[0].downloadForecast, facts(state.now));
+
+  const forecast = predictPlaybackReadiness(state);
+
+  assert.equal(forecast.delaySeconds, 3, message);
+  assert.equal(forecast.holdingBy.sourceArrivalSeconds, 1, message);
+}
+
+test("a count of planned bytes that is missing, zero or no safe integer of 0 or more charges nothing", () => {
+  for (const plannedBytes of [undefined, null, -1, Number.NaN, "8", 1.5, 2 ** 53]) {
+    assertNothingCharged(() => ({ plannedBytes }), `plannedBytes ${typeof plannedBytes} ${plannedBytes}`);
+  }
+  // Nothing is counted, so the moment of the count, here 1 s ahead, is not where a download begins.
+  assertNothingCharged(now => ({ plannedBytes: 0, measuredAt: now + 1000 }), "plannedBytes 0");
+});
+
+test("planned bytes with no finite moment of their count charge nothing", () => {
+  for (const measuredAt of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, "10000"]) {
+    assertNothingCharged(() => ({ plannedBytes: 8, measuredAt }), `measuredAt ${typeof measuredAt} ${measuredAt}`);
+  }
+});
+
+test("a source with no delivering peer refuses missing bytes whatever is planned", () => {
+  const state = countPlanned(partlyPlannedScene(), 8);
+  state.sources[0].hasDeliveringPeer = false;
+
+  assert.equal(predictPlaybackReadiness(state).reason, "service-not-advancing");
+});
+
+test("planned bytes of a source with no measured rate change neither a plan's wait nor the refusal of missing bytes", () => {
+  const unrated = facts => {
+    const state = countPlanned(partlyPlannedScene(facts), 8);
+    state.sources[0].downloadRateReadings = [];
+    return predictPlaybackReadiness(state);
+  };
+
+  assert.equal(unrated({ plannedAt: 10, plannedEnd: 8 }).delaySeconds, 9);
+  assert.equal(unrated().reason, "download-rate-unavailable");
+});
+
+test("the move of a plan is measured from the bytes with no plan that come after the planned ones", () => {
+  const forecast = predictPlaybackReadiness(countPlanned(partlyPlannedScene({ plannedAt: 10 }), 2));
+
+  assert.deepEqual(forecast.partlyPlanned, { intervals: 1, largestMoveSeconds: 9 });
 });
 
 test("a declared map forecast cannot invent an absent future range from download speed", () => {
@@ -1857,15 +2431,31 @@ test("a download is named from its first transfer, not from a later one after th
     { service: "download", resource: "torrent", source: "torrent-key" }]);
 });
 
-test("a download that starts after the completion is not named", () => {
-  const input = measuredScene({ pieces: 2, runs: [run({ state: "producing", end: 2 })] });
-  input.sources = [{ ...input.sources[0], residence: [{ start: 0, end: MB, location: "memory" }],
-    downloadForecast: { measuredAt: NOW, ranges: [{ start: MB, end: 2 * MB, availableAt: NOW + 100_000 }] } },
-  { id: "other", serviceKey: "other", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB, residence: [],
-    downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
-  input.tracks[0].segments[1].sourceInputs.push({ sourceId: "other", ranges: [{ start: 0, end: MB }] });
+/** #0 is made or to make, #1 is downloaded at `megabytesPerSecond`; the encoder runs at `rate`. */
+function secondPieceToDownload({ ready = [], rate = 1, open = 5, megabytesPerSecond = 1 } = {}) {
+  const input = measuredScene({ pieces: 2, rate, open, runs: [run({ state: "producing", end: 2 })] });
+  input.sources = [{ ...input.sources[0], serviceKey: "torrent-key", residence: [{ start: 0, end: MB, location: "memory" }],
+    downloadForecast: { measuredAt: NOW, ranges: [] },
+    downloadRateReadings: [{ at: NOW, value: megabytesPerSecond * MB }] }];
+  input.tracks[0].readySegmentIndices = ready;
+  return input;
+}
 
-  assertServices(input, [DELIVERY, PROCESSING, ENCODING]);
+const SECOND_DOWNLOAD = { service: "download", resource: "torrent", source: "torrent-key" };
+
+test("a download is named however soon after the snapshot the last required fragment is chosen", () => {
+  const input = secondPieceToDownload({ rate: 10, open: 0, megabytesPerSecond: 100 });
+
+  assert.ok(predictPlaybackReadiness(input).firstRequiredSegmentsSeconds < 1);
+  assertServices(input, [DELIVERY, PROCESSING, ENCODING, SECOND_DOWNLOAD]);
+});
+
+test("a download is not named when the last required fragment is chosen at the snapshot", () => {
+  const forecast = predictPlaybackReadiness(secondPieceToDownload({ ready: [0] }));
+
+  assert.ok(forecast.firstRequiredServices.some(entry => entry.service === "delivery"), "#0 is delivered");
+  assert.equal(forecast.firstRequiredServices.some(entry => entry.service === "download"), false,
+    JSON.stringify(forecast.firstRequiredServices));
 });
 
 test("an input copy that starts after the completion is not named", () => {
@@ -2224,8 +2814,11 @@ test("the same plan coming early makes the last required fragment later", () => 
     [DELIVERY, PROCESSING, INTRINSIC, { ...INTRINSIC, track: "audio" }, ...LATE_ARRIVAL]);
 });
 
-/** The soundtrack's third piece needs no planned bytes, but queues behind the picture's second, planned at `at`. */
-function queuedBehindPlan(at) {
+/**
+ * The picture's second piece reads 1 MB planned at `at` and 1 MB with no plan, the soundtrack's third 1 MB with no plan
+ * of the same source, at 10 MB/s.
+ */
+function downloadBesidePlan(at) {
   const input = alike(OLDER, { ...PRICED, soundtrackHeld: [{ start: 0, end: 8 }] });
   lateSource(input, { megabytes: 4, planned: [[0, 1, at]], readings: [{ at: input.now, value: 10 * MB }] });
   readsLate(input.tracks[0], 1, [0, 1], [2, 3]);
@@ -2233,16 +2826,80 @@ function queuedBehindPlan(at) {
   return input;
 }
 
-test("a plan is named when a piece's download queues behind the planned bytes of an earlier piece",
+/**
+ * The soundtrack's bytes are here at 0.2 s, from when the two encoders share the machine, so the completion is 5.9 s; no plan
+ * is named.
+ */
+function assertDownloadBesidePlan(input) {
+  assertCompletion(input, 5.9, [DELIVERY, PROCESSING, INTRINSIC, { ...INTRINSIC, track: "audio" },
+    { service: "download", resource: "torrent", source: "late" }]);
+}
+
+test("a download does not queue behind the planned bytes of an earlier piece, and that plan is not named",
   () => {
-    assertCompletion(queuedBehindPlan(10), 4.1, [DELIVERY, PROCESSING, INTRINSIC, ...LATE_ARRIVAL]);
+    assertDownloadBesidePlan(downloadBesidePlan(10));
   });
 
-test("the same plan coming early lets the download behind it make the last required fragment later", () => {
-  // The soundtrack's bytes are here at 0.5 + 2 x 0.1 s; the picture has 2.6 s of film left then, made at 3.3 s.
-  assertCompletion(queuedBehindPlan(0.5), 5.4, [DELIVERY, PROCESSING, INTRINSIC, { ...INTRINSIC, track: "audio" },
-    { service: "download", resource: "torrent", source: "late" }, ...LATE_ARRIVAL]);
+test("the planned bytes still missing move the download behind them and leave the names as they were", () => {
+  // The planned 1,000,000 bytes take 0.1 s, so the soundtrack's bytes come at 0.3 s and not at 0.2 s.
+  const input = downloadBesidePlan(10);
+  input.sources.at(-1).downloadForecast.plannedBytes = MB;
+
+  assertCompletion(input, 5.8, [DELIVERY, PROCESSING, INTRINSIC, { ...INTRINSIC, track: "audio" },
+    { service: "download", resource: "torrent", source: "late" }]);
 });
+
+test("the same plan coming early leaves the download behind it, the completion and the names as they were",
+  () => {
+    assertDownloadBesidePlan(downloadBesidePlan(0.5));
+  });
+
+/** `audio` #1 reads one range of two torrent pieces, the first planned at `at`, the second with no plan. */
+function soundPartlyPlanned(at) {
+  const input = alike(OLDER, { ...PRICED, soundtrackHeld: HELD_SOUND });
+  lateSource(input, { megabytes: 2, planned: [[0, 1, at]], readings: [{ at: input.now, value: 10 * MB }] });
+  readsLate(input.tracks[1], 1, [0, 2]);
+  return input;
+}
+
+const LATE_DOWNLOAD_AND_ARRIVAL = [{ service: "download", resource: "torrent", source: "late" }, ...LATE_ARRIVAL];
+
+for (const [at, seconds] of [[10, 4.1], [1, 5.1]]) {
+  test(`a piece that waits for bytes planned at ${at} s and bytes with no plan completes at ${seconds} s and names both`,
+    () => {
+      const forecast = predictPlaybackReadiness(soundPartlyPlanned(at));
+
+      near(forecast.firstRequiredSegmentsSeconds, seconds);
+      assert.deepEqual(sortedServices(forecast.firstRequiredServices.filter(entry => entry.source === "late")),
+        sortedServices(LATE_DOWNLOAD_AND_ARRIVAL));
+    });
+}
+
+test("a held piece stated after the forecast's moment is not named as a plan", () => {
+  const input = soundPartlyPlanned(0.003);
+  input.sources.at(-1).residence = [{ start: 0, end: MB, location: "memory" }];
+
+  const forecast = predictPlaybackReadiness(input);
+
+  near(forecast.firstRequiredSegmentsSeconds, 6);
+  assert.deepEqual(forecast.firstRequiredServices.filter(entry => entry.source === "late"),
+    [{ service: "download", resource: "torrent", source: "late" }]);
+});
+
+test("the plan an earlier piece of another source waits for is not named with a later piece asked for before the choice",
+  () => {
+    // `video` #1 waits for `late`, first asked for at 2 s, the link's last choice; `audio` #2, after it in media order,
+    // for `other`, of another torrent, asked for at 0.
+    const input = alike(OLDER, { scope: ["video"], soundtrackHeld: [{ start: 0, end: 8 }] });
+    lateSource(input, { megabytes: 1, planned: [[0, 1, 10]] });
+    readsLate(input.tracks[0], 1, [0, 1]);
+    input.sources.push({ ...input.sources.at(-1), id: "other", serviceKey: "other" });
+    input.tracks[1].segments[2] = { ...input.tracks[1].segments[2],
+      sourceInputs: [{ sourceId: "other", ranges: [{ start: 0, end: MB }] }] };
+
+    near(predictPlaybackReadiness(input).firstRequiredSegmentsSeconds, 4.1);
+    assert.deepEqual(arrivalsNamed(input), [{ service: "planned-arrival", resource: "torrent", source: "other" }]);
+  });
 
 test("a plan first asked for when the link chooses the last required fragment is not named", () => {
   for (const at of [10, 0.5]) {
@@ -2281,15 +2938,17 @@ test("a piece whose bytes are here does not ask for the plan an earlier piece wa
   assert.deepEqual(arrivalsNamed(input), []);
 });
 
-test("a download that begins while the last required fragment is on the link is not named", () => {
-  // The picture's second piece needs planned bytes at 3 s and then others at the measured rate; its first is made and
-  // chosen by the link at 2 s and in the page at 4 s.
-  const input = alike(OLDER, { scope: ["video"], soundtrackHeld: [{ start: 0, end: 40 }] });
-  lateSource(input, { megabytes: 3, planned: [[0, 1, 3]], readings: [{ at: input.now, value: 10 * MB }] });
-  readsLate(input.tracks[0], 1, [0, 1], [2, 3]);
+test("a download begins at the snapshot whatever is planned for the same piece, and is named",
+  () => {
+    // The picture's second piece needs planned bytes at 3 s and others at the measured rate; its first is made and
+    // chosen by the link at 2 s and in the page at 4 s.
+    const input = alike(OLDER, { scope: ["video"], soundtrackHeld: [{ start: 0, end: 40 }] });
+    lateSource(input, { megabytes: 3, planned: [[0, 1, 3]], readings: [{ at: input.now, value: 10 * MB }] });
+    readsLate(input.tracks[0], 1, [0, 1], [2, 3]);
 
-  assertCompletion(input, 4.1, [DELIVERY, PROCESSING, ENCODING]);
-});
+    assertCompletion(input, 4.1,
+      [DELIVERY, PROCESSING, ENCODING, { service: "download", resource: "torrent", source: "late" }]);
+  });
 
 test("the copy and the opening of a run that begins when the link chooses the last required fragment are not named",
   () => {
@@ -2429,19 +3088,6 @@ test("what another track begins before the last required fragment enters the pag
     { service: "planned-arrival", resource: "torrent", source: "late" }]));
 });
 
-test("a download that begins while the page processes the last required fragment is not named",
-  () => {
-    const input = measuredScene({ pieces: 2, runs: [run({ state: "producing", end: 2 })],
-      extra: { segmentSizesBytes: new Map([[0, 100_000]]) } });
-    input.sources = [{ ...input.sources[0], residence: [{ start: 0, end: MB, location: "memory" }],
-      downloadForecast: { measuredAt: NOW, ranges: [{ start: MB, end: 2 * MB, availableAt: NOW + 5000 }] } },
-    { id: "other", serviceKey: "other", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB, residence: [],
-      downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
-    input.tracks[0].segments[1].sourceInputs.push({ sourceId: "other", ranges: [{ start: 0, end: MB }] });
-
-    assertServices(input, [DELIVERY, PROCESSING, ENCODING]);
-  });
-
 test("a live run's opening that ended while its run waited for the piece's bytes is named", () => {
   assertServices(measuredScene({ arrival: 2, runs: [run({ openingRemainingSeconds: 1 })] }),
     [DELIVERY, PROCESSING, ENCODING, RUN_OPEN, { service: "planned-arrival", resource: "torrent", source: "source" }]);
@@ -2461,13 +3107,25 @@ const EVERY_KIND = ["delivery", "download", "encoding", "encoding at its price",
 
 test("no change of the services not named, of one or of all of them, moves the completion", () => {
   const random = seeded(263);
+  // A stream of its own, so that the counts of planned bytes change no other leaf of the generated inputs.
+  const plannedRandom = seeded(264);
+  let withPlanned = 0;
   const completionOf = input => predictPlaybackReadiness(input).firstRequiredSegmentsSeconds;
   const changed = new Map(EVERY_KIND.map(kind => [kind, 0]));
   const plans = { earlier: 0, later: 0 };
+  let withBothParts = 0;
+  let withSharedService = 0;
+  let withBothSources = 0;
+  let withTwoRanges = 0;
   const namedThatMatter = new Set();
   const moved = [];
   for (let round = 0; round < 600; round += 1) {
-    const input = generatedInput(random);
+    const input = withPlannedBytes(generatedInput(random), plannedRandom);
+    withPlanned += Number(input.sources.some(({ downloadForecast }) => downloadForecast.plannedBytes > 0));
+    withBothParts += Number(readsBothParts(input));
+    withSharedService += Number(sharesService(input));
+    withBothSources += Number(readsBothSources(input));
+    withTwoRanges += Number(readsTwoRanges(input));
     const { firstRequiredSegmentsSeconds: seconds, firstRequiredServices: named, reason } = predictPlaybackReadiness(input);
     assert.ok(seconds > 0, `round ${round} completes: ${reason}`);
     const same = completion => Number.isFinite(completion) && Math.abs(completion - seconds) <= 1e-9 * Math.max(1, seconds);
@@ -2493,6 +3151,11 @@ test("no change of the services not named, of one or of all of them, moves the c
 
   assert.deepEqual([...changed].filter(([, count]) => count === 0), [], "every kind of service was changed");
   assert.ok(plans.earlier > 0 && plans.later > 0, JSON.stringify(plans));
+  assert.ok(withBothParts > 0, "some inputs read planned bytes and bytes with no plan in one range");
+  assert.ok(withSharedService > 0, "some inputs have two sources of one download service");
+  assert.ok(withBothSources > 0, "some inputs have a piece that reads both sources");
+  assert.ok(withTwoRanges > 0, "some inputs have a piece that reads two ranges of one source");
+  assert.ok(withPlanned > 0, "some inputs have planned bytes still missing");
   // The changes reach the forecast: of each kind, one that is named moved a completion.
   assert.deepEqual([...namedThatMatter].sort(), EVERY_KIND);
   assert.deepEqual(moved.slice(0, 5), [], `${moved.length} changes moved the completion`);

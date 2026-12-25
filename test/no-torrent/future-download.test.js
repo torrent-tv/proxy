@@ -95,3 +95,63 @@ test("a piece queued on a slow wire keeps its queue's time; one nobody was asked
   entry.torrent.wires.push({ requests: [], downloadSpeed: () => 10 * BLOCK, peerPieces: { get: () => true } });
   assert.deepEqual([...(await forecast(entry)).arrivals], [[0, 4500], [1, null], [2, null]]);
 });
+
+/** The missing bytes the forecast states for each planned piece. */
+const missingBytesOf = async (entry, options) => (await forecast(entry, options)).missingBytes;
+const wholePiece = piece => ({ piece, offset: 0, length: 2 * BLOCK });
+
+/** A second file of one block and 100 bytes after the first, as piece 3, wanted by another viewer. */
+function withSecondFile(entry) {
+  entry.torrent.files.push({ offset: 6 * BLOCK, length: BLOCK + 100 });
+  entry.torrent.pieces.push({ length: BLOCK + 100, missing: BLOCK + 100 });
+  entry.register.state({ claimant: "other", fileIndex: 1, byteStart: 0, byteEnd: BLOCK + 99, priority: 100, urgency: 0 });
+  return entry;
+}
+
+test("a piece with a missing block nobody was asked for adds nothing to the missing bytes", async () => {
+  const entry = state();
+  entry.wire.requests.push(wholePiece(2), { piece: 1, offset: 0, length: BLOCK });
+  assert.deepEqual(await missingBytesOf(entry), new Map([[2, 2 * BLOCK]]));
+});
+
+test("a received block of a planned piece is not counted as missing", async () => {
+  const entry = state();
+  entry.torrent.pieces[1] = { length: 2 * BLOCK, missing: BLOCK, _buffer: [Buffer.alloc(BLOCK), null] };
+  entry.wire.requests.push({ piece: 1, offset: BLOCK, length: BLOCK });
+  assert.deepEqual(await missingBytesOf(entry), new Map([[1, BLOCK]]));
+});
+
+test("a block asked of two wires is counted once", async () => {
+  const entry = state();
+  entry.wire.requests.push(wholePiece(1));
+  entry.torrent.wires.push({ requests: [{ piece: 1, offset: 0, length: BLOCK }], downloadSpeed: () => 10 * BLOCK });
+  assert.deepEqual(await missingBytesOf(entry), new Map([[1, 2 * BLOCK]]));
+});
+
+test("a piece two viewers want is counted once", async () => {
+  const entry = state();
+  entry.register.state({ claimant: "other", fileIndex: 0, byteStart: 2 * BLOCK, byteEnd: 4 * BLOCK - 1,
+    priority: 100, urgency: 0 });
+  entry.wire.requests.push(wholePiece(1));
+  assert.deepEqual(await missingBytesOf(entry), new Map([[1, 2 * BLOCK]]));
+});
+
+test("the planned pieces of another file and viewer count, a shorter last block by its length", async () => {
+  const entry = withSecondFile(state());
+  entry.wire.requests.push(wholePiece(1), { piece: 3, offset: 0, length: BLOCK }, { piece: 3, offset: BLOCK, length: 100 });
+  assert.deepEqual(await missingBytesOf(entry), new Map([[1, 2 * BLOCK], [3, BLOCK + 100]]));
+});
+
+test("of a last piece with its first block received only the shorter block is missing", async () => {
+  const entry = withSecondFile(state());
+  entry.torrent.pieces[3] = { length: BLOCK + 100, missing: 100, _buffer: [Buffer.alloc(BLOCK), null] };
+  entry.wire.requests.push({ piece: 3, offset: BLOCK, length: 100 });
+  assert.deepEqual(await missingBytesOf(entry), new Map([[3, 100]]));
+});
+
+test("a piece held by the store adds nothing to the missing bytes, though it is still asked for", async () => {
+  const entry = state();
+  entry.wire.requests.push(wholePiece(1), wholePiece(2));
+  const findStore = () => ({ locationOf: index => index === 2 ? "memory" : "missing" });
+  assert.deepEqual(await missingBytesOf(entry, { findStore }), new Map([[1, 2 * BLOCK]]));
+});

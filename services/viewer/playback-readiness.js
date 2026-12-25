@@ -264,7 +264,8 @@ function mergeCaptureSummary(previous, capture) {
  * @param {Array<{ id: string, serviceKey?: string, complete: boolean, hasDeliveringPeer?: boolean | null, fileOffset?: number,
  *   fileLength?: number, bytesPerMediaSecond?: number, pieceLength?: number, downloadRateReadings?: object,
  *   tailRateReadings?: object,
- *   downloadForecast?: { ranges: Array<{ start: number, end: number, availableAt: number | null }> } }>} input.sources
+ *   downloadForecast?: { measuredAt?: number, plannedBytes?: number,
+ *     ranges: Array<{ start: number, end: number, availableAt: number | null }> } }>} input.sources
  * @param {Array<{ id: string, sourceIds: string[], processedSeconds: number, durationSeconds?: number,
  *   segmentCount?: number,
  *   bitsPerMediaSecond: number, readings: Array<{ at: number, value: number }>,
@@ -500,6 +501,13 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         tailRate: noService ?? rateCurve(source.tailRateReadings ?? source.downloadRateReadings, now, "time"), finish: 0 };
       sourceServices.set(serviceKey, service);
     }
+    // The peers bring the planned bytes before any byte without a plan. They are counted at `measuredAt`, and every
+    // file of a torrent states the one count of the torrent, so it is charged once and not summed over the sources.
+    const { measuredAt, plannedBytes } = source.downloadForecast ?? {};
+    if (Number.isFinite(measuredAt) && Number.isSafeInteger(plannedBytes) && plannedBytes > 0 &&
+        service.rate?.rateAt(0) > 0) {
+      service.finish = Math.max(service.finish, (measuredAt - now) / 1000 + service.rate.finish(plannedBytes, 0));
+    }
     sourceState.set(id, { source, service });
   }
   const sourceUseCounts = new Map();
@@ -681,6 +689,9 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       .filter(({ location, start, end }) => location !== "missing" && Number.isFinite(start) && Number.isFinite(end) && end > start)
       .map(({ start, end }) => ({ start, end, begin: 0, finish: 0 })) : []);
     if (source.downloadForecast && !service.stopped) {
+      // The residence owns what is held, so a stated time is read only for the bytes it does not hold: the torrent
+      // thread states a held piece with a clock it reads after `now`, which would read as a plan.
+      const held = numericCoverage(sourceByteService.get(id));
       for (const range of source.downloadForecast.ranges ?? []) {
         if (!Number.isFinite(range?.availableAt) || !Number.isSafeInteger(range.start) ||
           !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start) continue;
@@ -692,7 +703,9 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         const arrival = (range.availableAt - now) / 1000;
         // The entire protocol piece becomes readable after verification;
         // bytes inside it never arrive proportionally to their file address.
-        sourceByteService.get(id).push({ start: range.start, end: range.end, begin: arrival, finish: arrival, planned: true });
+        for (const { start, end } of uncoveredIntervals(range, held)) {
+          sourceByteService.get(id).push({ start, end, begin: arrival, finish: arrival, planned: true });
+        }
       }
     }
   }
@@ -732,32 +745,41 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // WHEN EACH PIECE'S SOURCE BYTES ARRIVE, for every piece before any run is
   // scheduled: the stretch a run is given is the pieces whose bytes are held
   // when it is admitted, so a run's admission reads the arrivals after it.
-  // What a near piece's bytes rest on: per download service, when its first transfer priced from the measured rate
-  // starts; per piece, the services whose plan it or a piece before it in media order waits for, as downloads queue
-  // behind each other.
-  const downloadStarts = new Map();
-  const waitedPlans = new Set();
+  // What a near piece's bytes rest on: the download services with bytes priced from the measured rate, which work
+  // from the snapshot on, first on the planned bytes; per piece, the services whose plan its own bytes wait for.
+  const downloadStarts = new Set();
+  // Ranges with both planned bytes and bytes that have no plan, and the most a plan moved a piece's arrival.
+  const partlyPlanned = { intervals: 0, largestMoveSeconds: 0 };
   for (const job of jobs) {
     const { segment, sourceByteIntervals, estimatedSourceBytes } = job;
+    // The end of the piece's downloads and the latest plan of its bytes are kept apart up to its last range: a plan is
+    // what this piece waits for, not a place in the download queue.
     let sourceArrivalAt = 0;
-    const plan = { finish: 0 };
+    let planAt = 0;
+    const planServices = new Set();
+    let counted = false;
     for (const [sourceId, ranges] of sourceByteIntervals) {
       const source = sourceState.get(sourceId);
       if (!source) {
         return result(false, null, buffered, reserve, null, "source-measurement-unavailable", preparedSegments);
       }
-      const planned = { finish: 0 };
       for (const interval of ranges) {
         const missing = uncoveredIntervals(interval, sourceByteCoverage.get(sourceId) ?? []);
-        if (missing.length === 0) {
-          sourceArrivalAt = Math.max(sourceArrivalAt, latestArrival(interval, sourceArrivals.get(sourceId), planned));
-          continue;
+        const arrivals = { finish: 0, unplanned: 0 };
+        latestArrival(interval, sourceArrivals.get(sourceId), arrivals);
+        sourceArrivalAt = Math.max(sourceArrivalAt, arrivals.unplanned);
+        if (arrivals.finish > 0) {
+          planAt = Math.max(planAt, arrivals.finish);
+          planServices.add(source.service.key);
         }
+        if (missing.length === 0) continue;
 
-        // Explicit piece arrivals remain authoritative. For still-unmapped
-        // pieces, project only the media-order demand from the torrent's latest
-        // measured download service; no supplier or positive rate means no
-        // estimated arrival.
+        // Explicit piece arrivals remain authoritative: the piece waits for the
+        // planned part and for the rest, which is priced beside the plan,
+        // because a plan is one peer's queue and the measured rate is of all
+        // peers together. For still-unmapped pieces, project only the
+        // media-order demand from the torrent's latest measured download
+        // service; no supplier or positive rate means no estimated arrival.
         const { source: facts, service: sourceService } = source;
         const { rate } = sourceService;
         if (!rate || !(rate.rateAt(0) > 0) || !Number.isSafeInteger(facts.pieceLength) ||
@@ -768,8 +790,8 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
           unavailableSource: { sourceId, segmentIndex: segment.index, range: interval, missing } };
         }
         const estimatedPieces = sourcePiecesFor(missing, facts);
-        let finish = Math.max(sourceService.finish, sourceArrivalAt);
-        noteEarliest(downloadStarts, sourceService.key, finish);
+        let finish = sourceService.finish;
+        downloadStarts.add(sourceService.key);
         const service = sourceByteService.get(sourceId) ?? [];
         for (const pieceRange of estimatedPieces) {
           const stillMissing = uncoveredIntervals(pieceRange, sourceByteCoverage.get(sourceId) ?? []);
@@ -786,10 +808,10 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
           }
         }
         sourceService.finish = finish;
-      }
-      if (planned.finish > 0) {
-        waitedPlans.add(source.service.key);
-        plan.finish = Math.max(plan.finish, planned.finish);
+        if (arrivals.finish > 0) {
+          partlyPlanned.intervals += 1;
+          counted = true;
+        }
       }
     }
     for (const [sourceId, bytes] of estimatedSourceBytes) {
@@ -804,14 +826,16 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
           service.rate ? "service-not-advancing" : "download-rate-unavailable", preparedSegments),
         unavailableSource: { sourceId, segmentIndex: segment.index, estimatedBytes: bytes } };
       }
-      const startAt = Math.max(service.finish, sourceArrivalAt);
-      noteEarliest(downloadStarts, service.key, startAt);
-      service.finish = service.rate.finish(bytes, startAt);
+      downloadStarts.add(service.key);
+      service.finish = service.rate.finish(bytes, service.finish);
       sourceArrivalAt = Math.max(sourceArrivalAt, service.finish);
     }
-    job.sourceArrivalAt = sourceArrivalAt;
-    job.sourcePlanned = sourceArrivalAt > 0 && plan.finish >= sourceArrivalAt;
-    job.plans = sourceArrivalAt > 0 ? [...waitedPlans] : [];
+    if (counted) {
+      partlyPlanned.largestMoveSeconds = Math.max(partlyPlanned.largestMoveSeconds, planAt - sourceArrivalAt);
+    }
+    job.sourceArrivalAt = Math.max(sourceArrivalAt, planAt);
+    job.sourcePlanned = planAt > 0 && planAt >= sourceArrivalAt;
+    job.plans = [...planServices];
   }
   // THE TAIL'S WORK, before the schedule: what each track's tail costs to
   // produce, and the runs it needs, so its chain can carry it.
@@ -1165,6 +1189,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     // in the readiness line: the intervals of each service, the machine's
     // largest use, its share and whether every penalty used was measured.
     resourceAllocation: schedule.summary,
+    ...(partlyPlanned.intervals > 0 ? { partlyPlanned } : {}),
     capacityShare: resources.processor?.capacityShare ?? null,
     capacityKnown: resources.processor?.capacityKnown ?? null,
     penaltyMeasured: schedule.penaltyMeasured,
@@ -1445,7 +1470,7 @@ function noteEarliest(moments, key, at) {
  * @param {object[]} params.trackState
  * @param {ReturnType<typeof scheduleLink>["transfers"]} params.transfers
  * @param {ReturnType<typeof scheduleProduction>["firstServed"]} params.firstServed
- * @param {Map<string, number>} params.downloadStarts - Per download service key.
+ * @param {Set<string>} params.downloadStarts - The download service keys with bytes priced from the measured rate.
  * @returns {Array<{ service: string, resource: string, track?: string, source?: string, term?: string,
  *   reason?: string }>}
  */
@@ -1492,8 +1517,9 @@ function firstRequiredServicesOf({ completionSeconds, stages, trackState, transf
     if (before(served.delay)) services.push({ service: "run-open", resource: "encoder-run", track });
   }
   if (before(firstServed.copy)) services.push({ service: "input-copy", resource: "copy" });
-  for (const [source, at] of downloadStarts) {
-    if (before(at)) services.push({ service: "download", resource: "torrent", source });
+  // A download service works from the snapshot: on the planned bytes first, then on the downloads.
+  if (before(0)) {
+    for (const source of downloadStarts) services.push({ service: "download", resource: "torrent", source });
   }
   for (const [source, at] of firstServed.plans) {
     if (before(at)) services.push({ service: "planned-arrival", resource: "torrent", source });
@@ -1662,24 +1688,22 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
       Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start));
     const heldBytes = heldRanges.reduce((sum, range) => sum + Math.max(0,
       Math.min(piece.end, range.end) - Math.max(piece.start, range.start)), 0);
-    const plan = { finish: 0 };
-    let arrivalAt = latestArrival(piece, sourceArrivals.get(request.sourceId), plan);
-    let sourcePlanned = arrivalAt > 0 && plan.finish >= arrivalAt;
+    const arrivals = { finish: 0, unplanned: 0 };
+    let arrivalAt = latestArrival(piece, sourceArrivals.get(request.sourceId), arrivals);
     const rate = service.tailRate ?? service.rate;
     if (missing.length > 0) {
       if (!rate || !(rate.rateAt(0) > 0)) return { reason: rate ? "service-not-advancing" : "download-rate-unavailable",
         unavailableSource: { sourceId: request.sourceId, pieceIndex: request.pieceIndex,
           estimatedBytes: missing.reduce((sum, range) => sum + range.end - range.start, 0), phase: "tail" } };
       const missingBytes = missing.reduce((sum, range) => sum + range.end - range.start, 0);
-      arrivalAt = rate.finish(missingBytes, Math.max(service.finish, arrivalAt));
-      sourcePlanned = arrivalAt > 0 && plan.finish >= arrivalAt;
-      service.finish = arrivalAt;
+      // As in the near window, the missing bytes are priced beside the piece's plan.
+      service.finish = rate.finish(missingBytes, service.finish);
+      arrivalAt = Math.max(arrivalAt, service.finish);
       const arrival = { start: piece.start, end: piece.end, begin: arrivalAt, finish: arrivalAt };
       sourceByteCoverage.set(request.sourceId, withCoverage(coverage, arrival));
       sourceArrivals.set(request.sourceId, withArrival(sourceArrivals.get(request.sourceId) ?? [], arrival));
-    } else {
-      service.finish = Math.max(service.finish, arrivalAt);
     }
+    const sourcePlanned = arrivalAt > 0 && arrivals.finish >= arrivalAt;
     tailLatestArrival = Math.max(tailLatestArrival, arrivalAt);
     const ahead = Math.max(0, request.deadlineSeconds - position);
     constrain(arrivalAt - Math.max(0, ahead - reserve), "source", request.trackIndex, request.segmentIndex,
@@ -3018,14 +3042,15 @@ export function indexedArrivals(ranges) {
 
 /**
  * When the last of an interval's bytes arrives, by the arrivals indexed; with
- * `plan`, the latest of those the torrent thread's queues gave is kept in it.
+ * `record`, the latest of those the torrent thread's queues gave is kept in its
+ * `finish` and the latest of the others in its `unplanned`.
  *
  * @param {{ start: number, end: number }} interval
  * @param {Array<{ start: number, end: number, finish: number, maximumEnd: number, planned?: boolean }>} [ranges]
- * @param {{ finish: number } | null} [plan]
+ * @param {{ finish: number, unplanned?: number } | null} [record]
  * @returns {number}
  */
-export function latestArrival(interval, ranges = [], plan = null) {
+export function latestArrival(interval, ranges = [], record = null) {
   let low = 0, high = ranges.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
@@ -3036,7 +3061,8 @@ export function latestArrival(interval, ranges = [], plan = null) {
   for (let index = low; index < ranges.length && ranges[index].start < interval.end; index++) {
     if (ranges[index].end > interval.start) {
       finish = Math.max(finish, ranges[index].finish);
-      if (plan && ranges[index].planned) plan.finish = Math.max(plan.finish, ranges[index].finish);
+      if (record && ranges[index].planned) record.finish = Math.max(record.finish, ranges[index].finish);
+      else if (record) record.unplanned = Math.max(record.unplanned ?? 0, ranges[index].finish);
     }
   }
   return finish;

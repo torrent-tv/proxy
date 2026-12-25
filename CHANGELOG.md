@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.2
+
+### Patch Changes
+
+- The player no longer starts before a part of the film it already knows will come later has arrived.
+
 ## 2.111.1
 
 ### Patch Changes

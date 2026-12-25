@@ -1,8 +1,8 @@
 /**
  * @file Generated forecast inputs and the change of one service in them (torrent-tv/meta#263): two tracks of 2 to 6
  * pieces in the three input paths, with live, prepared and new runs, partly received requests, inits to fetch, bytes
- * held, planned and priced from the measured rate, and tight memory. Plain values from a seeded generator; nothing here
- * reaches a torrent.
+ * held, planned and priced from the measured rate, planned bytes still missing, a range of two torrent pieces, two sources of one download service,
+ * pieces that read two sources, and tight memory. Plain values from a seeded generator; nothing here reaches a torrent.
  */
 
 import { fixtureClaimOf, ledgerOf, sharedClaimOf, unboundedMemory } from "./memory-facts.js";
@@ -59,7 +59,7 @@ function runsOf(draws, path, from, pieces) {
   return { runs: [live(from, end), ...(end < pieces && draws.chance(0.5) ? [live(end, pieces)] : [])], prepared: [] };
 }
 
-function trackOf(draws, { id, bytes }, trackIndex, { pieces, blocks, sourceId, page, copyBytesPerSecond, tight }) {
+function trackOf(draws, { id, bytes }, trackIndex, { pieces, blocks, sourceIds, page, copyBytesPerSecond, tight }) {
   const held = trackIndex === 0 ? 0 : draws.whole(0, pieces);
   const made = draws.chance(0.4) ? draws.whole(0, 2) : 0;
   const ready = Array.from({ length: Math.min(made, pieces - held) }, (_, index) => held + index);
@@ -72,7 +72,7 @@ function trackOf(draws, { id, bytes }, trackIndex, { pieces, blocks, sourceId, p
   // Every fragment at one rate, the tracks' apart in time: the page's rate is the same with either track's alone.
   const until = trackIndex * 10_000;
   const spent = bytes * page.secondsPerByte * 1000;
-  return { id, sourceIds: [sourceId], processedSeconds: 0, bitsPerMediaSecond: bytes * 8 / PIECE_SECONDS,
+  return { id, sourceIds, processedSeconds: 0, bitsPerMediaSecond: bytes * 8 / PIECE_SECONDS,
     readings: [{ at: NOW, value: draws.between(0.5, 4) }],
     readingScope: { outputs: draws.pick([["video", "audio"], ["video", "audio"], [id], ["other"]]) },
     processor: { costSecondsPerSecond: draws.between(0.2, 1.5) },
@@ -81,8 +81,8 @@ function trackOf(draws, { id, bytes }, trackIndex, { pieces, blocks, sourceId, p
       stretchBytes: 4 * MB, prepared, pendingMemory: [], copyResource: COPY_RESOURCE,
       claimOf: tight && path === "original-copy" ? sharedClaimOf([[0, 99_999]]) : fixtureClaimOf({ path, copySplitAt }) },
     segments: Array.from({ length: pieces }, (_, index) => ({ index, startSeconds: index * PIECE_SECONDS,
-      endSeconds: (index + 1) * PIECE_SECONDS, sourceInputs: [{ sourceId, ranges: blocks(trackIndex, index)
-        .map(block => ({ start: block * MB, end: (block + 1) * MB })) }] })),
+      endSeconds: (index + 1) * PIECE_SECONDS, sourceInputs: sourceIds.map(sourceId => ({ sourceId,
+        ranges: blocks(trackIndex, index).map(([from, to]) => ({ start: from * MB, end: to * MB })) })) })),
     readySegmentIndices: ready, clientRanges: held > 0 ? [{ start: 0, end: held * PIECE_SECONDS }] : [],
     segmentSizesBytes: new Map(Array.from({ length: pieces }, (_, index) => [index, Math.round(bytes * draws.between(0.5, 1.5))])),
     fragmentService: { media: { samples: [{ ...sampleOf, eventAgesMs: { loadEnd: until + spent, parseStart: until + spent,
@@ -118,24 +118,85 @@ export function generatedInput(random) {
   const copyBytesPerSecond = draws.between(0.5, 10) * MB;
   const filmRate = [{ at: NOW, value: draws.between(0.3, 10) * MB }];
   const soundRate = [{ at: NOW, value: draws.between(0.3, 10) * MB }];
-  // Each piece reads two torrent pieces that are not beside each other, so either can come first.
-  const own = count => (_, index) => [index, count + index];
-  const shared = (trackIndex, index) => [2 * index + trackIndex, 2 * pieces + 2 * index + trackIndex];
+  // Each piece reads two torrent pieces: in one range, or in two that are not beside each other, so either can come first.
+  const joined = draws.chance(0.5);
+  const beside = first => [[first, first + 2]];
+  const distant = (first, second) => [[first, first + 1], [second, second + 1]];
+  const own = count => (_, index) => joined ? beside(2 * index) : distant(index, count + index);
+  const shared = (trackIndex, index) => joined ? beside(4 * index + 2 * trackIndex)
+    : distant(2 * index + trackIndex, 2 * pieces + 2 * index + trackIndex);
+  // Of two sources: whether they are of one download service, and whether every piece reads the same blocks of both.
+  const oneService = apart && draws.chance(0.5);
+  const both = apart && draws.chance(0.5);
+  const sourceIdsOf = trackIndex => {
+    const first = apart && trackIndex === 1 ? "sound" : "film";
+    return both ? [first, first === "film" ? "sound" : "film"] : [first];
+  };
   const tracks = TRACKS.map((track, trackIndex) => trackOf(draws, track, trackIndex, { pieces, page, copyBytesPerSecond, tight,
-    blocks: apart ? own(pieces) : shared, sourceId: apart && trackIndex === 1 ? "sound" : "film" }));
+    blocks: apart ? own(pieces) : shared, sourceIds: sourceIdsOf(trackIndex) }));
   const input = { now: NOW, positionSeconds: 0, durationSeconds: pieces * PIECE_SECONDS, bufferedAheadSeconds: 0,
     bufferLimitSeconds: 600, reserveSeconds: 0, lookaheadSeconds: draws.pick([120, 120, 8]), requiredAudio: draws.chance(0.7),
     stopAfter: "first-required-fragments",
-    sources: apart ? [sourceOf(draws, "film", "film", 2 * pieces, filmRate), sourceOf(draws, "sound", "sound", 2 * pieces, soundRate)]
+    sources: apart ? [sourceOf(draws, "film", "film", 2 * pieces, filmRate),
+      sourceOf(draws, "sound", oneService ? "film" : "sound", 2 * pieces, oneService ? filmRate : soundRate)]
       : [sourceOf(draws, "film", "film", 4 * pieces, filmRate)],
     tracks, linkReadings: [{ at: NOW, value: draws.between(1, 40) * MB }],
     resources: { processor: { capacityShare: 1, capacityKnown: true, background: { outputs: [], costSecondsPerSecond: 0 },
       penalties: [1, 1.2, 1.3, 1.4, 1.5].map((penalty, others) => ({ others, penalty, measured: true })) },
-    // Room for the largest piece's input and little more.
-    memory: tight ? { ledger: ledgerOf({ allowedBytes: draws.between(2.1, 7) * MB }), admit: admitClaim, release: releaseHold }
+    // Room for the largest piece's input and little more; a piece that reads both sources has twice the input.
+    memory: tight ? { ledger: ledgerOf({ allowedBytes: draws.between(2.1, 7) * (both ? 2 : 1) * MB }), admit: admitClaim,
+      release: releaseHold }
       : unboundedMemory() } };
   return { ...input, requestDemand: demandOf(draws, input) };
 }
+
+/**
+ * The input with up to 8 MB of planned pieces still missing, counted up to 0.5 s before the forecast's moment: one
+ * count for each download service, as one torrent states it for all its files.
+ */
+export function withPlannedBytes(input, random) {
+  const counts = new Map();
+  return { ...input, sources: input.sources.map(source => {
+    let count = counts.get(source.serviceKey);
+    if (!count) {
+      count = { plannedBytes: Math.floor(random() * 9) * MB, measuredAt: NOW - random() * 500 };
+      counts.set(source.serviceKey, count);
+    }
+    return { ...source, downloadForecast: { ...source.downloadForecast, ...count } };
+  }) };
+}
+
+/** Whether a piece of the near window that is still to make is one that `reads` answers true for. */
+function someToMake({ tracks, lookaheadSeconds }, reads) {
+  return tracks.some(({ segments, readySegmentIndices, clientRanges }) => segments.some(segment =>
+    segment.startSeconds < lookaheadSeconds && !readySegmentIndices.includes(segment.index) &&
+    !clientRanges.some(({ end }) => segment.endSeconds <= end) && reads(segment)));
+}
+
+/**
+ * Whether a piece of the near window that is still to make reads one range with a planned torrent piece and one neither
+ * held nor planned.
+ */
+export function readsBothParts(input) {
+  return someToMake(input, segment => segment.sourceInputs.some(({ sourceId, ranges }) => {
+    const { residence, downloadForecast } = input.sources.find(source => source.id === sourceId);
+    return ranges.some(({ start, end }) => {
+      const blocks = Array.from({ length: (end - start) / MB }, (_, index) => start + index * MB);
+      const planned = block => downloadForecast.ranges.some(range => range.start === block);
+      return blocks.some(planned) && blocks.some(block => !planned(block) && !residence.some(range => range.start === block));
+    });
+  }));
+}
+
+/** Whether a piece of the near window that is still to make reads two ranges of one source. */
+export const readsTwoRanges = input =>
+  someToMake(input, segment => segment.sourceInputs.some(({ ranges }) => ranges.length > 1));
+
+/** Whether two sources of the input are of one download service. */
+export const sharesService = ({ sources }) => new Set(sources.map(source => source.serviceKey)).size < sources.length;
+
+/** Whether a piece of the near window that is still to make reads two sources. */
+export const readsBothSources = input => someToMake(input, segment => segment.sourceInputs.length > 1);
 
 const faster = (readings, factor) => readings.map(reading => ({ ...reading, value: reading.value * factor }));
 const eachTrack = (input, change) => ({ ...input, tracks: input.tracks.map(change) });
@@ -153,9 +214,14 @@ export function servicesOf({ sources, tracks }) {
       { service: "encoding", track: id, term: "intrinsic-cost" },
       ...(openSeconds > 0 || runs.some(run => run.openingRemainingSeconds > 0) ? [{ service: "run-open", track: id }] : [])]),
     ...(tracks.some(({ input }) => input.path === "original-copy") ? [{ service: "input-copy" }] : []),
-    ...sources.flatMap(({ serviceKey, downloadForecast, residence, fileLength }) => [
-      ...(residence.length + downloadForecast.ranges.length < fileLength / MB ? [{ service: "download", source: serviceKey }] : []),
-      ...(downloadForecast.ranges.length > 0 ? [{ service: "planned-arrival", source: serviceKey }] : [])])];
+    ...[...new Set(sources.map(source => source.serviceKey))].flatMap(serviceKey => {
+      const own = sources.filter(source => source.serviceKey === serviceKey);
+      const missing = own.some(({ residence, downloadForecast, fileLength }) =>
+        residence.length + downloadForecast.ranges.length < fileLength / MB);
+      return [...(missing ? [{ service: "download", source: serviceKey }] : []),
+        ...(own.some(source => source.downloadForecast.ranges.length > 0)
+          ? [{ service: "planned-arrival", source: serviceKey }] : [])];
+    })];
 }
 
 /** Whether the forecast's list names a service. */

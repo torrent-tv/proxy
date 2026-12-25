@@ -16,7 +16,11 @@ arrivals, and the same torrent-level service object used by the near schedule.
 When multiple tracks need a piece, the earliest deadline owns it. Later uses
 reuse that arrival and add no byte work. These are forecast service assignments;
 they do not change the torrent's priority map or selection policy. An explicit
-worker arrival remains authoritative for the piece it names.
+worker arrival remains authoritative for the piece it names. That holds in the
+near window too for a range only partly planned: the output segment waits for
+the planned arrival and for the rest, whichever comes later. In both windows the
+bytes without a plan are priced beside the plans' times, after the bytes still
+missing of the torrent's planned pieces (`plannedBytes`).
 
 The response reports one summary per source (`uniquePieces`, byte totals,
 deadline span and latest arrival), so the diagnostics do not grow by one JSON

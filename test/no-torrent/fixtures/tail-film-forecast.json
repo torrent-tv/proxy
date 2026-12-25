@@ -184,7 +184,7 @@
     "bufferedAtStartSeconds": null,
     "measuredAt": 1000000,
     "predictedStartAt": 1485000,
-    "cushionBytes": 7000,
+    "cushionBytes": 9000,
     "demand": {
       "jobs": {
         "open": 2,
@@ -330,7 +330,7 @@
         "totalBytes": 11000,
         "missingBytes": 11000,
         "bytesPerSecond": 1000,
-        "finish": 501
+        "finish": 500
       }
     ],
     "holdingBy": {

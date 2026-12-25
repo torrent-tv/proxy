@@ -47,6 +47,15 @@ const median = values => [...values].sort((left, right) => left - right)[Math.fl
 // AC-1: the marks are unchanged
 // ---------------------------------------------------------------------------------------------------------------
 
+/** `input` without `plannedBytes`, which the 2.108.58 input did not have. */
+function withoutPlannedBytes(input) {
+  return { ...input, sources: input.sources.map(source => {
+    if (!source.downloadForecast) return source;
+    const { plannedBytes, ...downloadForecast } = source.downloadForecast;
+    return { ...source, downloadForecast };
+  }) };
+}
+
 /** A report of the page with a new capture of its buffer, as the page sends it on every request. */
 let captureRevision = 700;
 const bufferReport = (scene, fields = {}) => scene.report({ capture: { revision: captureRevision++, at: scene.capturedAt }, ...fields });
@@ -86,7 +95,10 @@ for (const [name, facts, drive] of SCENES) {
     await drive(scene);
     assert.ok(calls.length >= 2, `the scene's requests reached the forecast ${calls.length} times`);
     for (const [index, input] of calls.entries()) {
-      const expected = oracleMarks(input);
+      assert.ok(input.sources.some(source => Number.isSafeInteger(source.downloadForecast?.plannedBytes)),
+        `input ${index} states the planned bytes`);
+      // The reference reads the input without the new field and `forecastMarks` reads it whole: the field makes no mark.
+      const expected = oracleMarks(withoutPlannedBytes(input));
       assert.ok(Object.keys(expected.tracks?.[0] ?? {}).length > 0, `the marks of input ${index} hold the tracks' facts`);
       assert.deepEqual(forecastMarks(input), expected, `the marks of input ${index} differ from the 2.108.58 code's`);
     }

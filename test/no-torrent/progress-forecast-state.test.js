@@ -413,6 +413,109 @@ test("a film whose tail piece has no source map states its wait, priced by the f
   assert.equal(entries[0].mappedSegments, 9);
 });
 
+test("the readiness line counts a range with a planned part and a part with no plan, and the answer to the page does not",
+  async t => {
+    const scene = waitingViewerScene(t);
+    // Half of the first piece's 10 MB is planned 3 s from now; the rest comes at 50 MB/s.
+    scene.gate.ranges = [{ start: 0, end: 5_000_000, availableAt: Date.now() + 3_000 }];
+
+    const answer = (await scene.ask()).playbackReadiness;
+
+    assert.ok(Number.isFinite(answer.delaySeconds), answer.reason);
+    assert.equal(Object.hasOwn(answer, "partlyPlanned"), false);
+    const [line] = scene.linesMatching(/^playback readiness /);
+    const { partlyPlanned } = JSON.parse(line.slice(line.indexOf("{")));
+    assert.equal(partlyPlanned?.intervals, 1, JSON.stringify(partlyPlanned));
+    assert.ok(partlyPlanned.largestMoveSeconds > 0 && partlyPlanned.largestMoveSeconds < 3, JSON.stringify(partlyPlanned));
+  });
+
+/**
+ * One progress request that waits 13 ms for the source's statistics. They hold the first torrent piece and, when
+ * `stated`, state it available at the clock of the answer and state no time for the second; else they state no range.
+ * Resolves to the page's answer and the `playback readiness` line's forecast.
+ */
+async function askWithHeldPiece(t, stated) {
+  const scene = waitingViewerScene(t);
+  const statisticsOf = scene.manager.getSourceStats;
+  scene.manager.getSourceStats = async (...args) => {
+    scene.clock.offsetMs += 13;
+    const statistics = await statisticsOf(...args);
+    const piece = statistics.pieceLength;
+    return { ...statistics, residence: [{ start: 0, end: piece, location: "memory" }],
+      downloadForecast: { ...statistics.downloadForecast, ranges: stated
+        ? [{ start: 0, end: piece, availableAt: Date.now() }, { start: piece, end: 2 * piece, availableAt: null }] : [] } };
+  };
+  const answer = (await scene.ask()).playbackReadiness;
+  const [line] = scene.linesMatching(/^playback readiness /);
+  return { answer, line: JSON.parse(line.slice(line.indexOf("{"))) };
+}
+
+test("a piece held and stated later than the request began is read as held by a progress request",
+  async t => {
+    const asked = {};
+    // Each request in its own scene, whose clock and logger are restored before the next.
+    await t.test("with no stated time", async scoped => { asked.unstated = await askWithHeldPiece(scoped, false); });
+    await t.test("with the held piece stated", async scoped => { asked.stated = await askWithHeldPiece(scoped, true); });
+
+    assert.ok(Number.isFinite(asked.unstated.answer.delaySeconds), asked.unstated.answer.reason);
+    assert.equal(Object.hasOwn(asked.stated.line, "partlyPlanned"), false, JSON.stringify(asked.stated.line.partlyPlanned));
+    assert.equal(asked.stated.answer.delaySeconds, asked.unstated.answer.delaySeconds);
+  });
+
+/**
+ * One progress request whose torrent delivers 50,000,000 bytes per second and whose only planned range is of another
+ * file, after the end of this one. Its statistics state `plannedBytes`; with none given they state no such field.
+ * Resolves to the page's answer and the `playback readiness` line's forecast.
+ */
+async function askWithPlannedBytes(t, plannedBytes) {
+  const scene = waitingViewerScene(t);
+  const statisticsOf = scene.manager.getSourceStats;
+  scene.manager.getSourceStats = async (...args) => {
+    const statistics = await statisticsOf(...args);
+    const { fileLength, pieceLength } = statistics;
+    const { plannedBytes: _none, ...downloadForecast } = statistics.downloadForecast;
+    return { ...statistics, downloadForecast: { ...downloadForecast, global: true,
+      ranges: [{ start: fileLength, end: fileLength + pieceLength, availableAt: Date.now() + 1000 }],
+      ...(plannedBytes === undefined ? {} : { plannedBytes }) } };
+  };
+  const answer = (await scene.ask()).playbackReadiness;
+  const [line] = scene.linesMatching(/^playback readiness /);
+  return { answer, line: JSON.parse(line.slice(line.indexOf("{"))) };
+}
+
+test("a progress request charges the bytes planned for another file and writes their count in the readiness line", async t => {
+    const asked = {};
+    // Each request in its own scene, whose clock and logger are restored before the next.
+    await t.test("with none", async scoped => { asked.none = await askWithPlannedBytes(scoped, 0); });
+    await t.test("with 10,000,000", async scoped => { asked.planned = await askWithPlannedBytes(scoped, 10_000_000); });
+
+    const longer = asked.planned.answer.delaySeconds - asked.none.answer.delaySeconds;
+    assert.ok(Math.abs(longer - 0.2) < 1e-6, `${longer} seconds longer`);
+    const [entry] = asked.planned.line.sources;
+    assert.equal(entry.plannedBytes, 10_000_000);
+    assert.equal(entry.plannedPieces, 0, "the range of the other file is cut away");
+  });
+
+test("a count of planned bytes larger than the requested file is charged and written whole", async t => {
+    const asked = {};
+    // The file is of 100,000,000 bytes, the count is of the torrent's other files too.
+    await t.test("with 10,000,000", async scoped => { asked.small = await askWithPlannedBytes(scoped, 10_000_000); });
+    await t.test("with 200,000,000", async scoped => { asked.large = await askWithPlannedBytes(scoped, 200_000_000); });
+
+    const longer = asked.large.answer.delaySeconds - asked.small.answer.delaySeconds;
+    assert.ok(Math.abs(longer - 3.8) < 1e-6, `${longer} seconds longer`);
+    assert.equal(asked.large.line.sources[0].plannedBytes, 200_000_000);
+  });
+
+test("a readiness line of statistics that state no planned bytes says null and the wait charges none", async t => {
+    const asked = {};
+    await t.test("with none", async scoped => { asked.none = await askWithPlannedBytes(scoped, 0); });
+    await t.test("with no field", async scoped => { asked.unstated = await askWithPlannedBytes(scoped, undefined); });
+
+    assert.equal(asked.unstated.answer.delaySeconds, asked.none.answer.delaySeconds);
+    assert.equal(asked.unstated.line.sources[0].plannedBytes, null);
+  });
+
 test("a wait priced with a tail piece unmapped is kept: the next request, nothing changed, calls no forecast and writes no readiness line", async t => {
   const { scene } = await keptScene(t, UNMAPPED_TAIL);
   const lines = scene.linesMatching(/^playback readiness /).length;

@@ -252,8 +252,12 @@ fragment entered the page. A planned arrival SHALL be named when, before that
 moment, the schedule first asks whether bytes that wait for it are here: a chain
 comes to the piece they are for, or, later than the snapshot, a new run looks at
 that piece for its stretch or a run fed packet by packet looks at it as its next.
-Bytes SHALL count as waiting for a plan also when they queue behind the planned
-bytes of an earlier piece. A transfer behind the last first required
+A piece SHALL count as waiting for the plans of its own bytes alone, because no
+download queues behind the time of a plan. The bytes a service brings, those still
+missing of its planned pieces first, are one queue whose every moment its rate
+moves, so a download priced for a piece of the near window SHALL be named whenever
+the link's last choice is later than the snapshot.
+A transfer behind the last first required
 fragment in the queue, and a service that begins at or after the moment that
 bounds it, SHALL NOT be named. A change of the speed of a service that is not
 named, or of the time of a plan that is not named, SHALL NOT change the
@@ -389,15 +393,28 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
 - **AND WHEN** the same bytes are planned at 1 s
 - **THEN** the completion is 5.1 s
 
-#### Scenario: A download that queues behind a plan
+#### Scenario: A download does not queue behind a plan
 - **GIVEN** the same with the page holding `audio` from 0 to 8 s, `video` #1
   waiting for 1,000,000 bytes planned at 10 s and 1,000,000 bytes at the measured
   rate of 10,000,000 bytes per second, and `audio` #2 for 1,000,000 bytes of the
   same source at that rate
 - **WHEN** the forecast runs
-- **THEN** the completion is 4.1 s and `planned-arrival` is named
+- **THEN** the bytes of `audio` #2 come at 0.2 s, the completion is 5.9 s,
+  `download` is named and `planned-arrival` is not
 - **AND WHEN** the planned bytes are planned at 0.5 s
-- **THEN** the completion is 5.4 s
+- **THEN** the same holds
+- **AND WHEN** they are planned at 10 s and all 1,000,000 are still missing
+  (`plannedBytes`)
+- **THEN** the bytes of `audio` #2 come at 0.3 s, the completion is 5.8 s and the
+  same services are named
+
+#### Scenario: A download begins at the snapshot whatever is planned
+- **GIVEN** the worked example with link 4 Mbit/s and page 1e-7 s per byte,
+  `video` 2x, the page holding `audio` to the end, and `video` #1 reading
+  1,000,000 bytes planned at 3 s and 1,000,000 bytes at the measured rate of
+  10,000,000 bytes per second
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.1 s, `download` is named and `planned-arrival` is not
 
 #### Scenario: A plan that a new run's stretch asks for
 - **GIVEN** the run of the design, section 3.7, admitted at 1 s for a piece whose
@@ -416,6 +433,27 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
   completion is 4.1 s and `planned-arrival` is not named
 - **AND WHEN** the bytes are planned at 0.5 s
 - **THEN** the same holds
+
+#### Scenario: The plan of an earlier piece is not named with a later one
+- **GIVEN** the worked example with link 4 Mbit/s and page 1e-7 s per byte,
+  `video` 2x, the page holding `audio` from 0 to 8 s, `video` #1 waiting for
+  1,000,000 bytes of the source `late` planned at 10 s, first asked for at 2 s,
+  the link's last choice, and `audio` #2 for 1,000,000 bytes of the source
+  `other`, of another torrent, planned at 10 s and asked for at 0
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.1 s and `planned-arrival` is named for `other` and
+  not for `late`
+
+#### Scenario: A piece waits for planned bytes and for bytes with no plan
+- **GIVEN** the worked example with link 4 Mbit/s and page 1e-7 s per byte, both
+  encoders served by a price of 0.5 machine seconds per film second, the page
+  holding `audio` from 0 to 4 s, and `audio` #1 reading one range of 2,000,000
+  bytes of a source in torrent pieces of 1,000,000 bytes, the first planned at
+  10 s, the second with no plan, at a measured rate of 10,000,000 bytes per second
+- **WHEN** the forecast runs
+- **THEN** the completion is 4.1 s and `planned-arrival` and `download` are named
+- **AND WHEN** the first is planned at 1 s
+- **THEN** the completion is 5.1 s and both are named
 
 #### Scenario: What is not named does not move the completion
 - **GIVEN** any input with a positive completion

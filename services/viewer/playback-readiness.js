@@ -15,7 +15,9 @@
  * under the machine's capacity and contention penalty otherwise. The forecast
  * is conditional on these measured services continuing. Browser storage
  * capacity is not an admission condition. There are no fitted weights or
- * rate multipliers, and no search over candidate start times.
+ * rate multipliers, and no search over candidate start times. The services at
+ * work before the first required fragments are in the page are named, for the
+ * support of their completion ({@link ./completion-support.js}).
  *
  * Whether media is continuous is decided in exact time ({@link ./media-time.js}):
  * the ticks the served pieces declare, the binary fractions the page reports,
@@ -230,6 +232,11 @@ export class RateTrend {
   captureSnapshot() {
     return this.#readings.map(reading => reading.capture ? { ...reading.capture } : null);
   }
+
+  /** The readings held, oldest first. */
+  readings() {
+    return this.#readings.map(reading => ({ ...reading, capture: reading.capture ? { ...reading.capture } : null }));
+  }
 }
 
 function mergeCaptureSummary(previous, capture) {
@@ -277,6 +284,10 @@ function mergeCaptureSummary(previous, capture) {
  *   processing is measured ({@link ./browser-processing.js}): one rate for the
  *   page, over the fragments of every track together, and one queue for it.
  * @param {Array<{ at: number, value: number }>} input.linkReadings - Bits/s.
+ * @param {"first-required-fragments"} [input.stopAfter] - Return once the transfers and the page's queue are
+ *   scheduled, with `{ reason, firstRequiredSegmentsSeconds, firstRequiredServices }` alone: no schedule is cut
+ *   short, so both are the whole forecast's, and what only reads the schedules (the start's constraints, the tail's
+ *   source, the stock and its room) is not run. A refusal before that is the whole forecast's.
  * @param {Array<{ trackIndex: number, segmentIndex: number | null, sourceId: string | null }> | null} openingRangeInputs
  *   - Where to record missing source ranges of the first required pieces.
  * @returns {object}
@@ -484,7 +495,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       // for a new supplier; only the currently available service is stopped.
       const stopped = source.hasDeliveringPeer === false;
       const noService = stopped ? rateCurveFrom({ lastValue: 0 }) : null;
-      service = { stopped, rate: noService ?? rateCurve(source.downloadRateReadings, now, "time"),
+      service = { key: serviceKey, stopped, rate: noService ?? rateCurve(source.downloadRateReadings, now, "time"),
         // The rest of the film at the mean since the session began (`SessionRate`).
         tailRate: noService ?? rateCurve(source.tailRateReadings ?? source.downloadRateReadings, now, "time"), finish: 0 };
       sourceServices.set(serviceKey, service);
@@ -721,6 +732,10 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // WHEN EACH PIECE'S SOURCE BYTES ARRIVE, for every piece before any run is
   // scheduled: the stretch a run is given is the pieces whose bytes are held
   // when it is admitted, so a run's admission reads the arrivals after it.
+  // What a near piece's bytes rest on, per download service: when its first transfer priced from the measured rate
+  // starts, and the first planned arrival it waits for.
+  const downloadStarts = new Map();
+  const plannedArrivals = new Map();
   for (const job of jobs) {
     const { segment, sourceByteIntervals, estimatedSourceBytes } = job;
     let sourceArrivalAt = 0;
@@ -730,10 +745,11 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       if (!source) {
         return result(false, null, buffered, reserve, null, "source-measurement-unavailable", preparedSegments);
       }
+      const planned = { finish: 0 };
       for (const interval of ranges) {
         const missing = uncoveredIntervals(interval, sourceByteCoverage.get(sourceId) ?? []);
         if (missing.length === 0) {
-          sourceArrivalAt = Math.max(sourceArrivalAt, latestArrival(interval, sourceArrivals.get(sourceId), plan));
+          sourceArrivalAt = Math.max(sourceArrivalAt, latestArrival(interval, sourceArrivals.get(sourceId), planned));
           continue;
         }
 
@@ -752,6 +768,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         }
         const estimatedPieces = sourcePiecesFor(missing, facts);
         let finish = Math.max(sourceService.finish, sourceArrivalAt);
+        noteEarliest(downloadStarts, sourceService.key, finish);
         const service = sourceByteService.get(sourceId) ?? [];
         for (const pieceRange of estimatedPieces) {
           const stillMissing = uncoveredIntervals(pieceRange, sourceByteCoverage.get(sourceId) ?? []);
@@ -769,6 +786,10 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         }
         sourceService.finish = finish;
       }
+      if (planned.finish > 0) {
+        noteEarliest(plannedArrivals, source.service.key, planned.finish);
+        plan.finish = Math.max(plan.finish, planned.finish);
+      }
     }
     for (const [sourceId, bytes] of estimatedSourceBytes) {
       if (!(bytes > 0)) continue;
@@ -782,7 +803,9 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
           service.rate ? "service-not-advancing" : "download-rate-unavailable", preparedSegments),
         unavailableSource: { sourceId, segmentIndex: segment.index, estimatedBytes: bytes } };
       }
-      service.finish = service.rate.finish(bytes, Math.max(service.finish, sourceArrivalAt));
+      const startAt = Math.max(service.finish, sourceArrivalAt);
+      noteEarliest(downloadStarts, service.key, startAt);
+      service.finish = service.rate.finish(bytes, startAt);
       sourceArrivalAt = Math.max(sourceArrivalAt, service.finish);
     }
     job.sourceArrivalAt = sourceArrivalAt;
@@ -900,95 +923,6 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       sourcePlanned });
   }
 
-  // The delay is the largest of the values the constraints give, kept as they come: the constraints are as many as the
-  // pieces of the tail, and a spread of that many values into `Math.max` is more than a call accepts.
-  let largestConstraint = 0;
-  // WHICH CONSTRAINT HOLDS THE START, said with the answer: the delay is the
-  // largest of thousands, and the log could only say that some term was
-  // positive while the picture stood for 17 s (torrent-tv/meta#178).
-  // The stage says whether the constraint is a piece of the near window or
-  // the tail after it, whose pieces are one stage of work (torrent-tv/meta#257
-  // round 3: tail holds were said as the window's last piece and its run).
-  let holding = null;
-  const constrainAt = (stage, value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource,
-    sourceArrivalAt = 0, sourcePlanned = false) => {
-    largestConstraint = Math.max(largestConstraint, value);
-    if (value > 0 && (holding === null || value > holding.value)) {
-      holding = { value, stage, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource, sourceArrivalAt,
-        sourcePlanned };
-    }
-  };
-  const constrain = (...terms) => constrainAt("window", ...terms);
-  const end = rescale(fromSeconds(duration), unit);
-  for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
-    const state = trackState[trackIndex];
-    const delivered = state.clientRanges.map((range) => ({ ...range }));
-    const prepared = state.clientRanges.map((range) => ({ ...range }));
-    const lastRange = state.segments.at(-1).ranges.at(-1);
-    const trackEnd = lastRange ? earliest(end, lastRange.end) : end;
-    // What the page holds without a gap from the viewer only changes when a
-    // piece is added to it, so the end after one piece is the end before the
-    // next.
-    let after = contiguousEnd(delivered, at);
-    for (const completion of completions.filter((item) => item.trackIndex === trackIndex)) {
-      const before = after;
-      const ranges = compare(before, at) === 0
-        ? withSeekStartTolerance(completion.segment.ranges, at, unit) : completion.segment.ranges;
-      for (const range of ranges) addMediaRange(delivered, range);
-      after = contiguousEnd(delivered, at);
-      const ahead = secondsAhead(earliest(before, trackEnd), at);
-      constrain(completion.at - ahead, "delivery", trackIndex, completion.segment.index, completion.at, ahead, false,
-        completion.sourceArrivalAt, completion.sourcePlanned);
-      const beyond = completion.segment.ranges.filter(({ start }) => compare(start, before) > 0);
-      if (compare(after, before) <= 0 && beyond.length > 0) {
-        // A timestamp hole cannot be repaired by waiting longer. Keep it
-        // distinct from an unavailable rate or a slow but finite service.
-        // Said with the track and both edges: the refusals of
-        // torrent-tv/meta#105 could not be told apart afterwards.
-        return { ...result(false, null, buffered, reserve, null, 'media-continuity-unavailable', preparedSegments),
-          discontinuity: { trackId: state.track.id ?? trackIndex, segmentIndex: completion.segment.index,
-            contiguousEndSeconds: toSeconds(before),
-            rangeStartSeconds: toSeconds(earliest(...beyond.map(({ start }) => start))) } };
-      }
-    }
-    if (compare(after, trackEnd) < 0) {
-      // Everything this track still needs has been delivered in the schedule
-      // and its media still stops short of the end: a hole between ranges
-      // already held, which no arrival crosses.
-      const next = delivered.find(({ start }) => compare(start, after) > 0);
-      return { ...result(false, null, buffered, reserve, null, 'media-continuity-unavailable', preparedSegments),
-        discontinuity: { trackId: state.track.id ?? trackIndex, segmentIndex: null,
-          contiguousEndSeconds: toSeconds(after), rangeStartSeconds: next ? toSeconds(next.start) : null,
-          trackEndSeconds: toSeconds(trackEnd) } };
-    }
-    for (const production of productions.filter((item) => item.trackIndex === trackIndex)) {
-      const before = contiguousEnd(prepared, at);
-      const ranges = compare(before, at) === 0
-        ? withSeekStartTolerance(production.segment.ranges, at, unit) : production.segment.ranges;
-      for (const range of ranges) addMediaRange(prepared, range);
-      // Supply interruption coverage is stock held by the proxy as well as
-      // the browser. It is not a browser buffer-size admission rule.
-      // The reserve is bounded by what is left of the track, not of the window.
-      const left = state.tailEndSeconds === null ? secondsAhead(trackEnd, before)
-        : Math.max(0, state.tailEndSeconds - toSeconds(before));
-      const ahead = Math.max(0, secondsAhead(before, at) - Math.min(reserve, left) * Number(production.requiresSource));
-      constrain(production.at - ahead, "production", trackIndex, production.segment.index, production.at, ahead,
-        production.requiresSource, production.sourceArrivalAt, production.sourcePlanned);
-    }
-  }
-  const tailStock = [];
-  const tailCushionStock = [];
-  if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
-    const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
-      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain: (...terms) => constrainAt("tail", ...terms),
-      tailSegmentOf: trackIndex => tailPlan?.plans?.get(trackIndex)?.segmentIndex ?? null, duration, stock: tailStock,
-      cushionStock: tailCushionStock });
-    if (stop?.reason) {
-      return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
-        ...(stop.unavailableSource ? { unavailableSource: stop.unavailableSource } : {}),
-        ...(stop.unavailableRun ? { unavailableRun: stop.unavailableRun } : {}) };
-    }
-  }
   const firstRequiredStages = trackState.slice(0, requiredTracks).map((state, trackIndex) => {
     // The page's processing of the fragment, or why it is not stated: the
     // track has no usable sample, so the fragment's completion is unknown.
@@ -1083,6 +1017,107 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   const firstRequiredTrackSeconds = firstRequiredStages.map(stage => stage.completionSeconds);
   const firstRequiredSegmentsSeconds = firstRequiredTrackSeconds.every(Number.isFinite)
     ? Math.max(0, ...firstRequiredTrackSeconds) : null;
+  const firstRequiredServices = firstRequiredServicesOf({ completionSeconds: firstRequiredSegmentsSeconds,
+    stages: firstRequiredStages, trackState, transfers, firstServed: schedule.firstServed, downloadStarts,
+    plannedArrivals });
+  // A scenario of the completion's support reads nothing more (torrent-tv/meta#263): what follows only reads the
+  // schedules. A completion that is unknown says the unmeasured processing, else that it never comes.
+  if (input.stopAfter === "first-required-fragments") {
+    const unmeasured = firstRequiredStages.find(stage => stage.browserProcessingReason !== undefined);
+    const reason = firstRequiredSegmentsSeconds !== null ? null
+      : unmeasured?.browserProcessingReason ?? "service-not-advancing";
+    return { reason, firstRequiredSegmentsSeconds, firstRequiredServices };
+  }
+
+  // The delay is the largest of the values the constraints give, kept as they come: the constraints are as many as the
+  // pieces of the tail, and a spread of that many values into `Math.max` is more than a call accepts.
+  let largestConstraint = 0;
+  // WHICH CONSTRAINT HOLDS THE START, said with the answer: the delay is the
+  // largest of thousands, and the log could only say that some term was
+  // positive while the picture stood for 17 s (torrent-tv/meta#178).
+  // The stage says whether the constraint is a piece of the near window or
+  // the tail after it, whose pieces are one stage of work (torrent-tv/meta#257
+  // round 3: tail holds were said as the window's last piece and its run).
+  let holding = null;
+  const constrainAt = (stage, value, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource,
+    sourceArrivalAt = 0, sourcePlanned = false) => {
+    largestConstraint = Math.max(largestConstraint, value);
+    if (value > 0 && (holding === null || value > holding.value)) {
+      holding = { value, stage, kind, trackIndex, segment, atSeconds, aheadSeconds, requiresSource, sourceArrivalAt,
+        sourcePlanned };
+    }
+  };
+  const constrain = (...terms) => constrainAt("window", ...terms);
+  const end = rescale(fromSeconds(duration), unit);
+  for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
+    const state = trackState[trackIndex];
+    const delivered = state.clientRanges.map((range) => ({ ...range }));
+    const prepared = state.clientRanges.map((range) => ({ ...range }));
+    const lastRange = state.segments.at(-1).ranges.at(-1);
+    const trackEnd = lastRange ? earliest(end, lastRange.end) : end;
+    // What the page holds without a gap from the viewer only changes when a
+    // piece is added to it, so the end after one piece is the end before the
+    // next.
+    let after = contiguousEnd(delivered, at);
+    for (const completion of completions.filter((item) => item.trackIndex === trackIndex)) {
+      const before = after;
+      const ranges = compare(before, at) === 0
+        ? withSeekStartTolerance(completion.segment.ranges, at, unit) : completion.segment.ranges;
+      for (const range of ranges) addMediaRange(delivered, range);
+      after = contiguousEnd(delivered, at);
+      const ahead = secondsAhead(earliest(before, trackEnd), at);
+      constrain(completion.at - ahead, "delivery", trackIndex, completion.segment.index, completion.at, ahead, false,
+        completion.sourceArrivalAt, completion.sourcePlanned);
+      const beyond = completion.segment.ranges.filter(({ start }) => compare(start, before) > 0);
+      if (compare(after, before) <= 0 && beyond.length > 0) {
+        // A timestamp hole cannot be repaired by waiting longer. Keep it
+        // distinct from an unavailable rate or a slow but finite service.
+        // Said with the track and both edges: the refusals of
+        // torrent-tv/meta#105 could not be told apart afterwards.
+        return { ...result(false, null, buffered, reserve, null, 'media-continuity-unavailable', preparedSegments),
+          discontinuity: { trackId: state.track.id ?? trackIndex, segmentIndex: completion.segment.index,
+            contiguousEndSeconds: toSeconds(before),
+            rangeStartSeconds: toSeconds(earliest(...beyond.map(({ start }) => start))) } };
+      }
+    }
+    if (compare(after, trackEnd) < 0) {
+      // Everything this track still needs has been delivered in the schedule
+      // and its media still stops short of the end: a hole between ranges
+      // already held, which no arrival crosses.
+      const next = delivered.find(({ start }) => compare(start, after) > 0);
+      return { ...result(false, null, buffered, reserve, null, 'media-continuity-unavailable', preparedSegments),
+        discontinuity: { trackId: state.track.id ?? trackIndex, segmentIndex: null,
+          contiguousEndSeconds: toSeconds(after), rangeStartSeconds: next ? toSeconds(next.start) : null,
+          trackEndSeconds: toSeconds(trackEnd) } };
+    }
+    for (const production of productions.filter((item) => item.trackIndex === trackIndex)) {
+      const before = contiguousEnd(prepared, at);
+      const ranges = compare(before, at) === 0
+        ? withSeekStartTolerance(production.segment.ranges, at, unit) : production.segment.ranges;
+      for (const range of ranges) addMediaRange(prepared, range);
+      // Supply interruption coverage is stock held by the proxy as well as
+      // the browser. It is not a browser buffer-size admission rule.
+      // The reserve is bounded by what is left of the track, not of the window.
+      const left = state.tailEndSeconds === null ? secondsAhead(trackEnd, before)
+        : Math.max(0, state.tailEndSeconds - toSeconds(before));
+      const ahead = Math.max(0, secondsAhead(before, at) - Math.min(reserve, left) * Number(production.requiresSource));
+      constrain(production.at - ahead, "production", trackIndex, production.segment.index, production.at, ahead,
+        production.requiresSource, production.sourceArrivalAt, production.sourcePlanned);
+    }
+  }
+  const tailStock = [];
+  const tailCushionStock = [];
+  if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
+    const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
+      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain: (...terms) => constrainAt("tail", ...terms),
+      tailSegmentOf: trackIndex => tailPlan?.plans?.get(trackIndex)?.segmentIndex ?? null, duration, stock: tailStock,
+      cushionStock: tailCushionStock });
+    if (stop?.reason) {
+      return { ...result(false, null, buffered, reserve, null, stop.reason, preparedSegments),
+        ...(stop.unavailableSource ? { unavailableSource: stop.unavailableSource } : {}),
+        ...(stop.unavailableRun ? { unavailableRun: stop.unavailableRun } : {}) };
+    }
+  }
   const delay = largestConstraint;
   // THE STOCK THE START ASKS FOR HAS TO FIT. Starting without a stop while the
   // source comes slower than the film plays means holding, at the start, what
@@ -1119,6 +1154,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     demand: demandSummaryOf(demand, linkJobs, tailMerge, required),
     firstRequiredSegmentsSeconds,
     firstRequiredStages,
+    firstRequiredServices,
     // Each track's measured processing rate and the fragments it rests on, or
     // why it is unmeasured: said in the readiness line.
     browserProcessing: trackState.map(({ track, browser }, trackIndex) => Number.isFinite(browser.secondsPerByte)
@@ -1336,13 +1372,20 @@ function pieceHeld(piece, clientRanges, at, position) {
 function heldTestPieceOf(state, at, position) {
   const placed = seconds => fromSeconds(Math.max(0, seconds + state.clockSeconds));
   const zero = mediaTime(0n, 1n);
+  const lacked = piece => !endsWithinPlayerSeekTolerance(piece.endSeconds, position) &&
+    !pieceHeld(piece, state.clientRanges, at, position);
+  const near = state.segments.find(lacked);
+  if (near) return near;
   const tail = (Array.isArray(state.track.tailSegments) ? state.track.tailSegments : [])
     .filter(segment => Number.isFinite(segment?.startSeconds) && Number.isFinite(segment?.endSeconds))
-    .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index)
-    .map(segment => ({ ...segment, ranges: [{ start: placed(segment.startSeconds), end: placed(segment.endSeconds),
-      frame: zero }] }));
-  return [...state.segments, ...tail].find(piece => !endsWithinPlayerSeekTolerance(piece.endSeconds, position) &&
-    !pieceHeld(piece, state.clientRanges, at, position)) ?? null;
+    .sort((left, right) => left.startSeconds - right.startSeconds || left.index - right.index);
+  // Each placed in exact time only when it is looked at: the tail is thousands of pieces and the search ends early.
+  for (const segment of tail) {
+    const piece = { ...segment, ranges: [{ start: placed(segment.startSeconds), end: placed(segment.endSeconds),
+      frame: zero }] };
+    if (lacked(piece)) return piece;
+  }
+  return null;
 }
 
 /**
@@ -1375,6 +1418,84 @@ function measuredProcessing(own, page) {
   return Number.isFinite(own.secondsPerByte) && Number.isFinite(page.secondsPerByte)
     ? { secondsPerByte: page.secondsPerByte, fragments: own.fragments }
     : { reason: own.reason ?? page.reason };
+}
+
+/** Keep the earliest moment noted under `key`. */
+function noteEarliest(moments, key, at) {
+  moments.set(key, Math.min(at, moments.get(key) ?? Number.POSITIVE_INFINITY));
+}
+
+/**
+ * The services the first required fragments' completion rests on (torrent-tv/meta#263). The schedule is made event by
+ * event and never looks ahead, and the page processes one fragment at a time in the order of its queue, so the
+ * completion is that of the first required fragment last in the queue. It rests on the processing of that fragment and
+ * of what is ahead of it, and on every other service that begins before the latest moment at which one of them enters
+ * the page: one ahead can enter later than the last required one, when that one has no bits left to send and an earlier
+ * released transfer is still on the link. An unmeasured one counts too. What is behind in the queue, or begins at or
+ * after that entry, cannot change the completion. A completion unknown for a required track's unmeasured
+ * processing names that processing alone; one that never comes rests on everything the schedule put to work.
+ *
+ * @param {object} params
+ * @param {number | null} params.completionSeconds
+ * @param {object[]} params.stages - The required tracks' first stages, in the order of `trackState`.
+ * @param {object[]} params.trackState
+ * @param {ReturnType<typeof scheduleLink>["transfers"]} params.transfers
+ * @param {ReturnType<typeof scheduleProduction>["firstServed"]} params.firstServed
+ * @param {Map<string, number>} params.downloadStarts - Per download service key.
+ * @param {Map<string, number>} params.plannedArrivals - Per download service key.
+ * @returns {Array<{ service: string, resource: string, track?: string, source?: string, term?: string,
+ *   reason?: string }>}
+ */
+function firstRequiredServicesOf({ completionSeconds, stages, trackState, transfers, firstServed, downloadStarts,
+  plannedArrivals }) {
+  const trackId = trackIndex => trackState[trackIndex].track.id ?? trackIndex;
+  const processingOf = trackIndex => {
+    const { browser } = trackState[trackIndex];
+    return { service: "page-processing", resource: "page", track: trackId(trackIndex),
+      ...(Number.isFinite(browser.secondsPerByte) ? {} : { reason: browser.reason }) };
+  };
+  const unmeasured = stages.flatMap((stage, trackIndex) =>
+    stage.browserProcessingReason === undefined ? [] : [processingOf(trackIndex)]);
+  if (unmeasured.length > 0) return unmeasured;
+  // The page processes a track's media fragments, the near window's and the tail's, on one queue.
+  const processed = transfers.filter(transfer => transfer.kind === "media" || transfer.kind === "tail");
+  // The first required fragment last in that queue; none when the page holds them all.
+  const last = stages.reduce((latest, stage, trackIndex) => {
+    if (stage.alreadyBuffered !== false) return latest;
+    const own = processed.find(transfer => transfer.kind === "media" && transfer.trackIndex === trackIndex &&
+      transfer.segment.index === stage.segment);
+    return own && (latest === null || own.pageOrder > latest.pageOrder) ? own : latest;
+  }, null);
+  const never = completionSeconds === null;
+  const upToLast = transfer => last !== null && transfer.pageOrder <= last.pageOrder;
+  const end = never ? Number.POSITIVE_INFINITY
+    : processed.filter(upToLast).reduce((latest, transfer) => Math.max(latest, transfer.enteredPageAt), 0);
+  const before = at => at !== null && at < end;
+  const ahead = transfer => never ? before(transfer.deliveryAt) : upToLast(transfer);
+  const services = [];
+  if (transfers.some(transfer => transfer.sizeBits > 0 && before(transfer.startAt))) {
+    services.push({ service: "delivery", resource: "link" });
+  }
+  for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
+    const track = trackId(trackIndex);
+    const served = firstServed.tracks[trackIndex];
+    if (processed.some(transfer => transfer.trackIndex === trackIndex && ahead(transfer))) {
+      services.push(processingOf(trackIndex));
+    }
+    if (before(served.effective)) services.push({ service: "encoding", resource: "processor", track });
+    if (before(served.intrinsic)) {
+      services.push({ service: "encoding", resource: "processor", track, term: "intrinsic-cost" });
+    }
+    if (before(served.delay)) services.push({ service: "run-open", resource: "encoder-run", track });
+  }
+  if (before(firstServed.copy)) services.push({ service: "input-copy", resource: "copy" });
+  for (const [source, at] of downloadStarts) {
+    if (before(at)) services.push({ service: "download", resource: "torrent", source });
+  }
+  for (const [source, at] of plannedArrivals) {
+    if (before(at)) services.push({ service: "planned-arrival", resource: "torrent", source });
+  }
+  return services;
 }
 
 /**
@@ -1947,7 +2068,9 @@ function splitOfRun(input, pieces, rangesOf) {
  * @param {ReturnType<typeof tailPlanOf>} params.tailPlan
  * @param {(track: object, piece: object) => Map<string, Array<[number, number]>>} params.rangesOf
  * @returns {{ made: Map<object, object>, trackFinish: number[], tails: Map<number, { productionStart: number, finishedAt: number, work: number, model: string | null, running: number | null }>,
- *   summary: object, penaltyMeasured: boolean }
+ *   summary: object, penaltyMeasured: boolean,
+ *   firstServed: { tracks: Array<{ effective: number | null, intrinsic: number | null, delay: number | null }>,
+ *     copy: number | null } }
  *   | { reason: string, unavailableRun: object } | { reason: string, unavailableResource: object }}
  */
 function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, rangesOf }) {
@@ -2023,12 +2146,24 @@ function scheduleProduction({ trackState, jobs, runFacts, resources, tailPlan, r
   }
   const trackFinish = trackState.map((_, trackIndex) => jobs.reduce((finish, job) =>
     job.trackIndex === trackIndex ? Math.max(finish, made.get(job).at) : finish, 0));
-  return { made, trackFinish, tails, summary: scheduled.summary, penaltyMeasured: scheduled.penaltyMeasured };
+  // When each track's encoder was first served and first opened, over every chain of the track.
+  const firstServed = { tracks: trackState.map(() => ({ effective: null, intrinsic: null, delay: null })),
+    copy: scheduled.firstServed.copy };
+  for (const [chainId, { trackIndex }] of owners) {
+    const own = scheduled.firstServed.chains.get(chainId);
+    const track = firstServed.tracks[trackIndex];
+    for (const kind of ["effective", "intrinsic", "delay"]) {
+      if (own[kind] !== null) track[kind] = Math.min(own[kind], track[kind] ?? own[kind]);
+    }
+  }
+  return { made, trackFinish, tails, summary: scheduled.summary, penaltyMeasured: scheduled.penaltyMeasured, firstServed };
 }
 
 /** A release date, a measured delay, work on a resource, and the stages a chain is made of. */
 const until = at => ({ kind: "until", at });
 const delay = seconds => ({ kind: "delay", seconds });
+/** What remains of a live run's opening, ending `at` seconds from the snapshot. */
+const openingRemainder = at => ({ kind: "until", at, opening: true });
 const processing = amount => ({ kind: "work", resource: "processor", amount });
 const copying = (key, amount) => ({ kind: "work", resource: "copy", key: key ?? undefined, amount });
 const release = hold => ({ kind: "release", hold });
@@ -2200,7 +2335,7 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
         if (live.state === "stopped") return fail({ reason: "encoder-run-stopped" });
         if (!Number.isFinite(live.openingRemainingSeconds)) return fail({ reason: "run-open-unavailable" });
         if (!Number.isFinite(live.copyRemainingSeconds)) return fail({ reason: "copy-service-unavailable" });
-        const answer = yield { kind: "all", stages: [until(live.openingRemainingSeconds), copyDone(live)] };
+        const answer = yield { kind: "all", stages: [openingRemainder(live.openingRemainingSeconds), copyDone(live)] };
         now = answer.at;
         const terms = { state: "live", admissionAt: null, headerCopySeconds: 0,
           openSeconds: live.openingRemainingSeconds, stretchCopySeconds: answer.branches[1], memoryWaitSeconds: null };
@@ -2269,7 +2404,9 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
   yield* afterRuns(null);
   if (tail?.work > 0) {
     at.segmentIndex = tail.segmentIndex;
-    if (tail.live) ({ at: now } = yield { kind: "all", stages: [until(tail.live.openingRemainingSeconds), copyDone(tail.live)] });
+    if (tail.live) {
+      ({ at: now } = yield { kind: "all", stages: [openingRemainder(tail.live.openingRemainingSeconds), copyDone(tail.live)] });
+    }
     for (const run of tail.runs) {
       if (run.headerBytes > 0) ({ at: now } = yield copying(input.copyResource, run.headerBytes));
       ({ at: now } = yield { kind: "all", stages: [delay(openSeconds), copying(input.copyResource, run.deferredBytes)] });

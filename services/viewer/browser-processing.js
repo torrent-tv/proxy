@@ -52,10 +52,29 @@ const PAGE_SAMPLE_WINDOW_MS = 30_000;
  *   | { reason: "browser-processing-unmeasured" }}
  */
 export function browserProcessingOf(fragments, appends) {
-  const samples = fragments?.media?.samples;
-  if (!Array.isArray(samples) || !appends || typeof appends !== "object") {
-    return { reason: BROWSER_PROCESSING_UNMEASURED };
+  const measured = usedFragmentsOf(fragments, appends);
+  if (measured.length === 0) return { reason: BROWSER_PROCESSING_UNMEASURED };
+  const spans = [];
+  let bytes = 0;
+  for (const { sample, own } of measured) {
+    // Pushed one by one: the page chooses how many appends one identity has.
+    for (const span of own) spans.push(span);
+    bytes += sample.bytes;
   }
+  const seconds = unionLength(spans) / 1000;
+  return { secondsPerByte: seconds / bytes, fragments: measured.length, bytes, seconds };
+}
+
+/**
+ * The fragments the measurement uses, each with the spans of the page's work on it, in the samples' order.
+ *
+ * @param {object | null} fragments - As in {@link browserProcessingOf}.
+ * @param {object | null} appends
+ * @returns {Array<{ sample: object, own: Array<[number, number]> }>}
+ */
+export function usedFragmentsOf(fragments, appends) {
+  const samples = fragments?.media?.samples;
+  if (!Array.isArray(samples) || !appends || typeof appends !== "object") return [];
   // A fragment loaded again has two samples under one identity, and its
   // appends join by identity only: which append belongs to which load is not
   // shown, so neither load is measured.
@@ -64,9 +83,7 @@ export function browserProcessingOf(fragments, appends) {
     if (isIdentity(sample?.fragmentId)) loads.set(sample.fragmentId, (loads.get(sample.fragmentId) ?? 0) + 1);
   }
   const appendsOf = appendsByFragment(appends);
-  const spans = [];
-  let bytes = 0;
-  let used = 0;
+  const used = [];
   for (const sample of samples) {
     if (!Number.isSafeInteger(sample?.bytes) || sample.bytes <= 0 || !isIdentity(sample.fragmentId) ||
       loads.get(sample.fragmentId) !== 1) continue;
@@ -78,15 +95,10 @@ export function browserProcessingOf(fragments, appends) {
     if (ages.parseStart > PAGE_SAMPLE_WINDOW_MS) continue;
     const own = appendSpans(appendsOf.get(sample.fragmentId), ages);
     if (own === null) continue;
-    // Pushed one by one: the page chooses how many appends one identity has.
-    for (const span of own) spans.push(span);
-    spans.push([ages.parseEnd, Math.min(ages.parseStart, ages.loadEnd)]);
-    bytes += sample.bytes;
-    used += 1;
+    own.push([ages.parseEnd, Math.min(ages.parseStart, ages.loadEnd)]);
+    used.push({ sample, own });
   }
-  if (used === 0) return { reason: BROWSER_PROCESSING_UNMEASURED };
-  const seconds = unionLength(spans) / 1000;
-  return { secondsPerByte: seconds / bytes, fragments: used, bytes, seconds };
+  return used;
 }
 
 /**

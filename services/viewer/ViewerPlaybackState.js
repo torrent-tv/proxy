@@ -4,6 +4,9 @@
  * fresh facts. Per viewer, and for the forecast and the advice per output:
  *
  *   - the rate readings its forecast reads and the waits it observes;
+ *   - the page reports its forecast read, each when it was sent on the page's
+ *     clock and received on the proxy's: the cuts its observations are joined
+ *     by (`completion-support.js`, torrent-tv/meta#263);
  *   - the START FORECAST'S RUN, while one is computing for an action, and its
  *     KEPT RESULT, the last not-ready result with a stated wait and the marks
  *     it is true of (`stored-forecast.js`). A request that finds a run is told
@@ -33,7 +36,8 @@ export class ViewerPlaybackState {
     const owner = this.#stateFor(viewer, true);
     let state = owner.ratesByOutput.get(output);
     if (!state) {
-      state = { link: new playbackReadiness.RateTrend(lookaheadSeconds), sources: new Map() };
+      state = { link: new playbackReadiness.RateTrend(lookaheadSeconds), sources: new Map(), cuts: [],
+        cutHorizonMs: Math.max(0, lookaheadSeconds) * 1000 };
       owner.ratesByOutput.set(output, state);
     }
     return state;
@@ -265,6 +269,24 @@ export class ViewerPlaybackState {
     return true;
   }
 
+  /**
+   * Note a page report the forecast read as a cut of the page's and the proxy's histories, when it was sent after the
+   * last one. A report of another page clock lets the earlier cuts go, and a cut received longer ago than the
+   * look-ahead, by `receivedAt`, is let go: the page chooses what its own clock says.
+   *
+   * @param {{ cuts: object[], cutHorizonMs: number }} state - What `rateState` gave.
+   * @param {{ clockEpoch: number, sentAt: number, receivedAt: number }} cut - `sentAt` on the page's clock,
+   *   `receivedAt` on the proxy's, in milliseconds.
+   */
+  noteReport(state, { clockEpoch, sentAt, receivedAt }) {
+    if (!Number.isFinite(clockEpoch) || !Number.isFinite(sentAt) || !Number.isFinite(receivedAt)) return;
+    const { cuts } = state;
+    if (cuts.length > 0 && cuts.at(-1).clockEpoch !== clockEpoch) cuts.length = 0;
+    while (cuts.length > 0 && cuts[0].receivedAt < receivedAt - state.cutHorizonMs) cuts.shift();
+    if (cuts.length > 0 && sentAt <= cuts.at(-1).sentAt) return;
+    cuts.push({ clockEpoch, sentAt, receivedAt });
+  }
+
   addLinkReading(state, at, mbps, capture = null) {
     state.link.add(at, mbps * 1_000_000, capture);
   }
@@ -307,6 +329,12 @@ export class ViewerPlaybackState {
   sourceRateSummaries(state, id) {
     const source = state.sources.get(id);
     return source ? { free: source.free.snapshot(), delivered: source.delivered.snapshot() } : null;
+  }
+
+  /** The source's recent rate readings as they were taken, oldest first; null before the first. */
+  sourceReadings(state, id) {
+    const source = state.sources.get(id);
+    return source ? { delivered: source.delivered.readings(), free: source.free.readings() } : null;
   }
 
   sourceCaptureSnapshot(state, id) {

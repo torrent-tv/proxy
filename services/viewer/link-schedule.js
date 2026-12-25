@@ -80,11 +80,15 @@ function assertAcyclic(jobs, requires) {
  * its `completeAfter`, plus the page's processing of it when measured. The page
  * processes one fragment at a time for every stream, in the order completions
  * are known; a job with no measured processing does not wait for the page.
+ * A transfer enters the page when its completion becomes known to it: at its
+ * delivery, or at the later completion of what it waits for. That is its
+ * `enteredPageAt`, and `pageOrder` its place in the page's queue, which decides
+ * between transfers that enter at the same moment.
  *
  * @param {LinkJob[]} jobs
  * @param {{ finish: (bits: number, startAt: number) => number }} link
- * @returns {{ transfers: Array<LinkJob & { startAt: number, deliveryAt: number, completionAt: number }>,
- *   pageFreeAt: number }} The schedule in service order, and when the page has processed the last
+ * @returns {{ transfers: Array<LinkJob & { startAt: number, deliveryAt: number, completionAt: number,
+ *   enteredPageAt: number, pageOrder: number }>, pageFreeAt: number }} The schedule in service order, and when the page has processed the last
  *   measured fragment (0 when there is none).
  */
 export function scheduleLink(jobs, link) {
@@ -113,6 +117,7 @@ export function scheduleLink(jobs, link) {
   const transfers = [];
   let linkFreeAt = 0;
   let pageFreeAt = 0;
+  let pageOrder = 0;
   // A scheduled job completes once everything its completion waits for has: in the order they become known.
   const complete = () => {
     for (let progressed = true; progressed;) {
@@ -121,6 +126,8 @@ export function scheduleLink(jobs, link) {
         const waits = completesAfter.get(transfer.id);
         if (!waits.every(id => completion.has(id))) continue;
         const readyAt = Math.max(transfer.deliveryAt, ...waits.map(id => completion.get(id)));
+        transfer.enteredPageAt = readyAt;
+        transfer.pageOrder = pageOrder++;
         transfer.completionAt = transfer.measured ? Math.max(readyAt, pageFreeAt) + transfer.browserSeconds : readyAt;
         if (transfer.measured) pageFreeAt = transfer.completionAt;
         completion.set(transfer.id, transfer.completionAt);

@@ -48,6 +48,7 @@ import { Viewers } from "../viewer/Viewers.js";
 import { forecastMarks } from "../viewer/stored-forecast.js";
 import { forecastReportOf } from "../viewer/request-demand.js";
 import { subtitleTerm, withSubtitleReadiness } from "../viewer/subtitle-readiness.js";
+import { completionSupportOf } from "../viewer/completion-support.js";
 import { OutputRetention } from "../encode/output/index.js";
 import { OutputCatalog } from "../encode/output/OutputCatalog.js";
 import { ViewerRequests } from "./ViewerRequests.js";
@@ -81,6 +82,7 @@ import { freeBytesFor } from "../storage/free.js";
 import { PlaybackStorageDemand } from "../storage/PlaybackStorageDemand.js";
 import { inputCacheRoot, probeInputCache } from "../encode/input-cache.js";
 import path from "node:path";
+import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import { contentOf, LocalObservations } from "../encode/LocalObservations.js";
 import { configurationKeyOf } from "../encode/fingerprint.js";
 import { qualityStateOf } from "../encode/quality/OutputQualityState.js";
@@ -647,7 +649,7 @@ export function wireOutputs({
     // component's forecast, which models the viewer's browser.
     playbackReadiness: { predict: forecastPlaybackContinuity, forecastMarks, forecastOpeningWork, forecastReportOf,
       forecastRate, rateSummaryOf, RateTrend, SessionRate, endsWithinPlayerSeekTolerance, subtitleTerm,
-      withSubtitleReadiness },
+      withSubtitleReadiness, completionSupportOf, eventLoopTurn },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.
     subtitleReadyFor: (viewer) => parts.subtitleReadyFor?.(viewer) ?? true,

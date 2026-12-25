@@ -273,7 +273,7 @@ orchestration. The torrent runs in one worker thread
 | P11.v / P11.a | Piece closure: FFmpeg names the closed piece on its fourth descriptor, completeness judged (`encode/piece-completeness.js`), published in `SegmentStore` | F2 of the output | published | blocking for P12 |
 | P13.v / P13.a | Init readable; fMP4 only. Alternatives: written by FFmpeg at the run's start; or, for an output cut at given times (`cutsAtGivenTimes`), lifted from the first produced piece that carries the declared tracks, when it is published (`keepHeaderOfPublished`) or, for an output with none kept, by a derivation that reads the pieces in order (`#initFromFirstSegment`); or already kept by `SegmentStore` / readable from a published piece when the output was made before | F1 or P11 of the output, or nothing (exactly one) | init readable | blocking for B6 |
 | P12.v / P12.a | Held request answered (`SegmentServing`) and streamed through the data-channel handler | P11 or P13 of the output, or the piece already published | response sent | blocking for B6 (fMP4), B7 |
-| P14 | Readiness forecast of a waiting viewer, one run at a time per viewer and output (`getSessionProgress` → `#forecastFor` → `#playbackReadinessFor` → `predictPlaybackReadiness`): worker statistics (W10), segment inputs from `SegmentInputTable`, rates, client ranges (C2). A progress request that finds the run still computing is answered `forecast-running` and starts none; one that finds the last not-ready result still true (its marks unchanged, its stated wait not passed) is answered from it, with `stored: { ageMs }` and the wait that remains, and calls no forecast. Both the run and the kept answer join the finish of a pending chosen subtitle (C3) as it is at that request, and state the moment their delay counts from (`delayStatedAtProxyMs`). A viewer who plays or has paused (`viewer-not-waiting`) starts none. A run whose finding is a start stock larger than the room is answered `409` `no-capacity`, as every request that meets it is (torrent-tv/meta#539) | progress request of a waiting viewer | answer | gate input to C1 |
+| P14 | Readiness forecast of a waiting viewer, one run at a time per viewer and output (`getSessionProgress` → `#forecastFor` → `#playbackReadinessFor` → `predictPlaybackReadiness`): worker statistics (W10), segment inputs from `SegmentInputTable`, rates, client ranges (C2). A progress request that finds the run still computing is answered `forecast-running` and starts none; one that finds the last not-ready result still true (its marks unchanged, its stated wait not passed) is answered from it, with `stored: { ageMs }` and the wait that remains, and calls no forecast. The request does not wait for the completion support, whose scenarios run the forecast as far as the first required fragments, once for each joint window, each in a turn of the event loop of its own, one support at a time for a viewer and output and again for an action only when its windows have at least doubled; the P14 span does not hold them. Both the run and the kept answer join the finish of a pending chosen subtitle (C3) as it is at that request, and state the moment their delay counts from (`delayStatedAtProxyMs`). A viewer who plays or has paused (`viewer-not-waiting`) starts none. A run whose finding is a start stock larger than the room is answered `409` `no-capacity`, as every request that meets it is (torrent-tv/meta#539) | progress request of a waiting viewer | answer | gate input to C1 |
 | P14.1 | The advice the page used to read from the progress answer's keepalive (`requestedHeight`, `requestedUrgent`, `minimumBufferSeconds`, `servingVerdict`) and the `404` of a disposed session are sent by the proxy as the data-channel messages `viewing-advice` (after each judgement of the viewer's report when the four values changed, and once when the viewer is named on a connection) and `session-gone` (when the proxy disposes the session). A progress request of a viewer who plays or has paused is answered `viewer-not-waiting` and starts no forecast; the contract is in `browser-proxy-contract.md`, "Viewing advice and session end" | judgement of a report, session disposal | message sent | none; not a wait |
 | P15 | Retired early wait estimate; source and first-frame facts are kept for evaluation only | A5, A6, A11, P14 | no numeric estimate is emitted | observer |
 
@@ -305,7 +305,7 @@ orchestration. The torrent runs in one worker thread
 | ID | Resource | Who takes service from it | What is established | What is not established |
 |---|---|---|---|---|
 | R1 | Download service of one torrent | W8 for every file and output of that torrent | Bytes are fetched once; the priority map orders them | — |
-| R2 | Proxy main event loop | all route handlers, P2–P8, P11–P15 (P14 once per viewer and output while its run computes; a request answered from the kept result still reads the source statistics, adds the link and source rate readings and builds the input, and skips only the synchronous forecast, so P14 is its span of that work and `forecast-kept` its outcome; a viewer who is not waiting gets the stub: no statistics, no input, no P14), data-channel forwarding | A long synchronous step delays every response; field23: an `onSend`→`finish` gap of 33.875 s overlapped a 33.862 s map pass (research `wait-estimate-2026-10-19-ttv185.md`) | `host-load:` reports main-thread loop delay over successive host readings. Time queued before a request handler begins is not separately attributed |
+| R2 | Proxy main event loop | all route handlers, P2–P8, P11–P15 (P14 once per viewer and output while its run computes; after it, each scenario of the completion support a step of its own; a request answered from the kept result still reads the source statistics, adds the link and source rate readings and builds the input, and skips only the synchronous forecast, so P14 is its span of that work and `forecast-kept` its outcome; a viewer who is not waiting gets the stub: no statistics, no input, no P14), data-channel forwarding | A long synchronous step delays every response; field23: an `onSend`→`finish` gap of 33.875 s overlapped a 33.862 s map pass (research `wait-estimate-2026-10-19-ttv185.md`) | `host-load:` reports main-thread loop delay over successive host readings. Time queued before a request handler begins is not separately attributed |
 | R3 | Processor cores | F2 of every run, X1, R2, the worker | Measured per-piece speeds include the sharing at the time they were taken | the split between runs at a future moment |
 | R4 | Encoder slots and the memory budget (`MachineBudget`, `EncodeInputs`) | P6 admission, P8 admission, P2/P5 index memory (`needs-memory`) | A wait for memory delays the read or the run | — |
 | R5.m | Media connection (one `RTCPeerConnection`) | segments, init, playlists, `/stream`, `/media`, link probe, subtitles, covers (`isBulkPath`) | The proxy forwards each request on its own (`forwardRequest` per `requestId`) and sends chunks with backpressure; responses can be in flight together | that transfers are serial; the forecast's single link queue (`transferFinish` in `predictPlaybackReadiness`) is an assumption of the calculation |
@@ -438,12 +438,15 @@ orchestration. The torrent runs in one worker thread
    proxy 2.107.47, add-on 0.100.47 and server 0.66.25, the ETA stayed absent
    and the first audio-ready advancing frame occurred 18.2228 s after the
    action. This single playback confirms the observation, not model accuracy.
-   When the full model supplies a supported completion distribution, the point
-   minimizing expected absolute relative error is its weighted median with
-   scenario weights `p / T`. If the distribution mixes immediate and positive
-   completion, no single point is returned. The pure calculation is implemented
-   in `completionPointUnderRelativeLoss`; no current forecast supplies its
-   probability support, so it does not produce an ETA.
+   For a supported completion distribution, the point minimizing expected
+   absolute relative error is its weighted median with scenario weights
+   `p / T`. If the distribution mixes immediate and positive completion, no
+   single point is returned (`completionPointUnderRelativeLoss`). The
+   forecast supplies the support of one event only, the first required
+   fragments in the page and processed, over joint windows of the service
+   observations (`playback-start-forecast.md`, "Joint service
+   observations"). It is written to the log and not shown, and that event is
+   not the first advancing frame, so there is still no first-frame ETA.
    `firstRequiredSegmentsSeconds`
    remains a component diagnostic only.
    `firstRequiredSegmentsSeconds`: for each required track it takes the first
@@ -990,8 +993,9 @@ load. The processing rate reads `loadEnd`, `parseStart`, `parseEnd` and
 `bufferingEnd` of them; the other boundaries remain completed-work
 observations until a process-based conditional distribution is available.
 The rate is one point value measured over the page's last 30 s, and the
-schedule applies it to the fragments still to come; its uncertainty is not
-modelled. The browser receives no numeric first-frame estimate: the processing
+schedule applies it to the fragments still to come; only the support of the
+first required fragments' completion runs it at the rate of each joint window
+(section 7 item 4). The browser receives no numeric first-frame estimate: the processing
 term feeds the playback-start delay and the diagnostic stages only.
 See the audit for the target Mermaid graph and step-by-step Luna High plan.
 

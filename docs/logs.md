@@ -391,6 +391,17 @@ used; a sixth says a request was refused:
   carries the reason `cushion-exceeds-storage` and the figures (`storageBytes`, `cushionBytes`, `tail`), which only the
   log has.
 
+`completion support <session> consumer=<id>: <n> scenarios in <ms>ms {...}` carries the support of the first required
+fragments' completion or the `unsupported` services (`playback-start-forecast.md`, "Joint service observations"). The
+request does not wait for the scenarios. 0 scenarios run for held fragments and where the forecast itself named an
+unsupported service: that line can be written before the answer leaves, and is written when the action or the
+unsupported services differ from the last line's or the last line had scenarios. Scenarios run for the first support of
+an action on an output that has joint windows and then only for one with at least twice the windows of the last support begun, and
+each such support that is still wanted at its end writes its line; so a missing line means no such growth, not a missing
+observation. The time counts the scenarios with their turns of the event loop, which other work of the proxy shares; a
+scenario holds the loop for less than one forecast (`start forecast` of `readiness parts`). `completion support failed`
+says an error in it, which reaches no answer.
+
 In `readiness parts`, `start forecast 0ms (kept)` is a request answered from a kept result. A request that finds a
 kept result already ended calls the forecast and its `playback readiness` line is the fresh one. `marks <n>ms`, between
 `start forecast` and `in all`, is the time `forecastMarks` took to read the facts of the forecast's input (torrent-tv/meta#247);

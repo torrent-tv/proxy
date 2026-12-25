@@ -782,6 +782,9 @@ export class Viewer {
         validity: "unknown",
         unknownReason: browserCapture.unknownReason ?? "missing-or-invalid-browser-capture"
       },
+      // When the capture above was received: with the page's time of the capture, one cut of both clocks
+      // (torrent-tv/meta#263).
+      bufferCaptureReceivedAt: preserveCapture && previousCapture ? previous.bufferCaptureReceivedAt ?? null : now,
       appendSessionId: useBrowserService ? appendSessionId : previous?.appendSessionId ?? null,
       appendEpoch: useBrowserService ? appendEpoch : preserveBrowserService ? previous?.appendEpoch ?? null
         : useCapture ? null : previous?.appendEpoch ?? null,

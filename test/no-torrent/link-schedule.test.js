@@ -276,3 +276,60 @@ test("across the near and tail boundary a stream's jobs start in order, each aft
     assert.ok(byId.tail.startAt >= byId["near-2"].completionAt);
     assert.equal(delivered(byId, "tail"), 5, "the audio fills the link at 0 s to 1 s, the video chain runs 2 s to 5 s");
   });
+
+// ---------------------------------------------------------------------------------------------------------------
+// When each transfer entered the page, and its place in the page's queue (torrent-tv/meta#263, design section 3)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The ids in the order the page takes them. */
+const placesOf = transfers => [...transfers].sort((left, right) => left.pageOrder - right.pageOrder).map(({ id }) => id);
+
+test("a measured transfer enters the page when it is delivered, not when the page has processed it",
+  async () => {
+    const { byId, transfers } = await schedule([
+      job("a", { stream: "audio", order: 0, measured: true, browserSeconds: 2 }),
+      job("v", { stream: "video", order: 1, measured: true, browserSeconds: 2 })
+    ]);
+    assert.deepEqual([byId.a.enteredPageAt, byId.v.enteredPageAt], [1, 2]);
+    assert.deepEqual(placesOf(transfers), ["a", "v"]);
+  });
+
+test("a transfer that waits for an init takes its place in the page's queue when the init is there",
+  async () => {
+    // The link serves the fragment from 5 to 6 s, the other stream's from 6 to 7 s and the init from 8 to 9 s.
+    const { byId } = await schedule([
+      job("init", { kind: "init", stream: null, order: 0, readyAt: 8 }),
+      job("fragment", { order: 1, readyAt: 5, completeAfter: ["init"], measured: true, browserSeconds: 1 }),
+      job("other", { stream: "audio", order: 2, readyAt: 6, measured: true, browserSeconds: 1 })
+    ]);
+    assert.deepEqual([byId.other.enteredPageAt, byId.fragment.enteredPageAt], [7, 9]);
+    assert.ok(byId.other.pageOrder < byId.fragment.pageOrder, "the one that waited is behind");
+  });
+
+test("two transfers that enter the page at the same moment are placed by the order the link takes them in",
+  async () => {
+    for (const [first, second] of [["audio", "video"], ["video", "audio"]]) {
+      const { byId, transfers } = await schedule([
+        job(first, { stream: first, order: 0, sizeBits: 0, release: { kind: "released", at: -2 } }),
+        job(second, { stream: second, order: 1, sizeBits: 0, release: { kind: "released", at: -1 } })
+      ]);
+      assert.deepEqual([byId[first].enteredPageAt, byId[second].enteredPageAt], [0, 0]);
+      assert.deepEqual(placesOf(transfers), [first, second]);
+    }
+  });
+
+test("every transfer, measured or not, has the moment it entered the page and a whole place of its own in the queue",
+  async () => {
+    const random = seeded(263);
+    for (let round = 0; round < 50; round += 1) {
+      const jobs = generatedJobs(random);
+      const { transfers } = await schedule(jobs);
+      const where = `round ${round}: ${JSON.stringify(jobs)}`;
+      assert.ok(transfers.every(({ pageOrder }) => Number.isInteger(pageOrder)), where);
+      assert.equal(new Set(transfers.map(({ pageOrder }) => pageOrder)).size, jobs.length, where);
+      assert.deepEqual(transfers.map(({ enteredPageAt }) => enteredPageAt),
+        transfers.map(({ deliveryAt }) => deliveryAt), where);
+      // Nothing here waits for another transfer to complete, so the page takes them as the link serves them.
+      assert.deepEqual(placesOf(transfers), transfers.map(({ id }) => id), where);
+    }
+  });

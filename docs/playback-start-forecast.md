@@ -461,6 +461,113 @@ Zero service, missing media facts and a genuine timestamp gap remain explicit
 noncomputable states. The UI reports their causes instead of an estimating
 placeholder or a fabricated duration.
 
+## Joint service observations
+
+The forecast above is one schedule at one rate per service. How far the
+moment the first required fragment of every required track is in the page and
+processed (`first-required-fragments-processed`, `firstRequiredSegmentsSeconds`
+counted from the snapshot) can move is enumerated from what was observed
+(torrent-tv/meta#263, `services/viewer/completion-support.js`). The event
+excludes the opening work, the rest of the film (`delaySeconds`), the creation
+of buffers and the init append, subtitles, the page's next look at the gate,
+the play request and the first advancing frame; nor does it state the
+uncertainty of the amount of work, the size of a piece not made being an
+estimate.
+
+The schedule never looks ahead, and the page processes one fragment at a time in
+the order of its queue. The moment is the end of the processing of the last
+first required fragment in that queue. A fragment behind it cannot change the
+moment, and neither can anything the link, the encoders, the copies or the
+torrent begin at or after the ENTRY, the latest moment at which that fragment or
+one ahead of it in the queue enters the page. A fragment ahead can enter after
+that last required one, when the latter has no bits left to send and the one
+ahead, released earlier, is still on the link. When the processing of everything
+ahead is measured, the moment is later than the ENTRY; an unmeasured fragment
+ahead is charged nothing, so the ENTRY can then be the later of the two, and
+that fragment leaves the answer unsupported anyway. The forecast names the
+services that are left (`firstRequiredServices`):
+
+| Service | Resource | Named when | Observation |
+|---|---|---|---|
+| `delivery` | `link` | a transfer with bits to send starts before the entry | the link readings of the page's current clock |
+| `page-processing` of a track | `page` | a fragment of the track, of the near window or the tail, is that fragment or ahead of it in the queue | the fragments the processing rate would use |
+| `encoding` of a track | `processor` | an interval that begins before the entry serves the track at its measured rate | the readings of the newest running set |
+| `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the entry serves the track at its price | none |
+| `download` of a source | `torrent` | a transfer priced from the measured rate for a near piece starts before the entry | the torrent's rate readings |
+| `planned-arrival` of a source | `torrent` | a near piece waits for a planned arrival after the snapshot and before the entry | none: a plan |
+| `run-open` of a track | `encoder-run` | a run comes to an opening before the entry, a live run's remainder included, also one that ended while the run waited for bytes | none |
+| `input-copy` | `copy` | a copy is under way before the entry | none |
+
+Fragments that enter the page at the same moment have an order in the queue, the
+one `link-schedule.js` gives them (`pageOrder`), and that order decides. A
+moment of 0 rests on nothing. A required track whose page processing is
+unmeasured gives no moment, and only those tracks are named; another track
+with unmeasured processing, a fragment of which is ahead in the queue, is named
+with the same reason, the schedule charging it nothing.
+
+A page report is made at one moment of the page's clock and received at one
+moment of the proxy's, and nothing before it was sent can depend on what
+happened after it was received. `ViewerPlaybackState` keeps these cuts, one per
+report a forecast read, over the look-ahead by the proxy's clock and for one
+page clock. An
+observation made on the page lies in the interval between two cuts in which it
+finished by the page's clock, one made on the proxy by the proxy's; the two
+clocks are never compared. A proxy event during a report's transit falls on
+the earlier side although the page had sent already; each observation is still
+used once. A joint window is the shortest run of consecutive intervals in
+which every named service finished an observation; windows are taken from the
+newest cut backwards and share no interval. No length is chosen: the service
+observed least often sets it. A fragment loaded twice is left out before the
+windows are cut.
+
+Each window is one scenario of probability one over the number of windows.
+The forecast runs again on its own input with that window's observations in
+place of the encoder, download, link and page observations, read by the same
+summaries (a track with no page sample in the window has none in the scenario:
+the page's rate is one over every track), and its `firstRequiredSegmentsSeconds` is the scenario's
+completion. The run has `stopAfter: "first-required-fragments"` in its input: it
+returns once the transfers and the page's queue are scheduled. No schedule is cut
+short, since a tail that starts before the completion takes part of the
+processor, the link and the page; what is not computed is what only reads the
+schedules (the constraints of the start, the tail's source, the stock and its
+room). The completion and the services are therefore the whole forecast's, and
+a stock that does not fit the room refuses no scenario. Rates of different windows are never combined, no distribution is
+fitted and no completed wait enters. The answer is `completion`:
+`pointSeconds`, `immediateProbability`, `supportCount`, the `support` (each
+completion with its window and probability) and the `uncertainty`
+(`leastSeconds`, `mostSeconds` and `expectedRelativeError`, the loss the point
+minimizes, null without a point, at a point of 0 and for one completion).
+Fragments already held are one completion of 0 with no window.
+
+A named service without an observation that shares a window leaves no number:
+`unsupported` names it with `no-matching-sample` (no owner holds an
+observation of it) or `no-shared-window` (none between the kept cuts, or none
+in a scenario's window) or `browser-processing-unmeasured`. A scenario that
+rests on such a service, or has no completion, refuses the whole answer with
+its `window`: leaving it out would take its outcome out of the distribution. A
+forecast with no answer gives its own `reason` with what it named.
+
+The support is made after a fresh forecast only, never for a kept result, and
+after the page's answer is determined: the answer has nothing of it and the
+request does not wait for a scenario. Where no scenario runs, the line can be
+written before the answer leaves. One support at a time is made for a viewer and
+output. When the action changes, the viewer leaves or an output is removed, the
+support ends unsaid. The `completion support` log line carries it.
+
+The scenarios run on the main event loop, which also hands the media to the data
+channel, so they delay the delivery beside them by the time they hold it. Each
+runs in a turn of its own, so the longest hold is one scenario. The first support
+of an action that has windows runs, and then only one with at least twice the
+windows of the last one begun (the factor 2 is chosen; the count is kept for a
+viewer and output), so the supports of an action on one output run fewer than
+twice the scenarios of the largest. On synthetic films of
+two tracks with 2,000 pieces each a scenario took 3.0 to 3.7 ms beside a
+forecast of 11.6 to 26.4 ms with live runs to the end, and 10.3 to 13.6 ms beside
+18.3 to 33.1 ms with new runs in the tail (2026-12-25). At the field's 106 ms a forecast, measured before
+the forecast placed its tail piece by piece, a 30 s wait with a report and a
+window every 1.5 s then has 31 scenarios and an estimated 0.6 s to 1.4 s of
+them, against 190 and 20 s with whole forecasts at every report.
+
 ## Input capture contract — ttv-254
 
 The proxy carries provenance beside forecast values. Capture intervals use the

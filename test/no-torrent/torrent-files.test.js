@@ -23,6 +23,7 @@ import {
   namesPair,
   splitTorrentPath
 } from "../../services/torrent/files.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 /**
  * The Drifters torrent, as WebTorrent reports it: every path prefixed with the
@@ -218,4 +219,34 @@ test("a raw elementary stream is recognised but declares no tracks of its own", 
 test("pictures are counted, and nothing else is", () => {
   assert.equal(countVideoFiles(driftersFiles(12)), 12);
   assert.equal(countVideoFiles([{ name: "a.mka" }, { name: "b.srt" }]), 0);
+});
+
+/** What `bracketTokensOf` did before the groups were read by a scan. */
+function bracketTokensByExpression(text) {
+  return [...text.matchAll(/\[([^\]]+)\]/g)].map((match) => match[1].trim()).filter((token) => token.length > 0);
+}
+
+test("a group runs from `[` to the next `]`, holds at least one character and may hold `[`", () => {
+  assert.deepEqual(bracketTokensOf("[a] x [ b ]"), ["a", "b"]);
+  assert.deepEqual(bracketTokensOf("[[a]"), ["[a"]);
+  assert.deepEqual(bracketTokensOf("[a[b]c]"), ["a[b"]);
+  assert.deepEqual(bracketTokensOf("[][a]"), ["a"], "after `[]` the search goes on");
+  assert.deepEqual(bracketTokensOf("[]a]"), [], "`[]` does not hold the next `]`");
+  assert.deepEqual(bracketTokensOf("[[]"), ["["]);
+  assert.deepEqual(bracketTokensOf("]a[ [b"), []);
+  assert.deepEqual(bracketTokensOf("[  ] [a\nb]"), ["a\nb"]);
+  assert.deepEqual(bracketTokensOf(""), []);
+  assert.deepEqual(bracketTokensOf(null), []);
+});
+
+test("bracketed groups are found as the expression before the scan found them", () => {
+  forGeneratedTexts(5819, ["[", "]", "[]", "a", "b", "я", " ", "\t", "\n", "\r", "\u2028"],
+    (text) => assert.deepEqual(bracketTokensOf(text), bracketTokensByExpression(text), JSON.stringify(text)));
+});
+
+test("a name of many `[` is read in linear time", () => {
+  assertLinear(2000, (size) => {
+    const name = "[".repeat(size);
+    return () => bracketTokensOf(name);
+  });
 });

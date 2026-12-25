@@ -41,7 +41,7 @@ export class Mpeg4PictureTiming {
 
   prepare(bytes, startSeconds, previous = this.#state) {
     const state = { ...previous };
-    state.packed ||= /DivX[^\0]*p(?=\0|$)/.test(bytes.toString("latin1"));
+    state.packed ||= statesPackedStream(bytes);
     let picture = null;
     for (let at = 0; at + 4 <= bytes.length; at++) {
       if (bytes[at] || bytes[at + 1] || bytes[at + 2] !== 1) continue;
@@ -84,6 +84,17 @@ export class Mpeg4PictureTiming {
     if (!picture) throw new Error("MPEG-4 packet has no complete VOP header.");
     return { ...picture, packed: state.packed === true, state, commit: () => { this.#state = state; } };
   }
+}
+
+/** DivX user data of a packed stream: a NUL-delimited string that holds `DivX` and ends with `p`. */
+function statesPackedStream(bytes) {
+  for (let at = bytes.indexOf("DivX"); at !== -1;) {
+    const nul = bytes.indexOf(0, at);
+    const end = nul === -1 ? bytes.length : nul;
+    if (bytes[end - 1] === 0x70) return true;
+    at = bytes.indexOf("DivX", end);
+  }
+  return false;
 }
 
 /** The `vop_time_increment_resolution` of the VOL that `bytes` hold the data of. */

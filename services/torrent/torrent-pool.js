@@ -2136,7 +2136,7 @@ export class TorrentPool {
         // Private trackers embed the account passkey in the announce URL —
         // strip the query string before logging.
         const announceUrl =
-          typeof data?.announce === "string" ? data.announce.replace(/\?.*$/, "") : "?";
+          typeof data?.announce === "string" ? data.announce.split("?", 1)[0] : "?";
         const seeders = typeof data?.complete === "number" ? data.complete : null;
         const leechers = typeof data?.incomplete === "number" ? data.incomplete : null;
         // Kept, not only printed: what the tracker says the swarm holds is one

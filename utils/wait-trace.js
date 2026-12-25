@@ -92,12 +92,19 @@ export class SourceWaitTrace {
   }
 }
 
+/** What an output's address ends with: its playlist, its initialisation segment or a segment. */
+const OUTPUT_ENDING = /(?:\.m3u8|init|\.mp4|\.m4s|\.ts)(?=\?|$)/;
+
 function processForRequest(path) {
   if (/^\/api\/transcode-sessions\/[^/?]+\/progress(?:\?|$)/.test(path)) return "P14";
   if (path.startsWith("/api/transcode-sessions")) return "P6.v";
   if (path.startsWith("/api/playback-plan")) return "P3";
-  if (/\/transcode\/.*\.m3u8(?:\?|$)/.test(path)) return "P12";
-  if (/\/transcode\/.*(?:init|\.mp4)(?:\?|$)/.test(path)) return "P12";
-  if (/\/transcode\/.*(?:\.m4s|\.ts)(?:\?|$)/.test(path)) return "P12";
+  // Each line, its break kept, is searched once from its first `/transcode/`; one expression over the whole address
+  // starts again at every `/transcode/`.
+  const output = path.split(/(?<=[\n\r\u2028\u2029])/).some((line) => {
+    const at = line.indexOf("/transcode/");
+    return at >= 0 && OUTPUT_ENDING.test(line.slice(at + "/transcode/".length));
+  });
+  if (output) return "P12";
   return null;
 }

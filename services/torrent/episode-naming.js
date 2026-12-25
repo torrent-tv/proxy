@@ -48,7 +48,7 @@ const PART = /(?<![\p{L}0-9])(?:part|pt|часть)[ ._-]?(\d{1,2})(?![0-9])/iu;
 const SPECIAL = /(?<![\p{L}])(?:specials?|sp\d{1,3})(?![\p{L}])/iu;
 
 /** Separators a release puts between words, trimmed off the ends of a hint. */
-const EDGE_SEPARATORS = /^[\s._\-–—]+|[\s._\-–—]+$/g;
+const EDGE_SEPARATOR = /[\s._\-–—]/;
 
 /**
  * An episode marker read from a name.
@@ -69,7 +69,17 @@ const EDGE_SEPARATORS = /^[\s._\-–—]+|[\s._\-–—]+$/g;
  * @returns {string}
  */
 function hint(text) {
-  return String(text ?? "").replace(EDGE_SEPARATORS, "").slice(0, MAX_HINT_LENGTH);
+  const source = String(text ?? "");
+  // The ends are moved inwards: an expression anchored at the end is tried again from every separator inside.
+  let start = 0;
+  let end = source.length;
+  while (start < end && EDGE_SEPARATOR.test(source[start])) {
+    start += 1;
+  }
+  while (end > start && EDGE_SEPARATOR.test(source[end - 1])) {
+    end -= 1;
+  }
+  return source.slice(start, end).slice(0, MAX_HINT_LENGTH);
 }
 
 /**

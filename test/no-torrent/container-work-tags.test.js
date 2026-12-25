@@ -22,6 +22,7 @@ import { handleApiSourceContainerMetadataGet } from "../../routes/api/sources/co
 import { handleApiSourceCoverGet } from "../../routes/api/sources/cover/get.js";
 import { box } from "./helpers/mp4-file.js";
 import { element } from "./helpers/matroska-file.js";
+import { assertLinear, forGeneratedTexts, GROWTH } from "./helpers/linear-text.js";
 
 /** The first bytes of a JPEG, which is what the cover's bytes are checked against. */
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 7), Buffer.from([0xff, 0xd9])]);
@@ -270,6 +271,87 @@ test("ids are taken only in the forms the tagging specification states", () => {
 test("a chapter that only numbers itself is recognised as such", () => {
   for (const title of ["Chapter 01", "Глава 3", "07", "00:12:00.000", "Chapitre 2"]) assert.equal(isNumberingOnly(title), true, title);
   for (const title of ["Пролог", "Opening", "Chapter One"]) assert.equal(isNumberingOnly(title), false, title);
+});
+
+const LABELS = ["chapter", "chapitre", "chap", "глава", "часть", "kapitel", "capitulo", "capítulo"];
+const titled = (word) => word[0].toUpperCase() + word.slice(1);
+/** Every character `\s` names. */
+const SPACES = ["\t", "\n", "\v", "\f", "\r", " ", "\u00a0", "\u1680", "\u2000", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff"];
+
+test("each of the eight chapter labels, in any case, is a number's label and not a title", () => {
+  for (const label of LABELS) {
+    for (const written of [label, label.toUpperCase(), titled(label)]) {
+      for (const title of [`${written} 3`, `${written}3`, `${written} #3`, `${written}№ 12.`, `${written} 00:12:00.000`]) {
+        assert.equal(isNumberingOnly(title), true, title);
+      }
+      for (const title of [written, `${written} one`, `${written} 3 a`, `${written} ${written} 3`, `${written}s 3`]) {
+        assert.equal(isNumberingOnly(title), false, title);
+      }
+    }
+  }
+});
+
+test("a label that begins with another one is read as itself, and a part of a label is not one", () => {
+  for (const title of ["chap 1", "chapter 1", "chapitre 1", "CHAPITRE1"]) assert.equal(isNumberingOnly(title), true, title);
+  for (const title of ["chapt 1", "chapte 1", "chapitr 1", "cha 1", "er 1"]) assert.equal(isNumberingOnly(title), false, title);
+});
+
+test("one number mark may stand before the number", () => {
+  for (const title of ["#1", "№1", "# 1", "№ 1.2", "Chapter #1"]) assert.equal(isNumberingOnly(title), true, title);
+  for (const title of ["##1", "#№1", "1#", "#", "№", "Chapter #"]) assert.equal(isNumberingOnly(title), false, title);
+});
+
+test("every kind of whitespace around and between the parts is skipped, and a title of none or only it is not numbering", () => {
+  for (const space of SPACES) {
+    const title = `${space}Chapter${space}#${space}7${space}`;
+    assert.equal(isNumberingOnly(title), true, JSON.stringify(title));
+    assert.equal(isNumberingOnly(space), false, JSON.stringify(space));
+  }
+  assert.equal(isNumberingOnly(""), false);
+});
+
+test("numbering-only titles are recognised as the expression before the scan recognised them", () => {
+  const expression = /^\s*(?:chapter|chap|глава|часть|kapitel|chapitre|capitulo|capítulo)?\s*[#№]?\s*[\d:.]+\s*$/iu;
+  const words = LABELS.flatMap((label) => [label, label.toUpperCase(), titled(label)]);
+  // A Kelvin sign and a variant of `т`, which case folding takes for `k` and `т`.
+  forGeneratedTexts(5815, [...words, "\u212Aapitel", "час\u1c84ь", "#", "№", "0", "7", "42", ":", ".", "a", "x", "é", "١", "-", ...SPACES],
+    (title) => assert.equal(isNumberingOnly(title), expression.test(title), JSON.stringify(title)));
+});
+
+test("a title of many spaces and a letter is judged in linear time", () => {
+  assertLinear(100, (size) => {
+    const title = `${" ".repeat(size)}a`;
+    return () => isNumberingOnly(title);
+  });
+});
+
+/** The delay of a timer set just before the work tags of a file with this chapter title are read. */
+async function readingDelay(file) {
+  const container = new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length });
+  const from = performance.now();
+  const fired = new Promise((resolve) => setTimeout(() => resolve(performance.now() - from), 0));
+  const work = await container.readWorkTags(everything);
+  return { work, delay: await fired };
+}
+
+test("a chapter title of many spaces and a letter delays a timer no more than in proportion to its length", async () => {
+  const fileOf = (size) => matroska([info("Film.mkv"),
+    { id: 0x1043a770, element: element(0x1043a770, element(0x45b9, chapter(`${" ".repeat(size)}a`))) }, cluster]);
+  const size = 128;
+  const small = fileOf(size);
+  const large = fileOf(GROWTH * size);
+  let atSmall = Number.POSITIVE_INFINITY;
+  let atLarge = Number.POSITIVE_INFINITY;
+  for (let run = 0; run < 3; run += 1) {
+    const one = await readingDelay(small);
+    const other = await readingDelay(large);
+    assert.deepEqual(one.work.chapterTitles, ["a"]);
+    assert.deepEqual(other.work.chapterTitles, ["a"]);
+    atSmall = Math.min(atSmall, one.delay);
+    atLarge = Math.min(atLarge, other.delay);
+  }
+  // The same ratio rule as for a scan: 64 is between what linear and quadratic work give for 16 times the text.
+  assert.ok(atLarge < 64 * atSmall, `the timer waited ${atSmall.toFixed(2)} ms at ${size} spaces and ${atLarge.toFixed(2)} ms at ${GROWTH * size}`);
 });
 
 test("the log line names which fields were stated, not their values", () => {

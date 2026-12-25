@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { tracePieceStorePut } from "../../services/torrent/worker/trace-piece-store-put.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer } from "../../services/torrent/worker/trace-swarm-lifecycle.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 test("source observations expire and do not claim a request caused shared work", () => {
   let now = 0;
@@ -108,4 +109,59 @@ test("W3 and W4 measure first-peer and magnet-metadata waits on the worker clock
   assert.deepEqual(events.map(event => [event.process, event.phase, event.durationMs]), [
     ["W3", "begin", undefined], ["W3", "end", 20], ["W4", "begin", undefined], ["W4", "end", 17]
   ]);
+});
+
+/** A function giving the process a traced request of this address is recorded under. */
+async function processNamer() {
+  const hooks = {};
+  let named;
+  const trace = new SourceWaitTrace({ now: () => 0, emit: (event) => { named = event.process; } });
+  trace.install({ addHook: (name, fn) => { hooks[name] = fn; } });
+  const reply = { statusCode: 200, raw: { once: () => {}, writableFinished: true } };
+  const headers = { "x-ttv-wait-trace": "a", "x-ttv-wait-attempt": "1", "x-ttv-wait-operation": "b1" };
+  return (url) => {
+    // The hook's body runs when it is called; nothing in it waits.
+    hooks.onRequest({ method: "GET", url, headers }, reply);
+    return named;
+  };
+}
+
+/** What named a media address before `/transcode/` was found once and the ending looked for after it. */
+function transcodeProcessByExpression(path) {
+  if (/\/transcode\/.*\.m3u8(?:\?|$)/.test(path)) return "P12";
+  if (/\/transcode\/.*(?:init|\.mp4)(?:\?|$)/.test(path)) return "P12";
+  if (/\/transcode\/.*(?:\.m4s|\.ts)(?:\?|$)/.test(path)) return "P12";
+  return null;
+}
+
+test("a media address is one with `/transcode/` and, later on its line, an ending that closes it or precedes `?`", async () => {
+  const processOf = await processNamer();
+  for (const url of ["/transcode/a.m3u8", "/x/transcode/a.m3u8?t=1", "/transcode/.mp4", "/transcode/init", "/transcode/v-init?x",
+    "/transcode/a.m4s", "/transcode/.ts", "/transcode/x?u=a.ts", "/transcode/a.ts?b?c", "/transcode/a?b.ts?c",
+    "/transcode/\n/transcode/a.ts", "/a\n/transcode/a.ts"]) {
+    assert.equal(processOf(url), "P12", JSON.stringify(url));
+  }
+  for (const url of ["/transcode/", "/transcode/a", "/transcode/a.m3u8x", "/transcode/a.ts/y", "/transcode/a.mp4.bak", "/transcode/ts",
+    "/transcode/ats", "/transcode/am4s", "/transcode/amp4", "/transcode/am3u8",
+    "/transcode.ts", "/a.ts/transcode/", "transcode/a.ts", "/transcodeinit", "/transcode/\n.ts", "/transcode/a.ts\n"]) {
+    assert.equal(processOf(url), null, JSON.stringify(url));
+  }
+});
+
+test("media addresses are named as the expressions before the scan named them", async () => {
+  const processOf = await processNamer();
+  forGeneratedTexts(5824, ["/transcode/", "/transcode/", "/", "transcode", ".m3u8", "m3u8", "init", ".mp4", "mp4", ".m4s", ".ts", ".", "?", "a",
+    "\n", "\r", "\u2028", "\u2029"], (text) => {
+    for (const url of [`/${text}`, `/transcode/${text}`]) {
+      assert.equal(processOf(url), transcodeProcessByExpression(url), JSON.stringify(url));
+    }
+  });
+});
+
+test("an address of many `/transcode/` is named in linear time", async () => {
+  const processOf = await processNamer();
+  assertLinear(250, (size) => {
+    const url = "/transcode/".repeat(size);
+    return () => processOf(url);
+  });
 });

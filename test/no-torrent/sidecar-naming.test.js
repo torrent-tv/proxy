@@ -17,6 +17,7 @@ import {
   releaserFrom,
   sidecarNaming
 } from "../../services/torrent/naming.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 /**
  * Read a whole path, the way the pairing does. `code` is `"und"` where nothing
  * was read, and `group` is what the browser calls the releaser.
@@ -154,4 +155,37 @@ test("what the rules answer with nothing to go on", () => {
   const info = readPath("ep.srt");
   assert.equal(info.code, "und");
   assert.equal(info.group, null);
+});
+
+/** What the releaser's bracketed groups were before they were read by a scan. */
+function bracketTokensByExpression(text) {
+  return [...text.matchAll(/\[([^\]]+)\]/g)].map((match) => match[1].trim()).filter((token) => token.length > 0);
+}
+
+/** Whether a group of this one token names a releaser, which a description of the encode does not. */
+const namesReleaser = (token) => releaserFrom({ folders: [], fileName: `[${token}].mka` }) !== null;
+
+test("the releaser is read from groups that run from `[` to the next `]`", () => {
+  const from = (name) => releaserFrom({ folders: [], fileName: `${name}.mka` });
+  assert.equal(from("Film [[Team]"), "[Team");
+  assert.equal(from("Film [] [Team]"), "Team");
+  assert.equal(from("Film []Team]"), null);
+  assert.equal(from("Film [Team"), null);
+});
+
+test("the releaser comes from the groups the expression before the scan found", () => {
+  forGeneratedTexts(5820, ["[", "]", "[]", "a", "Team", "я", " ", "\t", "\n", "\r", "\u2028"], (text) => {
+    const tokens = bracketTokensByExpression(text);
+    assert.equal(releaserFrom({ folders: [], fileName: `${text}.mka` }), tokens.find(namesReleaser) ?? null, JSON.stringify(text));
+    // The same reading of the picture's name: a group it carries is not an author.
+    const own = releaserFrom({ folders: ["[Own]", text], fileName: "x.mka", videoName: `${text}.mkv` });
+    assert.equal(own, "Own", JSON.stringify(text));
+  });
+});
+
+test("a sidecar name of many `[` is read for its releaser in linear time", () => {
+  assertLinear(2000, (size) => {
+    const fileName = `${"[".repeat(size)}.mka`;
+    return () => releaserFrom({ folders: [], fileName });
+  });
 });

@@ -24,6 +24,7 @@ import {
   sidecarNaming,
   tokenizeName
 } from "../../services/torrent/naming.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 /**
  * Read a whole path against a known picture, the way the pairing does.
@@ -252,4 +253,82 @@ test("a name continues the video's only at a token boundary", () => {
   // Nothing to measure against, and nothing to continue.
   assert.equal(nameFollows("Film.rus", ""), false);
   assert.equal(nameFollows("Fil", "Film"), false);
+});
+
+const FLAG_WORDS = ["forced", "foreign", "sdh", "cc", "hi", "default"];
+
+/** What `splitTrailingFlags` did before the token was scanned from its end. */
+function trailingFlagsByExpression(token) {
+  let text = token.trim();
+  const flags = [];
+  for (;;) {
+    const match = /^(.*\S)[ -]+([A-Za-z]+)$/.exec(text);
+    if (!match || !FLAG_WORDS.includes(match[2].toLowerCase())) break;
+    flags.unshift(match[2]);
+    text = match[1];
+  }
+  return [text, ...flags].filter((word) => word.length > 0);
+}
+
+test("flag words after a space or a dash are taken off the end of a token in the order written", () => {
+  assert.deepEqual(tokenizeName("English Forced"), ["English", "Forced"]);
+  assert.deepEqual(tokenizeName("English-SDH - cc DEFAULT"), ["English-SDH -", "cc", "DEFAULT"]);
+  assert.deepEqual(tokenizeName("x forced default sdh foreign hi cc"), ["x", "forced", "default", "sdh", "foreign", "hi", "cc"]);
+  assert.deepEqual(tokenizeName("pt-BR"), ["pt-BR"]);
+  assert.deepEqual(tokenizeName("forced"), ["forced"], "nothing stands before it");
+  assert.deepEqual(tokenizeName("aforced"), ["aforced"]);
+  assert.deepEqual(tokenizeName("Film [eng-forced]"), ["Film", "eng", "forced"]);
+  assert.deepEqual(tokenizeName("Film."), ["Film"], "nothing after the last dot is no token");
+});
+
+test("a dash before the separator stays with the text, and only a space or a dash separates", () => {
+  assert.deepEqual(tokenizeName("a--forced"), ["a-", "forced"]);
+  assert.deepEqual(tokenizeName("a - forced"), ["a -", "forced"]);
+  assert.deepEqual(tokenizeName("a\tforced"), ["a\tforced"]);
+  assert.deepEqual(tokenizeName("a\t forced"), ["a\t forced"], "the first part ends in a character that is not whitespace");
+  assert.deepEqual(tokenizeName("a \tforced"), ["a \tforced"]);
+  assert.deepEqual(tokenizeName("a\u00a0 forced"), ["a\u00a0 forced"]);
+});
+
+test("a line break in the first part leaves the token whole", () => {
+  for (const line of ["\n", "\r", "\u2028", "\u2029"]) {
+    assert.deepEqual(tokenizeName(`a${line}b forced`), [`a${line}b forced`], JSON.stringify(line));
+    assert.deepEqual(tokenizeName(`a forced${line}b sdh`), [`a forced${line}b sdh`], JSON.stringify(line));
+  }
+});
+
+test("trailing flags are peeled as the expression before the scan peeled them", () => {
+  const words = FLAG_WORDS.flatMap((word) => [word, word.toUpperCase()]);
+  forGeneratedTexts(5822, [...words, "a", "z", "A", "Z", "é", "1", " ", " ", "-", "-", "\t", "\n", "\r", "\v", "\u2028", "\u2029", "\u00a0", "\ufeff", ","],
+    (text) => assert.deepEqual(tokenizeName(text), text.trim() ? trailingFlagsByExpression(text) : [], JSON.stringify(text)));
+});
+
+test("leftover words make the title in the order they are written", () => {
+  assert.equal(readSidecarName("Film.one.two.rus.three", "Film").title, "one two three");
+  const written = ["q1", "q2", "q3", "rus", "forced", "default"];
+  forGeneratedTexts(5823, written.map((word) => `.${word}`), (tail) => {
+    const title = tail.split(".").filter((word) => word.startsWith("q")).join(" ");
+    assert.equal(readSidecarName(`Film${tail}`, "Film").title, title || null, tail);
+  });
+});
+
+test("a token of many dashes is split in linear time", () => {
+  assertLinear(1000, (size) => {
+    const name = `a${"-".repeat(size)}1`;
+    return () => tokenizeName(name);
+  });
+});
+
+test("a token of many trailing flags is split in linear time", () => {
+  assertLinear(500, (size) => {
+    const name = `a${" cc".repeat(size)}`;
+    return () => tokenizeName(name);
+  });
+});
+
+test("a sidecar name of many leftover words is read in linear time", () => {
+  assertLinear(4000, (size) => {
+    const name = `Film${".1".repeat(size)}`;
+    return () => readSidecarName(name, "Film");
+  });
 });

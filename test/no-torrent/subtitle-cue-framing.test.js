@@ -23,6 +23,7 @@ import { MatroskaContainer } from "../../services/media/container/MatroskaContai
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { SubtitleFileContainer } from "../../services/media/container/SubtitleFileContainer.js";
 import { MarkupKind, TextSubtitleTrack } from "../../services/media/tracks/TextSubtitleTrack.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 /** The line from the field report, as Matroska stores it. */
 const FIELD_BLOCK =
@@ -197,4 +198,33 @@ test("one line of dialogue, two framings, one result", () => {
   assert.equal(fromBlock[0].text, spoken);
   assert.equal(TextSubtitleTrack.finalizeCues(fromFile, ".ass")[0].text, spoken);
   assert.equal(TextSubtitleTrack.cuesToVtt(fromBlock, "S_TEXT/ASS"), TextSubtitleTrack.cuesToVtt(fromFile, ".ass"));
+});
+
+/** What `plainTextOf` did with an ASS cue before its override groups were read by a scan. */
+function plainAssTextByExpression(raw) {
+  return raw.replace(/\{[^}]*\}/g, "").replace(/\\N/g, "\n").replace(/\\n/g, "\n").replace(/\\h/g, " ").trim();
+}
+
+test("an override group runs from a brace to the first closing brace, and an unclosed one is dialogue", () => {
+  const plain = (text) => TextSubtitleTrack.plainTextOf(text, "S_TEXT/ASS");
+  assert.equal(plain("a{b}c{}d"), "acd");
+  assert.equal(plain("a{b{c}d}e"), "ad}e", "a group does not nest");
+  assert.equal(plain("a{b"), "a{b");
+  assert.equal(plain("}a{"), "}a{");
+  assert.equal(plain("{a}b{c"), "b{c");
+  assert.equal(plain("a{b\nc}d"), "ad", "a group may span lines");
+  assert.equal(plain("{{{{"), "{{{{");
+  assert.equal(plain(""), "");
+});
+
+test("override groups are removed as the expression before the scan removed them", () => {
+  forGeneratedTexts(5817, ["{", "}", "{}", "\\", "N", "n", "h", "\\N", "a", "я", " ", "\n", "\r", "\t"],
+    (text) => assert.equal(TextSubtitleTrack.plainTextOf(text, "S_TEXT/ASS"), plainAssTextByExpression(text), JSON.stringify(text)));
+});
+
+test("an ASS cue of many opening braces is read in linear time", () => {
+  assertLinear(2000, (size) => {
+    const text = "{".repeat(size);
+    return () => TextSubtitleTrack.plainTextOf(text, "S_TEXT/ASS");
+  });
 });

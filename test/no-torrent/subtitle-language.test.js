@@ -28,6 +28,7 @@ import { detectLanguage } from "../../services/media/tracks/language-detect.js";
 import { SubtitleFileContainer } from "../../services/media/container/SubtitleFileContainer.js";
 import { TextSubtitleTrack } from "../../services/media/tracks/TextSubtitleTrack.js";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
+import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
 /** Varied Russian dialogue, the length a few minutes of an episode carries. */
 const RUSSIAN_DIALOGUE = [
@@ -249,4 +250,43 @@ test("a WebVTT body is decoded whole, so no character is cut in half", () => {
   const body = Buffer.from(`WEBVTT\n\n${cues.join("\n\n")}\n`, "utf8");
 
   assert.deepEqual(TextSubtitleTrack.detectLanguageFromVtt(body.toString("utf8")), { code: "ru", name: "Russian" });
+});
+
+/** What `cueTextOfVtt` did before its inline markup was read by a scan. */
+function cueTextByExpression(vtt) {
+  const spoken = [];
+  for (const block of vtt.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split(/\n{2,}/)) {
+    const lines = block.split("\n");
+    const timingAt = lines.findIndex((line) => line.includes("-->"));
+    if (timingAt < 0) continue;
+    for (const line of lines.slice(timingAt + 1)) spoken.push(line);
+  }
+  return spoken.join("\n").replace(/<[^>]*>/g, "").replace(/&[a-z]+;|&#\d+;|&#x[0-9a-f]+;/gi, " ").trim();
+}
+
+const CUE = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n";
+
+test("inline markup runs from `<` to the first `>`, and an unclosed `<` is dialogue", () => {
+  const spoken = (text) => TextSubtitleTrack.cueTextOfVtt(`${CUE}${text}`);
+  assert.equal(spoken("<i>a</i>b<>c"), "abc");
+  assert.equal(spoken("<<i>>x"), ">x", "markup does not nest");
+  assert.equal(spoken("a<b"), "a<b");
+  assert.equal(spoken(">a<"), ">a<");
+  assert.equal(spoken("a<v\nX>b"), "ab", "markup may span lines");
+  assert.equal(spoken("<<<<"), "<<<<");
+});
+
+test("inline markup is removed as the expression before the scan removed it", () => {
+  forGeneratedTexts(5818, ["<", ">", "<>", "<i>", "\n", "\r", "\r\n", "-->", "&", "#", "x", "amp;", ";", "1", "a", "я", " "], (text) => {
+    for (const document of [`${CUE}${text}`, text]) {
+      assert.equal(TextSubtitleTrack.cueTextOfVtt(document), cueTextByExpression(document), JSON.stringify(document));
+    }
+  });
+});
+
+test("a WebVTT cue of many `<` is read in linear time", () => {
+  assertLinear(2000, (size) => {
+    const document = `${CUE}${"<".repeat(size)}`;
+    return () => TextSubtitleTrack.cueTextOfVtt(document);
+  });
 });

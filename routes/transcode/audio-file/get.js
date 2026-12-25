@@ -45,9 +45,9 @@ export async function handleTranscodeAudioFileGet(req, reply, { renditions, serv
     consumerId
   );
   if (resolved.error) {
-    // Retryable, like every other not-ready answer on this path: a 500 for a
-    // rendition playlist would end the stream over something the next attempt
-    // may well get past.
+    // Preparing the rendition failed. Retryable, unlike a file that is only not
+    // ready, whose request is held: a 500 for a rendition playlist would end
+    // the stream over something the next attempt may well get past.
     reply.header("Retry-After", "1");
     return reply.code(503).send({ error: `Could not prepare the audio rendition: ${resolved.error}` });
   }

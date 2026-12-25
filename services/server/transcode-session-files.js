@@ -35,8 +35,8 @@ export function statedGenerationOf(req) {
  * BEFORE ANY OTHER STEP OF THE ROUTE. Resolving a quality step or a soundtrack
  * can create an output and registers the viewer on it; a stale request that got
  * that far would leave both behind and be refused only afterwards. The answer
- * is the same one a request made pointless by a seek already gets — 503 with
- * `Retry-After: 0` — because it is the same situation seen from the other end.
+ * is the same one a request made pointless by a seek already gets — 409
+ * `request-obsolete` — because it is the same situation seen from the other end.
  *
  * @param {import("fastify").FastifyRequest} req
  * @param {import("fastify").FastifyReply} reply
@@ -108,6 +108,7 @@ export async function serveSessionFile(req, reply, { serving, viewerRequests, se
     result = await waitForSessionFile(serving, sessionId, fileName, {
       until: clientGone,
       consumerId,
+      generation: statedGenerationOf(req),
       stillGiven
     });
   } finally {
@@ -152,7 +153,7 @@ export async function serveSessionFile(req, reply, { serving, viewerRequests, se
     // The viewer moved while this was being held, and this segment is not the
     // one they moved TO — that case is kept and waited out, see
     // `waitForSessionFile`. Answer at once so the player can ask for where it
-    // is now; `Retry-After: 0` because there is nothing to wait for.
+    // is now; it is not to ask for this one again.
     //
     // Named in the log, because a refusal that says only "superseded" is what
     // made the 2026-08-18 freeze take a day to explain: the player was refused
@@ -208,22 +209,17 @@ function holdWhileSending(reply, stream, release) {
 }
 
 /**
- * Ask `serving.getFileStream()` again each time the file may have become
- * available — a segment's publication, or a waited-on invalidation — until it
- * is, the session fails, the request becomes obsolete, or the requester goes.
+ * Wait for a file on behalf of a warm-up: the page prepares an output its
+ * player has not been told of, so the wait says nothing about what the player
+ * needs.
  *
+ * @param {import("fastify").FastifyRequest} req
+ * @param {import("fastify").FastifyReply} reply
  * @param {object} serving - `services/server/SegmentServing.js`
  * @param {string} sessionId
  * @param {string} fileName
- * @param {object} hold
- * @param {number} hold.holdMs - How long the requester will wait; may be
- *   infinite when it stated nothing.
- * @param {Promise<void>} [hold.until] - Settles when the requester has gone.
- * @param {string} [hold.consumerId] - Which viewer is asking, where the
- *   transport carries it. Their own position is what decides whether a held
- *   request has been made pointless by a seek — a session can have several
- *   viewers, and the seek epoch belongs to all of them.
- * @returns {Promise<Awaited<ReturnType<import("./SegmentServing.js").SegmentServing["getFileStream"]>>>}
+ * @param {string} consumerId
+ * @returns {ReturnType<typeof waitForSessionFile>}
  */
 export async function waitForRequestedFile(req, reply, serving, sessionId, fileName, consumerId) {
   let cancel;
@@ -235,7 +231,7 @@ export async function waitForRequestedFile(req, reply, serving, sessionId, fileN
   reply.raw?.on?.("close", closed);
   if (req.raw?.aborted || reply.raw?.destroyed) aborted();
   try {
-    const result = await waitForSessionFile(serving, sessionId, fileName, { until, consumerId });
+    const result = await waitForSessionFile(serving, sessionId, fileName, { until, consumerId, warmUp: true });
     if (gone) {
       result.stream?.destroy?.();
       return { kind: "cancelled" };
@@ -247,13 +243,62 @@ export async function waitForRequestedFile(req, reply, serving, sessionId, fileN
   }
 }
 
-export async function waitForSessionFile(serving, sessionId, fileName, { until = null, consumerId = "", stillGiven = null } = {}) {
+/**
+ * Ask `serving.getFileStream()` again each time the file may have become
+ * available — a segment's publication, or a waited-on invalidation — until it
+ * is, the session fails, the request becomes obsolete, or the requester goes.
+ *
+ * While a player's request is held, its viewer keeps the segment it waits for
+ * (`SegmentServing.noteHeld`); every way out of here ends that, an error
+ * included.
+ *
+ * @param {object} serving - `services/server/SegmentServing.js`
+ * @param {string} sessionId
+ * @param {string} fileName
+ * @param {object} [hold]
+ * @param {Promise<void>} [hold.until] - Settles when the requester has gone.
+ * @param {string} [hold.consumerId] - Which viewer is asking, where the
+ *   transport carries it. Their own position is what decides whether a held
+ *   request has been made pointless by a seek — a session can have several
+ *   viewers, and the seek epoch belongs to all of them.
+ * @param {number} [hold.generation] - The viewing the request was made in, NaN when it names none.
+ * @param {() => boolean} [hold.stillGiven] - Whether the address is still given to this session.
+ * @param {boolean} [hold.warmUp] - Not a request of the player's: nothing is kept in the viewer.
+ * @returns {Promise<Awaited<ReturnType<import("./SegmentServing.js").SegmentServing["getFileStream"]>>>}
+ */
+export async function waitForSessionFile(serving, sessionId, fileName, { until = null, consumerId = "",
+  generation = Number.NaN, stillGiven = null, warmUp = false } = {}) {
+  const request = { sessionId, fileName, consumerId, generation };
+  let kept = false;
+  const held = () => {
+    if (warmUp || !consumerId) return;
+    kept = true;
+    serving.noteHeld(request);
+  };
+  try {
+    return await holdUntilAnswered(serving, request, { until, stillGiven, held });
+  } finally {
+    if (kept) serving.noteReleased(request);
+  }
+}
+
+/**
+ * The wait itself. `held` is called each time the request is found to be held.
+ *
+ * @param {object} serving
+ * @param {{ sessionId: string, fileName: string, consumerId: string, generation: number }} request
+ * @param {{ until: Promise<void> | null, stillGiven: (() => boolean) | null, held: () => void }} hold
+ * @returns {ReturnType<typeof waitForSessionFile>}
+ */
+async function holdUntilAnswered(serving, request, { until, stillGiven, held }) {
+  const { sessionId, fileName, consumerId, generation } = request;
   let gone = false;
   const requesterGone = until ? until.then(() => { gone = true; }) : new Promise(() => {});
-  // The viewer's position when this request was made. A seek makes every held
-  // request stale — it asks for a segment nobody is going to watch — and hls.js
-  // keeps only ONE fragment load outstanding, so holding on blocks the request
-  // the player actually needs now. Measured: 57 s of a 58 s backward seek was
+  // How many times the waits of this output had been invalidated when this
+  // request came. A seek is one of the causes: most of the requests held before
+  // it ask for a segment nobody is going to watch, and hls.js keeps only ONE
+  // fragment load outstanding, so holding on blocks the request the player
+  // actually needs now. Measured: 57 s of a 58 s backward seek was
   // this wait, and the segment the viewer wanted took 15 ms once it was asked
   // for.
   let seekEpoch = serving.seekEpoch(sessionId);
@@ -277,12 +322,13 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
       return result;
     }
     if (serving.seekEpoch(sessionId) !== seekEpoch) {
-      // A seek moved the epoch. Whether THIS request is stale depends on which
-      // segment it asks for: the one the viewer has just landed on races the
-      // seek notification and would otherwise be refused at the exact moment it
+      // The waits of this output were invalidated, by a seek or by another cause
+      // (`seekEpoch`). Whether THIS request is stale depends on which segment it
+      // asks for: the one the viewer has just landed on races the seek
+      // notification and would otherwise be refused at the exact moment it
       // is needed — measured 2026-08-18, two 503s within 80 ms on the segment
       // at the seek target, after which the player never asked for it again.
-      if (!serving.requestStillWanted(sessionId, fileName, consumerId)) {
+      if (!serving.requestStillWanted(sessionId, fileName, consumerId, generation)) {
         return { kind: "superseded" };
       }
       logger.info(
@@ -290,9 +336,10 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
       );
       seekEpoch = serving.seekEpoch(sessionId);
     }
-    // The rank the map last gave this segment, so a request that runs out of
-    // patience is still counted against what it was promised. Kept across the
-    // polls because the timeout path has no result of its own.
+    held();
+    // The rank the map last gave this segment, returned with the "cancelled"
+    // ending, which has no result of its own. `serveSessionFile` does not count
+    // the wait of a request whose requester has gone.
     lastRanked = result.ranked ?? lastRanked;
     if (result.reason && result.reason !== lastReason) {
       lastReason = result.reason;

@@ -884,8 +884,9 @@ export class SegmentStore {
     } catch (error) {
       // Watching is how a wait ends early, not how a segment is found: every
       // reader still reads the disk. Said rather than swallowed, because a
-      // store that cannot watch holds each request for its whole deadline, and
-      // that is worth knowing before the field says it.
+      // store that cannot watch leaves a request for a file no encoder reports
+      // held until something else wakes it or the requester goes, and that is
+      // worth knowing before the field says it.
       this.#logger?.warn?.(
         `segment store: cannot watch ${key.slice(0, 60)}: ` +
         `${error instanceof Error ? error.message : String(error)}`

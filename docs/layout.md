@@ -36,8 +36,8 @@ controller call and depend on controllers, not services. Examples:
 - `routes/stream/get.js` — byte-range streaming of a torrent file (HTTP 206).
 - `routes/api/playback-plan/post.js` — the playback plan of a file.
 - `routes/transcode/session-file/get.js` — HLS playlist, init and segments. A
-  segment that is not ready is held as long as the requester states
-  (`X-Hold-Ms`).
+  segment that is not ready is held until it is published, the request ends
+  otherwise, or the requester goes.
 
 The request and response fields the page relies on:
 [`browser-proxy-contract.md`](browser-proxy-contract.md).

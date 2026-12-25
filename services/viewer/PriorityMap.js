@@ -404,10 +404,10 @@ export class PriorityMap {
   }
 
   /**
-   * Where viewers stand, read off the map: every second whose priority rises
-   * above the second before it.
+   * Where viewers are counted from (`countOf` in `PriorityOrchestrator`), read
+   * off the map: every second whose priority rises above the second before it.
    *
-   * A viewer's own map is highest where they stand and falls away in front of
+   * A viewer's own map is highest at that second and falls away in front of
    * them, so in a merged map each viewer's position is a step UP — the one place
    * a value is higher than the value just behind it. A viewer standing inside the
    * stretch somebody else is walking towards adds nothing that map does not
@@ -464,7 +464,7 @@ export function pauseCoefficient({ playing, urgentReady, viewerCount, pauseSecon
  * map and from what each knows about itself.
  *
  * @param {object} params
- * @param {number} params.atSeconds - Where they are watching from.
+ * @param {number} params.atSeconds - Where they are counted from.
  * @param {number} params.durationSeconds - How long the film is.
  * @param {number} params.allowanceSeconds - The measured depth below which an
  *   interruption reaches this viewer. The width of the first step.
@@ -499,7 +499,7 @@ export function runsOf(map) {
 }
 
 /**
- * Where viewers stand on a map (`PriorityMap.viewerStarts`).
+ * Where viewers are counted from on a map (`PriorityMap.viewerStarts`).
  *
  * @param {PriorityMap | null | undefined} map
  * @returns {number[]}

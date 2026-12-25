@@ -2,9 +2,14 @@
  * @file The priority map, built once and handed to everybody who acts on it.
  *
  * One map per film, in seconds of film against a number. It is built from where
- * the viewers are and nothing else, and both of the things that do work — the
- * encoding and the downloading — read it and decide for themselves. They do not
- * talk to each other, and neither of them tells this class anything.
+ * the viewers are, and both of the things that do work — the encoding and the
+ * downloading — read it and decide for themselves. They do not talk to each
+ * other, and neither of them tells this class anything.
+ *
+ * A viewer at the end of an output is counted from the start of its last
+ * segment. One request changes where a viewer is counted from: the one their player has
+ * held for the segment just before their place (`countOf`). No other request
+ * ranks anything.
  *
  * **Why it has to be published rather than asked for.** The downloading lives
  * in another thread. Until now it took its orders from the reads themselves:
@@ -52,19 +57,61 @@ function sameValues(left, right) {
   return true;
 }
 
-/** The first segment on the selected output's published grid. A missing grid
- * or a position beyond its end cannot identify opening work. */
-function openingSegmentOf(session, seconds) {
-  const grid = session.timeline?.published ?? session.timeline?.boundaries;
-  if (!Array.isArray(grid) || grid.length < 2 || !Number.isFinite(seconds) ||
-    seconds >= grid.at(-1)) return null;
-  let low = 0, high = grid.length - 1;
+/** The grid the player was told, or undefined for an output without one. */
+function publishedGridOf(session) {
+  return session.timeline?.published ?? session.timeline?.boundaries;
+}
+
+/** The segment that holds this second on the selected output's published grid:
+ * the last one for a second at its end or after it, none without a grid. */
+function segmentAt(session, seconds) {
+  const grid = publishedGridOf(session);
+  if (!Array.isArray(grid) || grid.length < 2 || !Number.isFinite(seconds)) return null;
+  let low = 0, high = grid.length - 2;
   while (low < high) {
     const middle = (low + high) >> 1;
     if (grid[middle + 1] <= seconds) low = middle + 1;
     else high = middle;
   }
-  return low < grid.length - 1 ? low : null;
+  return low;
+}
+
+/**
+ * Where a viewer is counted from on one output: their place, or the start of
+ * the segment just before it while their player waits for that one.
+ *
+ * hls.js holds a picture's fragments up to its edit offset later than the
+ * playlist states them, so beside a boundary it asks for the segment before the
+ * one the published grid puts the place in; ranked behind the viewer, that
+ * segment was waited for without an end (torrent-tv/meta#261).
+ *
+ * ONLY THE SEGMENT JUST BEFORE. A player asks for #0 of a new soundtrack while
+ * its viewer is at #354, and holds many requests ahead of its place: two
+ * segments that differ by more than one are not two readings of one place.
+ *
+ * At the end of the output or after it, the player asks for the last segment,
+ * while the map takes every second before the place as passed. So the viewer is
+ * counted there from the start of that segment, asked for or not, unless the
+ * segment before it is waited for.
+ *
+ * @param {object} session
+ * @param {object} viewer
+ * @param {number} now
+ * @returns {{ seconds: number, segment: number | null, placeSeconds: number, placeSegment: number | null, waitedFor: boolean }}
+ */
+function countOf(session, viewer, now) {
+  const placeSeconds = viewer.positionSeconds(now) ?? 0;
+  const placeSegment = segmentAt(session, placeSeconds);
+  if (placeSegment === null) {
+    return { seconds: placeSeconds, segment: null, placeSeconds, placeSegment, waitedFor: false };
+  }
+  const grid = publishedGridOf(session);
+  const before = placeSegment - 1;
+  if (before >= 0 && viewer.waitsForSegment(session.id, before)) {
+    return { seconds: grid[before], segment: before, placeSeconds, placeSegment, waitedFor: true };
+  }
+  const seconds = placeSeconds >= grid.at(-1) ? grid[placeSegment] : placeSeconds;
+  return { seconds, segment: placeSegment, placeSeconds, placeSegment, waitedFor: false };
 }
 
 export class PriorityOrchestrator {
@@ -330,14 +377,20 @@ export class PriorityOrchestrator {
             continue;
           }
           const watched = this.#watchedBy(session, viewer);
+          const count = countOf(session, viewer, now);
+          if (count.waitedFor) {
+            viewer.noteCountedFrom({ outputId: session.id, segment: count.segment,
+              placeSegment: count.placeSegment, placeSeconds: count.placeSeconds });
+          }
           const demand = [session.outputKey, viewer.id, viewer.audio?.trackIndex,
             viewer.audio?.transcode, viewer.activeVariantId, viewer.warmingVariantId,
             viewer.warmingAudioId, watched];
           const stated = {
             id: viewer.id,
-            atSeconds: viewer.positionSeconds(now) ?? 0,
+            atSeconds: count.seconds,
             pauseSeconds: viewer.pausedAt == null ? 0 : Math.max(0, (now - viewer.pausedAt) / 1000),
-            urgentReady: viewer.pausedAt != null && this.#urgentReadyFor(session, viewer, allowanceSeconds, now),
+            // Counted from a segment that is not made, what they need first is not ready.
+            urgentReady: viewer.pausedAt != null && !count.waitedFor && this.#urgentReadyFor(session, viewer, allowanceSeconds, now),
             // WATCHING OR WAITING, not merely playing. Three states reach this
             // one question: a viewer whose picture is advancing, a viewer
             // blocked on material we owe them, and a viewer who stopped it
@@ -351,7 +404,7 @@ export class PriorityOrchestrator {
               : viewer.playing === true || viewer.waiting === true)
           };
           const opening = watched && stated.playing ? this.#openingFor(session, viewer) : null;
-          const firstSegmentIndex = opening ? openingSegmentOf(session, stated.atSeconds) : null;
+          const firstSegmentIndex = opening ? count.segment : null;
           if (opening) demand.push(opening.openingId, firstSegmentIndex);
           const openingDemand = opening ? {
             consumerId: viewer.id, generation: opening.generation, waitId: opening.waitId, actionId: opening.openingId,
@@ -359,7 +412,7 @@ export class PriorityOrchestrator {
             isCurrent: () => viewer.pausedAt == null && viewer.wantsFilmNow() &&
               this.#viewers.forOutput(session).get(viewer.id) === viewer &&
               this.#watchedBy(session, viewer) && this.#openingFor(session, viewer) === opening,
-            firstSegmentIsCurrent: () => firstSegmentIndex === openingSegmentOf(session, viewer.positionSeconds(Date.now()) ?? 0)
+            firstSegmentIsCurrent: () => firstSegmentIndex === countOf(session, viewer, Date.now()).segment
           } : null;
           for (const held of helds) {
             held.demandKey.push(demand);

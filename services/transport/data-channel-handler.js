@@ -1288,8 +1288,8 @@ export function createDataChannelHandler({
 
     let response;
     // [net-debug] TEMPORARY: time spent in the local fetch (waiting for the
-    // route to return a response — e.g. long-polling until an HLS segment is
-    // finalized by ffmpeg) vs. the body transfer over the data channel.
+    // route to return a response — e.g. a request held until its HLS segment is
+    // published) vs. the body transfer over the data channel.
     const fetchStartedAt = Date.now();
     const traceSessionResponse = method === "POST" && path === "/api/transcode-sessions" &&
       typeof requestId === "string";

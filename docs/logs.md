@@ -264,11 +264,15 @@ Written by the proxy while a viewer's session opens and its files are served
   that has no session. A line without a reason comes from a builder that gave none.
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
-  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `placed on` and `superseded`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from`, `placed on` and `superseded`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
   `the segment is not made yet; an encoder is making it (run from #<n>)`,
   `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
   `its input is being fetched again`, `no published piece carries the header yet`,
   `the header is not written yet`, `the playlist is not written yet`, and `the piece on disk was short of a track and was removed to be made again`.
+- `viewer <consumer> on <session> is counted from #<n>, which their player waits for: their place <seconds>s is in #<m>`:
+  the player's held request is for the segment just before the one that holds the viewer's place, and that segment is
+  ranked as the place while the request is held. Written once per held request, however often the map is built
+  (torrent-tv/meta#261).
 - `viewer <consumer> placed on <session> in generation <n> (held <m>)`: a start put the viewer on that output, or
   found them on it and raised their generation. `<n>` is the generation the page stated; `<m>` is the generation the
   proxy held for them before the start (0 for a viewer it did not hold). A placement with `<n>` below `<m>` leaves the

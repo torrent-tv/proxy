@@ -250,6 +250,17 @@ export class Viewer {
   #refusalSaid = null;
 
   /**
+   * The segments this viewer's player waits for: each request held for them, the request object itself being the
+   * name. Kept from the start of the hold to the end of the request, and dropped by a seek, after which the request is
+   * judged again and kept again if it still stands (torrent-tv/meta#261).
+   * @type {Map<object, { outputId: string, segment: number, generation: number }>}
+   */
+  #waits = new Map();
+
+  /** The held requests this viewer has been counted from, so each is said once. @type {WeakSet<object>} */
+  #countedFrom = new WeakSet();
+
+  /**
    * @param {string} id - The consumer id the browser sends with every request
    *   that means "this viewer".
    * @param {number} [now] - When they arrived. Presence starts here, so a
@@ -309,8 +320,9 @@ export class Viewer {
      *
      * A REQUEST FOR A SEGMENT IS NOT A POSITION and never writes here. It says
      * how far their buffer has reached, which is a different quantity and one
-     * nothing in the plan needs: a segment either exists and is served, or does
-     * not and is waited for.
+     * the plan takes no place from: a segment either exists and is served, or
+     * does not and is waited for. The one held just before the place is kept
+     * apart from it (`startsWaiting`), and changes nothing here.
      *
      * Two writers is what this replaced, and the cost is measured. Until
      * 2026-09-13 a seek wrote `seeked` while a request wrote `seconds`, and
@@ -514,6 +526,9 @@ export class Viewer {
       return;
     }
     this.#place(seconds, now);
+    // What was waited for was waited for at the place they left: each request
+    // still held is judged again against the new one.
+    this.#waits.clear();
     if (this.pausedAt !== null) this.pausedAt = now;
     // The buffer's history belongs to the place they left.
     this.bufferReadings = [];
@@ -878,6 +893,81 @@ export class Viewer {
   }
 
   /**
+   * Whether a request made in viewing `generation` is of the viewing now
+   * current. One that names no viewing is.
+   *
+   * @param {number | undefined} generation
+   * @returns {boolean}
+   */
+  isOfThisViewing(generation) {
+    return !Number.isInteger(generation) || generation === this.assignments.generation;
+  }
+
+  /**
+   * A request of this viewer's player is held for a segment.
+   *
+   * WHICH SEGMENT A PLAYER NEEDS IS A FACT OF THE PLAYER, and its open request
+   * states it: beside a boundary the player and the published grid can name
+   * different segments for one place (torrent-tv/meta#261). It is not a
+   * position, and what follows from it is decided where the map is built
+   * (`PriorityOrchestrator`).
+   *
+   * @param {object} request - The held request itself, the same object until it ends.
+   * @param {{ outputId: string, segment: number, generation: number }} wait -
+   *   `generation` is the viewing the request was made in, NaN when it names none.
+   * @returns {boolean} Whether this is new: false for a request already kept.
+   */
+  startsWaiting(request, wait) {
+    if (this.#waits.has(request)) return false;
+    this.#waits.set(request, wait);
+    return true;
+  }
+
+  /**
+   * That request has ended, whichever way it did.
+   *
+   * @param {object} request
+   * @returns {boolean} Whether this viewer was counted from it until now.
+   */
+  stopsWaiting(request) {
+    return this.#waits.delete(request) && this.#countedFrom.has(request);
+  }
+
+  /** The held requests of the current viewing for one segment of one output. @returns {object[]} */
+  #waitsFor(outputId, segment) {
+    return [...this.#waits].filter(([, wait]) => wait.outputId === outputId && wait.segment === segment &&
+      this.isOfThisViewing(wait.generation)).map(([request]) => request);
+  }
+
+  /**
+   * Whether their player waits for this segment of this output in the viewing
+   * now current.
+   *
+   * @param {string} outputId
+   * @param {number} segment
+   * @returns {boolean}
+   */
+  waitsForSegment(outputId, segment) {
+    return this.#waitsFor(outputId, segment).length > 0;
+  }
+
+  /**
+   * This viewer is counted from the segment their player waits for instead of
+   * from their place. Said once per held request, however often the map is built.
+   *
+   * @param {{ outputId: string, segment: number, placeSegment: number, placeSeconds: number }} count
+   * @returns {void}
+   */
+  noteCountedFrom({ outputId, segment, placeSegment, placeSeconds }) {
+    for (const request of this.#waitsFor(outputId, segment)) {
+      if (this.#countedFrom.has(request)) continue;
+      this.#countedFrom.add(request);
+      this.#logger?.info(`viewer ${JSON.stringify(this.id).slice(1, -1)} on ${outputId} is counted from #${segment}, ` +
+        `which their player waits for: their place ${placeSeconds.toFixed(3)}s is in #${placeSegment}`);
+    }
+  }
+
+  /**
    * Whether this viewer is here.
    *
    * PRESENCE IS THE CONNECTION, AND ONLY THE CONNECTION. They are here from the
@@ -997,6 +1087,7 @@ export class Viewer {
   markGone() {
     this.gone = true;
     this.assignments.clear();
+    this.#waits.clear();
   }
 
   /**

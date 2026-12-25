@@ -38,7 +38,7 @@
  */
 
 /**
- * @typedef {{ kind: "until", at: number }
+ * @typedef {{ kind: "until", at: number, opening?: boolean }
  *   | { kind: "delay", seconds: number }
  *   | { kind: "admit", releasing?: string[], choose: (fits: (hold: string, claim: object) =>
  *       ({ chargedBytes: number, copy: { headerBytes: number, deferredBytes: number } } | null), at: number) =>
@@ -47,17 +47,18 @@
  *   | { kind: "work", resource: "processor" | "copy", key?: string, amount: number }
  *   | { kind: "all", stages: Stage[] }
  *   | { kind: "after", chain: string }} Stage
- * `until` completes at a release date; `delay` after a measured time on no
- * shared resource; `admit` when `choose`, asked at once and again after every
- * release, grants an admission: the holds in `releasing` are released first,
- * in the same instant and with no other admission between, then `choose` is
- * given `fits`, which answers what the memory's rule would charge a claim
- * under a hold, or null, and commits nothing but the trim of a refused claim;
- * a granted choice that names a claim takes it under its hold, and one that
- * names none takes no memory. `release` gives back what the rule says its hold
- * frees, at once; `work` is film seconds on the processor or bytes on copy resource
- * `key`; `all` completes when each of its branches has; `after` when chain
- * `chain` has finished.
+ * `until` completes at a release date, and says `opening` when that date ends
+ * what remains of a live run's opening; `delay`, a run's opening, after a
+ * measured time on no shared resource; `admit` when `choose`, asked at once
+ * and again after every release, grants an admission: the holds in
+ * `releasing` are released first, in the same instant and with no other
+ * admission between, then `choose` is given `fits`, which answers what the
+ * memory's rule would charge a claim under a hold, or null, and commits
+ * nothing but the trim of a refused claim; a granted choice that names a claim
+ * takes it under its hold, and one that names none takes no memory. `release`
+ * gives back what the rule says its hold frees, at once; `work` is film seconds
+ * on the processor or bytes on copy resource `key`; `all` completes when each
+ * of its branches has; `after` when chain `chain` has finished.
  */
 
 /**
@@ -106,7 +107,12 @@ export function runningSetKey(outputs) {
  * @returns {{ unavailable: { reason: string, resource: string, term: string, chainId?: string, outputs?: string[] } | null,
  *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, effectiveSeconds: number,
  *     intrinsicSeconds: number, maxMachineShare: number | null },
- *   penaltyMeasured: boolean }} `penaltyMeasured`: every penalty an interval used was measured.
+ *   penaltyMeasured: boolean,
+ *   firstServed: { chains: Map<string, { effective: number | null, intrinsic: number | null, delay: number | null }>,
+ *     copy: number | null } }} `penaltyMeasured`: every penalty an interval used was measured. `firstServed`: in
+ *   seconds from the snapshot, when each chain was first served by its measured rate and by its price and first came
+ *   to an opening (a measured one, or what remains of a live run's, also one already over), and when the first copy of
+ *   any chain was served; null for never (torrent-tv/meta#263).
  */
 export function scheduleResources({ chains, processor, service, memory, copyCapacity }) {
   const states = chains.map((chain, order) => ({ ...chain, order, node: null, done: false, finishedAt: null }));
@@ -116,6 +122,8 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
   const summary = { intervals: 0, effectiveIntervals: 0, intrinsicIntervals: 0, effectiveSeconds: 0, intrinsicSeconds: 0,
     maxMachineShare: null };
   let penaltyMeasured = true;
+  const firstServed = { chains: new Map(chains.map(chain => [chain.id, { effective: null, intrinsic: null, delay: null }])),
+    copy: null };
   /** The memory's ledger now: the snapshot's, as each admission and release the rule answered left it. */
   let ledger = memory?.ledger ?? null;
   /** Admissions waiting for memory, in the order they asked. */
@@ -128,8 +136,14 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
 
   const activate = (stage, chain) => {
     switch (stage?.kind) {
-      case "until": return { kind: "until", at: stage.at };
-      case "delay": return { kind: "delay", end: t + stage.seconds };
+      case "until":
+        // What remains of a live run's opening is noted when the chain comes to
+        // it: one that ended while the chain waited for bytes is never active.
+        if (stage.opening === true && stage.at > 0 && t < Number.POSITIVE_INFINITY) {
+          firstServed.chains.get(chain.id).delay ??= t;
+        }
+        return { kind: "until", chain, at: stage.at };
+      case "delay": return { kind: "delay", chain, end: t + stage.seconds };
       case "work": return { kind: "work", chain, resource: stage.resource, key: stage.key,
         remaining: Math.max(0, stage.amount), models: new Set(), running: null };
       case "admit": {
@@ -249,6 +263,12 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     const work = leaves.filter(node => node.kind === "work");
     const rates = ratesOf(work);
     if (unavailable !== null) break;
+    // Noted before the step: a stage active from `t` is served from `t`.
+    for (const node of leaves) {
+      if (node.kind === "delay") firstServed.chains.get(node.chain.id).delay ??= t;
+      else if (node.kind === "work" && node.resource === "copy") firstServed.copy ??= t;
+      else if (node.kind === "work") firstServed.chains.get(node.chain.id)[rates.model] ??= t;
+    }
     let next = Number.POSITIVE_INFINITY;
     for (const node of leaves) {
       if (node.kind === "until") next = Math.min(next, node.at);
@@ -292,7 +312,7 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     }
     t = next;
   }
-  return { unavailable, summary, penaltyMeasured };
+  return { unavailable, summary, penaltyMeasured, firstServed };
 
   /**
    * The rate of each active work stage in the interval from `t`, with how the

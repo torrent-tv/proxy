@@ -13,6 +13,12 @@ import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
 
+/**
+ * How many times the windows of an action's last support the next one needs to run its scenarios. Chosen, not
+ * measured (torrent-tv/meta#263, design section 10).
+ */
+const WINDOWS_GROWTH_OF_NEXT_SUPPORT = 2;
+
 /** @param {{ spec: { sourceFileIndexes: number[] }, file: { fileIndex: number } }} output */
 export function sourceFileIndexesForOutput(output) {
   return output.spec.sourceFileIndexes.length > 0
@@ -193,8 +199,9 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
  * @param {{ predicted: number | null | undefined, projected: number | null | undefined }} seed
  * @param {number} now
  * @param {{ rateSummaryOf: Function, RateTrend: Function }} playbackReadiness
- * @returns {{ summary: object | null, captures: object[], scope: { outputs: string[] } | null,
- *   readingsByScope: { summarized: number, otherScope: number, noScope: number } } | null}
+ * @returns {{ summary: object | null, readings: object[], captures: object[], scope: { outputs: string[] } | null,
+ *   readingsByScope: { summarized: number, otherScope: number, noScope: number } } | null} `readings`: the measured
+ *   readings the summary is of, none with a projected seed.
  */
 export function trackRateReadings(readings, { predicted, projected }, now, playbackReadiness) {
   const taken = (readings ?? []).filter(reading => reading.at <= now);
@@ -207,16 +214,16 @@ export function trackRateReadings(readings, { predicted, projected }, now, playb
   const noScope = taken.filter(reading => !Array.isArray(reading.scopeOutputs)).length;
   const readingsByScope = { summarized: measured.length, otherScope: taken.length - measured.length - noScope, noScope };
   const summary = measured.length > 0 ? playbackReadiness.rateSummaryOf(measured) : null;
-  if (summary) return { summary, scope: { outputs: [...scoped.scopeOutputs] }, captures, readingsByScope };
+  if (summary) return { summary, readings: measured, scope: { outputs: [...scoped.scopeOutputs] }, captures, readingsByScope };
   const rate = Number(predicted ?? projected);
   const seeded = Number.isFinite(rate) && rate > 0;
   const seed = seeded ? new playbackReadiness.RateTrend() : null;
   seed?.add(now, rate);
-  if (captures.length > 0) return { summary: seed?.snapshot() ?? null, captures, scope: null, readingsByScope };
+  if (captures.length > 0) return { summary: seed?.snapshot() ?? null, readings: [], captures, scope: null, readingsByScope };
   if (!seeded) return null;
   const source = predicted === null || predicted === undefined
     ? "current-cost-projection" : "stored-encode-prediction";
-  return { summary: seed.snapshot(), captures: [{ owner: "proxy-encoder", clock: "performance",
+  return { summary: seed.snapshot(), readings: [], captures: [{ owner: "proxy-encoder", clock: "performance",
     clockEpoch: null, startedAt: null, completedAt: null, revision: null, provenance: "projected", source,
     validity: "unknown", unknownReason: "projected-encoder-speed-has-no-capture" }], scope: null, readingsByScope };
 }
@@ -1280,7 +1287,7 @@ export class ViewerRequests {
     const actionId = actionIdOf(session.file, generation);
     const measurement = viewer
       ? this.#host.viewerPlaybackState.rateState(viewer, session, this.#host.playbackReadiness, this.#host.lookaheadSeconds)
-      : { link: new this.#host.playbackReadiness.RateTrend(this.#host.lookaheadSeconds), sources: new Map() };
+      : { link: new this.#host.playbackReadiness.RateTrend(this.#host.lookaheadSeconds), sources: new Map(), cuts: [] };
     const existingLinkCaptures = measurement.link.captureSnapshot();
     if (viewer && (viewerReading?.linkCapture?.validity !== "valid" || existingLinkCaptures.some(capture =>
       !capture || capture.clockEpoch !== viewerReading.linkCapture.clockEpoch))) {
@@ -1297,6 +1304,11 @@ export class ViewerRequests {
       "browser-buffer-capture-unavailable");
     const bufferCaptureValid = rawBufferCapture.validity === "valid" && rawBufferCapture.actionId === address &&
       rawBufferCapture.generation === generation;
+    // The report this forecast reads is a cut of the page's history and the proxy's (torrent-tv/meta#263).
+    if (bufferCaptureValid) {
+      this.#host.viewerPlaybackState.noteReport(measurement, { clockEpoch: rawBufferCapture.clockEpoch,
+        sentAt: rawBufferCapture.completedAt, receivedAt: viewerReading.bufferCaptureReceivedAt });
+    }
 
     const outputs = [session];
     const requiresSeparateAudio = this.#host.renditions.servesAudioSeparately(session);
@@ -1313,6 +1325,9 @@ export class ViewerRequests {
     const tracks = [];
     // How each track's readings divide by scope, said in the readiness line.
     const readingsByScope = new Map();
+    // The observations the completion's support is made from, as their owners hold them.
+    const encoderReadings = new Map();
+    const sourceReadings = new Map();
     for (const output of outputs) {
       if (!stillOwnsProgress() || !actionIsCurrent() || this.#host.outputs.get(output.id) !== output) return null;
       const trackProgress = output === session ? progress : this.#host.encodeRuns.progressOf(output);
@@ -1386,6 +1401,10 @@ export class ViewerRequests {
             this.#host.playbackReadiness) : null;
         const downloadRateSummaries = ownsSourceState && sourceReadingsValid
           ? this.#host.viewerPlaybackState.sourceRateSummaries(measurement, output.file.sourceKey) : null;
+        if (ownsSourceState && sourceReadingsValid) {
+          sourceReadings.set(output.file.sourceKey,
+            this.#host.viewerPlaybackState.sourceReadings(measurement, output.file.sourceKey));
+        }
         const rateCapture = ownsSourceState && sourceReadingsValid
           ? this.#host.viewerPlaybackState.sourceCaptureSnapshot(measurement, output.file.sourceKey) : null;
         sourceMeasurements.set(sourceId, {
@@ -1422,6 +1441,7 @@ export class ViewerRequests {
       const encoderCaptureValid = encoderCapture.validity === "valid";
       const projectedRateCanSeedForecast = trackRate?.captures?.length > 0 &&
         trackRate.captures.every(capture => capture.provenance === "projected");
+      encoderReadings.set(output.outputKey, encoderCaptureValid ? trackRate?.readings ?? [] : []);
       tracks.push({
         id: output.outputKey,
         clockOffsetSeconds: placedByPlayer ? playerOffset : 0,
@@ -1584,8 +1604,9 @@ export class ViewerRequests {
       predictMs = performance.now() - startedAt;
       this.#host.noteForecast(predictMs, tracks.map(track => track.geometry?.reason ?? "none"));
       // The kept copy has none of the disk figures, which no answer carries (the three deleted below); the stock is
-      // stored beside it, for the room to be compared with again, and is in no answer.
-      const { cushionBytes, storageBytes, tail, ...withoutDiskFigures } = predicted;
+      // stored beside it, for the room to be compared with again, and is in no answer. The services the completion
+      // rests on are this run's, not a later request's.
+      const { cushionBytes, storageBytes, tail, firstRequiredServices, ...withoutDiskFigures } = predicted;
       this.#sayRunEnded(session, consumerId, this.#host.viewerPlaybackState.finishForecast(viewer, session, run,
         { marks, predicted: withoutDiskFigures, stockBytes: cushionBytes }));
     }
@@ -1601,6 +1622,8 @@ export class ViewerRequests {
     const forecast = this.#host.playbackReadiness.withSubtitleReadiness(predicted, subtitleState.term, stated.now);
     forecast.delayStatedAtProxyMs = stated.at;
     delete forecast.openingRangeInputs;
+    // Read by the completion's support alone, from `predicted`: no answer and no readiness line has them.
+    delete forecast.firstRequiredServices;
     if (!served) {
       forecast.snapshotAtProxyMs = startedAt;
       forecast.snapshotClockEpoch = performance.timeOrigin;
@@ -1757,12 +1780,81 @@ export class ViewerRequests {
     delete forecast.storageBytes;
     delete forecast.tail;
     waitOutcome = served ? "forecast-kept" : "forecast-ready";
+    // THE SUPPORT OF THE COMPLETION (torrent-tv/meta#263) is made beside the answer and is in none. Started last, so
+    // nothing of this request changes `input` or `predicted` after the support has taken them.
+    if (!served) {
+      void this.#sayCompletionSupport(session, consumerId, { measurement, actionId, input, predicted,
+        encoderReadings, sourceReadings, current: () => actionIsCurrent() && stillOwnsProgress() &&
+          outputs.every(output => this.#host.outputs.get(output.id) === output) });
+    }
     return forecast;
     } finally {
       const waitEndedAt = performance.now();
       this.#host.observeWait?.(session.file.sourceKey, "process", { ...waitFields, phase: "end", at: waitEndedAt,
         startedAt: waitStartedAt, endedAt: waitEndedAt, durationMs: waitEndedAt - waitStartedAt,
         outcome: waitOutcome });
+    }
+  }
+
+  /**
+   * The support of a fresh forecast's completion (`completion-support.js`), said on a line of its own. The request does
+   * not wait for it: it takes copies of the observations before its first await. Its scenarios run on the event loop
+   * that delivers the media, each in a turn of its own, so the longest hold is one scenario, and their number is
+   * bounded: an action's next support runs them only with at least {@link WINDOWS_GROWTH_OF_NEXT_SUPPORT} times the
+   * windows of the last one begun. One is made at a time for a viewer and output. A support that ran a scenario is
+   * always written; one that ran none, when the action or the unsupported services differ from the last line's or that
+   * line had scenarios.
+   *
+   * @param {object} session
+   * @param {string} consumerId
+   * @param {object} facts
+   * @param {object} facts.measurement - This viewer's forecast state.
+   * @param {string | null} facts.actionId
+   * @param {object} facts.input - What `predicted` was made from.
+   * @param {object} facts.predicted - The fresh forecast.
+   * @param {Map<string, object[]>} facts.encoderReadings - Each track's.
+   * @param {Map<string, object>} facts.sourceReadings - Each download service's.
+   * @param {() => boolean} facts.current - False once the action is replaced, the viewer has left or an output is gone:
+   *   the support then ends unsaid.
+   * @returns {Promise<void>} Never rejects: an error is said in the log.
+   */
+  async #sayCompletionSupport(session, consumerId, { measurement, actionId, input, predicted, encoderReadings,
+    sourceReadings, current }) {
+    if (measurement.completionSupportRunning) return;
+    measurement.completionSupportRunning = true;
+    try {
+      const startedAt = performance.now();
+      let scenarios = 0;
+      const completion = await this.#host.playbackReadiness.completionSupportOf({ input, predicted,
+        observations: { cuts: [...measurement.cuts], tracks: encoderReadings, sources: sourceReadings,
+          link: measurement.link.readings() },
+        predict: scenario => {
+          scenarios += 1;
+          return this.#host.playbackReadiness.predict(scenario);
+        },
+        turn: this.#host.playbackReadiness.eventLoopTurn,
+        // Begun from here on, however it ends: its scenarios are to run.
+        due: windows => {
+          const begun = measurement.completionSupportBegun;
+          if (begun?.actionId === actionId && windows < WINDOWS_GROWTH_OF_NEXT_SUPPORT * begun.windows) return false;
+          measurement.completionSupportBegun = { actionId, windows };
+          return true;
+        },
+        current });
+      // Asked once more: the action can be replaced while the last scenario runs.
+      if (!completion || !current()) return;
+      const completionKey = JSON.stringify([actionId, completion.unsupported
+        .map(({ service, resource, track, source, term, reason }) => [service, resource, track, source, term, reason])]);
+      if (scenarios === 0 && measurement.completionKey === completionKey) return;
+      // Null after a line with scenarios: the next one without any is written.
+      measurement.completionKey = scenarios === 0 ? completionKey : null;
+      logger.info(`completion support ${session.id} consumer=${consumerId}: ${scenarios} scenarios in ` +
+        `${Math.round(performance.now() - startedAt)}ms ${JSON.stringify(completion)}`);
+    } catch (error) {
+      logger.warn(`completion support failed ${session.id} consumer=${consumerId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      measurement.completionSupportRunning = false;
     }
   }
 

@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { completionPointUnderRelativeLoss, RateTrend, forecastRate }
   from "../../services/viewer/playback-readiness.js";
-import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
+import { predictWithReleasedDemand as predictPlaybackReadiness, releasedDemandOf,
+  initPath, request, withResourceFacts } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
+import { MB, NOW, copied, run, scene } from "./support/run-admission-scene.js";
+import { NEWER, OLDER, pictureBeingParsed, workedExample } from "./support/completion-scene.js";
 
 /** Served ranges in milliseconds, as the format states them for a piece. */
 function servedMs(...pairs) {
@@ -1680,4 +1683,716 @@ test("locally held bytes do not need a delivering peer", () => {
   assert.ok(Number.isFinite(expected.delaySeconds));
   state.sources[0].hasDeliveringPeer = false;
   assert.equal(predictPlaybackReadiness(state).delaySeconds, expected.delaySeconds);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The services the first required fragments' completion rests on (torrent-tv/meta#263, design section 3)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The page's samples of one processed fragment of each named track, as the fields of a forecast track. */
+function measuredPage(ids) {
+  const append = id => ({ fragmentId: `${id}-0`, ageMs: 0, executeMs: 100 });
+  const browserAppends = { video: { media: { samples: ids.map(append) } }, audio: { media: { samples: [] } } };
+  return id => ({ browserAppends, fragmentService: { media: { samples: [{ fragmentId: `${id}-0`, fragmentSequence: 0,
+    partIndex: null, bytes: 1000, eventAgesMs: { loadEnd: 110, parseStart: 110, parseEnd: 100, bufferingEnd: 0 } }] } } });
+}
+
+/** The run-admission scene of one track whose page processing is measured. */
+const measuredScene = ({ extra = {}, ...facts } = {}) =>
+  scene({ ...facts, extra: { ...measuredPage(["video"])("video"), ...extra } });
+
+const serviceKey = entry => `${entry.service} ${entry.track ?? ""} ${entry.term ?? ""}`;
+const sortedServices = list => [...list].sort((left, right) => serviceKey(left).localeCompare(serviceKey(right)));
+const assertServices = (input, expected) => assert.deepEqual(
+  sortedServices(predictPlaybackReadiness(input).firstRequiredServices ?? []), sortedServices(expected));
+
+const DELIVERY = { service: "delivery", resource: "link" };
+const PROCESSING = { service: "page-processing", resource: "page", track: "video" };
+const ENCODING = { service: "encoding", resource: "processor", track: "video" };
+const RUN_OPEN = { service: "run-open", resource: "encoder-run", track: "video" };
+const COPY = { service: "input-copy", resource: "copy" };
+const UNMEASURED = "browser-processing-unmeasured";
+
+test("a new run's first piece rests on the run's opening, its encoding, the delivery and the page's processing",
+  () => {
+    assertServices(measuredScene(), [DELIVERY, PROCESSING, ENCODING, RUN_OPEN]);
+  });
+
+test("a producing run has no opening left, so none is named", () => {
+  assertServices(measuredScene({ runs: [run({ state: "producing" })] }), [DELIVERY, PROCESSING, ENCODING]);
+});
+
+test("what remains of a live run's opening is named", () => {
+  assertServices(measuredScene({ runs: [run({ openingRemainingSeconds: 3 })] }),
+    [DELIVERY, PROCESSING, ENCODING, RUN_OPEN]);
+});
+
+test("bytes priced from the measured download rate name the download of their source's service", () => {
+    const input = measuredScene({ runs: [run({ state: "producing" })] });
+    input.sources = [{ ...input.sources[0], serviceKey: "torrent-key", residence: [],
+      downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
+
+    assertServices(input, [DELIVERY, PROCESSING, ENCODING,
+      { service: "download", resource: "torrent", source: "torrent-key" }]);
+  });
+
+test("a piece that waits for a planned arrival names it", () => {
+  assertServices(measuredScene({ arrival: 2, runs: [run({ state: "producing" })] }),
+    [DELIVERY, PROCESSING, ENCODING, { service: "planned-arrival", resource: "torrent", source: "source" }]);
+});
+
+test("an arrival planned after the completion is not named", () => {
+  const input = measuredScene({ pieces: 2, runs: [run({ state: "producing", end: 2 })] });
+  input.sources = [{ ...input.sources[0], residence: [{ start: 0, end: MB, location: "memory" }],
+    downloadForecast: { measuredAt: NOW, ranges: [{ start: MB, end: 2 * MB, availableAt: NOW + 100_000 }] } }];
+
+  assertServices(input, [DELIVERY, PROCESSING, ENCODING]);
+});
+
+test("a new run's input copy is named beside its opening", () => {
+  assertServices(measuredScene({ input: copied() }), [DELIVERY, PROCESSING, ENCODING, RUN_OPEN, COPY]);
+});
+
+test("what remains of a live run's input copy is named", () => {
+  assertServices(measuredScene({ input: copied(), runs: [run({ copyRemainingSeconds: 6 })] }),
+    [DELIVERY, PROCESSING, ENCODING, COPY]);
+});
+
+test("what remains of a prepared stretch's input copy is named", () => {
+  assertServices(measuredScene({ input: copied({ prepared: [{ start: 0, end: 1, copyRemainingSeconds: 6 }] }) }),
+    [DELIVERY, PROCESSING, ENCODING, RUN_OPEN, COPY]);
+});
+
+test("an encoder served by its price outside its measured running set is named with that term", () => {
+  assertServices(measuredScene({ runs: [run({ state: "producing" })],
+    extra: { readingScope: { outputs: ["other"] }, processor: { costSecondsPerSecond: 1 } } }),
+  [DELIVERY, PROCESSING, { ...ENCODING, term: "intrinsic-cost" }]);
+});
+
+test("fragments the page holds rest on no service", () => {
+  const forecast = predictPlaybackReadiness(measuredScene({ pieces: 2, clientRanges: [{ start: 0, end: 1 }] }));
+
+  assert.equal(forecast.firstRequiredSegmentsSeconds, 0);
+  assert.deepEqual(forecast.firstRequiredServices, []);
+});
+
+test("an unmeasured required track gives no completion and names only its page processing", () => {
+  const forecast = predictPlaybackReadiness(scene({}));
+
+  assert.equal(forecast.firstRequiredSegmentsSeconds, null);
+  assert.deepEqual(forecast.firstRequiredServices, [{ ...PROCESSING, reason: UNMEASURED }]);
+});
+
+test("an unmeasured track that is not required but reaches the page before the completion is named",
+  () => {
+    const input = measuredScene({ runs: [run({ openingRemainingSeconds: 3 })] });
+    input.tracks.push({ ...input.tracks[0], id: "audio", fragmentService: undefined, browserAppends: undefined,
+      runs: [], readings: [], readySegmentIndices: [0], segmentSizesBytes: new Map([[0, 10]]) });
+
+    assertServices(input, [DELIVERY, PROCESSING, ENCODING, RUN_OPEN,
+      { service: "page-processing", resource: "page", track: "audio", reason: UNMEASURED }]);
+  });
+
+/**
+ * The worked example with a look-ahead of 8 s, which the page holds of the soundtrack, and the page's forward limit at
+ * 40 s: the soundtrack's tail is asked for and reaches the page before the picture's first fragment.
+ */
+const releasedTail = (facts = {}) => workedExample({ lookaheadSeconds: 8, soundtrackHeld: [{ start: 0, end: 8 }],
+  forwardLimitSeconds: 40, ...facts }).input;
+const SOUND_PROCESSING = { ...PROCESSING, track: "audio" };
+const soundProcessingOf = forecast =>
+  forecast.firstRequiredServices.filter(entry => entry.service === "page-processing" && entry.track === "audio");
+
+test("a tail the page processes before the completion names its track's page processing", () => {
+  assert.deepEqual(soundProcessingOf(predictPlaybackReadiness(releasedTail())), [SOUND_PROCESSING]);
+});
+
+test("an unmeasured track whose tail alone reaches the page before the completion is named with that reason",
+  () => {
+    const forecast = predictPlaybackReadiness(releasedTail({ soundtrackFragments: [] }));
+
+    assert.deepEqual(soundProcessingOf(forecast), [{ ...SOUND_PROCESSING, reason: UNMEASURED }]);
+  });
+
+test("a tail that reaches the page after the completion does not name its track's page processing", () => {
+  const input = releasedTail();
+  // The soundtrack's run opens 100 s from now, so its tail is made after the picture's first fragment is in the page.
+  input.tracks[1].runs[0].openingRemainingSeconds = 100;
+
+  const forecast = predictPlaybackReadiness(input);
+
+  assert.equal(forecast.demand.tail.mergedUntilSeconds, 40, "the tail is asked for");
+  assert.ok(forecast.firstRequiredSegmentsSeconds < 100);
+  assert.deepEqual(soundProcessingOf(forecast), []);
+});
+
+test("a tail the page has not asked for does not name its track's page processing", () => {
+  const forecast = predictPlaybackReadiness(releasedTail({ forwardLimitSeconds: null }));
+
+  assert.deepEqual(soundProcessingOf(forecast), []);
+});
+
+test("two required tracks name the delivery once and each track's encoding and processing", () => {
+  assertServices(workedExample().input, [DELIVERY, PROCESSING, ENCODING,
+    { ...PROCESSING, track: "audio" }, { ...ENCODING, track: "audio" }]);
+});
+
+test("bytes without a source map name the download that prices them", () => {
+  const input = measuredScene({ runs: [run({ state: "producing" })] });
+  input.sources = [{ ...input.sources[0], serviceKey: "torrent-key", residence: [],
+    downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
+  delete input.tracks[0].segments[0].sourceInputs;
+
+  assertServices(input, [DELIVERY, PROCESSING, ENCODING,
+    { service: "download", resource: "torrent", source: "torrent-key" }]);
+});
+
+test("a download is named from its first transfer, not from a later one after the completion", () => {
+  const input = measuredScene({ pieces: 3, runs: [run({ state: "producing", end: 3 })] });
+  input.sources = [{ ...input.sources[0], serviceKey: "torrent-key", residence: [],
+    downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB / 10 }] }];
+
+  assertServices(input, [DELIVERY, PROCESSING, ENCODING,
+    { service: "download", resource: "torrent", source: "torrent-key" }]);
+});
+
+test("a download that starts after the completion is not named", () => {
+  const input = measuredScene({ pieces: 2, runs: [run({ state: "producing", end: 2 })] });
+  input.sources = [{ ...input.sources[0], residence: [{ start: 0, end: MB, location: "memory" }],
+    downloadForecast: { measuredAt: NOW, ranges: [{ start: MB, end: 2 * MB, availableAt: NOW + 100_000 }] } },
+  { id: "other", serviceKey: "other", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB, residence: [],
+    downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
+  input.tracks[0].segments[1].sourceInputs.push({ sourceId: "other", ranges: [{ start: 0, end: MB }] });
+
+  assertServices(input, [DELIVERY, PROCESSING, ENCODING]);
+});
+
+test("an input copy that starts after the completion is not named", () => {
+  assertServices(measuredScene({ pieces: 3, arrivals: [0.001, 50, 60], input: copied(),
+    runs: [run({ state: "producing" })] }),
+  [DELIVERY, PROCESSING, ENCODING, { service: "planned-arrival", resource: "torrent", source: "source" }]);
+});
+
+test("an encoder first served at once is named though a later run of its track starts after the completion", () => {
+  assertServices(measuredScene({ pieces: 3, runs: [run({ state: "producing" })] }),
+    [DELIVERY, PROCESSING, ENCODING, RUN_OPEN]);
+});
+
+test("the opening that remains of the run that makes the tail is named", () => {
+  assertServices(measuredScene({ pieces: 2, lookaheadSeconds: 1,
+    runs: [run({ state: "producing" }), run({ start: 1, end: 2, openingRemainingSeconds: 3 })] }),
+  [DELIVERY, PROCESSING, ENCODING, RUN_OPEN]);
+});
+
+test("a fragment the page has received in full is no longer delivered", () => {
+  const input = withResourceFacts(measuredScene({ runs: [run({ state: "producing" })] }));
+  const requestDemand = releasedDemandOf(input);
+  requestDemand.report.open[0].receivedBytes = 1000;
+
+  assertServices({ ...input, requestDemand }, [PROCESSING, ENCODING]);
+});
+
+test("a completion that never comes rests on everything the schedule put to work", () => {
+  const input = measuredScene({ runs: [run({ state: "producing" })] });
+  input.linkReadings = [{ at: NOW, value: 0 }];
+
+  const forecast = predictPlaybackReadiness(input);
+
+  assert.equal(forecast.firstRequiredSegmentsSeconds, null);
+  assertServices(input, [DELIVERY, ENCODING]);
+});
+
+test("a track the page already holds is not named for its processing or its encoder", () => {
+  const input = measuredScene({ runs: [run({ state: "producing" })] });
+  input.tracks.push({ ...input.tracks[0], ...measuredPage(["audio"])("audio"), id: "audio",
+    clientRanges: [{ start: 0, end: 1 }], runs: [run({ state: "producing" })] });
+
+  const named = predictPlaybackReadiness(input).firstRequiredServices.filter(entry => entry.track === "audio");
+
+  assert.deepEqual(named, []);
+});
+
+test("a track without an identifier is named by its place", () => {
+  const input = measuredScene({ runs: [run({ state: "producing" })] });
+  delete input.tracks[0].id;
+
+  const named = predictPlaybackReadiness(input).firstRequiredServices;
+
+  assert.deepEqual(named.filter(entry => entry.service !== "delivery").map(entry => entry.track), [0, 0]);
+});
+
+test("the start held by a planned arrival says that its source time was planned", () => {
+  const forecast = predictPlaybackReadiness(measuredScene({ arrival: 100, runs: [run({ state: "producing" })] }));
+
+  assert.equal(forecast.holdingBy.sourcePlanned, true);
+});
+
+test("changing the readings a rate trend gave leaves the trend's own", () => {
+  const trend = new RateTrend(10);
+  trend.add(0, 1, { clockEpoch: 1, completedAt: 7 });
+
+  trend.readings()[0].capture.completedAt = 8;
+
+  assert.equal(trend.readings()[0].capture.completedAt, 7);
+});
+
+test("a rate trend gives the readings it holds, those the look-ahead let go left out", () => {
+  const trend = new RateTrend(10);
+  const capture = { clockEpoch: 1, completedAt: 7 };
+  trend.add(0, 1);
+  trend.add(5_000, 2);
+  trend.add(12_000, 3, capture);
+  trend.add(20_000, 4);
+
+  const readings = trend.readings();
+
+  assert.deepEqual(readings.map(({ at, value }) => [at, value]), [[5_000, 2], [12_000, 3], [20_000, 4]]);
+  assert.deepEqual(readings[1].capture, capture);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The list of services ends where the last required fragment enters the page's queue (torrent-tv/meta#263,
+// design section 3)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The worked example with both stretches between the reports alike, so that the forecast reads those very rates. */
+const alike = (services, facts = {}) => workedExample({ older: services, newer: services, ...facts }).input;
+const SOUND_ENCODING = { ...ENCODING, track: "audio" };
+const HELD_SOUND = [{ start: 0, end: 4 }];
+/**
+ * A link of 4 Mbit/s, the picture at 2x and 1 s of processing for its fragment: its first piece, 8 Mbit, is made at
+ * 2 s, is in the page at 4 s and is processed from then. The page holds the soundtrack's first piece.
+ */
+const SLOW_PAGE = Object.freeze({ videoSpeed: 2, audioSpeed: 0.95, linkBitsPerSecond: 4e6, videoMs: 1000, audioMs: 10 });
+function assertCompletion(input, seconds, services) {
+  near(predictPlaybackReadiness(input).firstRequiredSegmentsSeconds, seconds);
+  assertServices(input, services);
+}
+
+test("an unmeasured track whose fragment is behind the last required one in the page's queue is not named",
+  () => {
+    // The soundtrack's next piece is in the page at 4 / 0.95 + 0.2 = 4.41 s, while the picture's is processed.
+    assertCompletion(alike(SLOW_PAGE, { soundtrackHeld: HELD_SOUND, soundtrackFragments: [] }), 5,
+      [DELIVERY, PROCESSING, ENCODING, SOUND_ENCODING]);
+  });
+
+test("a measured track whose fragment is behind the last required one in the page's queue is not named",
+  () => {
+    // 1,010 ms over 1,100,000 bytes on both tracks' fragments.
+    assertCompletion(alike(SLOW_PAGE, { soundtrackHeld: HELD_SOUND }), 4 + 1.01 / 1.1,
+      [DELIVERY, PROCESSING, ENCODING, SOUND_ENCODING]);
+  });
+
+test("an unmeasured track whose fragment is ahead of the last required one in the page's queue is named", () => {
+  // At 2.5x the soundtrack's next piece is in the page at 1.8 s.
+  const input = alike({ ...SLOW_PAGE, audioSpeed: 2.5 }, { soundtrackHeld: HELD_SOUND, soundtrackFragments: [] });
+
+  assert.deepEqual(soundProcessingOf(predictPlaybackReadiness(input)), [{ ...SOUND_PROCESSING, reason: UNMEASURED }]);
+});
+
+test("the required fragment last in the page's queue ends the list whichever track it is of", () => {
+  // The soundtrack's first piece is in the page at 4 / 0.95 + 0.2 = 4.41 s, after the picture's: it is processed last,
+  // from 4 + 1.01 / 1.1 s, for 100,000 bytes at that rate.
+  assertCompletion(alike(SLOW_PAGE), 4 + 1.01, [DELIVERY, PROCESSING, SOUND_PROCESSING, ENCODING, SOUND_ENCODING]);
+});
+
+/**
+ * The worked example with the picture's first piece and the soundtrack's second both made, their requests open and the
+ * picture's received in full. `first` names the stream whose request the page released first, and `soundReceived` the
+ * bytes of the soundtrack's 100,000 that have arrived. The page's rate is 1e-7 s per byte.
+ */
+function bothMade(first, { soundReceived = 100_000 } = {}) {
+  const input = alike(OLDER, { soundtrackHeld: HELD_SOUND });
+  const [video, audio] = input.tracks;
+  video.readySegmentIndices = [0];
+  video.segmentSizesBytes = new Map([[0, 1_000_000]]);
+  audio.readySegmentIndices = [1];
+  audio.segmentSizesBytes = new Map([[1, 100_000]]);
+  const [picture, sound] = input.requestDemand.report.open;
+  picture.receivedBytes = 1_000_000;
+  sound.receivedBytes = soundReceived;
+  picture.releasedAgeMs = first === "video" ? 2000 : 1000;
+  sound.releasedAgeMs = first === "audio" ? 2000 : 1000;
+  return input;
+}
+
+test("of two fragments that enter the page at the same moment the one released first is processed first and is named",
+  () => {
+    assertCompletion(bothMade("audio"), 0.11, [PROCESSING, SOUND_PROCESSING]);
+  });
+
+test("a fragment the page holds in full behind one still on the link has that link's delivery named",
+  () => {
+    // The soundtrack's 800,000 bits take 0.2 s at 4 Mbit/s; the picture's fragment is behind it in the page's queue.
+    assertCompletion(bothMade("audio", { soundReceived: 0 }), 0.31,
+      [DELIVERY, PROCESSING, SOUND_PROCESSING, ENCODING, SOUND_ENCODING]);
+  });
+
+/**
+ * The picture's fragment is in the page at 0 and the soundtrack's, ahead of it in the queue, at 0.1 s; the second piece
+ * of the picture waits for bytes of a source that are planned `arrivesMs` from now.
+ */
+function arrivingWhileOnLink(arrivesMs) {
+  const input = pictureBeingParsed(alike(OLDER));
+  input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB,
+    residence: [], downloadForecast: { measuredAt: input.now,
+      ranges: [{ start: 0, end: MB, availableAt: input.now + arrivesMs }] } });
+  const [video] = input.tracks;
+  video.segments[1] = { ...video.segments[1], sourceInputs: [{ sourceId: "late", ranges: [{ start: 0, end: MB }] }] };
+  return input;
+}
+
+const arrivalsNamed = input => predictPlaybackReadiness(input).firstRequiredServices
+  .filter(entry => entry.service === "planned-arrival");
+
+test("an arrival planned after the last required fragment enters the page and before the one ahead of it is named",
+  () => {
+    assert.deepEqual(arrivalsNamed(arrivingWhileOnLink(50)),
+      [{ service: "planned-arrival", resource: "torrent", source: "late" }]);
+  });
+
+test("an arrival planned at the moment the fragment ahead of the last required one enters the page is not named", () => {
+  assert.deepEqual(arrivalsNamed(arrivingWhileOnLink(100)), []);
+});
+
+/** Adds a second piece of the picture that waits for bytes of a source planned `arrivesMs` from now. */
+function arrivingFor(input, arrivesMs) {
+  input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB,
+    residence: [], downloadForecast: { measuredAt: input.now,
+      ranges: [{ start: 0, end: MB, availableAt: input.now + arrivesMs }] } });
+  const [video] = input.tracks;
+  video.segments[1] = { ...video.segments[1], sourceInputs: [{ sourceId: "late", ranges: [{ start: 0, end: MB }] }] };
+  return input;
+}
+
+const LATE_ARRIVAL = [{ service: "planned-arrival", resource: "torrent", source: "late" }];
+
+test("an arrival planned before a released tail ahead of the last required fragment enters the page is named", () => {
+  // The soundtrack's tail, 6.4 Mbit, is in the page at 1.6 s. The picture's first piece is received in full, and so is
+  // its init, which is ready at 0.3 s: the piece enters the page behind the tail, at 0.3 s.
+  const input = alike(OLDER, { lookaheadSeconds: 8, soundtrackHeld: [{ start: 0, end: 8 }], forwardLimitSeconds: 40 });
+  const [video, audio] = input.tracks;
+  video.readySegmentIndices = [0];
+  video.segmentSizesBytes = new Map([[0, MB]]);
+  audio.readySegmentIndices = [2, 3, 4, 5, 6, 7, 8, 9];
+  audio.segmentSizesBytes = new Map(audio.readySegmentIndices.map(index => [index, 100_000]));
+  input.requestDemand.report.open[0].receivedBytes = MB;
+  input.requestDemand.outputs[0].initFacts = { alternative: "init-segment", bytes: 1000, readyAtSeconds: 0.3 };
+  input.requestDemand.report.open.push(request(initPath("session-video"), { receivedBytes: 1000 }));
+
+  assert.deepEqual(arrivalsNamed(arrivingFor(input, 500)), LATE_ARRIVAL);
+});
+
+test("an arrival planned before the last required fragment's init reaches the page is named", () => {
+  // The picture's first piece is received in full; it enters the page with its init, 100,000 bytes, at 0.2 s.
+  const input = alike(OLDER, { soundtrackHeld: HELD_SOUND });
+  const [video] = input.tracks;
+  video.readySegmentIndices = [0];
+  video.segmentSizesBytes = new Map([[0, MB]]);
+  input.requestDemand.report.open[0].receivedBytes = MB;
+  input.requestDemand.outputs[0].initFacts = { alternative: "init-segment", bytes: 100_000, readyAtSeconds: 0 };
+
+  assert.deepEqual(arrivalsNamed(arrivingFor(input, 50)), LATE_ARRIVAL);
+});
+
+test("an unmeasured fragment still on the link ahead of the last required one ends the list at its entry",
+  () => {
+    const input = pictureBeingParsed(alike({ ...OLDER, videoMs: 200 }, { soundtrackFragments: [] }));
+    input.requiredAudio = false;
+
+    assertCompletion(input, 0.2, [DELIVERY, PROCESSING, { ...SOUND_PROCESSING, reason: UNMEASURED }, ENCODING,
+      SOUND_ENCODING]);
+  });
+
+test("of two fragments that enter the page at the same moment the one released after the last required one is not named",
+  () => {
+    assertCompletion(bothMade("video"), 0.1, [PROCESSING]);
+  });
+
+test("a transfer that begins at the moment the last required fragment enters the page names no delivery",
+  () => {
+    assertCompletion(bothMade("video", { soundReceived: 0 }), 0.1, [PROCESSING]);
+  });
+
+test("a completion that never comes names the processing of a fragment the page was given", () => {
+  // The link gives nothing, so the picture's bytes never arrive; the soundtrack's are all in the page's hands.
+  const input = bothMade("video");
+  input.requestDemand.report.open[0].receivedBytes = 0;
+  input.linkReadings = [{ at: input.now, value: 0 }];
+
+  const forecast = predictPlaybackReadiness(input);
+
+  assert.equal(forecast.firstRequiredSegmentsSeconds, null);
+  assert.deepEqual(soundProcessingOf(forecast), [SOUND_PROCESSING]);
+});
+
+/**
+ * The soundtrack in two pieces, the page holding the first. The second is made at 4 s over `audioSpeed`, and from then
+ * the picture's encoder runs alone and is served by its price. The picture's first piece is in the page at 4 s.
+ */
+const soundtrackEnds = audioSpeed => alike({ ...SLOW_PAGE, audioSpeed }, { audioPieces: 2, soundtrackHeld: HELD_SOUND });
+const INTRINSIC = { ...ENCODING, term: "intrinsic-cost" };
+const BOTH_ENCODED = [DELIVERY, PROCESSING, ENCODING, SOUND_ENCODING];
+
+test("a price that begins while the page processes the last required fragment is not named", () => {
+  assertCompletion(soundtrackEnds(0.9), 4 + 1.01 / 1.1, BOTH_ENCODED);
+});
+
+test("a price that begins at the moment the last required fragment enters the page is not named",
+  () => {
+    assertCompletion(soundtrackEnds(1), 4 + 1.01 / 1.1, BOTH_ENCODED);
+  });
+
+test("a price that begins before the last required fragment enters the page is named", () => {
+  const named = predictPlaybackReadiness(soundtrackEnds(1.25)).firstRequiredServices;
+
+  assert.deepEqual(named.filter(entry => entry.term !== undefined), [INTRINSIC]);
+});
+
+/** One picture piece of 100,000 bytes, 11 s of the page's processing: in the page at about 1 s, complete at 12 s. */
+const slowPageScene = () => measuredScene({ runs: [run({ state: "producing" })],
+  extra: { segmentSizesBytes: new Map([[0, 100_000]]) } });
+
+/**
+ * The slow-page scene beside a second track, not required, whose one piece needs bytes of a source of its own that
+ * arrive `arrivesAt` seconds from now; its run is new and so opens once they are here.
+ */
+function withLaterTrack(arrivesAt, facts = {}) {
+  const input = slowPageScene();
+  const [video] = input.tracks;
+  input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB,
+    residence: [], downloadForecast: { measuredAt: NOW,
+      ranges: [{ start: 0, end: MB, availableAt: NOW + arrivesAt * 1000 }] } });
+  input.tracks.push({ ...video, ...measuredPage(["audio"])("audio"), id: "audio", sourceIds: ["late"], runs: [],
+    segments: [{ ...video.segments[0], sourceInputs: [{ sourceId: "late", ranges: [{ start: 0, end: MB }] }] }],
+    segmentSizesBytes: new Map([[0, 1000]]), ...facts });
+  return input;
+}
+
+const isSound = entry => entry.track === "audio";
+for (const [what, matches, facts] of [
+  ["a run's opening", entry => entry.service === "run-open" && isSound(entry), {}],
+  ["an encoder's work", entry => entry.service === "encoding" && isSound(entry), {}],
+  ["an input copy", entry => entry.service === "input-copy", { input: copied() }],
+  ["a planned arrival", entry => entry.service === "planned-arrival", {}],
+  ["a fragment's processing", entry => entry.service === "page-processing" && isSound(entry), {}]
+]) {
+  test(`${what} that begins while the page processes the last required fragment is not named`, () => {
+    const forecast = predictPlaybackReadiness(withLaterTrack(5, facts));
+
+    assert.ok(forecast.firstRequiredSegmentsSeconds > 11, `${forecast.firstRequiredSegmentsSeconds}`);
+    assert.deepEqual(forecast.firstRequiredServices.filter(matches), []);
+  });
+}
+
+test("what another track begins before the last required fragment enters the page is named", () => {
+  const named = predictPlaybackReadiness(withLaterTrack(0.5)).firstRequiredServices
+    .filter(entry => isSound(entry) && entry.service === "run-open" || entry.service === "planned-arrival");
+
+  assert.deepEqual(sortedServices(named), sortedServices([{ ...RUN_OPEN, track: "audio" },
+    { service: "planned-arrival", resource: "torrent", source: "late" }]));
+});
+
+test("a download that begins while the page processes the last required fragment is not named",
+  () => {
+    const input = measuredScene({ pieces: 2, runs: [run({ state: "producing", end: 2 })],
+      extra: { segmentSizesBytes: new Map([[0, 100_000]]) } });
+    input.sources = [{ ...input.sources[0], residence: [{ start: 0, end: MB, location: "memory" }],
+      downloadForecast: { measuredAt: NOW, ranges: [{ start: MB, end: 2 * MB, availableAt: NOW + 5000 }] } },
+    { id: "other", serviceKey: "other", complete: false, fileOffset: 0, fileLength: MB, pieceLength: MB, residence: [],
+      downloadForecast: { measuredAt: NOW, ranges: [] }, downloadRateReadings: [{ at: NOW, value: MB }] }];
+    input.tracks[0].segments[1].sourceInputs.push({ sourceId: "other", ranges: [{ start: 0, end: MB }] });
+
+    assertServices(input, [DELIVERY, PROCESSING, ENCODING]);
+  });
+
+test("a live run's opening that ended while its run waited for the piece's bytes is named", () => {
+  assertServices(measuredScene({ arrival: 2, runs: [run({ openingRemainingSeconds: 1 })] }),
+    [DELIVERY, PROCESSING, ENCODING, RUN_OPEN, { service: "planned-arrival", resource: "torrent", source: "source" }]);
+});
+
+test("the opening of a run that comes to it after the last required fragment is in the page is not named", () => {
+  const input = measuredScene({ pieces: 2, arrivals: [0.001, 50],
+    runs: [run({ state: "producing" }), run({ start: 1, end: 2, openingRemainingSeconds: 1 })] });
+
+  const named = predictPlaybackReadiness(input).firstRequiredServices;
+
+  assert.deepEqual(named.filter(entry => entry.service === "run-open"), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stopped after the first required fragments (torrent-tv/meta#263, design section 5.1)
+// ---------------------------------------------------------------------------------------------------------------
+
+const STOP = "first-required-fragments";
+const stopped = input => predictPlaybackReadiness({ ...input, stopAfter: STOP });
+/** The fields of an answer beside the opening work, which every answer carries. */
+const fieldsOf = ({ startupWork, ...fields }) => fields;
+
+/** The stopped forecast answers with the whole one's completion and services, and with nothing of the passes after. */
+function assertStoppedAsWhole(input, message) {
+  const whole = predictPlaybackReadiness(input);
+  const short = stopped(input);
+  assert.ok(Number.isFinite(whole.firstRequiredSegmentsSeconds), `${message ?? ""} the whole forecast completes: ${whole.reason}`);
+  assert.deepEqual(fieldsOf(short), { reason: null, firstRequiredSegmentsSeconds: whole.firstRequiredSegmentsSeconds,
+    firstRequiredServices: whole.firstRequiredServices }, message);
+  return whole;
+}
+
+/** The worked example with two pieces of each track in the near window and eight in its tail. */
+const withTail = (services, facts = {}) => alike(services, { lookaheadSeconds: 8, forwardLimitSeconds: 30, ...facts });
+
+test("stopped after the first required fragments the worked example completes at 4.21 s and 5.2 s as the whole forecast",
+  () => {
+    for (const [services, seconds] of [[OLDER, 4.21], [NEWER, 5.2]]) {
+      const whole = assertStoppedAsWhole(withTail(services));
+      near(whole.firstRequiredSegmentsSeconds, seconds);
+      assert.equal(whole.demand.tail.mergedUntilSeconds, 30, "the tail the page asks for is on the link");
+    }
+  });
+
+test("a tail that starts before the completion stops as the whole forecast", () => {
+  assertStoppedAsWhole(alike(NEWER, { lookaheadSeconds: 4, forwardLimitSeconds: 30 }));
+});
+
+test("a tail fragment ahead in the page's queue stops as the whole forecast", () => {
+  assertStoppedAsWhole(releasedTail());
+});
+
+test("a track that ends before the other stops as the whole forecast", () => {
+  assertStoppedAsWhole(alike(NEWER, { audioPieces: 2, lookaheadSeconds: 8, forwardLimitSeconds: 30 }));
+});
+
+test("a tail made by new runs stops as the whole forecast", () => {
+  const input = withTail(OLDER);
+  for (const track of input.tracks) {
+    track.openSeconds = 3;
+    track.runs = track.runs.map(live => ({ ...live, end: 8 }));
+  }
+
+  assertStoppedAsWhole(input);
+});
+
+test("pieces that wait for planned arrivals, near and in the tail, stop as the whole forecast", () => {
+  const input = measuredScene({ pieces: 4, arrivals: [2, 3, 4, 5], lookaheadSeconds: 2,
+    runs: [run({ state: "producing", end: 4 })] });
+  input.sources[0].downloadRateReadings = [{ at: NOW, value: MB }];
+
+  const whole = assertStoppedAsWhole(input);
+
+  assert.ok(whole.firstRequiredServices.some(entry => entry.service === "planned-arrival"));
+});
+
+test("new runs that copy their input stop as the whole forecast", () => {
+  assertStoppedAsWhole(measuredScene({ pieces: 4, lookaheadSeconds: 2, input: copied() }));
+});
+
+test("over rates, near windows and forward limits the stopped forecast completes as the whole one",
+  () => {
+    for (const videoSpeed of [0.5, 1, 2]) {
+      for (const audioSpeed of [0.9, 1, 2.5]) {
+        for (const lookaheadSeconds of [4, 8, 120]) {
+          for (const forwardLimitSeconds of [null, 12, 40]) {
+            assertStoppedAsWhole(alike({ ...OLDER, videoSpeed, audioSpeed }, { lookaheadSeconds, forwardLimitSeconds }),
+              JSON.stringify({ videoSpeed, audioSpeed, lookaheadSeconds, forwardLimitSeconds }));
+          }
+        }
+      }
+    }
+  });
+
+test("a stopped forecast whose completion never comes says that a service is not advancing", () => {
+  const input = measuredScene({ runs: [run({ state: "producing" })] });
+  input.linkReadings = [{ at: NOW, value: 0 }];
+
+  assert.deepEqual(fieldsOf(stopped(input)), { reason: "service-not-advancing", firstRequiredSegmentsSeconds: null,
+    firstRequiredServices: predictPlaybackReadiness(input).firstRequiredServices });
+});
+
+test("a stopped forecast with an unmeasured required track says that its processing is unmeasured", () => {
+  const input = alike(OLDER, { soundtrackFragments: [] });
+
+  assert.deepEqual(fieldsOf(stopped(input)), { reason: UNMEASURED, firstRequiredSegmentsSeconds: null,
+    firstRequiredServices: [{ ...SOUND_PROCESSING, reason: UNMEASURED }] });
+});
+
+/** Twenty pieces of which the near window holds two, from a swarm that brings one in two seconds. */
+function slowSwarm({ rate = MB / 2, held = 0 } = {}) {
+  const input = measuredScene({ pieces: 20, lookaheadSeconds: 2, runs: [run({ state: "producing", end: 20 })] });
+  input.sources = [{ ...input.sources[0], residence: held > 0 ? [{ start: 0, end: held * MB, location: "memory" }] : [],
+    downloadForecast: { measuredAt: NOW, ranges: [] }, ...(rate === null ? {} : { downloadRateReadings: [{ at: NOW, value: rate }] }) }];
+  return input;
+}
+
+test("a rest of the film that does not fit the room does not refuse a stopped forecast", () => {
+  const short = { ...slowSwarm(), sourceStorageBytes: 1 };
+  assert.equal(predictPlaybackReadiness(short).reason, "cushion-exceeds-storage");
+  const roomy = predictPlaybackReadiness(slowSwarm());
+  assert.ok(Number.isFinite(roomy.firstRequiredSegmentsSeconds), roomy.reason);
+
+  const answer = stopped(short);
+
+  assert.equal(answer.reason, null);
+  assert.equal(answer.firstRequiredSegmentsSeconds, roomy.firstRequiredSegmentsSeconds);
+  assert.deepEqual(answer.firstRequiredServices, roomy.firstRequiredServices);
+});
+
+test("a tail whose source gives nothing does not refuse a stopped forecast", () => {
+  const input = slowSwarm({ rate: null, held: 2 });
+  const whole = predictPlaybackReadiness(input);
+  assert.equal(whole.reason, "download-rate-unavailable", "the whole forecast refuses for the tail");
+
+  const answer = stopped(input);
+
+  assert.equal(answer.reason, null);
+  assert.ok(Number.isFinite(answer.firstRequiredSegmentsSeconds), JSON.stringify(answer));
+});
+
+for (const [what, reason, input] of [
+  ["no link rate", "link-rate-unavailable", () => ({ ...slowPageScene(), linkReadings: [] })],
+  ["a near piece whose source gives nothing", "download-rate-unavailable", () => slowSwarm({ rate: null })],
+  ["a live run that is stopped", "encoder-run-stopped", () => measuredScene({ runs: [run({ state: "stopped" })] })],
+  ["a page that reports no request demand", "request-demand-unavailable", () => {
+    const stated = withResourceFacts(slowPageScene());
+    const requestDemand = releasedDemandOf(stated);
+    return { ...stated, requestDemand: { ...requestDemand, report: { ...requestDemand.report, available: false } } };
+  }],
+  ["a film the page holds to its end", "client-buffer-covers-end", () => workedExample({ held: [{ start: 0, end: 40 }] }).input]
+]) {
+  test(`${what} answers a stopped forecast as the whole one`, () => {
+    const facts = input();
+    const whole = predictPlaybackReadiness(facts);
+    assert.equal(whole.reason, reason);
+
+    assert.deepEqual(fieldsOf(stopped(facts)), fieldsOf(whole));
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fragment the held test names, near the viewer, past the near window or nowhere
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Each track's held-test fragment, of a near window of 8 s: pieces 0 and 1 near, 2 to 9 in the tail. */
+const heldTestOf = input => predictPlaybackReadiness(input).demand.required.map(({ heldTestIndex }) => heldTestIndex);
+const nearTwo = (facts = {}) => workedExample({ lookaheadSeconds: 8, ...facts }).input;
+
+test("the held test names the first piece of the near window the page does not hold", () => {
+  assert.deepEqual(heldTestOf(nearTwo({ held: [{ start: 0, end: 4 }] })), [1, 1]);
+});
+
+test("the held test names the first piece past the near window the page does not hold", () => {
+  assert.deepEqual(heldTestOf(nearTwo({ held: [{ start: 0, end: 8 }] })), [2, 2]);
+  assert.deepEqual(heldTestOf(nearTwo({ held: [{ start: 0, end: 22 }] })), [5, 5]);
+  assert.deepEqual(heldTestOf(nearTwo({ held: [{ start: 0, end: 8 }, { start: 12, end: 40 }] })), [2, 2]);
+});
+
+test("the held test takes the tail in media order whatever order its pieces are stated in", () => {
+  const input = nearTwo({ held: [{ start: 0, end: 16 }] });
+  for (const track of input.tracks) track.tailSegments = track.segments.slice(2).reverse();
+
+  assert.deepEqual(heldTestOf(input), [4, 4]);
+});
+
+test("the held test names no piece for a track the page holds to its end", () => {
+  assert.deepEqual(heldTestOf(nearTwo({ soundtrackHeld: [{ start: 0, end: 40 }] })), [0, null]);
 });

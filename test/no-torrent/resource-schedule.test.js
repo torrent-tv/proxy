@@ -447,3 +447,84 @@ test("the step to a completion that never comes adds nothing: a rate of 0 ends a
   assert.equal(answer.summary.effectiveSeconds, 0);
   assert.equal(answer.summary.intrinsicSeconds, 0);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// When each kind of service first began (torrent-tv/meta#263, design section 3)
+// ---------------------------------------------------------------------------------------------------------------
+
+test("the schedule says when each chain's encoder was first served by its measured rate, by its price and by an opening",
+  async () => {
+    const scopeKey = "a\nb";
+    const service = new Map(["a", "b"].map(id => [id, { effective: 1, scopeKey, cost: 0.5 }]));
+    const a = chainOf("a", [["open", { kind: "delay", seconds: 2 }], ["work", cpu(2)]]);
+    const b = chainOf("b", [["work", cpu(10)]]);
+
+    const answer = await run([a, b], { service });
+
+    assert.equal(answer.unavailable, null);
+    const first = id => {
+      const { effective, intrinsic, delay } = answer.firstServed.chains.get(id);
+      return { effective, intrinsic, delay };
+    };
+    assert.deepEqual(first("a"), { effective: 2, intrinsic: null, delay: 0 });
+    assert.deepEqual(first("b"), { effective: 2, intrinsic: 0, delay: null });
+    assert.equal(answer.firstServed.copy, null);
+  });
+
+test("an opening that spans another chain's step is dated from when it began", async () => {
+  const opening = chainOf("a", [["open", { kind: "delay", seconds: 2 }]]);
+  const work = chainOf("b", [["work", cpu(1)]]);
+
+  const answer = await run([opening, work], { service: new Map([["b", intrinsic(0.5)]]) });
+
+  assert.equal(answer.firstServed.chains.get("a").delay, 0);
+});
+
+test("an opening of no length is not one, and the first copy is the earliest of every chain's", async () => {
+    const encoder = chainOf("a", [["open", { kind: "delay", seconds: 0 }], ["work", cpu(1)]]);
+    const later = chainOf("late", [["wait", { kind: "until", at: 5 }], ["copy", copy(MB)]]);
+    const sooner = chainOf("soon", [["wait", { kind: "until", at: 3 }], ["copy", copy(MB)]]);
+
+    const answer = await run([encoder, later, sooner], { service: new Map([["a", intrinsic(0.5)]]),
+      copyCapacity: new Map([[COPY, MB]]) });
+
+    assert.equal(answer.firstServed.chains.get("a").delay, null);
+    assert.equal(answer.firstServed.copy, 3);
+  });
+
+// A live run's remaining opening, as the forecast's chain yields it: until its end, marked `opening`.
+const openingRemainder = at => ({ kind: "until", at, opening: true });
+/** A run that waits for its piece's bytes until `bytesAt` and only then comes to what remains of its opening. */
+const waitsThenOpens = (id, bytesAt, openingEndsAt) => chainOf(id, [["bytes", { kind: "until", at: bytesAt }],
+  ["open", { kind: "all", stages: [openingRemainder(openingEndsAt), { kind: "until", at: 0 }] }], ["work", cpu(1)]]);
+
+test("an opening that ended while its run waited for bytes is noted when the run came to it",
+  async () => {
+    const service = new Map(["over", "ending"].map(id => [id, intrinsic(0.5)]));
+
+    const answer = await run([waitsThenOpens("over", 2, 1), waitsThenOpens("ending", 2, 2)], { service });
+
+    assert.equal(answer.firstServed.chains.get("over").delay, 2);
+    assert.equal(answer.firstServed.chains.get("ending").delay, 2);
+  });
+
+test("a chain that comes to a second opening keeps the moment of the first", async () => {
+  const twice = chainOf("video", [["first", openingRemainder(1)], ["bytes", { kind: "until", at: 3 }],
+    ["second", openingRemainder(5)], ["work", cpu(1)]]);
+
+  const answer = await run([twice], { service: new Map([["video", intrinsic(0.5)]]) });
+
+  assert.equal(answer.firstServed.chains.get("video").delay, 0);
+});
+
+test("a live run with no opening left at the snapshot notes none when its run comes to it", async () => {
+  const answer = await run([waitsThenOpens("video", 2, 0)], { service: new Map([["video", intrinsic(0.5)]]) });
+
+  assert.equal(answer.firstServed.chains.get("video").delay, null);
+});
+
+test("an opening still under way when its run comes to it is noted at that moment", async () => {
+  const answer = await run([waitsThenOpens("video", 0.5, 1)], { service: new Map([["video", intrinsic(0.5)]]) });
+
+  assert.equal(answer.firstServed.chains.get("video").delay, 0.5);
+});

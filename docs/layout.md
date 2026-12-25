@@ -51,12 +51,14 @@ The request and response fields the page relies on:
     `FfprobeContainer` for other formats when a strict probe reader is given;
     `SubtitleFileContainer` for a plain subtitle document), `KeyframeTable`,
     `ebml-reader.js` (the byte-level grammar of EBML), `container-text.js`
-    (shared terminal-NUL normalization), `unavailable.js` (`BytesUnavailable`,
+    (shared terminal-NUL normalization), `OrderedMap.js` (integer keys kept in
+    order, for the walk of a Matroska file's clusters), `unavailable.js` (`BytesUnavailable`,
     the strict read). Everything a container states about
     itself lives in its own class: track table, Cues, cluster positions, blocks
     inside a cluster, the MP4 sample table, and the walk of what is downloaded
     (`MatroskaContainer.readHeldCues` over `matroska-clusters.js`, which also
     finds clusters the Cues table does not name; `Mp4Container.readHeldSamples`).
+    One Matroska pass reads every text track (`walksEveryTrack`), an MP4 pass one.
     `ContainerFactory` is the one place that decides what a file is.
   - `media/tracks/` — `ContainerTrack` → `VideoTrack` / `AudioTrack` /
     `SubtitleTrack` → `TextSubtitleTrack` / `ImageSubtitleTrack`. Where a
@@ -259,7 +261,7 @@ with another version of them.
 - `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).
 - `store/source-registry.js` — registered sources; `utils/` — logger, units,
-  shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges, no
+  shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges and the lookup among them, no
   imports of its own) is the one `utils/` file that `torrent/demand/`,
   `media/container/` and `media/tracks/` may import (`biome.json`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`

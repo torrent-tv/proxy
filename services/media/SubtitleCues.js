@@ -30,6 +30,7 @@
 import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
 import { detectLanguage } from "./tracks/language-detect.js";
 import { isUnavailable, strictReader } from "./container/unavailable.js";
+import { runEndFrom } from "../../utils/byte-ranges.js";
 import { logger } from "../../utils/logger.js";
 import { megabytes } from "../../utils/units.js";
 
@@ -61,21 +62,13 @@ const WALK_REPORT_INTERVAL_MS = 60_000;
 /**
  * Whether a range falls entirely inside one of the held runs.
  *
- * @param {Array<[number, number]> | null} ranges
+ * @param {Array<[number, number]> | null} ranges - Ascending and apart.
  * @param {number} start
  * @param {number} end - Inclusive.
  * @returns {boolean}
  */
 function rangeHolds(ranges, start, end) {
-  if (!Array.isArray(ranges) || !(end >= start)) {
-    return false;
-  }
-  for (const [from, to] of ranges) {
-    if (start >= from && end <= to) {
-      return true;
-    }
-  }
-  return false;
+  return Array.isArray(ranges) && end >= start && runEndFrom(ranges, start) > end;
 }
 
 /** @type {Map<string, object>} */
@@ -289,6 +282,29 @@ async function heldReaderOf(source) {
 }
 
 /**
+ * Whether a source can say which of itself is downloaded.
+ *
+ * One that cannot makes every range read as "not there", so the walk reads
+ * nothing and returns an empty list — which is also what a file with no cues yet
+ * returns, and that is how this went unnoticed for a session (2026-09-03). It is
+ * not repairable here, so it is said rather than swallowed.
+ *
+ * @param {HeldFile} source
+ * @returns {boolean}
+ */
+function statesWhatIsHeld(source) {
+  if (typeof source.heldRanges === "function" && typeof source.readHeld === "function") {
+    return true;
+  }
+  logger.warn(
+    `subtitles: asked for cues of "${String(source.name ?? `${source.sourceKey}:${source.fileIndex}`).slice(0, 40)}" ` +
+    "on a source that cannot say which of it is downloaded — no cluster can be read, " +
+    "and the answer would be an empty document indistinguishable from a file with no cues"
+  );
+  return false;
+}
+
+/**
  * Every cue of one track that can be read from what is already downloaded.
  *
  * @param {HeldFile} source
@@ -296,49 +312,39 @@ async function heldReaderOf(source) {
  * @returns {Promise<{ cues: object[], coveredClusters: number, indexedClusters: number, track: object | null }>}
  */
 export async function cuesHeldFor(source, trackNumber) {
-  const key = `${source.sourceKey}:${source.fileIndex}`;
-  // A source that cannot say which of itself is downloaded makes every range
-  // read as "not there", so the walk reads nothing and returns an empty list —
-  // which is also what a file with no cues yet returns, and that is how this
-  // went unnoticed for a session (2026-09-03). It is not repairable here, so it
-  // is said rather than swallowed.
-  if (typeof source.heldRanges !== "function" || typeof source.readHeld !== "function") {
-    logger.warn(
-      `subtitles: asked for cues of "${String(source.name ?? key).slice(0, 40)}" ` +
-      "on a source that cannot say which of it is downloaded — no cluster can be read, " +
-      "and the answer would be an empty document indistinguishable from a file with no cues"
-    );
-    return { cues: [], coveredClusters: 0, indexedClusters: 0, track: null };
+  const nothing = { cues: [], coveredClusters: 0, indexedClusters: 0, track: null };
+  if (!statesWhatIsHeld(source)) {
+    return nothing;
   }
+  const key = `${source.sourceKey}:${source.fileIndex}`;
   const plan = await planFor(source, key);
   const state = stateFor(key);
   const track = plan?.tracks?.find((candidate) => candidate.trackNumber === trackNumber) ?? null;
   if (!track) {
-    return { cues: [], coveredClusters: 0, indexedClusters: 0, track: null };
+    return nothing;
   }
-  return serialize(state, () => walkFor(source, state, plan, track, trackNumber));
+  return serialize(state, async () => {
+    // Taken once per pass: pieces keep arriving, and what may be read now is a
+    // different list from what could be read when the plan was built.
+    const { covered, indexed } = await walkFor(source, state, plan, track, await heldReaderOf(source));
+    return { cues: state.cues.get(trackNumber) ?? [], coveredClusters: covered, indexedClusters: indexed, track };
+  });
 }
 
 /**
- * The walk itself. Only ever entered through `cuesHeldFor`, which is what keeps
+ * The walk itself. Only ever entered through `serialize`, which is what keeps
  * one file to one walk at a time.
  *
  * @param {HeldFile} source
- * @param {object} state
+ * @param {object} state - Its container is there: a plan with a track has one.
  * @param {object} plan
  * @param {object} track
- * @param {number} trackNumber
- * @returns {Promise<{ cues: object[], coveredClusters: number, indexedClusters: number, track: object | null }>}
+ * @param {import("./container/Container.js").HeldReader} held
+ * @returns {Promise<{ covered: number, indexed: number }>}
  */
-async function walkFor(source, state, plan, track, trackNumber) {
-  const container = state.container;
-  if (!container) {
-    return { cues: [], coveredClusters: 0, indexedClusters: 0, track };
-  }
-  // Taken once per pass: pieces keep arriving, and what may be read now is a
-  // different list from what could be read when the plan was built.
-  const held = await heldReaderOf(source);
-  const { found, covered, indexed, withdrawn, more, stats } = await container.readHeldCues(plan, track, state.progress, held);
+async function walkFor(source, state, plan, track, held) {
+  const { found, covered, indexed, withdrawn, more, stats } =
+    await state.container.readHeldCues(plan, track, state.progress, held);
   if (more) {
     // Readable clusters were left for the next pass — the ones viewers stand in
     // were read first and are pushed now. Asked for here, and not by a timer:
@@ -346,9 +352,7 @@ async function walkFor(source, state, plan, track, trackNumber) {
     source.askAgain?.();
   }
 
-  for (const at of withdrawn ?? []) {
-    takeBack(state, at);
-  }
+  takeBack(state, withdrawn ?? []);
   for (const [number, cues] of found) {
     let into = state.cues.get(number);
     if (!into) {
@@ -361,35 +365,30 @@ async function walkFor(source, state, plan, track, trackNumber) {
     into.sort((left, right) => left.startSeconds - right.startSeconds);
   }
   reportWalk(source, state, stats, covered, indexed);
-
-  return {
-    cues: state.cues.get(trackNumber) ?? [],
-    coveredClusters: covered,
-    indexedClusters: indexed,
-    track
-  };
+  return { covered, indexed };
 }
 
 /**
- * Take back every cue read from one position the container has withdrawn.
+ * Take back every cue read from the positions the container has withdrawn: a
+ * track's numbers go position by position, then in the order its cues are held.
  *
  * @param {object} state
- * @param {number} at
+ * @param {number[]} positions
  * @returns {void}
  */
-function takeBack(state, at) {
+function takeBack(state, positions) {
+  if (positions.length === 0) {
+    return;
+  }
+  const place = new Map(positions.map((at, index) => [at, index]));
   for (const [number, cues] of state.cues) {
-    const kept = [];
-    for (const cue of cues) {
-      if (cue.source === at) {
-        const list = state.withdrawn.get(number) ?? [];
-        list.push(cue.seq);
-        state.withdrawn.set(number, list);
-      } else {
-        kept.push(cue);
-      }
+    const taken = cues.filter((cue) => place.has(cue.source));
+    if (taken.length === 0) {
+      continue;
     }
-    state.cues.set(number, kept);
+    taken.sort((left, right) => place.get(left.source) - place.get(right.source));
+    state.withdrawn.set(number, [...(state.withdrawn.get(number) ?? []), ...taken.map((cue) => cue.seq)]);
+    state.cues.set(number, cues.filter((cue) => !place.has(cue.source)));
   }
 }
 
@@ -448,11 +447,24 @@ export async function warmSubtitleCues(source) {
   const state = stateFor(key);
   const fresh = [];
   const tracks = plan?.tracks ?? [];
+  if (tracks.length === 0 || !statesWhatIsHeld(source)) {
+    return [];
+  }
+  // One request for the held ranges serves every pass of this call; pieces that
+  // arrive meanwhile are read by the next call.
+  let held = null;
+  let walked = null;
   for (let order = 0; order < tracks.length; order += 1) {
     const track = tracks[order];
-    const held = await cuesHeldFor(source, track.trackNumber);
+    if (walked === null || !state.container.walksEveryTrack) {
+      walked = await serialize(state, async () => {
+        held ??= await heldReaderOf(source);
+        return walkFor(source, state, plan, track, held);
+      });
+    }
+    const heldCues = state.cues.get(track.trackNumber) ?? [];
     const since = state.pushed.get(track.trackNumber) ?? 0;
-    const newCues = held.cues.filter((cue) => (Number(cue.seq) || 0) > since);
+    const newCues = heldCues.filter((cue) => (Number(cue.seq) || 0) > since);
     const withdrawn = state.withdrawn.get(track.trackNumber) ?? [];
     state.withdrawn.delete(track.trackNumber);
     if (newCues.length === 0 && withdrawn.length === 0) {
@@ -460,26 +472,25 @@ export async function warmSubtitleCues(source) {
     }
     const highest = newCues.reduce((max, cue) => Math.max(max, Number(cue.seq) || 0), since);
     state.pushed.set(track.trackNumber, highest);
-    const codecId = held.track?.codecId ?? track.codecId;
-    const cues = TextSubtitleTrack.finalizeCues(newCues, codecId);
+    const cues = TextSubtitleTrack.finalizeCues(newCues, track.codecId);
     const entry = {
       // ffmpeg's own numbering, which is the only one the browser knows.
       trackIndex: Number.isInteger(track.declaredIndex) ? track.declaredIndex : order,
       cues,
       withdrawn,
-      language: held.track?.language ?? "",
+      language: track.language ?? "",
       // What the CUES say the language is, re-read on every push over every cue
       // held so far. Used by the browser only where the container states none.
       detectedLanguage: detectLanguage(
-        TextSubtitleTrack.finalizeCues(held.cues, codecId).map((cue) => cue.text).join("\n")
+        TextSubtitleTrack.finalizeCues(heldCues, track.codecId).map((cue) => cue.text).join("\n")
       ),
       // Where the browser should resume from if it has to ask again — after a
       // reconnect, which loses the subscription these pushes ride on.
       cursor: highest,
       spanStartSeconds: cues.length > 0 ? cues[0].startSeconds : null,
       spanEndSeconds: cues.length > 0 ? cues[cues.length - 1].endSeconds : null,
-      walkedClusters: held.coveredClusters ?? 0,
-      indexedClusters: held.indexedClusters ?? 0
+      walkedClusters: walked.covered ?? 0,
+      indexedClusters: walked.indexed ?? 0
     };
     noteDisagreement(source, state, track, entry.detectedLanguage);
     fresh.push(entry);

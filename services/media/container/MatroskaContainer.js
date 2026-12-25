@@ -572,7 +572,7 @@ export class MatroskaContainer extends Container {
       .filter(track => ["video", "audio"].includes(track.type))
       .map(track => this.#packets.boundsOf(track.trackNumber)?.end)
       .filter(Number.isFinite);
-    const length = ends.length > 0 ? Math.max(...ends) - (startSeconds ?? 0) : 0;
+    const length = ends.length > 0 ? ends.reduce((last, end) => Math.max(last, end)) - (startSeconds ?? 0) : 0;
     return length > 0 ? length : null;
   }
 
@@ -872,7 +872,7 @@ export class MatroskaContainer extends Container {
       .map(position => ({ at: position.clusterAt, seconds: point.ticks * layout.secondsPerTick })))
       .sort((left, right) => left.seconds - right.seconds || left.at - right.at);
     if (!points.length) return { kind: "needs-index", reason: "source-has-no-cue-map" };
-    const preroll = Math.max(0, ...requested.map(track => track.seekPrerollSeconds ?? 0));
+    const preroll = requested.reduce((most, track) => Math.max(most, track.seekPrerollSeconds ?? 0), 0);
     const firstAt = (seconds, strict) => {
       let low = 0, high = points.length;
       while (low < high) {
@@ -1219,7 +1219,7 @@ export class MatroskaContainer extends Container {
     // do not, the request starts at the first cluster.
     if (requested.every(track => track.type === "subtitle")) {
       const starts = [...lines.values()].map(clusters => clusters.first).filter(at => at !== null);
-      return starts.length > 0 && requested.every(track => lines.has(track.trackNumber)) ? Math.min(...starts) : first;
+      return starts.length > 0 && requested.every(track => lines.has(track.trackNumber)) ? starts.reduce((least, at) => Math.min(least, at)) : first;
     }
     if (!Number.isFinite(interval.from) || interval.from <= 0) return first;
     const cues = await this.readCues();
@@ -1230,8 +1230,8 @@ export class MatroskaContainer extends Container {
       .filter(position => position.track === cueTrack.trackNumber && position.clusterAt >= first && position.clusterAt < layout.segmentEnd)
       .map(position => ({ at: position.clusterAt, seconds: point.ticks * layout.secondsPerTick })))
       .sort((a, b) => a.seconds - b.seconds);
-    const preroll = Math.max(0, ...requested.map(track =>
-      Math.max(track.seekPrerollSeconds ?? 0, track.defaultDurationSeconds ?? 0)));
+    const preroll = requested.reduce((most, track) =>
+      Math.max(most, track.seekPrerollSeconds ?? 0, track.defaultDurationSeconds ?? 0), 0);
     let preceding = -1;
     for (let index = 0; index < points.length && points[index].seconds <= interval.from - preroll; index++) preceding = index;
     // A picture's leading frames may depend on the Cluster before its cue, so
@@ -1388,6 +1388,10 @@ export class MatroskaContainer extends Container {
       subtitleTrackNumbers: tracks.map((track) => track.trackNumber),
       allTrackNumbers: allTracks.map((track) => track.trackNumber).filter((number) => Number.isFinite(number))
     };
+  }
+
+  get walksEveryTrack() {
+    return true;
   }
 
   /**
@@ -1798,7 +1802,9 @@ function parseCuePoint(data, segmentDataOffset) {
     }
   }
   if (named.length === 0) unread ??= "an entry names no track";
-  if (ticks === null) lacking.push(...named.map(track => [track, "an entry has no CueTime"]));
+  if (ticks === null) {
+    for (const track of named) lacking.push([track, "an entry has no CueTime"]);
+  }
   return { point: ticks === null ? null : { ticks, positions }, unread, lacking };
 }
 

@@ -17,7 +17,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
-import { element, idBytes, uintElement } from "./helpers/matroska-file.js";
+import { pastTheArgumentLimit } from "./helpers/argument-limit.js";
+import { ID, buildMatroska, element, idBytes, uintElement } from "./helpers/matroska-file.js";
 
 const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
@@ -176,4 +177,24 @@ test("a video track the file marks unusable does not decide the cuts (torrent-tv
     [0, 2.002, 4.004],
     "the picture is the first usable video track; the disabled one before it is not played"
   );
+});
+
+test("one CuePoint with no CueTime that names more tracks than a call accepts as arguments states what each one lacks", async () => {
+  const count = pastTheArgumentLimit();
+  const point = element(ID_CUE_POINT, Buffer.concat(Array.from({ length: count }, (_, place) =>
+    element(ID_CUE_TRACK_POSITIONS, Buffer.concat([
+      uintElement(ID_CUE_TRACK, place + 1),
+      uintElement(ID_CUE_CLUSTER_POSITION, 4096)
+    ])))));
+  const { file } = buildMatroska({
+    tracks: [], clusters: [], cues: null, trailingElements: [{ id: ID.CUES, bytes: element(ID_CUES, point) }]
+  });
+  const container = new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length });
+
+  const cues = await container.readCues();
+
+  assert.deepEqual(cues.points, []);
+  assert.equal(cues.lacking.size, count);
+  assert.equal(cues.lacking.get(1), "an entry has no CueTime");
+  assert.equal(cues.lacking.get(count), "an entry has no CueTime");
 });

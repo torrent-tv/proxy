@@ -6,6 +6,8 @@ import { MatroskaContainer } from "../../services/media/container/MatroskaContai
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
 import { logger } from "../../utils/logger.js";
+import { TextSubtitleTrack } from "../../services/media/tracks/TextSubtitleTrack.js";
+import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
 import { filmWithSubtitles } from "./support/subtitle-prerequisite.js";
 
 test("subtitle indexing shares the source's serialized packet reader and publishes only its cue outcome", async () => {
@@ -180,4 +182,106 @@ test("a completed cue read that read a packet says its packets, bytes and millis
   await film.readCues(1, { from: 2, to: 108, msPerPacket: 0 });
   assert.deepEqual(read().slice(1), ["subtitle cues read 0:1: packets=1 bytes=10 in 0ms"],
     "only the packet that was not decoded is counted, and a read the clock did not see is said too");
+});
+
+const SUBRIP = { type: "subtitle", trackNumber: 3, declaredIndex: 0, codecId: "S_TEXT/UTF8", isTextBased: () => true };
+
+/** A track whose packet read answers with `state.packets`; a packet's text stands at the address of its bytes. */
+function packetFilm() {
+  const state = { packets: [], texts: new Map(), published: [] };
+  const container = { readTracks: async () => [SUBRIP], cueTextOf: MatroskaContainer.cueTextOf,
+    readPacketIndex: async () => ({ inputFor: () => ({ kind: "result", packets: state.packets }) }) };
+  const subtitles = new SubtitleOrchestrator({ containerFor: async () => container },
+    { publish: entry => state.published.push(entry) });
+  const params = { sourceKey: "source", fileIndex: 0, subtitleTrackIndex: 0, fileSize: 1e9,
+    packetInterval: { from: 0, to: 1, trackIds: [3] },
+    readRange: async from => Buffer.from(state.texts.get(from) ?? "a") };
+  return { state, subtitles, read: () => subtitles.inspectPackets(params) };
+}
+
+/**
+ * The cues each read publishes and holds, by the rule of `2a9c2e02`: a held packet is found for every withdrawn cue by a
+ * scan of all the held ones.
+ */
+function scanningReads(reads, textOf) {
+  const held = new Map();
+  let cursor = 0;
+  const published = [];
+  for (const packets of reads) {
+    const pending = packets.map(packet => ({ packet, identity: JSON.stringify([packet.ranges, packet.pts, packet.duration]) }))
+      .filter(({ identity }) => !held.has(identity));
+    const ordered = () => [...held.values()].sort((first, second) => first.startSeconds - second.startSeconds);
+    const previous = new Map(TextSubtitleTrack.finalizeCues(ordered(), SUBRIP.codecId).map(cue => [cue.seq, cue]));
+    for (const { packet, identity } of pending) {
+      held.set(identity, { startSeconds: packet.pts, endSeconds: packet.duration > 0 ? packet.pts + packet.duration : null,
+        text: textOf(packet), seq: ++cursor });
+    }
+    const withdrawn = [];
+    for (const cue of TextSubtitleTrack.finalizeCues(ordered(), SUBRIP.codecId)) {
+      const old = previous.get(cue.seq);
+      if (old && old.endSeconds !== cue.endSeconds) {
+        withdrawn.push(cue.seq);
+        const raw = [...held.values()].find(packet => packet.seq === cue.seq);
+        raw.seq = ++cursor;
+      }
+    }
+    const cues = TextSubtitleTrack.finalizeCues(ordered(), SUBRIP.codecId).filter(cue => !previous.has(cue.seq));
+    if (cues.length) published.push({ withdrawn, cues, cursor });
+  }
+  return { published, held: [...held.values()].sort((first, second) => first.startSeconds - second.startSeconds) };
+}
+
+/** Whole numbers below a limit, the same sequence in every run. */
+function numbers() {
+  let value = 1;
+  return limit => {
+    value = (value * 48271) % 2147483647;
+    return value % limit;
+  };
+}
+
+test("generated reads withdraw and renumber the same cues as a scan of the held packets does", async t => {
+  t.mock.method(logger, "info", () => {});
+  let withdrawnInAll = 0;
+  const below = numbers();
+  for (let run = 0; run < 200; run++) {
+    const { state, subtitles, read } = packetFilm();
+    // Few distinct times, so that cues share a start; some have no stated length, some no text.
+    const film = Array.from({ length: 1 + below(30) }, (_, index) => {
+      const text = below(8) === 0 ? "  " : `line ${index}`;
+      state.texts.set(index * 100, text);
+      return { ranges: [[index * 100, index * 100 + text.length - 1]], pts: below(20),
+        duration: below(3) === 0 ? 1 + below(4) : 0 };
+    });
+    const reads = Array.from({ length: 1 + below(5) }, () => film.filter(() => below(3) === 0));
+    for (const packets of reads) {
+      state.packets = packets;
+      assert.equal((await read()).kind, "result");
+    }
+    const expected = scanningReads(reads, packet => state.texts.get(packet.ranges[0][0]));
+    assert.deepEqual(state.published.map(({ withdrawn, cues, cursor }) => ({ withdrawn, cues, cursor })), expected.published,
+      `run ${run}`);
+    assert.deepEqual((await subtitles.getCues({}, 0, "source", 3)).cues, expected.held, `run ${run}: held`);
+    withdrawnInAll += expected.published.reduce((sum, entry) => sum + entry.withdrawn.length, 0);
+  }
+  assert.ok(withdrawnInAll > 200, `the generated reads withdraw cues: ${withdrawnInAll}`);
+});
+
+test("a read that gives an end to every held cue takes time in proportion to the cues", async t => {
+  t.mock.method(logger, "info", () => {});
+  await assertGrowsInProportion(1000, async size => {
+    const cueAt = seconds => ({ ranges: [[seconds * 10, seconds * 10]], pts: seconds, duration: 0 });
+    const held = Array.from({ length: size }, (_, index) => cueAt(index * 2));
+    const between = Array.from({ length: size }, (_, index) => cueAt(index * 2 + 1));
+    return async () => {
+      const { state, read } = packetFilm();
+      state.packets = held;
+      await read();
+      state.packets = between;
+      return async () => {
+        await read();
+        assert.equal(state.published.at(-1).withdrawn.length, size);
+      };
+    };
+  });
 });

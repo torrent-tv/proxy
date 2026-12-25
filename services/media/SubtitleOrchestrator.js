@@ -103,11 +103,12 @@ export class SubtitleOrchestrator {
           state.packets.set(identity, complete);
         });
         const withdrawn = [];
+        const bySeq = new Map([...state.packets.values()].map(packet => [packet.seq, packet]));
         for (const cue of TextSubtitleTrack.finalizeCues(ordered(), track.codecId)) {
           const old = previous.get(cue.seq);
           if (old && old.endSeconds !== cue.endSeconds) {
             withdrawn.push(cue.seq);
-            const raw = [...state.packets.values()].find(packet => packet.seq === cue.seq);
+            const raw = bySeq.get(cue.seq);
             raw.seq = ++state.cursor;
           }
         }

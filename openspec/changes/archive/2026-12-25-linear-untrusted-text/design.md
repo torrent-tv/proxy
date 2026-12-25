@@ -29,6 +29,8 @@ A test measures the processor time of its own thread
 (`process.threadCpuUsage`), not the clock, so that other work on the machine
 does not count, for the function at n and at 16n, each as the least of several
 runs, and requires a ratio below 64: the geometric mean of 16, which linear
-work gives, and 256, which quadratic work gives. n is large enough for the
-run at n to be well above the resolution of the clock. Each input is the worst
+work gives, and 256, which quadratic work gives. A measurement
+repeats the call until its time is several steps of the clock, which the test
+measures (`test/no-torrent/helpers/thread-time.js`): on Linux the clock can
+move in steps of a millisecond. Each input is the worst
 one for the old expression.

@@ -1,0 +1,22 @@
+# Subtitle delivery
+
+## ADDED Requirements
+
+### Requirement: Delivering cues and arrived pieces grows with what is new and held
+
+Renumbering the cues whose end changed SHALL be linear in the held cues, and
+naming the files of an arrived piece SHALL NOT read every file of the torrent.
+
+#### Scenario: Sixteen times the input
+- **WHEN** either step is given an input of its worst shape at size `n` and at size
+  `16n`
+- **THEN** the least time of several runs at `16n` is below 64 times the least
+  time at `n`
+
+#### Scenario: Many cues change their end
+- **WHEN** one read gives an end to every held cue
+- **THEN** the same cue numbers are withdrawn and renumbered as before
+
+#### Scenario: A piece of a torrent of many files
+- **WHEN** a piece is verified
+- **THEN** the same files and byte ranges are named, in file-index order

@@ -24,13 +24,20 @@
  */
 export function stopSecondsOf({ waitSeconds, limitSeconds, tracks }) {
   const streams = tracks.map(pieces => ({ pieces, next: 0, inPageAt: 0 }));
-  const edges = [...new Set(tracks.flat().map(({ distance }) => distance))].sort((one, other) => one - other);
-  const lacking = new Map(edges.map(edge => [edge, tracks.flat().filter(({ distance }) => distance === edge).length]));
+  const lacking = new Map();
+  for (const { distance } of tracks.flat()) lacking.set(distance, (lacking.get(distance) ?? 0) + 1);
+  const edges = [...lacking.keys()].sort((one, other) => one - other);
   const arrivedAt = new Map(edges.map(edge => [edge, 0]));
   // When playback goes past each edge, for the edges whose pieces have all come.
   const passedAt = [];
   const timeOf = distance => {
-    const edge = edges.findLastIndex(value => value <= distance);
+    // The last edge not after the distance.
+    let edge = -1;
+    for (let above = edges.length; above - edge > 1;) {
+      const middle = (edge + above) >> 1;
+      if (edges[middle] <= distance) edge = middle;
+      else above = middle;
+    }
     if (edge < 0) return waitSeconds + distance;
     return edge < passedAt.length ? passedAt[edge] + distance - edges[edge] : null;
   };
@@ -57,4 +64,38 @@ export function stopSecondsOf({ waitSeconds, limitSeconds, tracks }) {
     }
   }
   return edges.length === 0 ? 0 : passedAt.at(-1) - edges.at(-1) - waitSeconds;
+}
+
+/**
+ * When a track's pieces still to make are made, `[piece, seconds]` in film order. The track has one encoder at a time. A run
+ * opens its input and then makes its pieces: the live ones first, each once what is left of its opening is over, then new
+ * ones of up to `piecesARun` pieces, each opening when its turn comes.
+ *
+ * @param {object} track
+ * @param {number[]} track.missing - The pieces to make, in film order.
+ * @param {Array<{ pieces: number, openingSeconds: number }>} [track.live] - The live runs that make the first of them, in
+ *   film order: how many each makes, and what is left of its opening now.
+ * @param {number} track.openSeconds
+ * @param {number} track.piecesARun - Infinity for a run fed packet by packet.
+ * @param {number} track.secondsAPiece - To make one.
+ * @returns {Array<[number, number]>}
+ */
+export function madeByRuns({ missing, live = [], openSeconds, piecesARun, secondsAPiece }) {
+  const made = [];
+  let turn = 0;
+  const make = count => {
+    for (const piece of missing.slice(made.length, made.length + count)) {
+      turn += secondsAPiece;
+      made.push([piece, turn]);
+    }
+  };
+  for (const { pieces, openingSeconds } of live) {
+    turn = Math.max(turn, openingSeconds);
+    make(pieces);
+  }
+  while (made.length < missing.length) {
+    turn += openSeconds;
+    make(piecesARun);
+  }
+  return made;
 }

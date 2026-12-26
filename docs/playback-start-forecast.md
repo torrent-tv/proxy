@@ -312,7 +312,11 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   that admission; with no bound known a run holds one piece.
 - The suffix charges one such run for each stretch its source bytes need, one
   after another on the track; a packet run has no end and is one run, and so is a
-  prepared packets input, which covers every piece from its first.
+  prepared packets input, which covers every piece from its first. A piece of it
+  is made after the openings of the runs up to its own and the work before it in
+  film order: a later run's opening delays only what that run and the runs after
+  it make. The first and the last piece of each run are judged. After a late source a copied
+  run is opened again; a packet run is not.
 
 A required term nobody measured is unknown and the forecast says which, with
 the track and the piece, and no unknown is replaced by 0: `encoder-run-stopped`
@@ -471,7 +475,9 @@ by the tail names the tail's first piece not made and is said as the tail's,
 with its processing stage and no run:
 `by the production of the tail of <track> from #2 in 1440.00s against 840.00s
 of media before it; tail work 720.00s from 0.00s to 1440.00s; processor
-intrinsic 0.50x with 1 running; background none` (`holdingTail`). A hold by
+intrinsic 0.50x with 1 running; background none` (`holdingTail`; the first of
+the two times is when its first piece begins to be made, and the readiness line also says
+how many `openings` the tail was charged and their `openingSeconds`). A hold by
 production tells the encode orchestrator the piece it waits for at either
 stage (`noteViewerWaiting`): for a tail hold, the tail's first piece not made,
 so the run making it is judged first; a tail hold with no mapped piece tells

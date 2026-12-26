@@ -607,7 +607,7 @@ test("a tail hold names the tail: the soundtrack's, from its first piece not mad
   near(atSeconds, 24);
   near(aheadSeconds, 14);
   const { work, productionStart, finishedAt, processorSpeed, ...tail } = forecast.holdingTail;
-  assert.deepEqual(tail, { processorModel: "intrinsic", runningOutputs: 1, background: [] });
+  assert.deepEqual(tail, { processorModel: "intrinsic", runningOutputs: 1, background: [], openings: 0, openingSeconds: 0 });
   near(work, 12);
   near(productionStart, 0);
   near(finishedAt, 24);

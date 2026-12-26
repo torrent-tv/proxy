@@ -65,12 +65,12 @@ export class ProcessorBudget {
   }
 
   /**
-   * The share of the machine an encoder gets now, or null where the host's
-   * load is unknown (no reading yet, or the latest one not a share of the
-   * machine, `HostLoad`): a forecast names an unknown capacity rather than
-   * taking the whole machine (torrent-tv/meta#257 round 3). `left()` keeps its
-   * answer for the encoders' plan and the quality offer, which must always
-   * have one.
+   * The share of the machine an encoder gets now, or null where no availability
+   * is known (no reading yet, or one that made it unknown, `HostLoad`; a refused
+   * share of the encoders alone keeps a known one): a forecast names an unknown
+   * capacity rather than taking the whole machine (torrent-tv/meta#257 round 3).
+   * `left()` keeps its answer for the encoders' plan and the quality offer, which
+   * must always have one.
    *
    * @returns {number | null}
    */

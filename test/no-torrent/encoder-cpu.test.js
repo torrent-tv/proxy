@@ -39,3 +39,48 @@ test("what cannot be told is incomplete, never a measured zero", () => {
   assert.equal(encoderCpuBetween(reading(0, { 10: 4 }, 50), reading(5_000, {}, 50)).complete, false,
     "gone from the reading without its time arriving in the ended children");
 });
+
+test("the last counter of a stopped run and its booked time leave nothing more to count", () => {
+  // In binary 121.82 - 100 is 7e-15 less than 21.82: the sum's own rounding, not a missing time.
+  const result = encoderCpuBetween(reading(0, { 55: 21.82 }, 100), reading(5_000, {}, 121.82));
+  assert.deepEqual(result, { seconds: 0, complete: true, awaitsEnded: false });
+});
+
+test("the rounding of a sum over two ended runs is not a missing time", () => {
+  // 0.1 + 0.2 is 6e-17 more than 0.3.
+  const result = encoderCpuBetween(reading(0, { 10: 0.1, 11: 0.2 }, 0), reading(5_000, {}, 0.3));
+  assert.deepEqual(result, { seconds: 0, complete: true, awaitsEnded: false });
+});
+
+test("the rounding of a sum over eight ended runs stays within one allowance for each term", () => {
+  // The eight counters add up to 9e-14 more than their total of 173.17, over twice `EPSILON` times it.
+  const counters = { 10: 39.84, 11: 29.96, 12: 24.76, 13: 17.07, 14: 33.2, 15: 5.49, 16: 4.99, 17: 17.86 };
+  const result = encoderCpuBetween(reading(0, counters, 0), reading(5_000, {}, 173.17));
+  assert.deepEqual(result, { seconds: 0, complete: true, awaitsEnded: false });
+});
+
+test("the rounding grows with the booked time, not with what one interval added to it", () => {
+  // In binary 100000.1 - 100000 is 6e-12 more than 0.1.
+  const result = encoderCpuBetween(reading(0, { 55: 0.1 }, 100_000), reading(5_000, {}, 100_000.1));
+  assert.deepEqual(result, { seconds: 0, complete: true, awaitsEnded: false });
+});
+
+for (const [name, booked] of [["not booked at all", 100], ["booked one clock tick short of what was counted", 121.81]]) {
+  test(`an ended run ${name} is awaited`, () => {
+    const result = encoderCpuBetween(reading(0, { 55: 21.82 }, 100), reading(5_000, {}, booked));
+    assert.equal(result.complete, false);
+    assert.equal(result.awaitsEnded, true);
+  });
+}
+
+for (const [name, before, after] of [
+  ["on a host that gives no ended-children time", reading(0, { 10: 4 }, null), reading(5_000, {}, null)],
+  ["whose ended-children time went back", reading(0, { 10: 4 }, 104), reading(5_000, {}, 103)],
+  ["that was never read", reading(0, {}, 50), reading(5_000, { 10: 4 }, 50, { 10: -1 })]
+]) {
+  test(`nothing is awaited for a run ${name}`, () => {
+    const result = encoderCpuBetween(before, after);
+    assert.equal(result.complete, false);
+    assert.equal(result.awaitsEnded, false);
+  });
+}

@@ -45,7 +45,8 @@ Replayed on the pure modules with the figures of its log (an opening, the copy r
 | 10:03:12.5 | 88 | 4.28 | 23.7 | 101.6 | 0 | 344.9 | 0 | 376.2 |
 | 10:03:14 | 88 | 4.28 | 28.4 | 121.4 | 0 | 0 | 0 | 0 |
 
-The seek to 5,000 s, with an opening of 3.81 s: 7.5, 292.8 and 7.5 s; the log said 346.6.
+The seek to 5,000 s, with an opening of 3.81 s: 7.5, 292.8 and 7.5 s; the log said 346.6. This holds for its first two lines only: the replay took the encoders' speeds of the first line and not the machine's share. The next two lines have a share of 0.0967, not 0.309, and with that share and the logged prices this change still
+states over 450 s (`count-an-ended-run-once`).
 
 ## Saved sessions
 
@@ -91,11 +92,11 @@ The 660 scenes of the earlier generator with packet inputs give the same answers
 
 ## What stays
 
-- The late piece itself is judged when its source is here, without its own opening and making. With a 40 s opening 42 s of stops are left; the logs state 9.2 s at the 95th percentile and 16.7 s at most. Judging it changes 25 more tests and took the longest stop of the drawn scenes from 12 to 8 s.
+- The late piece itself is judged when its source is here, without its own opening and making. With a 40 s opening 42 s of stops are left, and more with several late pieces in a run, as each opens it again (91 s with three of nine); the logs state 9.2 s at the 95th percentile and 16.7 s at most. Judging it changes 25 more tests and took the longest stop of the drawn scenes from 12 to 8 s.
 - A piece longer than the reserve can stop the film by the difference, as in `judge-a-stretch-at-its-end`.
 - Runs side by side are counted one after another.
 - A run that crosses the end of the near window is counted as two, one opening too many. A prepared stretch in the rest of the film is counted as a new run with its own copy. A run that passes over made pieces is charged their bytes (68 s too long in one drawn
   scene). Pieces with no source map are grouped by the file's density (97 s in one, 95 with 2.111.2).
-- In the near window of an `original-file` input whose pieces have no source map, held bytes are counted as 0, so a new run takes all of the window: one opening for 58 pieces in a drawn scene, 245 s of stops. 2.111.2 does the same.
+- In the near window of an `original-file` input, or an `original-copy` one with a complete source, whose pieces have no source map, held bytes are counted as 0, so a new run takes all of the window: one opening for 58 pieces in a drawn scene, 245 s of stops. 2.111.2 does the same.
 
 Cost: 1.3 ms before and 1.7 after for the film of today, 5.8 and 7.5 for 3 hours in 4 s pieces with a run for each (this Mac, median of 25).

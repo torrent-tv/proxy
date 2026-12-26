@@ -548,9 +548,13 @@ Written by `HostLoad` (`services/encode/quality/HostLoad.js`), each from a readi
   `ffmpeg` is over the wall clock times the cores and `system` and `iowait` are `n/a`. `proxy` is the proxy's own CPU
   over the wall clock times the cores. `over` is the wall clock interval. `available` is the share other processes
   leave the proxy; unknown is `n/a`, never zero. `ffmpeg=at least <p> (a run was not read; availability kept)` means one
-  run's counter could not be read and the previous availability stands.
+  run's counter could not be read and the previous availability stands. An encoder told to stop is read until its process ends;
+  when it is gone and its time is not booked yet, the next reading covers both intervals, so its `over` is longer.
+  `ffmpeg=n/a (refused; availability kept)` follows the warning below.
 - `host-load: ignored a reading over <s>s that is not a share of the machine (<name>=<p> ...); availability is unknown
-  until the next one` (warning): a share fell outside 0 to 1 beyond one clock tick over the wall interval. With the
+  until the next one` (warning): a share fell outside 0 to 1 beyond one clock tick over the wall interval. When only the encoders' share
+  (`process`) did and an availability is known, it ends with `the last availability stands` instead. When only `iowait` did,
+  the availability is computed all the same and the line ends after the bracket. With the
   divisor of `/proc/stat` a system or iowait share is refused only when its counter went back; a process share can
   still exceed the machine.
 

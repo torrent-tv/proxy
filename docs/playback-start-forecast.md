@@ -779,6 +779,11 @@ it predicts is how the viewer's browser will play; the request operation
    piece is served and the position its coverage is read at both come from
    `readTrackEdits`, which converts the movie-timescale edit into track ticks
    with one stated rounding. The reader and the writer cannot disagree.
+   Serving moves `tfdt` so that the piece keeps its own presentation time under
+   the init all pieces share, and the browser takes that init's edit off when it
+   appends. The forecast therefore places a piece at its own presentation time
+   plus the `timestampOffset` the page states, and never reads the shared init
+   (`openspec/specs/media-clock`).
 3. **Seconds from the page are exact fractions.** A buffered range, a position
    or a cut time arrives as a JavaScript number, which is a binary fraction;
    `services/viewer/media-time.js` converts it to that fraction exactly. No unit

@@ -22,7 +22,7 @@ export class OutputForecastGeometry {
     return this.#byOutput.size;
   }
 
-  segmentsOf(output, sessionInit, inventory, positionSeconds) {
+  segmentsOf(output, inventory, positionSeconds) {
     const timeline = output.timeline;
     const count = timeline?.segmentCount ?? 0;
     // Until the output has a timeline there is no first piece to name.
@@ -79,7 +79,7 @@ export class OutputForecastGeometry {
       const endSeconds = timeline.publishedStartOf(index + 1);
       const ranges = inventory.has(index) ? this.#host.finishedMediaRangesOf(output, index) : undefined;
       const mediaRanges = ranges && output.segmentFormat?.servedMediaRanges ?
-        output.segmentFormat.servedMediaRanges(ranges, { initBytes: sessionInit }) : undefined;
+        output.segmentFormat.servedMediaRanges(ranges) : undefined;
       if (index !== 0 && mediaRanges === undefined && !inventory.has(index) &&
         Number.isFinite(endSeconds) && Number.isFinite(positionSeconds) &&
         !this.#host.endsWithinPlayerSeekTolerance(endSeconds, positionSeconds) &&

@@ -43,7 +43,7 @@ test("disposing an output drops cached geometry and its viewer samples; reusing 
   const viewer = { id: "same-wire-id" };
   const history = state.rateState(viewer, output, playbackReadiness, 20);
   state.addLinkReading(history, 100, 30);
-  geometry.segmentsOf(output, null, new Map(), 0);
+  geometry.segmentsOf(output, new Map(), 0);
 
   assert.equal(state.viewerCount(), 1);
   assert.equal(geometry.size(), 1);
@@ -91,7 +91,7 @@ test("OutputLifecycle releases forecast owners before removing a session", async
   const output = { id: "session", outputKey: "key", timeline: { segmentCount: 1, publishedStartOf: index => index * 4 } };
   const viewer = {};
   state.rateState(viewer, output, playbackReadiness, 20);
-  geometry.segmentsOf(output, null, new Map(), 0);
+  geometry.segmentsOf(output, new Map(), 0);
   const outputs = new Map([[output.id, output]]);
   const lifecycle = new OutputLifecycle({
     outputs,

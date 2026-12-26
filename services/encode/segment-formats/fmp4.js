@@ -26,7 +26,7 @@ import {
 /**
  * Served ranges by the coverage they were derived from; see `servedMediaRanges`.
  *
- * @type {WeakMap<object, { initBytes: Buffer | null, served: object }>}
+ * @type {WeakMap<object, object>}
  */
 const servedRangesKept = new WeakMap();
 
@@ -297,18 +297,18 @@ export const fmp4Format = {
     return readPresentationRanges(Buffer.concat([initBytes, served]));
   },
   /**
-   * The same object is returned while the coverage and the init are the same
-   * ones, so a reader can keep what it derives from a piece instead of deriving
-   * it on every report.
+   * The same object is returned while the coverage is the same one, so a reader
+   * can keep what it derives from a piece instead of deriving it on every
+   * report.
    */
-  servedMediaRanges(coverage, { initBytes = null } = {}) {
+  servedMediaRanges(coverage) {
     const kept = servedRangesKept.get(coverage);
-    if (kept && kept.initBytes === initBytes) {
-      return kept.served;
+    if (kept) {
+      return kept;
     }
-    const served = servedPresentationRanges(coverage, initBytes);
+    const served = servedPresentationRanges(coverage);
     if (coverage !== null && typeof coverage === "object") {
-      servedRangesKept.set(coverage, { initBytes, served });
+      servedRangesKept.set(coverage, served);
     }
     return served;
   },

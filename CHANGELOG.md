@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.6
+
+### Patch Changes
+
+- Jumping to some moments of a film no longer ends in an error about a gap in the video.
+
 ## 2.111.5
 
 ### Patch Changes

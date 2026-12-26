@@ -39,14 +39,14 @@ test("live output geometry projects every remaining segment and preserves missin
         : null
   });
   const output = { timeline: { segmentCount: 5, publishedStartOf: index => index * 4 } };
-  geometry.segmentsOf(output, null, new Map(), 0);
+  geometry.segmentsOf(output, new Map(), 0);
   const first = geometry.get(output).tailSegments;
   assert.deepEqual(first.map(segment => segment.index), [2, 3, 4]);
   assert.equal(first[0].sourceInputs[0].ranges[0].start, 20);
   assert.equal(Object.hasOwn(first[1], "sourceInputs"), true);
   assert.equal(first[1].sourceInputs, undefined, "an unknown map remains explicit");
   mapped = true;
-  geometry.segmentsOf(output, null, new Map(), 0);
+  geometry.segmentsOf(output, new Map(), 0);
   assert.equal(geometry.get(output).tailSegments[1].sourceInputs[0].ranges[0].start, 30);
 });
 

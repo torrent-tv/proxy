@@ -487,7 +487,10 @@ Recorded limits: a run that is opening or waiting for input is in a reading's
 running set but holds no processor in the schedule, and a set that changes and
 changes back between two readings is not seen; the tail's runs are admitted
 without a wait for memory, its processing being one stage; one copy service
-serves every copy until copies are measured on two devices.
+serves every copy until copies are measured on two devices; a track's tail is
+dated at the mean rate of its one stage, so a stretch it makes while another
+encoder slows it is dated too early (up to 148 s needed and 0 stated in a
+constructed scene, torrent-tv/meta#263).
 
 The audit's other findings about service measurements and delivery remain
 evaluation questions for field measurements. They do not require scheduling

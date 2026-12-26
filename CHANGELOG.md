@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.8
+
+### Patch Changes
+
+- After a seek the proxy no longer misjudges how much of its computer an ended encoder used.
+
 ## 2.111.7
 
 ### Patch Changes

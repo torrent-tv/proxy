@@ -52,8 +52,10 @@ export class HostLoad {
   /**
    * How much of the machine a new encoder could have, from the LAST reading;
    * undefined before one, and `known: false` whenever the last reading was
-   * missing or was not a share of the machine. It is never older than the
-   * reading that made it: every pass either replaces it or says unknown.
+   * missing or was not a share of the machine. It is older than the last reading
+   * only where that one could not tell what our encoders used: a run's time was
+   * missing, or their share alone was refused. Every other pass replaces it or
+   * says unknown.
    */
   hostAvailability;
 
@@ -63,9 +65,18 @@ export class HostLoad {
    * read the same `/proc/stat`. Two samples, one per path, each dropped when
    * the other path ran, left the first reading after every switch with nothing
    * to compare against and the machine unknown for a tick (torrent-tv/meta#239,
-   * field 2026-12-22).
+   * field 2026-12-22). A reading that lacks an ended run's time does not replace
+   * it (`encoder-cpu.js`, `awaitsEnded`): the next interval covers both.
    */
   #machineSample = null;
+
+  /**
+   * The runs of the last reading taken, whether or not it became
+   * `#machineSample`: each is asked for until its process is gone, also after
+   * its output has been disposed of, which leaves `outputs` before its runs
+   * have exited.
+   */
+  #sampledRuns = new Map();
 
   /**
    * The state of `hostAvailability` the log last said: `undetermined` before
@@ -181,7 +192,7 @@ export class HostLoad {
   #supplyByKey = new Map();
 
   /**
-   * @param {object} host - `liveRunsOf`, `runStateOf`, the readings of `encode/host-load.js` (`readMachineState`, `readProcessCpuSeconds`, `readProxyCpuSeconds`, `readSystemCpu`, `shareOfMachine`), `getSourceStats`, `getTorrentTotals`, `outputs`, and optionally `costSecOf(session)`, `EncodeCost`'s cost of an output, said beside each run's `k`
+   * @param {object} host - `liveRunsOf`, `runsOf` (every run of an output whose process has not exited), `runStateOf`, the readings of `encode/host-load.js` (`readMachineState`, `readProcessCpuSeconds`, `readProxyCpuSeconds`, `readSystemCpu`, `shareOfMachine`), `getSourceStats`, `getTorrentTotals`, `outputs`, and optionally `costSecOf(session)`, `EncodeCost`'s cost of an output, said beside each run's `k`
    */
   /** The share of the machine this process draws doing nothing priced; zero until measured. */
   get baseDraw() {
@@ -598,8 +609,8 @@ export class HostLoad {
    * the only thing that would have taken the next reading.
    */
   async #learnIdleAvailability(watched, suspended) {
-    const sample = await this.#sampleMachine([]);
     const previous = this.#machineSample;
+    const sample = await this.#sampleMachine();
     this.#machineSample = sample;
     if (previous === null) {
       return; // the first reading is only something to compare against
@@ -608,6 +619,7 @@ export class HostLoad {
     // been alive at it: what it used is in its counter and the ended-children
     // time (`encoder-cpu.js`).
     const encoders = encoderCpuBetween(previous, sample);
+    if (encoders?.awaitsEnded) this.#machineSample = previous;
     const share = this.#host.shareOfMachine(
       { takenAt: previous.takenAt, processCpuSeconds: 0, system: previous.system },
       { takenAt: sample.takenAt, processCpuSeconds: encoders?.seconds ?? 0, system: sample.system }
@@ -629,32 +641,58 @@ export class HostLoad {
   }
 
   /**
-   * One reading of the machine, the same on either path: `/proc/stat`, the
-   * ended children's time and each live run's counter, read together. With no
-   * run, `byPid`, `startedAt` and `runs` are empty.
-   *
-   * @param {{ pid: number, startedAt: number, film: number | null, label: string, kind: string, costSec: number | null }[]} runs
+   * One reading of the machine, the same on either path: the ended children's
+   * time, then `/proc/stat` and the counter of every run whose process is there,
+   * live, told to stop or suspended. With no such run, `byPid`, `startedAt` and
+   * `runs` are empty. Counters are kept per process (`encoder-cpu.js`).
    */
-  async #sampleMachine(runs) {
-    const [system, endedChildren, ...cpuReadings] = await Promise.all([
+  async #sampleMachine() {
+    // A run that is not live still has its processor time in its counter alone:
+    // it is booked only when its process has exited.
+    const known = new Map(this.#sampledRuns);
+    for (const session of this.#host.outputs.values()) {
+      for (const run of this.#host.runsOf?.(session) ?? this.#host.liveRunsOf(session)) {
+        known.set(run.process?.pid, {
+          run,
+          startedAt: run.startedAt,
+          label: `${session.outputKey ?? session.id} #${run.from}..#${run.to}`,
+          kind: costKindForSession(session),
+          costSec: this.#costSecOf(session)
+        });
+      }
+    }
+    // Each run's pid is read BEFORE the readings are awaited: a run that ends
+    // meanwhile drops its process, and read after the await it threw
+    // `Cannot read properties of null (reading 'pid')`, seven times in one
+    // field session, each losing that reading (r64, torrent-tv/meta#178).
+    // With the film each has made by now, for its cost over the interval
+    // (torrent-tv/meta#180).
+    const runs = [...known]
+      .filter(([, { run }]) => Number.isInteger(run.process?.pid))
+      .map(([pid, entry]) => [pid, { ...entry, film: filmMadeBy(entry.run) }]);
+    // The booked time first: a run found gone after it may be missing from this
+    // reading, and no run is in it twice. `/proc/stat` with the counters: a stall
+    // of the main loop between them would put the same work over another interval.
+    const endedChildren = await (this.#host.readEndedChildrenCpuSeconds?.() ?? null);
+    const [system, ...cpuReadings] = await Promise.all([
       this.#host.readSystemCpu?.() ?? null,
-      this.#host.readEndedChildrenCpuSeconds?.() ?? null,
-      ...runs.map((run) => this.#host.readProcessCpuSeconds(run.pid))
+      ...runs.map(([pid]) => this.#host.readProcessCpuSeconds(pid))
     ]);
     /** @type {Map<number, number>} */
     const byPid = new Map();
     /** @type {Map<number, number>} */
     const startedAt = new Map();
-    /** @type {Map<number, { film: number | null, label: string, kind: string, costSec: number | null }>} */
+    /** @type {Map<number, { run: { process: object | null }, startedAt: number, film: number | null, label: string, kind: string, costSec: number | null }>} */
     const runsByPid = new Map();
-    runs.forEach((run, index) => {
+    runs.forEach(([pid, entry], index) => {
       const seconds = cpuReadings[index];
       if (seconds !== null) {
-        byPid.set(run.pid, seconds);
-        startedAt.set(run.pid, run.startedAt);
+        byPid.set(pid, seconds);
+        startedAt.set(pid, entry.startedAt);
       }
-      runsByPid.set(run.pid, { film: run.film, label: run.label, kind: run.kind, costSec: run.costSec });
+      runsByPid.set(pid, entry);
     });
+    this.#sampledRuns = runsByPid;
     return {
       takenAt: Date.now(),
       byPid,
@@ -688,8 +726,11 @@ export class HostLoad {
     this.#mainLoop?.reset();
     const asPercent = (value) => (value === null || value === undefined ? "n/a" : `${Math.round(value * 100)}%`);
     const free = Number.isFinite(share.systemShare) ? Math.max(0, 1 - share.systemShare) : null;
+    let ffmpeg = asPercent(share.processShare);
+    if (incomplete) ffmpeg = `at least ${ffmpeg} (a run was not read; availability kept)`;
+    else if (encoderShareRefused(share) && this.hostAvailability.known) ffmpeg = "n/a (refused; availability kept)";
     logger.info(
-      `host-load: ffmpeg=${incomplete ? `at least ${asPercent(share.processShare)} (a run was not read; availability kept)` : asPercent(share.processShare)} ` +
+      `host-load: ffmpeg=${ffmpeg} ` +
       `proxy=${asPercent(proxyShare)} ` +
       `system=${asPercent(share.systemShare)} ` +
       `iowait=${asPercent(share.iowaitShare)} cpu=${machine.megahertz === null ? "n/a" : `${machine.megahertz}MHz`} ` +
@@ -698,8 +739,8 @@ export class HostLoad {
       ` over=${share.elapsedSec.toFixed(1)}s` +
       // What the offer will multiply a prediction by, in the same line as the
       // readings it comes from.
-      ` available=${asPercent(this.hostAvailability.share)} for-encoders=${asPercent(this.hostAvailability.forEncoders)}` +
-      (Number.isFinite(this.hostAvailability.boundCores) ? ` of ${this.hostAvailability.boundCores.toFixed(2)} cores` : "") +
+      ` available=${asPercent(this.hostAvailability?.share)} for-encoders=${asPercent(this.hostAvailability?.forEncoders)}` +
+      (Number.isFinite(this.hostAvailability?.boundCores) ? ` of ${this.hostAvailability.boundCores.toFixed(2)} cores` : "") +
       ` free=${asPercent(free)}` + processor + late
     );
   }
@@ -808,20 +849,28 @@ export class HostLoad {
       this.#sayAvailabilityEdge(share, previous, sample);
       return null;
     }
+    // Our encoders' share refused is not zero: it says nothing about the machine,
+    // so a known availability stands.
+    const refused = encoderShareRefused(share);
+    const kept = refused && this.hostAvailability?.known === true;
+    const systemBusy = refused ? null : share.systemShare;
     if (share.rejected?.length) {
+      let became = systemBusy === null ? "; availability is unknown until the next one" : "";
+      if (kept) became = "; the last availability stands";
       logger.warn(
         `host-load: ignored a reading over ${share.elapsedSec.toFixed(1)}s that is not a share of the machine ` +
-        `(${share.rejected.join(" ")}); availability is unknown until the next one`
+        `(${share.rejected.join(" ")})${became}`
       );
     }
     const cores = Math.max(1, os.cpus().length);
     const proxyShare = Number.isFinite(previous.proxyCpuSeconds)
       ? (sample.proxyCpuSeconds - previous.proxyCpuSeconds) / (share.elapsedSec * cores)
       : null;
+    if (kept) return proxyShare;
     // Of the cores this process may use where that is fewer than the host's
     // (torrent-tv/meta#180, phase 3).
     const availability = availableShareFrom({
-      systemBusy: share.systemShare,
+      systemBusy,
       encoderShare: share.processShare,
       proxyShare,
       hostCores: cores,
@@ -912,31 +961,8 @@ export class HostLoad {
     // EVERY encoder, added up. One of them is meaningless on a host that runs a
     // picture and an audio track at once, and picking the first would have
     // reported whichever the map happened to hold.
-    // Kept per PROCESS, not as one total. The set changes between readings —
-    // a seek kills ffmpeg and starts another with a new pid whose counter
-    // begins at zero, a session ends, a rendition begins — and subtracting one
-    // total from another across a changed set produces nonsense: a restart
-    // alone would print something like `ffmpeg=-598%`. Only pids present in
-    // BOTH readings are counted, so a process that came or went contributes
-    // nothing rather than a lie.
-    // Each run's pid and start are read BEFORE the readings are awaited: a run
-    // that ends meanwhile drops its process, and read after the await it threw
-    // `Cannot read properties of null (reading 'pid')`, seven times in one
-    // field session, each losing that reading (r64, torrent-tv/meta#178).
-    // With the film each has made and what it is, for its cost over the
-    // interval (torrent-tv/meta#180).
-    const runs = encoding.flatMap((session) => this.#host.liveRunsOf(session)
-      .filter((run) => Number.isInteger(run.process?.pid))
-      .map((run) => ({
-        pid: run.process.pid,
-        startedAt: run.startedAt,
-        film: filmMadeBy(run),
-        label: `${session.outputKey ?? session.id} #${run.from}..#${run.to}`,
-        kind: costKindForSession(session),
-        costSec: this.#costSecOf(session)
-      })));
-    const sample = await this.#sampleMachine(runs);
     const previous = this.#machineSample;
+    const sample = await this.#sampleMachine();
     this.#machineSample = sample;
     if (previous === null) {
       return false; // the first reading is only something to compare against
@@ -946,6 +972,7 @@ export class HostLoad {
     // `/proc` there are no readings at all, and the share is null rather than a
     // confident zero.
     const encoders = encoderCpuBetween(previous, sample);
+    if (encoders?.awaitsEnded) this.#machineSample = previous;
     this.#sayRunCosts(previous, sample);
     const share = this.#host.shareOfMachine(
       { takenAt: previous.takenAt, processCpuSeconds: encoders === null ? null : 0, system: previous.system },
@@ -1003,6 +1030,17 @@ export class HostLoad {
       ? perMegabyte * megabytesPerSecond
       : 0;
   }
+}
+
+/**
+ * Whether the encoders' share alone was not a share of the machine, beside a
+ * system share that was (`shareOfMachine`).
+ *
+ * @param {{ systemShare: number | null, rejected?: string[] }} share
+ * @returns {boolean}
+ */
+function encoderShareRefused(share) {
+  return share.systemShare !== null && (share.rejected?.some((name) => name.startsWith("process=")) ?? false);
 }
 
 /**

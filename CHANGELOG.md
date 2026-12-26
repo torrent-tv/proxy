@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.10
+
+### Patch Changes
+
+- A page can no longer reach the proxy's internal addresses with a specially written path.
+
 ## 2.111.9
 
 ### Patch Changes

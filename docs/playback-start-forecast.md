@@ -153,7 +153,8 @@ the piece. Each stream stops at the limit by itself, so the page is full once th
 the pieces beyond it of the track that is ahead are not part of that moment. For a full page with all made the delay is 0. For a page that fills it is at most the time until it is full. If the link is slower than the
 film, the film can stop later, and a longer wait makes those stops no shorter (torrent-tv/meta#263, `pageFull` of the
 readiness line). In the rest of the film the encoder goes in film order, so what follows a piece whose source is late is made after that
-source is here.
+source is here. A piece still to make that the page lacks and asks for before playback advances is due when playback reaches it, unless it is the film's
+last; the film's end is the deadline of the last piece and of the media that comes over the link after the others.
 
 The viewer's link is one machine with release dates and precedence
 (`services/viewer/link-schedule.js`): whenever it is free it serves the job

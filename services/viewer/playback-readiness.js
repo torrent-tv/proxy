@@ -928,7 +928,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   const { jobs: linkJobs, anchors, classes } = linkJobsOf(transferJobs, trackState, demand);
   const forwardLimitSeconds = input.requestDemand?.report?.forwardLimitSeconds ?? null;
   // The tail joins the same schedule per stream where a release fact justifies it.
-  const tailWork = hasTail ? tailWorkOf({ trackState, tailPlan, tails: schedule.tails, trackFinish, position, buffered }) : null;
+  const tailWork = hasTail ? tailWorkOf({ trackState, tailPlan, tails: schedule.tails, trackFinish, at, position, buffered }) : null;
   const tailMerge = tailWork && !tailWork.reason
     ? tailMergeOf(tailWork, { classes, anchors, position, forwardLimitSeconds }) : [];
   for (const row of tailMerge) {
@@ -1901,7 +1901,7 @@ function tailPlanOf({ trackState, runFacts, sourceState, duration, position }) {
  * @returns {{ tailStart: number, rows: object[], latestTrackFinish: number, earliestTrackStart: number }
  *   | { reason: string, unavailableRun?: object } | null} Null when the tail starts nowhere.
  */
-function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffered }) {
+function tailWorkOf({ trackState, tailPlan, tails, trackFinish, at, position, buffered }) {
   if (!tailPlan || tailPlan.reason) return tailPlan;
   const { tailStart } = tailPlan;
   const rows = [];
@@ -1921,6 +1921,8 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
     // Named by the tail's first piece not made, null where none is mapped.
     rows.push({ trackIndex, state, end, segmentIndex: plan.segmentIndex ?? null, productionStart, finishedAt,
       work: plan.work, missing: plan.missing ?? [],
+      // The end of what the page holds of the track without a gap from the position.
+      heldUntilSeconds: toSeconds(contiguousEnd(state.clientRanges, at)),
       deliveryStartSeconds, bits: Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStartSeconds) });
   }
   return { tailStart, rows, latestTrackFinish, earliestTrackStart };
@@ -2121,12 +2123,18 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
 
   if (tailWork.reason) return { reason: tailWork.reason, ...(tailWork.unavailableRun ? { unavailableRun: tailWork.unavailableRun } : {}) };
   // Inside a stretch of pieces not made the encoder and the link go on at their rates, so one of its two ends is the latest to
-  // come; the made pieces between two stretches take time on the link alone.
+  // come; the made pieces between two stretches take time on the link alone. A piece the page lacks and asks for before
+  // playback advances is due when playback reaches it; the film's end is the deadline of the last piece and what follows.
   for (const row of tailWork.rows) {
-    const { trackIndex, end, segmentIndex } = row;
+    const { trackIndex, end, segmentIndex, heldUntilSeconds } = row;
+    const source = [sourceArrivalAt > 0, sourceArrivalAt, false];
     for (const { piece, at } of madeOfTail(row, exactSources?.lateSources ?? [])) {
-      holdFor({ readyAt: at, piece, untilSeconds: end, kind: "production", trackIndex, segmentIndex,
-        source: [sourceArrivalAt > 0, sourceArrivalAt, false] });
+      if (piece !== null && piece.endSeconds < end && piece.endSeconds > heldUntilSeconds &&
+          (rest === null || piece.startSeconds < rest.limitAt)) {
+        const ahead = Math.max(0, piece.startSeconds - position);
+        constrain(at - ahead, "production", trackIndex, segmentIndex, at, ahead, ...source);
+      }
+      holdFor({ readyAt: at, piece, untilSeconds: end, kind: "production", trackIndex, segmentIndex, source });
     }
   }
   if (rest !== null) {

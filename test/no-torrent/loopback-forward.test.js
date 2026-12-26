@@ -82,11 +82,13 @@ test("loopback-only routes are not valid request paths", () => {
 
 test("a path with a traversal sequence is not valid even under an allowed prefix", () => {
   assert.equal(isValidRequestPath("/api/../encode-input/1/0"), false);
+  assert.equal(isValidRequestPath("/api/x/../sources"), false);
 });
 
 test("a path that is not absolute is not valid", () => {
   assert.equal(isValidRequestPath("api/sources"), false);
   assert.equal(isValidRequestPath("transcode/a"), false);
+  assert.equal(isValidRequestPath("transcode/api/sources"), false);
 });
 
 test("a path that only starts like an allowed route is not valid", () => {
@@ -102,6 +104,29 @@ test("an empty path and the root are not valid", () => {
 test("a path that is not a string is not valid", () => {
   for (const path of [undefined, null, 42]) {
     assert.equal(isValidRequestPath(path), false, String(path));
+  }
+});
+
+// Paths whose text names an allowed route and which the address parser resolves outside the set.
+const ESCAPING_PATHS = [
+  "/transcode/%2e%2e/media",
+  "/api/%2E%2e/encode-input/1/0",
+  "/transcode/x/.%2e/%2e./media"
+];
+
+test("a path that resolves outside the browser's routes is not valid", () => {
+  for (const path of ESCAPING_PATHS) {
+    assert.equal(isValidRequestPath(path), false, path);
+  }
+});
+
+test("a path whose text is outside the browser's routes is not valid even if it resolves into them", () => {
+  assert.equal(isValidRequestPath("/media/%2e%2e/api/sources"), false);
+});
+
+test("a path with an encoded dot that stays on a browser route is valid", () => {
+  for (const path of ["/api/sources/torrent%3Aabc/files", "/transcode/s/a%2eb.mp4", "/api/x/%2e%2e/sources"]) {
+    assert.equal(isValidRequestPath(path), true, path);
   }
 });
 
@@ -129,6 +154,18 @@ test("a request for /media with a query is refused without a connection to the l
     forwardToLoopback(requestTo(server, { path: "/media", query: "url=http%3A%2F%2Fexample.test%2Fa.mkv" })),
     "Invalid request path."
   );
+
+  assert.equal(server.connections(), 0);
+  await assertOnlyLaterRequestArrived(server);
+});
+
+test("a request for a path that resolves outside the browser's routes is refused without a connection to the local server", async (t) => {
+  const server = await startLoopbackServer();
+  t.after(() => server.close());
+
+  for (const path of ESCAPING_PATHS) {
+    await assertRefused(forwardToLoopback(requestTo(server, { path })), "Invalid request path.");
+  }
 
   assert.equal(server.connections(), 0);
   await assertOnlyLaterRequestArrived(server);
@@ -189,6 +226,17 @@ test("an allowed request reaches the local server at its path and query", async 
   assert.equal(server.requests.length, 1);
   assert.equal(server.requests[0].method, "GET");
   assert.equal(server.requests[0].url, "/api/sources?a=1&b=2");
+});
+
+test("an encoded dot inside a name is forwarded", async (t) => {
+  const server = await startLoopbackServer();
+  t.after(() => server.close());
+
+  const response = await forwardToLoopback(requestTo(server, { path: "/transcode/s/a%2eb.mp4" }));
+  await response.arrayBuffer();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(server.requests.map((request) => request.url), ["/transcode/s/a%2eb.mp4"]);
 });
 
 test("an empty query adds no question mark", async (t) => {

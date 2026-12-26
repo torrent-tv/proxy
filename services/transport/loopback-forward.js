@@ -46,7 +46,9 @@ diagnosticsChannel.subscribe("undici:client:sendHeaders", ({ headers, socket }) 
 });
 
 /**
- * True when `path` is an absolute, traversal-free path on a browser route.
+ * True when `path` is an absolute, traversal-free path on a browser route. It is
+ * checked as written and as `fetch` resolves it: the URL parser reads `%2e` as a
+ * dot, so the server can get another path than the text names.
  *
  * @param {unknown} path
  * @returns {boolean}
@@ -56,7 +58,8 @@ export function isValidRequestPath(path) {
     typeof path === "string" &&
     path.startsWith("/") &&
     !path.includes("..") &&
-    PATH_ALLOWLIST_RE.test(path)
+    PATH_ALLOWLIST_RE.test(path) &&
+    PATH_ALLOWLIST_RE.test(new URL(`http://127.0.0.1${path}`).pathname)
   );
 }
 

@@ -14,6 +14,7 @@ import { access, readFile, stat, unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { logger } from "../../utils/logger.js";
+import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { cutsAtGivenTimes, isOutputName, PLAYLIST_FILE_NAME } from "../encode/output/index.js";
 // The index of variants. Served from the same route as the media playlist, so
 // it needs no path of its own.
@@ -55,12 +56,15 @@ export class SegmentServing {
   #headerTurns = new Map();
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
+  /** Readings of this thread, for the `[fragment-file]` line. */
+  #threadTime;
 
   /**
-   * @param {object} host - `buildMasterPlaylist`, `declaredTracks`, `publishedGridFor`, `runStartTimeFor`, `cushion`, `encodeOrchestrator`, `encodeRuns`, `coldStarts`, `lookaheadSeconds`, `outputTimes`, `outputs`, `segmentStore`, `startupWaitMs`, `viewers`
+   * @param {object} host - `buildMasterPlaylist`, `declaredTracks`, `publishedGridFor`, `runStartTimeFor`, `cushion`, `encodeOrchestrator`, `encodeRuns`, `coldStarts`, `lookaheadSeconds`, `outputTimes`, `outputs`, `segmentStore`, `startupWaitMs`, `viewers`; `threadTime` is optional
    */
   constructor(host) {
     this.#host = host;
+    this.#threadTime = host.threadTime ?? createThreadTime();
   }
 
   #stateFor(output) {
@@ -309,8 +313,11 @@ export class SegmentServing {
     // same ReferenceError, every poll answered "wait", and playback never began
     // on any file cut at keyframes (2.9.124; measured 2026-08-08: segment #0
     // held for 45 281 ms with twelve finished segments on disk).
+    const look = createReadParts();
     try {
+      const beforeLook = this.#threadTime.read();
       await access(filePath);
+      look.add(beforeLook, this.#threadTime.read());
     } catch {
       // Not produced yet.
       return this.#holdForProduction(session, fileName, isPlaylist, options);
@@ -354,7 +361,10 @@ export class SegmentServing {
       // module; the rest stream straight off disk.
       if (!isPlaylist && session.segmentFormat.needsSegmentRewrite) {
         const index = session.segmentFormat.segmentIndexFromName(fileName);
+        const read = createReadParts();
+        const beforeRead = this.#threadTime.read();
         const raw = await readFile(filePath);
+        read.add(beforeRead, this.#threadTime.read());
         // Players may fetch the init and first media segment concurrently.
         // Both responses must use the same retained init before rewriting.
         let derivedInit = null;
@@ -478,6 +488,11 @@ export class SegmentServing {
           initBytes
         });
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
+        logger.info(
+          `[fragment-file] transcode ${session.id} ${fileName} bytes=${prepared.length} ` +
+          `lookMs=${look.wallMs.toFixed(1)} look=${look.text()} ` +
+          `readMs=${read.wallMs.toFixed(1)} read=${read.text()}`
+        );
         return {
           kind: "file",
           stream: Readable.from([prepared]),

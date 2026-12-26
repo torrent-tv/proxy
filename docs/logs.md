@@ -18,6 +18,35 @@ the route, calling the data channel's send method and waiting for its queue.
 Transport counters describe acceptance for the whole connection. The browser
 log records what the viewer received.
 
+The `[net-debug] sent` line also says where `readMs`, the time in the reads of
+the body, went:
+
+- `read=[reads= waited= turns= cpuMs= runqMs= idleMs= restMs=]`: the reads, those
+  during which the event loop turned, the turns, the main thread's processor
+  time, its time waiting on a run queue, the event loop's idle time, and
+  `restMs`, which is `readMs` less the three times. `runqMs=n/a` means the kernel
+  does not state it (not Linux, for one); that time is then in `restMs`.
+- `drainTurns`: the turns of the event loop while waiting for the channel's
+  queue.
+- `connBytes`: the bytes the local connection had carried before this answer, 0
+  for a new one, `n/a` when the HTTP client did not state it.
+
+A `[fragment-file]` line is written for each media fragment that is read whole
+before it is answered: the output, the file, `bytes` of the answer, and `lookMs`
+with `look=[…]` for the check that the file is there and `readMs` with
+`read=[…]` for its read, the parts as above.
+
+The kernel adds processor time to a thread's counter at its ticks, so `cpuMs`
+is off by at most `tick x reads`. The stated error is `E = tick x sqrt(reads)`,
+two standard deviations, on the assumption that the errors are independent and
+have a mean of zero. On the Home Assistant host the tick is 4 ms
+(`CONFIG_HZ=250`). `idleMs` and `runqMs` both hold the wait for a processor after
+an event, so `restMs` may be negative, down to `-min(idleMs, runqMs)`. A line that
+misses this by more than `E` puts the assumption in doubt, and `tick x reads` is
+then the error; by more than `tick x reads`, the code or a source is at fault. A `restMs`
+above the error is time asleep outside the event loop, inside a callback; up to
+`min(idleMs, runqMs)` more of it may be hidden by that wait.
+
 ## Where the proxy writes its log, by how it is started
 
 The proxy is deployment-agnostic: the Home Assistant addon is one way to run it,

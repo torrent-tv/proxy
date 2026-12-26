@@ -393,11 +393,13 @@ test("one viewer's support being made does not stop another viewer's", { timeout
   assert.equal(measured.turns.waiting.length, 1, "the first viewer's support");
 
   measured.turns.held = false;
+  // The page's report repeats the fragments it has stated, so its count of operations grows with them.
+  const fragments = [];
   for (let report = 0; report < 2; report += 1) {
     measured.scene.advance(1500);
+    fragments.push({ id: `second-${report}`, bufferedAt: performance.timeOrigin + performance.now() - 500 });
     await measured.scene.netReport({ consumerId: "second", capture: { revision: report + 1, at: measured.scene.capturedAt },
-      ...pageServices(performance.timeOrigin + performance.now(),
-        [{ id: `second-${report}`, bufferedAt: performance.timeOrigin + performance.now() - 500 }]) });
+      ...pageServices(performance.timeOrigin + performance.now(), fragments) });
     measured.readings.push(measured.reading(Date.now() - 500, 1));
     measured.calls.length = 0;
     const answer = await measured.scene.outcome(measured.scene.ask("second"));

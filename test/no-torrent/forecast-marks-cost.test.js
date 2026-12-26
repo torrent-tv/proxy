@@ -47,9 +47,10 @@ const median = values => [...values].sort((left, right) => left - right)[Math.fl
 // AC-1: the marks are unchanged
 // ---------------------------------------------------------------------------------------------------------------
 
-/** `input` without `plannedBytes`, which the 2.108.58 input did not have. */
+/** `input` without `plannedBytes` and `linkTransfers`, which the 2.108.58 input did not have. */
 function withoutPlannedBytes(input) {
-  return { ...input, sources: input.sources.map(source => {
+  const { linkTransfers: _linkTransfers, ...before } = input;
+  return { ...before, sources: input.sources.map(source => {
     if (!source.downloadForecast) return source;
     const { plannedBytes, ...downloadForecast } = source.downloadForecast;
     return { ...source, downloadForecast };
@@ -97,7 +98,7 @@ for (const [name, facts, drive] of SCENES) {
     for (const [index, input] of calls.entries()) {
       assert.ok(input.sources.some(source => Number.isSafeInteger(source.downloadForecast?.plannedBytes)),
         `input ${index} states the planned bytes`);
-      // The reference reads the input without the new field and `forecastMarks` reads it whole: the field makes no mark.
+      // The reference reads the input without the new fields and `forecastMarks` reads it whole: they make no mark.
       const expected = oracleMarks(withoutPlannedBytes(input));
       assert.ok(Object.keys(expected.tracks?.[0] ?? {}).length > 0, `the marks of input ${index} hold the tracks' facts`);
       assert.deepEqual(forecastMarks(input), expected, `the marks of input ${index} differ from the 2.108.58 code's`);

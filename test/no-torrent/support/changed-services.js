@@ -94,7 +94,8 @@ function trackOf(draws, { id, bytes }, trackIndex, { pieces, blocks, sourceIds, 
 /** The page's demand: each stream's next request open, a made piece's bytes partly or all here, some inits to fetch. */
 function demandOf(draws, input) {
   const demand = releasedDemandOf(input);
-  demand.report.forwardLimitSeconds = draws.pick([null, 40]);
+  // 8 s lies inside the longer films: what begins at or beyond it is not asked for until playback advances.
+  demand.report.forwardLimitSeconds = draws.pick([null, 8, 40]);
   for (const open of demand.report.open) {
     open.releasedAgeMs = draws.between(100, 3000);
     const track = input.tracks.find(({ id }) => open.path.includes(`session-${id}`));
@@ -166,6 +167,25 @@ export function withPlannedBytes(input, random) {
   }) };
 }
 
+/**
+ * The input with, in two of three, 1 to 5 media transfers of the viewer's link: finished ones of 0.1 to 4 MB over 10 ms
+ * to 3 s that may overlap or leave time between them, and in half of those a transfer still open after them, which in
+ * half of these brought nothing.
+ */
+export function withLinkTransfers(input, random) {
+  const draws = drawsOf(random);
+  if (draws.chance(1 / 3)) return input;
+  let at = 0;
+  const linkTransfers = Array.from({ length: draws.whole(1, 5) }, () => {
+    const startedAt = at + draws.between(-500, 500);
+    at = startedAt + draws.between(10, 3000);
+    return { startedAt, endedAt: at, bytes: draws.whole(MB / 10, 4 * MB), open: false };
+  });
+  if (draws.chance(0.5)) linkTransfers.push({ startedAt: at + 100, endedAt: at + 100 + draws.between(100, 3000),
+    bytes: draws.chance(0.5) ? 0 : draws.whole(MB / 10, MB), open: true });
+  return { ...input, linkTransfers };
+}
+
 /** Whether a piece of the near window that is still to make is one that `reads` answers true for. */
 function someToMake({ tracks, lookaheadSeconds }, reads) {
   return tracks.some(({ segments, readySegmentIndices, clientRanges }) => segments.some(segment =>
@@ -234,7 +254,10 @@ export const isNamed = (list, { service, track, source, term }) => list.some(ent
  */
 export function withService(input, { service, track: id, source, term }, factor) {
   switch (service) {
-    case "delivery": return { ...input, linkReadings: faster(input.linkReadings, factor) };
+    case "delivery": return { ...input, linkReadings: faster(input.linkReadings, factor),
+      // The same bytes in less time.
+      ...(input.linkTransfers ? { linkTransfers: input.linkTransfers.map(transfer => ({ ...transfer,
+        startedAt: transfer.startedAt / factor, endedAt: transfer.endedAt / factor })) } : {}) };
     case "page-processing": return oneTrack(input, id, () => ({ fragmentService: { media: { samples: [] } } }));
     case "encoding": return oneTrack(input, id, track => term
       ? { processor: { costSecondsPerSecond: track.processor.costSecondsPerSecond / factor } }

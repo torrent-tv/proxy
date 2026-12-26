@@ -145,7 +145,7 @@ test("a viewer the start forecast holds for an encoder's piece is told to whoeve
   // A viewer at the start over a fast link; nothing is made; the encoder is
   // predicted at 0.5x and each piece reads its own 10 MB of a file still
   // downloading at 50 MB/s.
-  const viewer = { linkReading: () => viewerReading(session.id, 0), progressAnswerBytes: () => null };
+  const viewer = { linkReading: () => viewerReading(session.id, 0), linkTransfers: () => [], progressAnswerBytes: () => null };
   parts.viewers.get = () => viewer;
   parts.encodeCost.projectedSpeedOf = () => 0.5;
   priceByProjection(parts);
@@ -180,7 +180,7 @@ test("the start forecast includes an unread segment ending within the seek toler
   const outputKey = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
   const session = surfaceOutput(parts, { id: "bbbbbbbbccccdddd", key: outputKey, dirPath: path.join(os.tmpdir(), "speculative-hold-boundary-does-not-exist") });
   parts.segmentStore.keepInit(outputKey, Buffer.alloc(100, 1));
-  const viewer = { linkReading: () => viewerReading(session.id, 8.033, 2), progressAnswerBytes: () => null };
+  const viewer = { linkReading: () => viewerReading(session.id, 8.033, 2), linkTransfers: () => [], progressAnswerBytes: () => null };
   parts.viewers.get = () => viewer;
   parts.encodeCost.projectedSpeedOf = () => 0.5;
   priceByProjection(parts);

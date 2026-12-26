@@ -357,14 +357,16 @@ calculation in a fresh answer (before the source statistics are awaited, so
 before `snapshotAtProxyMs`), the moment of serving in an answer with `stored`,
 and `null` in an answer without a forecast.
 
-Service work is the integral of a nonnegative measured-rate forecast. The latest
-rate relaxes over the observed measurement span toward the lower of its latest
-value and the recent mean; the measurement history covers the output look-ahead.
-A positive measured rate cannot become permanently zero from an old declining
-linear fit. A measured zero remains zero until a new measurement arrives.
+Service work is priced from measurements that are carried on unchanged: no
+relaxation, smoothing or trend. A measured zero remains zero until a new
+measurement arrives.
 The reported loader limit is bounded below by the browser buffer already held.
-During startup waiting the browser refreshes stale delivery measurements through
-the existing link probe and reports their age to avoid clock-offset errors.
+During startup waiting the browser refreshes stale link samples through the
+existing link probe and reports their age to avoid clock-offset errors. The start
+forecast reads such a sample only until the viewer's first media transfer is known;
+from then on it prices the link by the media transfers
+([`playback-start-forecast.md`](playback-start-forecast.md)). The samples still
+feed the link figure of the quality offer.
 
 ## Subtitles
 

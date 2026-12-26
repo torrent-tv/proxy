@@ -42,6 +42,7 @@
 
 import { Assignments } from "./Assignments.js";
 import { bufferTrend, trendRunStart } from "./buffer-trend.js";
+import { LinkTransfers } from "./link-transfers.js";
 import { requestDemandSnapshot } from "./request-demand.js";
 
 const APPEND_TRACKS = ["video", "audio"];
@@ -233,6 +234,9 @@ export class Viewer {
    * that report (a report with none, or a dropped one) does not make the next one say its records again.
    */
   #demandSaid = null;
+
+  /** The media transfers on their link, kept from every report (torrent-tv/meta#263). */
+  #linkTransfers = new LinkTransfers();
 
   /** Why the last report's request demand was not used (`invalid`, `epoch-mismatch`), or null; for the edge line. */
   #droppedReason = null;
@@ -814,8 +818,14 @@ export class Viewer {
         Number.isFinite(positionSeconds) && positionSeconds >= 0 ? positionSeconds : null,
       at: now
     };
+    if (useBrowserService) {
+      this.#linkTransfers.noteFragments({ clockEpoch: browserCapture.clockEpoch, epoch: appendEpoch,
+        snapshotAt: appendSnapshotAt, service: incomingFragmentService });
+    }
     if (useCapture && requestDemand?.available === true) {
       this.#demandSaid = sayRequestDemandEdges(this.#logger, appendSessionId, this.id, this.#demandSaid, requestDemand);
+      this.#linkTransfers.noteRequests({ clockEpoch: browserCapture.clockEpoch, epoch: requestDemand.epoch,
+        snapshotAt: requestDemand.snapshotAt, open: requestDemand.open, closed: requestDemand.closed });
     }
     // A report the proxy does not use is said once when it turns from used to dropped or its reason changes,
     // so a forecast without demand is not left to read as a page that sent none.
@@ -1014,6 +1024,15 @@ export class Viewer {
    */
   linkReading() {
     return this.netReport;
+  }
+
+  /**
+   * The media transfers on their link, finished and open, as their reports have shown them.
+   *
+   * @returns {Array<{ startedAt: number, endedAt: number, bytes: number, open: boolean }>}
+   */
+  linkTransfers() {
+    return this.#linkTransfers.readings();
   }
 
   /**

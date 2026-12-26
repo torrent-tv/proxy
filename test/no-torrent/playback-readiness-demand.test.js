@@ -567,12 +567,12 @@ test("the served ranges of every fragment the loader passed join what the page h
     assert.equal(forecast.demand.jobs.chained, 0, "fragments 0 and 1 are no jobs");
   });
 
-test("a fragment ending within the seek tolerance of the position is still priced when the loader is past it: the passed fragment after it is held", () => {
+test("a fragment ending within the seek tolerance of the position is no job when the page holds the position and loads a later one: the passed fragment after it is held", () => {
     const forecast = passedFragments({ count: 3, ranges: [{ start: 10, end: 12 }], requested: 2, position: 10.033 });
     assert.notEqual(forecast.reason, "media-continuity-unavailable");
     assert.notEqual(forecast.reason, "request-release-unavailable");
-    assert.equal(forecast.demand.jobs.released + forecast.demand.jobs.chained, 2,
-      "the boundary fragment 0 and the loader's fragment 2; fragment 1, passed, is no job");
+    assert.equal(forecast.demand.jobs.released + forecast.demand.jobs.chained, 1,
+      "the loader's fragment 2; the boundary fragment 0 is not asked for, and fragment 1, passed, is no job");
   });
 
 test("the page's range reaching the served end of the held test's fragment leaves no shortfall to report",

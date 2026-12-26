@@ -1280,6 +1280,8 @@ export class ViewerRequests {
     const address = named.id;
     const addressField = address === session.id ? "" : ` address=${address}`;
     const viewerReading = viewer?.linkReading() ?? null;
+    // Read here with the rest the reports gave, so a report that arrives during the run is the next run's.
+    const linkTransfers = viewer?.linkTransfers() ?? [];
     const generation = consumerId && viewer?.assignments
       ? this.#host.generationOfRequest(consumerId) : null;
     const actionIsCurrent = () => !Number.isSafeInteger(generation) ||
@@ -1569,7 +1571,8 @@ export class ViewerRequests {
       sources: [...sourceMeasurements.values()],
       tracks,
       resources: this.#resourcesOf(tracks),
-      linkReadings: viewerReading?.linkCapture?.validity === "valid" ? measurement.link.snapshot() : null
+      linkReadings: viewerReading?.linkCapture?.validity === "valid" ? measurement.link.snapshot() : null,
+      linkTransfers
     };
     const subtitle = this.#chosenSubtitleOf(session, viewer);
     // THE LAST RESULT, WHILE IT IS TRUE. This request has read the statistics and added its readings as every
@@ -1776,6 +1779,8 @@ export class ViewerRequests {
     delete forecast.holdingRun;
     delete forecast.holdingTail;
     delete forecast.partlyPlanned;
+    delete forecast.linkReplay;
+    delete forecast.pageFull;
     // No figure of the proxy's room leaves the proxy: the stock the start asks for and the room it must fit are the
     // proxy's own decision, which the log line and the storage demand above have read. A start whose stock exceeds
     // the room keeps its reason here; `getSessionProgress` turns it into the refusal and sends neither.

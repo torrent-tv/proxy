@@ -1472,3 +1472,252 @@ test("a kept wait is discarded when the last delivering peer leaves and recomput
   const third = await scene.ask();
   assert.ok(Number.isFinite(third.playbackReadiness.delaySeconds));
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The media transfers of the viewer's link (torrent-tv/meta#263)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The page's moment now. */
+const pageNow = () => performance.timeOrigin + performance.now();
+
+/**
+ * The fragment services of a report sent at `snapshotAt`: the scene's first report counted one fragment of 250 bytes,
+ * and the page has loaded `loaded` since, each `{ bytes }` in 100 ms ending 200 ms before the report that first had it.
+ */
+function loadedFragments(snapshotAt, loaded) {
+  const { appendService, fragmentService } = browserServices();
+  const samples = loaded.map(({ bytes, endedAt }, index) => {
+    const age = snapshotAt - endedAt;
+    return { bytes, elapsedMs: 20, fragmentId: `loaded-${index}`, fragmentSequence: index + 1, partIndex: null,
+      fragmentStartSeconds: 0, ageMs: age, parseElapsedMs: 5, bufferingElapsedMs: null, bufferingAgeMs: null,
+      eventAgesMs: { loadStart: age + 110, loadFirstByte: age + 100, loadEnd: age, parseStart: age, parseEnd: age,
+        bufferingStart: null, bufferingEnd: null } };
+  });
+  const media = { bytes: 250 + loaded.reduce((sum, { bytes }) => sum + bytes, 0), elapsedMs: 20 * (loaded.length + 1),
+    operations: loaded.length + 1, samples };
+  return { appendService, fragmentService: { ...fragmentService, video: { ...fragmentService.video, media } },
+    appendSnapshotAt: snapshotAt };
+}
+
+/** A report in which the page has loaded one more fragment of `bytes`; returns the page's moment it was sent. */
+function loadReport(scene, loaded, bytes, fields = {}) {
+  scene.advance(1_500);
+  const snapshotAt = pageNow();
+  loaded.push({ bytes, endedAt: snapshotAt - 200 });
+  bufferReport(scene, { ...loadedFragments(snapshotAt, loaded), ...fields });
+  return snapshotAt;
+}
+
+/** The bytes of the transfers that brought any, smallest first. */
+const bytesOf = linkTransfers => linkTransfers.map(({ bytes }) => bytes).filter(bytes => bytes > 0)
+  .sort((left, right) => left - right);
+
+test("the forecast reads the transfers of every report though no forecast ran between them, and a refused report adds none",
+  async t => {
+    const { scene, calls } = capturedScene(t);
+    const loaded = [];
+    let sentAt = 0;
+    for (const bytes of [1000, 2000, 3000]) sentAt = loadReport(scene, loaded, bytes);
+
+    await scene.ask();
+
+    assert.ok(Array.isArray(calls[0].linkTransfers), "the forecast's input has linkTransfers");
+    assert.deepEqual(bytesOf(calls[0].linkTransfers), [250, 1000, 2000, 3000]);
+
+    // An older snapshot of the page's services, a malformed one, and open bytes under an older capture of the buffer.
+    const older = sentAt - 100;
+    bufferReport(scene, loadedFragments(older, [...loaded, { bytes: 4000, endedAt: older - 200 }]));
+    const snapshotAt = pageNow();
+    const malformed = loadedFragments(snapshotAt, [...loaded, { bytes: 5000, endedAt: snapshotAt - 200 }]);
+    malformed.fragmentService.video.media.operations = -1;
+    scene.report({ capture: { revision: 1, at: scene.capturedAt }, ...malformed });
+    for (const bytes of [10, 6010]) {
+      scene.advance(1_000);
+      scene.report({ capture: { revision: 1, at: scene.capturedAt }, requestDemand: demandOf(scene, { bytes }) });
+    }
+    loadReport(scene, loaded, 7000, { bufferedAheadSec: 2, requestDemand: demandOf(scene, { bytes: 6010 }) });
+    const before = calls.length;
+    await scene.ask();
+
+    assert.deepEqual(bytesOf(calls[before].linkTransfers), [250, 1000, 2000, 3000, 7000]);
+  });
+
+/** The kept transfers that brought `bytes`, their times to the millisecond. */
+const transfersOf = (scene, bytes) => scene.viewer.linkTransfers().filter(transfer => transfer.bytes === bytes)
+  .map(transfer => ({ ...transfer, startedAt: Math.round(transfer.startedAt), endedAt: Math.round(transfer.endedAt) }));
+
+test("the transfers are timed on the page's clock, and an open request that ends otherwise stays as seen", t => {
+  const { scene } = capturedScene(t);
+  // The page's moments are far from the proxy's: a time taken from the proxy's clock would not be one of them.
+  const page = Math.round(pageNow()) + 1_000_000;
+  const demand = (snapshotAt, bytes) => ({ ...demandOf(scene, { bytes }), snapshotAt });
+  bufferReport(scene, { ...loadedFragments(page, [{ bytes: 1000, endedAt: page - 200 }]),
+    requestDemand: demand(page, 100) });
+  bufferReport(scene, { requestDemand: demand(page + 1_500, 700) });
+
+  assert.deepEqual(transfersOf(scene, 1000), [{ startedAt: page - 300, endedAt: page - 200, bytes: 1000, open: false }]);
+  assert.deepEqual(transfersOf(scene, 600), [{ startedAt: page, endedAt: page + 1_500, bytes: 600, open: true }]);
+
+  const [open] = demand(page, 700).open;
+  bufferReport(scene, { requestDemand: { ...demand(page + 3_000, 0), open: [],
+    closed: [{ ...open, outcome: "cancelled", closedAgeMs: 100 }] } });
+
+  assert.deepEqual(transfersOf(scene, 600), [{ startedAt: page, endedAt: page + 1_500, bytes: 600, open: false }]);
+});
+
+test("the transfers start again with the reporter of the page's requests, not with the epoch of its samples",
+  t => {
+    const { scene } = capturedScene(t);
+    const page = Math.round(pageNow()) + 1_000_000;
+    const demand = (snapshotAt, bytes, fields = {}) => ({ ...demandOf(scene, { bytes }), snapshotAt, ...fields });
+    const seen = () => scene.viewer.linkTransfers().filter(transfer => transfer.open)
+      .map(({ startedAt, endedAt, bytes }) => [Math.round(startedAt - page), Math.round(endedAt - page), bytes]);
+    bufferReport(scene, { requestDemand: demand(page, 100) });
+    bufferReport(scene, { requestDemand: demand(page + 1_500, 700) });
+
+    // The samples are counted again from here; the requests are those of the same reporter.
+    bufferReport(scene, { appendEpoch: "samples-two", requestDemand: demand(page + 3_000, 900) });
+    assert.deepEqual(seen(), [[0, 3_000, 800]]);
+
+    // The reporter's epoch is the capture's too: the proxy takes no demand of another one.
+    const second = (snapshotAt, bytes) => ({ captureEpoch: "reporter-two", captureEpochStartedAtBrowser: scene.capturedAt,
+      requestDemand: demand(snapshotAt, bytes, { epoch: "reporter-two" }) });
+    bufferReport(scene, second(page + 61_500, 900));
+    bufferReport(scene, second(page + 63_000, 1_500));
+
+    assert.deepEqual(seen(), [[61_500, 63_000, 600]]);
+  });
+
+test("the fragments of a report under an older capture of the buffer are kept", t => {
+  const { scene } = capturedScene(t);
+  const loaded = [];
+  loadReport(scene, loaded, 1000);
+
+  loadReport(scene, loaded, 2000, { capture: { revision: 1, at: scene.capturedAt } });
+
+  assert.deepEqual(bytesOf(scene.viewer.linkTransfers()), [250, 1000, 2000]);
+});
+
+test("a transfer that arrives during a run is not in that run's transfers and is in the next run's",
+  async t => {
+    const { scene, calls } = capturedScene(t, { held: true });
+    const first = scene.ask();
+    await scene.settle();
+    const loaded = [];
+    loadReport(scene, loaded, 1000, { bufferedAheadSec: 2 });
+    scene.gate.release();
+    await first;
+    assert.ok(Array.isArray(calls[0].linkTransfers), "the forecast's input has linkTransfers");
+    assert.deepEqual(bytesOf(calls[0].linkTransfers), [250]);
+
+    scene.gate.held = false;
+    scene.advance(1_000);
+    const before = calls.length;
+    await scene.ask();
+
+    assert.deepEqual(bytesOf(calls[before].linkTransfers), [250, 1000]);
+  });
+
+test("a request whose input differs from the run's only in the transfers is served from the kept result",
+  async t => {
+    const { scene, calls } = capturedScene(t);
+    const open = bytes => bufferReport(scene, { requestDemand: demandOf(scene, { bytes }) });
+    open(100);
+    await scene.ask();
+    assert.ok(Array.isArray(calls[0].linkTransfers), "the forecast's input has linkTransfers");
+    scene.advance(1_500);
+    open(700);
+    assert.deepEqual(scene.viewer.linkTransfers().filter(transfer => transfer.open).map(({ bytes }) => bytes), [600]);
+
+    const answer = await scene.ask();
+
+    assert.equal(scene.forecasts.length, 1, "the forecast was not run again");
+    assert.ok(answer.playbackReadiness.stored, "the answer is the kept result");
+  });
+
+/** The `playback readiness` lines as the objects they state. */
+const readinessLines = scene => scene.linesMatching(/^playback readiness /)
+  .map(line => JSON.parse(line.slice(line.indexOf("{"))));
+
+test("the readiness line says what the link was priced from and the page's answer has not",
+  async t => {
+    const scene = waitingViewerScene(t);
+
+    const routed = await scene.route();
+
+    const [line] = readinessLines(scene);
+    assert.equal(typeof line.delaySeconds, "number");
+    assert.equal(line.linkReplay?.transfers, 1, "the line states the one finished media transfer");
+    assert.equal(line.linkReplay.open, 0);
+    assert.equal("linkReplay" in routed.body.playbackReadiness, false);
+    scene.advance(1_000);
+    const kept = await scene.ask();
+    assert.equal("linkReplay" in kept.playbackReadiness, false, "nor has a kept answer");
+  });
+
+test("without a media transfer the readiness line says that none was read", async t => {
+  const scene = waitingViewerScene(t);
+  scene.manager.viewers.selectsFile("other", "torrent:abc", 0);
+  scene.manager.viewers.of(scene.session, "other");
+  const none = { bytes: 0, elapsedMs: 0, operations: 0, samples: [] };
+  const empty = { video: { init: none, media: none }, audio: { init: none, media: none } };
+  assert.equal(await scene.netReport({ consumerId: "other", appendService: empty, fragmentService: empty }), 204);
+
+  const answer = await scene.ask("other");
+
+  const line = readinessLines(scene).at(-1);
+  assert.equal(typeof line.delaySeconds, "number", line.reason);
+  assert.equal(line.linkReplay, null);
+  assert.equal("linkReplay" in answer.playbackReadiness, false);
+});
+
+/**
+ * A second viewer of the scene's output whose one media transfer brought 1,000,000 bytes in 10 s, under half the film's
+ * speed, and whose loader is idle with the page holding `heldSeconds` of a forward limit of 30 s. All 40 pieces of
+ * the film are made, 1,000,000 bytes each.
+ */
+async function slowLinkScene(t, heldSeconds) {
+  const scene = waitingViewerScene(t, { pieces: 40 });
+  scene.madeSizes(new Map(Array.from({ length: 40 }, (_, index) => [index, 1_000_000])));
+  scene.manager.viewers.selectsFile("slow", "torrent:abc", 0);
+  scene.manager.viewers.of(scene.session, "slow");
+  const { appendService, fragmentService } = browserServices({ bytes: 1_000_000 });
+  const events = fragmentService.video.media.samples[0].eventAgesMs;
+  events.loadFirstByte = events.loadEnd + 10_000;
+  events.loadStart = events.loadFirstByte + 40;
+  const at = performance.timeOrigin + performance.now();
+  assert.equal(await scene.netReport({ consumerId: "slow", appendService, fragmentService,
+    bufferedAheadSec: heldSeconds, requestDemand: { available: true, epoch: String(performance.timeOrigin),
+      snapshotAt: at, forwardLimitSeconds: 30, streams: { video: { state: "IDLE", sn: null, releasedAgeMs: null },
+        audio: null }, open: [], closed: [], cut: { open: 0, closed: 0 } } }), 204);
+  return scene;
+}
+
+test("the readiness line says what a full page bounded and the page's answer has not", async t => {
+  const scene = await slowLinkScene(t, 8);
+
+  const answer = await scene.ask("slow");
+
+  const line = readinessLines(scene).at(-1);
+  assert.equal(typeof line.delaySeconds, "number", line.reason);
+  assert.ok(line.pageFull, `the line states what was bounded, delay ${line.delaySeconds}`);
+  // Six pieces of 10 s are asked for before the limit.
+  assert.equal(Math.round(line.pageFull.atSeconds), 60);
+  // The piece at 32 s is asked for 2 s after the start, so a start 2 s before the page is full has it come no later.
+  assert.equal(Math.round(line.delaySeconds), 58);
+  assert.ok(line.pageFull.linkDelaySeconds > line.pageFull.atSeconds, `${line.pageFull.linkDelaySeconds}`);
+  assert.equal("pageFull" in answer.playbackReadiness, false);
+  scene.advance(1_000);
+  const kept = await scene.ask("slow");
+  assert.equal("pageFull" in kept.playbackReadiness, false, "nor has a kept answer");
+});
+
+test("a readiness line of a forecast in which nothing was bounded has no pageFull", async t => {
+  const scene = waitingViewerScene(t);
+
+  await scene.ask();
+
+  const line = readinessLines(scene).at(-1);
+  assert.equal(typeof line.delaySeconds, "number", line.reason);
+  assert.equal("pageFull" in line, false);
+});

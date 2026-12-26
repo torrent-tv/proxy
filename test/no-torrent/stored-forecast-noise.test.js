@@ -111,6 +111,7 @@ async function realRuns(t) {
 const DESIGN = [
   ["now", "progress"],
   ["linkReadings", "progress"],
+  ["linkTransfers", "progress"],
   ["bufferLimitSeconds", "not-read"],
   ["requestDemand.capture.revision", "not-read"],
   ["requestDemand.capture.startedAt", "not-read"],
@@ -436,5 +437,22 @@ test("a bound leaf changed to a value that leaves the stock fitting leaves predi
       assert.equal(predict(withRoom(value)).reason, "cushion-exceeds-storage", `a room of ${value} flips it: the forecast refuses`);
       assert.deepEqual(stillTrue(kept, forecastMarks(withRoom(value)), 1, value), { ok: false, cause: "marks", mark: "sourceStorageBytes" },
         `and the kept result is untrue at ${value}, named by the room`);
+    }
+  });
+
+test("the media transfers of the viewer's link are progress: a new one, a longer one or none ends no kept result",
+  async t => {
+    const { NOISE_RULES, forecastMarks, stillTrue } = await stored();
+    const rule = NOISE_RULES.find(entry => entry.leaf === "linkTransfers");
+    assert.ok(rule, "the table has an entry for linkTransfers");
+    assert.equal(rule.class, "progress");
+    const { input } = await realRuns(t);
+    const first = { startedAt: 1000, endedAt: 2000, bytes: 100, open: false };
+    const open = { startedAt: 2500, endedAt: 3000, bytes: 10, open: true };
+    const withTransfers = linkTransfers => ({ ...input, linkTransfers });
+    const kept = { beganAt: 0, marks: forecastMarks(withTransfers([first, open])), predicted: { delaySeconds: 1_000 } };
+    for (const linkTransfers of [[first, { ...open, endedAt: 4500, bytes: 700 }], [first, { ...open, open: false }],
+      [first, open, { startedAt: 5000, endedAt: 6000, bytes: 200, open: false }], [first], []]) {
+      assert.equal(stillTrue(kept, forecastMarks(withTransfers(linkTransfers)), 1).ok, true, JSON.stringify(linkTransfers));
     }
   });

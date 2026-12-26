@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.7
+
+### Patch Changes
+
+- A long film no longer waits minutes to start when it could already play.
+
 ## 2.111.6
 
 ### Patch Changes

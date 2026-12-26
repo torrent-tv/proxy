@@ -9,7 +9,9 @@ import { MB, NOW, copied, run, scene } from "./support/run-admission-scene.js";
 import { NEWER, OLDER, pictureBeingParsed, workedExample } from "./support/completion-scene.js";
 import { generatedInput, isNamed, kindOf, readsBothParts, readsBothSources, readsTwoRanges, seeded, servicesOf, sharesService,
   withLinkTransfers, withPlannedBytes, withService } from "./support/changed-services.js";
-import { stopSecondsOf } from "./support/page-playback.js";
+import { drawnOpenings, evenFilm, FIELD_MOMENTS, fieldMoment, fieldSeek, liveRun, longLastPieceOfRun,
+  piecesBetween } from "./support/opening-film.js";
+import { madeByRuns, stopSecondsOf } from "./support/page-playback.js";
 
 /** Served ranges in milliseconds, as the format states them for a piece. */
 function servedMs(...pairs) {
@@ -4941,4 +4943,212 @@ test("over drawn scenes of a stretch that ends just past the near window the fil
 
     assertDrawn(scenes, ["late picture", "late sound", "tracks 1", "tracks 2", "stretches 1", "stretches 2", "atOnce stops"]);
     assertStopsLeast(scenes);
+  });
+
+// When a piece of the rest of the film is made by a run that costs an opening (date-a-piece-by-its-own-run). The even film: 360
+// pieces of 10 s, twelve held, one second to make a piece, one to bring it, and one piece a run unless said.
+const HELD_BY = ["kind", "stage"];
+
+for (const { at, ...moment } of FIELD_MOMENTS) {
+  // The log has a start at the last moment too.
+  const options = {};
+  test(`the film of the field starts at ${at}`, options, () => {
+    assert.equal(waitOf(predictPlaybackReadiness(fieldMoment(moment))).delaySeconds, 0);
+  });
+}
+
+test("the film of the field starts soon after a seek, by what the near window needs", () => {
+  const forecast = predictPlaybackReadiness(fieldSeek());
+
+  assert.ok(forecast.delaySeconds < 10, `${forecast.delaySeconds}`);
+  assert.equal(forecast.holdingBy.stage, "window");
+});
+
+test("openings the encoder can afford do not hold a full page", () => {
+  // 5 s for a piece of 10.
+  assert.equal(waitOf(predictPlaybackReadiness(evenFilm())).delaySeconds, 0);
+});
+
+test("after a seek the start waits for the first piece alone when the openings are affordable", () => {
+  // It opens for 4 s, is made in 1 and comes in 1.
+  const forecast = predictPlaybackReadiness(evenFilm({ positionSeconds: 1800, heldPieces: 0, missing: piecesBetween(180, 360) }));
+
+  assert.deepEqual(holds(forecast, HELD_BY), { delaySeconds: 6, kind: "delivery", stage: "window" });
+});
+
+for (const [what, film, delaySeconds] of [
+  // 348 pieces of 13 s, and the last a second on the link, for 3,596 s of film.
+  ["the whole film", { openSeconds: 12 }, 348 * 13 + 1 - 3596],
+  // 168 of them for 1,796 s.
+  ["the film after a seek", { openSeconds: 12, positionSeconds: 1800, missing: piecesBetween(192, 360) }, 168 * 13 + 1 - 1796],
+  // 60 pieces of 12 s for the 716 s before the end of piece 71.
+  ["a stretch that ends before the film does", { openSeconds: 11, missing: piecesBetween(12, 72) }, 60 * 12 + 1 - 716]
+]) {
+  test(`openings that are too slow hold the start: ${what}`, () => {
+    assert.deepEqual(holds(predictPlaybackReadiness(evenFilm(film)), HELD_BY), { delaySeconds, kind: "production", stage: "tail" });
+  });
+}
+
+for (const path of ["original-copy", "original-file"]) {
+  test(`the first piece of the last run holds the start, by ${path}`, () => {
+    // Piece 354, at 3,540 s, begins the 58th run of six: 57 runs of 63 s before it, then 57 s, its own second and one of link.
+    const forecast = predictPlaybackReadiness(evenFilm({ openSeconds: 57, piecesARun: 6, path }));
+
+    assert.deepEqual(holds(forecast, ["kind", "stage", "aheadSeconds"]), { delaySeconds: 104, kind: "production", stage: "tail",
+      aheadSeconds: 3550 });
+    closeTo(forecast.holdingBy.atSeconds, 57 * 63 + 57 + 1 + 1);
+  });
+}
+
+test("the track whose own runs open too slowly holds the start", () => {
+  const forecast = predictPlaybackReadiness(evenFilm({ sound: { openSeconds: 12, path: "original-file" } }));
+
+  assert.deepEqual(holds(forecast, ["kind", "track"]), { delaySeconds: 929.1, kind: "production", track: "audio" });
+  // The line says the soundtrack's openings, not the picture's.
+  const { openings, openingSeconds } = forecast.holdingTail;
+  assert.deepEqual([openings, openingSeconds], [348, 4176]);
+});
+
+test("openings of two tracks do not add up", () => {
+  assert.equal(waitOf(predictPlaybackReadiness(evenFilm({ sound: { path: "original-file" } }))).delaySeconds, 0);
+});
+
+test("the last piece of a run holds the start when it lasts longer than the pieces around it", () => {
+  // Three pieces are made at 58, 66 and 146 s, the third lasting 100 s and due at 140 s; the next run makes its one at 204 s,
+  // due at 240 s.
+  const forecast = predictPlaybackReadiness(longLastPieceOfRun());
+
+  assert.deepEqual(holds(forecast, ["kind", "stage", "aheadSeconds"]), { delaySeconds: 6, kind: "production", stage: "tail",
+    aheadSeconds: 140 });
+});
+
+test("the pieces of a live run are charged no opening but what is left of its own", () => {
+  const film = evenFilm({ piecesARun: 3, runs: [liveRun(12, 15, 3)] });
+
+  assert.equal(waitOf(predictPlaybackReadiness(film)).delaySeconds, 0);
+});
+
+test("a run fed packet by packet opens once for the rest of the film", () => {
+  assert.equal(waitOf(predictPlaybackReadiness(evenFilm({ path: "packets" }))).delaySeconds, 0);
+});
+
+/** One run of nine pieces that opens in 40 s, the source of its fifth here in 300 s. */
+const lateInRun = path => predictPlaybackReadiness(evenFilm({ openSeconds: 40, piecesARun: 9, missing: piecesBetween(12, 21),
+  late: [[16, 300]], path }));
+
+test("a copied run opens again once the late source is here", () => {
+  // Pieces 16 to 20 are made in 5 s after the 40 of that opening, and the last comes in 1 s. It ends at 210 s.
+  const forecast = lateInRun("original-copy");
+
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 346 - 206, kind: "production" });
+  closeTo(forecast.holdingBy.atSeconds, 346);
+});
+
+for (const path of ["packets", "original-file"]) {
+  test(`a run that copies nothing before it starts does not open again after a late source, by ${path}`, () => {
+    // Piece 16 itself, 1 s on the link after its source, ends at 170 s.
+    assert.deepEqual(holds(lateInRun(path), ["kind"]), { delaySeconds: 301 - 166, kind: "source" });
+  });
+}
+
+test("a run whose first piece is late opens once the source is here", () => {
+  // Pieces 12 to 20 are made in 9 s after the 100 of the opening, and the last comes in 1 s. It ends at 210 s.
+  const forecast = predictPlaybackReadiness(evenFilm({ openSeconds: 100, piecesARun: 9, path: "packets",
+    missing: piecesBetween(12, 21), late: [[12, 300]] }));
+
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 410 - 206, kind: "production" });
+});
+
+test("after a late source in a later run the earlier openings are not waited for again", () => {
+  // Piece 19 is the second of the third run of three: once it is here that run opens again, 40 s, and makes two pieces.
+  const forecast = predictPlaybackReadiness(evenFilm({ openSeconds: 40, piecesARun: 3, missing: piecesBetween(12, 21),
+    late: [[19, 500]] }));
+
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 543 - 206, kind: "production" });
+  closeTo(forecast.holdingBy.atSeconds, 543);
+});
+
+test("a copied run that ends with the late piece opens again before the next run does", () => {
+  // Piece 14 ends the first run of three. It is here at 300 s: 40 s of opening and 1 s of work, then the second run's 43 and
+  // the third run's opening, piece 18 in 1 s more and 1 s on the link. Piece 18 ends at 190 s.
+  const forecast = predictPlaybackReadiness(evenFilm({ openSeconds: 40, piecesARun: 3, missing: piecesBetween(12, 21),
+    late: [[14, 300]] }));
+
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 426 - 186, kind: "production" });
+});
+
+test("a live run that follows a copied one is charged no opening after its late source", () => {
+  // The live run makes pieces 15 to 17 and needs no new opening: piece 15, here at 300 s and 1 s on the link, holds.
+  const forecast = predictPlaybackReadiness(evenFilm({ openSeconds: 40, piecesARun: 3, missing: piecesBetween(12, 18),
+    runs: [liveRun(15, 18, 0)], late: [[15, 300]] }));
+
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 301 - 156, kind: "source" });
+});
+
+test("the line says how many openings the rest of the film costs and how long they take", () => {
+  const { holdingTail } = predictPlaybackReadiness(evenFilm({ openSeconds: 12 }));
+  const { openings, openingSeconds, productionStart, finishedAt, processorSpeed } = holdingTail;
+  const rounded = value => Math.round(value * 1e6) / 1e6;
+
+  assert.deepEqual([openings, openingSeconds, productionStart, finishedAt, processorSpeed].map(rounded), [348, 4176, 12, 4524, 10]);
+});
+
+test("the line says a live run's remainder, not a later opening, as the start of the work it begins", () => {
+  // The live run has 3 s of its opening left and makes the first three pieces; 115 new runs of three open after it.
+  const { holdingTail } = predictPlaybackReadiness(evenFilm({ openSeconds: 40, piecesARun: 3, runs: [liveRun(12, 15, 3)] }));
+  const { openings, openingSeconds, productionStart } = holdingTail;
+
+  assert.deepEqual([openings, openingSeconds, productionStart], [115, 4600, 3]);
+});
+
+test("the line says the opening before the work of a rest of the film with no listed piece", () => {
+  const film = evenFilm({ openSeconds: 12, path: "packets", encoderSpeed: 0.9 });
+  film.tracks[0].tailSegments = [];
+  const { openings, openingSeconds, productionStart } = predictPlaybackReadiness(film).holdingTail;
+
+  assert.deepEqual([openings, openingSeconds, productionStart], [1, 12, 12]);
+});
+
+test("the runs of the page model: each opens when its turn comes, a live one as it stands", () => {
+  // Five pieces of 1 s, 3 s an opening: two a run, then with a live run of two that has 1 s left, then one run for all.
+  const missing = [7, 8, 9, 10, 11];
+  const madeAt = facts => madeByRuns({ missing, openSeconds: 3, piecesARun: 2, secondsAPiece: 1, ...facts });
+
+  assert.deepEqual(madeAt(), [[7, 4], [8, 5], [9, 9], [10, 10], [11, 14]]);
+  assert.deepEqual(madeAt({ live: [{ pieces: 2, openingSeconds: 1 }] }).map(([, seconds]) => seconds), [2, 3, 7, 8, 12]);
+  // The second live run has 2 s of its opening left, over before its turn at 4 s.
+  const two = [{ pieces: 1, openingSeconds: 3 }, { pieces: 1, openingSeconds: 2 }];
+  assert.deepEqual(madeAt({ live: two }).map(([, seconds]) => seconds), [4, 5, 9, 10, 14]);
+  assert.deepEqual(madeAt({ piecesARun: Number.POSITIVE_INFINITY }).map(([, seconds]) => seconds), [4, 5, 6, 7, 8]);
+});
+
+test("the page model: openings that take longer than the film stop it by what they are behind", () => {
+  // Three pieces of 4 s from 8 s on, a run of 5 + 1 s each: in the page at 7, 13 and 19 s, needed at 8, 12 and 16.
+  const made = madeByRuns({ missing: [2, 3, 4], openSeconds: 5, piecesARun: 1, secondsAPiece: 1 });
+  const track = lacking(1, ...made.map(([, seconds]) => seconds));
+
+  assert.deepEqual([0, 2, 3].map(waitSeconds => stopsAfter(waitSeconds, track)), [3, 1, 0]);
+});
+
+test("over drawn films with openings the start waits no longer than it helps and the film stops no longer than it must",
+  () => {
+    const random = seeded(PAGE_SEED);
+    const scenes = Array.from({ length: PAGE_SCENES }, () => drawnOpenings(random));
+    assertDrawn(scenes, ["picture original-copy", "picture original-file", "picture packets", "tracks 1", "tracks 2",
+      "position opening", "position seek", "live 1", "live 2", "liveOpening left", "opening usual", "opening long", "runs several",
+      "minutes 180", "wait needed", "wait none"]);
+
+    const wrong = scenes.flatMap(({ kinds, input, stopsAt, leastStops, pieceLinkSeconds, pieceSeconds, longestOpening }, index) => {
+      const { delaySeconds, reason } = predictPlaybackReadiness(input);
+      assert.equal(typeof delaySeconds, "number", `scene ${index}: ${reason}`);
+      const stops = stopsAt(delaySeconds);
+      const { reserveSeconds } = input;
+      const long = stops > leastStops + pieceLinkSeconds + Math.max(0, pieceSeconds - reserveSeconds) + 1e-6;
+      // A run over the end of the near window is counted as two, one opening too many.
+      const shorter = delaySeconds - pieceLinkSeconds - 2 * reserveSeconds - longestOpening;
+      const late = shorter > 0 && !(stopsAt(shorter) > leastStops + 1e-6);
+      return long || late ? [{ index, ...kinds, delaySeconds, stops, leastStops, long, late }] : [];
+    });
+
+    assert.deepEqual(wrong.slice(0, 3), [], `${wrong.length} of ${PAGE_SCENES} scenes, seed ${PAGE_SEED}`);
   });

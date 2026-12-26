@@ -1255,13 +1255,14 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       processorSpeed: holdingProduction.at > holdingProduction.productionStartAt
         ? holdingProduction.encodeWork / (holdingProduction.at - holdingProduction.productionStartAt) : null,
       memoryWaitSeconds: holdingProduction.runMemoryWaitSeconds, runningOutputs: holdingProduction.runningOutputs } } : {}),
-    // The tail's processing when it holds the start: its work, when the
-    // schedule placed it, how the processor served it, with how many running
+    // The tail's processing when it holds the start: its work, when its first
+    // piece begins to be made and its last is made, how the processor served
+    // it, the openings of its new runs and their seconds, with how many running
     // and beside which other outputs' runs.
     ...(heldTail ? { holdingTail: { work: heldTail.work, productionStart: heldTail.productionStart,
       finishedAt: heldTail.finishedAt, processorModel: heldTail.model,
-      processorSpeed: heldTail.finishedAt > heldTail.productionStart
-        ? heldTail.work / (heldTail.finishedAt - heldTail.productionStart) : null,
+      processorSpeed: heldTail.workSeconds > 0 ? heldTail.work / heldTail.workSeconds : null,
+      openings: heldTail.opened.length, openingSeconds: heldTail.opened.at(-1)?.seconds ?? 0,
       runningOutputs: heldTail.running, background: [...(resources.processor?.background?.outputs ?? [])] } } : {}),
     // What the rest of the film weighs per source, at what rate it comes and
     // when, or why a source has none: said in the readiness line.
@@ -1921,6 +1922,7 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, at, position, bu
     // Named by the tail's first piece not made, null where none is mapped.
     rows.push({ trackIndex, state, end, segmentIndex: plan.segmentIndex ?? null, productionStart, finishedAt,
       work: plan.work, missing: plan.missing ?? [],
+      opened: scheduled?.opened, opensFrom: scheduled?.opensFrom, workSeconds: scheduled?.workSeconds,
       // The end of what the page holds of the track without a gap from the position.
       heldUntilSeconds: toSeconds(contiguousEnd(state.clientRanges, at)),
       deliveryStartSeconds, bits: Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStartSeconds) });
@@ -1929,32 +1931,44 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, at, position, bu
 }
 
 /**
- * When a track's tail pieces at the ends of a stretch are made. A track's pieces are made in film order, so each is made by its
- * share of the work, and one after a piece whose source is late not before that source is here and the work from the late
- * piece on is done. One pass over the pieces and the late sources, both in film order.
+ * When a track's tail pieces at the ends of a stretch or of a run are made. A track's pieces are made in film order, so each is
+ * made after the openings of the new runs up to its own and its share of the work; a later run's opening does not delay it. One
+ * after a piece whose source is late is made not before that source is here, the openings since and the work from the late piece
+ * on. Only pieces that are here are copied together, so a copied run is opened again for a late piece; a run fed packet by
+ * packet is not. One pass over the pieces, the runs and the late sources, all in film order.
  *
  * @param {object} row - Of {@link tailWorkOf}.
  * @param {Array<{ sourceId: string, startSeconds: number, arrivalAt: number }>} lateSources - In film order, by the media
  *   each comes late for.
  * @returns {Array<{ piece: object | null, at: number }>} The last piece not made ends the work; it is null where none is listed.
  */
-function madeOfTail({ state, missing, work, productionStart, finishedAt }, lateSources) {
+function madeOfTail({ state, missing, work, opened, opensFrom, workSeconds, finishedAt }, lateSources) {
   if (missing.length === 0) return [{ piece: null, at: finishedAt }];
-  const secondsOfWork = (finishedAt - productionStart) / work;
+  const secondsOfWork = workSeconds / work;
   const reads = (piece, sourceId) => Array.isArray(piece.sourceInputs)
     ? piece.sourceInputs.some(input => input.sourceId === sourceId) : state.track.sourceIds?.includes(sourceId);
   const made = [];
   let sourceStart = Number.NEGATIVE_INFINITY;
   let next = 0;
+  // The runs opened up to the piece, and the seconds of their openings.
+  let runs = 0;
+  let openings = 0;
   missing.forEach(({ piece, workBefore, workDone, isEnd }, place) => {
-    if (isEnd) {
-      const at = place === missing.length - 1 ? finishedAt : productionStart + secondsOfWork * Math.min(work, workDone);
-      made.push({ piece, at: Math.max(at, sourceStart + secondsOfWork * workDone) });
+    const runsBefore = runs;
+    while (opened[runs]?.startSeconds <= piece.startSeconds) runs += 1;
+    const isFirstOfRun = runs > runsBefore;
+    if (isFirstOfRun) openings = opened[runs - 1].seconds;
+    if (isEnd || isFirstOfRun || opened[runs]?.startSeconds <= missing[place + 1]?.piece.startSeconds) {
+      const at = place === missing.length - 1 ? finishedAt
+        : opensFrom + openings + secondsOfWork * Math.min(work, workDone);
+      made.push({ piece, at: Math.max(at, sourceStart + openings + secondsOfWork * workDone) });
     }
     for (; lateSources[next]?.startSeconds < piece.endSeconds; next += 1) {
       const { sourceId, startSeconds, arrivalAt } = lateSources[next];
       if (startSeconds >= piece.startSeconds && reads(piece, sourceId)) {
-        sourceStart = Math.max(sourceStart, arrivalAt - secondsOfWork * workBefore);
+        const opensAfter = isFirstOfRun || piece.startSeconds < opened[runs - 1]?.copiedUntilSeconds;
+        const openingsBefore = opensAfter ? opened[runs - 2]?.seconds ?? 0 : openings;
+        sourceStart = Math.max(sourceStart, arrivalAt - openingsBefore - secondsOfWork * workBefore);
       }
     }
   });
@@ -2122,9 +2136,11 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
   }
 
   if (tailWork.reason) return { reason: tailWork.reason, ...(tailWork.unavailableRun ? { unavailableRun: tailWork.unavailableRun } : {}) };
-  // Inside a stretch of pieces not made the encoder and the link go on at their rates, so one of its two ends is the latest to
-  // come; the made pieces between two stretches take time on the link alone. A piece the page lacks and asks for before
-  // playback advances is due when playback reaches it; the film's end is the deadline of the last piece and what follows.
+  // Inside a run the encoder and the link go on at their rates, so one of its two ends is the latest to come, and so are the
+  // ends of a stretch of pieces not made; between two runs the encoder is later by an opening, which delays only what that run
+  // and the later ones make. The made pieces between two stretches take time on the link alone. A piece the page lacks and asks
+  // for before playback advances is due when playback reaches it; the film's end is the deadline of the last piece and what
+  // follows.
   for (const row of tailWork.rows) {
     const { trackIndex, end, segmentIndex, heldUntilSeconds } = row;
     const source = [sourceArrivalAt > 0, sourceArrivalAt, false];
@@ -2685,13 +2701,21 @@ function* trackChain({ chainId, trackIndex, state, jobs, facts, copies, at, made
     if (tail.live) {
       ({ at: now } = yield { kind: "all", stages: [openingRemainder(tail.live.openingRemainingSeconds), copyDone(tail.live)] });
     }
+    const opensFrom = now;
+    const opened = [];
     for (const run of tail.runs) {
       if (run.headerBytes > 0) ({ at: now } = yield copying(input.copyResource, run.headerBytes));
       ({ at: now } = yield { kind: "all", stages: [delay(openSeconds), copying(input.copyResource, run.deferredBytes)] });
+      opened.push({ ...run, seconds: now - opensFrom });
     }
-    const productionStart = now;
+    // The stages open every run before the work, which ends when it would in film order; the first piece waits for its own run.
+    const [first] = opened;
+    const firstPiece = tail.missing[0]?.piece;
+    const productionStart = opensFrom +
+      (first && (!firstPiece || first.startSeconds <= firstPiece.startSeconds) ? first.seconds : 0);
     const answer = yield processing(tail.work);
-    tails.set(trackIndex, { productionStart, finishedAt: answer.at, work: tail.work, model: answer.model, running: answer.running });
+    tails.set(trackIndex, { productionStart, opensFrom, opened, workSeconds: answer.at - now, finishedAt: answer.at,
+      work: tail.work, model: answer.model, running: answer.running });
   }
   // A run's chain leaves to the main chain what reaches past the window.
   for (const entry of held) {
@@ -2835,7 +2859,8 @@ function passedOver(pieces, candidates) {
  * @param {Map<string, { source: object }>} params.sourceState
  * @param {number} params.duration
  * @param {number} params.tailStart
- * @returns {{ segmentIndex: number | null, live: object | null, runs: Array<{ headerBytes: number, deferredBytes: number }> }
+ * @returns {{ segmentIndex: number | null, live: object | null, runs: Array<{ startSeconds: number, headerBytes: number,
+ *   deferredBytes: number, copiedUntilSeconds?: number }> }
  *   | { reason: string, term?: string, segmentIndex: number | null }}
  */
 function tailRunsOf({ state, facts, sourceState, duration, tailStart }) {
@@ -2881,8 +2906,9 @@ function tailRunsOf({ state, facts, sourceState, duration, tailStart }) {
   const rangesOf = piece => pieceSourceRanges(piece, state.track.sourceIds, sourceState, duration);
   const runs = [];
   for (const stretch of stretches) {
+    const { startSeconds } = stretch.pieces[0];
     if (!copied) {
-      runs.push({ headerBytes: 0, deferredBytes: 0 });
+      runs.push({ startSeconds, headerBytes: 0, deferredBytes: 0 });
       continue;
     }
     // Where the run lies decides which of the container's common ranges its
@@ -2891,7 +2917,8 @@ function tailRunsOf({ state, facts, sourceState, duration, tailStart }) {
     // density over its media times.
     const split = splitOfRun(input, [...stretch.pieces, ...passedOver(stretch.pieces, state.track.tailSegments)], rangesOf);
     if (!split) return { ...NO_COPY_SPLIT, segmentIndex: stretch.pieces[0].index ?? segmentIndex };
-    runs.push({ headerBytes: split.headerBytes, deferredBytes: split.deferredBytes });
+    runs.push({ startSeconds, copiedUntilSeconds: stretch.pieces.at(-1).endSeconds, headerBytes: split.headerBytes,
+      deferredBytes: split.deferredBytes });
   }
   return { segmentIndex, live, runs };
 }

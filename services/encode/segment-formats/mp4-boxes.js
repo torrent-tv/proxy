@@ -385,32 +385,28 @@ export function producedThroughSeconds(coverage) {
 }
 
 /**
- * The media a piece holds on the timeline its served bytes declare, in exact
- * ticks. Given the session's init, every track moves by that init's position
- * ({@link readTrackEdits}), which is what the bytes the browser receives state;
- * without one, the piece's own presentation timeline is returned. A
+ * The media a piece holds on its own presentation timeline, in exact ticks.
+ * The served bytes keep that time ({@link rebaseSegmentDecodeTimes}) and the
+ * browser applies the shared init's edit to them, so that init adds nothing. A
  * multiplexed piece is playable only where every track holds media, so tracks
  * are intersected in the least common multiple of their timescales; an
  * intersected range keeps the smaller `frame`.
  *
  * @param {{ tracks: Array<{ id: number, timescale: bigint,
  *   ranges: Array<{ start: bigint, end: bigint, frame: bigint }> }> }} coverage
- * @param {Buffer | null} sessionInit
  * @returns {{ timescale: bigint | null, ranges: Array<{ start: bigint, end: bigint, frame: bigint }> }}
  */
-export function servedPresentationRanges(coverage, sessionInit) {
+export function servedPresentationRanges(coverage) {
   const tracks = coverage?.tracks ?? [];
   if (tracks.length === 0) {
     return { timescale: null, ranges: [] };
   }
-  const session = sessionInit?.length ? readTrackEdits(sessionInit) : new Map();
   const gcd = (left, right) => (right === 0n ? left : gcd(right, left % right));
   const common = tracks.reduce((scale, { timescale }) => scale / gcd(scale, timescale) * timescale, 1n);
-  const placed = tracks.map(({ id, timescale, ranges }) => {
-    const shift = -(session.get(id)?.offset ?? 0n);
+  const placed = tracks.map(({ timescale, ranges }) => {
     const factor = common / timescale;
     return ranges.map(({ start, end, frame }) => ({
-      start: (start + shift) * factor, end: (end + shift) * factor, frame: frame * factor
+      start: start * factor, end: end * factor, frame: frame * factor
     }));
   });
   const ranges = placed.slice(1).reduce((held, other) => held.flatMap((left) => other.map((right) => ({

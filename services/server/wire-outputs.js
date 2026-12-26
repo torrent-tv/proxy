@@ -56,6 +56,7 @@ import { OutputLifecycle } from "./OutputLifecycle.js";
 import { SegmentServing } from "./SegmentServing.js";
 import { audioStartSecondsFor } from "../viewer/audio-start.js";
 import { endsWithinPlayerSeekTolerance, forecastOpeningWork, forecastPlaybackContinuity, forecastRate, rateSummaryOf, RateTrend, SessionRate } from "../viewer/playback-readiness.js";
+import { trackClockOf } from "../viewer/track-clock.js";
 import { audioRenditionName } from "../media/audio-inventory.js";
 import { Renditions } from "../encode/Renditions.js";
 import { CushionReport, LOOKAHEAD_PAUSE_SECONDS } from "../encode/CushionReport.js";
@@ -649,7 +650,7 @@ export function wireOutputs({
     // component's forecast, which models the viewer's browser.
     playbackReadiness: { predict: forecastPlaybackContinuity, forecastMarks, forecastOpeningWork, forecastReportOf,
       forecastRate, rateSummaryOf, RateTrend, SessionRate, endsWithinPlayerSeekTolerance, subtitleTerm,
-      withSubtitleReadiness, completionSupportOf, eventLoopTurn },
+      withSubtitleReadiness, completionSupportOf, eventLoopTurn, trackClockOf },
     // Whether the subtitle a viewer chose has been read where they stand — the
     // source preparation's answer, set on these parts by the assembly.
     subtitleReadyFor: (viewer) => parts.subtitleReadyFor?.(viewer) ?? true,

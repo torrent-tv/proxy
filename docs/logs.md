@@ -442,6 +442,13 @@ The page's buffer capture, appends and request paths are read by that address; t
 screen, whose runs, readings and segments the forecast reads. A line with no `address=` is a viewer on the output it
 named.
 
+Each track of the `playback readiness` line has `clock: { playerOffsetSeconds, segment, placedEndSeconds, pageEndSeconds }`:
+the `timestampOffset` the page stated (null when it stated none), and the read piece and the page's buffered range of that
+track whose ends lie nearest to each other, in seconds on the page's clock. Two ends apart by the same amount in line after
+line mean that the proxy places the track on another clock than the page (42 ms for a picture with one reordered frame at 24
+fps was torrent-tv/meta#263); ends that differ once are a piece the page holds in part. The last three are null when the page
+holds nothing or no piece was read. The answer to the page has no `clock`.
+
 `viewing advice <session> consumer=<id>: requested <h>p urgent=<b>, cushion <s>s, verdict <v>` is written by
 `ViewerRequests` each time the proxy sends the page the `viewing-advice` message (`browser-proxy-contract.md`, "Viewing
 advice and session end"): after a judgement of the viewer's report that changed one of the four values, and once when the

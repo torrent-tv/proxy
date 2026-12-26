@@ -1327,6 +1327,8 @@ export class ViewerRequests {
     const tracks = [];
     // How each track's readings divide by scope, said in the readiness line.
     const readingsByScope = new Map();
+    // The offset the page stated for each track's clock, said in the readiness line.
+    const playerOffsets = new Map();
     // The observations the completion's support is made from, as their owners hold them.
     const encoderReadings = new Map();
     const sourceReadings = new Map();
@@ -1337,18 +1339,16 @@ export class ViewerRequests {
       readingsByScope.set(output.outputKey, trackRate?.readingsByScope ?? { summarized: 0, otherScope: 0, noScope: 0 });
       const trackRates = trackRate?.summary ?? null;
       const trackName = output === session ? "video" : "audio";
-      // The page states the offset its player applied to this track, and the
-      // init it applied it to is the session's. Until both are known, the
-      // pieces stay on their own presentation timeline: there is nothing yet
-      // to place them by.
-      const playerOffset = bufferCaptureValid ? viewerReading?.timestampOffsets?.[trackName] : null;
+      // A piece lies on the page's clock at its own presentation time plus the
+      // offset the page states for this track, or 0 while it states none: the
+      // browser applies the shared init's edit itself.
+      const statedOffset = bufferCaptureValid ? viewerReading?.timestampOffsets?.[trackName] : null;
+      const playerOffset = Number.isFinite(statedOffset) ? statedOffset : null;
+      playerOffsets.set(output.outputKey, playerOffset);
       const reportedPosition = bufferCaptureValid && Number.isFinite(viewerReading?.positionSeconds)
         ? viewerReading.positionSeconds : null;
-      const servedInit = Number.isFinite(playerOffset) ? this.#host.segmentStore.initOf(output.outputKey) : null;
-      const placedByPlayer = Boolean(servedInit?.length);
-      const sessionInit = placedByPlayer ? servedInit : null;
       const inventory = this.#host.segmentStore.sizesOf(output.outputKey);
-      const segments = this.#host.outputForecastGeometry.segmentsOf(output, sessionInit, inventory,
+      const segments = this.#host.outputForecastGeometry.segmentsOf(output, inventory,
         Number.isFinite(reportedPosition) ? reportedPosition : this.#host.viewerSecondsOn(session, consumerId, now));
       const forecastGeometry = this.#host.outputForecastGeometry.get(output);
       const sourceIds = [];
@@ -1447,7 +1447,7 @@ export class ViewerRequests {
       encoderReadings.set(output.outputKey, encoderCaptureValid ? trackRate?.readings ?? [] : []);
       tracks.push({
         id: output.outputKey,
-        clockOffsetSeconds: placedByPlayer ? playerOffset : 0,
+        clockOffsetSeconds: playerOffset ?? 0,
         clientRanges: bufferCaptureValid ? viewerReading?.bufferedRanges?.[output === session ? "video" : "audio"] ??
           viewerReading?.bufferedRanges?.media : null,
         // Browser-observed append and fragment-parse samples. The forecast
@@ -1753,15 +1753,16 @@ export class ViewerRequests {
         // The runs the schedule charged as other outputs' work: an output of a
         // forecast track here is a defect (torrent-tv/meta#257 round 3).
         background: input.resources?.processor?.background ?? null,
-        tracks: tracks.map(({ id, processedSeconds, readings, readingScope, segments, readySegmentIndices, appendService,
-          fragmentService }) => ({
+        tracks: tracks.map(({ id, processedSeconds, readings, readingScope, segments, clientRanges, readySegmentIndices,
+          appendService, fragmentService }) => ({
           id, processedSeconds, readings,
           // The scope the rate was summarized in, and how the readings divide by scope.
           readingScope: Array.isArray(readingScope?.outputs) ? [...readingScope.outputs].sort() : null,
           readingsByScope: readingsByScope.get(id) ?? { summarized: 0, otherScope: 0, noScope: 0 },
           appendService: browserServiceSummary(appendService),
           fragmentService: browserServiceSummary(fragmentService), segments: segments.length,
-          prepared: readySegmentIndices.length
+          prepared: readySegmentIndices.length,
+          clock: this.#host.playbackReadiness.trackClockOf({ segments, clientRanges, playerOffsetSeconds: playerOffsets.get(id) })
         }))
       })}`);
     }
@@ -2066,7 +2067,6 @@ export class ViewerRequests {
    * was part of what held the main thread for seconds (torrent-tv/meta#178).
    *
    * @param {object} output
-   * @param {Buffer | null} sessionInit
    * @param {Map<number, number>} inventory - Made pieces and their sizes.
    * @param {number} positionSeconds
    * @returns {object[]}

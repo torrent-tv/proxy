@@ -55,9 +55,8 @@ import { mpegtsFormat } from "./mpegts.js";
  * @property {(coverage: MediaCoverage) => number | null} [producedThroughSeconds]
  *   - How far a closed piece holds media on every track, in seconds of its own
  *   timeline, or null when a track holds none.
- * @property {(coverage: MediaCoverage, context: { initBytes: Buffer | null }) =>
- *   ServedRanges} [servedMediaRanges] - The same media on the timeline the
- *   served bytes declare.
+ * @property {(coverage: MediaCoverage) => ServedRanges} [servedMediaRanges] - The
+ *   same media on the presentation timeline; the page's offset places it.
  */
 
 /**

@@ -127,18 +127,25 @@ test("a decode gap between fragments is two ranges, for video as for audio", () 
   }
 });
 
-test("served ranges move every track by the session init's position, in ticks", () => {
+test("served ranges stay on the piece's own times whatever the session init states, in ticks", () => {
   const audioHeader = init(0, 0, "soun");
   const audio = readPresentationRanges(Buffer.concat([audioHeader, fragment(96000, 0)]));
   assert.equal(fmp4Format.servedMediaRanges(audio, { initBytes: audioHeader }).ranges[0].start, 96000n);
   const shared = fmp4Format.prepareSharedInit(init(83, 2000));
   const video = readPresentationRanges(Buffer.concat([init(83, 2000), fragment(0, 2000)]));
   // The piece's own edit puts its first frame at round(83 ms * 24000) = 1992
-  // ticks; the served bytes carry the composition delay the shared init's
-  // edit removes, which is what a page's timestampOffset then takes back.
+  // ticks; the browser applies the shared init's edit to the served bytes, so
+  // the page has that frame at the same time.
   assert.equal(video.tracks[0].ranges[0].start, 1992n);
-  assert.equal(fmp4Format.servedMediaRanges(video, { initBytes: shared }).ranges[0].start, 1992n + 2000n);
+  assert.equal(fmp4Format.servedMediaRanges(video, { initBytes: shared }).ranges[0].start, 1992n);
   assert.deepEqual(fmp4Format.servedMediaRanges(video, { initBytes: null }).ranges, video.tracks[0].ranges);
+});
+
+test("a piece's placed media is derived once, whatever init the reader states", () => {
+  const coverage = readPresentationRanges(Buffer.concat([init(83, 2000), fragment(0, 2000)]));
+  const shared = fmp4Format.prepareSharedInit(init(83, 2000));
+  assert.equal(fmp4Format.servedMediaRanges(coverage, { initBytes: shared }),
+    fmp4Format.servedMediaRanges(coverage, { initBytes: null }));
 });
 
 test("a viewer retains only finite per-track player clock offsets", () => {

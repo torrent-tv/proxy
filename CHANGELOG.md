@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.5
+
+### Patch Changes
+
+- The film no longer starts and then stops at a part just after its first two minutes that is still being made.
+
 ## 2.111.4
 
 ### Patch Changes

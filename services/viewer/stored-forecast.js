@@ -63,7 +63,7 @@ export const NOISE_RULES = [
   { leaf: "now", class: "progress", anchor: "the clock: the horizon of every rate; the stated wait covers it" },
   { leaf: "linkReadings", class: "progress", anchor: "the viewer's link samples: a measured rate, one new sample per request (playback-readiness.js:525)" },
   { leaf: "linkTransfers", class: "progress", anchor: "the viewer's media transfers, the price of the link: one more or a longer one with each report (playback-readiness.js:524)" },
-  { leaf: "sourceStorageBytes", class: "bound", anchor: "the proxy's room, read once and compared with the stock of the result (playback-readiness.js:1204-1213, `stockFitsRoom` called at :1211, defined at :3585); the kept result stores the stock and `stillTrue` compares the room with it again" },
+  { leaf: "sourceStorageBytes", class: "bound", anchor: "the proxy's room, read once and compared with the stock of the result (playback-readiness.js:1204-1213, `stockFitsRoom` called at :1211, defined at :3593); the kept result stores the stock and `stillTrue` compares the room with it again" },
   { leaf: "bufferLimitSeconds", class: "not-read", anchor: "not read by predict: named only in the JSDoc (playback-readiness.js:260)" },
   { leaf: "requestDemand.capture.revision", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:434)" },
   { leaf: "requestDemand.capture.startedAt", class: "not-read", anchor: "not read by predict: only `capture.epoch` is compared (request-demand.js:434)" },
@@ -84,7 +84,7 @@ export const NOISE_RULES = [
   { leaf: "sources[].downloadRateReadings", class: "progress", anchor: "the swarm's measured rate: a new reading on every request (playback-readiness.js:503)" },
   { leaf: "sources[].tailRateReadings", class: "progress", anchor: "the swarm's measured rate of the tail: a new reading on every request (playback-readiness.js:503)" },
   { leaf: "sources[].downloadRateSummaries", class: "not-read", anchor: "not read by predict: the rate is read from the readings (playback-readiness.js:503); the summaries are built beside them (ViewerRequests.js:1256) and only logged (ViewerRequests.js:1565-1571)" },
-  { leaf: "sources[].capture", class: "not-read", anchor: "not read by predict: `arrivalOfRanges` reads its validity (playback-readiness.js:3314) for the chosen subtitle's term, which every answer computes anew, a kept one included; predict reads only the page's demand capture (:544, :891); set at ViewerRequests.js:1407" },
+  { leaf: "sources[].capture", class: "not-read", anchor: "not read by predict: `arrivalOfRanges` reads its validity (playback-readiness.js:3322) for the chosen subtitle's term, which every answer computes anew, a kept one included; predict reads only the page's demand capture (:544, :891); set at ViewerRequests.js:1407" },
   { leaf: "sources[].downloadForecast.measuredAt", class: "progress", anchor: "when the planned bytes were counted: the queue of planned bytes the forecast carries on in time (playback-readiness.js:510)" },
   { leaf: "sources[].downloadForecast.plannedBytes", class: "progress", anchor: "the planned bytes still missing at `measuredAt`: the queue of planned bytes the forecast carries on in time (playback-readiness.js:510)" },
   { leaf: "sources[].downloadForecast.capture", class: "not-read", anchor: "not read by predict: no read of a forecast's `capture` in playback-readiness.js; set at ViewerRequests.js:1274" },
@@ -104,7 +104,7 @@ export const NOISE_RULES = [
   { leaf: "tracks[].processingRanges[].end", class: "progress", anchor: "the end of a range the encoder has processed: the forecast's own trajectory" },
   { leaf: "tracks[].readings", class: "progress", anchor: "the encoder's measured speed readings: a new reading with the run's progress" },
   { leaf: "tracks[].capture", class: "not-read", anchor: "not read by predict: the clock of the encoder's progress, set at ViewerRequests.js:1340; no read of a track's `capture` in playback-readiness.js" },
-  { leaf: "tracks[].geometry", class: "progress", anchor: "the forecast's own memo of the track's pieces, written by `predict` while it runs (playback-readiness.js:3084-3127)" },
+  { leaf: "tracks[].geometry", class: "progress", anchor: "the forecast's own memo of the track's pieces, written by `predict` while it runs (playback-readiness.js:3092-3135)" },
   { leaf: "tracks[].readySegmentIndices", class: "progress", anchor: "the pieces the encoder has made, in its order; compared append-only (`madeOf`) (playback-readiness.js:426, :434)" },
   { leaf: "tracks[].segmentSizesBytes", class: "progress", anchor: "the sizes of the pieces made; compared append-only (`madeOf`) (playback-readiness.js:602)" }
 ];

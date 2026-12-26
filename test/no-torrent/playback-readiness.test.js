@@ -4224,13 +4224,16 @@ test("a late piece that begins at the limit is waited for as media beyond it", (
   closeTo(predictPlaybackReadiness(input).delaySeconds, 1000 + 8 - 508);
 });
 
-test("the film's end that comes after a late piece before the limit is waited for as media beyond the limit", () => {
-  // The probe keeps the link for 700 s. The piece from 196 s, the last before the limit of 200 s, is made after 1500 s;
-  // the 101 from it on take 808 s and the 100 beyond the limit, with all ready, are in the page at 1500.
-  const input = asServed(withMissing(pageScene({ forwardLimitSeconds: 200, encoderSpeed: 4 / 1500 }), 0, [49]));
-  input.requestDemand.report.open = probe(350_000_000);
+test("a late piece before the limit and the film's end after it are each waited for by their own time", () => {
+  // The piece from 196 s, the last before the limit of 200 s, is made after 1500 s. The 101 from it on take 808 s and the
+  // 100 beyond the limit, with all ready, are in the page at 800, or at 1500 after a probe that keeps the link for 700 s.
+  const delays = [[], probe(350_000_000)].map(open => {
+    const input = asServed(withMissing(pageScene({ forwardLimitSeconds: 200, encoderSpeed: 4 / 1500 }), 0, [49]));
+    input.requestDemand.report.open = open;
+    return waitOf(predictPlaybackReadiness(input)).delaySeconds;
+  });
 
-  closeTo(predictPlaybackReadiness(input).delaySeconds, 1500 + 808 - 1500);
+  assert.deepEqual(delays, [1500 + 808 - 800, 1500 - 196]);
 });
 
 test("what is late in the near window beyond the limit is followed by the rest of the film", () => {
@@ -4637,13 +4640,13 @@ test("the source and the encoder late together: a piece read from two torrent pi
 });
 
 test("the source and the encoder late together: a page that states no limit waits for them too", () => {
-  // Piece 99 is made at 630 s, and 596 s of film are before the last of 600.
+  // Piece 99, at 396 s, is made at 630 s.
   const input = pageScene({ heldSeconds: 60, forwardLimitSeconds: null, encoderSpeed: 0.5, linkTransfers: pieceIn(1000) });
   input.requestDemand.report.streams.video = stream("FRAG_LOADING", 15, 0);
 
   const forecast = predictPlaybackReadiness(asServed(withMissing(withLateSource(input, [[40, 150]]), 0, piecesFrom(40, 99))));
 
-  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 34, kind: "production" });
+  assert.deepEqual(holds(forecast, ["kind"]), { delaySeconds: 234, kind: "production" });
 });
 
 test("the source and the encoder late together: inside a stretch only its ends are made after the late source", () => {
@@ -4749,3 +4752,193 @@ test("what a source holds is read once, however many of its pieces the rest of t
   assert.ok(short > 0, "the residence is read");
   assert.equal(long, short);
 });
+
+// A piece still to make just past the near window, before the limit (judge-a-stretch-at-its-end). The page holds 60 s and
+// states a limit of 120.042 s, so it asks for the piece at 120 s, the first of the rest of the film; 0.4 s of link a piece.
+const pastTheWindow = facts => pageScene({ heldSeconds: 60, forwardLimitSeconds: 120.042, linkTransfers: pieceIn(400), ...facts });
+const heldPast = (missing, facts) => predictPlaybackReadiness(asServed(withMissing(pastTheWindow(facts), 0, missing)));
+
+for (const [what, encoderSpeed, delaySeconds] of [
+  // Sixteen pieces of 8 s, and of 13.333.
+  ["half the film's speed", 0.5, 8],
+  ["0.3 of the film's speed", 0.3, 93.333]
+]) {
+  test(`a stretch made at ${what} is waited for until its last piece is due`, () => {
+    assert.deepEqual(holds(heldPast(piecesFrom(15, 30), { encoderSpeed }), ["kind", "stage", "segment"]),
+      { delaySeconds, kind: "production", stage: "tail", segment: 30 });
+  });
+}
+
+test("a piece alone to make is due when playback reaches its start", () => {
+  const forecast = heldPast([30], { encoderSpeed: 0.02 });
+
+  assert.deepEqual(holds(forecast, ["kind", "stage", "segment", "aheadSeconds"]),
+    { delaySeconds: 80, kind: "production", stage: "tail", segment: 30, aheadSeconds: 120 });
+  closeTo(forecast.holdingBy.atSeconds, 200);
+});
+
+test("a piece still to make is due as long after the first picture as the film between them", () => {
+  // The first picture is at 0.042 s, so the limit of 120 s reaches past the piece at 120.
+  const input = pastTheWindow({ encoderSpeed: 0.02, forwardLimitSeconds: 120 });
+  const [video] = input.tracks;
+  video.segments[0].mediaRanges = servedMs([42, 4000]);
+  video.clientRanges = [{ start: 0.042, end: 60 }];
+
+  assert.deepEqual(holds(predictPlaybackReadiness(asServed(withMissing(input, 0, [30]))), ["kind"]),
+    { delaySeconds: 80.042, kind: "production" });
+});
+
+test("a stretch that ends far past the near window is due at its own last piece", () => {
+  // Piece 77, at 308 s, is the 66th to make, at 388.235 s. The source of piece 44 is here before the encoder comes to it.
+  // Named is piece 30, the first after the near window that is not made: the live run is found by it.
+  const input = withLateSource(pageScene({ durationSeconds: 800, heldSeconds: 12, forwardLimitSeconds: 600,
+    encoderSpeed: 0.68, linkTransfers: pieceIn(1000) }), [[44, 159]]);
+
+  const forecast = predictPlaybackReadiness(asServed(withMissing(input, 0, piecesFrom(12, 77))));
+
+  assert.deepEqual(holds(forecast, ["kind", "segment"]), { delaySeconds: 80.235, kind: "production", segment: 30 });
+});
+
+test("a later stretch that holds the start is named by the first piece of the first one", () => {
+  // 200 s a piece: piece 40, at 160 s, is made at 200 and piece 61, at 244 s, at 600.
+  const forecast = heldPast([40, 60, 61], { durationSeconds: 800, forwardLimitSeconds: 600, encoderSpeed: 0.02 });
+
+  assert.deepEqual(holds(forecast, ["kind", "stage", "segment"]),
+    { delaySeconds: 356, kind: "production", stage: "tail", segment: 40 });
+});
+
+test("a stretch that begins beyond the limit is waited for with its last piece's time on the link", () => {
+  // Piece 40, at 160 s, is the tenth of 80 s.
+  assert.deepEqual(holds(heldPast(piecesFrom(31, 40), { encoderSpeed: 0.05 }), ["segment"]), { delaySeconds: 640.4, segment: 31 });
+});
+
+test("a later stretch beyond the limit that needs more is the one waited for", () => {
+  // Piece 61, at 244 s, is the third of 200 s.
+  assert.equal(waitOf(heldPast([30, 60, 61], { encoderSpeed: 0.02 })).delaySeconds, 356.4);
+});
+
+test("a piece that begins at the limit is waited for as media beyond it", () => {
+  assert.equal(waitOf(heldPast([30], { encoderSpeed: 0.02, forwardLimitSeconds: 120 })).delaySeconds, 80.4);
+});
+
+test("the film's last piece is due at the film's end less the reserve", () => {
+  // A film of 126 s and a last piece of 6: made in 300 s, 0.6 s on the link, and due at 122, the reserve of 4 s before
+  // the end.
+  const input = pastTheWindow({ durationSeconds: 124, encoderSpeed: 0.02 });
+  input.durationSeconds = 126;
+  input.tracks[0].segments[30].endSeconds = 126;
+
+  assert.equal(waitOf(predictPlaybackReadiness(asServed(withMissing(input, 0, [30])))).delaySeconds, 178.6);
+});
+
+/** The scene with a soundtrack held for so long and the piece at 120 s to make in these tracks, 200 s each. */
+const soundPast = (soundHeld, trackIndices) => predictPlaybackReadiness(asServed(trackIndices.reduce((input, trackIndex) =>
+  withMissing(input, trackIndex, [30]), withSoundtrack(pastTheWindow({ encoderSpeed: 0.02 }), soundHeld))));
+
+test("the soundtrack's piece still to make is due when playback reaches it", () => {
+  assert.deepEqual(holds(soundPast(60, [1]), ["kind", "track"]), { delaySeconds: 80, kind: "production", track: "audio" });
+});
+
+test("a piece still to make that the page holds is not waited for", () => {
+  assert.equal(waitOf(soundPast(124, [1])).delaySeconds, 0);
+});
+
+test("the pieces of both tracks still to make are due together", () => {
+  assert.deepEqual(holds(soundPast(60, [0, 1]), ["kind"]), { delaySeconds: 80, kind: "production" });
+});
+
+/** The wait when only the soundtrack's piece at 120 s is to make and the page holds these ranges of the soundtrack. */
+const soundHeldIn = ranges => {
+  const input = withMissing(withSoundtrack(pastTheWindow({ encoderSpeed: 0.02 }), 60), 1, [30]);
+  input.tracks[1].clientRanges = ranges;
+  return waitOf(predictPlaybackReadiness(asServed(input))).delaySeconds;
+};
+
+test("a piece still to make that the page holds only in part is waited for", () => {
+  assert.equal(soundHeldIn([{ start: 0, end: 122 }]), 80);
+});
+
+test("a piece still to make that the page holds up to the error of its report is not waited for", () => {
+  assert.equal(soundHeldIn([{ start: 0, end: 123.999997 }]), 0);
+});
+
+test("media the page holds beyond a gap does not hold a piece before the gap's end", () => {
+  assert.equal(soundHeldIn([{ start: 0, end: 60 }, { start: 128, end: 140 }]), 80);
+});
+
+test("a piece that begins at the limit is waited for by the link's time where a probe holds the link", () => {
+  // Made in 1,000 s and 0.4 s on the link; with all ready it is in the page once the probe's 400 s are over.
+  const input = pastTheWindow({ encoderSpeed: 0.004, forwardLimitSeconds: 120 });
+  input.requestDemand.report.open = probe(4_000_000_000);
+
+  assert.equal(waitOf(predictPlaybackReadiness(asServed(withMissing(input, 0, [30])))).delaySeconds, 600);
+});
+
+test("a piece due for a late source says so", () => {
+  const input = withLateSource(pageScene({ durationSeconds: 800, heldSeconds: 12, forwardLimitSeconds: 600,
+    encoderSpeed: 0.68, linkTransfers: pieceIn(1000) }), [[44, 159]]);
+
+  const forecast = predictPlaybackReadiness(asServed(withMissing(input, 0, piecesFrom(12, 77))));
+
+  assert.deepEqual(holds(forecast, ["requiresSource", "sourceArrivalSeconds"]),
+    { delaySeconds: 80.235, requiresSource: true, sourceArrivalSeconds: 159 });
+});
+
+test("a piece due when playback reaches it and before the film's end alike is named at its own start", () => {
+  // Two last pieces of 2 s: the one at 120 is due at the film's end less the reserve of 4 s as well.
+  const input = pastTheWindow({ durationSeconds: 124, encoderSpeed: 0.002, forwardLimitSeconds: null });
+  input.requestDemand.report.streams.video = stream("FRAG_LOADING", 15, 0);
+  const { segments } = input.tracks[0];
+  segments[30].endSeconds = 122;
+  segments.push({ ...segments[30], index: 31, startSeconds: 122, endSeconds: 124 });
+  input.tracks[0].readySegmentIndices.push(31);
+  input.tracks[0].segmentSizesBytes.set(31, 4_000_000);
+
+  const forecast = predictPlaybackReadiness(asServed(withMissing(input, 0, [30])));
+
+  assert.equal(forecast.holdingBy.aheadSeconds, 120);
+});
+
+/**
+ * A drawn scene in which one track has a stretch to make that ends with the piece at 120 s, which the page asks for before
+ * playback advances, and in half a second stretch beyond the limit. Each track is held for 1 to 29 pieces.
+ */
+function drawnPastTheWindow(random) {
+  const between = (least, most) => least + random() * (most - least);
+  const whole = (least, most) => Math.floor(between(least, most + 1));
+  const limitSeconds = whole(120_033, 120_084) / 1000;
+  const pieces = whole(50, 149);
+  const linkMs = whole(400, 2000);
+  const held = Array.from({ length: whole(1, 2) }, () => whole(1, 29));
+  const lateTrack = whole(0, held.length - 1);
+  const encoderSpeed = between(0.05, 0.65);
+  const missing = piecesFrom(Math.max(held[lateTrack], 30 - whole(0, 15)), 30);
+  const kinds = { late: lateTrack === 0 ? "picture" : "sound", tracks: held.length, stretches: whole(1, 2) };
+  if (kinds.stretches === 2) {
+    const first = whole(32, 41);
+    missing.push(...piecesFrom(first, first + whole(0, 5)));
+  }
+  let input = pageScene({ durationSeconds: pieces * 4, heldSeconds: Math.min(...held) * 4, forwardLimitSeconds: limitSeconds,
+    encoderSpeed, linkTransfers: pieceIn(linkMs) });
+  if (held.length === 2) input = withSoundtrack(input, 0);
+  input.tracks.forEach((track, index) => { track.clientRanges = [{ start: 0, end: held[index] * 4 }]; });
+  const linkSeconds = [linkMs / 1000, linkMs / 10_000].slice(0, held.length);
+  const madeAt = piece => (missing.indexOf(piece) + 1) * 4 / encoderSpeed;
+  const tracks = held.map((count, index) => piecesFrom(count, pieces - 1).map(piece => ({ distance: piece * 4,
+    linkSeconds: linkSeconds[index], readyAt: index === lateTrack ? madeAt(piece) : 0 })));
+  const stopsAt = waitSeconds => stopSecondsOf({ waitSeconds, limitSeconds, tracks });
+  // A start at the moment the piece is due stops for just its time on the link: a microsecond for the rounding of the sums.
+  const pieceSeconds = linkSeconds.reduce((sum, seconds) => sum + seconds, 1e-6);
+  const leastStops = stopsAt(madeAt(missing.at(-1)));
+  kinds.atOnce = stopsAt(0) > leastStops + pieceSeconds ? "stops" : "plays";
+  return { kinds, input: asServed(withMissing(input, lateTrack, missing)), stopsAt, pieceSeconds, leastStops };
+}
+
+test("over drawn scenes of a stretch that ends just past the near window the film stops no longer than it must",
+  () => {
+    const random = seeded(PAGE_SEED);
+    const scenes = Array.from({ length: PAGE_SCENES }, () => drawnPastTheWindow(random));
+
+    assertDrawn(scenes, ["late picture", "late sound", "tracks 1", "tracks 2", "stretches 1", "stretches 2", "atOnce stops"]);
+    assertStopsLeast(scenes);
+  });

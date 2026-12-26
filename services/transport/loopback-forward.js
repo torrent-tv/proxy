@@ -9,6 +9,8 @@
  * checked before any connection is opened.
  */
 
+import diagnosticsChannel from "node:diagnostics_channel";
+
 import { Agent } from "undici";
 
 /** Max size of a forwarded request body, in bytes (32 MiB). */
@@ -24,6 +26,24 @@ const PATH_ALLOWLIST_RE = /^(?:\/api\/|\/stream(?:$|\?)|\/?transcode\/|\/health(
 // a held segment request waits for ffmpeg as long as the route says, so undici
 // must not cut it off with its default 300 s header or body timeout.
 const loopbackDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
+/**
+ * The calls in flight that asked what their connection had carried, by request id.
+ *
+ * @type {Map<string, (bytesBefore: number) => void>}
+ */
+const callsInFlight = new Map();
+
+// `fetch` does not say which socket a call used; undici publishes it as it sends
+// the headers, before any byte of this call's answer is read from it.
+diagnosticsChannel.subscribe("undici:client:sendHeaders", ({ headers, socket }) => {
+  const requestId = /\r\nx-ttv-forwarded-request-id: ([^\r\n]*)\r\n/.exec(headers)?.[1];
+  try {
+    callsInFlight.get(requestId)?.(socket.bytesRead);
+  } catch {
+    // A throw here would be rethrown by the channel as an uncaught error; the call goes on.
+  }
+});
 
 /**
  * True when `path` is an absolute, traversal-free path on a browser route.
@@ -61,23 +81,30 @@ export class LoopbackRefusal extends Error {
  * @param {Record<string, string>} [request.headers]
  * @param {string | Buffer | null} [request.body]
  * @param {AbortSignal} request.signal
+ * @param {(bytesBefore: number) => void} [request.onConnection] told the bytes the
+ *   call's connection had carried before its answer
  * @returns {Promise<Response>}        the undici fetch Response, unread
  */
-export async function forwardToLoopback({ port, requestId, method, path, query, headers, body, signal }) {
+export async function forwardToLoopback({ port, requestId, method, path, query, headers, body, signal, onConnection }) {
   if (!isValidRequestPath(path)) throw new LoopbackRefusal("Invalid request path.");
   if (body != null && Buffer.byteLength(body) > MAX_REQUEST_BODY_BYTES) {
     throw new LoopbackRefusal("Request body too large.");
   }
-  return fetch(`http://127.0.0.1:${port}${path}${query ? `?${query}` : ""}`, {
-    method,
-    headers: {
-      ...(headers ?? {}),
-      host: `127.0.0.1:${port}`,
-      "x-ttv-forwarded-request-id": requestId
-    },
-    body: body != null ? body : undefined,
-    redirect: "manual",
-    dispatcher: loopbackDispatcher,
-    signal
-  });
+  if (onConnection) callsInFlight.set(requestId, onConnection);
+  try {
+    return await fetch(`http://127.0.0.1:${port}${path}${query ? `?${query}` : ""}`, {
+      method,
+      headers: {
+        ...(headers ?? {}),
+        host: `127.0.0.1:${port}`,
+        "x-ttv-forwarded-request-id": requestId
+      },
+      body: body != null ? body : undefined,
+      redirect: "manual",
+      dispatcher: loopbackDispatcher,
+      signal
+    });
+  } finally {
+    if (callsInFlight.get(requestId) === onConnection) callsInFlight.delete(requestId);
+  }
 }

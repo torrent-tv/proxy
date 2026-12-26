@@ -60,6 +60,7 @@ import { STATUS_CODES } from "node:http";
 
 import { createDropLog, read, sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
+import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
 import {
   forwardToLoopback,
@@ -78,6 +79,8 @@ import {
  *   This proxy's id, the sender of every event it writes.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
+ * @property {ReturnType<typeof createThreadTime>} [threadTime]
+ *   Readings of this thread, for the parts of the `[net-debug] sent` line.
  * @property {{ maybeCapture: (trigger: {
  *   sessionId: string, tag: string, captureId: string, label: string,
  *   remote: { address: string, port: number } | null,
@@ -708,6 +711,7 @@ export function createDataChannelHandler({
   proxyPort,
   proxyId,
   logger,
+  threadTime = createThreadTime(),
   getTransportSnapshot,
   // Who wants pushed subtitle cues for a file, BY NAME. A plain function
   // returning opaque ids: this layer never learns what a viewer is, and the
@@ -1292,6 +1296,8 @@ export function createDataChannelHandler({
       logger?.info(`[forecast-http] stage=local-fetch-start requestId=${logId} ` +
         `atMs=${fetchStartedAtMonotonic.toFixed(3)}`);
     }
+    /** Bytes the local connection had carried before this answer; null when not told. */
+    let connBytes = null;
     try {
       response = await forwardToLoopback({
         port: proxyPort,
@@ -1301,7 +1307,8 @@ export function createDataChannelHandler({
         query,
         headers: forwardedHeaders,
         body,
-        signal
+        signal,
+        onConnection: (bytesBefore) => { connBytes = bytesBefore; }
       });
     } catch (fetchError) {
       reportFailure(fetchError);
@@ -1349,16 +1356,17 @@ export function createDataChannelHandler({
       // Without this split a slow transfer is indistinguishable between "the
       // source is slow", "the channel is slow" and "the event loop is blocked",
       // which is exactly the argument a field seek left unresolved.
-      let readMs = 0;
+      const reads = createReadParts();
+      let drainTurns = 0;
       let sendMs2 = 0;
       let drainMs = 0;
       const body = bodySender((bytes) => sendChunk(channel, requestId, bytes, false), sendChunkBytes);
       while (true) {
         if (signal.aborted) return;
-        const readStartedAt = performance.now();
+        const beforeRead = threadTime.read();
         const { done, value } = await reader.read();
         if (signal.aborted) return;
-        readMs += performance.now() - readStartedAt;
+        reads.add(beforeRead, threadTime.read());
         if (done) {
           chunks += body.flush();
           sendChunk(channel, requestId, null, true);
@@ -1377,8 +1385,9 @@ export function createDataChannelHandler({
               `maxBuffered=${maxBuffered} bufferedAtEnd=${bufferedNow} ` +
               // Where the time went: reading the body from the local route,
               // handing chunks to the channel, or waiting for its queue.
-              `readMs=${readMs.toFixed(0)} chanMs=${sendMs2.toFixed(0)} drainMs=${drainMs.toFixed(0)} ` +
-              `rate=${mbps.toFixed(1)}Mbps`
+              `readMs=${reads.wallMs.toFixed(0)} chanMs=${sendMs2.toFixed(0)} drainMs=${drainMs.toFixed(0)} ` +
+              `rate=${mbps.toFixed(1)}Mbps ` +
+              `read=${reads.text()} drainTurns=${drainTurns} connBytes=${connBytes ?? "n/a"}`
           );
           break;
         }
@@ -1395,7 +1404,9 @@ export function createDataChannelHandler({
         // buffer is large — wait for it to drain. Prevents the SCTP send buffer
         // from ballooning, which stalls throughput.
         const drainStepAt = performance.now();
+        const turnsBeforeDrain = threadTime.turns();
         await waitForBufferDrain(channel, signal);
+        drainTurns += threadTime.turns() - turnsBeforeDrain;
         drainMs += performance.now() - drainStepAt;
       }
     } catch (error) {

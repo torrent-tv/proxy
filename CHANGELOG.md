@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.9
+
+### Patch Changes
+
+- The proxy log now shows why reading a finished piece of video takes long on a busy computer.
+
 ## 2.111.8
 
 ### Patch Changes

@@ -211,8 +211,11 @@ shortest run of consecutive intervals in which every service the completion
 rests on finished at least one matching observation; windows SHALL be taken
 from the newest report backwards and SHALL share no interval. An observation
 matches when it is of the same operation, resource, unit and scope: an
-encoder's reading SHALL be of the track's current running set, a link reading
-of the current page clock. Reports of another page clock epoch SHALL NOT share
+encoder's reading SHALL be of the track's current running set, and one of the
+link SHALL be a finished media transfer of the current page clock, by the moment
+its last byte came, or, while the viewer has no finished media transfer, a link
+sample of that clock. A transfer still open SHALL NOT be an observation. The
+scenario of a window SHALL price the link from the window's own transfers. Reports of another page clock epoch SHALL NOT share
 a window.
 
 #### Scenario: Two windows of two reports each
@@ -237,6 +240,14 @@ a window.
 - **GIVEN** reports of one page clock epoch followed by one of another
 - **WHEN** the newest is noted
 - **THEN** the earlier ones are let go and no window spans both
+
+#### Scenario: Each window has its own transfers
+- **GIVEN** two joint windows, a media transfer of 1,000,000 bytes that took 1 s
+  finished in the older and one that took 0.1 s in the newer, and a transfer
+  still open
+- **WHEN** the scenarios are made
+- **THEN** each has the one transfer of its window in `linkTransfers`, and the open
+  one is in neither
 
 ### Requirement: The first required fragments' completion is enumerated over the joint windows
 

@@ -389,3 +389,63 @@ test("a gated transfer's own eligibility is among the choices it is decided by",
   ]);
   assert.deepEqual(decided(byId), { video: 0, gated: 7 });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The jobs of the link share one replay of its transfers (torrent-tv/meta#263)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The link of 40 bytes in 2 s and then 10 bytes in 0.1 s, as the time `bytes` take from its newest moment back, and a
+ * `finish` that records the bits and the bits served before them.
+ */
+function replayedLink() {
+  const calls = [];
+  const secondsOf = bytes => bytes <= 10 ? bytes / 100 : 0.1 + (bytes - 10) / 20;
+  return { calls, finish: (bits, startAt, before = 0) => {
+    calls.push([bits, before]);
+    return startAt + secondsOf((before + bits) / 8) - secondsOf(before / 8);
+  } };
+}
+
+test("cutting the work into pieces does not make it faster: each job takes its bytes after those served before it",
+  async () => {
+    const link = replayedLink();
+
+    const { transfers, servedBits } = (await loadScheduleLink())([
+      job("first", { stream: "video", order: 0 }), job("second", { stream: "audio", order: 1 })], link);
+
+    const byId = Object.fromEntries(transfers.map(transfer => [transfer.id, transfer]));
+    assert.ok(Math.abs(delivered(byId, "first") - 0.1) < 1e-9, `${delivered(byId, "first")}`);
+    assert.ok(Math.abs(delivered(byId, "second") - 0.6) < 1e-9, `${delivered(byId, "second")}`);
+    assert.equal(servedBits, 160);
+  });
+
+test("the bits served are counted in the order the link serves the jobs, a transfer already done adding none",
+  async () => {
+    const link = replayedLink();
+
+    const { servedBits } = (await loadScheduleLink())([
+      job("later", { stream: null, order: 0, sizeBits: 240, release: { kind: "gated" } }),
+      job("held", { stream: null, order: 1, sizeBits: 0 }),
+      job("second", { stream: null, order: 3, sizeBits: 160, readyAt: 5 }),
+      job("first", { stream: null, order: 2 })
+    ], link);
+
+    assert.deepEqual(link.calls, [[80, 0], [160, 80], [240, 240]]);
+    assert.equal(servedBits, 480);
+  });
+
+test("a schedule with no job has served no bits", async () => {
+  assert.equal((await loadScheduleLink())([], replayedLink()).servedBits, 0);
+});
+
+test("two jobs on the replay of the link's transfers are delivered at 0.1 and 0.6 s", async () => {
+  const { replayCurve } = await import("../../services/viewer/link-transfers.js");
+  const link = replayCurve([{ startedAt: 0, endedAt: 2000, bytes: 40, open: false },
+    { startedAt: 2000, endedAt: 2100, bytes: 10, open: false }]);
+
+  const { transfers } = (await loadScheduleLink())([
+    job("first", { stream: "video", order: 0 }), job("second", { stream: "audio", order: 1 })], link);
+
+  assert.deepEqual(transfers.map(({ deliveryAt }) => Math.round(deliveryAt * 1e6) / 1e6), [0.1, 0.6]);
+});

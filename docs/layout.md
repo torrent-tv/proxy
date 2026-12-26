@@ -166,7 +166,8 @@ together) from the samples the page reports; it is pure and owned by the
 forecast.
 `request-demand.js` reads the page's reported requests (`Viewer` keeps what it validates) into the jobs the
 forecast puts on that link, or says why it cannot (pure); `forecastReportOf` takes the page's own `other` requests out of the report first, so the forecast and the kept result's marks read the same requests. `link-schedule.js` serves the viewer's transfers on the one link that carries
-them (pure; the forecast hands it the jobs and the link's service curve).
+them (pure; the forecast hands it the jobs and the link's service curve). `link-transfers.js` keeps a viewer's media
+transfers from the page's reports (one per `Viewer`) and makes that curve of them (pure).
 `completion-support.js` enumerates, over the joint windows the page's reports cut in the observations of the
 proxy and the page, the support of the first required fragments' completion (pure; `ViewerRequests` is handed it
 with the forecast and the turn of the event loop before each scenario).

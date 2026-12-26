@@ -423,6 +423,18 @@ a source entry does count them, being every piece the thread listed.
 No field means no such range, or a refused forecast, which states no `delaySeconds`. The page's answer does not
 have it (torrent-tv/meta#263).
 
+The line carries `linkReplay`, what the viewer's link was priced from: `{ transfers, open, heldBytes, busySeconds,
+scheduledBytes, scheduledSeconds }`. `transfers` are the viewer's media transfers read, `open` those of them not finished;
+`heldBytes` came in the `busySeconds` during which at least one was on the link; the transfers the schedule put on the link
+are `scheduledBytes` and were priced at `scheduledSeconds`. Null means no media transfer is known and `link`, the
+newest sample, was the price. No field means the forecast ended before that: a refusal that states no `delaySeconds`, or
+`client-buffer-covers-end`. The page's answer does not have it.
+
+The line carries `pageFull: { atSeconds, linkDelaySeconds }` when the page's forward limit made a delay smaller: the page
+holds all it asks for before playback after `atSeconds` (the media of both tracks before the limit, without the pieces beyond it of the track that is ahead), and `linkDelaySeconds` is the largest delay made smaller,
+as it was before: for the link, the encoder or the source of the media beyond the limit. No field means no delay was made smaller, or a refusal that states no `delaySeconds`.
+The page's answer does not have it.
+
 `playback readiness` and `readiness parts` carry `address=<id>` after `consumer=<id>` when the output the progress
 request named (the address the page asks by) is not the output on screen: a quality move (a preset or limit move, a
 height step) leaves the page on the picture's address while the viewer watches the move's target (torrent-tv/meta#247).

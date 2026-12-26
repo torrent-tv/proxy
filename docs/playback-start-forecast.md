@@ -94,7 +94,7 @@ unfinished source file it estimates remaining bytes from file length, duration
 and the fraction not already held or mapped. It estimates unfinished output
 work from each track's remaining duration, made on the processor the tracks
 share (see "Shared resources" below), and
-delivery from output size per media second and measured link rate. Shared
+delivery from output size per media second, priced by the link's last transfers (below). Shared
 source files and the client link are charged once. The suffix work scales with
 the number of sources and tracks rather than the number of segments.
 
@@ -123,13 +123,37 @@ are delivered, so a fragment waits while the page processes the other track's.
 hls.js asks for a stream's next fragment only after the previous one is
 buffered, so a track's next transfer starts when that processing ends, while
 the link serves the other track. In the suffix a measured track finishes no
-earlier than its own bits at the full link rate plus its own processing, and
+earlier than its own bits alone on the link plus its own processing, and
 the page finishes no earlier than the later of the near window's processing
 and the start of the suffix's delivery, plus the processing of every track's suffix.
 A track with no usable fragment of its own is charged nothing, does not wait
 for the page and is named `browser-processing-unmeasured`; the result's
 `browserProcessing` states each track's own sample count and the page's rate, or
 that reason.
+
+The link's price is a replay of its own last transfers (`services/viewer/link-transfers.js`,
+torrent-tv/meta#263): S bytes will take as long as the last S bytes took. Each viewer's media
+transfers are kept from every page report: the finished ones from the fragment samples, first
+byte to last, and those still open by the bytes that came between two reports. The replay goes
+back over the time at least one of them was on the link, so transfers side by side share
+one stretch of time, and past the kept bytes it goes on at their overall rate. All jobs of the
+link and then the rest of the film are one run of bytes in it, so cutting the same bytes into more
+pieces changes nothing. The newest link sample is the price only until the first media transfer is
+known: read alone, a small fast piece of sound hides the large slow piece of the picture before
+it. The rule reads the past: a host that becomes loaded after the last transfer is not foreseen.
+`linkReplay` of the readiness line says what was read (`docs/logs.md`).
+
+A wait counts only while it still helps. hls.js asks for no fragment at or beyond the position plus its forward
+limit until playback advances, so after a wait of w seconds it asks for a piece d seconds ahead at w + d - limit. Until the
+page is full a wait lets it fill, and until late media beyond the limit is ready a wait lets that media come. Past that point
+playback and requests move together, and the same stops only come later. The forecast therefore compares two times for
+a piece beyond the limit: when it is in the page as forecast, and when it would be there, counted from the start of playback,
+with the page full and everything made. The delay is the first less the larger of the second and the media before
+the piece. Each stream stops at the limit by itself, so the page is full once the media of both tracks before the limit is in it;
+the pieces beyond it of the track that is ahead are not part of that moment. For a full page with all made the delay is 0. For a page that fills it is at most the time until it is full. If the link is slower than the
+film, the film can stop later, and a longer wait makes those stops no shorter (torrent-tv/meta#263, `pageFull` of the
+readiness line). In the rest of the film the encoder goes in film order, so what follows a piece whose source is late is made after that
+source is here.
 
 The viewer's link is one machine with release dates and precedence
 (`services/viewer/link-schedule.js`): whenever it is free it serves the job
@@ -166,7 +190,7 @@ page holds says of it, and the fragments of that stream below it are on the page
 the stream asks in order and holds one request. They are no job, and their served
 ranges join what the page holds, so no hole stands where the page's range ends
 short of a passed fragment's served end (a piece ending within the player's seek
-tolerance of the position is still priced, as hls.js asks for it). A
+tolerance of the position is not joined). A
 passed fragment still ahead of the position joins only when a range the page reported
 overlaps its served range; the first one the page holds none of contradicts the loader
 and the forecast is unavailable (`request-release-unavailable`, detail
@@ -196,7 +220,9 @@ delivered: released at 0, no link work, class `completed`; with another `sn` it 
 one in `WAITING_LEVEL`: an open playlist request of that track of known size is its dependency, else
 `playlist-release-unavailable`. When nothing at the position is held, that is the
 fragment containing the position, not one ending at or before it: hls.js 1.7.5 skips a fragment ending within its seek
-tolerance of the position, which the schedule still prices. A piece past the
+tolerance of the position. The schedule prices that one only while the page holds nothing at the position, as its served
+media can reach past its nominal end, or while the page names it as the one it loads: with media held from the position on,
+hls.js looks for its next fragment at the end of that media. A piece past the
 near window has no served ranges placed and is read by its nominal bounds
 shifted by the page's clock, in seconds; its seek tolerance is measured from its
 nominal end. Requests released together are served in the order the page released
@@ -328,6 +354,9 @@ resource, and when a stage ends (a piece is made, a copy is done, memory comes
 back) the shares are worked out again, so a track that ends hands its part of
 the machine to the one still encoding. Stages on different resources overlap:
 a piece is encoded while another run's input is copied.
+
+The tail's encoder work is that of its pieces not made. A live run's progress takes off only what it did of
+those pieces: the made ones are already left out.
 
 Every run of a track's output is that track's work. Each live run that makes
 a piece of the near window is a chain of its own, beside the track's main
@@ -517,7 +546,7 @@ the services that are left (`firstRequiredServices`):
 
 | Service | Resource | Named when | Observation |
 |---|---|---|---|
-| `delivery` | `link` | a transfer with bits to send starts before the entry | the link readings of the page's current clock |
+| `delivery` | `link` | a transfer with bits to send starts before the entry | the finished media transfers of the page's current clock; its link samples until there is one |
 | `page-processing` of a track | `page` | a fragment of the track, of the near window or the tail, is that fragment or ahead of it in the queue | the fragments the processing rate would use |
 | `encoding` of a track | `processor` | an interval that begins before the last choice serves the track at its measured rate | the readings of the newest running set |
 | `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the last choice serves the track at its price | none |
@@ -613,7 +642,8 @@ capture time.
 | Input family | Owner and units | Capture interval and epoch | Action, generation and revision | Validity and unknown reason |
 |---|---|---|---|---|
 | Source | Torrent worker; byte ranges, arrival times in milliseconds on the proxy host and the bytes still missing of planned pieces | `sourceCapture.startedAt..completedAt` bounds file stats; `downloadForecast.capture.startedAt..completedAt` separately bounds arrival-range calculation. Rate histories retain each reading or their aggregate capture interval. All use the worker thread's `performance.timeOrigin` | The proxy adds the active wait action and viewer generation; worker revision advances for each snapshot | Valid only when the owner returns complete ordered intervals and current source facts. No source handle, failed stats, unavailable arrival forecast, old epoch or malformed interval stays unknown with a reason. |
-| Link | Browser; raw delivery rate in Mbit/s, converted to byte/s for the forecast | `linkSampleStartedAtBrowser..linkSampleCompletedAtBrowser` bounds the transfer that produced the rate; the browser's `performance.timeOrigin` is `clockEpoch` | Link sample action and generation are retained when the transfer belongs to an active session; its revision advances only for a new transfer. The report separately carries its own reporter epoch, generation and increasing revision | Valid only when rate, sample interval, age and clock epoch agree. No transfer remains unknown; a newer invalid marked sample clears the prior forecast sample. |
+| Link, media transfers: the forecast's price of the link | Browser; bytes, first and last byte in milliseconds | Each finished transfer from its fragment sample, each open one between two reports, on the page's clock (`captureClockEpoch`) | Kept per viewer from every accepted report; a new page clock clears them, a new reporter epoch clears the open ones | Used when the first byte is known and earlier than the last. With none, the link sample below is the price. |
+| Link sample | Browser; raw delivery rate in Mbit/s, converted to byte/s; the forecast's price only until a media transfer is known | `linkSampleStartedAtBrowser..linkSampleCompletedAtBrowser` bounds the transfer that produced the rate; the browser's `performance.timeOrigin` is `clockEpoch` | Link sample action and generation are retained when the transfer belongs to an active session; its revision advances only for a new transfer. The report separately carries its own reporter epoch, generation and increasing revision | Valid only when rate, sample interval, age and clock epoch agree. No transfer remains unknown; a newer invalid marked sample clears the prior forecast sample. |
 | Encoder | Proxy encoder owner; media seconds per active second and processed media seconds | A measured speed reading carries its own monotonic capture interval; proxy process `performance.timeOrigin` is the epoch. Run progress carries its monotonic update point. A projected speed has no capture interval or epoch. | The proxy attaches `waitId`, viewer generation and the ordered measured-rate revision. A projection records its source (`stored-encode-prediction` or `current-cost-projection`) without inventing a revision. | Measured samples are valid only with complete ordered intervals in one epoch. A prediction may still seed the numeric rate trend, but its capture is `unknown` with reason `projected-encoder-speed-has-no-capture`; it contributes no age. Missing owner marks, reordered samples or mixed epochs remain unknown. |
 | Browser buffer | Browser; seconds and media-time ranges | `captureStartedAtBrowser..captureCompletedAtBrowser` bounds the report's viewer and buffer reads; the browser page's `performance.timeOrigin` is the epoch | Browser reporter epoch, session id, seek generation and increasing report revision accompany the snapshot | Valid only for the address the page asks by (the output the progress request named, which a quality move leaves on the picture) and the current generation. Missing/invalid capture, an older/duplicate report, a seek-replaced generation or a cancelled output cannot supply fresh ranges. |
 
@@ -690,8 +720,8 @@ does. Every other leaf is NOISE, in one of four classes: not read by
 request, the buffer limit, the count `cut.closed` of closed requests the page left out, which only words the
 detail of an answer that is never kept); a clock age of an event the marks identify (the age of the
 page's report, of an open request, of the loader's fragment, of a service sample); and a
-progress or rate the forecast carries forward in its stated wait (the clock, the link and
-source rate readings, the encoder's speed, processed seconds and range ends, the bytes
+progress or rate the forecast carries forward in its stated wait (the clock, the link's media
+transfers, the link and source rate readings, the encoder's speed, processed seconds and range ends, the bytes
 of an open request received, the arrival times); and a bound, the proxy's room
 (`sourceStorageBytes`), which the forecast reads only to compare with the stock of its own
 result: the room is no mark, the kept result stores that stock beside the result (in no

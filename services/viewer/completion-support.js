@@ -114,14 +114,18 @@ function refusalOf(forecast) {
  * @param {object} input
  * @param {object} observations
  * @returns {{ link: object, encoding: Map<string, object>, processing: Map<string, object>,
- *   download: Map<string, object> }}
+ *   download: Map<string, object> }} The link's are its finished media transfers, `transfers`, or while there is none
+ *   its samples.
  */
 function heldOf(input, observations) {
-  // A link reading of an earlier page clock is of another page.
+  // A link reading of an earlier page clock is of another page; the transfers kept are of the current one alone.
   const epoch = observations.cuts.at(-1)?.clockEpoch;
-  const link = { clock: "page", samples: observations.link
-    .filter(reading => reading.capture && (epoch === undefined || reading.capture.clockEpoch === epoch))
-    .map(reading => ({ finishedAt: reading.capture.completedAt, reading })) };
+  const transfers = (input.linkTransfers ?? []).filter(transfer => !transfer.open);
+  const link = { clock: "page", transfers, samples: transfers.length > 0
+    ? transfers.map(reading => ({ finishedAt: reading.endedAt, reading }))
+    : observations.link
+      .filter(reading => reading.capture && (epoch === undefined || reading.capture.clockEpoch === epoch))
+      .map(reading => ({ finishedAt: reading.capture.completedAt, reading })) };
   const encoding = new Map([...observations.tracks].map(([track, readings]) =>
     [track, { clock: "proxy", samples: readings.map(reading => ({ finishedAt: reading.at, reading })) }]));
   const download = new Map([...observations.sources].map(([source, { delivered, free }]) =>
@@ -161,7 +165,9 @@ function unsupportedIn(services, held, window) {
 /**
  * The forecast's input with the rates of one window's observations. An encoder,
  * download or link rate with no observation in the window keeps the input's
- * value: a scenario that rests on it is refused. A track's page samples are the
+ * value: a scenario that rests on it is refused. The link is priced from the
+ * window's media transfers, or every finished one when the window has none, an
+ * open one never; while none is finished, from the window's link samples. A track's page samples are the
  * window's alone, none when it has none there: the page's rate is one over every
  * track, so a sample of another time would change the rate of the others. The
  * forecast stops after the first required fragments, which is all a scenario is
@@ -171,9 +177,12 @@ function scenarioOf(input, observations, held, window) {
   const within = matching => matching?.samples
     .filter(({ finishedAt }) => finishedIn(window, matching.clock, finishedAt)).map(({ reading }) => reading) ?? [];
   const summaryWithin = readings => rateSummaryOf((readings ?? []).filter(reading => finishedIn(window, "proxy", reading.at)));
+  const link = within(held.link);
+  const { transfers } = held.link;
   return { ...input,
     stopAfter: "first-required-fragments",
-    linkReadings: rateSummaryOf(within(held.link)) ?? input.linkReadings,
+    ...(transfers.length > 0 ? {} : { linkReadings: rateSummaryOf(link) ?? input.linkReadings }),
+    ...(input.linkTransfers ? { linkTransfers: transfers.length > 0 && link.length > 0 ? link : transfers } : {}),
     sources: input.sources.map(source => {
       const own = observations.sources.get(source.serviceKey ?? source.id);
       const summary = sourceService(summaryWithin(own?.free), summaryWithin(own?.delivered),

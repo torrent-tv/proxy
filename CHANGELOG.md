@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.3
+
+### Patch Changes
+
+- The film no longer starts too early when the last piece loaded was a small and fast one.
+
 ## 2.111.2
 
 ### Patch Changes

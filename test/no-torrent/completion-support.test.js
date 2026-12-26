@@ -1015,3 +1015,91 @@ test("first pieces already made give the same while a run opens, input is copied
 
     await assertLinkAndPageAlone(example);
   });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Each window prices the link from its own media transfers (torrent-tv/meta#263)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** One in each of the worked example's two intervals, each ending at the moment its interval's last report was sent. */
+const OLDER_TRANSFER = Object.freeze({ startedAt: 19_000, endedAt: 20_000, bytes: 1_000_000, open: false });
+const NEWER_TRANSFER = Object.freeze({ startedAt: 29_900, endedAt: 30_000, bytes: 1_000_000, open: false });
+const OPEN_TRANSFER = Object.freeze({ startedAt: 25_000, endedAt: 29_000, bytes: 5000, open: true });
+
+/** The worked example of a viewer whose reports brought these transfers. */
+function exampleWithTransfers(linkTransfers) {
+  const example = workedExample();
+  example.input.linkTransfers = linkTransfers.map(entry => ({ ...entry }));
+  return example;
+}
+
+test("each window's scenario prices the link from the window's own finished transfers", async () => {
+  const example = exampleWithTransfers([{ startedAt: 8000, endedAt: 9000, bytes: 1_000_000, open: false },
+    OLDER_TRANSFER, OPEN_TRANSFER, NEWER_TRANSFER]);
+  const { inputs, predict } = spy();
+
+  await ask(example, { predict });
+
+  const transfers = inputs.map(scenario => scenario.linkTransfers).sort((left, right) => left[0].endedAt - right[0].endedAt);
+  assert.deepEqual(transfers, [[OLDER_TRANSFER], [NEWER_TRANSFER]]);
+});
+
+test("a transfer belongs to the window in which its last byte came", async () => {
+  // Its first byte came in the older interval, its last in the newer.
+  const across = { startedAt: 19_500, endedAt: 21_000, bytes: 1_000_000, open: false };
+  const example = exampleWithTransfers([OLDER_TRANSFER, across]);
+  const { inputs, predict } = spy();
+
+  await ask(example, { predict });
+
+  const transfers = inputs.map(scenario => scenario.linkTransfers).sort((left, right) => left[0].endedAt - right[0].endedAt);
+  assert.deepEqual(transfers, [[OLDER_TRANSFER], [across]]);
+});
+
+test("finished transfers are the link's observations without any link sample", async () => {
+  const example = exampleWithTransfers([OLDER_TRANSFER, NEWER_TRANSFER]);
+  example.observations.link = [];
+
+  const answer = await ask(example);
+
+  assert.equal(answer.supportCount, 2, JSON.stringify(answer.unsupported));
+  assert.deepEqual(spans(answer.support.map(entry => entry.window)), [[10_000, 20_000], [20_000, 30_000]]);
+});
+
+test("an interval with a link sample and no finished transfer is joined with the next older one",
+  async () => {
+    // The newer interval has the link sample of the example and a transfer that is still open.
+    const example = exampleWithTransfers([OLDER_TRANSFER, OPEN_TRANSFER]);
+
+    const answer = await ask(example);
+
+    assert.deepEqual(spans(answer.support.map(entry => entry.window)), [[10_000, 30_000]],
+      JSON.stringify(answer.unsupported));
+  });
+
+test("while no transfer is finished the link samples are the observations", async () => {
+  const example = exampleWithTransfers([OPEN_TRANSFER]);
+  const { inputs, predict } = spy();
+
+  const answer = await ask(example, { predict });
+
+  assert.equal(answer.supportCount, 2, JSON.stringify(answer.unsupported));
+  const rates = inputs.map(scenario => scenario.linkReadings).sort((left, right) => left.lastValue - right.lastValue);
+  assert.deepEqual(rates, example.observations.link.map(reading => rateSummaryOf([reading])));
+});
+
+test("a window without a transfer of its own keeps the input's transfers", async () => {
+  const example = exampleWithTransfers([OLDER_TRANSFER, OPEN_TRANSFER]);
+  const stated = { reason: "minimum-safe-delay", firstRequiredSegmentsSeconds: 5,
+    firstRequiredServices: [{ service: "encoding", resource: "processor", track: "video" }] };
+  example.observations.cuts = [{ clockEpoch: EPOCH, sentAt: 27_000, receivedAt: 527_000 },
+    { clockEpoch: EPOCH, sentAt: 29_000, receivedAt: 529_000 }];
+  example.observations.tracks = new Map([["video", [encoderReading(528_000, 8)]]]);
+  const { inputs, predict } = spy(() => stated);
+  const { completionSupportOf } = await completion();
+
+  await completionSupportOf({ input: example.input, predicted: stated, observations: example.observations, predict,
+    turn: async () => {} });
+
+  assert.equal(inputs.length, 1);
+  assert.deepEqual(inputs[0].linkTransfers, [OLDER_TRANSFER]);
+});

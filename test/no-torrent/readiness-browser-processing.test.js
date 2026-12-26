@@ -111,7 +111,7 @@ function viewerReading(session, { appendSessionId = session.id, bufferValidity =
 
 async function readinessFor(t, id, options) {
   const { parts, session } = wired(t, id);
-  const viewer = { linkReading: () => viewerReading(session, options), progressAnswerBytes: () => null };
+  const viewer = { linkReading: () => viewerReading(session, options), linkTransfers: () => [], progressAnswerBytes: () => null };
   parts.viewers.get = () => viewer;
   return (await parts.viewerRequests.getSessionProgress(session.id, "viewer-one")).playbackReadiness;
 }

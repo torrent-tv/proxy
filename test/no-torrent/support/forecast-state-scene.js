@@ -40,7 +40,9 @@ export function browserServices({ age = 1_000, bytes = 250, buffered = false } =
   const none = { bytes: 0, elapsedMs: 0, operations: 0, samples: [] };
   const tracks = media => ({ video: { init: { ...none }, media }, audio: { init: { ...none }, media: { ...none } } });
   const sample = { bytes, elapsedMs: 20, fragmentId: "fragment-0", fragmentSequence: 0, partIndex: null, fragmentStartSeconds: 0 };
-  const events = { loadStart: age + 80, loadFirstByte: age + 60, loadEnd: age + 40, parseStart: age + 40, parseEnd: age + 30,
+  // The fragment came at the scene's 100 Mbit/s: its bytes are on the link for that long before `loadEnd`.
+  const events = { loadStart: age + 80, loadFirstByte: age + 40 + bytes * 8 / 100_000, loadEnd: age + 40,
+    parseStart: age + 40, parseEnd: age + 30,
     bufferingStart: buffered ? age + 30 : null, bufferingEnd: buffered ? age + 10 : null };
   return {
     appendService: tracks({ bytes: 250, elapsedMs: 20, operations: 1, samples: [{ ...sample, ageMs: age + 12, executeMs: 4 }] }),

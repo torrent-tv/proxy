@@ -89,10 +89,12 @@ function assertAcyclic(jobs, requires) {
  * choices.
  *
  * @param {LinkJob[]} jobs
- * @param {{ finish: (bits: number, startAt: number) => number }} link
+ * @param {{ finish: (bits: number, startAt: number, before?: number) => number }} link - When `bits` started at
+ *   `startAt` are delivered, `before` being the bits the link served before them.
  * @returns {{ transfers: Array<LinkJob & { startAt: number, deliveryAt: number, completionAt: number,
- *   enteredPageAt: number, pageOrder: number, decidedAt: number }>, pageFreeAt: number }} The schedule in service
- *   order, and when the page has processed the last measured fragment (0 when there is none).
+ *   enteredPageAt: number, pageOrder: number, decidedAt: number }>, pageFreeAt: number, servedBits: number }} The
+ *   schedule in service order, when the page has processed the last measured fragment (0 when there is none), and
+ *   the bits the link served.
  */
 export function scheduleLink(jobs, link) {
   const byId = new Map();
@@ -122,6 +124,7 @@ export function scheduleLink(jobs, link) {
   let pageFreeAt = 0;
   let pageOrder = 0;
   let decidedAt = 0;
+  let servedBits = 0;
   // A scheduled job completes once everything its completion waits for has: in the order they become known.
   const complete = () => {
     for (let progressed = true; progressed;) {
@@ -163,13 +166,16 @@ export function scheduleLink(jobs, link) {
     decidedAt = Math.max(decidedAt, eligibleAt);
     // Bytes that have all arrived are no link work: such a job is delivered when it is eligible.
     const startAt = selected.sizeBits > 0 ? Math.max(linkFreeAt, eligibleAt) : eligibleAt;
-    const deliveryAt = selected.sizeBits > 0 ? link.finish(selected.sizeBits, startAt) : eligibleAt;
-    if (selected.sizeBits > 0) linkFreeAt = deliveryAt;
+    const deliveryAt = selected.sizeBits > 0 ? link.finish(selected.sizeBits, startAt, servedBits) : eligibleAt;
+    if (selected.sizeBits > 0) {
+      linkFreeAt = deliveryAt;
+      servedBits += selected.sizeBits;
+    }
     const transfer = { ...selected, startAt, deliveryAt, completionAt: deliveryAt };
     scheduled.set(selected.id, transfer);
     transfers.push(transfer);
     unfinished.push(transfer);
     complete();
   }
-  return { transfers, pageFreeAt };
+  return { transfers, pageFreeAt, servedBits };
 }

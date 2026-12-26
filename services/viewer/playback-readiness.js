@@ -45,6 +45,7 @@ import {
 } from "./media-time.js";
 import { browserProcessingOf } from "./browser-processing.js";
 import { scheduleLink } from "./link-schedule.js";
+import { replayCurve } from "./link-transfers.js";
 import { runningSetKey, scheduleResources } from "./resource-schedule.js";
 import { demandJobsOf, inReleaseOrder, jobCountsOf, LINK_ID, loaderFragmentOf, sizeOf } from "./request-demand.js";
 import { scheduleStartupWork } from "./startup-work.js";
@@ -284,7 +285,10 @@ function mergeCaptureSummary(previous, capture) {
  *   `browserAppends` its whole append report, from which the browser's
  *   processing is measured ({@link ./browser-processing.js}): one rate for the
  *   page, over the fragments of every track together, and one queue for it.
- * @param {Array<{ at: number, value: number }>} input.linkReadings - Bits/s.
+ * @param {Array<{ startedAt: number, endedAt: number, bytes: number, open: boolean }>} [input.linkTransfers] - The
+ *   media transfers on the viewer's link, on the page's clock; a replay of them is the link's price.
+ * @param {Array<{ at: number, value: number }>} input.linkReadings - Bits/s. The newest is the price until there is
+ *   a media transfer.
  * @param {"first-required-fragments"} [input.stopAfter] - Return once the transfers and the page's queue are
  *   scheduled, with `{ reason, firstRequiredSegmentsSeconds, firstRequiredServices }` alone: no schedule is cut
  *   short, so both are the whole forecast's, and what only reads the schedules (the start's constraints, the tail's
@@ -517,7 +521,8 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       sourceUseCounts.set(sourceId, (sourceUseCounts.get(sourceId) ?? 0) + 1);
     }
   }
-  const link = rateCurve(input.linkReadings, now);
+  const replay = replayCurve(input.linkTransfers);
+  const link = replay ?? rateCurve(input.linkReadings, now);
   let unknownReason = null;
   let unavailableSource = null;
   if (!link) {
@@ -544,7 +549,7 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // The loader asks in order and holds one request: a fragment of its stream below the one it names is on the
   // page. It is no job, and its served ranges join what the page holds, as a held piece's do, so no hole stands
   // where the page's range ends short of the piece's served end (0.104 s at segment 4 in the field). A piece
-  // ending within the player's seek tolerance of the position is still priced, as hls.js asks for it. The page's
+  // ending within the player's seek tolerance of the position is not joined. The page's
   // ranges must agree with the loader: a passed piece still ahead of the position joins only when a range the
   // page reported overlaps its served range, and the first one the page holds none of contradicts the loader,
   // which is said and not read as held. A fragment the forecast does not place (behind the near window, or not
@@ -584,11 +589,14 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       .filter(range => Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start));
     const measuredBitsPerMediaSecond = state.bitsPerMediaSecond;
     const trackSources = Array.isArray(track.sourceIds) ? track.sourceIds : [];
+    const holdsPosition = compare(contiguousEnd(state.clientRanges, at), at) > 0;
     for (const segment of segments) {
-      // Media the page already holds is not transferred again; the fragment its loader names is, whatever the
-      // held test says of it.
-      if (passed[trackIndex].has(segment.index) ||
-          pieceHeld(segment, state.clientRanges, at, position) && segment.index !== loaderNames[trackIndex]) {
+      // Media the page already holds is not transferred again, and with media held from the position on hls.js looks for
+      // its next fragment at the end of that media, never for the one that ends at the position; the fragment its loader
+      // names is transferred, whatever the held test says of it.
+      if (passed[trackIndex].has(segment.index) || segment.index !== loaderNames[trackIndex] &&
+          (holdsPosition && endsWithinPlayerSeekTolerance(segment.endSeconds, position) ||
+            pieceHeld(segment, state.clientRanges, at, position))) {
         continue;
       }
       const exactBytes = sizeOf(track.segmentSizesBytes, segment.index);
@@ -918,10 +926,11 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
         ? heldTestShortBy[trackIndex] : null };
   });
   const { jobs: linkJobs, anchors, classes } = linkJobsOf(transferJobs, trackState, demand);
+  const forwardLimitSeconds = input.requestDemand?.report?.forwardLimitSeconds ?? null;
   // The tail joins the same schedule per stream where a release fact justifies it.
   const tailWork = hasTail ? tailWorkOf({ trackState, tailPlan, tails: schedule.tails, trackFinish, position, buffered }) : null;
-  const tailMerge = tailWork && !tailWork.reason ? tailMergeOf(tailWork, { classes, anchors, position,
-    forwardLimitSeconds: input.requestDemand?.report?.forwardLimitSeconds ?? null }) : [];
+  const tailMerge = tailWork && !tailWork.reason
+    ? tailMergeOf(tailWork, { classes, anchors, position, forwardLimitSeconds }) : [];
   for (const row of tailMerge) {
     if (!(row.mergedBits > 0)) continue;
     const trackId = row.state.track.id ?? row.trackIndex;
@@ -938,10 +947,36 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // remains ordered; the single link remains shared. A fragment is in the page
   // once the page has processed it, and its stream asks for the next one only
   // then. The page processes one fragment at a time, for both streams.
-  const { transfers, pageFreeAt } = scheduleLink(linkJobs, link);
+  const { transfers, pageFreeAt, servedBits } = scheduleLink(linkJobs, link);
   const transferFinish = transfers.reduce((finish, transfer) => Math.max(finish, transfer.deliveryAt), 0);
   const tailDoneAt = transfers.reduce((done, transfer) => transfer.kind === "tail"
     ? Math.max(done, transfer.completionAt) : done, 0);
+  // The page asks for no media that begins at or beyond the position plus its forward limit until playback advances
+  // (torrent-tv/meta#263), so a wait helps such media only until the page is full and until what is late is ready. The
+  // page is full once what it asks for before the limit is in it, the tail's jobs included, as they end at the limit. Each
+  // stream stops at the limit by itself, so that moment is of a schedule of the link without the media beyond it: in the
+  // whole schedule the stream that is ahead puts such media before what the other still lacks.
+  const limited = Number.isFinite(forwardLimitSeconds) && forwardLimitSeconds > 0;
+  const beyondLimit = transfer => limited && (transfer.release.kind === "gated" ||
+    transfer.segment?.startSeconds >= position + forwardLimitSeconds);
+  const lastCompletionOf = (scheduled, of) => scheduled.reduce((last, transfer) =>
+    of(transfer) ? Math.max(last, transfer.completionAt) : last, 0);
+  const isFilm = ({ kind }) => kind === "media" || kind === "tail";
+  // The media beyond the limit in two times: in the page as forecast, and counted from the start of playback if the page
+  // were full and all of it ready. What is open for anything but media, the page's probe while it waits, delays both.
+  let pageFullAt = null;
+  let pastLimit = null;
+  if (limited) {
+    const asked = linkJobs.filter(job => job.kind !== "media" || !beyondLimit(job));
+    pageFullAt = lastCompletionOf(asked.length < linkJobs.length ? scheduleLink(asked, link).transfers : transfers, isFilm);
+    const pieces = transfers.filter(transfer => transfer.kind === "media" && beyondLimit(transfer))
+      .sort((left, right) => left.segment.startSeconds - right.segment.startSeconds)
+      .map(transfer => ({ ...transfer, distance: transfer.segment.startSeconds - position }));
+    const othersEndAt = lastCompletionOf(transfers, transfer => !isFilm(transfer));
+    pastLimit = { limitSeconds: forwardLimitSeconds,
+      first: passOverLink(pieces, Math.max(pageFullAt, othersEndAt), piece => piece.readyAt),
+      second: passOverLink(pieces, othersEndAt, (piece, stops) => piece.distance - forwardLimitSeconds + stops) };
+  }
   for (const transfer of transfers) {
     if (transfer.kind !== "media") continue;
     const { trackIndex, segment, deliveryAt, completionAt, browserSeconds, sourceArrivalAt, sourcePlanned } = transfer;
@@ -1073,6 +1108,15 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     }
   };
   const constrain = (...terms) => constrainAt("window", ...terms);
+  // The delay for media beyond the limit is the time it is in the page as forecast less the later of when it would be there
+  // with the page full and all of it ready, and the media before it. The largest delay this made smaller is said in the
+  // readiness line.
+  let largestBounded = 0;
+  const waitBeyond = (first, aheadSeconds, second) => {
+    const unbounded = first - aheadSeconds;
+    if (unbounded > 0 && second > aheadSeconds) largestBounded = Math.max(largestBounded, unbounded);
+    return first - Math.max(aheadSeconds, second);
+  };
   const end = rescale(fromSeconds(duration), unit);
   for (let trackIndex = 0; trackIndex < trackState.length; trackIndex += 1) {
     const state = trackState[trackIndex];
@@ -1091,8 +1135,10 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       for (const range of ranges) addMediaRange(delivered, range);
       after = contiguousEnd(delivered, at);
       const ahead = secondsAhead(earliest(before, trackEnd), at);
-      constrain(completion.at - ahead, "delivery", trackIndex, completion.segment.index, completion.at, ahead, false,
-        completion.sourceArrivalAt, completion.sourcePlanned);
+      const second = pastLimit?.second.inPageAt.get(completion.segment);
+      const inPageAt = second === undefined ? completion.at : pastLimit.first.inPageAt.get(completion.segment);
+      constrain(second === undefined ? inPageAt - ahead : waitBeyond(inPageAt, ahead, second), "delivery", trackIndex,
+        completion.segment.index, inPageAt, ahead, false, completion.sourceArrivalAt, completion.sourcePlanned);
       const beyond = completion.segment.ranges.filter(({ start }) => compare(start, before) > 0);
       if (compare(after, before) <= 0 && beyond.length > 0) {
         // A timestamp hole cannot be repaired by waiting longer. Keep it
@@ -1126,15 +1172,17 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
       const left = state.tailEndSeconds === null ? secondsAhead(trackEnd, before)
         : Math.max(0, state.tailEndSeconds - toSeconds(before));
       const ahead = Math.max(0, secondsAhead(before, at) - Math.min(reserve, left) * Number(production.requiresSource));
-      constrain(production.at - ahead, "production", trackIndex, production.segment.index, production.at, ahead,
-        production.requiresSource, production.sourceArrivalAt, production.sourcePlanned);
+      const second = pastLimit?.second.inPageAt.get(production.segment);
+      constrain(second === undefined ? production.at - ahead : waitBeyond(production.at, ahead, second), "production",
+        trackIndex, production.segment.index, production.at, ahead, production.requiresSource, production.sourceArrivalAt,
+        production.sourcePlanned);
     }
   }
   const tailStock = [];
   const tailCushionStock = [];
   if (trackState.some(({ tailEndSeconds }) => Number.isFinite(tailEndSeconds))) {
     const stop = scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge,
-      tailDoneAt, link, position, reserve, transferFinish, pageFreeAt, constrain: (...terms) => constrainAt("tail", ...terms),
+      tailDoneAt, link, servedBits, position, reserve, transferFinish, pageFreeAt, pastLimit, waitBeyond, constrainAt,
       tailSegmentOf: trackIndex => tailPlan?.plans?.get(trackIndex)?.segmentIndex ?? null, duration, stock: tailStock,
       cushionStock: tailCushionStock });
     if (stop?.reason) {
@@ -1185,6 +1233,10 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     browserProcessing: trackState.map(({ track, browser }, trackIndex) => Number.isFinite(browser.secondsPerByte)
       ? { track: track.id ?? trackIndex, secondsPerByte: browser.secondsPerByte, fragments: browser.fragments }
       : { track: track.id ?? trackIndex, reason: browser.reason }),
+    // What the link was priced from, said in the readiness line; null when the newest link sample was the price.
+    linkReplay: replay?.replayOf(servedBits) ?? null,
+    // When the page is full and the largest delay its limit made smaller, said in the readiness line.
+    ...(largestBounded > 0 ? { pageFull: { atSeconds: pageFullAt, linkDelaySeconds: largestBounded } } : {}),
     // How the tracks shared the processor, the copy services and memory, said
     // in the readiness line: the intervals of each service, the machine's
     // largest use, its share and whether every penalty used was measured.
@@ -1214,9 +1266,9 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
     // What the rest of the film weighs per source, at what rate it comes and
     // when, or why a source has none: said in the readiness line.
     tail: tailStock,
-    // The piece whose `kind` — its production, or its delivery to the page —
-    // comes `atSeconds` from now while the media before it lasts
-    // `aheadSeconds`: the difference is the delay.
+    // The piece whose `kind` (its source, its production or its delivery to the page) is late, when the media it holds
+    // back is there (`atSeconds` from now) and how long the media before that lasts (`aheadSeconds`): the difference is
+    // the delay, or more than it where a full page bounded it.
     holdingBy: ready ? null : holding === null ? (originReady ? null : { kind: "position-not-held" })
       : { kind: holding.kind, stage: holding.stage, track: tracks[holding.trackIndex]?.id ?? holding.trackIndex,
         segment: holding.segment, atSeconds: holding.atSeconds, aheadSeconds: holding.aheadSeconds,
@@ -1289,6 +1341,41 @@ function linkJobsOf(transferJobs, trackState, demand) {
     }
   });
   return { jobs: inReleaseOrder([...others, ...media]), anchors, classes };
+}
+
+/**
+ * One pass of the link and the page over pieces in media order, linear in their number: a piece goes on the link once it
+ * is open (`openAt`), the piece before it in its stream is in the page and the piece before it is off the link; the page
+ * processes one at a time.
+ *
+ * @param {object[]} pieces - Scheduled transfers with `distance`, how far after the position each begins.
+ * @param {number} startAt - When the link and the page are free.
+ * @param {(piece: object, stops: number) => number} openAt - Told how long playback has stopped before the piece.
+ * @returns {{ inPageAt: Map<object, number>, endAt: number, stops: number, late: object | null }} When each piece is in the
+ *   page, by its `segment`; when the last is; how long playback has stopped by then if it began at 0; and the last piece the
+ *   link stood idle for.
+ */
+function passOverLink(pieces, startAt, openAt) {
+  const inPageAt = new Map();
+  const streams = new Map();
+  let linkFreeAt = startAt;
+  let pageFreeAt = startAt;
+  let endAt = startAt;
+  let stops = 0;
+  let late = null;
+  for (const piece of pieces) {
+    const openedAt = openAt(piece, stops);
+    const freeAt = Math.max(linkFreeAt, streams.get(piece.trackIndex) ?? startAt);
+    if (openedAt > freeAt) late = piece;
+    linkFreeAt = Math.max(freeAt, openedAt) + piece.deliveryAt - piece.startAt;
+    const at = piece.measured ? Math.max(linkFreeAt, pageFreeAt) + piece.browserSeconds : linkFreeAt;
+    if (piece.measured) pageFreeAt = at;
+    streams.set(piece.trackIndex, at);
+    inPageAt.set(piece.segment, at);
+    endAt = Math.max(endAt, at);
+    stops = Math.max(stops, at - piece.distance);
+  }
+  return { inPageAt, endAt, stops, late };
 }
 
 /** The classes of release that put a stream's tail on the schedule: the page has asked, or asks at once. */
@@ -1381,7 +1468,8 @@ function pieceHeld(piece, clientRanges, at, position) {
  * it is always made, to be said beside the page's. hls.js takes the fragment that
  * contains the position and skips one that ends at or before it, so a piece
  * ending within the seek tolerance of the position is skipped here, while the
- * schedule still prices it (`fragment-finders.ts` of hls.js 1.7.5). A piece past
+ * schedule still prices it where the page holds nothing at the position
+ * (`fragment-finders.ts` of hls.js 1.7.5). A piece past
  * the near window has no served ranges placed yet and is read by its nominal
  * bounds shifted by the page's clock, in seconds ({@link fromSeconds}, never
  * rescaled: its denominators are not in the forecast's timescale); its seek
@@ -1576,11 +1664,12 @@ function isPiece(segment) {
  * the profile does not list among the latter.
  *
  * @returns {{ latestArrival: number, referencedSources: Set<string>, unmappedSources: Set<string>,
- *   segmentMaps: Map<string, { mapped: number, unmapped: number }> } |
+ *   segmentMaps: Map<string, { mapped: number, unmapped: number }>,
+ *   lateSources: Array<{ sourceId: string, startSeconds: number, arrivalAt: number }> } |
  *   { reason: string, unavailableSource?: object }}
  */
 function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
-  position, reserve, constrain, stock, cushionStock }) {
+  holdFor, stock, cushionStock }) {
   const pieceRequests = new Map();
   const unmappedSources = new Set();
   const segmentMaps = new Map();
@@ -1659,8 +1748,8 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
               const current = requests.get(pieceIndex);
               const deadlineSeconds = segment.endSeconds;
               if (!current || deadlineSeconds < current.deadlineSeconds) {
-                requests.set(pieceIndex, { sourceId, pieceIndex, start, end, deadlineSeconds,
-                  trackIndex, segmentIndex: segment.index, addressed: true });
+                requests.set(pieceIndex, { sourceId, pieceIndex, start, end, deadlineSeconds, segment, trackIndex,
+                  segmentIndex: segment.index, addressed: true });
               }
             }
           }
@@ -1676,6 +1765,8 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
     .sort((left, right) => left.deadlineSeconds - right.deadlineSeconds ||
       left.sourceId.localeCompare(right.sourceId) || left.pieceIndex - right.pieceIndex);
   let tailLatestArrival = 0;
+  const lateSources = [];
+  const heldBySource = new Map();
   const stockBySource = new Map();
   for (const request of requests) {
     const source = sourceState.get(request.sourceId);
@@ -1683,11 +1774,14 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
     const piece = { start: request.start, end: request.end };
     const coverage = sourceByteCoverage.get(request.sourceId) ?? [];
     const missing = uncoveredIntervals(piece, coverage);
-    const heldRanges = numericCoverage((Array.isArray(source.source.residence) ? source.source.residence : [])
-      .filter(range => range?.location !== "missing" &&
-      Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start));
-    const heldBytes = heldRanges.reduce((sum, range) => sum + Math.max(0,
-      Math.min(piece.end, range.end) - Math.max(piece.start, range.start)), 0);
+    // What a source holds is joined once for all its requests: joined for each, it was the square of the film's length.
+    let held = heldBySource.get(request.sourceId);
+    if (!held) {
+      held = numericCoverage((Array.isArray(source.source.residence) ? source.source.residence : [])
+        .filter(range => range?.location !== "missing" &&
+          Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start));
+      heldBySource.set(request.sourceId, held);
+    }
     const arrivals = { finish: 0, unplanned: 0 };
     let arrivalAt = latestArrival(piece, sourceArrivals.get(request.sourceId), arrivals);
     const rate = service.tailRate ?? service.rate;
@@ -1705,13 +1799,15 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
     }
     const sourcePlanned = arrivalAt > 0 && arrivals.finish >= arrivalAt;
     tailLatestArrival = Math.max(tailLatestArrival, arrivalAt);
-    const ahead = Math.max(0, request.deadlineSeconds - position);
-    constrain(arrivalAt - Math.max(0, ahead - reserve), "source", request.trackIndex, request.segmentIndex,
-      arrivalAt, ahead, true, arrivalAt, sourcePlanned);
+    if (arrivalAt > 0) {
+      lateSources.push({ sourceId: request.sourceId, startSeconds: request.segment.startSeconds, arrivalAt });
+    }
+    holdFor({ readyAt: arrivalAt, piece: request.segment, untilSeconds: request.deadlineSeconds, kind: "source",
+      trackIndex: request.trackIndex, segmentIndex: request.segmentIndex, source: [true, arrivalAt, sourcePlanned] });
     const pieceStock = { sourceId: request.sourceId, pieceIndex: request.pieceIndex,
       start: request.start, end: request.end, deadlineSeconds: request.deadlineSeconds,
       addressed: true, totalBytes: request.end - request.start,
-      missingBytes: Math.max(0, request.end - request.start - heldBytes),
+      missingBytes: uncoveredIntervals(piece, held).reduce((sum, range) => sum + range.end - range.start, 0),
       planned: missing.length === 0 && sourcePlanned,
       bytesPerSecond: rate?.rateAt(0) ?? 0, finish: arrivalAt };
     cushionStock?.push(pieceStock);
@@ -1735,7 +1831,9 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
 
   stock?.push(...stockBySource.values());
 
-  return { latestArrival: tailLatestArrival, referencedSources, unmappedSources, segmentMaps };
+  return { latestArrival: tailLatestArrival, referencedSources, unmappedSources, segmentMaps,
+    // Two tracks can be cut into pieces of different lengths, so the order of the deadlines is not always that of the starts.
+    lateSources: lateSources.sort((left, right) => left.startSeconds - right.startSeconds) };
 }
 
 /**
@@ -1744,7 +1842,10 @@ function scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage,
  * that the track's chain of work can carry it ({@link scheduleProduction}).
  *
  * @returns {{ tailStart: number, plans: Map<number, { work: number, segmentIndex: number | null, live?: object | null,
- *   runs?: Array<{ headerBytes: number, deferredBytes: number }> }> }
+ *   runs?: Array<{ headerBytes: number, deferredBytes: number }>,
+ *   missing?: Array<{ piece: object, workBefore: number, workDone: number, isEnd: boolean }> }> }
+ *   `missing` are the listed pieces not made, in media order, with the work done before each and once it is made; `isEnd` is
+ *   the first and the last piece of an unbroken stretch of them.
  *   | { reason: string, unavailableRun?: object } | null} Null when the tail starts nowhere.
  */
 function tailPlanOf({ trackState, runFacts, sourceState, duration, position }) {
@@ -1758,10 +1859,24 @@ function tailPlanOf({ trackState, runFacts, sourceState, duration, position }) {
     if (!(seconds > 0)) continue;
     const track = state.track;
     const remaining = seconds * state.tailWorkFraction;
-    const work = Math.max(0, remaining - numericCoverage((track.processingRanges ?? [])
-      .filter(range => Number.isFinite(range?.start) && Number.isFinite(range?.end))
-      .map(range => ({ start: Math.max(tailStart, range.start), end: Math.min(end, range.end) }))
-      .filter(range => range.end > range.start)).reduce((sum, range) => sum + range.end - range.start, 0));
+    // Whether a piece is made is said by the inventory alone; a run's progress says how far the pieces not made are, so it
+    // is taken off inside those only.
+    const processed = numericCoverage((track.processingRanges ?? [])
+      .filter(range => Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start));
+    const unmade = (track.tailSegments ?? []).filter(piece => !state.ready.has(piece.index) &&
+      piece.startSeconds < end && piece.endSeconds > tailStart);
+    let done = 0;
+    let taken = 0;
+    const missing = unmade.map((piece, place) => {
+      const span = { start: Math.max(tailStart, piece.startSeconds), end: Math.min(end, piece.endSeconds) };
+      const left = uncoveredIntervals(span, processed).reduce((sum, part) => sum + part.end - part.start, 0);
+      const workBefore = done;
+      done += left;
+      taken += span.end - span.start - left;
+      return { piece, workBefore, workDone: done,
+        isEnd: unmade[place - 1]?.index !== piece.index - 1 || unmade[place + 1]?.index !== piece.index + 1 };
+    });
+    const work = Math.max(0, remaining - taken);
     if (!(work > 0)) {
       plans.set(trackIndex, { work: 0, segmentIndex: null });
       continue;
@@ -1771,7 +1886,7 @@ function tailPlanOf({ trackState, runFacts, sourceState, duration, position }) {
       return { reason: runs.reason, unavailableRun: { trackId: track.id, segmentIndex: runs.segmentIndex,
         ...(runs.term ? { term: runs.term } : {}) } };
     }
-    plans.set(trackIndex, { work, ...runs });
+    plans.set(trackIndex, { work, ...runs, missing });
   }
   return { tailStart, plans };
 }
@@ -1805,9 +1920,98 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
     const deliveryStartSeconds = Math.max(tailStart, position + buffered);
     // Named by the tail's first piece not made, null where none is mapped.
     rows.push({ trackIndex, state, end, segmentIndex: plan.segmentIndex ?? null, productionStart, finishedAt,
+      work: plan.work, missing: plan.missing ?? [],
       deliveryStartSeconds, bits: Math.max(0, state.bitsPerMediaSecond) * Math.max(0, end - deliveryStartSeconds) });
   }
   return { tailStart, rows, latestTrackFinish, earliestTrackStart };
+}
+
+/**
+ * When a track's tail pieces at the ends of a stretch are made. A track's pieces are made in film order, so each is made by its
+ * share of the work, and one after a piece whose source is late not before that source is here and the work from the late
+ * piece on is done. One pass over the pieces and the late sources, both in film order.
+ *
+ * @param {object} row - Of {@link tailWorkOf}.
+ * @param {Array<{ sourceId: string, startSeconds: number, arrivalAt: number }>} lateSources - In film order, by the media
+ *   each comes late for.
+ * @returns {Array<{ piece: object | null, at: number }>} The last piece not made ends the work; it is null where none is listed.
+ */
+function madeOfTail({ state, missing, work, productionStart, finishedAt }, lateSources) {
+  if (missing.length === 0) return [{ piece: null, at: finishedAt }];
+  const secondsOfWork = (finishedAt - productionStart) / work;
+  const reads = (piece, sourceId) => Array.isArray(piece.sourceInputs)
+    ? piece.sourceInputs.some(input => input.sourceId === sourceId) : state.track.sourceIds?.includes(sourceId);
+  const made = [];
+  let sourceStart = Number.NEGATIVE_INFINITY;
+  let next = 0;
+  missing.forEach(({ piece, workBefore, workDone, isEnd }, place) => {
+    if (isEnd) {
+      const at = place === missing.length - 1 ? finishedAt : productionStart + secondsOfWork * Math.min(work, workDone);
+      made.push({ piece, at: Math.max(at, sourceStart + secondsOfWork * workDone) });
+    }
+    for (; lateSources[next]?.startSeconds < piece.endSeconds; next += 1) {
+      const { sourceId, startSeconds, arrivalAt } = lateSources[next];
+      if (startSeconds >= piece.startSeconds && reads(piece, sourceId)) {
+        sourceStart = Math.max(sourceStart, arrivalAt - secondsOfWork * workBefore);
+      }
+    }
+  });
+  return made;
+}
+
+/**
+ * The rest of the film over the link, where the page asks for some of it only once playback advances.
+ *
+ * @param {object} params
+ * @param {object[]} params.tailMerge - {@link tailMergeOf}
+ * @param {{ finish: Function }} params.link
+ * @param {number} params.servedBits
+ * @param {number} params.position
+ * @param {{ limitSeconds: number, first: object, second: object } | null} params.pastLimit - The near window's media beyond the
+ *   limit, in both times; null when the page states no limit.
+ * @returns {{ limitAt: number, end: number, pageRun: object, runsFrom: Function } | null} Null when nothing waits for playback
+ *   to advance. A run is media up to `untilSeconds` of film: in the page at `first` as forecast, and at `second` from the start
+ *   of playback if the page were full and all ready. `pageRun` is that of the page being full and the near window's late
+ *   pieces; `runsFrom` gives those of a late piece: to the end of the film and, beyond the limit, to its own end.
+ */
+function tailRunsOverLink({ tailMerge, link, servedBits, position, pastLimit }) {
+  const gatedBits = tailMerge.reduce((sum, row) => sum + row.gatedBits, 0);
+  if (pastLimit === null || !(gatedBits > 0)) return null;
+  const rows = tailMerge.map(({ state, end, deliveryStartSeconds, mergedUntil, gatedBits: bits }) => ({ end, bits,
+    lackedFrom: deliveryStartSeconds, gatedFrom: Math.max(deliveryStartSeconds, mergedUntil ?? 0),
+    bitsPerSecond: Math.max(0, state.bitsPerMediaSecond), secondsPerByte: state.browser.secondsPerByte }));
+  const end = Math.max(...rows.map(row => row.end));
+  const bitsOf = (row, from, to) => row.bitsPerSecond * Math.max(0, Math.min(to, row.end) -
+    (from === null ? row.gatedFrom : Math.max(row.lackedFrom, from)));
+  // The link and processing time of the media from one second of film to another, `from` null from where each track is
+  // gated. A stream's transfers and their processing alternate, and the page processes every track's on one queue.
+  const secondsOver = (from, to) => {
+    const before = servedBits + gatedBits - rows.reduce((sum, row) => sum + bitsOf(row, from, end), 0);
+    const linkSeconds = bits => link.finish(bits, 0, before);
+    let all = 0;
+    let longest = 0;
+    let processing = 0;
+    for (const row of rows) {
+      const bits = bitsOf(row, from, to);
+      all += bits;
+      if (!Number.isFinite(row.secondsPerByte)) continue;
+      const seconds = bits / 8 * row.secondsPerByte;
+      processing += seconds;
+      longest = Math.max(longest, linkSeconds(bits) + seconds);
+    }
+    return Math.max(linkSeconds(all), longest, processing);
+  };
+  const firstGated = Math.min(...rows.filter(row => row.bits > 0).map(row => row.gatedFrom));
+  const secondStart = Math.max(pastLimit.second.endAt, firstGated - position - pastLimit.limitSeconds + pastLimit.second.stops);
+  const wholeSeconds = secondsOver(null, end);
+  const secondAt = to => secondStart + (to === end ? wholeSeconds : secondsOver(null, to));
+  const limitAt = position + pastLimit.limitSeconds;
+  return { limitAt, end,
+    pageRun: { untilSeconds: end, first: pastLimit.first.endAt + wholeSeconds, second: secondAt(end) },
+    // A piece the profile does not list is the last one, its time on the link unknown.
+    runsFrom: (readyAt, piece) => [end, ...(piece?.startSeconds >= limitAt && piece.endSeconds < end ? [piece.endSeconds] : [])]
+      .map(untilSeconds => ({ untilSeconds, second: secondAt(untilSeconds),
+        first: readyAt + (piece ? secondsOver(piece.startSeconds, untilSeconds) : 0) })) };
 }
 
 /**
@@ -1823,11 +2027,28 @@ function tailWorkOf({ trackState, tailPlan, tails, trackFinish, position, buffer
  * @returns {{ reason: string, unavailableSource?: object, unavailableRun?: object } | null} Why there is no answer, or null.
  */
 function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArrivals, tailWork, tailMerge, tailDoneAt,
-  link, position, reserve, transferFinish, pageFreeAt, constrain, tailSegmentOf, duration, stock = null, cushionStock = null }) {
+  link, servedBits, position, reserve, transferFinish, pageFreeAt, pastLimit, waitBeyond, constrainAt, tailSegmentOf,
+  duration, stock = null, cushionStock = null }) {
   if (!tailWork) return null;
   const { tailStart } = tailWork;
+  const rest = tailRunsOverLink({ tailMerge, link, servedBits, position, pastLimit });
+  const constrain = (...terms) => constrainAt("tail", ...terms);
+  const coveredUntil = seconds => Math.max(0, Math.max(0, seconds - position) - reserve);
+  const holdRun = ({ untilSeconds, first, second }, stage, kind, trackIndex, segmentIndex, source) =>
+    constrainAt(stage, waitBeyond(first, coveredUntil(untilSeconds), second), kind, trackIndex, segmentIndex, first,
+      Math.max(0, untilSeconds - position), ...source);
+  // What is late of the tail holds the start for the film before `untilSeconds`; where the page's limit gates media, for
+  // the media that comes after it over the link. A piece before the limit is waited for as without one.
+  const holdFor = ({ readyAt, piece, untilSeconds, kind, trackIndex, segmentIndex, source }) => {
+    if (rest === null || piece?.startSeconds < rest.limitAt && untilSeconds < rest.end) {
+      constrain(readyAt - coveredUntil(untilSeconds), kind, trackIndex, segmentIndex, readyAt,
+        Math.max(0, untilSeconds - position), ...source);
+    }
+    if (rest === null || !(readyAt > 0)) return;
+    for (const run of rest.runsFrom(readyAt, piece)) holdRun(run, "tail", kind, trackIndex, segmentIndex, source);
+  };
   const exactSources = scheduleTailSourceRanges({ trackState, sourceState, sourceByteCoverage, sourceArrivals,
-    position, reserve, constrain, stock, cushionStock });
+    holdFor, stock, cushionStock });
   if (exactSources?.reason) return exactSources;
   let sourceArrivalAt = exactSources?.latestArrival ?? 0;
   const sourceDurations = new Map();
@@ -1892,17 +2113,28 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     cushionStock?.push(sourceStock);
     const state = trackState.find(candidate => candidate.track.sourceIds?.includes(sourceId));
     // The tail's first piece not made, never the window's last.
-    const index = tailSegmentOf(trackState.indexOf(state));
-    const ahead = Math.max(0, (state?.tailEndSeconds ?? tailStart) - position);
-    constrain(service.finish - Math.max(0, ahead - reserve), "source", trackState.indexOf(state), index,
-      service.finish, ahead, true, service.finish, false);
+    const trackIndex = trackState.indexOf(state);
+    holdFor({ readyAt: service.finish, untilSeconds: state?.tailEndSeconds ?? tailStart, kind: "source", trackIndex,
+      piece: tailWork.rows?.find(row => row.trackIndex === trackIndex)?.missing.at(-1)?.piece ?? null,
+      segmentIndex: tailSegmentOf(trackIndex), source: [true, service.finish, false] });
   }
 
   if (tailWork.reason) return { reason: tailWork.reason, ...(tailWork.unavailableRun ? { unavailableRun: tailWork.unavailableRun } : {}) };
-  for (const { trackIndex, end, segmentIndex, finishedAt } of tailWork.rows) {
-    const ahead = Math.max(0, end - position);
-    constrain(finishedAt - Math.max(0, ahead - reserve), "production", trackIndex, segmentIndex,
-      finishedAt, ahead, sourceArrivalAt > 0, sourceArrivalAt, false);
+  // Inside a stretch of pieces not made the encoder and the link go on at their rates, so one of its two ends is the latest to
+  // come; the made pieces between two stretches take time on the link alone.
+  for (const row of tailWork.rows) {
+    const { trackIndex, end, segmentIndex } = row;
+    for (const { piece, at } of madeOfTail(row, exactSources?.lateSources ?? [])) {
+      holdFor({ readyAt: at, piece, untilSeconds: end, kind: "production", trackIndex, segmentIndex,
+        source: [sourceArrivalAt > 0, sourceArrivalAt, false] });
+    }
+  }
+  if (rest !== null) {
+    const { late } = pastLimit.first;
+    if (late === null) holdRun(rest.pageRun, "tail", "delivery", 0, tailSegmentOf(0), [false, sourceArrivalAt, false]);
+    else holdRun(rest.pageRun, "window", "production", late.trackIndex, late.segment.index,
+      [late.sourceArrivalAt > 0, late.sourceArrivalAt, late.sourcePlanned]);
+    return null;
   }
 
   const outputBits = tailMerge.reduce((sum, row) => sum + row.mergedBits + row.gatedBits, 0);
@@ -1917,7 +2149,7 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     // asked for until playback advances, and follows the schedule's last delivery.
     const deliveryStart = Math.max(transferFinish, Number.isFinite(tailWork.earliestTrackStart) ? tailWork.earliestTrackStart : 0);
     const gatedBits = tailMerge.reduce((sum, row) => sum + row.gatedBits, 0);
-    const deliveryAt = link.finish(gatedBits, deliveryStart);
+    const deliveryAt = link.finish(gatedBits, deliveryStart, servedBits);
     // A stream's transfers and the page's processing of them alternate (the
     // next fragment is asked for once the last is buffered), so a measured
     // track is not in the page before its own bits at the full link rate plus
@@ -1927,7 +2159,7 @@ function scheduleTail({ trackState, sourceState, sourceByteCoverage, sourceArriv
     // processing.
     const measuredBits = tailMerge.filter(({ state }) => Number.isFinite(state.browser.secondsPerByte));
     const trackDoneAt = measuredBits.reduce((latest, { state, gatedBits: bits }) =>
-      Math.max(latest, link.finish(bits, deliveryStart) + bits / 8 * state.browser.secondsPerByte), 0);
+      Math.max(latest, link.finish(bits, deliveryStart, servedBits) + bits / 8 * state.browser.secondsPerByte), 0);
     const pageDoneAt = measuredBits.length === 0 ? 0 : measuredBits.reduce((done, { state, gatedBits: bits }) =>
       done + bits / 8 * state.browser.secondsPerByte, Math.max(deliveryStart, pageFreeAt));
     const completedAt = Math.max(tailWork.latestTrackFinish, deliveryAt, trackDoneAt, pageDoneAt, tailDoneAt);

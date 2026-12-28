@@ -538,10 +538,19 @@ export class OutputOpening {
               durationSeconds,
               segDur: this.#host.segmentDurationSec,
               keyframeTimes: keyframes.times,
-              startTime: sourceStartTime
+              startTime: sourceStartTime,
+              maxSegments: segmentFormat.maxSegments
             })
           : { boundaries: [], sourceTimes: [] };
         const inherited = Array.isArray(inheritedGrid?.boundaries) && inheritedGrid.boundaries.length > 1;
+        const asked = this.#host.segmentDurationSec;
+        if (!inherited && cut.segmentSeconds > asked) {
+          this.#host.logger.info(
+            `transcode "${logName}": the file states a length of ${durationSeconds} s, ${Math.ceil(durationSeconds / asked)} ` +
+              `pieces of ${asked} s; cut at that it has more pieces than there are segment names, so ` +
+              `${cut.boundaries.length - 1} pieces of ${cut.segmentSeconds} s are made`
+          );
+        }
         return new Timeline({
           boundaries: inherited ? [...inheritedGrid.boundaries] : cut.boundaries,
           // The file's own clock for those cuts. An inherited table brings its

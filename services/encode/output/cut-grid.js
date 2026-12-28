@@ -33,6 +33,8 @@
  * @property {number[]} sourceTimes - The same cuts on the FILE's clock: for a
  *   keyframe grid, the keyframe itself, exactly as the container stated it.
  *   Same length as `boundaries`, so an index names both.
+ * @property {number} segmentSeconds - The segment length the cuts were made at:
+ *   the one asked for, or a whole number of it.
  */
 
 /**
@@ -46,18 +48,40 @@
  * clocks are the same clock: a re-encode places its own keyframes and owes the
  * container's start time nothing.
  *
+ * A grid has no more pieces than there are segment names: a film too long for
+ * them is cut into longer pieces.
+ *
  * @param {object} params
  * @param {boolean} params.useKeyframeGrid
  * @param {number} params.durationSeconds
  * @param {number} params.segDur - The segment length asked for.
  * @param {number[]} [params.keyframeTimes] - On the file's own clock.
  * @param {number} [params.startTime] - The container's start time.
+ * @param {number} [params.maxSegments] - How many segments have a name; no limit without it.
  * @returns {CutGrid}
  */
-export function computeCutGrid({ useKeyframeGrid, durationSeconds, segDur, keyframeTimes, startTime }) {
+export function computeCutGrid({ useKeyframeGrid, durationSeconds, segDur, keyframeTimes, startTime,
+  maxSegments = Number.POSITIVE_INFINITY }) {
   const total = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0;
-  const step = Number.isFinite(segDur) && segDur > 0 ? segDur : 4;
+  const asked = Number.isFinite(segDur) && segDur > 0 ? segDur : 4;
   const base = Number.isFinite(startTime) ? startTime : 0;
+  const gridOf = (steps) => gridAt({ useKeyframeGrid, total, step: asked * steps, keyframeTimes, base });
+  // A whole number of the length asked for, so that an encoder whose group of
+  // pictures is that length has a keyframe at every cut.
+  const steps = Math.max(1, Math.ceil(total / (asked * maxSegments)));
+  const grid = gridOf(steps);
+  // A keyframe cut may stand closer than a step, so the cuts can outnumber the
+  // names though the length does not; one more step is then always enough.
+  return grid.boundaries.length - 1 > maxSegments ? gridOf(steps + 1) : grid;
+}
+
+/**
+ * The cuts of a film of `total` seconds, a piece `step` seconds long.
+ *
+ * @param {{ useKeyframeGrid: boolean, total: number, step: number, keyframeTimes?: number[], base: number }} params
+ * @returns {CutGrid}
+ */
+function gridAt({ useKeyframeGrid, total, step, keyframeTimes, base }) {
   const uniform = () => {
     const boundaries = [];
     for (let cutAt = 0; cutAt < total - 0.001; cutAt += step) {
@@ -66,7 +90,7 @@ export function computeCutGrid({ useKeyframeGrid, durationSeconds, segDur, keyfr
     boundaries.push(total);
     // One clock: nothing here is a keyframe of the source, so nothing is owed
     // the container's start time either.
-    return { boundaries, sourceTimes: [...boundaries] };
+    return { boundaries, sourceTimes: [...boundaries], segmentSeconds: step };
   };
   if (!useKeyframeGrid || !Array.isArray(keyframeTimes) || keyframeTimes.length === 0 || total <= 0) {
     return uniform();
@@ -103,7 +127,7 @@ export function computeCutGrid({ useKeyframeGrid, durationSeconds, segDur, keyfr
   sourceTimes.push(total + base);
   // A degenerate index — one keyframe, or none inside the film — is no grid at
   // all, and an even one serves better than a table with a single entry.
-  return boundaries.length >= 2 ? { boundaries, sourceTimes } : uniform();
+  return boundaries.length >= 2 ? { boundaries, sourceTimes, segmentSeconds: step } : uniform();
 }
 
 /**

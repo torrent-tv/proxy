@@ -635,9 +635,33 @@ export class Mp4Container extends Container {
         this.mediaInfo = { ...(await this.readMediaInfo()), trackStarts, startTimeSeconds: bounds.start,
           startTimeSource: "first-sample", durationSeconds: bounds.end - bounds.start };
       }
-    } else index = packetIndexFromMoov(held, this.fileSize, tracks, this.packetMemory);
+    } else {
+      index = packetIndexFromMoov(held, this.fileSize, tracks, this.packetMemory);
+      await this.#fillUnstatedDuration(tracks, index);
+    }
     this.packetIndex = index;
     return index;
+  }
+
+  /**
+   * A film whose `mvhd` states no length lasts to the latest end of its enabled
+   * video and audio tracks, which is what `mvhd` states: the longest track
+   * (ISO/IEC 14496-12, 8.2.2). A stated length is never replaced.
+   *
+   * @param {import("../tracks/index.js").ContainerTrack[]} tracks
+   * @param {PacketIndex} index - The complete index of whole sample tables.
+   * @returns {Promise<void>}
+   */
+  async #fillUnstatedDuration(tracks, index) {
+    const info = await this.readMediaInfo();
+    if (info.durationSeconds !== null) return;
+    let end = 0;
+    for (const track of tracks) {
+      if ((track.type !== "video" && track.type !== "audio") || track.isEnabled === false) continue;
+      end = Math.max(end, index.boundsOf(track.trackNumber)?.end ?? 0);
+    }
+    const shown = end - (info.startTimeSeconds ?? 0);
+    if (shown > 0) this.mediaInfo = { ...info, durationSeconds: shown };
   }
 
   /**
@@ -710,9 +734,11 @@ export class Mp4Container extends Container {
       const at = version === 1 ? mvhd.dataOffset + 20 : mvhd.dataOffset + 12;
       if (at + 8 <= moov.length) {
         movieTimescale = moov.readUInt32BE(at);
-        const duration = version === 1 ? Number(moov.readBigUInt64BE(at + 4)) : moov.readUInt32BE(at + 4);
-        if (movieTimescale > 0 && duration > 0) {
-          info.durationSeconds = duration / movieTimescale;
+        const duration = version === 1 ? moov.readBigUInt64BE(at + 4) : BigInt(moov.readUInt32BE(at + 4));
+        // All ones: the duration cannot be determined (ISO/IEC 14496-12, 8.2.2).
+        const unknown = duration === (version === 1 ? 0xffffffffffffffffn : 0xffffffffn);
+        if (movieTimescale > 0 && duration > 0n && !unknown) {
+          info.durationSeconds = Number(duration) / movieTimescale;
         }
       }
     }

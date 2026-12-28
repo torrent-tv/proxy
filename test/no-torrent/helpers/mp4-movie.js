@@ -12,7 +12,7 @@ import { box, fullBox, u32 } from "./mp4-file.js";
 /**
  * @typedef {object} MovieTrack
  * @property {number} id - `tkhd` track id.
- * @property {"video" | "audio"} kind
+ * @property {"video" | "audio" | "text"} kind - `text` is a subtitle track of `tx3g` samples.
  * @property {number} timescale - `mdhd` timescale.
  * @property {Array<[number, number]>} durations - `stts` runs: [sample count, delta in ticks].
  * @property {{ version: 0 | 1, runs: Array<[number, number]> } | null} [offsets] - `ctts`.
@@ -33,6 +33,13 @@ function signed32(value) {
   return out;
 }
 
+/** @param {number | bigint} value @returns {Buffer} */
+function unsigned64(value) {
+  const out = Buffer.alloc(8);
+  out.writeBigUInt64BE(BigInt(value));
+  return out;
+}
+
 /** @param {MovieTrack} track @returns {number} */
 function samplesOf(track) {
   return track.sampleCountDeclared ?? track.durations.reduce((sum, [count]) => sum + count, 0);
@@ -49,8 +56,8 @@ function trackBox(track, chunkAt) {
   const flags = track.enabled === false ? 0 : 3;
   const tkhd = box("tkhd", Buffer.concat([Buffer.from([0, 0, 0, flags]), u32(0, 0, track.id, 0, 0), Buffer.alloc(60)]));
   const mdhd = fullBox("mdhd", Buffer.concat([u32(0, 0, track.timescale, 0), Buffer.alloc(4)]));
-  const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from(track.kind === "video" ? "vide" : "soun"), Buffer.alloc(12)]));
-  const entry = track.kind === "video"
+  const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from({ video: "vide", audio: "soun", text: "text" }[track.kind]), Buffer.alloc(12)]));
+  const entry = track.kind === "text" ? box("tx3g", Buffer.alloc(38)) : track.kind === "video"
     ? box(track.codec ?? "avc1", Buffer.alloc(78), ...(track.configuration ? [box("avcC", track.configuration)] : []), ...(track.entryBoxes ?? []))
     : box("mp4a", Buffer.concat([Buffer.alloc(8), Buffer.alloc(8), Buffer.from([0, 2, 0, 16, 0, 0, 0, 0]), u32(48000 * 65536), ...(track.entryBoxes ?? [])]));
   const stsd = fullBox("stsd", Buffer.concat([u32(1), entry]));
@@ -64,7 +71,8 @@ function trackBox(track, chunkAt) {
     tables.push(fullBox("ctts", Buffer.concat([u32(track.offsets.runs.length), ...offsets]), { version: track.offsets.version }));
   }
   if (track.sync) tables.push(fullBox("stss", u32(track.sync.length, ...track.sync)));
-  tables.push(fullBox("stsz", u32(1, count)), fullBox("stsc", u32(1, 1, count, 1)), fullBox("stco", u32(1, chunkAt)));
+  tables.push(fullBox("stsz", u32(1, count)), ...(count > 0
+    ? [fullBox("stsc", u32(1, 1, count, 1)), fullBox("stco", u32(1, chunkAt))] : [fullBox("stsc", u32(0)), fullBox("stco", u32(0))]));
   const mdia = box("mdia", mdhd, hdlr, box("minf", box("stbl", ...tables)));
   const parts = [tkhd];
   if (track.edits) {
@@ -80,24 +88,30 @@ function trackBox(track, chunkAt) {
  *
  * @param {object} params
  * @param {number} [params.movieTimescale]
- * @param {number} params.movieDuration - `mvhd` duration in movie ticks.
+ * @param {number | bigint} params.movieDuration - `mvhd` duration in movie ticks.
+ * @param {0 | 1} [params.movieVersion] - `mvhd` version: 0 states the duration in 32 bits, 1 in 64.
+ * @param {Array<[number, number]> | null} [params.trackDefaults] - `mvex`, which makes the movie a fragmented one: a `trex` of [track id, default sample duration] for each entry.
+ * @param {Buffer[]} [params.fragments] - What follows the `mdat`.
  * @param {MovieTrack[]} params.tracks
  * @returns {Buffer}
  */
-export function movieFile({ movieTimescale = 1000, movieDuration, tracks }) {
-  const mvhd = fullBox("mvhd", Buffer.concat([u32(0, 0, movieTimescale, movieDuration), Buffer.alloc(80)]));
+export function movieFile({ movieTimescale = 1000, movieDuration, movieVersion = 0, tracks, trackDefaults = null, fragments = [] }) {
+  const mvhd = movieVersion === 1
+    ? fullBox("mvhd", Buffer.concat([Buffer.alloc(16), u32(movieTimescale), unsigned64(movieDuration), Buffer.alloc(80)]), { version: 1 })
+    : fullBox("mvhd", Buffer.concat([u32(0, 0, movieTimescale, movieDuration), Buffer.alloc(80)]));
+  const mvex = trackDefaults ? [box("mvex", ...trackDefaults.map(([id, duration]) => fullBox("trex", u32(id, 1, duration, 0, 0))))] : [];
   const moovAt = (first) => {
     let at = first;
     return box("moov", mvhd, ...tracks.map((track) => {
       const trak = trackBox(track, at);
       at += samplesOf(track);
       return trak;
-    }));
+    }), ...mvex);
   };
   const ftyp = box("ftyp", Buffer.from("isom"), u32(0), Buffer.from("isom"));
   const first = ftyp.length + moovAt(0).length + 8;
   const total = tracks.reduce((sum, track) => sum + samplesOf(track), 0);
-  return Buffer.concat([ftyp, moovAt(first), box("mdat", Buffer.alloc(total, 1))]);
+  return Buffer.concat([ftyp, moovAt(first), box("mdat", Buffer.alloc(total, 1)), ...fragments]);
 }
 
 /** A strict reader over a buffer, in the shape the container layer takes. */

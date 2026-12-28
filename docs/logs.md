@@ -542,6 +542,18 @@ is that track's source, or `earlier-rule` when the file has no entry for its vid
 gives the start. A track's `<source>` is `edit-list` or `first-sample` (MP4), `first-block` (Matroska), `stream-header` (AVI), `first-packet` (MPEG-PS) or `probe-stream` (read through `ffprobe`).
 The session line `start=<s>` of the output carries the same value. No line is written when every track starts at 0.
 
+## Where a film's length is refused or lengthens its pieces
+
+A file whose start, length or end is past 2^53 microseconds is not read (torrent-tv/meta#588):
+`media request=<id> terminal=media-read-failed: the file states a length of <s> s from a start of <s> s, past the
+largest countable time of <s> s; the file holds <n> bytes`.
+
+A film with more pieces at the asked segment length than there are segment names is cut into longer pieces.
+Written once when such a grid of the file is made:
+`transcode "<file>": the file states a length of <s> s, <n> pieces of <s> s; cut at that it has more pieces than
+there are segment names, so <n> pieces of <s> s are made`. The first count is the length over the asked segment
+length; keyframes closer than a piece can make the cuts outnumber it.
+
 ## Where a version 0 `ctts` holds negative composition offsets
 
 Written once per track of a file by the container orchestrator when an MP4 or MOV `ctts` box of version 0 holds an

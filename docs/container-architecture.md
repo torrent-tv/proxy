@@ -32,7 +32,10 @@ interval, and ends once every payload presented before the interval's end has
 been read, since packets are stored in send order and nothing is presented
 before it is sent. Whether the window reaches back to a picture keyframe and to
 the sound before the interval is checked on what it read, and a window that
-does not is read again from further back. A file whose packets differ in length,
+does not is read again from further back. One read of a window is at most a
+portion (`portionBytes`, the torrent's piece length): whole packets where they
+fit, and otherwise a portion from the field that is needed, the payloads passed
+over. A file whose packets differ in length,
 and a request without an interval, still walk the whole object.
 
 Playback declarations come from this shared reader. If the header omits usable
@@ -211,6 +214,10 @@ arrays and FFmpeg reads the original file (`docs/download-architecture.md`).
 As FFmpeg does, the first RIFF's `idx1` is looked for only when the file states
 no OpenDML index: finding it reads the chunk after `movi`, where the first RIFF
 ends, which a cold start fetches as a piece of its own.
+The child indexes of an OpenDML index are chunks of the file, so those of all
+streams share no byte; a super index that names the same bytes twice is a
+damaged index, refused before a child is read, and the packets listed are at
+most what the children's bytes carry.
 Packet indexes retain physical
 ranges separately from presentation order and decode order.
 

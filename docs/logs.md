@@ -431,6 +431,13 @@ observation. The time counts the scenarios with their turns of the event loop, w
 scenario holds the loop for less than one forecast (`start forecast` of `readiness parts`). `completion support failed`
 says an error in it, which reaches no answer.
 
+`[frame-forecast] consumer=<id> <reference>` records the selected file's
+phase and availability transition for a frame action, with the action,
+attempt, request order, source, file, generation and missing reason. Repeated
+identical contributions and an older reply of the same attempt do not reopen
+the transition. The proxy's complete-frame point is always null; the line is
+not a playback verdict or the independent fragment-completion support.
+
 In `readiness parts`, `start forecast 0ms (kept)` is a request answered from a kept result. A request that finds a
 kept result already ended calls the forecast and its `playback readiness` line is the fresh one. `marks <n>ms`, between
 `start forecast` and `in all`, is the time `forecastMarks` took to read the facts of the forecast's input (torrent-tv/meta#247);

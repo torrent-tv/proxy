@@ -213,7 +213,8 @@ The four may import each other and nothing else. Policies and lifetimes:
 ## `services/server/`
 
 `ViewerRequests` (open an output of a file and be placed on it, state a
-position, report progress), `SegmentServing` (answer a playlist, init or segment
+position, report progress), `frame-forecast.js` (pure scope validation and
+projection of the proxy's contribution to the page's first-frame endpoint), `SegmentServing` (answer a playlist, init or segment
 from the store, or hold it until the piece is whole, waiting for the store's
 publication event), `OutputLifecycle` (dispose an output nobody is on, all at
 shutdown, adopt what an earlier process left), `MediaReadParams.js`,

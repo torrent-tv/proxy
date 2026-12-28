@@ -35,6 +35,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   const fileIndex = fileIndexRaw !== "" && /^\d+$/.test(fileIndexRaw) ? Number(fileIndexRaw) : null;
   const consumerId = typeof req.query.consumer === "string" ? req.query.consumer : "";
   const viewerToken = viewerRequests?.viewerTokenOf?.(consumerId) ?? null;
+  const frameScope = viewerRequests?.frameScopeOf?.(consumerId, req.query);
   const generationRaw = typeof req.query.generation === "string" ? req.query.generation : "";
   const generation = generationRaw !== "" && /^\d+$/.test(generationRaw) ? Number(generationRaw) : null;
   const requestedFileName = typeof req.query.fileName === "string" ? req.query.fileName : "";
@@ -46,11 +47,28 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
     ? { linkMbps, linkSampleAgeMs: Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0 ? linkSampleAgeMs : null }
     : {};
   const noteInitialSnapshot = () => {
-    if (consumerId && Number.isSafeInteger(generation) && Number.isSafeInteger(fileIndex)) {
+    if (consumerId && Number.isSafeInteger(generation) && Number.isSafeInteger(fileIndex) &&
+        (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
       viewerRequests?.noteWaitFileSnapshot?.({ consumerId, generation, sourceKey, fileIndex,
         fileName: requestedFileName, fileLength: requestedFileLength, ...earlyLink,
         ...(viewerToken ? { viewerToken } : {}) });
     }
+  };
+
+  const frameForecastOf = reason => viewerRequests?.frameForecastFor?.(frameScope, { sourceKey, fileIndex,
+    phase: "source", reason });
+  const transportOf = capture => {
+    const valid = capture?.validity === "valid" && capture.owner === "torrent-worker" && capture.clock === "performance" &&
+      Number.isFinite(capture.clockEpoch) && Number.isSafeInteger(capture.revision) &&
+      Number.isFinite(capture.startedAt) && Number.isFinite(capture.completedAt) && capture.completedAt >= capture.startedAt;
+    return { clockEpoch: performance.timeOrigin, snapshotClockEpoch: capture?.clockEpoch ?? null,
+      requestReceivedAtProxyMs, snapshotStartedAtProxyMs: valid ? capture.startedAt : null,
+      snapshotCompletedAtProxyMs: valid ? capture.completedAt : null, responsePreparedAtProxyMs: performance.now() };
+  };
+  const pending = (reason, capture = null) => {
+    const frameForecast = frameForecastOf(reason);
+    return reply.code(202).send({ pending: true, ...(frameForecast ? { frameForecast,
+      ...(capture ? { sourceCapture: capture } : {}), sourceSnapshotTransport: transportOf(capture) } : {}) });
   };
 
   let torrent;
@@ -63,7 +81,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   }
   if (!torrent) {
     noteInitialSnapshot();
-    return reply.code(202).send({ pending: true });
+    return pending("source-metadata-pending");
   }
 
   // Awaited: with the torrent on its own thread this is a round trip, not a
@@ -78,7 +96,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   }
   if (stats?.pending || !stats) {
     noteInitialSnapshot();
-    return reply.code(202).send({ pending: true });
+    return pending(stats?.sourceCapture?.unknownReason ?? "source-stats-pending", stats?.sourceCapture);
   }
 
   // Diagnostic: surface the real swarm state per poll so a cold-start download
@@ -152,18 +170,15 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
     `file=${filePct} header=${header}${detail}`
   );
 
-  if (consumerId && Number.isSafeInteger(generation)) {
+  if (consumerId && Number.isSafeInteger(generation) && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
     viewerRequests?.noteWaitSourceSnapshot?.({ consumerId, generation, sourceKey, fileIndex,
       fileName: torrent.files?.[fileIndex]?.name ?? requestedFileName, fileLength: requestedFileLength,
       stats, ...earlyLink, ...(viewerToken ? { viewerToken } : {}) });
   }
-  const responsePreparedAtProxyMs = performance.now();
-  return reply.send({ ...stats, sourceSnapshotTransport: {
-    clockEpoch: performance.timeOrigin,
-    snapshotClockEpoch: stats.sourceCapture?.clockEpoch ?? null,
-    requestReceivedAtProxyMs,
-    snapshotStartedAtProxyMs: stats.sourceCapture?.validity === "valid" ? stats.sourceCapture.startedAt : null,
-    snapshotCompletedAtProxyMs: stats.sourceCapture?.validity === "valid" ? stats.sourceCapture.completedAt : null,
-    responsePreparedAtProxyMs
-  } });
+  // Statistics alone do not price the remaining opening or the active gate.
+  // Even a valid source capture therefore remains only a component fact.
+  const frameForecast = frameForecastOf(stats.sourceCapture?.unknownReason ??
+    (stats.sourceCapture?.validity === "valid" ? "source-readiness-unavailable" : "source-capture-unavailable"));
+  return reply.send({ ...stats, ...(frameForecast ? { frameForecast } : {}),
+    sourceSnapshotTransport: transportOf(stats.sourceCapture) });
 }

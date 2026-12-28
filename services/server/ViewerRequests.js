@@ -12,6 +12,7 @@ import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
+import { activeFrameReason, frameRequestScope, projectFrameForecast } from "./frame-forecast.js";
 
 /**
  * How many times the windows of an action's last support the next one needs to run its scenarios. Chosen, not
@@ -296,6 +297,8 @@ export class ViewerRequests {
    * @type {WeakMap<object, { of: string, foundAt: number, said: string, firstFinish: number | null }>}
    */
   #subtitleWaits = new WeakMap();
+  /** Last frame contribution transition logged for each held viewer. */
+  #frameSaid = new WeakMap();
   /**
    * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
    */
@@ -325,6 +328,51 @@ export class ViewerRequests {
 
   viewerTokenOf(consumerId) {
     return consumerId ? this.#host.viewers.get(consumerId) : null;
+  }
+
+  /** Capture the viewer and selection before any deferred read. */
+  frameScopeOf(consumerId, query) {
+    const request = frameRequestScope(query);
+    const viewer = this.viewerTokenOf(consumerId);
+    if (!request || !viewer) return null;
+    const scope = { ...request, consumerId, viewer, source: viewer.source,
+      selectedFileIndex: viewer.source?.selectedFileIndex ?? null, originalGeneration: this.#frameGenerationOf(viewer) };
+    return scope;
+  }
+
+  #frameGenerationOf(viewer) {
+    return viewer.outputs.size > 0 ? viewer.assignments.generation :
+      viewer.source?.generation ?? viewer.assignments.generation;
+  }
+
+  frameScopeIsCurrent(scope) {
+    if (!scope || this.viewerTokenOf(scope.consumerId) !== scope.viewer || !scope.viewer.isPresent() ||
+        scope.viewer.source !== scope.source || scope.originalGeneration !== scope.generation ||
+        (scope.viewer.source?.selectedFileIndex ?? null) !== scope.selectedFileIndex) return false;
+    return this.#frameGenerationOf(scope.viewer) === scope.generation;
+  }
+
+  frameForecastFor(scope, { sourceKey, fileIndex, phase, reason }) {
+    if (!this.frameScopeIsCurrent(scope) || !Number.isSafeInteger(fileIndex) || fileIndex < 0 ||
+        scope.source?.sourceKey !== sourceKey) return undefined;
+    const selected = scope.selectedFileIndex === fileIndex;
+    const forecast = projectFrameForecast({ scope, sourceKey, fileIndex, phase,
+      reason: selected ? reason : "file-selection-unavailable" });
+    // Listing a source does not select any of its files. Log the selected
+    // contribution's change, not one transition for every row or request.
+    if (selected) {
+      const previous = this.#frameSaid.get(scope.viewer);
+      const signature = JSON.stringify([forecast.action, sourceKey, fileIndex, forecast.generation,
+        phase, forecast.state, forecast.reason]);
+      const sameAttempt = previous?.id === scope.action.id && previous.revision === scope.action.revision &&
+        previous.generation === scope.generation;
+      if (!sameAttempt || scope.requestRevision >= previous.requestRevision) {
+        if (previous?.signature !== signature) logger.info(`[frame-forecast] consumer=${JSON.stringify(scope.consumerId)} ${JSON.stringify(forecast)}`);
+        this.#frameSaid.set(scope.viewer, { signature, id: scope.action.id, revision: scope.action.revision,
+          generation: scope.generation, requestRevision: scope.requestRevision });
+      }
+    }
+    return forecast;
   }
 
   /**
@@ -922,7 +970,7 @@ export class ViewerRequests {
     return { superseded: true };
   }
 
-  async getSessionProgress(sessionId, consumerId = "", statedGeneration = Number.NaN) {
+  async getSessionProgress(sessionId, consumerId = "", statedGeneration = Number.NaN, frameQuery = null) {
     if (!isOutputName(sessionId)) {
       return null;
     }
@@ -944,25 +992,10 @@ export class ViewerRequests {
     if (requestGenerationIsStated && requestGeneration !== statedGeneration) {
       return this.#refusedAsSuperseded(session, consumerId, statedGeneration);
     }
+    const frameScope = this.frameScopeOf(consumerId, frameQuery);
     const requestGenerationIsCurrent = () => !Number.isSafeInteger(requestGeneration) ||
       this.#host.generationOfRequest(consumerId) === requestGeneration;
     const stillOwnsProgress = () => this.#stillOwnsProgress(named, session, consumerId, viewer);
-    const audio = this.#host.renditions.servesAudioSeparately(session)
-      ? this.#host.renditions.playbackAudioOutputFor(session, consumerId) : null;
-    const failed = [session, audio].find(output => output && this.#host.encodeRuns.wireStateOf(output) === "failed");
-    const warmupTotalSeconds = this.#host.startupWaitMs / 1000;
-    const warmupElapsedSeconds = Math.max(
-      0,
-      (Date.now() - (this.#host.outputs.startedAt(session) ?? Date.now())) / 1000
-    );
-    // One question, one answer. Run state comes only from the encoding layer.
-    const isWarmupPhase = this.#host.encodeRuns.wireStateOf(session) === "starting";
-    const warmupPercent = isWarmupPhase
-      ? Math.max(0, Math.min(100, (warmupElapsedSeconds / warmupTotalSeconds) * 100))
-      : null;
-    const warmupRemainingSeconds = isWarmupPhase
-      ? Math.max(0, warmupTotalSeconds - warmupElapsedSeconds)
-      : null;
     // THE FORECAST IS READ ONLY WHILE THE VIEWER WAITS. One who plays, or has paused, is answered with the
     // cheap fields of this progress and no stream rate: nothing of theirs reads the forecast then, and what it
     // costs is the main thread's (torrent-tv/meta#539). A viewer the proxy does not hold has no phase.
@@ -992,11 +1025,34 @@ export class ViewerRequests {
       return noCapacityRefusal();
     }
     const advice = this.#viewingAdviceOf(named, session, consumerId);
+    // The encoder owner may report a terminal failure while the statistics
+    // are in flight. Read the required outputs' current state after the last
+    // await and ownership checks, once for the verdict, error and frame scope.
+    const pictureState = this.#host.encodeRuns.wireStateOf(session);
+    const audio = this.#host.renditions.servesAudioSeparately(session)
+      ? this.#host.renditions.playbackAudioOutputFor(session, consumerId) : null;
+    const failed = pictureState === "failed" ? session :
+      audio && this.#host.encodeRuns.wireStateOf(audio) === "failed" ? audio : null;
+    const warmupTotalSeconds = this.#host.startupWaitMs / 1000;
+    const warmupElapsedSeconds = Math.max(
+      0,
+      (Date.now() - (this.#host.outputs.startedAt(session) ?? Date.now())) / 1000
+    );
+    const isWarmupPhase = !failed && pictureState === "starting";
+    const warmupPercent = isWarmupPhase
+      ? Math.max(0, Math.min(100, (warmupElapsedSeconds / warmupTotalSeconds) * 100))
+      : null;
+    const warmupRemainingSeconds = isWarmupPhase
+      ? Math.max(0, warmupTotalSeconds - warmupElapsedSeconds)
+      : null;
+    const frameForecast = this.frameForecastFor(frameScope, { sourceKey: session.file.sourceKey,
+      fileIndex: session.file.fileIndex, phase: "active", reason: activeFrameReason(playbackReadiness, failed) });
     return {
+      ...(frameForecast ? { frameForecast } : {}),
       // The id the caller asked about, not the variant it was answered from —
       // the browser tracks its sessions by the id it was given.
       sessionId: named.id,
-      state: failed ? "failed" : this.#host.encodeRuns.wireStateOf(session),
+      state: failed ? "failed" : pictureState,
       // The smallest buffer at which no interruption reaches the viewer, from
       // THIS file's own recent interruptions: one whole segment — the one being
       // played — plus the worst wait that can arrive before the buffer refills.

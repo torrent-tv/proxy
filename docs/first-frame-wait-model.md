@@ -381,7 +381,9 @@ orchestration. The torrent runs in one worker thread
    calculation and the later partial estimate based on first-required pieces
    or `delaySeconds` are removed from the displayed wait. File and source
    routes record current facts for evaluation; they do not emit a numeric
-   first-frame estimate. Completed waits remain evaluation data only.
+   first-frame estimate. Completed waits remain evaluation data only. The
+   scoped file, source and progress answers now identify the same action and
+   endpoint, without turning a component value into the full point.
 2. `predictPlaybackReadiness` schedules, per remaining segment in media order:
    source bytes on the torrent's one service (R1; planned piece arrivals from
    W10 first, then the measured rate); the start of a new run and its open
@@ -446,7 +448,7 @@ orchestration. The torrent runs in one worker thread
    fragments in the page and processed, over joint windows of the service
    observations (`playback-start-forecast.md`, "Joint service
    observations"). It is written to the log and not shown, and that event is
-   not the first advancing frame, so there is still no first-frame ETA.
+   not the first advancing frame, so this proxy does not produce a full-frame ETA.
    `firstRequiredSegmentsSeconds`
    remains a component diagnostic only.
    `firstRequiredSegmentsSeconds`: for each required track it takes the first
@@ -468,6 +470,31 @@ orchestration. The torrent runs in one worker thread
    processor sharing beyond measured rates, memory admission, P13, B9–B11,
    C4–C7. B8 and B12 enter only as one measured processing term per media
    fragment (item 2).
+
+### 7.1 Scoped proxy contribution to the page's endpoint (torrent-tv/meta#264)
+
+The proxy projects one action/revision and request order through the existing
+file, source and active progress responses. File metadata and source
+statistics alone do not price the remaining opening; the active answer has
+`available` proxy evidence only if its gate can be stated and its selected
+subtitle prerequisite is known. Missing evidence is explicit; it is not zero.
+No proxy response carries a full numeric frame point. The page consumes the
+reference and the independent capture marks, orders the replies, and owns the
+full endpoint's join and countdown. Neither the joint first-fragment
+completion diagnostic nor a continuity delay is a first-frame ETA. This
+change does not add numeric records for the remaining opening atoms in 8.7.
+
+```mermaid
+flowchart TD
+  Action["Browser action / attempt / request order"] --> File["File snapshot: unknown gate"]
+  Action --> Source["Worker statistics: unknown gate"]
+  Action --> Progress["Active playback readiness: available or unknown"]
+  File --> Join["Browser: current action, capture bounds and first-frame prerequisites"]
+  Source --> Join
+  Progress --> Join
+  Browser["Browser track, observation, permission and presentation facts"] --> Join
+  Join --> Result["Supported complete point or explicit unknown"]
+```
 
 ## 8. Observability
 
@@ -995,7 +1022,7 @@ observations until a process-based conditional distribution is available.
 The rate is one point value measured over the page's last 30 s, and the
 schedule applies it to the fragments still to come; only the support of the
 first required fragments' completion runs it at the rate of each joint window
-(section 7 item 4). The browser receives no numeric first-frame estimate: the processing
+(section 7 item 4). The proxy does not supply a numeric first-frame estimate: the processing
 term feeds the playback-start delay and the diagnostic stages only.
 See the audit for the target Mermaid graph and step-by-step Luna High plan.
 
@@ -1008,8 +1035,8 @@ viewer owners. They do not price the earlier opening work below, and the
 completed-wait observations do not supply substitutes. The pure
 `scheduleStartupWork` calculation accepts current atomic records and exposes
 their scheduled finishes in `startupWork`; the caller logs this diagnostic and
-removes it before the HTTP response. The displayed first-frame ETA remains
-unavailable.
+removes it before the HTTP response. It therefore supplies no complete
+opening ETA to the page.
 
 Each row states whether an entry is work, a dependency, an event, an enclosing
 span, or an external wait. A row classified as work needs a remaining quantity,

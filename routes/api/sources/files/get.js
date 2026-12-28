@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { contentsOf } from "../../../../services/torrent/Contents.js";
 import { logger } from "../../../../utils/logger.js";
 
@@ -24,6 +25,7 @@ import { logger } from "../../../../utils/logger.js";
 const CANCELLED = Symbol("cancelled");
 
 export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torrentPool, viewers, viewerRequests }) {
+  const requestReceivedAtProxyMs = performance.now();
   const sourceKey = typeof req.params?.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   if (!sourceKey) {
     return reply.code(400).send({ error: "sourceKey is required." });
@@ -37,6 +39,7 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   const generationRaw = typeof req.query?.generation === "string" ? req.query.generation : "";
   const generation = generationRaw !== "" && /^\d+$/.test(generationRaw) ? Number(generationRaw) : null;
   const viewerToken = viewerRequests?.viewerTokenOf?.(consumerId) ?? null;
+  const frameScope = viewerRequests?.frameScopeOf?.(consumerId, req.query);
 
   let cancelled;
   const waitPromise = new Promise(resolve => { cancelled = () => resolve(CANCELLED); });
@@ -71,45 +74,49 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   // also decides whether a sidecar whose name matches nothing can belong to the
   // only video present). It ships the paths already relative to the torrent
   // root, so there is no stripping rule on the other side either.
+  const snapshotStartedAtProxyMs = performance.now();
   const contents = contentsOf(torrent);
-  for (const file of contents.files()) {
+  // In the order a person reads them, by folder and name, with numeric runs compared as numbers.
+  const sourceFiles = contents.files();
+  const name = torrent.name ?? "";
+  const infoHash = torrent.infoHash ?? "";
+  // Picture associations are indexed into the file list, never a second copy of the files.
+  const items = contents.items.map(item => ({
+    fileIndex: item.fileIndex,
+    audio: item.audio.map(part => part.fileIndex),
+    subtitles: item.subtitles.map(part => part.fileIndex),
+    images: item.images.map(part => part.fileIndex),
+    // The release's own episode numbering, used when asking which episode it is.
+    episode: item.episode
+  }));
+  // One film, series or unknown: whether one identification applies to all pictures.
+  const shape = contents.shape;
+  const snapshotCompletedAtProxyMs = performance.now();
+  for (const file of sourceFiles) {
     if (file.excludedReason) logger.info(`contents request=${req.id ?? "unstated"} source=${sourceKey} ` +
       `file=${file.fileIndex} name=${JSON.stringify(file.relativePath)} bytes=${file.length} excluded=${file.excludedReason}`);
   }
-  if (consumerId) viewers?.visibleFiles(consumerId, sourceKey, contents.items.map(item => item.fileIndex));
+  const scopeCurrent = !frameScope || viewerRequests.frameScopeIsCurrent(frameScope);
+  if (consumerId && scopeCurrent && (!viewerToken || viewerRequests?.viewerTokenOf?.(consumerId) === viewerToken)) {
+    viewers?.visibleFiles(consumerId, sourceKey, items.map(item => item.fileIndex));
+  }
   const linkMbps = Number(req.query?.linkMbps);
   const linkSampleAgeMs = Number(req.query?.linkSampleAgeMs);
   const earlyLink = Number.isFinite(linkMbps) && linkMbps > 0
     ? { linkMbps, linkSampleAgeMs: Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0 ? linkSampleAgeMs : null }
     : {};
-  const files = contents.files().map(file => {
+  const files = sourceFiles.map(file => {
     if (!consumerId || !Number.isSafeInteger(generation) || file.kind !== "video" || file.excludedReason) return file;
-    viewerRequests?.noteWaitFileSnapshot?.({ consumerId, generation, sourceKey,
+    if (scopeCurrent) viewerRequests?.noteWaitFileSnapshot?.({ consumerId, generation, sourceKey,
       fileIndex: file.fileIndex, fileName: file.relativePath ?? file.name, fileLength: file.length,
       ...earlyLink, ...(viewerToken ? { viewerToken } : {}) });
-    return file;
+    const frameForecast = viewerRequests?.frameForecastFor?.(frameScope, { sourceKey, fileIndex: file.fileIndex,
+      phase: "file", reason: "source-readiness-unavailable" });
+    return frameForecast ? { ...file, frameForecast } : file;
   });
-  return reply.send({
-    name: torrent.name ?? "",
-    infoHash: torrent.infoHash ?? "",
-    // In the order a person reads them — by folder, then by name, with runs of
-    // digits compared as numbers. A torrent's own order is whatever the tool
-    // that made it chose, and it is routinely by size.
-    files,
-    // The pictures, each with what belongs to it. By index, because the files
-    // themselves are in the list above and saying them twice is how two copies
-    // of one fact start.
-    items: contents.items.map((item) => ({
-      fileIndex: item.fileIndex,
-      audio: item.audio.map((part) => part.fileIndex),
-      subtitles: item.subtitles.map((part) => part.fileIndex),
-      images: item.images.map((part) => part.fileIndex),
-      // What the name says about which episode this is, in the release's own
-      // numbering — read by the page to ask which episode of the show it is.
-      episode: item.episode
-    })),
-    // One film, a series, or not known — whether one identification of the
-    // whole release applies to its pictures at all.
-    shape: contents.shape
-  });
+  const responsePreparedAtProxyMs = performance.now();
+  return reply.send({ name, infoHash, files, items, shape, ...(frameScope ? { sourceSnapshotTransport: {
+    clockEpoch: performance.timeOrigin, snapshotClockEpoch: performance.timeOrigin,
+    requestReceivedAtProxyMs, snapshotStartedAtProxyMs, snapshotCompletedAtProxyMs, responsePreparedAtProxyMs
+  } } : {}) });
 }

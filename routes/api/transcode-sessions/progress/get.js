@@ -23,7 +23,7 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   const consumerId = typeof req.query?.consumer === "string" ? req.query.consumer : "";
   const stated = Number(req.query?.generation);
   const generation = Number.isSafeInteger(stated) && stated >= 0 ? stated : Number.NaN;
-  const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, generation);
+  const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, generation, req.query);
   if (progress?.superseded === true) {
     return reply.code(409).send({ error: "Viewer action was superseded." });
   }

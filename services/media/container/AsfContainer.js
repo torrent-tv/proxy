@@ -270,7 +270,7 @@ export class AsfContainer extends Container {
       const sentFrom = interval.from - lead;
       const first = await this.#packetSentBefore(sentFrom, data, interval.to + WINDOW_LEAD_SECONDS, isCurrent, readRange);
       if (isCurrent?.() === false) return null;
-      const window = await readAsfWindow({ readRange, data, tracks: this.#tracks, requested, info, first, interval, sentFrom, isCurrent });
+      const window = await readAsfWindow({ readRange, data, tracks: this.#tracks, requested, info, first, interval, sentFrom, isCurrent, portionBytes: this.portionBytes });
       if (isCurrent?.() === false) return null;
       if (window.startCovered || first === 0) return window.index;
     }

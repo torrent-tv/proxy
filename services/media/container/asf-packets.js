@@ -99,11 +99,13 @@ export async function readAsfPacketTime({ readRange, at, end, info }) {
  * a picture from a keyframe at or before it. If it does not, the caller reads
  * the window again from an earlier packet.
  *
- * The packets are read a portion at a time. A portion that is not held whole
- * is read a packet at a time, and a packet that is not held is said as
- * missing together with the bytes the rest of the window is estimated to take
- * at the file's average rate, so the swarm is asked for the window once
- * rather than a piece at a time.
+ * No read is larger than `portionBytes`. Packets that fit it are read several
+ * at once, and one at a time where those are not held whole. A longer packet is
+ * read a portion at a time from the field that is needed, its payloads passed
+ * over, and a field whose portion is not held is read by itself. A packet that
+ * is not held is said as missing together with the bytes the rest of the window
+ * is estimated to take at the file's average rate, so the swarm is asked for
+ * the window once rather than a piece at a time.
  *
  * @param {object} params
  * @param {{ start: number, end: number, count: number, length: number }} params.data - The fixed-length packets.
@@ -111,9 +113,10 @@ export async function readAsfPacketTime({ readRange, at, end, info }) {
  * @param {number} params.first - The number of the packet the window begins at.
  * @param {{ from: number, to: number }} params.interval
  * @param {number} params.sentFrom - When packet `first` is sent, as far as the caller knows.
+ * @param {number} [params.portionBytes] - The largest read one step may make; absent, none is stated.
  * @returns {Promise<{ index: PacketIndex, startCovered: boolean }>}
  */
-export async function readAsfWindow({ readRange, data, tracks, requested, info, first, interval, sentFrom, isCurrent }) {
+export async function readAsfWindow({ readRange, data, tracks, requested, info, first, interval, sentFrom, isCurrent, portionBytes = Number.POSITIVE_INFINITY }) {
   const declared = new Map(tracks.map(track => [track.trackNumber, track]));
   // Not admitted to IndexMemory: one segment's records, a few hundred, held
   // by the request that asked and dropped with it. Nothing owns a window to
@@ -131,33 +134,42 @@ export async function readAsfWindow({ readRange, data, tracks, requested, info, 
   let at = data.start + first * data.length, sent = sentFrom, reachedEnd = false;
   let buffer = null, bufferAt = 0;
   const held = (start, end) => buffer !== null && start >= bufferAt && end < bufferAt + buffer.length;
-  const read = (start, end) => held(start, end) ? buffer.subarray(start - bufferAt, end - bufferAt + 1) : readRange(start, end);
-  const load = async () => {
-    if (isCurrent?.() === false) return false;
+  const slice = (start, end) => buffer.subarray(start - bufferAt, end - bufferAt + 1);
+  const longPackets = data.length > portionBytes;
+  const loadBytes = longPackets ? portionBytes : Math.min(WINDOW_PORTION_PACKETS, Math.floor(portionBytes / data.length)) * data.length;
+  /** Holds `[start, end]`, and what follows it up to a load where that is held too. */
+  const load = async (start, end) => {
     try {
-      buffer = await readRange(at, Math.min(dataEnd - 1, at + WINDOW_PORTION_PACKETS * data.length - 1));
+      buffer = await readRange(start, Math.max(end, Math.min(dataEnd - 1, start + loadBytes - 1)));
     } catch (error) {
-      if (isCurrent?.() === false) return false;
-      if (!isUnavailable(error)) throw error;
+      if (isCurrent?.() === false || !isUnavailable(error)) throw error;
       try {
-        buffer = await readRange(at, Math.min(dataEnd - 1, at + data.length - 1));
+        buffer = await readRange(start, end);
       } catch (missing) {
-        if (isCurrent?.() === false) return false;
-        if (!isUnavailable(missing)) throw missing;
+        if (isCurrent?.() === false || !isUnavailable(missing)) throw missing;
         const ahead = Math.ceil(Math.max(0, interval.to + WINDOW_LEAD_SECONDS - sent) * rate);
-        throw new BytesUnavailable(at, Math.min(dataEnd - 1, Math.max(at + data.length, at + ahead) - 1), 0);
+        // A packet that states more than the fixed length may need bytes past the estimate.
+        throw new BytesUnavailable(at, Math.max(end, Math.min(dataEnd - 1, Math.max(at + data.length, at + ahead) - 1)), 0);
       }
     }
-    if (isCurrent?.() === false) return false;
-    bufferAt = at;
-    return true;
+    // Thrown so that the packet being parsed asks for no further field; the walk answers it with null.
+    if (isCurrent?.() === false) throw new Error("ASF window request ended.");
+    bufferAt = start;
   };
+  const read = (start, end) => held(start, end) ? slice(start, end) : load(start, end).then(() => slice(start, end));
   for (;;) {
     if (isCurrent?.() === false) return null;
     if (at >= dataEnd) { reachedEnd = true; break; }
-    if (!held(at, Math.min(dataEnd, at + data.length) - 1) && !(await load())) return null;
-    if (isCurrent?.() === false) return null;
-    ({ next: at, sent } = await readPacket({ readRange: read, at, end: data.end, info, declared, frames, assembling, started }));
+    try {
+      const last = Math.min(dataEnd, at + data.length) - 1;
+      // A longer packet is loaded by the reads of its fields.
+      if (!longPackets && !held(at, last)) await load(at, last);
+      if (isCurrent?.() === false) return null;
+      ({ next: at, sent } = await readPacket({ readRange: read, at, end: data.end, info, declared, frames, assembling, started }));
+    } catch (error) {
+      if (isCurrent?.() === false) return null;
+      throw error;
+    }
     for (const id of ids) {
       const stream = frames.get(id), times = after.get(id);
       for (let position = examined.get(id); position < stream.length; position++) {

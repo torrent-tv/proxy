@@ -229,6 +229,7 @@ async function readOpenDml({ read, fileSize, streams, allocation }) {
       }
     }
   }
+  requireSeparateChildren(standards);
   // Headers first: the entry counts decide the allocation before any table is held.
   const parsed = [];
   for (const standard of standards) {
@@ -270,6 +271,25 @@ async function readOpenDml({ read, fileSize, streams, allocation }) {
     allocation?.release?.(held);
     throw error;
   }
+}
+
+/**
+ * A child index is a chunk of the file, and two chunks share no byte. Refused
+ * otherwise, so the packets listed are at most what the children's bytes carry,
+ * however many entries the super indexes state.
+ *
+ * @param {{ start: number, end: number }[]} children - Of all streams, `end` excluded.
+ */
+function requireSeparateChildren(children) {
+  const ordered = children.toSorted((left, right) => left.start - right.start);
+  let reached = 0, shared = null;
+  for (const child of ordered) {
+    if (child.start < reached) shared ??= child.start;
+    reached = Math.max(reached, child.end);
+  }
+  if (shared === null) return;
+  const named = ordered.reduce((sum, child) => sum + child.end - child.start, 0);
+  throw new Error(`AVI OpenDML super index states ${ordered.length} child indexes of ${named} bytes in ${reached - ordered[0].start} bytes of the file: two share byte ${shared}.`);
 }
 
 /** The stream an entry belongs to; entries of no declared stream are skipped, as FFmpeg does. */

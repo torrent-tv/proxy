@@ -161,6 +161,16 @@ test("a window that reaches the end of an ASF file whose last audio record state
   assert.equal(input.sourceEndSeconds, 0.06 + 0.02);
 });
 
+test("a window of an ASF file read with no portion stated takes its packets in one read", async () => {
+  const packets = [0, 1, 2].map(number => packet({ number, size: 2, pts: number * 40, data: Buffer.from("ab") }));
+  const { bytes, info } = file(packets);
+  const reads = [], tracks = [{ trackNumber: 1, type: "audio" }];
+  await readAsfWindow({ readRange: async (a, b) => { reads.push([a, b]); return bytes.subarray(a, b + 1); },
+    data: { start: 50, end: bytes.length, count: packets.length, length: packets[0].bytes.length },
+    tracks, requested: tracks, info, first: 0, interval: { from: 0.02, to: 1 }, sentFrom: 0 });
+  assert.deepEqual(reads, [[50, bytes.length - 1]]);
+});
+
 // torrent-tv/meta#582: a packet that throws leaves what was assembled before it, and reading many fragments of one
 // object takes time in proportion to their number.
 

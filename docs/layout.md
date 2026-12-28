@@ -115,7 +115,8 @@ The request and response fields the page relies on:
   file are held whole and reads them without fetching (an answer with nothing
   where a range is not whole). `WebTorrentTailRepeatAdapter` owns access to
   private WebTorrent state and wire request queues, including block arrival
-  and reservations for the late-tail exception.
+  and reservations for the late-tail exception, and compares received metadata
+  with its piece hashes before WebTorrent builds from it.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played
   file, handed to `viewer/DownloadMaps` as `resolvePlayback`; reads
   `segment-reading.js` and `SegmentSourceRanges.js` through ports.
@@ -269,6 +270,9 @@ with another version of them.
   shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges, no
   imports of its own) is the one `utils/` file that `torrent/demand/`,
   `media/container/` and `media/tracks/` may import (`biome.json`).
+  `utils/stated-pieces.js` — whether a torrent's lengths and piece hashes agree,
+  asked of `.torrent` bytes (`utils/torrent-source-key.js`) and of a magnet's
+  metadata (`WebTorrentTailRepeatAdapter`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

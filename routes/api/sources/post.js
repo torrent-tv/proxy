@@ -1,3 +1,5 @@
+import { logger } from "../../../utils/logger.js";
+
 /**
  * Register a torrent source with the proxy and receive a stable source key.
  *
@@ -33,7 +35,13 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
 
   const consumerId = typeof payload.consumerId === "string" ? payload.consumerId.trim() : "";
   const viewer = consumerId ? viewers?.present(consumerId) : null;
-  const sourceKey = await sourceRegistry.upsert(sourceType, source);
+  let sourceKey;
+  try {
+    sourceKey = await sourceRegistry.upsert(sourceType, source);
+  } catch (error) {
+    logger.warn(`source refused: ${error instanceof Error ? error.message : String(error)}`);
+    throw error;
+  }
   associateWaitTrace?.(req, sourceKey);
   if (viewer && viewers.get(consumerId) === viewer) viewers.selectsSource(consumerId, sourceKey);
   return reply.send({ sourceKey, playbackMapVersion: 1 });

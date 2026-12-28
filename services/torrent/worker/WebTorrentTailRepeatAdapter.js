@@ -4,6 +4,10 @@
  * WebTorrent, torrent-piece or bittorrent-protocol version changes.
  */
 
+import parseTorrent from "parse-torrent";
+
+import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
+
 // torrent-piece 3.0.2, index.js: BLOCK_LENGTH.
 export const BLOCK_BYTES = 1 << 14;
 
@@ -150,6 +154,34 @@ export function wrapStartDiscovery(torrent, wrap) {
 
 export function wrapOnStore(torrent, wrap) {
   return wrapTorrentMethod(torrent, "_onStore", wrap);
+}
+
+/**
+ * Compare the metadata a torrent receives with its own piece hashes before
+ * WebTorrent makes files, a store and pieces from it. Metadata that disagrees
+ * ends the torrent with the reason, as metadata that cannot be read does.
+ */
+export function wrapOnMetadata(torrent) {
+  return wrapTorrentMethod(torrent, "_onMetadata", (onMetadata) => async function (metadata) {
+    if (this.metadata || this.destroyed) return;
+    let parsed = metadata;
+    if (!metadata?.infoHash) {
+      try {
+        parsed = await parseTorrent(metadata);
+      } catch {
+        // silent-ok: the original parses it again and ends the torrent with this error.
+        return onMetadata.call(this, metadata);
+      }
+      // Another copy may have been taken, or the torrent ended, while this one was parsed.
+      if (this.metadata || this.destroyed) return;
+    }
+    const disagreement = statedPiecesDisagreement(parsed);
+    if (disagreement) {
+      this._destroy(new Error(`The torrent ${disagreement}.`));
+      return;
+    }
+    return onMetadata.call(this, parsed);
+  });
 }
 
 export function wrapVerifyPieces(torrent, wrap) {

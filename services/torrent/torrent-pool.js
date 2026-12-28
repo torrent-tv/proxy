@@ -33,7 +33,7 @@ import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
   installWireRequestTiming, readPeerCounts, removeQueuedPeer, selectionItems, torrentPeers, wireRequestCount,
-  wrapDrain, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
+  wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer } from "./worker/trace-swarm-lifecycle.js";
@@ -920,6 +920,9 @@ export function duplicateAddDecision({ existingIsReady, incomingHasMetadata }) {
   }
   return incomingHasMetadata ? "replace" : "wait";
 }
+
+/** What WebTorrent 2.8.5 ends an add with when it already has that infohash (`index.js`, `onInfoHash`). */
+const DUPLICATE_ADD = /duplicate torrent ([0-9a-f]{40})/i;
 
 function decodeTorrentSource(sourceType, source) {
   if (sourceType === "magnet") {
@@ -2196,7 +2199,7 @@ export class TorrentPool {
         // different pool keys, one swarm. WebTorrent rejects the duplicate
         // add; resolve with the already-loaded torrent instead of failing.
         const message = error instanceof Error ? error.message : String(error);
-        const dupMatch = /duplicate torrent ([0-9a-f]{40})/i.exec(message);
+        const dupMatch = DUPLICATE_ADD.exec(message);
         if (dupMatch) {
           const existing = this.client.torrents.find((candidate) => candidate?.infoHash === dupMatch[1]);
           // A torrent already here but WITHOUT metadata is not an answer to a
@@ -2317,6 +2320,7 @@ export class TorrentPool {
         skipVerify
       }, (readyTorrent) => {
         this.client.off("error", onError);
+        added.off("error", onEndedEarly);
         this.torrents.set(key, readyTorrent);
         this.#lastAccess.set(readyTorrent, Date.now());
         this.#pending.delete(key);
@@ -2333,6 +2337,22 @@ export class TorrentPool {
         this.followTheDemand(readyTorrent);
         resolve(readyTorrent);
       });
+      // WebTorrent gives a torrent's error to the client only when nothing
+      // listens on the torrent, and the diagnostics below always do. So the one
+      // who waits listens on the torrent too, until it is ready.
+      const onEndedEarly = (error) => {
+        // Not an answer: WebTorrent calls back with the first torrent next.
+        if (DUPLICATE_ADD.test(error instanceof Error ? error.message : String(error))) return;
+        this.client.off("error", onError);
+        added.off("error", onEndedEarly);
+        this.#pending.delete(key);
+        // It never entered `torrents`, so `#forgetDeadTorrent` does not find it.
+        forgetTorrent(added);
+        dropTailRepeat(added);
+        reject(error);
+      };
+      added.on("error", onEndedEarly);
+      wrapOnMetadata(added);
       // Before any peer is added: the peers come with discovery, after this line.
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);

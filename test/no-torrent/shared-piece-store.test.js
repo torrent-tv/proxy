@@ -327,3 +327,46 @@ test("destroy removes the spill file", async () => {
 
   await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
+
+/** A store of a torrent of `length` bytes in pieces of `pieceLength`, removed with its directory after the test. */
+async function storeOf(t, pieceLength, length) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "piece-store-"));
+  const store = new SharedPieceStore(pieceLength, { length, memoryBytes: CHUNK * 4, path: directory, name: "block" });
+  t.after(async () => {
+    await new Promise((resolve) => store.destroy(resolve));
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  });
+  return store;
+}
+
+test("a torrent shorter than its piece asks for two blocks of its own length", async (t) => {
+  assert.equal((await storeOf(t, 2 ** 32, 100)).wantedBytes, 200);
+});
+
+test("the one piece of a torrent shorter than its piece is held in a block of its length", async (t) => {
+  const store = await storeOf(t, CHUNK, 100);
+  await put(store, 0, piece(0, 100));
+  assert.equal(store.stats().committedBytes, 100);
+});
+
+test("a torrent shorter than its piece opens with the memory it is given, counted in blocks of its length", async (t) => {
+  assert.equal((await storeOf(t, CHUNK, 100)).stats().capacity, Math.floor((CHUNK * 4) / 100));
+});
+
+test("the one piece of a torrent shorter than its piece comes back whole and in parts", async (t) => {
+  const store = await storeOf(t, CHUNK, 100);
+  await put(store, 0, piece(0, 100));
+  assert.deepEqual(await get(store, 0), piece(0, 100));
+  assert.deepEqual(await get(store, 0, { offset: 2, length: 50 }), piece(0, 100).subarray(2, 52));
+});
+
+for (const [name, length] of [
+  ["exactly one piece long", CHUNK],
+  ["one byte longer than a piece", CHUNK + 1],
+  ["of no bytes", 0],
+  ["of unknown length", undefined]
+]) {
+  test(`a torrent ${name} asks for two blocks of its piece length`, async (t) => {
+    assert.equal((await storeOf(t, CHUNK, length)).wantedBytes, 2 * CHUNK);
+  });
+}

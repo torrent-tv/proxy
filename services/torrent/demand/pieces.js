@@ -19,9 +19,9 @@
  * byte; an end named `end` is half-open, `[start, end)`. Each caller keeps
  * the convention of its own data and picks the function that matches it. The
  * functions taking an object return null for bad geometry; the scalars
- * (`pieceAt`, `pieceStart`, `pieceEnd`) check nothing and allocate nothing,
- * because the held-bytes read path calls them once per piece and has already
- * checked the piece length.
+ * (`pieceAt`, `pieceStart`, `pieceEnd`, `pieceCount`) check nothing and
+ * allocate nothing: the held-bytes read path calls the first three once per
+ * piece, and every caller has already checked the piece length.
  */
 
 /**
@@ -141,6 +141,17 @@ export function pieceStart(index, pieceLength) {
  */
 export function pieceEnd(index, pieceLength) {
   return (index + 1) * pieceLength;
+}
+
+/**
+ * How many pieces a torrent of a length has; the last can be shorter.
+ *
+ * @param {number} length - Bytes of the whole torrent.
+ * @param {number} pieceLength - Positive; not checked.
+ * @returns {number} 0 for a length of 0.
+ */
+export function pieceCount(length, pieceLength) {
+  return Math.ceil(length / pieceLength);
 }
 
 /**

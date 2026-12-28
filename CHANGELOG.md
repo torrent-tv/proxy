@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.13
+
+### Patch Changes
+
+- A damaged torrent whose size does not match its contents is now refused at once with the reason, instead of leaving the viewer waiting.
+
 ## 2.111.12
 
 ### Patch Changes

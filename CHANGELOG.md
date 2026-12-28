@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.12
+
+### Patch Changes
+
+- A video file that states a very long duration no longer makes the proxy slow to answer viewers while its reads wait their turn.
+
 ## 2.111.11
 
 ### Patch Changes

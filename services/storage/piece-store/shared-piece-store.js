@@ -275,6 +275,7 @@ function median(values) {
 const CLAIM_RETRY_MS = 50;
 
 export class SharedPieceStore {
+  /** How long one block is: the piece length, or the whole torrent where that is shorter. */
   #chunkLength;
   #lastChunkLength;
   #lastChunkIndex;
@@ -487,19 +488,21 @@ export class SharedPieceStore {
     if (!Number.isInteger(chunkLength) || chunkLength < 1) {
       throw new Error(`Chunk length must be a positive integer, got ${chunkLength}.`);
     }
-    this.#chunkLength = chunkLength;
-
     const totalLength = Number.isFinite(options.length) ? options.length : 0;
-    this.#lastChunkIndex = totalLength > 0 ? Math.ceil(totalLength / chunkLength) - 1 : -1;
-    const remainder = totalLength % chunkLength;
-    this.#lastChunkLength = remainder === 0 ? chunkLength : remainder;
+    // No piece is longer than the torrent, so a block of the stated piece length
+    // would ask the budget for bytes that cannot exist (torrent-tv/meta#588).
+    const blockLength = totalLength > 0 ? Math.min(chunkLength, totalLength) : chunkLength;
+    this.#chunkLength = blockLength;
+    this.#lastChunkIndex = totalLength > 0 ? Math.ceil(totalLength / blockLength) - 1 : -1;
+    const remainder = totalLength % blockLength;
+    this.#lastChunkLength = remainder === 0 ? blockLength : remainder;
 
     const memoryBytes = Number.isFinite(options.memoryBytes) && options.memoryBytes > 0
       ? options.memoryBytes
       : defaultMemoryBytes();
     // Only where this store STARTS. It is not kept, so it cannot come back as a
     // cap on the revision the way `#capacity` did.
-    const openingCeiling = Math.max(MIN_RESIDENT_PIECES, Math.floor(memoryBytes / chunkLength));
+    const openingCeiling = Math.max(MIN_RESIDENT_PIECES, Math.floor(memoryBytes / blockLength));
     this.#growthCeiling = openingCeiling;
     this.#lru = new PieceLru(openingCeiling);
     this.#name = options.name ?? "pieces";

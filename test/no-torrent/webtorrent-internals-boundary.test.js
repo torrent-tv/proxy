@@ -6,7 +6,7 @@ import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 
 const TORRENT = ["services", "torrent"].join(sep);
 const ADAPTER = [TORRENT, "worker", "WebTorrentTailRepeatAdapter.js"].join(sep);
-const PRIVATE_NAMES = /\b_(?:buffer|buffered|chunks|selections|items|critical|markUnverified|startPiece|request|torrent|peers|peersLength|numQueued|numConns|queue|drain|addPeer|registerPeer|verifyPieces|startDiscovery|onStore|connPool|pendingConns|connected|readableState)\b/;
+const PRIVATE_NAMES = /\b_(?:buffer|buffered|chunks|selections|items|critical|markUnverified|startPiece|request|torrent|peers|peersLength|numQueued|numConns|queue|drain|addPeer|registerPeer|verifyPieces|startDiscovery|onStore|onMetadata|connPool|pendingConns|connected|readableState)\b/;
 const REQUEST_PROPERTY = /\.\s*requests\b|\[\s*(['"`])requests\1\s*\]/;
 const REQUEST_DESTRUCTURING = /[{,]\s*(?:requests\b|(['"])requests\1)\s*(?=[:},=])[^;{}]*}\s*=(?!=|>)/;
 
@@ -33,6 +33,7 @@ test("the boundary search recognizes the property forms used to reach library in
     "owner._markUnverified(index)",
     "torrent._startDiscovery()",
     "torrent['_onStore']()",
+    "torrent._onMetadata(metadata)",
   ]) {
     assert.ok(usesInternals(source), source);
   }

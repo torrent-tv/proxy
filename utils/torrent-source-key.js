@@ -16,11 +16,16 @@
 
 import parseTorrent from "parse-torrent";
 
+import { statedPiecesDisagreement } from "./stated-pieces.js";
+
 /**
  * @param {"magnet" | "torrent"} sourceType
  * @param {string} source - Magnet URI, or base64-encoded `.torrent` bytes.
  * @returns {Promise<string>} `torrent:<infohash>` — identical for a magnet
  *   and a `.torrent` file describing the same content.
+ * @throws {Error} When the source cannot be read, or is a `.torrent` file whose
+ *   lengths and piece hashes disagree (`stated-pieces.js`). A magnet or a bare
+ *   infohash states neither; its metadata is asked when it arrives.
  */
 export async function deriveSourceKey(sourceType, source) {
   const torrentId = sourceType === "torrent" ? Buffer.from(source, "base64") : source;
@@ -33,6 +38,10 @@ export async function deriveSourceKey(sourceType, source) {
   }
   if (!parsed?.infoHash) {
     throw new Error(`Could not read an infohash from this ${sourceType}.`);
+  }
+  const disagreement = parsed.info ? statedPiecesDisagreement(parsed) : null;
+  if (disagreement) {
+    throw new Error(`The torrent ${disagreement}.`);
   }
   return `torrent:${parsed.infoHash}`;
 }

@@ -214,32 +214,57 @@ export class ContainerOrchestrator {
   /** Run one media read at a time per file, in the map's order of urgency. */
   #queueRead(key, { params, isCurrent, perform }) {
     let queue = this.#reads.get(key);
-    if (!queue) this.#reads.set(key, queue = { active: false, pending: [] });
+    // `pending` holds what waits. `order` holds it from the last to be served to
+    // the first once `sorted`; a read that joins is put at its end, and the next
+    // take sorts again, which finds the earlier order in place. A withdrawn read
+    // stays in `order` until `#dropWithdrawn`, a take that reaches it or a sort
+    // removes it.
+    if (!queue) this.#reads.set(key, queue = { active: false, pending: new Set(), order: [], sorted: true });
     return new Promise((resolve, reject) => {
       const entry = { params, isCurrent, perform, resolve, reject, readPriority: params.readPriority,
         sequence: this.#readSequence++, started: false, abort: null };
       const cancel = () => {
         if (entry.started) return;
-        const index = queue.pending.indexOf(entry);
-        if (index < 0) return;
-        queue.pending.splice(index, 1);
+        if (!queue.pending.delete(entry)) return;
+        this.#dropWithdrawn(queue);
         params.signal?.removeEventListener("abort", entry.abort);
         resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: params.requestId } });
         this.#drainReadQueue(key, queue);
       };
       entry.abort = cancel;
-      queue.pending.push(entry);
-      queue.pending.sort(compareReadPriority);
+      queue.pending.add(entry);
+      queue.order.push(entry);
+      queue.sorted = false;
       if (params.signal?.aborted) cancel();
       else params.signal?.addEventListener("abort", cancel, { once: true });
       this.#drainReadQueue(key, queue);
     });
   }
 
+  /**
+   * Drop the withdrawn reads from `order` when they are more than the waiting
+   * ones; called after a withdrawal and after a waiting read is taken out of
+   * `pending`. Otherwise they would be held while another read is made. The
+   * filter keeps the places of the others, so `sorted` stands.
+   */
+  #dropWithdrawn(queue) {
+    if (queue.order.length > 2 * queue.pending.size) {
+      queue.order = queue.order.filter(waiting => queue.pending.has(waiting));
+    }
+  }
+
   #drainReadQueue(key, queue) {
     if (queue.active) return;
-    while (queue.pending.length > 0) {
-      const entry = queue.pending.shift();
+    while (queue.pending.size > 0) {
+      if (!queue.sorted) {
+        queue.order = queue.order.filter(waiting => queue.pending.has(waiting));
+        queue.order.sort((left, right) => compareReadPriority(right, left));
+        queue.sorted = true;
+      }
+      const entry = queue.order.pop();
+      // A withdrawn read still in the order is passed over here.
+      if (!queue.pending.delete(entry)) continue;
+      this.#dropWithdrawn(queue);
       entry.params.signal?.removeEventListener("abort", entry.abort);
       if (!entry.isCurrent()) {
         entry.resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: entry.params.requestId } });
@@ -249,7 +274,7 @@ export class ContainerOrchestrator {
       queue.active = true;
       Promise.resolve().then(entry.perform).then(entry.resolve, entry.reject).finally(() => {
         queue.active = false;
-        if (queue.pending.length === 0 && this.#reads.get(key) === queue) this.#reads.delete(key);
+        if (queue.pending.size === 0 && this.#reads.get(key) === queue) this.#reads.delete(key);
         else this.#drainReadQueue(key, queue);
       });
       return;
@@ -260,7 +285,10 @@ export class ContainerOrchestrator {
   #cancelQueuedReads(key) {
     const queue = this.#reads.get(key);
     if (!queue) return;
-    for (const entry of queue.pending.splice(0)) {
+    const waiting = [...queue.pending];
+    queue.pending.clear();
+    queue.order = [];
+    for (const entry of waiting) {
       entry.params.signal?.removeEventListener("abort", entry.abort);
       entry.resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: entry.params.requestId } });
     }

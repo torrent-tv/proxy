@@ -876,6 +876,12 @@ to stop, or after its input ended early, is the piece it had open being flushed
 and is never published; every published piece is also shown, from its own
 media, to reach its cut (`encode/piece-completeness.js`).
 
+A grid has no more pieces than a segment name can number (`maxSegments` of the
+segment format, from the digits in `encode/segment-formats/segment-names.js`).
+A film too long for that is cut into pieces a whole number of times the asked
+length, so an encoder whose group of pictures is that length still has a
+keyframe at every cut (`computeCutGrid`, torrent-tv/meta#588).
+
 Every output with a grid is cut this way, the even grid of a re-encode
 included (`cutsAtGivenTimes` in `encode/output/cut-grid.js`, read by the run
 command and by the serving alike). The `hls` muxer, which re-encoded outputs on

@@ -30,6 +30,7 @@ import { mpegtsFormat } from "./mpegts.js";
  * @property {string} id - Stable identifier, also the CLI value ("fmp4" | "mpegts").
  * @property {string | null} initFileName - Init segment name, or null when the
  *   format has none (MPEG-TS).
+ * @property {number} maxSegments - How many segments of one output have a name.
  * @property {string | null} initContentType - MIME type for the init segment.
  * @property {string} segmentContentType - MIME type for a media segment.
  * @property {number} playlistVersion - `#EXT-X-VERSION` the playlist must declare.

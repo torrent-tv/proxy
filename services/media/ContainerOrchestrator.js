@@ -16,6 +16,7 @@
  */
 
 import { ContainerFactory } from "./container/ContainerFactory.js";
+import { assertCountableTimes } from "./countable-times.js";
 import { BytesUnavailable, isUnavailable, strictReader } from "./container/unavailable.js";
 import { OSHASH_EDGE_BYTES, hasOshash, oshash } from "./oshash.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
@@ -383,6 +384,8 @@ export class ContainerOrchestrator {
         }
       } else if (statement === "media-info") {
         value = await container.readMediaInfo();
+        // Every container answers here, so the one check of its times is here.
+        assertCountableTimes(value, container.fileSize);
         this.#logTrackStarts(container, value, requestId, params.fileIndex);
         this.#logNegativeOffsets(container);
       } else if (statement === "keyframes") {

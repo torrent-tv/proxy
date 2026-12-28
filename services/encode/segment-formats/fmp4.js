@@ -22,6 +22,7 @@ import {
   stampSegmentStartTime,
   walkBoxes
 } from "./mp4-boxes.js";
+import { MAX_SEGMENTS, SEGMENT_DIGITS } from "./segment-names.js";
 
 /**
  * Served ranges by the coverage they were derived from; see `servedMediaRanges`.
@@ -90,14 +91,15 @@ function findFragmentBounds(bytes) {
 const INIT_FILE_NAME = "init.mp4";
 // What a piece is called while it is still being written. See
 // `makingFileNameTemplate`.
-const MAKING_PATTERN = /^making-([0-9a-z]+)-(\d{5})\.mp4$/;
-const SEGMENT_PATTERN = /^segment-(\d{5})\.mp4$/;
+const MAKING_PATTERN = new RegExp(`^making-([0-9a-z]+)-(\\d{${SEGMENT_DIGITS}})\\.mp4$`);
+const SEGMENT_PATTERN = new RegExp(`^segment-(\\d{${SEGMENT_DIGITS}})\\.mp4$`);
 
 /**
  * @type {import("./index.js").SegmentFormat}
  */
 export const fmp4Format = {
   id: "fmp4",
+  maxSegments: MAX_SEGMENTS,
   supportsOriginalInput: true,
   initFileName: INIT_FILE_NAME,
   initContentType: "video/mp4",
@@ -112,7 +114,7 @@ export const fmp4Format = {
       "-hls_fmp4_init_filename",
       INIT_FILE_NAME,
       "-hls_segment_filename",
-      "segment-%05d.mp4"
+      `segment-%0${SEGMENT_DIGITS}d.mp4`
     ];
   },
 
@@ -174,7 +176,7 @@ export const fmp4Format = {
    * @returns {string}
    */
   makingFileNameTemplate(tag) {
-    return `making-${String(tag ?? "0").replace(/[^0-9a-z]/g, "")}-%05d.mp4`;
+    return `making-${String(tag ?? "0").replace(/[^0-9a-z]/g, "")}-%0${SEGMENT_DIGITS}d.mp4`;
   },
 
   /**
@@ -208,7 +210,7 @@ export const fmp4Format = {
   },
 
   segmentFileNameTemplate() {
-    return "segment-%05d.mp4";
+    return `segment-%0${SEGMENT_DIGITS}d.mp4`;
   },
 
   /**
@@ -251,7 +253,7 @@ export const fmp4Format = {
   },
 
   segmentFileName(index) {
-    return `segment-${String(index).padStart(5, "0")}.mp4`;
+    return `segment-${String(index).padStart(SEGMENT_DIGITS, "0")}.mp4`;
   },
 
   isSegmentFileName(fileName) {

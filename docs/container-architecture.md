@@ -83,7 +83,19 @@ less its start. AVI takes FFmpeg's rule (`avidec.c`, the `strh`
 case): a stream of variable-size samples lasts `dwLength` units of its own
 `dwScale/dwRate`, and the film lasts as long as the longest such stream.
 `avih.dwTotalFrames` counts the first RIFF only under OpenDML, so it is read only
-when no stream states a length. An MPEG video picture without its own timestamp
+when no stream states a length.
+
+A length stated as unknown is read as absent: an MP4 `mvhd` duration of all ones
+(ISO/IEC 14496-12, 8.2.2) and a Matroska `Duration` that is not a finite number.
+An absent length comes from the complete packet index; an MP4 with whole sample
+tables takes the latest end of its enabled video and audio tracks, less its
+start. The start, the length and the end that a container gives are each held to
+2^53 microseconds, up to which whole microseconds are exact in a double
+(`media/countable-times.js`). `ContainerOrchestrator` checks them at the
+statement `media-info`, which every container answers, and a file past the bound
+is one that cannot be read (torrent-tv/meta#588).
+
+An MPEG video picture without its own timestamp
 is placed by `temporal_reference`, which restarts with every group of pictures;
 a new group begins where the last picture shown ended. Additional demuxers supply packet
 addresses, PTS/DTS, lengths and SHA-256 hashes; admission verifies that addressed

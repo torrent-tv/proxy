@@ -462,7 +462,8 @@ export class MatroskaContainer extends Container {
         for (const field of iterateElements(data)) {
           if (field.id === ID_DURATION) {
             const ticks = readFloat(data, field.dataOffset, field.size);
-            if (ticks !== null && ticks > 0) {
+            // A length that is not a finite number states none.
+            if (Number.isFinite(ticks) && ticks > 0) {
               info.durationSeconds = ticks * layout.secondsPerTick;
             }
           }

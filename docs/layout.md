@@ -70,6 +70,8 @@ The request and response fields the page relies on:
   - `ContainerOrchestrator` — detection and the one container per file
     (`containerFor`, `getTracks`, `getMediaInfo`, `getKeyframeIndex`). The
     container keeps its own reading of each element once read.
+  - `countable-times.js` — the bound on the start, length and end a container
+    states.
   - `KeyframeTables` — the only store of a file's keyframe answer and the only
     reader of one. The table (`container/KeyframeTable.js`) is one object per
     file, handed out rather than copied, so a read that lands after a session
@@ -149,7 +151,8 @@ The request and response fields the page relies on:
   `wire-outputs.js`, the one owner every reader asks).
 - `encode/quality/` — quality control, encode cost, `ColdStarts`.
 - `encode/segment-formats/` — fMP4 and MPEG-TS behind one interface, including
-  the `tfdt` rewrite of fMP4 fragments.
+  the `tfdt` rewrite of fMP4 fragments; `segment-names.js` holds the digits of a
+  segment name and so how many an output can have.
 - `encode/hwaccel.js` — hardware encoder detection (NVENC, QSV, VAAPI,
   V4L2M2M) with the strict startup test.
 

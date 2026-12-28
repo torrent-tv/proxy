@@ -14,16 +14,19 @@
  * See {@link SegmentFormat} in `./index.js` for the interface contract.
  */
 
+import { MAX_SEGMENTS, SEGMENT_DIGITS } from "./segment-names.js";
+
 // What a piece is called while it is still being written. See
 // `makingFileNameTemplate`.
-const MAKING_PATTERN = /^making-([0-9a-z]+)-(\d{5})\.ts$/;
-const SEGMENT_PATTERN = /^segment-(\d{5})\.ts$/;
+const MAKING_PATTERN = new RegExp(`^making-([0-9a-z]+)-(\\d{${SEGMENT_DIGITS}})\\.ts$`);
+const SEGMENT_PATTERN = new RegExp(`^segment-(\\d{${SEGMENT_DIGITS}})\\.ts$`);
 
 /**
  * @type {import("./index.js").SegmentFormat}
  */
 export const mpegtsFormat = {
   id: "mpegts",
+  maxSegments: MAX_SEGMENTS,
   // FFmpeg may read the source file itself; self-contained segments need no
   // partition by presentation time (torrent-tv/meta#151).
   supportsOriginalInput: true,
@@ -34,7 +37,7 @@ export const mpegtsFormat = {
   playlistVersion: 3,
 
   muxerArgs() {
-    return ["-hls_segment_filename", "segment-%05d.ts"];
+    return ["-hls_segment_filename", `segment-%0${SEGMENT_DIGITS}d.ts`];
   },
 
   /**
@@ -71,7 +74,7 @@ export const mpegtsFormat = {
    * @returns {string}
    */
   makingFileNameTemplate(tag) {
-    return `making-${String(tag ?? "0").replace(/[^0-9a-z]/g, "")}-%05d.ts`;
+    return `making-${String(tag ?? "0").replace(/[^0-9a-z]/g, "")}-%0${SEGMENT_DIGITS}d.ts`;
   },
 
   /**
@@ -105,7 +108,7 @@ export const mpegtsFormat = {
   },
 
   segmentFileNameTemplate() {
-    return "segment-%05d.ts";
+    return `segment-%0${SEGMENT_DIGITS}d.ts`;
   },
 
   playlistHeaderLines() {
@@ -113,7 +116,7 @@ export const mpegtsFormat = {
   },
 
   segmentFileName(index) {
-    return `segment-${String(index).padStart(5, "0")}.ts`;
+    return `segment-${String(index).padStart(SEGMENT_DIGITS, "0")}.ts`;
   },
 
   isSegmentFileName(fileName) {

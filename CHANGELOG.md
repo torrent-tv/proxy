@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.15
+
+### Patch Changes
+
+- A video whose file gives no usable length now gets the right one, very long recordings play to the end, and a file with an impossible length is reported as one that cannot be read.
+
 ## 2.111.14
 
 ### Patch Changes

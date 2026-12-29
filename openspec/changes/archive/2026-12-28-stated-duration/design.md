@@ -162,9 +162,38 @@ the pattern; equal grids below the limit.
 
 - Everything in "Where the length goes" grows with the pieces up to 100 000, the
   cost a film of 400 000 s has today.
-- `planEncoders`, the calibration and the quality forecast price a piece at
-  `segDur` (`EncodePlan.js:205`). For a film above 400 000 s a piece lasts
-  longer, so its price is too low there.
+- The asked length, 4 s (`segmentDurationSec`), is still used where a piece of such
+  a film is longer. Read in the code at `0c9494af`; the first is corrected by
+  the change `subtitle-window-pieces`, which measured the first two.
+  - `viewer/SourcePreparation.js:24`: the window of a chosen embedded subtitle.
+    Lines between two windows are missed with pieces above 7.5 s.
+  - `encode/EncodeOrchestrator.js:944`, `:962`, `:1091`, and through it
+    `EncodePlan.js:205` and `:1098`: the rate, the deadlines and the film left.
+    Left as it is: why is in "Not changed" of that change.
+  - `encode/quality/effective-speed.js:37`, given 4 s by `OutputOpening.js:597` and
+    `server/wire-outputs.js:455`: the least film a run is priced over, so a run of
+    one long piece is priced slower than it is.
+  - `encode/quality/ColdStarts.js:72` (`wire-outputs.js:1316`): the time to the first
+    piece of another output, too short for a long piece.
+  - `torrent/supply-margin.js:211` (`wire-outputs.js:429`, `:1106`): the smallest
+    buffer and the first band of the priority map hold 4 s for the piece being
+    played. `torrent/worker/piece-reader.js:299` and `worker/worker.js:553` state the
+    same figure in a log line and in the statistics.
+  - `encode/quality/QualityController.js:360`, `:499`: the span a buffer's trend is
+    read over.
+  - `encode/Renditions.js:2311`: a soundtrack starts 4 s before its earliest viewer;
+    the piece that holds that second begins no later.
+  - `server/ViewerRequests.js:1089`: the segment length stated to the page.
+  - `server/PreparationReads.js:67`, `:106` and `server.js:617`: what is read, and the
+    scale of a pause, before an output exists and so before there are pieces.
+  - The group of pictures and the keyframe rule of the encoders
+    (`encode/args.js:288`, `SoftwareEncoder.js:116`, `V4l2m2mEncoder.js:49`): right,
+    since a step is a whole number of 4 s.
+  - Where an output has no table of cuts (`OutputTimes.js`, `run-command.js:101`,
+    `output/playlists.js:266`, `source-command.js:235`, `QualityController.js:678`,
+    `ViewerRequests.js:1582`), and the measurements on clips of the proxy's own
+    (`calibration.js`, `start-stop-cost.js`, `hwaccel.js`, `wire-outputs.js:1285`): no
+    long piece reaches them.
 - An AVI has no way to state an unknown length. A finished-by-force recording
   that left a large number is read as that number, as today.
 

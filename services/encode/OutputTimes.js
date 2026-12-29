@@ -219,6 +219,20 @@ export class OutputTimes {
   }
 
   /**
+   * Where the piece that holds this second ends, on the table the player was
+   * given: the one `segmentIndexForTime` answers from. A second past the end
+   * of the film is in the last piece.
+   *
+   * @param {HlsSession} output
+   * @param {number} seconds
+   * @returns {number | null} Null for an output without a table.
+   */
+  pieceEndAt(output, seconds) {
+    const grid = this.publishedGridFor(output);
+    return grid.length < 2 ? null : grid[this.segmentIndexForTime(output, seconds) + 1];
+  }
+
+  /**
    * Where the run REALLY began, against where it was asked to begin.
    *
    * The first piece a run produces is the only statement of this that exists,

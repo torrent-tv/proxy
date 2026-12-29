@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.16
+
+### Patch Changes
+
+- Subtitles stored inside a video no longer lose lines in films that are sent to the player in long pieces.
+
 ## 2.111.15
 
 ### Patch Changes

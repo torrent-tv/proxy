@@ -1,14 +1,14 @@
 /**
- * @file Where the viewers of one output stand.
+ * @file Where the viewers of one output stand, and where the piece one of them is in ends.
  *
- * Asked by whatever has to give disk back: what lies behind every viewer has
+ * The first is asked by whatever has to give disk back: what lies behind every viewer has
  * been played and will not be wanted again unless somebody seeks back, and what
  * lies ahead of the furthest will be wanted eventually. So an answer of "nobody"
  * is the strongest statement there is — everything that output holds is worth
  * less than anything anybody is on their way to.
  *
- * Pure: it is handed the outputs, the clock and a way to turn seconds into a
- * segment number, and it holds none of them.
+ * Pure: it is handed the outputs, the clock and the ways to turn seconds into a
+ * segment number or the end of a piece, and it holds none of them.
  */
 
 /**
@@ -123,4 +123,35 @@ export function earliestViewerSecondsOn(viewers, sessions, now = Date.now()) {
     }
   }
   return earliest;
+}
+
+/**
+ * Where the piece a viewer is in ends, over the outputs of one file they take.
+ *
+ * The picture, its quality steps and its soundtracks are cut on one timeline,
+ * so the ends differ only while a viewer holds outputs of two grids. The latest
+ * covers both.
+ *
+ * @param {object} params
+ * @param {{ outputs: Iterable<string> }} params.viewer
+ * @param {{ get: (id: string) => object | undefined }} params.outputs - Every live output.
+ * @param {string} params.sourceKey
+ * @param {number} params.fileIndex
+ * @param {number} params.seconds - Seconds of film.
+ * @param {(output: object, seconds: number) => number | null} params.pieceEndAt - `OutputTimes.pieceEndAt`.
+ * @returns {number | null} Seconds of film, or null when no output of this file has a table.
+ */
+export function pieceEndFor({ viewer, outputs, sourceKey, fileIndex, seconds, pieceEndAt }) {
+  let latest = null;
+  for (const id of viewer.outputs) {
+    const output = outputs.get(id);
+    if (output?.file?.sourceKey !== sourceKey || output.file.fileIndex !== fileIndex) {
+      continue;
+    }
+    const end = pieceEndAt(output, seconds);
+    if (end !== null) {
+      latest = latest === null ? end : Math.max(latest, end);
+    }
+  }
+  return latest;
 }

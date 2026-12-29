@@ -5,6 +5,9 @@ import { SourcePreparation, preparationInterval } from "../../services/viewer/So
 import { pauseCoefficient } from "../../services/viewer/PriorityMap.js";
 import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
 
+/** The ports of a chosen embedded subtitle whose viewer has no output, so no piece. */
+const NO_PIECE = { segmentSeconds: 4, pieceEndFor: () => null };
+
 test("retired source preparation is withdrawn and a late result cannot restore it", async () => {
   const viewers = new Viewers();
   const viewer = viewers.selectsFile("person", "source", 0);
@@ -34,7 +37,7 @@ test("chosen embedded subtitle input follows an output viewer and is withdrawn o
   viewers.of({ id: "output" }, "viewer");
   viewers.selectsSubtitle("viewer", "source", 0, 2);
   const reads = [], withdrawn = [];
-  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0],
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, candidatesFor: async () => [0],
     inspect: async work => { reads.push(work); return { kind: "result" }; }, withdraw: work => withdrawn.push(work) });
   await preparation.refresh();
   const original = reads.find(work => work.role === "subtitle-embedded" && work.statement === "packets");
@@ -62,7 +65,7 @@ test("a chosen embedded subtitle the proxy refuses to read is not waited for", a
   viewers.of({ id: "output" }, "viewer");
   viewers.selectsSubtitle("viewer", "source", 0, 2);
   const reads = [];
-  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0],
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, candidatesFor: async () => [0],
     inspect: async work => {
       reads.push(work);
       // The packet index answers that this track is not one it can read, so the
@@ -83,7 +86,7 @@ test("a chosen embedded subtitle is not ready before its cues are read", async (
   const viewer = viewers.selectsFile("viewer", "source", 0);
   viewers.of({ id: "output" }, "viewer");
   viewers.selectsSubtitle("viewer", "source", 0, 2);
-  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0],
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, candidatesFor: async () => [0],
     inspect: async work => work.statement === "subtitle-cues" ? { kind: "needs-ranges" } : { kind: "result" },
     withdraw: () => {} });
   await preparation.refresh();
@@ -316,6 +319,33 @@ test("a chosen embedded subtitle is read two segments ahead, so windows planned 
   assert.ok(next.from < first.to);
 });
 
+test("a chosen embedded subtitle is read to a segment past the end of the viewer's piece", () => {
+  assert.deepEqual(preparationInterval("subtitle-embedded", 0, 4, 10), { from: 0, to: 14 });
+});
+
+test("a chosen embedded subtitle is read two segments ahead when its viewer's piece ends sooner or is not known", () => {
+  assert.deepEqual(preparationInterval("subtitle-embedded", 7, 4, 10), { from: 7, to: 15 });
+  assert.deepEqual(preparationInterval("subtitle-embedded", 6, 4, 10), { from: 6, to: 14 });
+  assert.deepEqual(preparationInterval("subtitle-embedded", 0, 4, null), { from: 0, to: 8 });
+  assert.deepEqual(preparationInterval("subtitle-embedded", -6, 4, null), { from: -6, to: 2 }, "a file whose clock starts before zero");
+});
+
+test("the end of a piece is asked for the viewer of the chosen subtitle, in their file, at their second", async () => {
+  const { viewers, viewer } = watching(3);
+  viewer.moveTo(12);
+  viewers.selectsSubtitle("viewer", "source", 3, 2);
+  const asked = [];
+  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [3], withdraw: () => {},
+    segmentSeconds: 4, pieceEndFor: (...place) => { asked.push(place); return null; },
+    inspect: async () => ({ kind: "result" }) });
+  await preparation.refresh();
+  assert.equal(preparation.subtitleReadyFor(viewer), true);
+  assert.ok(asked.length > 0);
+  for (const [person, fileIndex, seconds] of asked) {
+    assert.deepEqual([person.id, fileIndex, seconds], ["viewer", 3, 12]);
+  }
+});
+
 /**
  * A viewer who chose the subtitle track 1 of the file they opened. The reads of `pending` have not ended; a packet read keeps
  * the packets of its viewer's place, as `PreparationReads` does, or null when the index does not cover it (`covered`).
@@ -327,7 +357,7 @@ function chosenSubtitle({ pending = ["subtitle-cues"], refused = [], covered = t
   viewer.moveTo(100);
   viewers.selectsSubtitle("viewer", "source", 0, 1);
   const reads = [];
-  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0], withdraw: () => {},
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, candidatesFor: async () => [0], withdraw: () => {},
     inspect: async work => {
       reads.push(work);
       if (work.role !== "subtitle-embedded") return { kind: "result" };
@@ -449,7 +479,7 @@ const readName = work => [work.fileIndex, work.statement, work.selected ? "selec
 function answering({ viewers, candidates = () => [0], related = () => [], kindOf = () => "result", answered = () => {} }) {
   const asked = [], works = [], repriced = [], withdrawn = [];
   const log = { asked, works, repriced, withdrawn, passes: 0 };
-  const preparation = new SourcePreparation({ viewers, relatedFilesFor: related,
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, relatedFilesFor: related,
     candidatesFor: async source => { log.passes++; return candidates(source); },
     reprice: work => repriced.push(work), withdraw: work => withdrawn.push(work),
     inspect: async work => {
@@ -1050,7 +1080,7 @@ async function preparedShelf(size, { subtitle }) {
   const { viewer } = watching(0, "reader", viewers);
   if (subtitle) viewers.selectsSubtitle("reader", "source", 0, 2);
   const works = [];
-  const preparation = new SourcePreparation({ viewers, candidatesFor: async () => files(size), withdraw: () => {},
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, candidatesFor: async () => files(size), withdraw: () => {},
     inspect: async work => { works.push(work); return { kind: work.statement === "subtitle-cues" ? "needs-ranges" : "result" }; } });
   await preparation.refresh();
   await settle();

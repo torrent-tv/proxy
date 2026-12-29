@@ -274,6 +274,17 @@ preparation. Held payloads are decoded by their container, published once with
 retained delivery cursors, and updated when later timestamps resolve cue ends.
 SubRip, ASS, WebVTT and MP4 text framing retain their declared times and text.
 
+A chosen embedded subtitle is read in windows that start where its viewer
+stands. A window reaches two segments of the asked length, or one such segment
+past the end of the piece the viewer is in when that is later
+(`preparationInterval`). The next window is read when a report puts the viewer
+in another piece, so a window that ended inside a long piece would leave lines
+unread. Where the piece ends is asked at every pass of the published table of the
+outputs the viewer takes (`OutputTimes.pieceEndAt`, `pieceEndFor`). When it makes
+the window longer it is part of the identity of the read
+(`SourcePreparation.#subtitlePlaceOf`): an output with long pieces that appears
+after the first window has a longer one read though the viewer has not moved.
+
 The packets of an embedded Matroska subtitle are read from the clusters of the
 lines shown in the asked stretch, where the Cues state the track's lines
 (`MatroskaContainer.#clustersOfLines`): they were read to their end with every

@@ -21,6 +21,7 @@ import { LARGEST_GROWTH_BYTES } from "./services/media/container/PacketRecords.j
 import { probePackets } from "./services/media/probe-packets.js";
 import { SegmentInputTable } from "./services/viewer/segment-input-table.js";
 import { SourcePreparation, preparationInterval } from "./services/viewer/SourcePreparation.js";
+import { pieceEndFor } from "./services/viewer/positions.js";
 import { publishPlaybackBeforePreparationRefresh } from "./services/server/publish-playback-before-preparation-refresh.js";
 import { WorkTagsReport } from "./services/media/WorkTagsReport.js";
 import { PreparationReads } from "./services/server/PreparationReads.js";
@@ -580,10 +581,14 @@ export async function startProxyServer({
     nativeMaps: { packets: input => nativeSourceMap(input), original: input => nativeOriginalSourceMap(input) },
     maps: downloadMaps,
     record: (...args) => mediaReads.record(...args),
-    planEncodersSoon: () => encodeRuns.planEncodersSoon()
+    planEncodersSoon: () => encodeRuns.planEncodersSoon(),
+    logger
   });
   const sourcePreparation = new SourcePreparation({
     viewers,
+    segmentSeconds: segmentDurationSec,
+    pieceEndFor: (viewer, fileIndex, seconds) => pieceEndFor({ viewer, outputs, sourceKey: viewer.source.sourceKey,
+      fileIndex, seconds, pieceEndAt: (output, at) => outputTimes.pieceEndAt(output, at) }),
     candidatesFor: async sourceKey => {
       const record = sourceRegistry.get(sourceKey);
       if (!record) return [];

@@ -20,6 +20,7 @@ export class PreparationReads {
   #maps;
   #record;
   #planEncodersSoon;
+  #logger;
 
   /**
    * @param {object} ports
@@ -29,15 +30,16 @@ export class PreparationReads {
    * @param {(sourceKey: string, fileIndex: number) => number | undefined} ports.fileLengthOf
    * @param {(sourceKey: string) => object[]} ports.viewersOf - Viewers#forSource.
    * @param {number} ports.segmentSeconds
-   * @param {(role: string, from: number, segmentSeconds: number) => object} ports.preparationInterval
+   * @param {(role: string, from: number, segmentSeconds: number, pieceEnd?: number | null) => { from: number, to: number }} ports.preparationInterval
    * @param {(input: { index: object, tracks: object[] }) => { forInterval: Function }} ports.segmentInputs
    * @param {{ packets: Function, original: Function }} ports.nativeMaps
    * @param {{ metadata: Function, native: Function }} ports.maps
    * @param {(params: object, statement: string, result: object, storage: unknown, memory: unknown) => boolean} ports.record
    * @param {() => void} ports.planEncodersSoon
+   * @param {{ info: (line: string) => void }} ports.logger
    */
   constructor({ paramsFor, containers, subtitles, fileLengthOf, viewersOf, segmentSeconds, preparationInterval,
-    segmentInputs, nativeMaps, maps, record, planEncodersSoon }) {
+    segmentInputs, nativeMaps, maps, record, planEncodersSoon, logger }) {
     this.#paramsFor = paramsFor;
     this.#containers = containers;
     this.#subtitles = subtitles;
@@ -50,6 +52,7 @@ export class PreparationReads {
     this.#maps = maps;
     this.#record = record;
     this.#planEncodersSoon = planEncodersSoon;
+    this.#logger = logger;
   }
 
   /**
@@ -68,6 +71,19 @@ export class PreparationReads {
       urgentReadyFor: viewer => preparation.urgentReadyFor(viewer) });
     if (!preparation.accepts(work)) return;
     return this.#maps.native({ sourceKey: work.sourceKey, fileIndex: work.fileIndex, zones });
+  }
+
+  /**
+   * Says a subtitle window that the viewer's piece made longer, on the film's own clock.
+   *
+   * @param {object} work
+   * @param {{ from: number, to: number }} interval - On the file's clock.
+   * @param {number} start - The film's start on the file's clock.
+   */
+  #noteWindow(work, { from, to }, start) {
+    if (to <= this.#preparationInterval(work.role, from, this.#segmentSeconds).to) return;
+    this.#logger.info(`subtitle window ${work.fileIndex}:${work.trackIndex} viewer=${work.ownerId}: ` +
+      `${(from - start).toFixed(1)}-${(to - start).toFixed(1)} s, the viewer's piece ends at ${work.pieceEnd.toFixed(1)} s`);
   }
 
   /**
@@ -102,12 +118,15 @@ export class PreparationReads {
         .filter(viewer => viewer.source.selectedFileIndex === work.fileIndex &&
           (work.ownerId === undefined || viewer.id === work.ownerId))
         .map(viewer => viewer.positionSeconds() ?? 0);
-      const from = (positions.length ? Math.min(...positions) : 0) + (Number(info.value?.startTimeSeconds) || 0);
-      params.packetInterval = this.#preparationInterval(work.role, from, this.#segmentSeconds);
+      const start = Number(info.value?.startTimeSeconds) || 0;
+      const from = (positions.length ? Math.min(...positions) : 0) + start;
+      const pieceEnd = typeof work.pieceEnd === "number" ? work.pieceEnd + start : null;
+      params.packetInterval = this.#preparationInterval(work.role, from, this.#segmentSeconds, pieceEnd);
       if (work.role === "subtitle-embedded") {
         const tracks = await this.#containers.containerFor(params).then(container => container.readTracks());
         const track = tracks.find(track => track.type === "subtitle" && track.declaredIndex === work.trackIndex);
         if (!track || track.isTextBased?.() !== true) return { kind: "terminal", reason: "subtitle-track-not-supported" };
+        if (pieceEnd !== null && work.statement === "packets") this.#noteWindow(work, params.packetInterval, start);
         params.packetInterval.trackIds = [track.trackNumber];
         params.subtitleTrackIndex = work.trackIndex;
       }

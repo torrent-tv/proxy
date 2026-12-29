@@ -176,3 +176,18 @@ test("same-tick attachment and detachment follow owner sequence rather than reve
   const job = result.jobs.find(item => item.owner === "worker-a" && item.job === "op-1");
   assert.deepEqual(job?.dependants.map(item => item.page), ["page-b"]);
 });
+
+test("the browser log sink preserves a new cut but will not admit a forged remote success", { timeout: 5000 }, async () => {
+  const scope = { page: "page-a", action: "frame-1", revision: 1, consumer: "viewer", generation: 3 };
+  const cut = { version: 2, producer: "browser", incarnation: "page-a", sequence: 3, at: 100,
+    event: "opening-cut", scope, attempt: "attempt", kind: "early", originAt: 98 };
+  const forged = { version: 2, producer: "browser", incarnation: "page-a", sequence: 4, at: 101, event: "opening-state",
+    row: "P2", scope, attempt: "attempt", state: "held", reason: "already-held" };
+  const stored = [];
+  await handleApiClientLogsPost({ body: { lines: [cut, forged].map(row => ({ msg: "[wait-trace] " + JSON.stringify(row) })) } },
+    { code() { return this; }, send() {} }, { clientLogs: { write(_session, lines) { stored.push(...lines); } } });
+  assert.equal(stored.length, 2);
+  assert.equal(stored[0].includes("[wait-trace-loss]"), false, "the valid early marker survives the existing sink");
+  assert.deepEqual(JSON.parse(stored[0].split("[wait-trace] ")[1]), cut);
+  assert.match(stored[1], /\[wait-trace-loss\]/);
+});

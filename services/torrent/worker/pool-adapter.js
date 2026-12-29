@@ -17,8 +17,10 @@
  *    across calls for the same torrent.
  */
 
+import { OPENING_MAX_OPERATIONS } from "../../../contract/envelope.js";
 import { TorrentWorkerClient } from "./client.js";
 import { deriveSourceKey } from "../../../utils/torrent-source-key.js";
+import { openingScope, openingScopeKey } from "../../../utils/wait-trace.js";
 
 /**
  * A torrent pool whose work happens on another thread.
@@ -35,6 +37,8 @@ export class WorkerTorrentPool {
   #isWaitTraced;
   #actualContexts;
   #onActualCache;
+  #openingResources = new WeakMap();
+  #openingLookups = new Map();
 
   /**
    * @param {ConstructorParameters<typeof TorrentWorkerClient>[0] & {
@@ -57,10 +61,55 @@ export class WorkerTorrentPool {
     try { return this.#actualContexts(sourceKey) ?? []; } catch { return []; }
   }
 
-  #observeDemand(sourceKey, contexts, detach = false) {
+  #observeDemand(sourceKey, contexts, detach = false, opening) {
     try {
-      this.#client.traceDemand?.(sourceKey, contexts, detach)?.catch(() => {});
+      this.#client.traceDemand?.(sourceKey, contexts, detach, opening)?.catch(() => {});
     } catch { /* Diagnostics cannot alter the acquisition. */ }
+  }
+
+  #beginOpening(sourceKey, { openingTrace, openingContext: context, isCurrent }, owner) {
+    if (!openingTrace || !context || isCurrent?.() === false) return null;
+    const { stream } = openingTrace;
+    if (this.#openingLookups.size >= OPENING_MAX_OPERATIONS) {
+      stream.write("loss", { reason: "capacity" });
+      return null;
+    }
+    const fields = { row: "P1", resource: owner.resource, op: crypto.randomUUID() };
+    const exact = openingScope(context);
+    const link = { ...fields, ...exact, edge: crypto.randomUUID() };
+    const lookup = {
+      sourceKey, owner, context,
+      ipc: { context, sent: nonce => {
+        owner.openingLink = nonce;
+        stream.write("opening-witness", { ...fields, ...exact, link: nonce, phase: "ipc-send" });
+      }, received: nonce => {
+        if (isCurrent?.() !== false && this.#openingLookups.has(fields.op)) {
+          stream.write("opening-witness", { ...fields, ...exact, link: nonce, phase: "ipc-receipt" });
+        }
+      } },
+      cache: (cache, proof, kind = "source-handle") => stream.write("opening-cache", { ...fields, kind, cache, proof }),
+      finish: (outcome, reason) => {
+        if (!this.#openingLookups.delete(fields.op)) return;
+        const stale = isCurrent?.() === false;
+        const success = outcome === "success" && !stale;
+        stream.write("opening-op", { ...fields, phase: stale ? "discard" : "end", outcome: stale ? "cancelled" : outcome,
+          ...(stale ? { reason: "stale-result" } : reason ? { reason } : {}) });
+        stream.write("opening-link", { ...link, phase: success ? "satisfy" : "detach" });
+      }
+    };
+    this.#openingLookups.set(fields.op, lookup);
+    stream.write("opening-op", { ...fields, phase: "start", lane: "worker", statement: "source-add" });
+    stream.write("opening-link", { ...link, phase: "attach" });
+    return lookup;
+  }
+
+  #openingOwner(value) {
+    let owner = this.#openingResources.get(value);
+    if (!owner) {
+      owner = { resource: crypto.randomUUID() };
+      this.#openingResources.set(value, owner);
+    }
+    return owner;
   }
 
   /**
@@ -76,6 +125,11 @@ export class WorkerTorrentPool {
     const observed = outcome => this.#observed?.({ sourceKey, startedAt, endedAt: performance.now(), outcome });
     const existing = this.#torrents.get(sourceKey);
     if (existing) {
+      const opening = options.openingTrace && this.#beginOpening(sourceKey, options, this.#openingOwner(existing));
+      // This stand-in still answers the metadata request. It cannot certify
+      // that the worker still has a live torrent or every file on disk.
+      opening?.cache("hit", "metadata-accepted", "metadata");
+      opening?.finish("success");
       const contexts = this.#contextsOf(sourceKey);
       if (contexts.length) {
         try { this.#onActualCache?.(sourceKey, contexts); } catch { /* Observation-only. */ }
@@ -85,35 +139,56 @@ export class WorkerTorrentPool {
     }
     const joined = this.#pending.get(sourceKey);
     if (joined) {
+      const owner = options.openingTrace && this.#openingOwner(joined);
+      const opening = owner && this.#beginOpening(sourceKey, options, owner);
+      opening?.cache("joined", "pending-promise");
       const contexts = this.#contextsOf(sourceKey);
-      if (contexts.length) this.#observeDemand(sourceKey, contexts);
+      if (contexts.length || opening && owner.openingLink) this.#observeDemand(sourceKey, contexts, false,
+        opening && owner.openingLink ? { link: owner.openingLink, context: opening.context } : undefined);
+      if (opening) joined.then(() => opening.finish("success"), () => opening.finish("failed"));
       return joined.finally(() => observed("joined"));
     }
+    const owner = options.openingTrace ? { resource: crypto.randomUUID() } : null;
+    const opening = owner && this.#beginOpening(sourceKey, options, owner);
+    opening?.cache("miss", "absent");
     const actualContexts = this.#contextsOf(sourceKey);
     const pending = this.#client.getTorrent({ sourceKey, sourceType, source,
-      trace: options.trace === true || this.#isWaitTraced(sourceKey), ...(actualContexts.length ? { actualContexts } : {}) }).then(torrent => {
+      trace: options.trace === true || this.#isWaitTraced(sourceKey), ...(actualContexts.length ? { actualContexts } : {}),
+      ...(opening ? { opening: opening.ipc } : {}) }).then(torrent => {
       if (this.#pending.get(sourceKey) !== pending) {
         const error = new Error("Source was forgotten while its metadata was being read.");
         error.code = "SOURCE_FORGOTTEN";
         throw error;
       }
       this.#torrents.set(sourceKey, torrent);
+      const captured = this.#openingResources.get(pending);
+      if (captured) this.#openingResources.set(torrent, captured);
+      opening?.finish("success");
       return torrent;
     }).finally(() => {
+      opening?.finish("failed");
       observed(this.#torrents.has(sourceKey) ? "ready" : "error");
       if (this.#pending.get(sourceKey) === pending) this.#pending.delete(sourceKey);
     });
     this.#pending.set(sourceKey, pending);
+    if (owner) this.#openingResources.set(pending, owner);
     return pending;
   }
 
-  detachTrace(sourceKey, context) {
-    this.#observeDemand(sourceKey, [context], true);
+  detachTrace(sourceKey, context, opening = context?.generation !== undefined ? context : null) {
+    let witness;
+    if (opening) for (const lookup of this.#openingLookups.values()) {
+      if (lookup.sourceKey !== sourceKey || openingScopeKey(lookup.context) !== openingScopeKey(opening)) continue;
+      if (lookup.owner.openingLink) witness = { link: lookup.owner.openingLink, context: opening };
+      lookup.finish("cancelled");
+    }
+    if (context || witness) this.#observeDemand(sourceKey, context ? [context] : [], true, witness);
   }
 
   forget(sourceKey) {
     this.#torrents.delete(sourceKey);
     this.#pending.delete(sourceKey);
+    for (const lookup of this.#openingLookups.values()) if (lookup.sourceKey === sourceKey) lookup.finish("cancelled", "resource-changed");
   }
 
   /** Return an existing handle without adding, reviving, or waiting for it. */
@@ -351,6 +426,7 @@ export class WorkerTorrentPool {
   async destroyAll() {
     this.#torrents.clear();
     this.#pending.clear();
+    for (const lookup of this.#openingLookups.values()) lookup.finish("cancelled");
     await this.#client.destroyAll();
   }
 }

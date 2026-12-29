@@ -14,7 +14,8 @@ import { constants } from "node:buffer";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { createReader, createWriter } from "./contract/replica.js";
-import { SourceWaitTrace } from "./utils/wait-trace.js";
+import { openingForRequest, SourceWaitTrace } from "./utils/wait-trace.js";
+import { reserveOpening } from "./utils/opening-owner.js";
 import { handleHealthGet } from "./routes/health/get.js";
 import { handleMediaGet } from "./routes/media/get.js";
 import { ProbeRequests } from "./services/media/ProbeRequests.js";
@@ -138,7 +139,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * Create, configure, and start the proxy HTTP server.
  *
  * @param {ProxyServerOptions} options
- * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
+ * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number, openingTrace: SourceWaitTrace["openingTrace"] } | null>}
  */
 export async function startProxyServer({
   host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, isRequestOpen, diagnostics, budgetPolicy,
@@ -170,6 +171,7 @@ export async function startProxyServer({
   installFatalHttpClose(app, getHealthReason);
   const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });
   waitTrace.install(app);
+  const openingTraceFor = sourceKey => waitTrace.hasOpening(sourceKey) ? waitTrace.openingTrace : null;
 
   await app.register(fastifyHelmet, {
     // Proxy serves media to a different origin (registry UI), so CORP must allow cross-origin usage.
@@ -333,15 +335,17 @@ export async function startProxyServer({
   // Missing metadata bytes are demand in the same file map as playback.
   // Readers never start their own downloads or wait for source bytes.
   /** Source byte ranges of one segment interval; the cache is the resolver's, forgotten with the source. */
-  const sourceRanges = new SegmentSourceRanges({ orchestrator: containerOrchestrator });
+  const sourceRanges = new SegmentSourceRanges({ orchestrator: containerOrchestrator, openingTraceFor });
   /** Which source bytes each segment of an output reads, for the forecast (`segment-input-table.js`). */
   const segmentInputs = new SegmentInputTable();
   const mediaReads = new MediaReadRequests({
+    openingTraceFor,
     read: (params, statement) => statement === "subtitle-file" ? subtitleWalk.subtitles.inspectFile(params)
       : statement === "subtitle-cues" ? subtitleWalk.subtitles.inspectPackets(params) : containerOrchestrator.inspect(params, statement),
     failed: (params, statement, error) => logger.warn(`media source=${params.sourceKey} file=${params.fileIndex} statement=${statement} retry failed: ${error?.message ?? error}`)
   });
   const probeReads = new ProbeRequests({
+    openingTraceFor,
     publish: async (result) => {
       if (result.statement.startsWith("ffprobe:")) return;
       await downloadMaps.metadata(result);
@@ -355,6 +359,7 @@ export async function startProxyServer({
     changed: () => { mediaReads.memoryChanged(); probeReads.memoryChanged(); encodeInputs?.memoryChanged(); }
   });
   const mediaParams = new MediaReadParams({
+    openingTraceFor,
     heldFile: (sourceKey, fileIndex) => {
       if (!sourceRegistry.get(sourceKey)) return null;
       const torrent = torrentPool.knownTorrent(sourceKey);
@@ -380,12 +385,13 @@ export async function startProxyServer({
     logger
   });
   const keyframeTables = new KeyframeTables({
+    openingTraceFor,
     // Read by the same container that answers the track table and the media
     // info, from the same header, and now in the same thread as the session
     // that is waiting for it.
-    readTable: async ({ sourceKey, fileIndex }) => {
+    readTable: async (request) => {
       // Both edges: the Cues of a Matroska file are at the end.
-      const params = await mediaParams.paramsFor({ sourceKey, fileIndex, tailBytes: CONTAINER_HEAD_BYTES });
+      const params = await mediaParams.paramsFor({ ...request, tailBytes: CONTAINER_HEAD_BYTES });
       if (!params) {
         return null;
       }
@@ -416,10 +422,12 @@ export async function startProxyServer({
     onSeekAdopted: () => waitTrace.pruneViewers(viewers),
     isRequestOpen,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
+    openingObservationFor: opening => viewerRequests.openingObservationFor(opening),
     startupWorkOf: request => resolution.startupWorkOf(request),
     pinnedPreset,
     indexMemory,
     readMetadataActivity: () => containerOrchestrator.activity(),
+    hasPlaybackDemand: (sourceKey, fileIndex) => downloadMaps.hasPlaybackDemand(sourceKey, fileIndex),
     onEncodersChanged: () => onStateChanged(),
     sourceInputsFor: (output, index) => segmentInputs.inputsFor(output.file.sourceKey, output.outputKey, index),
     readSourceMedia: async (params) => {
@@ -512,13 +520,14 @@ export async function startProxyServer({
   waitTrace.ownsContext = (req, context, sourceKey, registrationViewer) => viewerRequests.traceOwnershipOf(context, req, sourceKey, registrationViewer);
   waitTrace.outputOf = outputId => outputs.get(outputId);
   waitTrace.viewerOfOutput = (output, consumerId) => viewers.getForOutput(output, consumerId);
-  waitTrace.onDetach = (sourceKey, context) => torrentPool.detachTrace(sourceKey, context);
+  waitTrace.onDetach = (sourceKey, context, opening) => torrentPool.detachTrace(sourceKey, context, opening);
   outputParts.viewerChanges.on("change", () => waitTrace.pruneViewers(viewers));
   /**
    * The download map's pass: what the torrent is told about the file a viewer
    * plays, worked out from the viewers' map (torrent-tv/meta#273).
    */
   const resolution = new PlaybackResolution({
+    openingTraceFor,
     paramsFor: request => mediaParams.paramsFor(request),
     sourceRanges,
     segmentReading,
@@ -532,6 +541,8 @@ export async function startProxyServer({
     logger
   });
   const downloadMaps = new DownloadMaps({
+    openingTraceFor,
+    openingBudget: reserveOpening,
     // The ranges a picture reads at open are named again by every segment;
     // only the zone the swarm would rank first is sent (torrent-tv/meta#166).
     // Left out of what is SENT and nowhere else: every segment's own zones are
@@ -687,14 +698,15 @@ export async function startProxyServer({
   outputParts.subtitleReadOf = viewer => sourcePreparation.subtitleReadOf(viewer);
   outputParts.subtitleCueWorkOf = (read, actionId) => subtitleWalk.subtitles.cueWorkOf(read, actionId);
   const playbackPlanner = createPlaybackPlanner({
+    openingTraceFor,
     ffmpegBin,
     transcodeAudioEnabled: transcodeAudio,
     localBaseUrl,
     sourceRegistry,
     torrentPool,
     subscribeSource: (sourceKey, fileIndex, listener) => mediaReads.subscribe(sourceKey, fileIndex, listener),
-    readDeclarations: async ({ sourceKey, fileIndex }) => {
-      const params = await mediaParams.paramsFor({ sourceKey, fileIndex });
+    readDeclarations: async (request) => {
+      const params = await mediaParams.paramsFor(request);
       if (!params) return { kind: "terminal", reason: "source-forgotten" };
       return readPlaybackDeclarations(containerOrchestrator, params, logger);
     },
@@ -704,8 +716,8 @@ export async function startProxyServer({
     // this, which meant the media layer asking the torrent layer to parse a
     // container on its behalf, in the other thread, with the answer carried
     // back over the channel.
-    declaredTracksOf: async ({ sourceKey, fileIndex }) => {
-      const params = await mediaParams.paramsFor({ sourceKey, fileIndex });
+    declaredTracksOf: async (request) => {
+      const params = await mediaParams.paramsFor(request);
       return params ? await containerOrchestrator.getTracks(params) : [];
     },
     warmKeyframeIndex: (params) => keyframeTables.warm(params),
@@ -718,6 +730,7 @@ export async function startProxyServer({
   app.get("/health", async (req, reply) => handleHealthGet(req, reply, { version, getHealthReason }));
   app.get("/media", async (req, reply) => handleMediaGet(req, reply, {
     torrentPool,
+    observeProbeRead: params => probeReads.observeRead(params),
     onMissing: ({ sourceKey, fileIndex, start, end, requestId }) => {
       logger.info(`media request=${requestId} ${sourceKey}:${fileIndex} needs bytes ${start}-${end}`);
       probeReads.needs(requestId, start, end);
@@ -740,7 +753,7 @@ export async function startProxyServer({
       associateWaitTrace: (request, sourceKey, viewer) => waitTrace.associate(request, sourceKey, viewer) });
   });
   app.get("/api/sources/:sourceKey/stats", async (req, reply) =>
-    handleApiSourceStatsGet(req, reply, { sourceRegistry, torrentPool, viewerRequests })
+    handleApiSourceStatsGet(req, reply, { sourceRegistry, torrentPool, viewerRequests, openingForRequest })
   );
   app.get("/api/sources/:sourceKey/files", async (req, reply) =>
     handleApiSourceFilesGet(req, reply, { sourceRegistry, torrentPool, viewers,
@@ -795,7 +808,8 @@ export async function startProxyServer({
     handleApiClientLogsPost(req, reply, { clientLogs, viewerRequests })
   );
   app.post("/api/playback-plan", async (req, reply) =>
-    handleApiPlaybackPlanPost(req, reply, { playbackPlanner,
+    handleApiPlaybackPlanPost(req, reply, { playbackPlanner, openingForRequest,
+      openingPlaybackFacts: selection => viewerRequests.openingPlaybackFacts(selection),
       observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields) })
   );
   app.post("/api/playback-plan/audio-tracks", async (req, reply) =>
@@ -836,7 +850,7 @@ export async function startProxyServer({
     handleApiTranscodeSessionReleasePost(req, reply, { lifecycle })
   );
   app.get("/api/transcode-sessions/:sessionId/progress", async (req, reply) =>
-    handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests })
+    handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests, openingForRequest })
   );
   app.post("/api/transcode-sessions/:sessionId/fragment-far", async (req, reply) =>
     handleApiTranscodeSessionFragmentFarPost(req, reply, { serving })
@@ -895,6 +909,7 @@ export async function startProxyServer({
   return {
     app,
     port: selectedPort,
+    openingTrace: waitTrace.openingTrace,
     // Asked over the tunnel when the proxy a viewer landed on has refused their
     // file: could THIS host sustain it? Answered from the startup benchmarks
     // and a description, so it needs no torrent and costs milliseconds.

@@ -15,7 +15,7 @@
  * are the moments that matter most.
  */
 
-import { validateActualTrace } from "../../../contract/envelope.js";
+import { MAX_ACTUAL_TRACE_BYTES, validateActualTrace } from "../../../contract/envelope.js";
 
 const MAX_LINES = 50;
 const MAX_MSG_LEN = 2000;
@@ -61,8 +61,10 @@ function traceMessage(value) {
   if (!value.startsWith(prefix)) return "[wait-trace-loss] reason=invalid-record";
   if (value.length > MAX_MSG_LEN) return "[wait-trace-loss] reason=size";
   try {
-    const record = JSON.parse(value.slice(prefix.length));
+    const encoded = value.slice(prefix.length);
+    const record = JSON.parse(encoded);
     if (record?.version === 1) return safeString(value, MAX_MSG_LEN);
+    if (Buffer.byteLength(encoded) > MAX_ACTUAL_TRACE_BYTES) return "[wait-trace-loss] reason=size";
     return validateActualTrace(record) || record.producer !== "browser" ||
       record.page !== undefined && record.page !== record.incarnation
       ? "[wait-trace-loss] reason=invalid-record" : prefix + JSON.stringify(record);

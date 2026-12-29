@@ -19,7 +19,7 @@ import { performance } from "node:perf_hooks";
  * }} deps
  * @returns {Promise<void>}
  */
-export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torrentPool, viewerRequests }) {
+export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torrentPool, viewerRequests, openingForRequest }) {
   const requestReceivedAtProxyMs = performance.now();
   const sourceKey = typeof req.params.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   if (!sourceKey) {
@@ -35,6 +35,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   const fileIndex = fileIndexRaw !== "" && /^\d+$/.test(fileIndexRaw) ? Number(fileIndexRaw) : null;
   const consumerId = typeof req.query.consumer === "string" ? req.query.consumer : "";
   const viewerToken = viewerRequests?.viewerTokenOf?.(consumerId) ?? null;
+  const openingObservation = openingForRequest?.(req);
   const frameScope = viewerRequests?.frameScopeOf?.(consumerId, req.query);
   const requestedFileName = typeof req.query.fileName === "string" ? req.query.fileName : "";
   const requestedFileLength = typeof req.query.fileLength === "string" && /^\d+$/.test(req.query.fileLength)
@@ -43,7 +44,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
     if (consumerId && Number.isSafeInteger(fileIndex) && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
       viewerRequests?.noteWaitFileSnapshot?.({ consumerId, sourceKey, fileIndex,
         fileName: requestedFileName, fileLength: requestedFileLength,
-        ...(viewerToken ? { viewerToken } : {}) });
+        ...(viewerToken ? { viewerToken } : {}), ...(openingObservation ? { openingObservation } : {}) });
     }
   };
 
@@ -165,7 +166,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   if (consumerId && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
     viewerRequests?.noteWaitSourceSnapshot?.({ consumerId, sourceKey, fileIndex,
       fileName: torrent.files?.[fileIndex]?.name ?? requestedFileName, fileLength: requestedFileLength,
-      stats, ...(viewerToken ? { viewerToken } : {}) });
+      stats, ...(viewerToken ? { viewerToken } : {}), ...(openingObservation ? { openingObservation } : {}) });
   }
   // Statistics alone do not price the remaining opening or the active gate.
   // Even a valid source capture therefore remains only a component fact.

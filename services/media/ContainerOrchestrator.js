@@ -23,6 +23,8 @@ import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 import { OutsideReadableEdges } from "./container/work-tags.js";
 import { ChapterUnsupported } from "./container/chapters.js";
 import { logger } from "../../utils/logger.js";
+import { openingRead } from "../../utils/opening-owner.js";
+import { observeDispatchedRead, openingReadOf, openingStrictRead } from "./opening-read-scope.js";
 
 /**
  * How much of a file's head its track table lives in.
@@ -69,9 +71,10 @@ function compareReadPriority(left, right) {
  * @returns {Promise<{ hash: string, size: number } | { missing: Array<[number, number]> } | null>}
  *   `null` for a file too short to have one.
  */
-async function readFingerprint({ readRange, fileSize }) {
+async function readFingerprint({ readRange, fileSize, sourceKey, fileIndex }) {
   if (!hasOshash(fileSize)) return null;
-  const read = strictReader(readRange, fileSize);
+  const read = strictReader(readRange, fileSize,
+    openingReadOf(sourceKey, fileIndex) ? openingStrictRead(sourceKey, fileIndex) : undefined);
   const reads = await Promise.allSettled([read(0, OSHASH_EDGE_BYTES - 1), read(fileSize - OSHASH_EDGE_BYTES, fileSize - 1)]);
   const failed = reads.find(reading => reading.status === "rejected" && !isUnavailable(reading.reason));
   if (failed) throw failed.reason;
@@ -122,6 +125,9 @@ export function describeWorkTags(result) {
 export class ContainerOrchestrator {
   #reads = new Map();
   #lifetimes = new Map();
+  #containerOperations = new WeakMap();
+  #observedContainers;
+  #nativeAnswers;
   #activityEpoch = 0;
   #activeReads = 0;
   #readSequence = 0;
@@ -168,14 +174,54 @@ export class ContainerOrchestrator {
     return [...new Set(this.cache.values())].reduce((bytes, container) => bytes + (container?.packetIndexBytes?.() ?? 0), 0);
   }
 
+  #lifetimeOf(key) {
+    let lifetime = this.#lifetimes.get(key);
+    if (!lifetime) this.#lifetimes.set(key, lifetime = {});
+    return lifetime;
+  }
+
+  #observeContainer(container, { sourceKey, fileIndex, lifetime }, observeRead) {
+    if (this.#observedContainers?.has(container)) return;
+    if (!this.#observedContainers) this.#observedContainers = new WeakSet();
+    this.#observedContainers.add(container);
+    container.observeReads?.(observeRead ?? openingStrictRead(sourceKey, fileIndex, lifetime));
+    // Both callbacks name the file lifetime, never the request which enabled
+    // them. Their actual scopes come from each subsequently dispatched read.
+    container.observeProbe?.(() => openingReadOf(sourceKey, fileIndex, lifetime));
+  }
+
+  /** Only accepted answers from the same current native container can rule out a probe. */
+  observeNativeDeclarations(params, tracks, initialMedia, packets, media, defer) {
+    const { openingTrace, openingContext, openingIsCurrent, signal } = params;
+    const key = `${params.sourceKey}:${params.fileIndex}`;
+    const accepted = this.#nativeAnswers?.get(tracks);
+    if (!accepted || accepted.statement !== "tracks" || accepted.context !== openingContext ||
+        accepted.port !== openingTrace || accepted.lifetime !== this.#lifetimes.get(key)) return;
+    const matches = (answer, statement) => {
+      const owner = this.#nativeAnswers.get(answer);
+      return owner?.statement === statement && owner.container === accepted.container && owner.lifetime === accepted.lifetime &&
+        owner.context === openingContext && owner.port === openingTrace;
+    };
+    if (!matches(initialMedia, "media-info") || !matches(media, "media-info") || packets && !matches(packets, "packets")) return;
+    const record = () => {
+      if (openingIsCurrent?.() !== true || signal?.aborted || params.isCurrent?.() === false ||
+          this.#lifetimes.get(key) !== accepted.lifetime || this.cache.get(key) !== accepted.container) return;
+      const branch = openingRead(openingTrace, "X1", accepted.lifetime, { lane: "probe" });
+      branch?.mark("milestone", { mark: "branch-selected", reason: "skipped-native" });
+      branch?.state(openingContext, "inapplicable", "skipped-native");
+      branch?.finish("skipped", "skipped-native");
+    };
+    if (defer) defer(record);
+    else record();
+  }
+
   /** Read one statement without converting missing bytes into an empty answer. */
   async inspect(params, statement = "tracks") {
     if (!["container", "tracks", "media-info", "keyframes", "packets", "source-navigation", "source-ranges", "fingerprint", "work-tags", "cover", "chapters"].includes(statement)) {
       throw new TypeError(`Unknown media statement: ${statement}`);
     }
     const key = `${params.sourceKey}:${params.fileIndex}`;
-    let lifetime = this.#lifetimes.get(key);
-    if (!lifetime) this.#lifetimes.set(key, lifetime = {});
+    const lifetime = this.#lifetimeOf(key);
     const isCurrent = () => this.#lifetimes.get(key) === lifetime && params.isCurrent?.() !== false && params.signal?.aborted !== true;
     // Reads of one file run one after another, ordered by playback-map urgency
     // and then by interval size, so speculative extensions cannot sit ahead of
@@ -192,20 +238,61 @@ export class ContainerOrchestrator {
     // to prepare playback inputs for this file.
     const queueKey = statement === "chapters" ? `${key}:chapters` : key;
     const askedAt = performance.now();
+    const port = params.openingTrace;
+    const label = port ? traceStatement(statement) : null;
+    const lane = port ? statement === "chapters" ? "chapters" : "file" : null;
+    const currentTrace = port ? () => isCurrent() && params.openingIsCurrent?.() !== false : undefined;
+    const details = port ? { lane, ...(label ? { statement: label } : {}),
+      ...(params.openingRole ? { role: params.openingRole } : {}) } : undefined;
+    const operation = port && openingRead(port, "P2", lifetime, details);
+    const lock = port && !aside ? openingRead(port, "ReadQueue", lifetime, details) : null;
+    operation?.mark("demand");
+    const attach = port ? op => {
+      if (!op) return;
+      op.attach(params.openingContext, params.signal, currentTrace);
+      for (const edge of params.openingEdges ?? []) op.attach(edge.context, params.signal,
+        () => currentTrace() && edge.isCurrent());
+    } : undefined;
+    attach?.(operation);
     const perform = async () => {
       if (!isCurrent()) return { result: { kind: "terminal", reason: "request-obsolete", requestId: params.requestId } };
       const startedAt = performance.now();
       const revision = params.onReadStart?.(statement);
-      const result = await this.#inspectRead({ ...params, isCurrent }, statement);
+      // The hint used to choose a lane says nothing about the actual answer.
+      // It may be evicted before dispatch, or filled by the read ahead of us.
+      const trace = port ? { port, operation, lifetime, sourceKey: params.sourceKey, fileIndex: params.fileIndex,
+        context: params.openingContext, edges: params.openingEdges, signal: params.signal, isCurrent: currentTrace,
+        attach, role: params.openingRole } : null;
+      const input = { ...params, isCurrent };
+      const result = await (trace ? observeDispatchedRead(trace, () => this.#inspectRead(input, statement, operation))
+        : this.#inspectRead(input, statement));
       const endedAt = performance.now();
+      if (operation) {
+        if (!currentTrace()) operation.finish("superseded", "stale-result", "discard");
+        else if (result.kind === "result") operation.finish("success");
+        else if (result.kind === "needs-ranges" || result.kind === "needs-memory") {
+          if (result.kind === "needs-ranges") operation.range("missing", result.ranges);
+          operation.finish("pending", result.kind === "needs-ranges" ? "source-ranges-missing" : "memory-blocked");
+        } else operation.finish("failed", "invalid-result");
+      }
       params.onTimed?.(statement, startedAt - askedAt, endedAt - startedAt);
       params.onObserved?.({ statement, askedAt, startedAt, endedAt, queuedMs: startedAt - askedAt,
         readMs: endedAt - startedAt, cached: aside, result: result.kind, reason: result.reason, ranges: result.ranges });
       return { result, revision };
     };
-    const reading = aside ? Promise.resolve().then(perform) : this.#queueRead(queueKey, { params, isCurrent, perform });
-    const { result, revision } = await reading;
-    if (!isCurrent()) return { kind: "terminal", reason: "request-obsolete", requestId: params.requestId };
+    const reading = aside ? Promise.resolve().then(perform) : this.#queueRead(queueKey, { params, isCurrent, perform, lock });
+    let observed;
+    try {
+      observed = await reading;
+    } catch (error) {
+      operation?.finish("failed", "invalid-result");
+      throw error;
+    }
+    const { result, revision } = observed;
+    if (!isCurrent()) {
+      operation?.finish("cancelled", "stale-result", "discard");
+      return { kind: "terminal", reason: "request-obsolete", requestId: params.requestId };
+    }
     if (result.kind === "needs-ranges") params.onNeedsRanges?.(result);
     if (statement === "tracks" && result.kind === "result") params.onTracks?.(result.value);
     await params.onReadResult?.(statement, result, revision);
@@ -213,7 +300,7 @@ export class ContainerOrchestrator {
   }
 
   /** Run one media read at a time per file, in the map's order of urgency. */
-  #queueRead(key, { params, isCurrent, perform }) {
+  #queueRead(key, { params, isCurrent, perform, lock }) {
     let queue = this.#reads.get(key);
     // `pending` holds what waits. `order` holds it from the last to be served to
     // the first once `sorted`; a read that joins is put at its end, and the next
@@ -222,18 +309,23 @@ export class ContainerOrchestrator {
     // removes it.
     if (!queue) this.#reads.set(key, queue = { active: false, pending: new Set(), order: [], sorted: true });
     return new Promise((resolve, reject) => {
-      const entry = { params, isCurrent, perform, resolve, reject, readPriority: params.readPriority,
+      const entry = { params, isCurrent, perform, resolve, reject, lock, readPriority: params.readPriority,
         sequence: this.#readSequence++, started: false, abort: null };
       const cancel = () => {
         if (entry.started) return;
         if (!queue.pending.delete(entry)) return;
         this.#dropWithdrawn(queue);
+        lock?.finish("cancelled", "stale-result", "discard");
         params.signal?.removeEventListener("abort", entry.abort);
         resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: params.requestId } });
         this.#drainReadQueue(key, queue);
       };
       entry.abort = cancel;
       queue.pending.add(entry);
+      lock?.attach(params.openingContext, params.signal, () => isCurrent() && params.openingIsCurrent?.() !== false);
+      const predecessor = lock && queue.activeLock?.sameStream(params.openingTrace) ? queue.activeLock.id : null;
+      lock?.mark("queue", { count: queue.pending.size, ...(queue.active ? { reason: "lock-occupied" } : {}),
+        ...(predecessor ? { predecessor } : {}) });
       queue.order.push(entry);
       queue.sorted = false;
       if (params.signal?.aborted) cancel();
@@ -268,13 +360,19 @@ export class ContainerOrchestrator {
       this.#dropWithdrawn(queue);
       entry.params.signal?.removeEventListener("abort", entry.abort);
       if (!entry.isCurrent()) {
+        entry.lock?.finish("cancelled", "stale-result", "discard");
         entry.resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: entry.params.requestId } });
         continue;
       }
       entry.started = true;
       queue.active = true;
+      queue.activeLock = entry.lock;
+      entry.lock?.mark("acquire");
       Promise.resolve().then(entry.perform).then(entry.resolve, entry.reject).finally(() => {
+        entry.lock?.mark("release");
+        entry.lock?.finish("no-change");
         queue.active = false;
+        queue.activeLock = null;
         if (queue.pending.size === 0 && this.#reads.get(key) === queue) this.#reads.delete(key);
         else this.#drainReadQueue(key, queue);
       });
@@ -290,6 +388,7 @@ export class ContainerOrchestrator {
     queue.pending.clear();
     queue.order = [];
     for (const entry of waiting) {
+      entry.lock?.finish("cancelled", "stale-result", "discard");
       entry.params.signal?.removeEventListener("abort", entry.abort);
       entry.resolve({ result: { kind: "terminal", reason: "request-obsolete", requestId: entry.params.requestId } });
     }
@@ -350,12 +449,13 @@ export class ContainerOrchestrator {
     }
   }
 
-  async #inspectRead(params, statement) {
+  async #inspectRead(params, statement, operation) {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
     this.#activeReads++;
     try {
       if (statement === "fingerprint") {
+        operation?.mark("start");
         // A fact about the bytes at the two ends of the file, whatever the format.
         const value = await readFingerprint(params);
         if (value?.missing) {
@@ -364,18 +464,31 @@ export class ContainerOrchestrator {
         }
         return value ? { kind: "result", value, requestId } : { kind: "terminal", reason: "file-too-short", requestId };
       }
+      // Tracks in the orchestrator's own table are an exact held statement;
+      // even a read that went through the queue may take this branch.
+      const key = `${params.sourceKey}:${params.fileIndex}`;
+      const heldTracks = statement === "tracks" ? this.tracks.get(key) : null;
+      if (!heldTracks) operation?.mark("start");
       const container = await this.containerFor(params);
       if (!container) {
         const result = { kind: "terminal", reason: "format-not-supported", requestId };
         logger.info(`media request=${requestId} terminal=${result.reason}`);
         return result;
       }
+      if (params.openingTrace) {
+        const current = openingReadOf(params.sourceKey, params.fileIndex);
+        if (current && this.#lifetimes.get(key) === current.lifetime && this.cache.get(key) === container) {
+          this.#observeContainer(container, current);
+        }
+      }
       let value;
       if (statement === "container") {
         value = container;
       } else if (statement === "tracks") {
-        const key = `${params.sourceKey}:${params.fileIndex}`;
         value = this.tracks.get(key);
+        if (operation && value && params.isCurrent?.() !== false && params.openingIsCurrent?.() !== false) {
+          operation.cache("statement", "hit", "answer-returned");
+        }
         if (!value) {
           value = await container.readTracks();
           if (!Array.isArray(value)) throw new Error("Container did not return a track table.");
@@ -420,7 +533,15 @@ export class ContainerOrchestrator {
       } else {
         throw new TypeError(`Unknown media statement: ${statement}`);
       }
-      return { kind: "result", value, requestId };
+      const result = { kind: "result", value, requestId };
+      if (params.openingTrace && params.openingContext &&
+          (statement === "tracks" || statement === "media-info" || statement === "packets") &&
+          ContainerFactory.isNative(container) && this.cache.get(key) === container) {
+        this.#nativeAnswers ??= new WeakMap();
+        this.#nativeAnswers.set(result, { statement, container, lifetime: this.#lifetimes.get(key),
+          context: params.openingContext, port: params.openingTrace });
+      }
+      return result;
     } catch (error) {
       if (params.isCurrent?.() === false) return { kind: "terminal", reason: "request-obsolete", requestId };
       if (error instanceof ChapterUnsupported) return { kind: "terminal", reason: "chapter-not-supported", chapterReason: error.message, requestId };
@@ -465,17 +586,45 @@ export class ContainerOrchestrator {
    */
   async containerFor({ sourceKey, fileIndex, readRange, fileSize, label = "", portionBytes, probe, packetMemory }) {
     const key = `${sourceKey}:${fileIndex}`;
-    if (this.cache.has(key)) return this.cache.get(key);
-    if (this.pending.has(key)) return this.pending.get(key);
-    const p = ContainerFactory.create({ readRange, fileSize, label, portionBytes, probe, packetMemory })
+    const lifetime = this.#lifetimeOf(key);
+    const current = openingReadOf(sourceKey, fileIndex, lifetime);
+    if (this.cache.has(key)) {
+      const kept = this.cache.get(key);
+      if (kept && current) {
+        this.#observeContainer(kept, current);
+        if (current.isCurrent()) current.operation?.cache("container", "hit", "returned-container");
+      }
+      return kept;
+    }
+    const pending = this.pending.get(key);
+    if (pending) {
+      const shared = this.#containerOperations.get(pending);
+      if (shared?.sameStream(current?.port)) {
+        shared.cache("container", "joined", "pending-promise");
+        current.attach?.(shared);
+      } else current?.operation?.cache("container", "unknown", "unobserved", { reason: "before-opt-in" });
+      return pending;
+    }
+    const operation = current && openingRead(current.port, "P2", lifetime, { lane: "file" });
+    current?.attach?.(operation);
+    operation?.cache("container", "miss", "absent");
+    operation?.mark("start");
+    const params = { readRange, fileSize, label, portionBytes, probe, packetMemory };
+    const observeRead = current && openingStrictRead(sourceKey, fileIndex, lifetime);
+    const p = (current ? observeDispatchedRead({ ...current, operation },
+      () => ContainerFactory.create({ ...params, observeRead })) : ContainerFactory.create(params))
       .then((c) => {
         if (this.pending.get(key) !== p) throw new Error("Container request was withdrawn.");
         this.cache.set(key, c);
+        if (c && current) this.#observeContainer(c, current, observeRead);
+        operation?.finish(c ? "success" : "failed", c ? undefined : "unsupported");
         if (c) logger.info(`container: ${c.formatName} for "${label}"`);
         else logger.info(`container: unknown for "${label}"`);
         return c;
       })
       .catch((e) => {
+        if (this.pending.get(key) !== p) operation?.finish("superseded", "stale-result", "discard");
+        else operation?.finish(isUnavailable(e) ? "pending" : "failed", isUnavailable(e) ? "source-ranges-missing" : "invalid-result");
         if (!isUnavailable(e)) {
           logger.warn(`container: failed for "${label}": ${e?.message ?? e}`);
         }
@@ -485,7 +634,19 @@ export class ContainerOrchestrator {
         if (this.pending.get(key) === p) this.pending.delete(key);
       });
     this.pending.set(key, p);
+    if (operation) this.#containerOperations.set(p, operation);
     return p;
+  }
+
+  /** A direct-index read bypasses the file's queue, not its retained strict reader. */
+  observeDirectRead({ sourceKey, fileIndex, openingTrace, openingContext, openingRole, openingEdges }, operation, isCurrent, read) {
+    if (!openingTrace) return read();
+    const key = `${sourceKey}:${fileIndex}`;
+    const lifetime = this.#lifetimeOf(key);
+    const container = this.cache.get(key);
+    if (container) this.#observeContainer(container, { sourceKey, fileIndex, lifetime });
+    return observeDispatchedRead({ port: openingTrace, context: openingContext, role: openingRole, edges: openingEdges,
+      lifetime, sourceKey, fileIndex, operation, isCurrent }, read);
   }
 
   /**
@@ -563,6 +724,12 @@ export class ContainerOrchestrator {
     this.pending.delete(`${sourceKey}:${fileIndex}`);
     this.tracks.delete(`${sourceKey}:${fileIndex}`);
   }
+}
+
+function traceStatement(statement) {
+  if (statement === "source-ranges" || statement === "source-navigation") return "segment-ranges";
+  if (statement === "work-tags" || statement === "cover") return "metadata";
+  return statement === "container" ? null : statement;
 }
 
 export const containerOrchestrator = new ContainerOrchestrator();

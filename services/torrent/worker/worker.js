@@ -115,9 +115,10 @@ function emitWaitTrace(sourceKey, process, phase, fields = {}) {
 
 const sourceAddJobs = createSourceAddJobs({
   pending: torrentsByKey,
+  usable: isUsableTorrentHandle,
   emit: record => parentPort.postMessage({ type: Event.WAIT_TRACE, record }),
-  acquire: (sourceKey, params) => pool.getTorrent(params.sourceType, params.source, {
-    sourceKey, trace: params.trace === true, emitWaitTrace
+  acquire: (sourceKey, params, opening) => pool.getTorrent(params.sourceType, params.source, {
+    sourceKey, trace: params.trace === true, emitWaitTrace, ...opening
   })
 });
 
@@ -340,13 +341,14 @@ async function streamRange({ id, sourceKey, fileIndex, start, end }) {
  * @param {number} id
  * @returns {Promise<unknown>}
  */
-async function runCommand(command, params, id) {
+async function runCommand(command, params, id, opening) {
   switch (command) {
     case Command.ADD_SOURCE: {
       if (params.trace === true) waitTraceSources.add(params.sourceKey);
       const retained = wholeSources.describe(params.sourceKey);
       if (retained) {
         sourceAddJobs.cache(params.sourceKey, params.actualContexts);
+        sourceAddJobs.held(retained, opening, "whole-source");
         announceWholeFiles(params.sourceKey, retained);
         return retained;
       }
@@ -354,9 +356,10 @@ async function runCommand(command, params, id) {
       // is being added waits for it instead of being told it does not exist.
       // Reusing the same promise for a repeated add also collapses two callers
       // racing to open the same torrent into one.
+      const previouslyReady = resolvedTorrents.get(params.sourceKey);
       const addStartedAt = torrentsByKey.has(params.sourceKey) ? null : performance.now();
       if (addStartedAt !== null) emitWaitTrace(params.sourceKey, "W1", "begin", { startedAt: addStartedAt, moment: "add-request" });
-      const pending = sourceAddJobs.add(params.sourceKey, params.actualContexts, params);
+      const pending = sourceAddJobs.add(params.sourceKey, params.actualContexts, params, opening);
       // A torrent removed because it was downloaded whole is answered for by
       // what was written down when it went: a destroyed torrent keeps its object
       // and empties its `files`, so it would hand a viewer opening the film an
@@ -381,10 +384,14 @@ async function runCommand(command, params, id) {
       }
       const described = isUsableTorrentHandle(added) ? null : wholeSources.describe(params.sourceKey);
       if (described) {
+        sourceAddJobs.held(described, opening, "whole-source");
         announceWholeFiles(params.sourceKey, described);
         return described;
       }
       const torrent = isUsableTorrentHandle(added) ? added : await requireTorrent(params.sourceKey);
+      if (!opening?.fields && previouslyReady === torrent && torrentsByKey.get(params.sourceKey) === pending) {
+        sourceAddJobs.held(torrent, opening, "source-handle");
+      }
       resolvedTorrents.set(params.sourceKey, torrent);
       ensureArrivalsWired(params.sourceKey, torrent);
       announceWholeFiles(params.sourceKey, { infoHash: torrent.infoHash,
@@ -410,10 +417,7 @@ async function runCommand(command, params, id) {
     }
 
     case Command.TRACE_DEMAND: {
-      for (const context of params.contexts ?? []) {
-        if (params.detach) sourceAddJobs.detach(params.sourceKey, context);
-        else sourceAddJobs.attach(params.sourceKey, context);
-      }
+      sourceAddJobs.observeDemand(params.sourceKey, params.opening, params.detach, params.contexts ?? []);
       return true;
     }
 
@@ -742,16 +746,20 @@ parentPort.on("message", async (message) => {
   }
 
   const { command, id, params } = message ?? {};
+  const opening = command === Command.ADD_SOURCE ? sourceAddJobs.ipc(params) : null;
   try {
-    const result = await runCommand(command, params ?? {}, id);
+    const result = await runCommand(command, params ?? {}, id, opening);
     // A held read's bytes are handed over rather than copied, and only when
     // the buffer is the whole of its own memory (`ownsItsMemory`): anything
     // else would take memory the store or another read still uses with it.
     const transfer = command === Command.READ_HELD && ownsItsMemory(result?.bytes) ? [result.bytes.buffer]
       : command === Command.READ_HELD_RANGES && result?.buffers?.every(ownsItsMemory) ? result.buffers.map(bytes => bytes.buffer) : [];
-    parentPort.postMessage({ type: Event.RESULT, id, result }, transfer);
+    const openingLink = sourceAddJobs.reply(opening);
+    parentPort.postMessage({ type: Event.RESULT, id, result, ...(openingLink ? { openingLink } : {}) }, transfer);
   } catch (error) {
-    parentPort.postMessage({ type: Event.ERROR, id, error: error?.message ?? String(error), code: error?.code });
+    const openingLink = sourceAddJobs.reply(opening);
+    parentPort.postMessage({ type: Event.ERROR, id, error: error?.message ?? String(error), code: error?.code,
+      ...(openingLink ? { openingLink } : {}) });
   }
 });
 

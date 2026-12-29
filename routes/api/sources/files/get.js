@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { contentsOf } from "../../../../services/torrent/Contents.js";
 import { logger } from "../../../../utils/logger.js";
+import { openingForRequest } from "../../../../utils/wait-trace.js";
 
 /**
  * List the files of a registered source (torrent file OR magnet).
@@ -46,8 +47,9 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
     reply.raw?.removeListener?.("close", cancelled);
     return;
   }
+  const opening = openingForRequest(req);
   const torrentPromise = torrentPool
-    .getTorrent(sourceRecord.sourceType, sourceRecord.source)
+    .getTorrent(sourceRecord.sourceType, sourceRecord.source, opening ?? undefined)
     // Swallow so a rejection that loses the race is not an unhandled rejection;
     // the next poll re-issues getTorrent and re-observes any real error.
     .catch((error) => (error instanceof Error ? error : new Error(String(error))));

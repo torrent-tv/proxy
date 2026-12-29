@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
+import * as readiness from "../../services/viewer/playback-readiness.js";
 import { forecastOpeningWork } from "../../services/viewer/playback-readiness.js";
 import { scheduleStartupWork } from "../../services/viewer/startup-work.js";
 
@@ -398,4 +399,16 @@ test("the generic scheduler has no opening inventory or range-merge compatibilit
 test("the progress route does not reconstruct range-merge identity or unit", () => {
   const code = codeOf(sourceOf("services/server/ViewerRequests.js"));
   assert.doesNotMatch(code, /["'`]P4\.1|["'`]input-ranges/);
+});
+
+
+test("opening evidence uses the immutable 33 inputs of the existing scheduler unchanged", () => {
+  const expected = [
+    "A0.0", "A0.1", "A0.2", "A1", "A2.1", "A2.2.1", "A2.2.2", "A2.2.3", "A2.2.4",
+    "A2.2.5", "A2.2m", "A2.2c", "A2.3", "A2.4.1", "A2.4.2", "A2.4.3", "A2.4.4",
+    "A2.4.5", "A3", "A4", "A6", "A9", "A15", "W2", "W3", "W4", "W5", "P2", "P3", "P4", "P4.1", "P5", "X1"
+  ];
+  assert.deepEqual([...forecastOpeningWork(null).unknownAtoms].sort(), [...expected].sort());
+  assert.deepEqual(readiness.OPENING_ATOM_IDS, expected, "the real scheduler's manifest is also exposed to the diagnostic");
+  assert.ok(Object.isFrozen(readiness.OPENING_ATOM_IDS));
 });

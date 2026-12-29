@@ -14,12 +14,14 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import parseTorrent from "parse-torrent";
 
+import { createActualTrace, validateActualTrace } from "../../contract/envelope.js";
 import { handleApiSourceFilesGet } from "../../routes/api/sources/files/get.js";
 import { demandFor } from "../../services/torrent/download/registry.js";
+import { createSourceAddJobs } from "../../services/torrent/worker/source-add-jobs.js";
 import { logger } from "../../utils/logger.js";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { connectPeer, descriptionOf } from "./helpers/metadata-peer.js";
-import { hashes, torrentFile } from "./helpers/torrent-file.js";
+import { fileEntry, hashes, torrentFile } from "./helpers/torrent-file.js";
 
 registerHooks({
   load(url, context, nextLoad) {
@@ -96,8 +98,9 @@ class ClientStandIn extends EventEmitter {
   added = [];
 
   /** @param {TorrentStandIn | null} [first] - A torrent the client already has. */
-  constructor(first = null) {
+  constructor(first = null, prepare = null) {
     super();
+    this.prepare = prepare;
     if (first) this.torrents.push(first);
   }
 
@@ -105,6 +108,7 @@ class ClientStandIn extends EventEmitter {
   add(torrentId, _options, ontorrent) {
     const infoHash = typeof torrentId === "string" ? /btih:([0-9a-f]{40})/.exec(torrentId)[1] : AGREES.infoHash;
     const torrent = new TorrentStandIn(this, infoHash);
+    this.prepare?.(torrent);
     const first = this.torrents.find((other) => other.infoHash === infoHash);
     this.torrents.push(torrent);
     this.added.push(torrent);
@@ -466,4 +470,216 @@ test("the log line of a refused description holds the peer's address escaped", A
   const lines = refusals();
   assert.equal(lines.length, 1);
   assert.ok(lines[0].includes(" from peer 192.0.2.7\\u000a\\u001b[2J: its infohash is "), JSON.stringify(lines[0]));
+});
+
+function tracedWorker(file) {
+  const events = [];
+  let tick = 60;
+  const now = () => tick;
+  const stream = createActualTrace({ producer: "worker", incarnation: "fake-swarm-worker", now, emit: row => events.push(row) });
+  return { events, at: value => { tick = value; }, waitTrace: {
+    trace: true, sourceKey: `torrent:${file.infoHash}`, emitWaitTrace() {}, openingTrace: { stream, now },
+    openingContext: Object.freeze({ page: "page", action: "open", revision: 1, consumer: "viewer", generation: 1, request: "contents" })
+  } };
+}
+
+test("accepted magnet metadata with no event argument counts the actual files without inventing a first peer", { timeout: 5000 }, async t => {
+  const file = torrentFile({ files: [fileEntry("private-media.mkv", 72), fileEntry("private-media.srt", 10)],
+    pieceLength: 64, pieces: hashes(2) });
+  const { events, at, waitTrace } = tracedWorker(file);
+  let discovery = 0;
+  const client = new ClientStandIn(null, torrent => {
+    torrent._startDiscovery = () => { discovery++; return true; };
+  });
+  const { pool } = poolOver(t, client);
+  const added = nextAdded(client);
+  const answer = pool.getTorrent("magnet", magnetOf(file), waitTrace);
+  const torrent = await added;
+  assert.equal(torrent.files.length, 0, "pre-metadata fixture has no file list");
+  at(70);
+  torrent._startDiscovery();
+  const early = events.slice();
+  at(109);
+  await torrent._onMetadata(file.bytes);
+  assert.equal(await answer, torrent);
+  assert.equal(discovery, 1, "observation does not call discovery");
+  assert.deepEqual(torrent.files.map(value => value.length), [72, 10]);
+  assert.deepEqual(torrent.wires, []);
+
+  assert.ok(early.some(row => row.row === "W3" && row.reason === "first-peer-pending"), "v2 records the pending first-wire wait");
+  assert.ok(!early.some(row => row.row === "W4" && row.event === "opening-work" && row.unit === "files" &&
+    (row.total !== undefined || row.done !== undefined || row.remaining !== undefined)));
+  assert.ok(events.some(row => row.row === "W4" && row.event === "opening-work" && row.unit === "files" &&
+    (row.total === 2 || row.done === 2) && row.at === 109), "authoritative torrent files, not a fictional event payload");
+  assert.ok(!events.some(row => row.row === "W3" && (row.mark === "wire-first" ||
+    row.event === "opening-work" && [row.done, row.total, row.remaining, row.activeMs].some(amount => amount !== undefined))));
+  const observed = events.filter(row => row.event.startsWith("opening-"));
+  for (const row of observed) assert.equal(validateActualTrace(row), null);
+  assert.doesNotMatch(JSON.stringify(observed), /private-media/);
+});
+
+test("startup bitfield verification observes the actual first batch and the later dispatched fallback separately", { timeout: 5000 }, async t => {
+  const file = torrentFile({ length: 141, pieceLength: 64, pieces: hashes(3) });
+  const { events, at, waitTrace } = tracedWorker(file);
+  const checks = [];
+  const calls = [];
+  const client = new ClientStandIn(null, torrent => {
+    // The pinned library's bitfield path calls the sample hash batch; an
+    // invalidated sample schedules a second, wider batch only in its callback.
+    // These fakes expose when hashing callbacks are dispatched and settled.
+    torrent._verifyPieces = done => torrent._verifyPiecesUsingBitfield(done);
+    torrent._verifyPiecesUsingBitfield = done => torrent._verifyPiecesUsingHash([1], (error, valid) => {
+      if (error || valid) return done(error);
+      return torrent._verifyPiecesUsingHash([0, 1, 2], done);
+    });
+    torrent._verifyPiecesUsingHash = (pieces, done) => {
+      calls.push(pieces);
+      let waiting = pieces.length;
+      let allValid = true;
+      for (const index of pieces) torrent._verifyPiece(index, (error, valid) => {
+        if (error) return done(error);
+        allValid &&= valid;
+        if (--waiting === 0) done(null, allValid);
+      });
+    };
+    torrent._verifyPiece = (piece, done) => { checks.push({ piece, done }); };
+  });
+  const { pool } = poolOver(t, client);
+  const added = nextAdded(client);
+  const answer = pool.getTorrent("magnet", magnetOf(file), waitTrace);
+  const torrent = await added;
+
+  at(90);
+  const verified = Promise.withResolvers();
+  torrent._verifyPieces(verified.resolve);
+  assert.deepEqual(calls, [[1]]);
+  const sampleOnly = events.slice();
+
+  at(114);
+  checks[0].done(null, false);
+  assert.deepEqual(calls, [[1], [0, 1, 2]]);
+  const fallbackStarted = events.slice();
+  at(120);
+  checks[2].done(null, true);
+  at(125);
+  checks[1].done(null, true);
+  const fallbackNotDone = events.slice();
+  at(130);
+  checks[3].done(null, true);
+  assert.equal(await verified.promise, null);
+  await torrent._onMetadata(file.bytes);
+  assert.equal(await answer, torrent);
+
+  const work = rows => rows.filter(row => row.row === "W5" && row.event === "opening-work" && row.unit === "pieces");
+  const sample = work(sampleOnly).find(row => row.total === 1);
+  assert.ok(sample, "only the one check actually dispatched from the bitfield is known at the first cut");
+  assert.ok(!work(sampleOnly).some(row => row.total > 1 || row.done > 0));
+  const fallback = work(fallbackStarted).find(row => row.total === 3);
+  assert.ok(fallback, "the fallback becomes a known workload only when it is actually dispatched");
+  assert.notEqual(fallback.op, sample.op, "the second physical batch keeps its own identity");
+  assert.equal(fallback.at, 114);
+  assert.ok(!work(fallbackNotDone).some(row => row.op === fallback.op && row.done === 3));
+  assert.ok(work(events).some(row => row.op === fallback.op && row.done === 3 && row.total === 3 &&
+    row.remaining === 0 && row.at === 130));
+  const workerVerification = events.filter(row => row.row === "W5" && row.event === "opening-work");
+  assert.ok(workerVerification.some(row => row.reason === "mixed-service"), "callback elapsed covers mixed disk and CPU work");
+  assert.ok(workerVerification.every(row => row.activeMs === undefined),
+    "the real 24ms sample and 16ms fallback elapsed windows do not measure active service");
+});
+
+test("same-request-text worker demands attach only to eligible physical phases", { timeout: 5000 }, async t => {
+  const file = torrentFile({ files: [fileEntry("private-clip.mkv", 70), fileEntry("private-clip.srt", 12)],
+    pieceLength: 64, pieces: hashes(2) });
+  const events = [];
+  let tick = 60;
+  const at = value => { tick = value; };
+  const sourceKey = `torrent:${file.infoHash}`;
+  const first = Object.freeze({ page: "page", action: "open", revision: 1, consumer: "viewer", generation: 1, request: "contents" });
+  const second = Object.freeze({ ...first, page: "second-page", consumer: "second-viewer", revision: 2, generation: 2 });
+  const checks = [];
+  let discoveries = 0;
+  const client = new ClientStandIn(null, torrent => {
+    torrent._startDiscovery = () => { discoveries++; return true; };
+    torrent._verifyPieces = done => torrent._verifyPiecesUsingHash([0, 1], done);
+    torrent._verifyPiecesUsingHash = (pieces, done) => {
+      let left = pieces.length;
+      for (const piece of pieces) torrent._verifyPiece(piece, error => { if (--left === 0) done(error); });
+    };
+    torrent._verifyPiece = (piece, done) => { checks.push({ piece, done }); };
+  });
+  const { pool } = poolOver(t, client);
+  const owner = createSourceAddJobs({ incarnation: "fake-swarm-worker", now: () => tick, emit: row => events.push(row),
+    acquire: (key, params, observation) => pool.getTorrent(params.type, params.source, {
+      trace: true, sourceKey: key, emitWaitTrace() {}, ...observation
+    }) });
+  const added = nextAdded(client);
+  const witness = owner.ipc?.({ openingContext: first, openingLink: "actual-first-command" });
+  const answer = owner.add(sourceKey, [first], { type: "magnet", source: magnetOf(file) }, witness);
+  const torrent = await added;
+  at(65);
+  torrent._startDiscovery();
+  const onlyFirst = events.slice();
+  at(70);
+  owner.attach(sourceKey, second);
+  at(75);
+  const { wire } = connectPeer(torrent, { infoHash: file.infoHash, size: descriptionOf(file).length });
+  assert.equal(torrent.wires[0], wire);
+  const beforeDetach = events.slice();
+  at(80);
+  owner.detach(sourceKey, first);
+  at(90);
+  const verified = Promise.withResolvers();
+  torrent._verifyPieces(verified.resolve);
+  assert.deepEqual(checks.map(check => check.piece), [0, 1]);
+  at(115);
+  checks[0].done(null, true);
+  at(120);
+  checks[1].done(null, true);
+  assert.equal(await verified.promise, null);
+  at(130);
+  await torrent._onMetadata(file.bytes);
+  assert.equal(await answer, torrent);
+  assert.deepEqual([client.added.length, discoveries, torrent.wires.length, torrent.files.length], [1, 1, 1, 2]);
+  owner.reply?.(witness);
+
+  const scopeOf = ({ request: _request, ...scope }) => scope;
+  const sameAssociation = (row, context) => row.request === context.request &&
+    Object.entries(scopeOf(context)).every(([name, value]) => row.scope?.[name] === value);
+  const observed = events.filter(row => row.event.startsWith("opening-") && ["W2", "W3", "W4", "W5"].includes(row.row));
+  for (const row of observed) assert.equal(validateActualTrace(row), null, JSON.stringify(row));
+  const operationAt = (rows, label, time, selector) => {
+    const fact = rows.find(row => row.row === label && row.at === time && selector(row));
+    assert.ok(fact, `actual ${label} owner operation emitted at ${time}`);
+    return fact;
+  };
+  const linksTo = (rows, fact, context) => rows.filter(row => row.event === "opening-link" && row.row === fact.row &&
+    ["attach", "retain", "satisfy"].includes(row.phase) && row.op === fact.op && row.resource === fact.resource && sameAssociation(row, context));
+  const discovery = operationAt(onlyFirst, "W2", 65, row => row.event === "opening-op");
+  const peer = operationAt(beforeDetach, "W3", 75, row => row.event === "opening-op" && row.mark === "wire-first");
+  const verify = operationAt(events, "W5", 120, row => row.event === "opening-work" && row.unit === "pieces" && row.done === 2);
+  const metadata = operationAt(events, "W4", 130, row => row.event === "opening-work" && row.unit === "files" && row.done === 2);
+  assert.equal(new Set([discovery, peer, verify, metadata].map(row => row.op)).size, 4,
+    "one shared source is not an alias for four physical operation identities");
+  assert.equal(new Set(events.map(row => `${row.incarnation}:${row.sequence}`)).size, events.length,
+    "the source bracket and physical operations share one sequenced worker stream");
+  assert.ok(linksTo(onlyFirst, discovery, first).length > 0);
+  assert.deepEqual(linksTo(onlyFirst, discovery, second), [], "discovery must not attach to a future consumer");
+  assert.ok(linksTo(beforeDetach, peer, first).length > 0);
+  assert.ok(linksTo(beforeDetach, peer, second).length > 0, "the second actual demand shares the same first wire");
+  for (const fact of [verify, metadata]) {
+    assert.ok(linksTo(events, fact, second).length > 0, `${fact.row} has the exact still-eligible demand`);
+    assert.ok(!linksTo(events, fact, first).some(row => row.at > 80), `${fact.row} cannot later furnish proof for the detached demand`);
+  }
+  assert.ok(observed.some(row => row.event === "opening-state" && row.row === "W3" && row.reason === "first-peer-pending" &&
+    row.at < 75 && sameAssociation(row, first)), "the first logical requester has its own pending first-wire evidence");
+  assert.ok(observed.some(row => row.event === "opening-state" && row.row === "W4" && row.reason === "metadata-pending" &&
+    row.at >= 75 && row.at < 130 && sameAssociation(row, second)), "the later requester has its own still-pending metadata evidence");
+  assert.ok(!observed.some(row => row.event === "opening-state" && row.at > 80 && sameAssociation(row, first)),
+    "an explicitly detached scope cannot be given current waiter state");
+  const ipc = events.filter(row => row.event === "opening-witness" && row.row === "W1" && row.link === "actual-first-command");
+  assert.deepEqual(ipc.map(row => row.phase), ["ipc-accept", "ipc-reply"]);
+  assert.ok(ipc.every(row => sameAssociation(row, first)), "one existing accepted command retains its own original bracket");
+  assert.deepEqual([ipc[0].op, ipc[0].resource], [ipc[1].op, ipc[1].resource]);
+  assert.ok([discovery, peer, verify, metadata].every(row => ipc[0].sequence < row.sequence && row.sequence < ipc[1].sequence),
+    "the physical phases remain within the original accepted command, not the timestamp of a later requester");
 });

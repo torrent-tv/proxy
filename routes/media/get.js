@@ -3,7 +3,7 @@ import { parseRange } from "../../utils/parse-range.js";
 import { rangeHeaders, replyHead, replyUnsatisfiable } from "../../services/server/byte-range-reply.js";
 
 /** Serve existing downloaded bytes without creating source demand. */
-export async function handleMediaGet(req, reply, { torrentPool, onMissing = () => {} }) {
+export async function handleMediaGet(req, reply, { torrentPool, onMissing = () => {}, observeProbeRead }) {
   const sourceKey = typeof req.query?.sourceKey === "string" ? req.query.sourceKey : "";
   const rawIndex = String(req.query?.fileIndex ?? "");
   if (!sourceKey || !/^\d+$/.test(rawIndex)) {
@@ -36,10 +36,16 @@ export async function handleMediaGet(req, reply, { torrentPool, onMissing = () =
     error.code = "MEDIA_BYTES_UNAVAILABLE";
     return error;
   };
+  const probeTraceId = req.headers?.["x-ttv-probe-trace"];
+  const observe = typeof probeTraceId === "string" && observeProbeRead
+    ? (start, end) => observeProbeRead({ sourceKey, fileIndex, requestId: req.query?.readId, probeTraceId, start, end }) : null;
   const endOfPortion = (start) => Math.min(range.end, start + portion - 1);
   const firstEnd = endOfPortion(range.start);
+  const observedFirst = observe?.(range.start, firstEnd);
   const first = await torrentPool.readHeldOf(torrent, fileIndex, range.start, firstEnd);
-  if (!first || first.length !== firstEnd - range.start + 1) {
+  const fullyHeld = first?.length === firstEnd - range.start + 1;
+  observedFirst?.(fullyHeld);
+  if (!fullyHeld) {
     const error = missing(range.start, firstEnd);
     return reply.code(409).send({ kind: "needs-ranges", ranges: [[range.start, firstEnd]], error: error.message });
   }
@@ -53,8 +59,11 @@ export async function handleMediaGet(req, reply, { torrentPool, onMissing = () =
     for (let start = firstEnd + 1; start <= range.end;) {
       if (reply.raw?.destroyed) return;
       const end = endOfPortion(start);
+      const observed = observe?.(start, end);
       const data = await torrentPool.readHeldOf(torrent, fileIndex, start, end);
-      if (!data || data.length !== end - start + 1) throw missing(start, end);
+      const fullyHeld = data?.length === end - start + 1;
+      observed?.(fullyHeld);
+      if (!fullyHeld) throw missing(start, end);
       yield data;
       start = end + 1;
     }

@@ -360,12 +360,12 @@ export class TorrentWorkerClient {
    * @param {{ sourceKey: string, sourceType: "magnet" | "torrent", source: string }} params
    * @returns {Promise<{ infoHash: string, name: string, files: { index: number, name: string, path: string, length: number }[] }>}
    */
-  async addSource({ sourceKey, sourceType, source, trace = false, actualContexts }) {
-    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts });
+  async addSource({ sourceKey, sourceType, source, trace = false, actualContexts, opening }) {
+    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts }, opening);
   }
 
-  traceDemand(sourceKey, contexts, detach = false) {
-    return this.#caller.call(Command.TRACE_DEMAND, { sourceKey, contexts, detach });
+  traceDemand(sourceKey, contexts, detach = false, opening) {
+    return this.#caller.call(Command.TRACE_DEMAND, { sourceKey, contexts, detach, ...(opening ? { opening } : {}) });
   }
 
   /**
@@ -700,8 +700,8 @@ export class TorrentWorkerClient {
    * @param {{ sourceKey: string, sourceType: "magnet" | "torrent", source: string }} params
    * @returns {Promise<{ infoHash: string, name: string, pieceLength: number, sourceKey: string, files: object[] }>}
    */
-  async getTorrent({ sourceKey, sourceType, source, trace = false, actualContexts }) {
-    const info = await this.addSource({ sourceKey, sourceType, source, trace, actualContexts });
+  async getTorrent({ sourceKey, sourceType, source, trace = false, actualContexts, opening }) {
+    const info = await this.addSource({ sourceKey, sourceType, source, trace, actualContexts, opening });
     const client = this;
     return {
       infoHash: info.infoHash,

@@ -338,6 +338,8 @@ export class PlaybackProjection {
   #ordered = true;
   /** The segments wanted whose ranges are not worked out yet. @type {Set<Segment>} */
   #unresolved = new Set();
+  /** Diagnostic only: demanded bytes this projection cannot prove current. */
+  #unproven;
   /**
    * Outputs whose next run's input is to be raised again before the windows
    * are told: worked out once for everything a map or a pass changed, not at
@@ -488,6 +490,22 @@ export class PlaybackProjection {
     if (!segment) return;
     segment.unreadable = true;
     this.#track(segment);
+  }
+
+  get unresolvedCount() { return this.#unresolved.size; }
+
+  /** A diagnostic can distinguish held geometry from proof that produced it. */
+  noteRangeProof(outputKey, index, current) {
+    const segment = this.#outputs.get(outputKey)?.segments[index];
+    if (!segment) return;
+    if (current) this.#unproven?.delete(segment);
+    else (this.#unproven ??= new Set()).add(segment);
+  }
+
+  hasUnprovenDemand() {
+    if (!this.#unproven) return false;
+    for (const segment of this.#unproven) if (segment.demanded && !segment.ready) return true;
+    return false;
   }
 
   /** The still unresolved demand for one segment, without walking the pass. */
@@ -769,6 +787,7 @@ export class PlaybackProjection {
     for (const segment of output.segments) {
       this.#deactivate(segment);
       this.#unresolved.delete(segment);
+      this.#unproven?.delete(segment);
     }
     this.#outputs.delete(output.outputKey);
     this.#raiseAgain.delete(output);

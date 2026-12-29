@@ -170,6 +170,7 @@ export class PriorityOrchestrator {
   #watchedBy;
   #urgentReadyFor;
   #openingFor;
+  #openingObservationFor;
 
   /**
    * Who watches an output is this component's own registry, handed in as the
@@ -189,7 +190,7 @@ export class PriorityOrchestrator {
    *   this layer does not know; absent, every registered viewer counts, and then
    *   the per-output map says the same as the per-file one.
    */
-  constructor({ publish, viewers, allowanceFor, watchedBy, urgentReadyFor, openingFor = () => null }) {
+  constructor({ publish, viewers, allowanceFor, watchedBy, urgentReadyFor, openingFor = () => null, openingObservationFor = () => null }) {
     if (typeof viewers?.forOutput !== "function") {
       throw new TypeError("PriorityOrchestrator needs the viewer registry");
     }
@@ -199,6 +200,7 @@ export class PriorityOrchestrator {
     this.#watchedBy = typeof watchedBy === "function" ? watchedBy : () => true;
     this.#urgentReadyFor = typeof urgentReadyFor === "function" ? urgentReadyFor : () => false;
     this.#openingFor = openingFor;
+    this.#openingObservationFor = openingObservationFor;
   }
 
   /** Apply the viewer's same pause attenuation to related source preparation. */
@@ -405,9 +407,12 @@ export class PriorityOrchestrator {
           };
           const opening = watched && stated.playing ? this.#openingFor(session, viewer) : null;
           const firstSegmentIndex = opening ? count.segment : null;
+          const observed = opening ? this.#openingObservationFor(opening) : null;
           if (opening) demand.push(opening.openingId, firstSegmentIndex);
           const openingDemand = opening ? {
             consumerId: viewer.id, seekId: opening.seekId, waitId: opening.waitId, actionId: opening.openingId,
+            ...(observed ? { openingContext: observed.openingContext,
+              openingIsCurrent: observed.isDemandCurrent ?? observed.isCurrent } : {}),
             outputKey: session.outputKey, from: Math.floor(stated.atSeconds), to: durationSeconds, firstSegmentIndex,
             isCurrent: () => viewer.pausedAt == null && viewer.wantsFilmNow() &&
               this.#viewers.forOutput(session).get(viewer.id) === viewer &&

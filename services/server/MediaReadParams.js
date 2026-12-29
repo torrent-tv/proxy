@@ -3,6 +3,8 @@
  * input, which lasts as long as the signal of its request.
  */
 
+import { openingPort } from "../../utils/opening-owner.js";
+
 export class MediaReadParams {
   #heldFile;
   #packetMemory;
@@ -15,11 +17,13 @@ export class MediaReadParams {
   #learnKeyframes;
   #formatOf;
   #logger;
+  #openingTrace;
+  #openingTraceFor;
   /** @type {WeakMap<AbortSignal, Map<string, { statements: Set<string>, abort: () => void }>>} */
   #trackers = new WeakMap();
 
   constructor({ heldFile, packetMemory, readProbe, probePackets, baseUrl, observeWait, reads, maps,
-    learnKeyframes, formatOf, logger }) {
+    learnKeyframes, formatOf, logger, openingTrace, openingTraceFor }) {
     this.#heldFile = heldFile;
     this.#packetMemory = packetMemory;
     this.#readProbe = readProbe;
@@ -31,9 +35,12 @@ export class MediaReadParams {
     this.#learnKeyframes = learnKeyframes;
     this.#formatOf = formatOf;
     this.#logger = logger;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
   }
 
-  async paramsFor({ sourceKey, fileIndex, requestId, packetInterval, demand, readPriority, signal }) {
+  async paramsFor({ sourceKey, fileIndex, requestId, packetInterval, demand, readPriority, signal, openingContext,
+    openingTrace: supplied, openingRole, openingIsCurrent, openingEdges, deferNativeObservation }) {
     const file = this.#heldFile(sourceKey, fileIndex);
     if (!file) {
       return null;
@@ -41,6 +48,7 @@ export class MediaReadParams {
     const metadataTracker = readPriority?.requestId && signal
       ? this.#trackerFor(signal, sourceKey, fileIndex) : null;
     const maps = this.#maps;
+    const openingTrace = openingPort(sourceKey, supplied ?? this.#openingTrace, this.#openingTraceFor);
     const params = {
       sourceKey,
       fileIndex,
@@ -48,17 +56,21 @@ export class MediaReadParams {
       signal,
       packetInterval,
       readPriority,
+      ...(openingTrace ? { openingTrace, openingContext, openingRole, openingIsCurrent, openingEdges, deferNativeObservation } : null),
       packetMemory: this.#packetMemory(sourceKey, fileIndex),
       downloadInterval: demand ? { from: demand.from, to: demand.to } : null,
       readRange: (start, end) => file.readHeld(start, Math.min(end, file.length - 1)),
       fileSize: file.length,
-      probe: (statement, onRecord) => this.#readProbe({ sourceKey, fileIndex, statement: `ffprobe:${statement}`,
-        probe: ({ requestId, signal }) => {
+      probe: (statement, onRecord, dispatched) => this.#readProbe({ sourceKey, fileIndex, statement: `ffprobe:${statement}`,
+        ...(dispatched ? { openingTrace: dispatched.port, openingContext: dispatched.context, signal: dispatched.signal,
+          openingRole: dispatched.role, openingIsCurrent: dispatched.isCurrent, openingEdges: dispatched.edges } : null),
+        probe: ({ requestId, signal, openingOperation, probeTraceId }) => {
           const url = new URL("/media", this.#baseUrl());
           url.searchParams.set("sourceKey", sourceKey);
           url.searchParams.set("fileIndex", String(fileIndex));
           url.searchParams.set("readId", requestId);
-          return this.#probePackets({ url: url.toString(), statement, signal, onRecord });
+          return this.#probePackets({ url: url.toString(), statement, signal, onRecord,
+            ...(openingOperation ? { openingOperation, probeTraceId } : null) });
         } }),
       label: file.name,
       fileOffset: file.offset,

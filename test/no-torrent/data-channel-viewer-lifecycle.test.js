@@ -543,6 +543,119 @@ test("actual context membership and duplicate header names are checked before lo
   assert.deepEqual(seen, [local, undefined, undefined]);
 });
 
+test("native opening generation crosses only its exact trusted context without changing the request", { timeout: BOUND }, async (t) => {
+  const seen = new Map();
+  const server = createServer((request, response) => {
+    const values = name => request.rawHeaders.flatMap((header, index) =>
+      index % 2 === 0 && header.toLowerCase() === name ? [request.rawHeaders[index + 1]] : []);
+    seen.set(request.headers["x-ttv-forwarded-request-id"], {
+      method: request.method, url: request.url, marker: request.headers["x-fixture-ordinary"],
+      actual: values("x-ttv-actual-context"), generation: values("x-ttv-opening-generation")
+    });
+    response.setHeader("x-fixture-result", "unchanged");
+    response.end("fixture source list");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const warnings = [];
+  const handler = createDataChannelHandler({ proxyPort: server.address().port, proxyId: "p1",
+    logger: { info() {}, warn: line => warnings.push(line), error() {} } });
+  const channel = new FakeDataChannel("proxy");
+  const otherChannel = new FakeDataChannel("proxy");
+  const otherConsumer = randomUUID();
+  handler.handleChannel("opening-context-peer", channel);
+  handler.handleChannel("other-context-peer", otherChannel);
+  t.after(async () => {
+    channel.close(); otherChannel.close(); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const consumer = VIEWER.slice("/viewers/".length);
+  const local = JSON.stringify({ page: "page-a", action: "frame-a", revision: 1, consumer, seekId: randomUUID(), request: "request-1" });
+  const noSeek = JSON.stringify({ ...JSON.parse(local), seekId: null });
+  const foreign = JSON.stringify({ ...JSON.parse(local), consumer: otherConsumer });
+  // This is a real other connection's accepted sender, not just invented viewer text.
+  otherChannel.message(JSON.stringify(eventOf("link.ping", `/viewers/${otherConsumer}`)));
+  assert.ok(otherChannel.messages.some(message => typeOf(JSON.parse(message)) === "link.echo"));
+  const path = "/api/sources/fixture/files";
+  const query = `consumerId=${consumer}`;
+  const ordinary = { "x-fixture-ordinary": "keep-this", "x-ttv-forwarded-request-id": "untrusted-header" };
+  const wait = { "x-ttv-wait-trace": "page-a", "x-ttv-wait-attempt": "1", "x-ttv-wait-operation": "b1" };
+  const actual = { ...wait, "x-ttv-actual-context": local };
+  const gen = value => ({ ...actual, "x-ttv-opening-generation": value });
+
+  async function send(headers) {
+    const request = requestOf(path, { query, headers: { ...ordinary, ...headers } });
+    const done = Promise.withResolvers();
+    const chunks = [];
+    let response, ended;
+    channel.sendMessage = text => {
+      const event = JSON.parse(text);
+      if (event.causationid !== request.id) return;
+      if (typeOf(event) === "http.response") response = event;
+      if (typeOf(event) === "http.cancel") done.reject(new Error(event.data.reason));
+    };
+    channel.sendMessageBinary = frame => {
+      const frameId = Buffer.from(frame.subarray(2, 2 + frame[1])).toString("ascii");
+      if (frameId !== request.id) { done.reject(new Error("unexpected response frame identity")); return; }
+      if (frame[0] === 1) { ended = frameId; done.resolve(); }
+      else chunks.push(Buffer.from(frame.subarray(2 + frame[1])));
+    };
+    channel.message(JSON.stringify(request));
+    await done.promise;
+    assert.equal(response?.data.status, 200);
+    assert.equal(response?.data.headers["x-fixture-result"], "unchanged");
+    assert.equal(ended, request.id);
+    assert.equal(Buffer.concat(chunks).toString(), "fixture source list");
+    const received = seen.get(request.id);
+    assert.ok(received, "only the actual native request id may name the loopback request");
+    assert.deepEqual([received.method, received.url, received.marker], ["GET", `${path}?${query}`, "keep-this"]);
+    return received;
+  }
+
+  const cases = [
+    ["opt-out", {}, [], []],
+    ["null no-seek generation zero", { ...wait, "X-Ttv-Actual-Context": noSeek, "X-Ttv-Opening-Generation": "0" }, [noSeek], ["0"]],
+    ["numeric generation", gen("7"), [local], ["7"]],
+    ["opaque numeric generation", gen('"7"'), [local], ['"7"']],
+    ["maximum ordinal", gen("9007199254740991"), [local], ["9007199254740991"]],
+    ["maximum opaque generation", gen(JSON.stringify("g".repeat(128))), [local], [JSON.stringify("g".repeat(128))]],
+    ["missing generation", actual, [local], []],
+    ...["{", "", "null", "true", "[]", "[7]", '{"generation":7}', "-1", "7.5", "9007199254740992",
+      "7e0", "-0", " 7 ", String.raw`"\u0067"`, '""', '"invalid space"', JSON.stringify("g".repeat(129)), "7, 7"]
+      .map(value => [`malformed or noncanonical generation ${value}`, gen(value), [local], []]),
+    ["duplicate case-folded generation", { ...gen("7"), "X-Ttv-Opening-Generation": "7" }, [local], []],
+    ["conflicting case-folded generation", { ...gen("7"), "X-Ttv-Opening-Generation": '"7"' }, [local], []],
+    ["standalone generation", { ...wait, "x-ttv-opening-generation": "7" }, [], []],
+    ["malformed strict context", { ...gen("7"), "x-ttv-actual-context": "{" }, [], []],
+    ["obsolete generation context", { ...gen("7"), "x-ttv-actual-context":
+      JSON.stringify({ page: "page-a", action: "frame-a", revision: 1, consumer, generation: 7, request: "request-1" }) }, [], []],
+    ["legacy context extended with generation", { ...gen("7"), "x-ttv-actual-context":
+      JSON.stringify({ ...JSON.parse(local), generation: 7 }) }, [], []],
+    ["duplicate strict context", { ...gen("7"), "X-Ttv-Actual-Context": local }, [], []],
+    ["foreign live connection consumer", { ...gen("7"), "x-ttv-actual-context": foreign }, [], []]
+  ];
+  const results = [];
+  for (const [label, headers, expectedActual, expectedGeneration] of cases) {
+    results.push({ label, expectedActual, expectedGeneration, received: await send(headers) });
+  }
+
+  // A true array is not a string-valued header in the native message contract.
+  // An encoded array string above is valid as a header and cannot refuse HTTP.
+  const arrayRequest = requestOf(path, { query, headers: { ...ordinary, ...gen(["7", "7"]) } });
+  const priorWarnings = warnings.length;
+  channel.message(JSON.stringify(arrayRequest));
+  assert.ok(warnings.slice(priorWarnings).some(line => line.includes("[contract] dropped") && line.includes("reason=schema")));
+  assert.equal(handler.isRequestOpen(arrayRequest.id), false);
+  const recovered = await send(actual);
+  assert.deepEqual([recovered.actual, recovered.generation], [[local], []]);
+  assert.equal(seen.has(arrayRequest.id), false);
+  assert.equal(seen.size, cases.length + 1, "one ordinary loopback request per admitted event and none for the refused event");
+
+  for (const { label, received, expectedActual, expectedGeneration } of results) {
+    assert.deepEqual(received.actual, expectedActual, `${label}: preserve only the valid strict #574 context`);
+    assert.deepEqual(received.generation, expectedGeneration, `${label}: only the valid bound diagnostic generation may cross native loopback`);
+  }
+});
+
 test("a viewer whose naming channel closed is reached on the channel of the same connection their next event comes on (AC 3.2)", () => {
   const handler = createDataChannelHandler({
     proxyPort: 9090,

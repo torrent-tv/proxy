@@ -4,6 +4,7 @@ import { KeyframeTable } from "./container/KeyframeTable.js";
 import { isUnavailable } from "./container/unavailable.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 import { logger as defaultLogger } from "../../utils/logger.js";
+import { openingPort, openingRead } from "../../utils/opening-owner.js";
 
 export class KeyframeTables {
   /** One per file, handed out rather than copied. @type {Map<string, KeyframeTable>} */
@@ -14,6 +15,9 @@ export class KeyframeTables {
 
   /** @type {((params: { sourceKey: string, fileIndex: number }) => Promise<object | null>) | null} */
   #readTable;
+  #openingTrace;
+  #openingTraceFor;
+  #operations = new WeakMap();
 
   /** @type {import("../../utils/logger.js").ProxyLogger} */
   #logger;
@@ -25,9 +29,11 @@ export class KeyframeTables {
    *   object's outside world.
    * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    */
-  constructor({ readTable = null, logger = defaultLogger } = {}) {
+  constructor({ readTable = null, logger = defaultLogger, openingTrace, openingTraceFor } = {}) {
     this.#readTable = typeof readTable === "function" ? readTable : null;
     this.#logger = logger;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
   }
 
   /**
@@ -68,14 +74,40 @@ export class KeyframeTables {
    * @param {{ sourceKey: string, fileIndex: number, logName?: string }} params
    * @returns {Promise<KeyframeTable>}
    */
-  async read({ sourceKey, fileIndex, logName = "" }) {
+  async read({ sourceKey, fileIndex, logName = "", signal, openingContext, openingRole: suppliedRole, openingIsCurrent,
+    openingTrace: supplied }, competing = false) {
+    const openingTrace = openingPort(sourceKey, supplied ?? this.#openingTrace, this.#openingTraceFor);
+    const openingRole = openingTrace ? competing ? "competing" : suppliedRole : undefined;
     const key = KeyframeTables.keyFor(sourceKey, fileIndex);
     const table = this.of({ sourceKey, fileIndex });
+    const current = openingTrace ? () => this.#byFile.get(key) === table && openingIsCurrent?.() !== false : undefined;
+    const owner = openingTrace ? () => openingRead(openingTrace, "P5", table,
+      { statement: "keyframes", ...(openingRole ? { role: openingRole } : {}) }) : null;
     if (table.answered) {
+      const kept = owner?.();
+      if (kept) {
+        kept.attach(openingContext, signal, current);
+        if (current()) {
+          kept.cache("keyframes", "hit", "answer-returned");
+          kept.finish("success", table.readable ? undefined : "no-index");
+        } else kept.finish("superseded", "stale-result", "discard");
+      }
       return table;
     }
     const running = this.#reading.get(key);
     if (running) {
+      if (owner) {
+        const shared = this.#operations.get(running);
+        if (shared?.sameStream(openingTrace)) {
+          shared.cache("keyframes", "joined", "pending-promise");
+          shared.attach(openingContext, signal, current, openingRole ?? "required");
+        } else {
+          const late = owner();
+          late?.attach(openingContext, signal, current);
+          late?.cache("keyframes", "unknown", "unobserved", { reason: "before-opt-in" });
+          late?.finish("pending", "before-opt-in");
+        }
+      }
       return running;
     }
     if (!this.#readTable) {
@@ -83,8 +115,15 @@ export class KeyframeTables {
       // an object built without its one connection to the outside, and saying
       // "this file has no keyframes" on that basis would be a statement about
       // the wiring dressed up as a statement about the bytes.
+      const unavailable = owner?.();
+      unavailable?.attach(openingContext, signal, current);
+      unavailable?.finish("pending", "device-service-unobserved");
       return table;
     }
+    const operation = owner?.();
+    operation?.attach(openingContext, signal, current);
+    operation?.cache("keyframes", "miss", "absent");
+    operation?.mark("start");
     // The WHOLE wait, as whoever asked for the table experiences it: the swarm
     // delivering the head and tail of the file, the parse over those bytes, and
     // the crossing to the torrent thread and back. The worker's own line
@@ -97,7 +136,8 @@ export class KeyframeTables {
     // A reader that throws synchronously is a failed read like any other.
     let started;
     try {
-      started = Promise.resolve(this.#readTable({ sourceKey, fileIndex }));
+      started = Promise.resolve(this.#readTable({ sourceKey, fileIndex,
+        ...(openingTrace ? { openingTrace, openingContext, openingRole, openingIsCurrent: current } : {}) }));
     } catch (error) {
       started = Promise.reject(error);
     }
@@ -113,6 +153,8 @@ export class KeyframeTables {
           // say nothing about the file it is refusing.
           format: reading?.format ?? "unrecognised"
         });
+        if (table.readable) operation?.work("items", "measured", { total: table.count, done: table.count, remaining: 0 });
+        operation?.finish("success", table.readable ? undefined : "no-index");
         this.#logger.info(
           `keyframe index "${logName}": ${table.readable ? `${table.count} times` : "none"} from the ` +
             `${table.format} container, waited ${Date.now() - startedMs}ms`
@@ -121,13 +163,18 @@ export class KeyframeTables {
       })
       .catch((error) => {
         if (isUnavailable(error)) {
+          operation?.range("missing", [[error.start, error.end]]);
+          operation?.finish("pending", "source-ranges-missing");
           this.#logger.info(
             `keyframe index "${logName}": not downloaded yet after ${Date.now() - startedMs}ms — ` +
               "read again when pieces of the file arrive"
           );
         } else if (error instanceof IndexMemoryUnavailable) {
+          operation?.finish("pending", "memory-blocked");
           this.#logger.info(`keyframe index "${logName}": waiting for ${error.bytes} additional allocation bytes`);
         } else {
+          if (this.#byFile.get(key) !== table) operation?.finish("superseded", "stale-result", "discard");
+          else operation?.finish("failed", "invalid-result");
           this.#logger.warn(
             `keyframe index "${logName}": the read failed after ${Date.now() - startedMs}ms — ` +
               `${error?.message ?? error}`
@@ -139,6 +186,7 @@ export class KeyframeTables {
         if (this.#reading.get(key) === work) this.#reading.delete(key);
       });
     this.#reading.set(key, work);
+    if (operation) this.#operations.set(work, operation);
     return work;
   }
 
@@ -156,7 +204,7 @@ export class KeyframeTables {
    */
   async warm(params) {
     try {
-      await this.read(params);
+      await this.read(params, true);
     } catch {
       // Best effort by construction: nobody is waiting for this answer yet.
     }

@@ -63,7 +63,7 @@
 
 import { STATUS_CODES } from "node:http";
 
-import { ACTUAL_TRACE_HEADER, createDropLog, read, readActualContext, sourceOf, write } from "../../contract/envelope.js";
+import { ACTUAL_TRACE_HEADER, createDropLog, OPENING_GENERATION_HEADER, read, readActualContext, readOpeningGeneration, sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
@@ -1274,7 +1274,17 @@ export function createDataChannelHandler({
       switch (type) {
         case "http.request": {
           const headers = data.headers;
-          const actualHeaders = Object.keys(headers).filter(key => key.toLowerCase() === ACTUAL_TRACE_HEADER);
+          const actualHeaders = [];
+          let generation, generationCount = 0;
+          for (const key of Object.keys(headers)) {
+            const name = key.toLowerCase();
+            if (name === ACTUAL_TRACE_HEADER) actualHeaders.push(key);
+            else if (name === OPENING_GENERATION_HEADER) {
+              generation = headers[key];
+              generationCount++;
+              delete headers[key];
+            }
+          }
           if (actualHeaders.length) {
             const context = actualHeaders.length === 1 ? readActualContext(headers[actualHeaders[0]]) : null;
             for (const key of actualHeaders) delete headers[key];
@@ -1283,7 +1293,12 @@ export function createDataChannelHandler({
             // never refuse the underlying request.
             if (!context || !viewersOnConnection.get(sessionId)?.has(context.consumer)) {
               logger?.info("[wait-trace-loss] reason=invalid-context");
-            } else headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
+            } else {
+              headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
+              if (generationCount === 1 && readOpeningGeneration(generation) !== null) {
+                headers[OPENING_GENERATION_HEADER] = generation;
+              }
+            }
           }
           startRequest({ requestId: id, ...data });
           return;

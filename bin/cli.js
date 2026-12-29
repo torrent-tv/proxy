@@ -645,8 +645,8 @@ async function startProxy() {
     identity: proxyKey,
     token,
     baseUrl: directBaseUrl,
-    onSignal(sessionId, signal) {
-      webRtcManager?.handleSignal(sessionId, signal);
+    onSignal(sessionId, signal, openingRoute) {
+      webRtcManager?.handleSignal(sessionId, signal, openingRoute);
     },
     // Whether this host could sustain a file it has only been told about. The
     // same arithmetic the first offer uses, against this host's own startup
@@ -729,6 +729,7 @@ async function startProxy() {
   });
 
   webRtcManager = createWebRtcManager({
+    openingTrace: started.openingTrace,
     rtc: nodeDataChannel,
     // Single UDP port (UPnP-mapped above) shared by all sessions via a
     // persistent ICE UDP mux listener, so the WebRTC path is reachable from the

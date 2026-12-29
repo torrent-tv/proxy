@@ -155,9 +155,9 @@ function packed(directory) {
   return entry.files.map((file) => file.path).sort();
 }
 
-const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "envelope.js", "replica.js", "validators.js"];
+const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "envelope.js", "opening-trace-replay.js", "replica.js", "validators.js"];
 
-test("the contract's package holds its five files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
+test("the contract's package holds its six files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
   assert.deepEqual(packed("contract"), [...SHIPPED, "package.json"].sort());
   assert.deepEqual(packed(".").filter((file) => file.startsWith("contract/")), SHIPPED.map((file) => `contract/${file}`).sort());
 });
@@ -170,6 +170,13 @@ test("the contract's package names what the design fixes", () => {
   assert.equal(manifest.publishConfig.access, "public");
   assert.deepEqual(manifest.repository, { type: "git", url: "git+https://github.com/torrent-tv/proxy.git", directory: "contract" });
   assert.deepEqual(manifest.dependencies, { tinybase: "10.1.0" });
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ["./actual-trace.js", "./asyncapi.json", "./envelope.js", "./replica.js", "./validators.js"]);
+  assert.deepEqual(manifest.exports, {
+    "./actual-trace.js": "./actual-trace.js",
+    "./asyncapi.json": "./asyncapi.json",
+    "./envelope.js": "./envelope.js",
+    "./opening-trace-replay.js": "./opening-trace-replay.js",
+    "./replica.js": "./replica.js",
+    "./validators.js": "./validators.js"
+  });
   assert.equal(JSON.parse(sourceOf("package.json")).dependencies.tinybase, "10.1.0");
 });

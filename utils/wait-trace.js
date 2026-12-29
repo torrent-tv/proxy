@@ -1,15 +1,59 @@
 /** Bounded, opt-in startup observations. No torrent or application imports. */
-import { ACTUAL_TRACE_HEADER, createActualTrace, readActualContext, validateActualTrace } from "../contract/envelope.js";
+import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readOpeningContext, readOpeningGeneration, validateActualTrace } from "../contract/envelope.js";
+import { PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
 
 const MAX_SOURCES = 64;
 const MAX_DEMANDS = 64;
 const MAX_JOBS = 128;
 const SOURCE_CONTEXT_TTL_MS = 30 * 60_000;
+const requestOpenings = new WeakMap();
+const registrations = new WeakMap();
+const rejectedPlans = new WeakMap();
+
+// Fastify normally folds duplicate fields, but a joined or retained value is
+// not an independently supplied opening generation.
+function singleHeader(req, name) {
+  const value = req.headers[name];
+  if (typeof value !== "string") return null;
+  const raw = req.raw?.rawHeaders;
+  let count = 0;
+  for (let i = 0; i < (raw?.length ?? 0); i += 2) {
+    if (raw[i].toLowerCase() === name && ++count > 1) return null;
+  }
+  return value;
+}
+
+export function openingForRequest(req) {
+  const opening = requestOpenings.get(req);
+  return opening?.isCurrent() ? opening : null;
+}
+
+export function openingScope({ request, ...scope }) {
+  return { scope, request };
+}
+
+export function openingScopeKey({ page, action, revision, consumer, generation, request }) {
+  return JSON.stringify([page, action, revision, consumer, generation, request]);
+}
+
+/** Begin at the actual upsert call; attach no action before registration validates it. */
+export function beginOpeningRegistration(req, source) {
+  const registration = registrations.get(req);
+  if (!registration || registration.started) return null;
+  registration.started = true;
+  const { stream, op, resource } = registration;
+  const fields = { row: "A4", op, resource };
+  stream.write("opening-op", { ...fields, phase: "start" });
+  const bytes = Buffer.byteLength(source);
+  stream.write("opening-work", { ...fields, provenance: "measured", unit: "bytes", total: bytes, done: bytes, remaining: 0 });
+  return outcome => stream.write("opening-op", { ...fields, phase: "end", outcome });
+}
 
 export class SourceWaitTrace {
   constructor({ emit, now = () => performance.now(), incarnation, ownsContext = () => true }) {
     Object.assign(this, { emit, now, sources: new Map(), requests: new WeakMap(), ownsContext });
     this.actual = createActualTrace({ producer: "proxy", incarnation, now, emit });
+    this.openingTrace = Object.freeze({ stream: this.actual, now });
   }
 
   close() {
@@ -37,11 +81,16 @@ export class SourceWaitTrace {
   cache(sourceKey, contexts) {
     const resource = this.current(sourceKey)?.resource;
     if (!resource) return;
-    for (const { page, action } of contexts) this.actual.write("cache", { page, action, resource, cache: "hit" });
+    const actions = new Map(contexts.map(context => [this.#actionKey({ actual: context }), context]));
+    for (const { page, action } of actions.values()) this.actual.write("cache", { page, action, resource, cache: "hit" });
   }
 
   contexts(sourceKey) {
-    return [...(this.current(sourceKey)?.demands.values() ?? [])].map(entry => entry.actual).filter(Boolean);
+    const actions = new Map();
+    for (const context of this.current(sourceKey)?.demands.values() ?? []) {
+      if (context.actual) actions.set(this.#actionKey(context), context.actual);
+    }
+    return [...actions.values()];
   }
 
   current(sourceKey) {
@@ -58,7 +107,7 @@ export class SourceWaitTrace {
     if (entry && (entry.jobs.size || [...entry.demands.values()].some(context => context.actual))) {
       for (const context of entry.demands.values()) {
         for (const job of entry.jobs.values()) this.#edge(job, context, "detach");
-        if (context.actual) this.onDetach?.(sourceKey, context.actual);
+        if (context.actual) this.onDetach?.(sourceKey, context.actual, context.opening);
       }
       if (reason !== "closed" || entry.jobs.size) this.actual.write("loss", { reason });
     }
@@ -67,6 +116,10 @@ export class SourceWaitTrace {
 
   #actionKey(context) {
     return context.actual ? JSON.stringify([context.actual.page, context.actual.action]) : JSON.stringify([context.wait, context.attempt]);
+  }
+
+  #demandKey(context) {
+    return context.opening ? openingScopeKey(context.opening) : this.#actionKey(context);
   }
 
   #edge(job, context, phase) {
@@ -120,7 +173,6 @@ export class SourceWaitTrace {
     if (!viewer?.isPresent() || viewer.source?.sourceKey !== sourceKey || context.scope?.viewer && context.scope.viewer !== viewer ||
         isLeftSeek) {
       this.detach(sourceKey, context);
-      this.onDetach?.(sourceKey, context.actual);
       return;
     }
     // The owner changed selection or attached an output after request
@@ -128,7 +180,6 @@ export class SourceWaitTrace {
     const selected = viewer.source?.selectedFileIndex ?? context.scope?.fileIndex;
     if (context.scope?.fileIndex !== null && context.scope?.fileIndex !== undefined && context.scope.fileIndex !== selected) {
       this.detach(sourceKey, context);
-      this.onDetach?.(sourceKey, context.actual);
       return;
     }
     context.scope = { ...context.scope, viewer, fileIndex: selected };
@@ -142,7 +193,6 @@ export class SourceWaitTrace {
       for (const context of entry.demands.values()) {
         if (context.actual?.consumer === consumer) {
           this.detach(sourceKey, context);
-          this.onDetach?.(sourceKey, context.actual);
         }
       }
     }
@@ -151,11 +201,23 @@ export class SourceWaitTrace {
   detach(sourceKey, context) {
     const entry = this.current(sourceKey);
     if (!entry) return;
-    const key = this.#actionKey({ actual: context.actual ?? context, wait: context.wait, attempt: context.attempt });
+    const key = this.#demandKey(context.actual || !context.page ? context :
+      { actual: context, opening: readOpeningContext(context) });
     const saved = entry.demands.get(key);
     if (!saved) return;
-    for (const job of entry.jobs.values()) this.#edge(job, saved, "detach");
     entry.demands.delete(key);
+    this.#detachEdges(sourceKey, entry, saved);
+  }
+
+  #detachEdges(sourceKey, entry, saved) {
+    const action = this.#actionKey(saved);
+    const others = [...entry.demands.values()].filter(candidate => this.#actionKey(candidate) === action);
+    // The earlier worker and encode traces are action-scoped.
+    for (const job of entry.jobs.values()) {
+      if (!others.some(candidate => this.#matchesJob(job, candidate))) this.#edge(job, saved, "detach");
+    }
+    const legacy = others.length ? null : saved.actual;
+    if (legacy || saved.opening) this.onDetach?.(sourceKey, legacy, saved.opening);
   }
 
   write(context, event, fields = {}) {
@@ -175,12 +237,24 @@ export class SourceWaitTrace {
     return Boolean(this.current(sourceKey)?.demands.size);
   }
 
+  hasOpening(sourceKey) {
+    const entry = this.sources.get(sourceKey);
+    if (!entry) return false;
+    for (const context of entry.demands.values()) {
+      if (context.opening && (context.scope?.viewer?.seek?.id ?? null) === context.actual.seekId) {
+        return this.current(sourceKey) === entry;
+      }
+    }
+    return false;
+  }
+
   associate(request, sourceKey, registrationViewer) {
     const context = this.requests.get(request);
     if (!context || typeof sourceKey !== "string" || !sourceKey) return false;
     if (context.actual && !this.acceptScope(request, context, sourceKey, registrationViewer)) return false;
     this.identify(context);
     this.remember(sourceKey, context);
+    this.acceptOpening(request, context, sourceKey);
     return true;
   }
 
@@ -193,7 +267,58 @@ export class SourceWaitTrace {
       return false;
     }
     context.scope = typeof scope === "object" ? scope : {};
+    if (context.openingGeneration === undefined || !context.scope.viewer || context.closed || rejectedPlans.has(request)) return true;
+    // The generation belongs only to the same accepted request, and the seek
+    // remains the separately verified viewer-intent owner.
+    const viewer = context.scope.viewer;
+    const seek = viewer.seek?.id ?? null;
+    const { page, action, revision, consumer, seekId, request: locator } = context.actual;
+    if (!context.opening && seek === seekId) {
+      context.opening = Object.freeze({ page, action, revision, consumer, generation: context.openingGeneration, request: locator });
+    } else if (!context.opening && seek === null && seekId !== null && sourceKey && sourceKey === viewer.source?.sourceKey &&
+        request.method === "POST" && request.routeOptions?.url === "/api/playback-plan" && context.transport &&
+        (request.ip === "127.0.0.1" || request.ip === "::ffff:127.0.0.1") &&
+        singleHeader(request, "x-ttv-forwarded-request-id") === context.transport) {
+      // The attempted locator is not a source demand. A seek adopted while
+      // the ordinary reply is held cannot change this intake observation.
+      const rejection = Object.freeze({ row: "P3", request: locator, link: String(locator),
+        scope: Object.freeze({ page, action, revision, consumer, generation: context.openingGeneration }),
+        reason: PLAN_INTAKE_REJECTION });
+      rejectedPlans.set(request, rejection);
+      this.actual.write("opening-witness", { ...rejection, phase: "reject" });
+    }
     return true;
+  }
+
+  acceptOpening(req, context, sourceKey) {
+    const openingContext = context.opening;
+    if (!openingContext || context.closed || typeof sourceKey !== "string" || requestOpenings.has(req)) return;
+    const { seekId } = context.actual;
+    const { viewer, fileIndex } = context.scope;
+    const key = this.#demandKey(context);
+    const entry = this.current(sourceKey);
+    if (!entry || entry.demands.get(key)?.opening !== openingContext) return;
+    const registration = registrations.get(req);
+    const resource = registration?.resource ?? entry.resource;
+    // A normally answered lookup can still witness a live opening's later
+    // map work. The exact demand, unlike the request, survives that response.
+    const isDemandCurrent = () => this.sources.get(sourceKey) === entry &&
+      entry.demands.get(key)?.opening === openingContext && viewer.isPresent() &&
+      viewer.source?.sourceKey === sourceKey && (viewer.seek?.id ?? null) === seekId &&
+      (fileIndex == null || viewer.source.selectedFileIndex === fileIndex);
+    const opening = Object.freeze({ openingTrace: this.openingTrace, openingContext, resource, seekId,
+      isCurrent: () => !context.closed && isDemandCurrent(), isDemandCurrent });
+    requestOpenings.set(req, opening);
+    this.openingWitness(req, "accept");
+  }
+
+  openingWitness(req, phase) {
+    const opening = openingForRequest(req);
+    if (!opening) return;
+    const registration = registrations.get(req);
+    const row = registration ? "A4" : openingRequestRow(req.method, req.url);
+    if (row) this.actual.write("opening-witness", { row, link: String(opening.openingContext.request), phase,
+      ...openingScope(opening.openingContext), resource: opening.resource, ...(registration ? { op: registration.op } : {}) });
   }
 
   identify(context) {
@@ -218,14 +343,17 @@ export class SourceWaitTrace {
       this.sources.set(sourceKey, entry);
     }
     entry.seen = this.now();
-    const key = this.#actionKey(context);
-    if (context.actual && adopted) {
+    const key = this.#demandKey(context);
+    if (context.actual) {
+      const sameViewer = previous => previous.actual?.page === context.actual.page &&
+        previous.actual.consumer === context.actual.consumer;
+      if (context.opening && [...entry.demands.values()].some(previous => sameViewer(previous) &&
+          previous.actual.seekId === context.actual.seekId && olderOpening(context.opening, previous.opening))) return;
       for (const [previousKey, previous] of entry.demands) {
-        // Only this page and consumer: another viewer's demand is not touched.
-        if (previousKey !== key && previous.actual?.page === context.actual.page &&
-            previous.actual.consumer === context.actual.consumer && previous.actual.seekId !== adopted) {
+        // The adopted seek owns the existing trace. Opening generation only orders typed diagnostics.
+        if (previousKey !== key && sameViewer(previous) && (adopted && previous.actual.seekId !== adopted ||
+            previous.actual.seekId === context.actual.seekId && olderOpening(previous.opening, context.opening))) {
           this.detach(sourceKey, previous);
-          this.onDetach?.(sourceKey, previous.actual);
         }
       }
     }
@@ -233,12 +361,9 @@ export class SourceWaitTrace {
       if (entry.demands.size >= MAX_DEMANDS) {
         const first = entry.demands.keys().next().value;
         const removed = entry.demands.get(first);
-        for (const job of entry.jobs.values()) this.#edge(job, removed, "detach");
         entry.demands.delete(first);
-        if (removed.actual) {
-          this.onDetach?.(sourceKey, removed.actual);
-          this.actual.write("loss", { reason: "evicted" });
-        }
+        this.#detachEdges(sourceKey, entry, removed);
+        if (removed.actual) this.actual.write("loss", { reason: "evicted" });
       }
       if (context.actual) {
         const { page, action, revision } = context.actual;
@@ -263,7 +388,10 @@ export class SourceWaitTrace {
   source(sourceKey, event, fields = {}) {
     const entry = this.current(sourceKey);
     if (!entry) return;
-    for (const context of entry.demands.values()) {
+    // Keep the earlier wait stream action-scoped; the new links below
+    // individual lookups carry the full, independent request identities.
+    const actions = new Map([...entry.demands.values()].map(context => [this.#actionKey(context), context]));
+    for (const context of actions.values()) {
       this.write({ ...context, operation: null }, event, { sourceKey, ...fields });
     }
     // A run token belongs to the encode owner. Observe it, never allocate a run
@@ -325,12 +453,20 @@ export class SourceWaitTrace {
         typeof operation !== "string" || !/^b[0-9]{1,12}$/.test(operation) ||
         !Number.isSafeInteger(attempt) || attempt < 0) return;
       const supplied = req.headers[ACTUAL_TRACE_HEADER];
-      const actual = readActualContext(supplied);
+      const parsed = readActualContext(supplied);
+      const actual = parsed ? Object.freeze(parsed) : null;
       if (supplied !== undefined && !actual) this.actual.write("loss", { reason: "invalid-context" });
       const transport = req.headers["x-ttv-forwarded-request-id"];
       const context = { wait, attempt, operation, startedAt: this.now(), actual,
         transport: typeof transport === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(transport) ? transport : undefined };
+      if (actual && req.headers[OPENING_GENERATION_HEADER] !== undefined && singleHeader(req, ACTUAL_TRACE_HEADER) !== null) {
+        const generation = readOpeningGeneration(singleHeader(req, OPENING_GENERATION_HEADER));
+        if (generation !== null) context.openingGeneration = generation;
+      }
       this.requests.set(req, context);
+      if (context.openingGeneration !== undefined && req.method === "POST" && req.url.split("?")[0] === "/api/sources") {
+        registrations.set(req, { stream: this.actual, op: crypto.randomUUID(), resource: crypto.randomUUID(), started: false });
+      }
       const endpointProcess = processForRequest(req.url);
       const process = endpointProcess ?? (typeof statedProcess === "string" &&
         /^[A-Z][0-9]+(?:\.(?:[0-9]+[a-z]?|[va]))?$/.test(statedProcess) ? statedProcess : null);
@@ -341,16 +477,26 @@ export class SourceWaitTrace {
       const end = outcome => {
         if (finished) return;
         finished = true;
+        context.closed = true;
         if (outcome === "closed" && context.actual) {
           for (const [sourceKey, entry] of this.sources) {
-            if (entry.demands.get(this.#actionKey(context))?.actual?.request === context.actual.request) {
+            const saved = entry.demands.get(this.#demandKey(context));
+            // Legacy demands share an action key, so an older reply must not retire its successor.
+            if (context.opening ? saved?.opening === context.opening :
+                !saved?.opening && saved?.actual?.request === context.actual.request) {
               this.detach(sourceKey, context);
-              this.onDetach?.(sourceKey, context.actual);
             }
           }
         }
         this.write(context, "http-end", { process, phase: "end", outcome, status: reply.statusCode,
           startedAt: context.startedAt, endedAt: this.now(), duration: this.now() - context.startedAt });
+        const rejection = context.openingGeneration === undefined ? undefined : rejectedPlans.get(req);
+        if (rejection) {
+          rejectedPlans.delete(req);
+          if (outcome === "finished" && !req.raw.aborted && reply.statusCode >= 200 && reply.statusCode < 300) {
+            this.actual.write("opening-witness", { ...rejection, phase: "reject-reply" });
+          }
+        }
       };
       reply.raw.once("finish", () => end("finished"));
       reply.raw.once("close", () => end(reply.raw.writableFinished ? "finished" : "closed"));
@@ -373,7 +519,9 @@ export class SourceWaitTrace {
         const { page, action, revision } = context.actual;
         this.actual.write("identity", { page, action, revision, frameScope: context.actual.request });
       }
-      this.remember(context.scope?.sourceKey ?? sourceKey, context);
+      const acceptedSource = context.scope?.sourceKey ?? sourceKey;
+      this.remember(acceptedSource, context);
+      this.acceptOpening(req, context, acceptedSource);
       this.write(context, "http-handler", { sourceKey });
     });
     app.addHook("preSerialization", async (req, _reply, payload) => {
@@ -389,14 +537,29 @@ export class SourceWaitTrace {
     app.addHook("onClose", () => this.close());
     app.addHook("onSend", async (req, _reply, payload) => {
       const context = this.requests.get(req);
-      if (context) this.write(context, "http-send");
+      if (context) {
+        this.write(context, "http-send");
+        if (Number(_reply.statusCode) < 300) this.openingWitness(req, "prepare");
+      }
       return payload;
     });
   }
 }
 
+function olderOpening(previous, current) {
+  if (!previous || !current) return false;
+  return typeof previous.generation === "number" && typeof current.generation === "number" && previous.generation < current.generation ||
+    previous.generation === current.generation && previous.action === current.action && previous.revision < current.revision;
+}
+
 /** What an output's address ends with: its playlist, its initialisation segment or a segment. */
 const OUTPUT_ENDING = /(?:\.m3u8|init|\.mp4|\.m4s|\.ts)(?=\?|$)/;
+
+function openingRequestRow(method, url) {
+  const path = url.split("?")[0];
+  if (method === "POST") return path === "/api/playback-plan" ? "P3" : null;
+  return method === "GET" && /^\/api\/sources\/[^/]+\/(?:files|stats)$/.test(path) ? "P1" : null;
+}
 
 function processForRequest(path) {
   if (/^\/api\/transcode-sessions\/[^/?]+\/progress(?:\?|$)/.test(path)) return "P14";

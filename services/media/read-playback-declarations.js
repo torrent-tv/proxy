@@ -7,7 +7,7 @@ import { ContainerTrack } from "./tracks/ContainerTrack.js";
  * and one read of it serves both.
  *
  * @param {{ inspect: Function }} orchestrator
- * @param {{ sourceKey: string, fileIndex: number }} params
+ * @param {{ sourceKey: string, fileIndex: number, deferNativeObservation?: (record: () => void) => void }} params
  * @param {{ info: (line: string) => void }} [log] - Told which fact the index is read for.
  */
 export async function readPlaybackDeclarations(orchestrator, params, log = { info() {} }) {
@@ -15,6 +15,8 @@ export async function readPlaybackDeclarations(orchestrator, params, log = { inf
   if (tracks.kind !== "result") return tracks;
   let media = await orchestrator.inspect(params, "media-info");
   if (media.kind !== "result") return media;
+  const initialMedia = media;
+  let packets;
   const picture = ContainerTrack.firstUsable(tracks.value, "video");
   const reasons = [
     ...(picture && !(picture.fps > 0) ? ["the picture states no rate in its headers or first frames"] : []),
@@ -22,7 +24,7 @@ export async function readPlaybackDeclarations(orchestrator, params, log = { inf
   ];
   if (reasons.length > 0) {
     log.info(`plan ${String(params.sourceKey).slice(0, 8)}:${params.fileIndex} reads the complete packet index: ${reasons.join("; ")}`);
-    const packets = await orchestrator.inspect({ ...params, packetInterval: undefined }, "packets");
+    packets = await orchestrator.inspect({ ...params, packetInterval: undefined }, "packets");
     if (packets.kind !== "result") return packets;
     media = await orchestrator.inspect(params, "media-info");
     if (media.kind !== "result") return media;
@@ -34,6 +36,10 @@ export async function readPlaybackDeclarations(orchestrator, params, log = { inf
       return { kind: "terminal", reason: "media-duration-unavailable",
         message: "The complete source index does not declare a positive playback duration." };
     }
+  }
+  if (params.openingTrace && params.openingContext) {
+    try { orchestrator.observeNativeDeclarations?.(params, tracks, initialMedia, packets, media, params.deferNativeObservation); }
+    catch { /* The declarations do not depend on diagnostic evidence. */ }
   }
   return { kind: "result", value: { tracks: tracks.value, media: media.value } };
 }

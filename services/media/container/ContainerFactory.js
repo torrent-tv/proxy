@@ -16,8 +16,14 @@ import { strictReader } from "./unavailable.js";
 import { FfprobeContainer } from "./FfprobeContainer.js";
 
 const SNIFF_BYTES = 16;
+const NATIVE_CONTAINERS = [MatroskaContainer, Mp4Container, AviContainer, MpegTsContainer, AsfContainer, MpegPsContainer];
 
 export class ContainerFactory {
+  /** The implementations selected by the native detection branches, not a format label. */
+  static isNative(container) {
+    return NATIVE_CONTAINERS.includes(container?.constructor);
+  }
+
   /**
    * The container these bytes are, built over them.
    *
@@ -31,15 +37,13 @@ export class ContainerFactory {
    * @returns {Promise<import("./Container.js").Container|null>}
    */
   static async create(params) {
-    const { readRange, fileSize } = params;
+    const { readRange, fileSize, observeRead } = params;
     if (typeof readRange !== "function" || !Number.isFinite(fileSize) || fileSize <= 0) return null;
-    const head = await strictReader(readRange, fileSize)(0, Math.min(SNIFF_BYTES, fileSize) - 1);
-    if (MatroskaContainer.detect(head)) return new MatroskaContainer(params);
-    if (Mp4Container.detect(head)) return new Mp4Container(params);
-    if (AviContainer.detect(head)) return new AviContainer(params);
-    if (MpegTsContainer.detect(head)) return new MpegTsContainer(params);
-    if (AsfContainer.detect(head)) return new AsfContainer(params);
-    if (MpegPsContainer.detect(head)) return new MpegPsContainer(params);
+    const head = await strictReader(readRange, fileSize, observeRead)(0, Math.min(SNIFF_BYTES, fileSize) - 1);
+    for (let index = 0; index < NATIVE_CONTAINERS.length; index++) {
+      const Native = NATIVE_CONTAINERS[index];
+      if (Native.detect(head)) return new Native(params);
+    }
     return typeof params.probe === "function" ? new FfprobeContainer(params) : null;
   }
 }

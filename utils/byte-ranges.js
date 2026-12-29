@@ -1,5 +1,5 @@
 /**
- * @file The one union of inclusive byte ranges.
+ * @file The one union of inclusive byte ranges, and the one lookup among them.
  *
  * `[0, 9]` and `[10, 19]` touch and are one run of twenty bytes; `[0, 9]` and
  * `[11, 19]` leave byte 10 out and stay two. Pure, with no imports, so the
@@ -41,4 +41,39 @@ export function unionInclusiveBy(items, startKey, endKey) {
     else merged.push({ [startKey]: item[startKey], [endKey]: item[endKey] });
   }
   return merged;
+}
+
+/**
+ * A list in the order `runEndFrom` reads, whatever order it comes in and
+ * however its ranges overlap. Each one ends where the furthest of those that
+ * begin no later ends; ranges that only touch are not joined.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive. Left unchanged.
+ * @returns {Array<[number, number]>}
+ */
+export function byFurthestEnd(ranges) {
+  let furthest = Number.NEGATIVE_INFINITY;
+  return [...ranges].sort((left, right) => left[0] - right[0]).map(([start, end]) => {
+    furthest = Math.max(furthest, end);
+    return [start, furthest];
+  });
+}
+
+/**
+ * How far one range reaches from a position, found by halving the list.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive, ascending and apart, or
+ *   put in order by `byFurthestEnd`.
+ * @param {number} start
+ * @returns {number} One past the last byte, or `start` where no range holds it.
+ */
+export function runEndFrom(ranges, start) {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle][0] <= start) low = middle + 1;
+    else high = middle;
+  }
+  return low === 0 ? start : Math.max(start, ranges[low - 1][1] + 1);
 }

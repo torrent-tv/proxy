@@ -18,7 +18,7 @@
  * Grammar only, like `ebml-reader.js`: nothing here knows Matroska's ids.
  */
 
-import { readVint } from "./ebml-reader.js";
+import { readUint, readVint, statesInteger } from "./ebml-reader.js";
 
 /** An element id is at most four bytes and a size at most eight (RFC 8794 §4). */
 export const MAX_HEADER_BYTES = 12;
@@ -150,6 +150,22 @@ export class ElementReader {
       return { id: id.value, at, dataOffset, size: null, end: null };
     }
     return { id: id.value, at, dataOffset, size: size.value, end: dataOffset + size.value };
+  }
+
+  /**
+   * An unsigned integer. One that states more than eight bytes, or bytes past its
+   * parent or the file, is none, and nothing is read for it.
+   *
+   * @param {ElementHeader} element
+   * @param {number} parentEnd - One past the last byte of what holds the element.
+   * @returns {Promise<number | null>} Null where the element is no integer.
+   */
+  async uint(element, parentEnd) {
+    if (!statesInteger(element, Math.min(parentEnd, this.#fileSize))) {
+      return null;
+    }
+    const bytes = await this.bytes(element.dataOffset, element.size);
+    return readUint(bytes, { dataOffset: 0, size: element.size, limit: bytes.length });
   }
 
   /**

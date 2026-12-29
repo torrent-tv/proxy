@@ -142,7 +142,7 @@ const TRACK_TYPE_SUBTITLE = 17;
 const ASS_FIELDS_BEFORE_TEXT = 8;
 
 function readString(buf, el) {
-  return stripTrailingNuls(buf.toString("utf8", el.dataOffset, el.dataOffset + el.size));
+  return stripTrailingNuls(buf.toString("utf8", el.dataOffset, el.limit));
 }
 
 /**
@@ -394,7 +394,7 @@ export class MatroskaContainer extends Container {
       if (data) {
         for (const field of iterateElements(data)) {
           if (field.id === ID_TIMESTAMP_SCALE) {
-            const scale = readUint(data, field.dataOffset, field.size);
+            const scale = readUint(data, field);
             if (scale > 0) {
               secondsPerTick = scale / 1e9;
             }
@@ -461,7 +461,7 @@ export class MatroskaContainer extends Container {
       if (data) {
         for (const field of iterateElements(data)) {
           if (field.id === ID_DURATION) {
-            const ticks = readFloat(data, field.dataOffset, field.size);
+            const ticks = readFloat(data, field);
             // A length that is not a finite number states none.
             if (Number.isFinite(ticks) && ticks > 0) {
               info.durationSeconds = ticks * layout.secondsPerTick;
@@ -573,7 +573,7 @@ export class MatroskaContainer extends Container {
       .filter(track => ["video", "audio"].includes(track.type))
       .map(track => this.#packets.boundsOf(track.trackNumber)?.end)
       .filter(Number.isFinite);
-    const length = ends.length > 0 ? Math.max(...ends) - (startSeconds ?? 0) : 0;
+    const length = ends.length > 0 ? ends.reduce((last, end) => Math.max(last, end)) - (startSeconds ?? 0) : 0;
     return length > 0 ? length : null;
   }
 
@@ -669,7 +669,8 @@ export class MatroskaContainer extends Container {
           const field = await reader.header(inner, file.end);
           if (!field || field.end === null) break;
           if (field.id === ID_FILE_NAME || field.id === ID_FILE_MEDIA_TYPE) {
-            const bytes = await reader.data(field);
+            // One that runs past the attachment is not read: it would be the bytes behind it.
+            const bytes = field.end <= file.end ? await reader.data(field) : null;
             const value = bytes ? stripTrailingNuls(bytes.toString("utf8")) : "";
             if (field.id === ID_FILE_NAME) found.name = value;
             else found.mediaType = value.toLowerCase();
@@ -873,7 +874,7 @@ export class MatroskaContainer extends Container {
       .map(position => ({ at: position.clusterAt, seconds: point.ticks * layout.secondsPerTick })))
       .sort((left, right) => left.seconds - right.seconds || left.at - right.at);
     if (!points.length) return { kind: "needs-index", reason: "source-has-no-cue-map" };
-    const preroll = Math.max(0, ...requested.map(track => track.seekPrerollSeconds ?? 0));
+    const preroll = requested.reduce((most, track) => Math.max(most, track.seekPrerollSeconds ?? 0), 0);
     const firstAt = (seconds, strict) => {
       let low = 0, high = points.length;
       while (low < high) {
@@ -1220,7 +1221,7 @@ export class MatroskaContainer extends Container {
     // do not, the request starts at the first cluster.
     if (requested.every(track => track.type === "subtitle")) {
       const starts = [...lines.values()].map(clusters => clusters.first).filter(at => at !== null);
-      return starts.length > 0 && requested.every(track => lines.has(track.trackNumber)) ? Math.min(...starts) : first;
+      return starts.length > 0 && requested.every(track => lines.has(track.trackNumber)) ? starts.reduce((least, at) => Math.min(least, at)) : first;
     }
     if (!Number.isFinite(interval.from) || interval.from <= 0) return first;
     const cues = await this.readCues();
@@ -1231,8 +1232,8 @@ export class MatroskaContainer extends Container {
       .filter(position => position.track === cueTrack.trackNumber && position.clusterAt >= first && position.clusterAt < layout.segmentEnd)
       .map(position => ({ at: position.clusterAt, seconds: point.ticks * layout.secondsPerTick })))
       .sort((a, b) => a.seconds - b.seconds);
-    const preroll = Math.max(0, ...requested.map(track =>
-      Math.max(track.seekPrerollSeconds ?? 0, track.defaultDurationSeconds ?? 0)));
+    const preroll = requested.reduce((most, track) =>
+      Math.max(most, track.seekPrerollSeconds ?? 0, track.defaultDurationSeconds ?? 0), 0);
     let preceding = -1;
     for (let index = 0; index < points.length && points[index].seconds <= interval.from - preroll; index++) preceding = index;
     // A picture's leading frames may depend on the Cluster before its cue, so
@@ -1391,6 +1392,10 @@ export class MatroskaContainer extends Container {
     };
   }
 
+  get walksEveryTrack() {
+    return true;
+  }
+
   /**
    * The cues this file holds now, for every text track at once — see
    * `matroska-clusters.js` for how clusters are found and in what order read.
@@ -1529,14 +1534,13 @@ function readSeekEntries(data) {
     if (seek.id !== ID_SEEK) {
       continue;
     }
-    const end = Math.min(data.length, seek.dataOffset + seek.size);
     let targetId = null;
     let position = null;
-    for (const field of iterateElements(data, seek.dataOffset, end)) {
+    for (const field of iterateElements(data, seek.dataOffset, seek.limit)) {
       if (field.id === ID_SEEK_ID) {
-        targetId = readUint(data, field.dataOffset, field.size);
+        targetId = readUint(data, field);
       } else if (field.id === ID_SEEK_POSITION) {
-        position = readUint(data, field.dataOffset, field.size);
+        position = readUint(data, field);
       }
     }
     if (targetId !== null && position !== null && !entries.has(targetId)) {
@@ -1571,8 +1575,8 @@ async function clusterTimestampSeconds(reader, at, layout) {
       return null;
     }
     if (child.id === ID_TIMESTAMP) {
-      const bytes = await reader.bytes(child.dataOffset, child.size);
-      return readUint(bytes, 0, child.size) * layout.secondsPerTick;
+      const ticks = await reader.uint(child, limit);
+      return ticks === null ? null : ticks * layout.secondsPerTick;
     }
     if (child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) {
       return null;
@@ -1619,9 +1623,8 @@ async function firstBlockTimes(reader, at, layout, wanted) {
     const child = await reader.header(cursor, limit);
     if (!child || child.size === null || child.id === ID_CLUSTER) break;
     if (child.id === ID_TIMESTAMP) {
-      // An unsigned integer of at most 8 bytes (RFC 8794 §7.1).
-      if (child.size > 8) break;
-      ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+      ticks = await reader.uint(child, limit);
+      if (ticks === null) break;
     } else if (child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) {
       if (ticks === null) break;
       if (child.id === ID_SIMPLE_BLOCK) await note(child);
@@ -1725,8 +1728,8 @@ async function clusterBlockTimes(reader, cluster, layout, track) {
     if (child.id === ID_CLUSTER && cluster.end === null) return { blocks, next: child.at };
     if (child.end === null || child.end > limit) return null;
     if (child.id === ID_TIMESTAMP) {
-      if (child.size > 8) return null;
-      ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+      ticks = await reader.uint(child, limit);
+      if (ticks === null) return null;
     } else if (child.id === ID_SIMPLE_BLOCK) {
       if (!await note(child)) return null;
     } else if (child.id === ID_BLOCK_GROUP) {
@@ -1765,26 +1768,25 @@ function parseCuePoint(data, segmentDataOffset) {
   if (elements.some(field => field.id === ID_CUE_POINT)) unread ??= "an entry holds another entry";
   for (const field of elements) {
     if (field.id === ID_CUE_TIME) {
-      ticks = readUint(data, field.dataOffset, field.size);
+      ticks = readUint(data, field);
       continue;
     }
     if (field.id !== ID_CUE_TRACK_POSITIONS) {
       continue;
     }
-    const end = Math.min(data.length, field.dataOffset + field.size);
     let track = null;
     let cluster = null;
     let durationTicks = null;
-    const inside = elementsWithin(data, field.dataOffset, end);
+    const inside = elementsWithin(data, field.dataOffset, field.limit);
     if (!inside.whole) unread ??= "an entry could not be read whole";
     if (inside.elements.some(({ id }) => id === ID_CUE_POINT || id === ID_CUE_TRACK_POSITIONS)) unread ??= "an entry holds another entry";
     for (const inner of inside.elements) {
       if (inner.id === ID_CUE_TRACK) {
-        track = readUint(data, inner.dataOffset, inner.size);
+        track = readUint(data, inner);
       } else if (inner.id === ID_CUE_CLUSTER_POSITION) {
-        cluster = readUint(data, inner.dataOffset, inner.size);
+        cluster = readUint(data, inner);
       } else if (inner.id === ID_CUE_DURATION) {
-        durationTicks = readUint(data, inner.dataOffset, inner.size);
+        durationTicks = readUint(data, inner);
       }
     }
     if (track === null) {
@@ -1799,7 +1801,9 @@ function parseCuePoint(data, segmentDataOffset) {
     }
   }
   if (named.length === 0) unread ??= "an entry names no track";
-  if (ticks === null) lacking.push(...named.map(track => [track, "an entry has no CueTime"]));
+  if (ticks === null) {
+    for (const track of named) lacking.push([track, "an entry has no CueTime"]);
+  }
   return { point: ticks === null ? null : { ticks, positions }, unread, lacking };
 }
 
@@ -1845,50 +1849,55 @@ function parseTrackEntry(data) {
     samplingFreq: null,
     channels: null
   };
+  /** A time stated in nanoseconds, or null where it is no integer. */
+  const secondsOf = (field) => {
+    const nanoseconds = readUint(data, field);
+    return nanoseconds === null ? null : nanoseconds / 1e9;
+  };
+  /** A flag that is no integer counts as set. */
+  const isSet = (field) => field.size > 0 && readUint(data, field) !== 0;
   for (const f of iterateElements(data)) {
     switch (f.id) {
-      case 0x23e383: fields.defaultDurationSeconds = readUint(data, f.dataOffset, f.size) / 1e9; break;
-      case 0x56bb: fields.seekPrerollSeconds = readUint(data, f.dataOffset, f.size) / 1e9; break;
-      case 0x56aa: fields.codecDelaySeconds = readUint(data, f.dataOffset, f.size) / 1e9; break;
-      case 0x23314f: fields.timestampScale = readFloat(data, f.dataOffset, f.size); break;
-      case ID_TRACK_NUMBER: fields.trackNumber = readUint(data, f.dataOffset, f.size); break;
+      case 0x23e383: fields.defaultDurationSeconds = secondsOf(f); break;
+      case 0x56bb: fields.seekPrerollSeconds = secondsOf(f); break;
+      case 0x56aa: fields.codecDelaySeconds = secondsOf(f); break;
+      case 0x23314f: fields.timestampScale = readFloat(data, f); break;
+      case ID_TRACK_NUMBER: fields.trackNumber = readUint(data, f) ?? Number.NaN; break;
       case ID_TRACK_UID: fields.trackUid = uidKeyOf(data, f); break;
-      case ID_TRACK_TYPE: fields.type = readUint(data, f.dataOffset, f.size); break;
+      case ID_TRACK_TYPE: fields.type = readUint(data, f); break;
       case ID_CODEC_ID: fields.codecId = readString(data, f); break;
-      case ID_CODEC_PRIVATE: fields.codecPrivateB64 = data.toString("base64", f.dataOffset, f.dataOffset + f.size); break;
+      case ID_CODEC_PRIVATE: fields.codecPrivateB64 = data.toString("base64", f.dataOffset, f.limit); break;
       // An empty element carries its default (RFC 8794 §6.3 and §11.1.19).
       case ID_LANGUAGE: fields.language = f.size === 0 ? DEFAULT_LANGUAGE : readString(data, f); break;
       case ID_LANGUAGE_BCP47: fields.languageBcp47 = readString(data, f); break;
       case ID_NAME: fields.name = readString(data, f); break;
       // Zero length carries the default, which is 1; only an explicit zero
       // takes a track away.
-      case ID_FLAG_ENABLED: fields.isEnabled = f.size === 0 || readUint(data, f.dataOffset, f.size) !== 0; break;
-      case ID_FLAG_DEFAULT: fields.isDefault = f.size === 0 || readUint(data, f.dataOffset, f.size) === 1; fields.declaresDefault = true; break;
-      case ID_FLAG_FORCED: fields.isForced = f.size > 0 && readUint(data, f.dataOffset, f.size) !== 0; break;
-      case ID_FLAG_HEARING: fields.isHearing = f.size > 0 && readUint(data, f.dataOffset, f.size) !== 0; break;
-      case ID_FLAG_VISUAL: fields.isVisual = f.size > 0 && readUint(data, f.dataOffset, f.size) !== 0; break;
+      case ID_FLAG_ENABLED: fields.isEnabled = f.size === 0 || readUint(data, f) !== 0; break;
+      case ID_FLAG_DEFAULT: fields.isDefault = f.size === 0 || readUint(data, f) === 1; fields.declaresDefault = true; break;
+      case ID_FLAG_FORCED: fields.isForced = isSet(f); break;
+      case ID_FLAG_HEARING: fields.isHearing = isSet(f); break;
+      case ID_FLAG_VISUAL: fields.isVisual = isSet(f); break;
       case ID_FLAG_TEXT_DESCR: break;
-      case ID_FLAG_ORIGINAL: fields.isOriginal = f.size > 0 && readUint(data, f.dataOffset, f.size) !== 0; break;
-      case ID_FLAG_COMMENTARY: fields.isCommentary = f.size > 0 && readUint(data, f.dataOffset, f.size) !== 0; break;
+      case ID_FLAG_ORIGINAL: fields.isOriginal = isSet(f); break;
+      case ID_FLAG_COMMENTARY: fields.isCommentary = isSet(f); break;
       case ID_VIDEO: {
-        const end = Math.min(data.length, f.dataOffset + f.size);
-        for (const vf of iterateElements(data, f.dataOffset, end)) {
-          if (vf.id === ID_PIXEL_WIDTH) fields.pixelWidth = readUint(data, vf.dataOffset, vf.size);
-          else if (vf.id === ID_PIXEL_HEIGHT) fields.pixelHeight = readUint(data, vf.dataOffset, vf.size);
-          else if (vf.id === ID_DISPLAY_WIDTH) fields.displayWidth = readUint(data, vf.dataOffset, vf.size);
-          else if (vf.id === ID_DISPLAY_HEIGHT) fields.displayHeight = readUint(data, vf.dataOffset, vf.size);
+        for (const vf of iterateElements(data, f.dataOffset, f.limit)) {
+          if (vf.id === ID_PIXEL_WIDTH) fields.pixelWidth = readUint(data, vf);
+          else if (vf.id === ID_PIXEL_HEIGHT) fields.pixelHeight = readUint(data, vf);
+          else if (vf.id === ID_DISPLAY_WIDTH) fields.displayWidth = readUint(data, vf);
+          else if (vf.id === ID_DISPLAY_HEIGHT) fields.displayHeight = readUint(data, vf);
         }
         break;
       }
       case ID_AUDIO: {
-        const end = Math.min(data.length, f.dataOffset + f.size);
-        for (const af of iterateElements(data, f.dataOffset, end)) {
+        for (const af of iterateElements(data, f.dataOffset, f.limit)) {
           if (af.id === ID_SAMPLING_FREQUENCY) {
-            fields.samplingFreq = af.size === 8 ? data.readDoubleBE(af.dataOffset) : readFloat(data, af.dataOffset, af.size);
+            fields.samplingFreq = readFloat(data, af);
           } else if (af.id === ID_CHANNELS) {
-            fields.channels = readUint(data, af.dataOffset, af.size);
+            fields.channels = readUint(data, af);
           } else if (af.id === ID_AUDIO_BIT_DEPTH) {
-            fields.bitDepth = readUint(data, af.dataOffset, af.size);
+            fields.bitDepth = readUint(data, af);
           }
         }
         break;
@@ -2030,7 +2039,6 @@ function mpegSequenceRate(codecPrivate) {
  * @returns {{ startSeconds: number, durationSeconds: number | null, payload: Buffer }[]}
  */
 function blocksOfTrack(buffer, cluster, trackNumber, secondsPerTick) {
-  const end = Math.min(buffer.length, cluster.dataOffset + cluster.size);
   const blocks = [];
   let clusterTicks = null;
   const pending = [];
@@ -2047,14 +2055,13 @@ function blocksOfTrack(buffer, cluster, trackNumber, secondsPerTick) {
     pending.push({ relativeTicks: header.relativeTicks, durationTicks, payload: buffer.subarray(payloadAt, blockEnd) });
   };
 
-  for (const element of iterateElements(buffer, cluster.dataOffset, end)) {
-    const elementEnd = Math.min(end, element.dataOffset + element.size);
+  for (const element of iterateElements(buffer, cluster.dataOffset, cluster.dataOffset + cluster.size)) {
     if (element.id === ID_TIMESTAMP) {
-      clusterTicks = readUint(buffer, element.dataOffset, element.size);
+      clusterTicks = readUint(buffer, element);
       continue;
     }
     if (element.id === ID_SIMPLE_BLOCK) {
-      take(element.dataOffset, elementEnd, null);
+      take(element.dataOffset, element.limit, null);
       continue;
     }
     if (element.id !== ID_BLOCK_GROUP) {
@@ -2063,13 +2070,12 @@ function blocksOfTrack(buffer, cluster, trackNumber, secondsPerTick) {
     let blockStart = null;
     let blockEnd = null;
     let durationTicks = null;
-    for (const field of iterateElements(buffer, element.dataOffset, elementEnd)) {
-      const fieldEnd = Math.min(elementEnd, field.dataOffset + field.size);
+    for (const field of iterateElements(buffer, element.dataOffset, element.limit)) {
       if (field.id === ID_BLOCK) {
         blockStart = field.dataOffset;
-        blockEnd = fieldEnd;
+        blockEnd = field.limit;
       } else if (field.id === ID_BLOCK_DURATION) {
-        durationTicks = readUint(buffer, field.dataOffset, field.size);
+        durationTicks = readUint(buffer, field);
       }
     }
     if (blockStart !== null) {

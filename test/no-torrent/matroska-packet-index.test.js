@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readMatroskaPackets } from "../../services/media/container/matroska-packets.js";
+import { readMatroskaPackets, walkMatroskaPackets } from "../../services/media/container/matroska-packets.js";
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
 import { ElementReader } from "../../services/media/container/ebml-stream.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { element as matroskaElement } from "./helpers/matroska-file.js";
+import { simpleBlock } from "./helpers/matroska-blocks.js";
+import { assertLinear } from "./helpers/matroska-growth.js";
 
 test("a memory shortage inside a laced block rolls back every frame before retry", async () => {
   let allowance = Infinity, held = 0;
@@ -227,4 +229,65 @@ test("a Matroska audio track whose last block states its duration ends the last 
   const input = await lastAudioPiece([element(0xa3, Buffer.from([0x81, 0, 0, 0x80, 11])), stated]);
   assert.equal(input.kind, "result");
   assert.equal(input.sourceEndSeconds, 0.04 + 0.02);
+});
+
+// Blocks of a declared track the walk does not record (torrent-tv/meta#582).
+
+/** Tracks 1 to `count`, the walk asked for the first alone. */
+function declaredTracks(count) {
+  return Array.from({ length: count }, (_, place) => ({
+    trackNumber: place + 1, type: "audio", codecId: "A_AC3", defaultDurationSeconds: 0.04
+  }));
+}
+
+/** A block of one byte of the track `track`. */
+const blockOf = (track) => simpleBlock({ track, trackBytes: 3, relative: 0, payload: 1 });
+
+test("the blocks of a declared track that is not recorded are stepped over", async () => {
+  const bytes = cluster([blockOf(3), blockOf(1), blockOf(2), blockOf(1)]);
+  const state = {};
+  const outcome = await walkMatroskaPackets({ ...params(bytes, declaredTracks(3)), trackIds: [1], state });
+  assert.equal(outcome, "end");
+  assert.deepEqual([...state.packets.keys()], [1]);
+  assert.equal(state.packets.get(1).length, 2);
+});
+
+test("a block of a track the file does not declare stops the walk", async () => {
+  const bytes = cluster([blockOf(1), blockOf(4)]);
+  await assert.rejects(walkMatroskaPackets({ ...params(bytes, declaredTracks(3)), trackIds: [1], state: {} }),
+    /names an undeclared media track/);
+});
+
+test("sixteen times as many blocks and tracks take less than 64 times as long to walk past", async () => {
+  await assertLinear(2000, async (count) => {
+    const block = blockOf(count);
+    const bytes = matroskaElement(0x1f43b675, Buffer.concat([matroskaElement(0xe7, Buffer.from([0])), ...Array.from({ length: count }, () => block)]));
+    const over = { ...params(bytes, declaredTracks(count)), trackIds: [1] };
+    return async () => async () => {
+      assert.equal(await walkMatroskaPackets({ ...over, state: {} }), "end");
+    };
+  });
+});
+
+test("a Timestamp or a BlockDuration longer than eight bytes stops the walk", async () => {
+  const track = [{ trackNumber: 1, type: "video", defaultDurationSeconds: 0.04 }];
+  const longer = Buffer.concat([Buffer.alloc(8), Buffer.from([1])]);
+  const block = Buffer.from([0x81, 0, 0, 0x80, 11]);
+  const files = {
+    Timestamp: element(0x1f43b675, Buffer.concat([element(0xe7, longer), element(0xa3, block)])),
+    BlockDuration: cluster([element(0xa0, Buffer.concat([element(0xa1, block), element(0x9b, longer)]))])
+  };
+  for (const [name, bytes] of Object.entries(files)) {
+    await assert.rejects(walkMatroskaPackets({ ...params(bytes, track), state: {} }),
+      { message: `Matroska ${name} has an invalid integer size.` });
+  }
+});
+
+test("a Timestamp and a BlockDuration of eight bytes are read", async () => {
+  const eight = Buffer.concat([Buffer.alloc(7), Buffer.from([100])]);
+  const block = element(0xa0, Buffer.concat([element(0xa1, Buffer.from([0x81, 0, 0, 0x80, 11])), element(0x9b, eight)]));
+  const state = {};
+  const bytes = element(0x1f43b675, Buffer.concat([element(0xe7, eight), block]));
+  await walkMatroskaPackets({ ...params(bytes, [{ trackNumber: 1, type: "video" }]), state });
+  assert.deepEqual(state.packets.get(1).slice(0).map(({ pts, duration }) => [pts, duration]), [[0.1, 0.1]]);
 });

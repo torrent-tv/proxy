@@ -349,3 +349,13 @@ test("the encoder captures of a window of more readings than the argument limit 
     assert.equal(capture.startedAt, 1000);
     assert.equal(capture.completedAt, 2000 + count - 1);
   });
+
+// The two lists below grow with the tracks of a file. A list of that many tracks cannot be read to its use in a check:
+// every track is read against every other, so the source is looked at, as for the logger (torrent-tv/meta#582).
+
+test("the ends of a Matroska file's tracks and the starts of its subtitle clusters are not spread into Math.max and Math.min",
+  () => {
+    const code = codeOf(sourceOf("services/media/container/MatroskaContainer.js"));
+    assert.doesNotMatch(code, /Math\.max\(\s*\.\.\.ends\b/, "MatroskaContainer.js spreads the tracks' ends into Math.max");
+    assert.doesNotMatch(code, /Math\.min\(\s*\.\.\.starts\b/, "MatroskaContainer.js spreads the clusters' starts into Math.min");
+  });

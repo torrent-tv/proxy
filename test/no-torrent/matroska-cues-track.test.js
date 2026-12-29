@@ -17,7 +17,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
-import { element, idBytes, uintElement } from "./helpers/matroska-file.js";
+import { pastTheArgumentLimit } from "./helpers/argument-limit.js";
+import { ID, buildMatroska, element, idBytes, invalidIntegers, uintElement } from "./helpers/matroska-file.js";
 
 const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
@@ -177,3 +178,62 @@ test("a video track the file marks unusable does not decide the cuts (torrent-tv
     "the picture is the first usable video track; the disabled one before it is not played"
   );
 });
+
+test("one CuePoint with no CueTime that names more tracks than a call accepts as arguments states what each one lacks", async () => {
+  const count = pastTheArgumentLimit();
+  const point = element(ID_CUE_POINT, Buffer.concat(Array.from({ length: count }, (_, place) =>
+    element(ID_CUE_TRACK_POSITIONS, Buffer.concat([
+      uintElement(ID_CUE_TRACK, place + 1),
+      uintElement(ID_CUE_CLUSTER_POSITION, 4096)
+    ])))));
+  const { file } = buildMatroska({
+    tracks: [], clusters: [], cues: null, trailingElements: [{ id: ID.CUES, bytes: element(ID_CUES, point) }]
+  });
+  const container = new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length });
+
+  const cues = await container.readCues();
+
+  assert.deepEqual(cues.points, []);
+  assert.equal(cues.lacking.size, count);
+  assert.equal(cues.lacking.get(1), "an entry has no CueTime");
+  assert.equal(cues.lacking.get(count), "an entry has no CueTime");
+});
+
+const CUT_SHORT = "an entry could not be read whole";
+const position = (track, cluster, ...fields) =>
+  element(ID_CUE_TRACK_POSITIONS, Buffer.concat([...track, ...cluster, ...fields]));
+const TRACK_1 = [uintElement(ID_CUE_TRACK, 1)];
+const CLUSTER_100 = [uintElement(ID_CUE_CLUSTER_POSITION, 100)];
+/** The second position of each entry below: track 2 in the cluster at 200. */
+const OTHER = position([uintElement(ID_CUE_TRACK, 2)], [uintElement(ID_CUE_CLUSTER_POSITION, 200)]);
+const AT_ONE_SECOND = uintElement(ID_CUE_TIME, 1000);
+
+/** One field of an entry by its name: its id, the entry around it, and what is read when it is no integer. */
+const CUE_FIELDS = {
+  CueTime: [ID_CUE_TIME, (field) => [position(TRACK_1, CLUSTER_100), field],
+    { points: [], lacking: [[1, "an entry has no CueTime"]], unread: null }],
+  CueTrack: [ID_CUE_TRACK, (field) => [AT_ONE_SECOND, position([], CLUSTER_100, field), OTHER],
+    { points: [[2, 200, null]], lacking: [], unread: "an entry names no track" }],
+  CueClusterPosition: [ID_CUE_CLUSTER_POSITION, (field) => [AT_ONE_SECOND, position(TRACK_1, [], field), OTHER],
+    { points: [[2, 200, null]], lacking: [[1, "an entry has no CueClusterPosition"]], unread: null }],
+  CueDuration: [0xb2, (field) => [AT_ONE_SECOND, position(TRACK_1, CLUSTER_100, field), OTHER],
+    { points: [[1, 100, null], [2, 200, null]], lacking: [], unread: null }]
+};
+
+for (const [name, [id, entryOf, expected]] of Object.entries(CUE_FIELDS)) {
+  test(`a ${name} that is no integer is taken for absent`, async () => {
+    for (const [form, field] of Object.entries(invalidIntegers(id, Buffer.from([1])))) {
+      const { file, segmentDataOffset } = buildMatroska({
+        tracks: [], clusters: [], cues: null,
+        trailingElements: [{ id: ID.CUES, bytes: element(ID_CUES, element(ID_CUE_POINT, Buffer.concat(entryOf(field)))) }]
+      });
+      const cues = await new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length }).readCues();
+      assert.deepEqual({
+        points: cues.points.flatMap(({ positions }) =>
+          positions.map(({ track, clusterAt, durationTicks }) => [track, clusterAt - segmentDataOffset, durationTicks])),
+        lacking: [...cues.lacking],
+        unread: cues.unread
+      }, form === "nine bytes" ? expected : { ...expected, unread: CUT_SHORT }, form);
+    }
+  });
+}

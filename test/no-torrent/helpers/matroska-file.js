@@ -93,6 +93,36 @@ export function element(id, payload, { sizeWidth = 4 } = {}) {
   return Buffer.concat([idBytes(id), sizeBytes(payload.length, sizeWidth), payload]);
 }
 
+/**
+ * An element whose size field states `size` whatever its payload holds, in eight bytes, so any size that a check states
+ * leaves the length of the element as it is.
+ *
+ * @param {number} id
+ * @param {number} size
+ * @param {Buffer} payload
+ * @returns {Buffer}
+ */
+export function elementStating(id, size, payload) {
+  return Buffer.concat([idBytes(id), sizeBytes(size, 8), payload]);
+}
+
+/**
+ * An integer field in the three ways it can be invalid (torrent-tv/meta#582, section 6 of the design): it states one
+ * byte more than its parent has where it is the parent's last child, more than any fixture holds, or nine bytes, one
+ * more than an integer has (RFC 8794 §7.2), all of them there.
+ *
+ * @param {number} id
+ * @param {Buffer} payload - At most nine bytes: the bytes there are.
+ * @returns {Record<string, Buffer>} The element of each case by the name of the case.
+ */
+export function invalidIntegers(id, payload) {
+  return {
+    "one byte past its parent": elementStating(id, payload.length + 1, payload),
+    "past the bytes there are": elementStating(id, payload.length + 100_000, payload),
+    "nine bytes": element(id, Buffer.concat([Buffer.alloc(9 - payload.length), payload]))
+  };
+}
+
 /** An element whose size field says "unknown" (one byte, all value bits set). */
 export function unknownSizeElement(id, payload) {
   return Buffer.concat([idBytes(id), Buffer.from([0xff]), payload]);

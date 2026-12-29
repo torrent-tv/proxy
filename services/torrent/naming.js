@@ -335,7 +335,7 @@ export function nameFollows(base, video) {
  * @param {number} position - In code units of the name as it is written.
  * @returns {boolean}
  */
-export function nameBreaksAt(base, position) {
+function nameBreaksAt(base, position) {
   return base.length === position || /[._\-\s([]/.test(base.charAt(position));
 }
 

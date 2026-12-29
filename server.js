@@ -608,10 +608,11 @@ export async function startProxyServer({
       const torrent = await torrentPool.getTorrent(record.sourceType, record.source);
       return contentsOf(torrent).items.map(item => item.fileIndex);
     },
-    relatedFilesFor: (sourceKey, fileIndex) => {
+    relatedFilesFor: (sourceKey, fileIndex, selected) => {
       const torrent = torrentPool.knownTorrent(sourceKey);
       if (!torrent) return [];
       const contents = contentsOf(torrent);
+      contents.keepFor(selected);
       const sidecars = contents.sidecarsOf(fileIndex);
       const items = contents.items;
       const current = items.findIndex(item => item.fileIndex === fileIndex);

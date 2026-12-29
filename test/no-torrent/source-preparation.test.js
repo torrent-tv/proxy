@@ -4,6 +4,7 @@ import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourcePreparation, preparationInterval } from "../../services/viewer/SourcePreparation.js";
 import { pauseCoefficient } from "../../services/viewer/PriorityMap.js";
 import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
+import { codeOf, sourceOf } from "./helpers/source-text.js";
 
 /** The ports of a chosen embedded subtitle whose viewer has no output, so no piece. */
 const NO_PIECE = { segmentSeconds: 4, pieceEndFor: () => null };
@@ -1114,4 +1115,36 @@ test("asking whether each read is still wanted takes time in proportion to the r
     const { preparation, works } = await preparedShelf(size, { subtitle: false });
     return async () => () => { for (const work of works) preparation.accepts(work); };
   });
+});
+
+test("each question about a chosen video says which videos are chosen", async () => {
+  const viewers = new Viewers();
+  viewers.selectsFile("one", "source", 0);
+  viewers.selectsFile("two", "source", 3);
+  viewers.selectsFile("three", "source", 0);
+  const calls = [];
+  const { prepare } = answering({ viewers, candidates: () => [0, 3], related: (_source, fileIndex, selected) => {
+    calls.push([fileIndex, selected && [...selected].sort()]);
+    return [];
+  } });
+  const callsOfOnePass = async () => {
+    await prepare();
+    calls.length = 0;
+    await prepare();
+    return new Map(calls);
+  };
+  assert.deepEqual(await callsOfOnePass(), new Map([[0, [0, 3]], [3, [0, 3]]]));
+  viewers.hasGone("two");
+  assert.deepEqual(await callsOfOnePass(), new Map([[0, [0]]]));
+});
+
+// The proxy cannot be started here without a torrent client, so its wiring is read from the source text.
+test("the proxy states the chosen videos before it asks what is beside one", () => {
+  const server = codeOf(sourceOf("server.js")).replace(/\s+/g, " ");
+  const port = server.split(" relatedFilesFor: ")[1].split(" priorityFor: ")[0];
+  const handed = /^\(sourceKey, fileIndex, (\w+)\) => \{/.exec(port)?.[1];
+  assert.ok(handed, "the port does not take the chosen videos");
+  const stated = port.indexOf(`contents.keepFor(${handed});`);
+  assert.ok(stated >= 0, "the chosen videos are not stated");
+  assert.ok(stated < port.indexOf("contents.sidecarsOf(fileIndex)"), "they are stated after the question");
 });

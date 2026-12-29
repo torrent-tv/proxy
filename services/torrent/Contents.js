@@ -2,11 +2,11 @@
  * @file WHAT IS IN ONE TORRENT — its files, which of them carry a picture, and
  * which files belong to which picture.
  *
- * The torrent's own statement about itself, held instead of recomputed. The
- * pairing rules already lived beside this file, as functions; what did not
- * exist was anywhere to keep their answer, so every caller worked it out again
- * — the warm-up on one path and the playback plan on another, over the same
- * list, several times per opened film.
+ * The torrent's own statement about itself. What is kept follows the file list:
+ * every file as it is read, and the pictures. The files beside a picture are
+ * found when that picture is asked about, from its name and theirs, and the
+ * answers kept are those of the pictures viewers have chosen and the last one:
+ * kept for every picture, they would grow with pictures times files.
  *
  * It is a class rather than a set of functions because the fact it holds passes
  * the test this project uses for that: the composition is born with the file
@@ -42,12 +42,12 @@ import {
   SUBTITLE_SIDECAR_EXTENSIONS,
   VIDEO_FILE_EXTENSIONS,
   extensionOf,
-  matchSidecarsOfVideos,
+  matchSidecarFiles,
   splitTorrentPath
 } from "./files.js";
 
 /**
- * One picture of a torrent, with the files that belong to it.
+ * One picture of a torrent.
  *
  * @typedef {object} TorrentItem
  * @property {number} fileIndex - Index of the picture in the torrent's own list.
@@ -55,9 +55,6 @@ import {
  * @property {string[]} folders - The folders above it, relative to the torrent root.
  * @property {string} relativePath - Both of those as one path.
  * @property {number} length - Bytes.
- * @property {import("./files.js").SidecarFile[]} audio - Soundtracks beside it.
- * @property {import("./files.js").SidecarFile[]} subtitles - Subtitle files beside it.
- * @property {import("./files.js").SidecarFile[]} images - Contact sheets and covers.
  * @property {import("./episode-naming.js").EpisodeMarker | null} episode - Which
  *   episode its name says it is, in the release's own numbering.
  */
@@ -74,17 +71,6 @@ import {
  *   concluded about the release as a whole.
  *
  * @typedef {"single" | "series" | "undetermined"} ContentsShape
- */
-
-/**
- * One file of a torrent that belongs to no picture.
- *
- * @typedef {object} TorrentLeftover
- * @property {number} fileIndex
- * @property {string} name
- * @property {string[]} folders
- * @property {string} relativePath
- * @property {number} length
  */
 
 /**
@@ -132,14 +118,20 @@ export class TorrentContents {
   /** @type {TorrentItem[]} */
   #items = [];
 
-  /** Which item a file belongs to, as its picture or as one of its parts. @type {Map<number, TorrentItem>} */
-  #itemByFile = new Map();
-
   /** How many files carry a picture. @type {number} */
   #videoCount = 0;
 
-  /** @type {TorrentLeftover[]} */
-  #leftovers = [];
+  /**
+   * Answers of {@link sidecarsOf} by the video's index. Preparation asks about
+   * each chosen video at each pass, and a question reads every name. A new
+   * answer drops those of videos not in `#chosen`; until one comes they stay.
+   *
+   * @type {Map<number, ReturnType<typeof matchSidecarFiles>>}
+   */
+  #answers = new Map();
+
+  /** The chosen videos as last stated to {@link keepFor}. @type {Set<number>} */
+  #chosen = new Set();
 
   /** Every file as this class reads it, in the torrent's own order. @type {object[]} */
   #described = [];
@@ -165,7 +157,7 @@ export class TorrentContents {
     this.#videoFacts.set(fileIndex, hasVideo);
     const file = this.#described[fileIndex];
     if (file.isVideo === hasVideo) {
-      // Items and leftovers follow from what the files are, and that is as it was.
+      // The items and the kept answers follow from what the files are, and that is as it was.
       file.provisional = false;
     } else {
       this.#rebuild();
@@ -184,8 +176,7 @@ export class TorrentContents {
   #rebuild() {
     const list = this.#files;
     const name = this.#name;
-    this.#items = [];
-    this.#itemByFile.clear();
+    this.#answers.clear();
     const described = list.map((file, fileIndex) => {
       const { folders, name: fileName } = splitTorrentPath(file?.path ?? file?.name ?? "", name);
       const stem = fileName.slice(0, fileName.length - extensionOf(fileName).length);
@@ -205,58 +196,19 @@ export class TorrentContents {
     this.#described = described;
     const videos = described.filter((file) => file.isVideo && !file.excludedReason).sort(inReadingOrder);
     this.#videoCount = videos.length;
-    const matched = matchSidecarsOfVideos({
-      files: list,
-      videoIndices: videos.map((file) => file.fileIndex),
-      torrentName: name,
-      videoCount: this.#videoCount
-    });
-
-    const claimed = new Set();
-    for (const [position, file] of videos.entries()) {
-      const { audio, subtitles, images } = matched[position];
-      /** @type {TorrentItem} */
-      const item = {
-        fileIndex: file.fileIndex,
-        name: file.name,
-        folders: file.folders,
-        relativePath: file.relativePath,
-        length: file.length,
-        audio,
-        subtitles,
-        images,
-        episode: readEpisodeMarker({ name: file.name, folders: file.folders })
-      };
-      this.#items.push(item);
-      claimed.add(file.fileIndex);
-      this.#itemByFile.set(file.fileIndex, item);
-      for (const part of [...audio, ...subtitles, ...images]) {
-        claimed.add(part.fileIndex);
-        // A part paired with two pictures is answered for by the first that
-        // took it, which in this order is the earlier episode. Both items keep
-        // it in their own lists, because both genuinely offer it; this map
-        // answers the other question — which picture to fetch it beside — and
-        // there one answer is what stops it being fetched twice.
-        if (!this.#itemByFile.has(part.fileIndex)) {
-          this.#itemByFile.set(part.fileIndex, item);
-        }
-      }
-    }
-
-    this.#leftovers = described
-      .filter((file) => !claimed.has(file.fileIndex))
-      .sort(inReadingOrder)
-      .map((file) => ({
-        fileIndex: file.fileIndex,
-        name: file.name,
-        folders: file.folders,
-        relativePath: file.relativePath,
-        length: file.length
-      }));
+    this.#items = videos.map((file) => ({
+      fileIndex: file.fileIndex,
+      name: file.name,
+      folders: file.folders,
+      relativePath: file.relativePath,
+      length: file.length,
+      episode: readEpisodeMarker({ name: file.name, folders: file.folders })
+    }));
   }
 
   /**
-   * Every picture of this torrent with what belongs to it, in reading order.
+   * Every picture of this torrent, in reading order. What belongs to one is
+   * asked of {@link sidecarsOf}.
    *
    * @returns {TorrentItem[]}
    */
@@ -294,16 +246,6 @@ export class TorrentContents {
    */
   get videoCount() {
     return this.#videoCount;
-  }
-
-  /**
-   * Files that belong to no picture: the release's own notes, a screenshot pack
-   * matched to nothing, anything a torrent carries beside its films.
-   *
-   * @returns {TorrentLeftover[]}
-   */
-  get leftovers() {
-    return this.#leftovers;
   }
 
   /**
@@ -362,30 +304,44 @@ export class TorrentContents {
   }
 
   /**
-   * The item this file belongs to — as its picture, or as one of its parts.
+   * States which videos viewers have chosen; a new answer leaves theirs kept.
    *
-   * @param {number} fileIndex
-   * @returns {TorrentItem | null}
+   * @param {Iterable<number>} fileIndices
    */
-  itemOf(fileIndex) {
-    return this.#itemByFile.get(fileIndex) ?? null;
+  keepFor(fileIndices) {
+    this.#chosen = new Set(fileIndices);
   }
 
   /**
    * The files beside one picture that belong to it, in three groups.
    *
-   * The shape the warm-up and the playback plan each worked out for themselves,
-   * answered from what was decided once, at construction.
+   * Found when asked, by the rules of {@link matchSidecarFiles}. The answers of
+   * the videos stated to {@link keepFor} and the last one are kept until the
+   * list is classified again.
    *
    * @param {number} fileIndex - The picture's index in the torrent.
    * @returns {{ audio: import("./files.js").SidecarFile[], subtitles: import("./files.js").SidecarFile[], images: import("./files.js").SidecarFile[] }}
+   *   Three empty lists for a file that is no picture, or an excluded one.
    */
   sidecarsOf(fileIndex) {
-    const item = this.#itemByFile.get(fileIndex);
-    if (!item || item.fileIndex !== fileIndex) {
+    const file = this.#described[fileIndex];
+    if (!file?.isVideo || file.excludedReason) {
       return { audio: [], subtitles: [], images: [] };
     }
-    return { audio: item.audio, subtitles: item.subtitles, images: item.images };
+    let sidecars = this.#answers.get(fileIndex);
+    if (!sidecars) {
+      sidecars = matchSidecarFiles({
+        files: this.#files,
+        videoIndex: fileIndex,
+        torrentName: this.#name,
+        videoCount: this.#videoCount
+      });
+      for (const kept of this.#answers.keys()) {
+        if (!this.#chosen.has(kept)) this.#answers.delete(kept);
+      }
+      this.#answers.set(fileIndex, sidecars);
+    }
+    return sidecars;
   }
 }
 

@@ -80,15 +80,9 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   const sourceFiles = contents.files();
   const name = torrent.name ?? "";
   const infoHash = torrent.infoHash ?? "";
-  // Picture associations are indexed into the file list, never a second copy of the files.
-  const items = contents.items.map(item => ({
-    fileIndex: item.fileIndex,
-    audio: item.audio.map(part => part.fileIndex),
-    subtitles: item.subtitles.map(part => part.fileIndex),
-    images: item.images.map(part => part.fileIndex),
-    // The release's own episode numbering, used when asking which episode it is.
-    episode: item.episode
-  }));
+  // The pictures by their index in the file list. The episode is the release's own numbering, used when asking
+  // which episode it is. What belongs to a picture is stated by its playback plan.
+  const items = contents.items.map(({ fileIndex, episode }) => ({ fileIndex, episode }));
   // One film, series or unknown: whether one identification applies to all pictures.
   const shape = contents.shape;
   const snapshotCompletedAtProxyMs = performance.now();

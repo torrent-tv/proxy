@@ -7,7 +7,7 @@
  * per episode under `Sub/[group]/`; the single-film shape ships one `.mkv` with
  * a dub whose name has nothing in common with it. Both are the cases the
  * pairing rules beside this were written against, and this file is about what
- * is built ON them — the grouping, the order and the leftovers.
+ * is built ON them — the grouping and the order.
  *
  * Measured on the survey collection, 2026-09-12, and recorded here because it
  * is what says the grouping is not an invention: 134 torrents, 44 of them with
@@ -34,6 +34,9 @@ import {
 import { sidecarNaming } from "../../services/torrent/naming.js";
 import { assertLinear, forGeneratedTexts } from "./helpers/linear-text.js";
 
+/** What is beside a file that no file belongs to. */
+const NOTHING_BESIDE = { audio: [], subtitles: [], images: [] };
+
 test("only exact sample words in video names or folders exclude examples", () => {
   const contents = new TorrentContents({ name: "Film", files: [
     "Film/Film.mkv", "Film/Samples/clip.mkv", "Film/film-sample.mp4",
@@ -58,7 +61,7 @@ test("track facts revise extension guesses and rebuild the single-film grouping"
   assert.equal(contents.shape, "undetermined");
   assert.equal(contents.noteVideo(1, false), true);
   assert.equal(contents.shape, "single");
-  assert.equal(contents.itemOf(1), null);
+  assert.deepEqual(contents.sidecarsOf(0), NOTHING_BESIDE, "a file that is no sidecar is beside no video");
   assert.equal(contents.noteVideo(2, true), true);
   assert.equal(contents.kindOf(2), "video");
   assert.equal(contents.videoCount, 2);
@@ -97,18 +100,20 @@ test("every picture is an item, with its own sound and subtitles on it", () => {
   const [first, second] = contents.items;
   assert.match(first.name, / - 01 /);
   assert.match(second.name, / - 02 /);
+  const besideFirst = contents.sidecarsOf(first.fileIndex);
+  const besideSecond = contents.sidecarsOf(second.fileIndex);
   assert.deepEqual(
-    first.audio.map((file) => file.name),
+    besideFirst.audio.map((file) => file.name),
     ["[HorribleSubs] Drifters - 01 [1080p].mka"]
   );
   assert.deepEqual(
-    first.subtitles.map((file) => file.name),
+    besideFirst.subtitles.map((file) => file.name),
     ["[HorribleSubs] Drifters - 01 [1080p].ass"]
   );
   // The sound of episode 1 must never appear on the picture of episode 2: the
   // wrong pairing is silent everywhere downstream.
   assert.deepEqual(
-    second.audio.map((file) => file.name),
+    besideSecond.audio.map((file) => file.name),
     ["[HorribleSubs] Drifters - 02 [1080p].mka"]
   );
 });
@@ -145,31 +150,16 @@ test("an item keeps the torrent's own index, whatever order it is read in", () =
   assert.equal(contents.items[1].fileIndex, 2);
 });
 
-test("a file is answered for by the item it belongs to, as a picture or as a part", () => {
-  const contents = new TorrentContents({ files: driftersFiles([1]), name: "Drifters" });
-  const [item] = contents.items;
-
-  assert.equal(contents.itemOf(item.fileIndex), item);
-  assert.equal(contents.itemOf(item.audio[0].fileIndex), item);
-  assert.equal(contents.itemOf(item.subtitles[0].fileIndex), item);
-  assert.equal(contents.itemOf(404), null);
-});
-
-test("what belongs beside one picture is answered from what was decided once", () => {
+test("what belongs beside one picture is answered for a picture only", () => {
   const contents = new TorrentContents({ files: driftersFiles([1, 2]), name: "Drifters" });
   const [first] = contents.items;
 
   const beside = contents.sidecarsOf(first.fileIndex);
-  assert.deepEqual(beside.audio, first.audio);
-  assert.deepEqual(beside.subtitles, first.subtitles);
-  // Asked about a file that is not a picture, the answer is nothing rather than
-  // the item that file happens to sit in: the question is "what goes beside
-  // this picture", and a soundtrack is not one.
-  assert.deepEqual(contents.sidecarsOf(first.audio[0].fileIndex), {
-    audio: [],
-    subtitles: [],
-    images: []
-  });
+  assert.deepEqual(beside.audio.map((file) => file.fileIndex), [1]);
+  assert.deepEqual(beside.subtitles.map((file) => file.fileIndex), [0]);
+  // Asked about a file that is not a picture, the answer is nothing: the question
+  // is "what goes beside this picture", and a soundtrack is not one.
+  assert.deepEqual(contents.sidecarsOf(beside.audio[0].fileIndex), NOTHING_BESIDE);
 });
 
 test("a torrent with one picture takes the dub whose name has nothing in common", () => {
@@ -181,13 +171,12 @@ test("a torrent with one picture takes the dub whose name has nothing in common"
 
   assert.equal(contents.items.length, 1);
   assert.deepEqual(
-    contents.items[0].audio.map((file) => file.name),
+    contents.sidecarsOf(contents.items[0].fileIndex).audio.map((file) => file.name),
     ["dub.mka"]
   );
-  assert.deepEqual(contents.leftovers, []);
 });
 
-test("what belongs to no picture is listed as such, and nothing is lost", () => {
+test("a file no rule gives to a video is beside none, and is still listed", () => {
   // `.nfo` is the release's own note and belongs to nothing. A `.txt` would
   // NOT do here: the pairing layer counts it among the subtitle formats, and a
   // torrent with one picture takes every sidecar there is.
@@ -198,27 +187,22 @@ test("what belongs to no picture is listed as such, and nothing is lost", () => 
   ];
   const contents = new TorrentContents({ files, name: "Film" });
 
+  for (const fileIndex of files.keys()) {
+    assert.deepEqual(contents.sidecarsOf(fileIndex), NOTHING_BESIDE, `file ${fileIndex}`);
+  }
   assert.deepEqual(
-    contents.leftovers.map((file) => file.relativePath),
-    ["release.nfo", "Screens/unrelated.jpg"]
+    contents.files().map((file) => file.relativePath),
+    ["Film.mkv", "release.nfo", "Screens/unrelated.jpg"]
   );
-  const accounted =
-    contents.items.length +
-    contents.items.reduce(
-      (count, item) => count + item.audio.length + item.subtitles.length + item.images.length,
-      0
-    ) +
-    contents.leftovers.length;
-  assert.equal(accounted, files.length);
 });
 
 test("a torrent whose metadata has not arrived says it holds nothing", () => {
   const contents = new TorrentContents({ files: [], name: "" });
 
   assert.deepEqual(contents.items, []);
-  assert.deepEqual(contents.leftovers, []);
+  assert.deepEqual(contents.files(), []);
   assert.equal(contents.videoCount, 0);
-  assert.equal(contents.itemOf(0), null);
+  assert.deepEqual(contents.sidecarsOf(0), NOTHING_BESIDE);
 });
 
 test("the answer is worked out once per torrent, and again when its files arrive", () => {
@@ -395,22 +379,20 @@ test("every video holds the files it held when each video was matched on its own
       fileIndex: videoIndex,
       ...matchedAlone({ files, videoIndex, torrentName: "T", videoCount: videos.length }, reached)
     }));
-    assert.deepEqual(contents.items.map(({ fileIndex, audio, subtitles, images }) => ({ fileIndex, audio, subtitles, images })),
-      expected, text);
+    assert.deepEqual(contents.items.map((item) => item.fileIndex), videos, text);
+    for (let fileIndex = -1; fileIndex <= files.length; fileIndex += 1) {
+      const { fileIndex: _video, ...beside } = expected.find((item) => item.fileIndex === fileIndex) ?? NOTHING_BESIDE;
+      assert.deepEqual(contents.sidecarsOf(fileIndex), beside, `${text} asked about ${fileIndex}`);
+    }
 
     const partsOf = (item) => [...item.audio, ...item.subtitles, ...item.images];
     const holders = files.map((_, at) => expected.filter((item) => partsOf(item).some((part) => part.fileIndex === at)));
     for (const [at, held] of holders.entries()) {
-      const owner = videos.includes(at) ? at : held[0]?.fileIndex;
-      assert.equal(contents.itemOf(at)?.fileIndex, owner, text);
       if (held.length > 1) reached("a file of several videos");
       if (held.length > 0 && videos.includes(at)) reached("a video beside another");
       const namings = held.map((item) => JSON.stringify(partsOf(item).find((part) => part.fileIndex === at).naming));
       if (new Set(namings).size > 1) reached("a file read differently beside each video");
     }
-    assert.deepEqual(contents.leftovers.map((file) => file.fileIndex),
-      listed.map((file) => file.fileIndex).filter((at) => !videos.includes(at) && holders[at].length === 0), text);
-
     // Asked about any file and about an index that names none, whatever the number of videos it is told.
     for (let videoIndex = -1; videoIndex <= files.length; videoIndex += 1) {
       if (!files[videoIndex]) reached("an index that names no file");
@@ -445,7 +427,7 @@ for (const [shape, pathsOf] of Object.entries(MANY_FILES)) {
   test(`many videos and files ${shape} are matched in linear time`, () => {
     assertLinear(125, (size) => {
       const files = Array.from({ length: size }, (_, at) => pathsOf(at)).flat().map((path) => ({ path, length: 1 }));
-      return () => new TorrentContents({ files });
+      return () => new TorrentContents({ files }).sidecarsOf(0);
     });
   });
 }
@@ -456,26 +438,52 @@ function twoEpisodes() {
     .map((path) => ({ path, length: 1 })) });
 }
 
+test("the answers of the chosen videos are kept", () => {
+  const contents = new TorrentContents({ files: ["a.mkv", "b.mkv", "c.mkv", "d.mkv", "a.srt", "b.srt"]
+    .map((path) => ({ path, length: 1 })) });
+  contents.keepFor([0, 1]);
+  const [first, second] = [0, 1, 2].map((fileIndex) => contents.sidecarsOf(fileIndex));
+  assert.equal(contents.sidecarsOf(0), first, "the first chosen video, after two others");
+  assert.equal(contents.sidecarsOf(1), second, "the second chosen video");
+
+  contents.keepFor([1]);
+  contents.sidecarsOf(3);
+  const found = contents.sidecarsOf(0);
+  assert.notEqual(found, first, "a video no longer chosen is found again");
+  assert.deepEqual(found, first);
+  assert.equal(contents.sidecarsOf(1), second, "the video still chosen");
+
+  contents.keepFor([0, 1]);
+  const beside = contents.sidecarsOf(0);
+  assert.equal(contents.noteVideo(3, false), true);
+  assert.notEqual(contents.sidecarsOf(0), beside, "after a report");
+  assert.notEqual(contents.sidecarsOf(1), second, "after a report");
+});
+
 test("a report that confirms what a file is matches nothing again", () => {
   const contents = twoEpisodes();
-  const { items, leftovers } = contents;
+  const { items } = contents;
+  const beside = contents.sidecarsOf(0);
   for (const [fileIndex, hasVideo] of [[0, true], [1, false], [2, true], [3, false], [4, true], [5, false]]) {
     contents.noteVideo(fileIndex, hasVideo);
     assert.equal(contents.items, items, `file ${fileIndex}`);
-    assert.equal(contents.leftovers, leftovers, `file ${fileIndex}`);
+    for (const list of ["audio", "subtitles", "images"]) {
+      assert.equal(contents.sidecarsOf(0)[list], beside[list], `${list} after a report on file ${fileIndex}`);
+    }
   }
 });
 
 test("a report that confirms what a file is ends its provisional mark and changes nothing else", () => {
   const contents = twoEpisodes();
-  const before = structuredClone({ items: contents.items, leftovers: contents.leftovers, files: contents.files() });
+  const besideEach = () => [0, 1, 2, 3, 4, 5].map((fileIndex) => contents.sidecarsOf(fileIndex));
+  const before = structuredClone({ items: contents.items, beside: besideEach(), files: contents.files() });
   assert.equal(contents.noteVideo(2, true), true);
   assert.equal(contents.noteVideo(1, false), true);
   assert.equal(contents.noteVideo(4, true), true);
   const confirmed = before.files.map((file) => ({ ...file, provisional: ![1, 2, 4].includes(file.fileIndex) }));
   assert.deepEqual(contents.files(), confirmed);
   assert.deepEqual(contents.items, before.items);
-  assert.deepEqual(contents.leftovers, before.leftovers);
+  assert.deepEqual(besideEach(), before.beside);
   assert.equal(contents.videoCount, 2);
   assert.equal(contents.noteVideo(2, true), false, "the same report again");
 
@@ -490,12 +498,15 @@ test("a report that changes what a file is matches again, also after it was conf
   assert.equal(contents.kindOf(2), "other");
   assert.equal(contents.videoCount, 1);
   assert.deepEqual(contents.items.map((item) => item.fileIndex), [0]);
-  assert.deepEqual(contents.items[0].audio.map((file) => file.fileIndex), [3], "the one video left takes every track");
-  assert.deepEqual(contents.leftovers.map((file) => file.fileIndex), [2, 5, 4]);
+  assert.deepEqual(contents.sidecarsOf(0).audio.map((file) => file.fileIndex), [3], "the one video left takes every track");
+  assert.deepEqual(contents.sidecarsOf(0).subtitles.map((file) => file.fileIndex), [1]);
+  assert.deepEqual(contents.sidecarsOf(0).images, []);
+  assert.deepEqual(contents.sidecarsOf(2), NOTHING_BESIDE, "a file that is no video any more");
+  assert.deepEqual(contents.sidecarsOf(4), NOTHING_BESIDE, "an excluded video");
 
   assert.equal(contents.noteVideo(2, true), true);
   assert.deepEqual(contents.items.map((item) => item.fileIndex), [0, 2]);
-  assert.deepEqual(contents.items[0].audio, []);
+  assert.deepEqual(contents.sidecarsOf(0).audio, []);
   assert.equal(contents.files().find((file) => file.fileIndex === 2).provisional, false);
 });
 
@@ -533,20 +544,92 @@ const MATCH_LONG_NAMES = `
     for (const path of [name + ".mkv", "Sub/" + name + ".rus.srt"]) files.push({ path: Buffer.from(path).toString(), length: 1 });
   }
   const before = process.resourceUsage().maxRSS;
-  const { items } = new TorrentContents({ files });
+  const contents = new TorrentContents({ files });
+  const paired = contents.items.filter((item) => contents.sidecarsOf(item.fileIndex).subtitles.length === 1).length;
   const addedKib = process.resourceUsage().maxRSS - before;
-  process.stdout.write(JSON.stringify({ paired: items.filter((item) => item.subtitles.length === 1).length, addedKib }));
+  process.stdout.write(JSON.stringify({ paired, addedKib }));
 `;
+
+/** What `script` writes about the contents it builds, run in a process of its own. */
+function inOwnProcess(script, ...values) {
+  const child = spawnSync(process.execPath, [
+    "--require", fileURLToPath(new URL("./support/refuse-torrent.cjs", import.meta.url)),
+    "--input-type=module", "--eval", script,
+    new URL("../../services/torrent/Contents.js", import.meta.url).href, ...values.map(String)
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(child.status, 0, `${child.signal ?? child.status}: ${child.stderr?.slice(-2000)}`);
+  return JSON.parse(child.stdout);
+}
 
 test("matching long names keeps no object for each of their characters", () => {
   const { videos, characters } = LONG_NAMED;
-  const child = spawnSync(process.execPath, [
-    "--require", fileURLToPath(new URL("./support/refuse-torrent.cjs", import.meta.url)),
-    "--input-type=module", "--eval", MATCH_LONG_NAMES,
-    new URL("../../services/torrent/Contents.js", import.meta.url).href, String(videos), String(characters)
-  ], { encoding: "utf8", timeout: 60_000 });
-  assert.equal(child.status, 0, `${child.signal ?? child.status}: ${child.stderr?.slice(-2000)}`);
-  const { paired, addedKib } = JSON.parse(child.stdout);
+  const { paired, addedKib } = inOwnProcess(MATCH_LONG_NAMES, videos, characters);
   assert.equal(paired, videos);
   assert.ok(addedKib * 1024 < 2 * videos * characters * OBJECT_BYTES, `matching added ${Math.round(addedKib / 1024)} MiB`);
+});
+
+/** Chosen: videos and subtitle files all of one name, so that every subtitle file belongs to every video. */
+const ONE_NAME = { videos: 1000, subtitles: 1000 };
+
+const ASK_ABOUT_ONE_OF_ONE_NAME = `
+  const [moduleUrl, videos, subtitles] = process.argv.slice(1);
+  const { TorrentContents } = await import(moduleUrl);
+  const files = [];
+  const add = (path) => files.push({ path: Buffer.from(path).toString(), length: 1 });
+  for (let at = 0; at < Number(videos); at += 1) add("v" + at + "/Film.mkv");
+  for (let at = 0; at < Number(subtitles); at += 1) add("s" + at + "/Film.srt");
+  const before = process.resourceUsage().maxRSS;
+  const contents = new TorrentContents({ files });
+  const beside = contents.sidecarsOf(0).subtitles.length;
+  const addedKib = process.resourceUsage().maxRSS - before;
+  process.stdout.write(JSON.stringify({ beside, addedKib }));
+`;
+
+test("a file that belongs to every video is not kept for each of them", () => {
+  const { videos, subtitles } = ONE_NAME;
+  const { beside, addedKib } = inOwnProcess(ASK_ABOUT_ONE_OF_ONE_NAME, videos, subtitles);
+  assert.equal(beside, subtitles);
+  assert.ok(addedKib * 1024 < videos * subtitles * OBJECT_BYTES, `the question added ${Math.round(addedKib / 1024)} MiB`);
+});
+
+/** Chosen: the files of the test, videos and subtitle files in turn, and the hash-like groups of each name. */
+const MANY_GROUPS = { files: 100, groups: 10_000 };
+
+const ASK_ABOUT_ONE_OF_MANY_GROUPS = `
+  const [moduleUrl, fileCount, groups] = process.argv.slice(1);
+  const { TorrentContents } = await import(moduleUrl);
+  const files = [];
+  for (let at = 0; at < Number(fileCount); at += 1) {
+    let name = "";
+    for (let group = at * groups; group < (at + 1) * groups; group += 1) name += "[" + group.toString(16).padStart(8, "0") + "]";
+    files.push({ path: Buffer.from(name + (at % 2 === 0 ? ".mkv" : ".srt")).toString(), length: 1 });
+  }
+  const before = process.resourceUsage().maxRSS;
+  const contents = new TorrentContents({ files });
+  const { audio, subtitles, images } = contents.sidecarsOf(0);
+  const addedKib = process.resourceUsage().maxRSS - before;
+  process.stdout.write(JSON.stringify({ beside: audio.length + subtitles.length + images.length, addedKib }));
+`;
+
+test("the groups of every name are not kept", () => {
+  const { files, groups } = MANY_GROUPS;
+  const { beside, addedKib } = inOwnProcess(ASK_ABOUT_ONE_OF_MANY_GROUPS, files, groups);
+  assert.equal(beside, 0);
+  assert.ok(addedKib * 1024 < files * groups * OBJECT_BYTES, `the question added ${Math.round(addedKib / 1024)} MiB`);
+});
+
+test("the last question is answered from what was found", () => {
+  const contents = twoEpisodes();
+  const first = contents.sidecarsOf(0);
+  assert.equal(contents.sidecarsOf(0), first, "the same question again");
+  contents.sidecarsOf(2);
+  assert.deepEqual(contents.sidecarsOf(0), first, "after a question about another video");
+
+  assert.deepEqual(contents.sidecarsOf(0).audio, [], "while there are two videos");
+  contents.noteVideo(2, false);
+  assert.deepEqual(contents.sidecarsOf(0).audio.map((file) => file.fileIndex), [3], "the one video left");
+
+  assert.deepEqual(contents.sidecarsOf(0).subtitles.map((file) => file.fileIndex), [1], "before the video is excluded");
+  contents.noteReleaseGroup("ep1");
+  assert.deepEqual(contents.sidecarsOf(0), NOTHING_BESIDE, "after it is excluded");
 });

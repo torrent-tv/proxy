@@ -262,6 +262,10 @@ test("a video with no name pairs with nothing", () => {
   assert.equal(namesPair(".rus.srt", ""), false);
 });
 
+test("a video with no name does not pair with a sidecar with no name", () => {
+  assert.equal(namesPair("", ""), false);
+});
+
 test("a name that only holds the video's name further on does not continue it", () => {
   assert.equal(namesPair("b.a.srt", "a.mkv"), false);
 });

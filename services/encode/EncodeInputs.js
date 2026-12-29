@@ -670,7 +670,9 @@ export class EncodeInputs {
           ? `, opening part copied in ${result.copyMs}ms, ${result.deferredBytes} bytes of the stretch copied while the run opens`
           : `, copied in ${result.copyMs}ms`) : "")
         : `${result.kind}${result.reason ? ` ${result.reason}` : ""}${Number.isFinite(result.bytes) ? ` ${result.bytes} bytes` : ""}`,
-      describeTiming(request.timing, this.#now()));
+      describeTiming(request.timing, this.#now()) +
+        (result.kind === "result" && !resolved.sources.every(source => source.input.original === true)
+          ? describePacketInput(request.output, resolved.sources) : ""));
       if (result.kind === "result" || result.kind === "terminal") {
         this.#observe(request, "end", { request: request.key, startedAt: request.traceStartedAt,
           endedAt: performance.now(), outcome: result.kind, reason: result.reason ?? null,
@@ -1106,6 +1108,18 @@ function describeTiming(timing, now) {
     // track's earlier walks, or reading the file (r62, torrent-tv/meta#178).
     (timing.walk ? `; packet walk waited ${timing.walk.lockMs}ms for its track and read ${timing.walk.reads} time(s), ${timing.walk.bytes} bytes of the file` : "") +
     (timing.openApproximate ? "; sized by the host's startup open, this output has not opened yet" : "");
+}
+
+/** The packet facts whose bytes admission just accepted, in the source clock. */
+function describePacketInput(output, sources) {
+  const copiedVideo = output.spec?.video && !output.spec.video.encode;
+  return `; packet input ${JSON.stringify(sources.map(({ fileIndex, input }) => ({
+    fileIndex, from: input.from, to: input.to,
+    ...(copiedVideo ? { copiedVideo: input.tracks.filter(each => each.track.type === "video").map(each => ({
+      trackId: each.track.trackNumber, count: each.packets.length,
+      firstPts: each.packets[0]?.pts ?? null, lastPts: each.packets.at(-1)?.pts ?? null
+    })) } : {})
+  })))}`;
 }
 
 function addressOf(output) { return output.outputKey ?? output.id; }

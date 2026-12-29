@@ -33,6 +33,9 @@ export class PacketRecords {
   #descentAt = -1;
   #lastPts = -Infinity;
   #longest = 0;
+  // One active exact-sync lookup, retained with this table across interrupted
+  // walks. A stable append leaves the examined decode prefix valid.
+  #syncSearch;
 
   constructor(memory = {}) {
     const allocation = memory.forRecord?.(this) ?? memory;
@@ -74,6 +77,7 @@ export class PacketRecords {
     if (!Number.isSafeInteger(value) || value < 0 || value > this.#length) {
       throw new TypeError("Packet records may only be truncated.");
     }
+    if (value === 0 || value < this.#length) this.#syncSearch = undefined;
     const previousBytes = this.#bytes;
     if (value === 0) {
       this.#blocks = [];
@@ -137,14 +141,41 @@ export class PacketRecords {
     }
   }
 
-  someAtTime(seconds, matches) {
+  /** The first matching record at exactly `seconds` in decode order, or -1. */
+  firstAtTime(seconds, matches) {
+    if (this.ptsAscending) {
+      for (let index = this.firstAtOrAfter(seconds); index < this.#length && this.ptsAt(index) === seconds; index++) {
+        if (matches(index)) return index;
+      }
+      return -1;
+    }
     for (const bounds of this.#timeBounds) {
       if (seconds < bounds.minPts || seconds > bounds.maxPts) continue;
       for (let index = bounds.first; index < bounds.end; index++) {
-        if (this.ptsAt(index) === seconds && matches(index)) return true;
+        if (this.ptsAt(index) === seconds && matches(index)) return index;
       }
     }
-    return false;
+    return -1;
+  }
+
+  someAtTime(seconds, matches) { return this.firstAtTime(seconds, matches) >= 0; }
+
+  /** Whether this table contains an exact sync; continue the active search on append. */
+  hasSyncAtTime(seconds) {
+    const known = this.#syncSearch;
+    if (!known || known.seconds !== seconds) {
+      this.#syncSearch = { seconds, length: this.#length,
+        found: this.someAtTime(seconds, position => this.keyframeAt(position)) };
+    } else if (!known.found) {
+      for (let position = known.length; position < this.#length; position++) {
+        if (this.ptsAt(position) === seconds && this.keyframeAt(position)) {
+          known.found = true;
+          break;
+        }
+      }
+      known.length = this.#length;
+    }
+    return this.#syncSearch.found;
   }
 
   push(packet) {

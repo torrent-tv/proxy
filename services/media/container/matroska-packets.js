@@ -81,7 +81,8 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
     state.at ??= layout.firstClusterAt ?? layout.segmentEnd;
   }
   const packets = state.packets;
-  const covered = isCovered ?? (() => intervalCovered(declared, packets, interval));
+  const closingSyncAt = matroskaClosingSyncAt(interval?.to);
+  const covered = isCovered ?? (() => intervalCovered(declared, packets, interval, closingSyncAt));
   const limit = Math.min(until ?? layout.segmentEnd, layout.segmentEnd);
   if (covered()) return "covered";
   let at = state.at;
@@ -179,27 +180,45 @@ function paddingForFrame(seconds, duration, count, frame) {
   return Math.sign(padding) * Math.max(0, Math.min(frameTime, Math.abs(padding) - preceding * frameTime)) / 1e9;
 }
 
-function intervalCovered(declared, packets, interval) {
+/** The existing reorder-depth proof: all packets before this time have arrived. */
+function coveredThrough(track, stream) {
+  const depth = track.type === "video" ? track.reorderDepth : 0;
+  if (!Number.isSafeInteger(depth) || depth < 0 || stream.length <= depth) return null;
+  let through = Infinity;
+  for (let position = stream.length - depth - 1; position < stream.length; position++) through = Math.min(through, stream.ptsAt(position));
+  return through;
+}
+
+/** The packet table retains the active closing-sync search across resumed walks. */
+export function matroskaClosingSyncAt(to) {
+  return stream => stream.hasSyncAtTime(to);
+}
+
+/** Copy needs the closing sync itself, or proof that it is absent. */
+export function matroskaTrackCovered(track, stream, interval, closingSync) {
+  const through = coveredThrough(track, stream);
+  if (through === null || through < interval.to) return false;
+  if (track.type !== "video" || interval.modes?.[track.trackNumber] !== "copy") return true;
+  return (!interval.endsWithSource && through > interval.to) || closingSync();
+}
+
+function intervalCovered(declared, packets, interval, closingSyncAt) {
   if (!interval || !Number.isFinite(interval.to)) return false;
   const requested = [...declared].filter(([id, track]) => interval.trackIds
     ? interval.trackIds.includes(id) : ["video", "audio"].includes(track.type));
   return requested.length > 0 && requested.every(([id, track]) => {
-    const depth = track.type === "video" ? track.reorderDepth : 0;
-    if (!Number.isSafeInteger(depth) || depth < 0) return false;
     const stream = packets.get(id);
-    return stream.length > depth && stream.slice(-(depth + 1)).every(packet => packet.pts >= interval.to);
+    return matroskaTrackCovered(track, stream, interval, () => closingSyncAt(stream));
   });
 }
-
-/** Whether the interval's requested tracks reach past its end; exported for a container's own chains. */
-export { intervalCovered as matroskaIntervalCovered };
 
 /**
  * A packet index over the given streams of the declared tracks.
  *
  * `complete` names the tracks no packet follows; `covered` is the interval
- * the other requested tracks are known to reach past. A declared track with no
- * stream is declared empty.
+ * the other requested tracks are known to reach. For copied video, the index
+ * states the tail's actual frontier, the same proof that stops the walk.
+ * A declared track with no stream is declared empty.
  */
 export function buildMatroskaIndex({ declared, streams, endSeconds, complete, covered, packetMemory }) {
   const index = new PacketIndex();
@@ -228,7 +247,8 @@ export function buildMatroskaIndex({ declared, streams, endSeconds, complete, co
     index.sharePackets(id, stream);
     if (complete.has(id)) index.complete(id);
     else if (covered && (covered.trackIds ? covered.trackIds.includes(id) : ["video", "audio"].includes(track.type))) {
-      index.coverThrough(id, covered.to);
+      const through = track.type === "video" && covered.modes?.[id] === "copy" ? coveredThrough(track, stream) : covered.to;
+      if (through !== null) index.coverThrough(id, Math.max(0, through));
     }
   }
   return index;

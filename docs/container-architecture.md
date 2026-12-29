@@ -225,8 +225,18 @@ its own packets. Each track's packets are kept in readings that begin where a
 request first needs them, record that track alone and adjoin the next reading
 once they reach it, so a stretch is read once whatever order the download map
 asks for it in; a request reads the readings it spans as one list
-(`PacketRecordsChain`). A packet table's blocks start at 4 KiB and double to
-64 KiB. AVI walks RIFF lists and indexed or sequential
+(`PacketRecordsChain`). A video-copy walk uses the minimum presentation time
+of its last `reorderDepth + 1` records as its half-open coverage frontier.
+It stops once that frontier covers the requested end and the exact closing
+sync is known, or once the frontier passes the end and proves that a missing
+sync cannot still arrive. A marked final piece without that sync walks to the
+track's end instead. The returned copy index states that actual frontier, not
+just the requested end; joining readings preserves the same proof across
+parts. Each packet table retains only its active exact closing-sync search.
+For the same active cut, the closing-sync search resumes at appended records.
+Changing the searched cut or truncating the table invalidates the search, and
+disposing or replacing the table cannot carry the proof to another table. A
+packet table's blocks start at 4 KiB and double to 64 KiB. AVI walks RIFF lists and indexed or sequential
 media chunks, including AVIX continuations. An AVI with an `idx1` or OpenDML
 index is not reassembled: `avi-index.js` holds its packet addresses in typed
 arrays and FFmpeg reads the original file (`docs/download-architecture.md`).
@@ -258,7 +268,22 @@ no packets built.
 3. `PacketIndex.inputFor` selects the required packets, video decode start,
    reordering and audio decoder preparation. AAC includes a preceding frame;
    MP3 includes a preceding synthesis frame and its byte-reservoir dependencies.
-   Copy mode does not add transcoder preparation.
+   Copy mode does not add transcoder preparation. A copied video interval is
+   the half-open decode-order slice between the first exact sync records at
+   its source presentation cuts, not the packets selected by presentation time.
+   Both its packets and its byte ranges come from that slice. A reordered
+   packet before the closing sync belongs to this interval even if it presents
+   past the cut; distinct packets with the same presentation time keep their
+   own positions. Adjacent copies meet at the same sync record. The index must
+   cover the interval; a missing sync that can still arrive means a wait, and
+   a proved non-sync cut is refused. Coverage also settles an absent opening
+   sync: a copy interval without presentation packets or a decode start is
+   terminal rather than asking the same covered reader for more packets.
+   A completed index can serve the remaining packets when the interval reaches
+   the source end, including a marked final
+   piece whose declared end differs from the indexed end by floating point.
+   An exact closing sync at or before the opening sync in decode order is
+   refused even for a marked final piece (torrent-tv/meta#239, #604).
 4. `EncodeInputs` resolves the same indexed ranges used by download demand.
    `AdmittedInput` reserves and reads their complete bytes before ffmpeg starts.
    Packet hashes, track declarations and exact timing participate in input

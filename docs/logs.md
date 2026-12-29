@@ -304,6 +304,11 @@ Written by the proxy while a viewer's session opens and its files are served
   made. `its input is being prepared` is a wait (the next pass asks again); `its input failed here <n> time(s)` is
   a position or input that failed to start `n` times and is refused; `its input failed: <reason>` is an output with an input that failed for good (`EncodeInputs.failureOf`), never a wait; `no session serves it` is an output
   that has no session. A line without a reason comes from a builder that gave none.
+- `encode input #<a>..#<b> of <key>: ready ...; packet input [...]`: a packet input was admitted. The JSON
+  array gives each source's `fileIndex` and requested source `from` and `to` in seconds. For a copied picture,
+  `copiedVideo` lists its track number (`trackId`), admitted packet `count`, and `firstPts` and `lastPts` in source
+  presentation seconds, in decode order (not the minimum and maximum timestamps). This is written on the ready
+  transition after the ranges are admitted, without another read of the source (torrent-tv/meta#604).
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
   state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from`, `placed on` and `superseded`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,

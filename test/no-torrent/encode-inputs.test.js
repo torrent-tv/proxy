@@ -382,3 +382,55 @@ test("a terminal resolution of the stretch through its piece is the request's an
   assert.equal(inputs.failureOf(picture)?.reason, "damaged-track");
   inputs.forget(picture);
 });
+
+for (const encode of [false, true]) {
+  test(`only successfully admitted packet inputs log source bounds and copied video identities (encode=${encode})`, async () => {
+    const lines = [];
+    let available = false;
+    const packetSource = { sourceKey: "source", fileIndex: 7, timeShiftSeconds: 10,
+      input: { from: 12, to: 14, ranges: [[0, 7]], tracks: [{
+        track: { type: "video", trackNumber: 5, codecId: "vp8", width: 64, height: 64 },
+        packets: [12, 13.5, 13].map((pts, position) => ({ pts, duration: 0.5,
+          keyframe: position === 0, ranges: [[position * 2, position * 2 + 1]] }))
+      }, {
+        track: { type: "audio", trackNumber: 6, codecId: "opus", channels: 2, samplingFrequency: 48000 },
+        packets: [{ pts: 12, duration: 0.5, keyframe: true, ranges: [[6, 7]] }]
+      }] } };
+    const selected = { ...output, spec: { video: { encode } } };
+    const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
+      readRanges: async () => available ? [Buffer.alloc(8)] : null, reviseBudget: async () => inputs.allow(100),
+      changed: () => {}, failed: (_output, error) => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
+    assert.equal(inputs.take(selected, 2, 2), null);
+    await setImmediate();
+    assert.ok(lines.some(line => line.includes("needs-bytes")));
+    assert.equal(lines.some(line => line.includes("; packet input ")), false, "no admission facts while its bytes are missing");
+    available = true;
+    inputs.bytesChanged();
+    await setImmediate();
+    const admitted = inputs.take(selected, 2, 2);
+    assert.equal(admitted?.kind, "result");
+    try {
+      const ready = lines.filter(line => line.includes("; packet input "));
+      assert.equal(ready.length, 1, "the admitted interval is logged exactly once");
+      assert.match(ready[0], /: ready #2\.\.#2,/);
+      const logged = JSON.parse(ready[0].split("; packet input ")[1]);
+      assert.deepEqual(logged, [{ fileIndex: 7, from: 12, to: 14,
+        ...(encode ? {} : { copiedVideo: [{ trackId: 5, count: 3, firstPts: 12, lastPts: 13 }] }) }]);
+    } finally {
+      admitted.release();
+    }
+  });
+}
+
+test("an admitted original file does not log packet input identities", async () => {
+  const { inputs, lines } = originalInputs();
+  await heldForThePieceBefore(inputs);
+  const admitted = inputs.take(picture, 187, 263, 187);
+  assert.equal(admitted?.kind, "result");
+  try {
+    assert.ok(lines.some(line => line.includes(": ready ")));
+    assert.equal(lines.some(line => line.includes("; packet input ")), false);
+  } finally {
+    admitted.release();
+  }
+});

@@ -279,8 +279,31 @@ export class PacketIndex {
     const startAt = from - (track.type === "audio" && mode === "transcode" ? track.prerollSeconds : 0);
     const needsIndex = { kind: "needs-index", trackId, from: startAt, to };
     const covered = track.complete || track.coveredThrough >= to;
-    // Only a copied picture can be refused before the interval is covered.
-    if (!covered && !(track.type === "video" && mode === "copy")) return { answer: needsIndex };
+    if (!covered) return { answer: needsIndex };
+    const videoCopy = track.type === "video" && mode === "copy";
+    let copyEnd = -1;
+    if (videoCopy) {
+      const syncAt = seconds => packets.firstAtTime(seconds, index => packets.keyframeAt(index));
+      const copyStart = syncAt(from);
+      copyEnd = syncAt(to);
+      const bounds = track.complete ? this.boundsOf(trackId) : null;
+      const reachesEnd = bounds && (endsWithSource || to >= bounds.end);
+      // A presentation-time filter cannot own copied pictures: one whose PTS
+      // is past the cut can precede its sync record in decode order (#604).
+      // Adjacent copies meet at the same exact record, not at a time-rounded
+      // position or at the first picture that presents inside the interval.
+      if (copyStart >= 0) {
+        if (copyEnd >= 0 && copyEnd <= copyStart) return copyCutRefusal({ from, to, endsWithSource, start: from, copyEnd, bounds, backwards: true });
+        const end = reachesEnd ? packets.length : copyEnd;
+        if (end > copyStart) return { answer: { kind: "result" }, first: copyStart, last: end - 1 };
+        // Coverage of [from, to) alone need not include the closing sync at
+        // to. A final piece without that sync needs the completed table.
+        if (!track.complete && copyEnd < 0 && (endsWithSource || track.coveredThrough === to)) return { answer: needsIndex };
+        return copyCutRefusal({ from, to, endsWithSource, start: from, copyEnd, bounds });
+      }
+      // Keep the existing empty-interval and missing-decode-start diagnoses
+      // when no exact starting sync exists. Neither can admit a copy.
+    }
     const selected = [];
     // Records in time order are searched: only one starting within the
     // longest duration before the interval can reach into it. Read in full,
@@ -300,7 +323,10 @@ export class PacketIndex {
       if (track.type === "subtitle") {
         return { answer: { kind: "result", trackId, ranges: [], packets: [], from, to, decodeFrom: from }, lasting: mode !== "copy" };
       }
-      return { answer: track.complete ? { kind: "terminal", reason: "track-has-no-packets-in-interval" } : needsIndex, examined: packets.length };
+      // Video copy already has coverage beyond its opening cut, so an
+      // absent opening cannot become present on a later append.
+      if (track.complete || videoCopy) return { answer: { kind: "terminal", reason: "track-has-no-packets-in-interval" } };
+      return { answer: needsIndex, examined: packets.length };
     }
     let first = selected[0];
     let last = selected[selected.length - 1];
@@ -311,19 +337,11 @@ export class PacketIndex {
     }
     if (track.type === "video") {
       while (first >= 0 && (!packets.keyframeAt(first) || packets.ptsAt(first) > from)) first--;
-      if (first < 0) return track.complete
+      if (first < 0) return track.complete || videoCopy
         ? { answer: { kind: "terminal", reason: "video-interval-has-no-decode-start" } }
-        : { answer: needsIndex, lasting: true };
-      let endsAtKeyframe = false;
-      if (mode === "copy") endsAtKeyframe = packets.someAtTime(to, index => packets.keyframeAt(index));
-      const reachesEnd = track.complete && (endsWithSource || to >= this.boundsOf(trackId).end);
-      if (mode === "copy" && (packets.ptsAt(first) !== from || (!endsAtKeyframe && !reachesEnd))) {
-        const bounds = track.complete ? this.boundsOf(trackId) : null;
-        return { answer: { kind: "terminal", reason: "video-copy-cut-is-not-a-keyframe",
-          message: `copy of ${from}..${to}${endsWithSource ? " (the last piece)" : ""} begins at the keyframe of ` +
-            `${packets.ptsAt(first)}, ${endsAtKeyframe ? "ends at a keyframe" : "ends at no keyframe"}; ` +
-            (bounds ? `the track ends at ${bounds.end}` : "the track is not indexed to its end yet") } };
-      }
+        : { answer: needsIndex, lasting: !videoCopy };
+      if (videoCopy) return copyCutRefusal({ from, to, endsWithSource, start: packets.ptsAt(first), copyEnd,
+        bounds: track.complete ? this.boundsOf(trackId) : null });
     }
     // A transcoder needs the first audio packet at or after the cut to flush
     // samples decoded from the packet before it. The output filter still trims
@@ -333,7 +351,6 @@ export class PacketIndex {
       const trailing = packets.firstAtOrAfter(to);
       if (trailing < packets.length) last = Math.max(last, trailing);
     }
-    if (!covered) return { answer: needsIndex };
     return { answer: { kind: "result" }, lasting: mode !== "copy", first, last: Math.min(last, packets.length - 1) };
   }
 
@@ -342,6 +359,13 @@ export class PacketIndex {
     if (!track) throw new Error(`Packet track ${id} is not declared.`);
     return track;
   }
+}
+
+function copyCutRefusal({ from, to, endsWithSource, start, copyEnd, bounds, backwards = false }) {
+  return { answer: { kind: "terminal", reason: "video-copy-cut-is-not-a-keyframe",
+    message: `copy of ${from}..${to}${endsWithSource ? " (the last piece)" : ""} begins at the keyframe of ` +
+      `${start}, ${backwards ? "ends at a keyframe earlier in decode order" : copyEnd >= 0 ? "ends at a keyframe" : "ends at no keyframe"}; ` +
+      (bounds ? `the track ends at ${bounds.end}` : "the track is not indexed to its end yet") } };
 }
 
 function validatePacket(packet) {

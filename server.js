@@ -120,7 +120,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {string}  ffmpegBin      - Path to the ffmpeg executable.
  * @property {string}  ffprobeBin     - Path to the ffprobe executable chosen at startup (`services/media/ffprobe-selection.js`).
  * @property {import("./services/transport/body-room.js").BodyRoom} bodyRoom - Says whether a request body, and the
- *   files of a torrent, are taken; the same object as the data channels ask.
+ *   values a torrent states, are taken; the same object as the data channels ask.
  * @property {number}  [memoryBytes]  - Per-torrent budget for pieces held in memory (undefined = store default).
  * @property {string}  [segmentFormat] - HLS output container: "fmp4" (default) or "mpegts".
  * @property {string}  [stateDir] - Where to keep what this host has measured about itself.

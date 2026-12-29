@@ -1,9 +1,9 @@
 /**
- * @file A request body, and the list of files a torrent has, are taken when the memory free at that moment holds what
+ * @file A request body, and what a torrent states, are taken when the memory free at that moment holds what
  * they need, less what the requests in progress were promised (torrent-tv/meta#588, OpenSpec changes
- * `body-by-free-memory` and `body-promised-when-whole`, spec `request-body-room`).
+ * `body-by-free-memory`, `body-promised-when-whole` and `torrent-room-by-values`, spec `request-body-room`).
  *
- * Only sizes are stated: no body is made. The free memory is a function of the check. No socket and no torrent.
+ * Only sizes are stated: no body is made. The free memory and the free heap are functions of the check. No socket and no torrent.
  */
 
 import assert from "node:assert/strict";
@@ -26,26 +26,32 @@ const BODIES = [
   [16_777_120, 912_101_832],
   [32_156_240, 1_263_336_280]
 ];
-/** The same for a number of files, less the need of the body. */
-const FILES = [
-  [5_686, 217_140_958],
-  [10_786, 380_736_485],
-  [30_000, 746_016_857],
-  [100_000, 1_195_959_361],
-  [300_000, 1_972_654_759]
+/** The same for a number of values, less the need of the body. */
+const VALUES = [
+  [2_355, 0],
+  [34_141, 217_140_958],
+  [64_741, 380_736_485],
+  [105_011, 560_755_702],
+  [180_011, 746_016_857],
+  [600_013, 2_209_600_012],
+  [2_000_013, 4_059_352_421]
 ];
 /** The need of the shortest judged body. */
 const SHORTEST_NEED = 39_550_403;
 
-/** A room over a free memory the check sets, the readings it made and what it logged. */
-async function roomWith(free) {
+/** A room over a free memory and a free heap the check sets, the readings it made and what it logged. */
+async function roomWith(free, heap = 2_100 * MiB) {
   const { BodyRoom } = await bodyRoomModule();
-  const seen = { free, readings: 0, lines: [] };
+  const seen = { free, heap, readings: 0, heapReadings: 0, lines: [] };
   const write = (level) => (line) => { seen.lines.push([level, line]); };
   const room = new BodyRoom({
     freeBytes: () => {
       seen.readings += 1;
       return seen.free;
+    },
+    heapBytes: () => {
+      seen.heapReadings += 1;
+      return seen.heap;
     },
     logger: { info: write("info"), warn: write("warn"), error: write("error") }
   });
@@ -61,12 +67,15 @@ function takes(room, bytes) {
 
 // The need.
 
-for (const [what, need, points] of [["a body", "bodyNeed", BODIES], ["a list of files", "filesNeed", FILES]]) {
-  test(`${what} of a measured size needs what was measured`, async () => {
-    const module = await bodyRoomModule();
-    assert.deepEqual(points.map(([size]) => [size, module[need](size)]), points);
-  });
-}
+test("a body of a measured size needs what was measured", async () => {
+  const { bodyNeed } = await bodyRoomModule();
+  assert.deepEqual(BODIES.map(([size]) => [size, bodyNeed(size)]), BODIES);
+});
+
+test("a number of values that was measured needs what was measured", async () => {
+  const { valuesNeed } = await bodyRoomModule();
+  assert.deepEqual(VALUES.map(([count]) => [count, valuesNeed(count)]), VALUES);
+});
 
 test("the need between two points is on their line, and outside them has the ratio of the nearest",
   async () => {
@@ -77,9 +86,15 @@ test("the need between two points is on their line, and outside them has the rat
   });
 
 test("a need that is no whole number of bytes is rounded up", async () => {
-  const { bodyNeed, filesNeed } = await bodyRoomModule();
-  // 262145 × 139587596 / 925204 = 39550402.3 and 1 × 217140958 / 5686 = 38188.7.
-  assert.deepEqual([bodyNeed(JUDGED_BYTES), filesNeed(1)], [SHORTEST_NEED, 38_189]);
+  const { bodyNeed } = await bodyRoomModule();
+  // 262145 × 139587596 / 925204 = 39550402.3.
+  assert.equal(bodyNeed(JUDGED_BYTES), SHORTEST_NEED);
+});
+
+test("a need of values between two points is rounded up", async () => {
+  const { valuesNeed } = await bodyRoomModule();
+  // 217140958 / (34141 - 2355) = 6831.3.
+  assert.equal(valuesNeed(2_356), 6_832);
 });
 
 // Taken or refused.
@@ -249,50 +264,98 @@ test("a body no longer than one message arrives and is taken without a reading o
     assert.equal(room.expect(JUDGED_BYTES, "one byte longer"), null);
   });
 
-// The files of a torrent.
+// The values of a torrent.
 
-test("a torrent that needs no more than a body of one message is taken with nothing free, without a reading or a line", async () => {
-    const { room, seen } = await roomWith(0);
-    room.takeFiles(300, 30_000)();
-    room.takeFiles(0, MESSAGE_BYTES)();
-    assert.deepEqual([seen.readings, seen.lines], [0, []]);
-    // 996 files in 10037 bytes need exactly what a body of one message needs, 39550252 bytes.
-    room.takeFiles(996, 10_037)();
-    assert.deepEqual([seen.readings, seen.lines], [0, []]);
-    // The need of the body and that of the files count together: 300 files need 11 MiB, 262144 bytes need 38.
-    assert.equal(room.takeFiles(300, MESSAGE_BYTES), null);
+/** What a torrent states: its values, and nothing that is not in proportion to them. */
+const of = (values, { numberKeys = 0, nameBytes = 0 } = {}) => ({ values, numberKeys, nameBytes });
+
+test("a torrent of no more than 2355 values is taken with nothing free, without a reading or a line", async () => {
+    const { room, seen } = await roomWith(0, 0);
+    for (const bytes of [0, MESSAGE_BYTES, JUDGED_BYTES]) room.takeValues(of(2_355), bytes)();
+    assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
+    assert.equal(room.takeValues(of(2_356), MESSAGE_BYTES), null, "its need counts with that of the body");
   });
 
-test("a torrent that lists no files is taken without a reading or a line, with nothing free or all of it promised", async () => {
-    const { room, seen } = await roomWith(0);
-    room.takeFiles(0, JUDGED_BYTES)();
-    assert.deepEqual([seen.readings, seen.lines], [0, []]);
-    assert.equal(room.takeFiles(1, JUDGED_BYTES), null, "one file is judged");
-    seen.free = SHORTEST_NEED;
-    assert.notEqual(room.take(JUDGED_BYTES, "all of it"), null);
-    seen.free = 0;
-    const before = [seen.readings, seen.lines.length];
-    room.takeFiles(0, JUDGED_BYTES)();
-    assert.deepEqual([seen.readings, seen.lines.length], before);
+test("a torrent whose body and values need no more than a body of one message is taken without a reading or a line", async () => {
+    const { room, seen } = await roomWith(0, 0);
+    // In a body of no bytes 8144 values need 39546 thousand bytes, and a body of one message 39550 thousand.
+    room.takeValues(of(8_144), 0)();
+    assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
+    assert.equal(room.takeValues(of(8_145), 0), null, "one value more is judged");
   });
 
-test("10786 files are taken with 364 MiB free and refused with 363", async () => {
-  const { room, seen } = await roomWith(364 * MiB);
-  room.takeFiles(10_786, 713_820)();
-  seen.free = 363 * MiB;
-  assert.equal(room.takeFiles(10_786, 713_820), null);
+test("a torrent whose body and values need exactly a body of one message is taken, and one byte longer is judged",
+  async () => {
+    const { room, seen } = await roomWith(0, 0);
+    // 3753 values need 9552023 bytes and a body of 198844 bytes 29998229: together 39550252, a body of one message.
+    room.takeValues(of(3_753), 198_844)();
+    assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
+    assert.equal(room.takeValues(of(3_753), 198_845), null);
+  });
+
+test("a torrent of few values is taken beside a promise of all the free memory", async () => {
+  const { room, seen } = await roomWith(SHORTEST_NEED);
+  assert.notEqual(room.take(JUDGED_BYTES, "all of it"), null);
+  seen.free = 0;
+  const before = [seen.readings, seen.lines.length];
+  room.takeValues(of(2_355), JUDGED_BYTES)();
+  assert.deepEqual([seen.readings, seen.lines.length], before);
 });
 
-test("the files count beside the promise of their body, and a body beside that of files", async () => {
-  const [files, need] = FILES[1];
-  const { room, seen } = await roomWith(SHORTEST_NEED + need);
-  room.take(JUDGED_BYTES, "the body");
-  const giveBack = room.takeFiles(files, JUDGED_BYTES);
-  assert.notEqual(giveBack, null);
-  assert.equal(room.take(JUDGED_BYTES, "another body"), null);
-  giveBack();
-  seen.free -= 1;
-  assert.equal(room.takeFiles(files, JUDGED_BYTES), null);
+test("64741 values are taken with 364 MiB free and refused with 363", async () => {
+  const { room, seen } = await roomWith(364 * MiB);
+  room.takeValues(of(64_741), 713_820)();
+  seen.free = 363 * MiB;
+  assert.equal(room.takeValues(of(64_741), 713_820), null);
+});
+
+test("the values count beside the promise of their body, and a body beside that of values",
+  async () => {
+    const [count, need] = VALUES[2];
+    const { room, seen } = await roomWith(SHORTEST_NEED + need);
+    room.take(JUDGED_BYTES, "the body");
+    const giveBack = room.takeValues(of(count), JUDGED_BYTES);
+    assert.notEqual(giveBack, null);
+    assert.equal(room.take(JUDGED_BYTES, "another body"), null);
+    giveBack();
+    seen.free -= 1;
+    assert.equal(room.takeValues(of(count), JUDGED_BYTES), null);
+  });
+
+// The heap.
+
+/** 1 000 000 values need this much of the heap, 594 bytes each. */
+const MILLION_HEAP = 594_000_000;
+
+test("with 64 GiB free 1000000 values are taken with 594000000 bytes of heap and refused with one less", async () => {
+    const { room, seen } = await roomWith(64 * GiB, MILLION_HEAP);
+    room.takeValues(of(1_000_000), 0)();
+    seen.heap -= 1;
+    assert.equal(room.takeValues(of(1_000_000), 0), null, "the heap is read anew for each torrent");
+    assert.match(seen.lines.at(-1)[1], /; 567 of 566 MiB of heap: refused$/);
+  });
+
+test("the heap promised to values counts against the next ones, until it is given back once",
+  async () => {
+    const { room } = await roomWith(64 * GiB, 2 * MILLION_HEAP);
+    const first = room.takeValues(of(1_000_000), 0);
+    assert.notEqual(room.takeValues(of(1_000_000), 0), null);
+    assert.equal(room.takeValues(of(1_000_000), 0), null);
+    first();
+    first();
+    assert.notEqual(room.takeValues(of(1_000_000), 0), null);
+    assert.equal(room.takeValues(of(1_000_000), 0), null);
+  });
+
+test("the promise of a body takes nothing of the heap", async () => {
+  const { room } = await roomWith(64 * GiB, MILLION_HEAP);
+  assert.notEqual(room.take(BODIES.at(-1)[0], "a body"), null);
+  assert.notEqual(room.takeValues(of(1_000_000), 0), null);
+});
+
+test("a body is not compared with the heap", async () => {
+  const { room } = await roomWith(64 * GiB, 0);
+  assert.equal(takes(room, BODIES.at(-1)[0]), true);
 });
 
 // The log.
@@ -338,15 +401,120 @@ test("what is promised is added up and then rounded up", async () => {
     [["0", "0"], ["134", "1"], ["267", "2"]]);
 });
 
-test("the files of a torrent have the same lines, with the length of its text and how many are listed", async () => {
-  const { room, seen } = await roomWith(300 * MiB);
-  assert.equal(room.takeFiles(10_786, 713_820), null);
-  seen.free = 400 * MiB;
-  room.takeFiles(10_786, 713_820)();
-  const listed = "[body] files of a torrent of 697 KiB: 10786 listed, needs 364 MiB;";
-  assert.deepEqual(seen.lines, [
-    ["warn", `${listed} 300 MiB free, 0 MiB promised to 0 other(s): refused`],
-    ["info", `${listed} 400 MiB free, 0 MiB promised to 0 other(s): taken`],
-    ["info", "[body] files of a torrent of 697 KiB: ended, 400 MiB free when taken, 400 MiB now"]
-  ]);
+test("the values of a torrent have a line with the length of its text, how many are stated and the heap", async () => {
+    const { room, seen } = await roomWith(300 * MiB);
+    assert.equal(room.takeValues(of(64_741), 713_820), null);
+    seen.free = 400 * MiB;
+    room.takeValues(of(64_741), 713_820)();
+    const stated = "[body] values of a torrent of 697 KiB: 64741 stated, needs 364 MiB;";
+    assert.deepEqual(seen.lines, [
+      ["warn", `${stated} 300 MiB free, 0 MiB promised to 0 other(s); 37 of 2100 MiB of heap: refused`],
+      ["info", `${stated} 400 MiB free, 0 MiB promised to 0 other(s); 37 of 2100 MiB of heap: taken`],
+      ["info", "[body] values of a torrent of 697 KiB: ended, 400 MiB free when taken, 400 MiB now"]
+    ]);
+  });
+
+test("the length of a torrent's text in a line is rounded to the nearest KiB", async () => {
+  const { room, seen } = await roomWith(0);
+  // 714700 bytes are 697.95 KiB.
+  assert.equal(room.takeValues(of(64_741), 714_700), null);
+  assert.match(seen.lines.at(-1)[1], /^\[body\] values of a torrent of 698 KiB: /);
 });
+
+test("the heap a line names is what is free of it less what is promised", async () => {
+  const { room, seen } = await roomWith(800 * MiB);
+  room.takeValues(of(64_741), 713_820);
+  room.takeValues(of(64_741), 713_820);
+  assert.match(seen.lines.at(-1)[1],
+    /, 364 MiB promised to 1 other\(s\); 37 of 2063 MiB of heap: taken$/);
+});
+
+// Names and keys that are numbers.
+
+/** `nameBytes` that are in the need of a body already, and 10000001 more. */
+const NAMES = 3_330 + 10_000_001;
+/** The heap of 2355 values, 594 bytes each; their need is 0. */
+const FEW_HEAP = 1_398_870;
+/*
+ * What is judged, its need and its heap: 16.04 and 2.16 bytes for a byte of names past 3330, 103984 and 18314 for a
+ * key that is a number, each sum rounded up.
+ */
+const BESIDE_VALUES = [
+  ["names", of(2_355, { nameBytes: NAMES }), 160_400_017, FEW_HEAP + 21_600_003],
+  ["keys that are numbers", of(2_355, { numberKeys: 1_000 }), 103_984_000, FEW_HEAP + 18_314_000],
+  ["names and keys that are numbers", of(2_355, { numberKeys: 1_000, nameBytes: NAMES }), 264_384_017,
+    FEW_HEAP + 39_914_003]
+];
+
+for (const [what, stated, need, heap] of BESIDE_VALUES) {
+  test(`${what} are taken with exactly their need and heap, and refused with one byte less of either`,
+    async () => {
+      const { room, seen } = await roomWith(need, heap);
+      room.takeValues(stated, 0)();
+      seen.free = need - 1;
+      assert.equal(room.takeValues(stated, 0), null, "one byte of memory less");
+      seen.free = need;
+      seen.heap = heap - 1;
+      assert.equal(room.takeValues(stated, 0), null, "one byte of heap less");
+    });
+
+  test(`the promise of ${what} holds their need and their heap`, async () => {
+    for (const [free, left] of [[2 * need - 1, 2 * heap], [2 * need, 2 * heap - 1]]) {
+      const { room } = await roomWith(free, left);
+      const giveBack = room.takeValues(stated, 0);
+      assert.notEqual(giveBack, null);
+      assert.equal(room.takeValues(stated, 0), null);
+      giveBack();
+      assert.notEqual(room.takeValues(stated, 0), null);
+    }
+  });
+}
+
+test("the first 3330 bytes of names add nothing to the need or the heap, and fewer take nothing off",
+  async () => {
+    const [count, need] = VALUES[2];
+    const heap = count * 594;
+    const { room, seen } = await roomWith(need, heap);
+    for (const nameBytes of [0, 3_330]) room.takeValues(of(count, { nameBytes }), 0)();
+    assert.equal(room.takeValues(of(count, { nameBytes: 3_331 }), 0), null);
+    seen.free = need - 1;
+    assert.equal(room.takeValues(of(count), 0), null);
+    seen.free = need;
+    seen.heap = heap - 1;
+    assert.equal(room.takeValues(of(count), 0), null);
+  });
+
+test("names of 3330 bytes beside 2355 values are taken with nothing free, without a reading or a line",
+  async () => {
+    const { room, seen } = await roomWith(0, 0);
+    room.takeValues(of(2_355, { nameBytes: 3_330 }), JUDGED_BYTES)();
+    assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
+    assert.equal(room.takeValues(of(2_355, { nameBytes: 3_331 }), JUDGED_BYTES), null);
+  });
+
+test("names and keys that are numbers count towards the need of a body of one message",
+  async () => {
+    // A body of one message needs 39550252 bytes: 380 such keys need 39513920, 381 need 39617904.
+    const { room, seen } = await roomWith(0, 0);
+    room.takeValues(of(2_355, { numberKeys: 380 }), 0)();
+    room.takeValues(of(2_355, { nameBytes: 3_330 + 2_000_000 }), 0)();
+    assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
+    assert.equal(room.takeValues(of(2_355, { numberKeys: 381 }), 0), null);
+    assert.equal(room.takeValues(of(2_355, { nameBytes: 3_330 + 3_000_000 }), 0), null);
+  });
+
+for (const [what, stated, said, need, heap] of [
+  ["keys that are numbers and names", { numberKeys: 1_000, nameBytes: 10 * MiB + 1 },
+    ", 1000 of them keys that are numbers, names copied to 11 MiB", 623, 76],
+  ["keys that are numbers", { numberKeys: 1_000, nameBytes: 3_330 }, ", 1000 of them keys that are numbers", 463, 55],
+  ["names", { nameBytes: 10 * MiB + 1 }, ", names copied to 11 MiB", 524, 59],
+  ["neither", { nameBytes: 3_330 }, "", 364, 37]
+]) {
+  test(`the line of values with ${what} names what adds to the need, with the need and the heap of all of it`,
+    async () => {
+      const { room, seen } = await roomWith(300 * MiB);
+      assert.equal(room.takeValues(of(64_741, stated), 713_820), null);
+      assert.deepEqual(seen.lines, [["warn", `[body] values of a torrent of 697 KiB: 64741 stated${said}, ` +
+        `needs ${need} MiB; 300 MiB free, 0 MiB promised to 0 other(s); ${heap} of 2100 MiB of heap: refused`]]);
+    });
+}

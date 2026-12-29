@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.112.2
+
+### Patch Changes
+
+- The proxy judges the memory of a torrent file by everything in it, not only by its number of files.
+
 ## 2.112.1
 
 ### Patch Changes

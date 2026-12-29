@@ -265,8 +265,8 @@ connection whose ping got none; a viewer's `link.tunnel-unseen` message on a dat
 that ping early and replaces nothing itself), WebRTC
 (`webrtc-manager.js`, one UDP port multiplexed for all sessions),
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
-server through `loopback-forward.js`), `body-room.js` (whether the free memory holds a request's body, or the lists of
-the files a torrent has; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is
+server through `loopback-forward.js`), `body-room.js` (whether the free memory holds a request's body, or what a
+torrent states, the latter also against the room left in the heap; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is
 asked for while it arrives and promised its memory when it is whole), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
 `packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
@@ -300,7 +300,8 @@ with another version of them.
   `utils/stated-magnet.js` — a magnet link reduced to the parameters the proxy
   uses, asked where a source key is derived (`utils/torrent-source-key.js`) and
   where a torrent is added (`torrent/torrent-pool.js`).
-  `utils/listed-files.js` — how many files a `.torrent` lists, counted without parsing it (`utils/torrent-source-key.js`).
+  `utils/bencoded-values.js` — how many values and keys that are numbers a `.torrent` states, and the bytes of the
+  names copied into its files, read without parsing it (`utils/torrent-source-key.js`).
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`

@@ -1,11 +1,13 @@
 /**
  * @file One `BodyRoom` judges the bodies of both ways in, and no fixed size does (torrent-tv/meta#588, OpenSpec change
- * `body-by-free-memory`, sections 2 to 5 of its design). The sources are read as text: nothing is started.
+ * `body-by-free-memory`, sections 2 to 5 of its design, and `torrent-room-by-values`). The sources are read as text:
+ * nothing is started.
  */
 
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
+import v8 from "node:v8";
 
 import { codeOf, jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 
@@ -34,6 +36,17 @@ test("the entry point makes one room over the free memory and hands it to the se
     const others = [...jsFilesUnder("services"), ...jsFilesUnder("routes"), ...jsFilesUnder("store")].map(sourceOf);
     assert.equal([server, ...others].some((source) => codeOf(source).includes("new BodyRoom(")), false);
   });
+
+test("the room is handed the free heap of the process", () => {
+  assert.match(argumentsOf(entry, "new BodyRoom"), /\bheapBytes: freeHeapBytes\b/);
+  assert.match(entry, /import \{[^}]*\bfreeHeapBytes\b[^}]*\} from "\.\.\/services\/storage\/machine-memory\.js"/);
+});
+
+test("the free heap is above nothing and below the limit of the heap", async () => {
+  const { freeHeapBytes } = await import("../../services/storage/machine-memory.js");
+  const free = freeHeapBytes();
+  assert.ok(free > 0 && free < v8.getHeapStatistics().heap_size_limit, String(free));
+});
 
 test("the server hands the room to the registry of sources and to the hook of direct requests, after CORS", () => {
     assert.match(argumentsOf(server, "createSourceRegistry"), /\{\s*bodyRoom\s*\}/);

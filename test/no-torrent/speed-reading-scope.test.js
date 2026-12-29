@@ -33,7 +33,7 @@ const PIECES = 264;
 const TIMES = Array.from({ length: PIECES + 1 }, (_, index) => index * 4);
 const HEADER = [5000, 5009];
 const stretchOf = (from, to) => ({ kind: "result", sources: [{ sourceKey: "source-1", fileIndex: 0, timeShiftSeconds: 0,
-  input: { original: true, from: TIMES[from], fileLength: 6000, ranges: [[from * 10, to * 10 + 9], HEADER],
+  input: { original: true, demuxer: "matroska", from: TIMES[from], fileLength: 6000, ranges: [[from * 10, to * 10 + 9], HEADER],
     selections: [{ track: { type: "video" }, index: 0 }] } }] });
 
 const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) await setImmediate(); };

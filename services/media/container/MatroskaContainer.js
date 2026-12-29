@@ -918,7 +918,7 @@ export class MatroskaContainer extends Container {
     const intervalRanges = [[points[first].at, paddedEnd(mediaEnd)]];
     const ranges = [...commonRanges, ...intervalRanges];
     return { kind: "result", from: interval.from, to: interval.to, ranges: unionInclusive(ranges), commonRanges, intervalRanges, fileLength: this.fileSize,
-      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS };
+      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS, demuxer: "matroska" };
   }
 
   /**

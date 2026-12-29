@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.26
+
+### Patch Changes
+
+- A film or soundtrack file is now read only when its contents are a known picture or sound format, and any other one is refused as a file that cannot be read.
+
 ## 2.111.25
 
 ### Patch Changes

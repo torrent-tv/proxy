@@ -290,7 +290,7 @@ export class AviContainer extends Container {
       streams: requested.map(track => track.trackNumber) }).map(padded);
     const ranges = [...commonRanges, ...intervalRanges];
     return { kind: "result", from: interval.from, to: interval.to, ranges: unionInclusive(ranges), commonRanges, intervalRanges, fileLength: this.fileSize,
-      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS };
+      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS, demuxer: "avi" };
   }
 
   packetIndexBytes() { return (this.#packets ?? this.#scan?.index)?.allocatedBytes() ?? 0; }

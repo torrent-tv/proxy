@@ -131,7 +131,7 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
   const pieces = 20;
   const times = Array.from({ length: pieces + 1 }, (_, index) => index * pieceSeconds);
   const stretchOf = (from, to) => ({ kind: "result", sources: [{ sourceKey: "source-1", fileIndex: 0, timeShiftSeconds: 0,
-    input: { original: true, from: times[from], fileLength: 6000, ranges: [[from * 10, to * 10 + 9], HEADER],
+    input: { original: true, demuxer: "matroska", from: times[from], fileLength: 6000, ranges: [[from * 10, to * 10 + 9], HEADER],
       selections: [{ track: { type: "video" }, index: 0 }] } }] });
   // Stretches are sized from a copy rate and an open (`RunCosts`): one byte
   // per millisecond and an open of 100 s, so a run is given as many pieces as

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.112.1
+
+### Patch Changes
+
+- Opening another film in the same page now shows its own progress, not that of the film you watched before.
+
 ## 2.112.0
 
 ### Minor Changes

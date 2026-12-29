@@ -380,6 +380,8 @@ export class Viewers {
       return false;
     }
     viewer.outputs.delete(output.id);
+    // An output they are no longer on is not the one on their screen.
+    if (viewer.activeVariantId === output.id) viewer.activeVariantId = null;
     if (viewer.outputs.size === 0 && !viewer.source) {
       // Watching nothing at all: this is a statement that they are gone, and
       // not merely that this one output is no longer theirs.

@@ -61,6 +61,7 @@ const MIB = 1024 * 1024;
 // In a line the need and what is promised are rounded up and the free memory down, so a verdict is never contradicted.
 const needMib = (bytes) => Math.ceil(bytes / MIB);
 const freeMib = (bytes) => Math.floor(bytes / MIB);
+const statedKib = (bytes) => `${Math.round(bytes / KIB)} KiB stated`;
 
 export class BodyRoom {
   /** How long a body may take to arrive, for the HTTP server's own check. */
@@ -88,7 +89,36 @@ export class BodyRoom {
    */
   take(bodyBytes, what) {
     if (bodyBytes <= MAX_DC_MESSAGE_BYTES) return () => {};
-    return this.#promise(bodyNeed(bodyBytes), what, `${Math.round(bodyBytes / KIB)} KiB stated`);
+    return this.#promise(bodyNeed(bodyBytes), what, statedKib(bodyBytes));
+  }
+
+  /**
+   * A body that is on its way. Nothing is promised for it until it is whole; what has arrived is already missing from
+   * the free memory. The question is asked again each time as many bytes have arrived as one message may have: what is
+   * never judged needs no question of its own.
+   *
+   * @param {number} bodyBytes - The stated length.
+   * @param {string} what - Who asks, for the log, already escaped.
+   * @returns {{ add: (bytes: number) => boolean, whole: () => (() => void) | null } | null} null when there is no
+   *   room. `add` is told of arrived bytes and is false when there is no room any more; `whole` is `take`.
+   */
+  expect(bodyBytes, what) {
+    const whole = () => this.take(bodyBytes, what);
+    if (bodyBytes <= MAX_DC_MESSAGE_BYTES) return { add: () => true, whole };
+    const need = bodyNeed(bodyBytes);
+    const stated = statedKib(bodyBytes);
+    if (!this.#judge(need, what, stated)) return null;
+    let here = 0;
+    let hereWhenAsked = 0;
+    return {
+      add: (bytes) => {
+        here += bytes;
+        if (here - hereWhenAsked < MAX_DC_MESSAGE_BYTES) return true;
+        hereWhenAsked = here;
+        return this.#judge(need, what, `${stated}, ${Math.round(here / KIB)} KiB here`) !== null;
+      },
+      whole
+    };
   }
 
   /**
@@ -107,12 +137,14 @@ export class BodyRoom {
   }
 
   /**
+   * Whether the free memory holds `need` beside what is promised. A refusal is logged here.
+   *
    * @param {number} need
    * @param {string} what
    * @param {string} stated - What the need was read from, for the log.
-   * @returns {(() => void) | null}
+   * @returns {{ free: number, line: string } | null} The reading and its line without a verdict; null when refused.
    */
-  #promise(need, what, stated) {
+  #judge(need, what, stated) {
     const free = this.#freeBytes();
     let promised = 0;
     for (const other of this.#promises) promised += other.need;
@@ -122,6 +154,19 @@ export class BodyRoom {
       this.#logger.warn(`${line}: refused`);
       return null;
     }
+    return { free, line };
+  }
+
+  /**
+   * @param {number} need
+   * @param {string} what
+   * @param {string} stated - As for `#judge`.
+   * @returns {(() => void) | null}
+   */
+  #promise(need, what, stated) {
+    const judged = this.#judge(need, what, stated);
+    if (!judged) return null;
+    const { free, line } = judged;
     const kept = { need };
     this.#promises.add(kept);
     this.#logger.info(`${line}: taken`);

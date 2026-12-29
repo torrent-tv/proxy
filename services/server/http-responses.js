@@ -21,9 +21,10 @@ export function replyOutputUnavailable(reply, details) {
 }
 
 /**
- * The answer given when this machine cannot take the output asked for: nothing
- * it has shown it can encode fits, or it has no place for one more encoder.
- * The page answers it by asking the rest of the pool before anything plays.
+ * The answer given when this machine cannot take the output asked for (nothing
+ * it has shown it can encode fits, or it has no place for one more encoder), or
+ * has no memory for a request body or for what a torrent states. The page
+ * answers it by asking the rest of the pool in each case.
  *
  * @param {import("fastify").FastifyReply} reply
  * @param {{ reason: string, figures?: object | null }} details

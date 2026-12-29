@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.18
+
+### Patch Changes
+
+- Fixed a playback error when opening MP4 files with a delay before the first video frame.
+
 ## 2.111.17
 
 ### Patch Changes

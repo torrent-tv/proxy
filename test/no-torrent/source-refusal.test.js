@@ -1,6 +1,7 @@
 /**
- * @file `POST /api/sources` answers a torrent that disagrees with its own hashes as one that cannot be read, says so
- * in the log and registers nothing (torrent-tv/meta#588). No torrent is made: the route ends at the registry.
+ * @file `POST /api/sources` answers a torrent that disagrees with its own hashes, and a magnet whose `xt` gives no
+ * infohash, as one that cannot be read, says so in the log and registers nothing (torrent-tv/meta#588). No torrent is
+ * made: the route ends at the registry.
  */
 
 import assert from "node:assert/strict";
@@ -72,4 +73,34 @@ test("a torrent that agrees with its hashes is registered, and no refusal is log
   assert.equal(answer.json().sourceKey, `torrent:${AGREES.infoHash}`);
   assert.equal(registry.get(`torrent:${AGREES.infoHash}`)?.source, AGREES.source);
   assert.deepEqual(lines, []);
+});
+
+const HASH = "0123456789abcdef0123456789abcdef01234567";
+const UNREAD = "Could not read an infohash from this magnet";
+
+for (const [name, source, key, message, options] of [
+  ["an infohash only under another name", `magnet:?infoHash=${HASH}`, HASH, `${UNREAD}: Invalid torrent identifier`,
+    {}],
+  ["40 characters in xt that are not hexadecimal", `magnet:?xt=urn:btih:${"!".repeat(40)}`, "!".repeat(40),
+    `${UNREAD}: Invalid torrent identifier`, {}],
+  ["a used parameter that cannot be decoded", `magnet:?xt=urn:btih:${HASH}&dn=%zz`, HASH, `${UNREAD}: URI malformed`, {}],
+  ["half of a surrogate pair in a used parameter", `magnet:?xt=urn:btih:${HASH}&dn=\ud800`, HASH,
+    `${UNREAD}: URI malformed`, {}]
+]) {
+  test(`a magnet with ${name} is answered that no infohash could be read, and is not registered`, { ...options },
+    async (t) => {
+      const { post, registry } = door(t);
+      const answer = await post(source, "magnet");
+      assert.equal(answer.statusCode, 500);
+      assert.equal(answer.json().message, message);
+      assert.equal(registry.get(`torrent:${key}`), null);
+    });
+}
+
+test("a magnet is registered as it was written", async (t) => {
+  const { post, registry } = door(t);
+  const source = `magnet:?xt=urn:btih:${HASH}&xl=100&dn=Film`;
+  const answer = await post(source, "magnet");
+  assert.equal(answer.statusCode, 200);
+  assert.equal(registry.get(`torrent:${HASH}`)?.source, source);
 });

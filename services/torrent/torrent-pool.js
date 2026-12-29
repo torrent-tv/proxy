@@ -27,6 +27,7 @@ import { applyDownloadRate } from "./download/throttle.js";
 import { withdrawClaim } from "./download/withdraw-claim.js";
 import { deadlineOfMapZone, levelOfMapZone, priorityOfMapZone } from "./map-zones.js";
 import { deriveSourceKey } from "../../utils/torrent-source-key.js";
+import { statedMagnet } from "../../utils/stated-magnet.js";
 import { noteTorrentDestroyed } from "./destroyed-torrents.js";
 import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
@@ -924,12 +925,14 @@ export function duplicateAddDecision({ existingIsReady, incomingHasMetadata }) {
 /** What WebTorrent 2.8.5 ends an add with when it already has that infohash (`index.js`, `onInfoHash`). */
 const DUPLICATE_ADD = /duplicate torrent ([0-9a-f]{40})/i;
 
+/** What a torrent is added from, and for a link how many of its parameters were kept and left out. */
 function decodeTorrentSource(sourceType, source) {
   if (sourceType === "magnet") {
-    return source;
+    const { link, kept, leftOut } = statedMagnet(source);
+    return { torrentId: link, kept, leftOut };
   }
   if (sourceType === "torrent") {
-    return Buffer.from(source, "base64");
+    return { torrentId: Buffer.from(source, "base64"), kept: 0, leftOut: 0 };
   }
   throw new Error("Unsupported sourceType. Expected magnet or torrent.");
 }
@@ -1055,17 +1058,6 @@ export function residenceOf(torrent, file) {
  * File-level piece selection is tracked through a reference-count map so
  * that only files with at least one active stream cause downloading.
  */
-/**
- * Whether what we are about to add is a magnet — a name for content, with no
- * file list in it — rather than a .torrent, which carries one.
- *
- * @param {string | Buffer} torrentId
- * @returns {boolean}
- */
-function isMagnetSource(torrentId) {
-  return typeof torrentId === "string" && /^magnet:\?/i.test(torrentId.trim());
-}
-
 /**
  * Split a `host` or `host:port` bootstrap entry.
  *
@@ -2190,7 +2182,13 @@ export class TorrentPool {
       return inFlight;
     }
 
-    const torrentId = decodeTorrentSource(sourceType, source);
+    const { torrentId, kept, leftOut } = decodeTorrentSource(sourceType, source);
+    // Counts, not names: the names are the link's own text. A link that got this
+    // far names `xt`, so only a bare infohash or a `.torrent` has none kept.
+    if (kept > 0) {
+      const infoHash = key.slice("torrent:".length);
+      logger.info(`torrent-pool: [${infoHash.slice(0, 8)}] link: ${kept} parameter(s) kept, ${leftOut} left out`);
+    }
 
     const promise = new Promise((resolve, reject) => {
       const onError = (error) => {
@@ -2210,7 +2208,7 @@ export class TorrentPool {
           // 2026-08-15 in a browser, "File index was not found in torrent", and
           // no reload could ever fix it because the poisoned entry outlives
           // every attempt. The one that knows the files wins.
-          if (existing && !existing.ready && !isMagnetSource(torrentId)) {
+          if (existing && !existing.ready && Buffer.isBuffer(torrentId)) {
             logger.info(
               `torrent-pool: replacing ${dupMatch[1].slice(0, 8)} — it was added from a magnet that never ` +
               "found peers, and this source carries the metadata it lacks"

@@ -276,6 +276,9 @@ with another version of them.
   `utils/stated-pieces.js` — whether a torrent's lengths and piece hashes agree,
   asked of `.torrent` bytes (`utils/torrent-source-key.js`) and of a magnet's
   metadata (`WebTorrentTailRepeatAdapter`).
+  `utils/stated-magnet.js` — a magnet link reduced to the parameters the proxy
+  uses, asked where a source key is derived (`utils/torrent-source-key.js`) and
+  where a torrent is added (`torrent/torrent-pool.js`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

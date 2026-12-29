@@ -508,6 +508,10 @@ declared index among the file's subtitles.
 - `subtitle cues read <file>:<track>: packets=<n> bytes=<n> in <ms>ms`: written by `SubtitleOrchestrator` for each read
   that decoded at least one packet and was not stopped by missing bytes. These are the readings the finish is priced
   with.
+- `subtitle window <file>:<track> viewer=<id>: <from>-<to> s, the viewer's piece ends at <s> s`: written by
+  `PreparationReads` at the packet read of a window that reaches past two segments because the viewer's piece is long
+  (torrent-tv/meta#588). The times are seconds of film, without the file's own start. While the film plays, consecutive
+  windows of one viewer overlap; a gap between two is film whose lines were not read.
 
 The `C3` wait event of the proxy carries `finishSeconds` and `unknown` beside `ready`.
 

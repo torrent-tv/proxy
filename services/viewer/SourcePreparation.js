@@ -1,5 +1,5 @@
 /**
- * How many segments ahead of the viewer a chosen embedded subtitle is read.
+ * How many segments ahead of the viewer a chosen embedded subtitle is read at least.
  *
  * A reading window is taken again only when the viewer is planned again, which
  * is when their report says they entered the next segment, and it starts where
@@ -9,7 +9,8 @@
  * cue just past a window was read only once the viewer had reached it (field
  * 2026-10-22, Drifters 07: 1 of 27 cues missing, 7 late by 0.2-1.6 s,
  * torrent-tv/meta#7). Two segments let each window reach past the start of the
- * next while the viewer is planned at least once a segment.
+ * next where a piece is a segment long. A longer piece is left later, so there
+ * the window reaches a segment past the end of the piece (torrent-tv/meta#588).
  */
 const SUBTITLE_SEGMENTS_AHEAD = 2;
 
@@ -19,11 +20,14 @@ const SUBTITLE_SEGMENTS_AHEAD = 2;
  * @param {string | undefined} role
  * @param {number} from - Seconds on the file's own clock.
  * @param {number} segmentDurationSec
+ * @param {number | null} [pieceEnd] - Where the piece the viewer of an embedded
+ *   subtitle is in ends, on the same clock; null when nothing says it.
  * @returns {{ from: number, to: number }}
  */
-export function preparationInterval(role, from, segmentDurationSec) {
-  const segments = role === "subtitle-embedded" ? SUBTITLE_SEGMENTS_AHEAD : 1;
-  return { from, to: from + segments * segmentDurationSec };
+export function preparationInterval(role, from, segmentDurationSec, pieceEnd = null) {
+  if (role !== "subtitle-embedded") return { from, to: from + segmentDurationSec };
+  const to = from + SUBTITLE_SEGMENTS_AHEAD * segmentDurationSec;
+  return { from, to: pieceEnd === null ? to : Math.max(to, pieceEnd + segmentDurationSec) };
 }
 
 /** The reads of a chosen embedded subtitle, in the order they are made. */
@@ -46,6 +50,8 @@ export class SourcePreparation {
   #sourceRestNeededFor;
   #readyChanged;
   #playbackAppliedFor;
+  #segmentSeconds;
+  #pieceEndFor;
   #work = new Map();
   /** The same works by source and file, for the questions about one file; `#keep` and `#drop` hold it in step. */
   #byFile = new Map();
@@ -60,9 +66,14 @@ export class SourcePreparation {
   #pending = null;
   #candidateAbort = new AbortController();
 
+  /**
+   * @param {object} ports - Those of a chosen embedded subtitle have no default:
+   *   `segmentSeconds`, and `pieceEndFor(viewer, fileIndex, seconds)`, the end of
+   *   the piece of that file the viewer is in, null without one.
+   */
   constructor({ viewers, candidatesFor, relatedFilesFor = () => [], priorityFor = (_viewer, priority) => priority,
     inputReady = async () => false, readyChanged = () => {}, playbackAppliedFor = () => true,
-    sourceRestNeededFor = () => true, inspect, withdraw, reprice = () => {}, failed }) {
+    sourceRestNeededFor = () => true, segmentSeconds, pieceEndFor, inspect, withdraw, reprice = () => {}, failed }) {
     this.#viewers = viewers;
     this.#candidates = candidatesFor;
     this.#related = relatedFilesFor;
@@ -75,6 +86,8 @@ export class SourcePreparation {
     this.#sourceRestNeededFor = sourceRestNeededFor;
     this.#readyChanged = readyChanged;
     this.#playbackAppliedFor = playbackAppliedFor;
+    this.#segmentSeconds = segmentSeconds;
+    this.#pieceEndFor = pieceEndFor;
   }
 
   refresh() {
@@ -102,7 +115,7 @@ export class SourcePreparation {
     if (work.selected && work.statement === "packets" &&
       work.positions !== this.#positionsFor(work.sourceKey, work.fileIndex, work.ownerId, opening)) return null;
     if (work.role === "subtitle-embedded" && ["packets", "subtitle-cues"].includes(work.statement) &&
-      work.positions !== this.#positionsFor(work.sourceKey, work.fileIndex, work.ownerId, true)) return null;
+      work.positions !== this.#subtitlePlaceOf(work.sourceKey, work.fileIndex, work.ownerId).positions) return null;
     const owners = this.#viewers.forSource(work.sourceKey).filter(viewer => {
       if (work.ownerId !== undefined && viewer.id !== work.ownerId) return false;
       if (work.role === "subtitle-embedded" && (viewer.subtitle?.fileIndex !== work.fileIndex ||
@@ -159,7 +172,7 @@ export class SourcePreparation {
   subtitleReadyFor(viewer) {
     const selection = viewer.subtitle;
     if (!selection) return true;
-    const positions = () => this.#positionsFor(selection.sourceKey, selection.fileIndex, viewer.id, true);
+    const positions = () => this.#subtitlePlaceOf(selection.sourceKey, selection.fileIndex, viewer.id).positions;
     return [...this.#worksOf(selection.sourceKey, selection.fileIndex)].some(work =>
       ["result", "terminal"].includes(work.result) &&
       (selection.trackIndex === null ? work.statement === "subtitle-file" && work.ownerFileIndex === viewer.source.selectedFileIndex
@@ -268,6 +281,26 @@ export class SourcePreparation {
       .map(viewer => [viewer.id, viewer.position?.seconds ?? 0]).sort((left, right) => left[0].localeCompare(right[0])));
   }
 
+  /**
+   * Where the viewer of a chosen embedded subtitle stands, as the identity of its reads.
+   *
+   * The end of their piece is asked for at every call and is part of the identity only when
+   * more than one segment of the piece is left, which is when it makes the window longer: an
+   * output that appears then asks for a new read of a viewer who has not moved, and one
+   * whose pieces are a segment long does not.
+   *
+   * @returns {{ positions: string, pieceEnd: number | null }}
+   */
+  #subtitlePlaceOf(sourceKey, fileIndex, viewerId) {
+    const viewer = this.#viewers.forSource(sourceKey)
+      .find(person => person.id === viewerId && person.source.selectedFileIndex === fileIndex);
+    if (!viewer) return { positions: "[]", pieceEnd: null };
+    const seconds = viewer.position?.seconds ?? 0;
+    const end = this.#pieceEndFor(viewer, fileIndex, seconds);
+    const pieceEnd = end !== null && end - seconds > this.#segmentSeconds ? end : null;
+    return { positions: JSON.stringify(pieceEnd === null ? [viewer.id, seconds] : [viewer.id, seconds, pieceEnd]), pieceEnd };
+  }
+
   result(work, result) {
     const current = this.#work.get(work.key);
     if (current !== work || !this.demandFor(work)) return;
@@ -371,7 +404,7 @@ export class SourcePreparation {
       address = { ...address, positions: this.#positionsFor(address.sourceKey, address.fileIndex, address.ownerId) };
     }
     if (address.role === "subtitle-embedded" && ["packets", "subtitle-cues"].includes(address.statement)) {
-      address = { ...address, positions: this.#positionsFor(address.sourceKey, address.fileIndex, address.ownerId, true) };
+      address = { ...address, ...this.#subtitlePlaceOf(address.sourceKey, address.fileIndex, address.ownerId) };
     }
     const key = JSON.stringify([address.sourceKey, address.fileIndex, address.statement, address.selected ?? null,
       address.ownerFileIndex ?? null, address.role ?? null, address.positions ?? null, address.ownerId ?? null, address.trackIndex ?? null]);

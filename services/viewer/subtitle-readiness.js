@@ -8,9 +8,11 @@
  * forecast waits for, beside the picture and the separately published sound.
  *
  * **What bounds the wait.** The read it waits for is two segments of that
- * track from the viewer's position (`SourcePreparation`, the `subtitle-embedded`
- * work), demanded at the picture's own urgency. It ends with the cues or with
- * the proxy's refusal to read the track, and `subtitleReadyFor` counts both.
+ * track from the viewer's position, or up to one segment past the end of the
+ * viewer's piece when that is later (`SourcePreparation`, the
+ * `subtitle-embedded` work), demanded at the picture's own urgency. It ends with
+ * the cues or with the proxy's refusal to read the track, and `subtitleReadyFor`
+ * counts both.
  * No time limit is added: there is no measured figure to set one from, and the
  * bytes it needs are the ones beside the picture's own at the same position.
  *

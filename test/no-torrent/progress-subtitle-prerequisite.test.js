@@ -38,6 +38,7 @@ async function subtitleScene(t, { measured = true, mediaReady = false, at = "sub
   const standing = { at };
   const works = [];
   const preparation = new SourcePreparation({ viewers: manager.viewers, candidatesFor: async () => [0], withdraw: () => {},
+    segmentSeconds: 4, pieceEndFor: () => null,
     inspect: async work => {
       works.push(work);
       if (work.role !== "subtitle-embedded") return { kind: "result" };

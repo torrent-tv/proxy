@@ -369,8 +369,9 @@ The browser reports buffer state and delivery measurements, but does not
 calculate or override readiness.
 
 The subtitle the viewer chose (`POST /api/subtitles`) is the last input the
-forecast waits for: two segments of that track from the viewer's position, read
-at the picture's urgency. The wait ends with its cues or with the proxy's refusal
+forecast waits for: two segments of that track from the viewer's position, or up
+to one segment past the end of the piece the viewer is in when that is later,
+read at the picture's urgency. The wait ends with its cues or with the proxy's refusal
 to read the track, at any of the reads before them (track table, media info,
 packet index, cues). The browser does not decide readiness for subtitles; it
 only does not release the startup wait, or a seek's, on a forecast asked for

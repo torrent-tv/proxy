@@ -17,7 +17,7 @@ import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
 import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
 import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { piecesOf, piecesOfHalfOpen, pieceSpanInFile } from "./demand/pieces.js";
 import { demandProgress } from "./demand-progress.js";
@@ -33,7 +33,7 @@ import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
-  installWireRequestTiming, readPeerCounts, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
+  installWireRequestTiming, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
   wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
@@ -2352,7 +2352,11 @@ export class TorrentPool {
       };
       added.on("error", onEndedEarly);
       wrapOnMetadata(added);
-      // Before any peer is added: the peers come with discovery, after this line.
+      // Before any peer is added: the peers come with discovery, after these lines.
+      refuseWrongDescriptions(added, ({ wire, stated, real, asksAgain }) => logger.warn(
+        `torrent-pool: [${stated.slice(0, 8)}] refused a description from peer ${escapeLogLine(wire.remoteAddress)}: ` +
+        `its infohash is ${real}, the link's is ${stated}; ${asksAgain ? "asked again" : "not asked again on this connection"}`
+      ));
       shareDescription(added);
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);

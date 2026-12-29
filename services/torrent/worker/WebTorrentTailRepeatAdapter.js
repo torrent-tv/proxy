@@ -5,6 +5,7 @@
  * changes.
  */
 
+import { createHash } from "node:crypto";
 import parseTorrent from "parse-torrent";
 
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
@@ -182,6 +183,37 @@ export function wrapOnMetadata(torrent) {
       return;
     }
     return onMetadata.call(this, parsed);
+  });
+}
+
+/**
+ * Take a description from a peer only as it was compared with the infohash: the
+ * wire takes no metadata from its peer until the comparison has ended. A wire is
+ * asked again once in its life; after the last refusal it takes and asks for
+ * nothing. To be called before any peer is added.
+ */
+export function refuseWrongDescriptions(torrent, onRefused) {
+  torrent.on("wire", (wire) => {
+    const exchange = wire.ut_metadata;
+    if (typeof exchange?.setMetadata !== "function") return;
+    const compare = exchange.setMetadata;
+    let refusedBefore = false;
+    exchange.setMetadata = async function (metadata) {
+      // The torrent's own description, given to the wire, is not the peer's.
+      if (!this._fetching || metadata !== this.metadata) return compare.call(this, metadata);
+      this._fetching = false;
+      if (await compare.call(this, metadata)) return true;
+      // The torrent may have given the wire its description meanwhile.
+      if (this._metadataComplete) return true;
+      // Once for the life of the wire, and only when the library asks (`_failedMetadata`).
+      const asksAgain = !refusedBefore && this._remainingRejects > this._numPieces;
+      refusedBefore = true;
+      if (asksAgain) this._fetching = true;
+      else this.fetch = () => {}; // For good: `fetch()` would start it again.
+      const real = createHash("sha1").update(metadata).digest("hex");
+      onRefused({ wire, stated: this._infoHash, real, asksAgain });
+      return false;
+    };
   });
 }
 

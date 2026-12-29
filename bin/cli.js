@@ -455,9 +455,13 @@ async function startProxy() {
     // The uptime is left out: it changes every second, nothing chooses by it,
     // and it would make every description differ from the last.
     const { uptime: _uptime, ...machine } = collectHealthMetrics({ availableMemory });
+    // The largest torrent taken now: the server sends a viewer to a proxy that takes theirs.
+    const { bodyBytes, values } = bodyRoom.largest();
     return {
       metrics: {
         ...machine,
+        takesBodyBytes: bodyBytes,
+        takesValues: values,
         ...(encode ? { encodeSpeedX: encode.encodeSpeedX, encodeOccupiedCostSec: encode.occupiedCostSec } : {})
       },
       holds

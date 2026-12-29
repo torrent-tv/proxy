@@ -64,3 +64,20 @@ test("no module of the transport or the server holds a fixed size for a body", (
   const holding = jsFilesUnder("services").filter((file) => sourceOf(file).includes("MAX_REQUEST_BODY_BYTES"));
   assert.deepEqual(holding, []);
 });
+
+test("the description of the proxy states the largest body and the most values among its metrics", () => {
+    const start = entry.indexOf("describeSelf = async () => {");
+    assert.notEqual(start, -1, "describeSelf");
+    const from = entry.indexOf("{", start);
+    let depth = 0;
+    const end = entry.slice(from).split("").findIndex((character) => {
+      if (character === "{") depth += 1;
+      if (character === "}") depth -= 1;
+      return depth === 0;
+    });
+    const describe = entry.slice(from, from + end);
+    assert.match(describe, /\bconst \{ bodyBytes, values \} = bodyRoom\.largest\(\)/);
+    const metrics = describe.slice(describe.indexOf("metrics: {"), describe.lastIndexOf("holds"));
+    assert.match(metrics, /\btakesBodyBytes: bodyBytes\b/);
+    assert.match(metrics, /\btakesValues: values\b/);
+  });

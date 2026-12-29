@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.112.3
+
+### Patch Changes
+
+- The proxy tells the server how large a torrent it can take, so that a viewer is sent to a proxy with the memory for it.
+
 ## 2.112.2
 
 ### Patch Changes

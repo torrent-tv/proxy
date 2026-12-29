@@ -20,6 +20,7 @@ import { handleHealthGet } from "../../routes/health/get.js";
 import { handleHealthzGet } from "../../routes/healthz/get.js";
 import { replyNoCapacity, replyOutputUnavailable } from "../../services/server/http-responses.js";
 import { collectHealthMetrics } from "../../services/transport/health-collector.js";
+import { BodyRoom } from "../../services/transport/body-room.js";
 import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, S, numbersOf, waitingViewer } from "./support/room-scene.js";
 
 /** The keys the spec names: the disk room, the stock that bounds it, and the two names a figure of the room is given elsewhere. */
@@ -167,13 +168,17 @@ test("AC-20 the refusal says the same on every request and carries no figure eac
 });
 
 // The rest of what the proxy sends. These objects hold no figure of the disk room today; the checks guard that they keep holding none.
-test("AC-20 the machine metrics the tunnel's proxy-state carries have no key and no number of the disk room (holds today)", async t => {
+test("AC-20 the machine metrics the tunnel's proxy-state carries have no key and no number of the disk room", async t => {
   const { manager } = waitingViewer(t, DOES_NOT_FIT);
   // The proxy's entry point builds the description in a closure that starts the server and the torrent thread, so it is not called here;
-  // what it puts in `metrics` is rebuilt from the same two sources: the health collector and the admission's headroom.
+  // what it puts in `metrics` is rebuilt from the same three sources: the health collector, the admission's headroom and the largest
+  // torrent a room with a fixed free memory states.
   const { uptime: _uptime, ...machine } = collectHealthMetrics({ availableMemory: () => ({ bytes: 3_000_000_000, totalBytes: 8_000_000_000 }) });
   const encode = manager.admission.headroom();
-  const metrics = { ...machine, encodeSpeedX: encode.encodeSpeedX, encodeOccupiedCostSec: encode.occupiedCostSec };
+  const room = new BodyRoom({ freeBytes: () => 3_000_000_000, heapBytes: () => 2_000_000_000, logger });
+  const { bodyBytes, values } = room.largest();
+  const metrics = { ...machine, takesBodyBytes: bodyBytes, takesValues: values,
+    encodeSpeedX: encode.encodeSpeedX, encodeOccupiedCostSec: encode.occupiedCostSec };
   assertNoDiskFigure({ metrics, holds: [] }, numbersOf(DOES_NOT_FIT.stock), "the proxy-state description");
 });
 

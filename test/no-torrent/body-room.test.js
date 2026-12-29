@@ -2,6 +2,7 @@
  * @file A request body, and what a torrent states, are taken when the memory free at that moment holds what
  * they need, less what the requests in progress were promised (torrent-tv/meta#588, OpenSpec changes
  * `body-by-free-memory`, `body-promised-when-whole` and `torrent-room-by-values`, spec `request-body-room`).
+ * The largest torrent the proxy states it takes is in `report-free-memory`.
  *
  * Only sizes are stated: no body is made. The free memory and the free heap are functions of the check. No socket and no torrent.
  */
@@ -518,3 +519,92 @@ for (const [what, stated, said, need, heap] of [
         `needs ${need} MiB; 300 MiB free, 0 MiB promised to 0 other(s); ${heap} of 2100 MiB of heap: refused`]]);
     });
 }
+
+// What the proxy states it takes.
+
+/** The design's table: [free MiB, longest body, most values], the heap being no limit. */
+const STATED = [
+  [0, 262_144, 8_144],
+  [37, 262_144, 8_144],
+  [100, 695_009, 17_704],
+  [300, 3_711_321, 52_365],
+  [512, 8_107_791, 99_668],
+  [1024, 23_854_674, 274_057],
+  [3172, 84_660_218, 1_445_032]
+];
+
+test("the longest body and the most values are stated from the free memory and the free heap", async () => {
+    const { room, seen } = await roomWith(0, 64 * GiB);
+    const stated = STATED.map(([free]) => {
+      seen.free = free * MiB;
+      const { bodyBytes, values } = room.largest();
+      return [free, bodyBytes, values];
+    });
+    assert.deepEqual(stated, STATED);
+    seen.heap = 594_000;
+    assert.deepEqual(room.largest(), { bodyBytes: 84_660_218, values: 8_144 });
+    seen.heap = MILLION_HEAP;
+    assert.deepEqual(room.largest(), { bodyBytes: 84_660_218, values: 1_000_000 });
+  });
+
+/** Half the first, each point, half-way between neighbours, twice the last. */
+const around = (sizes) => [
+  Math.floor(sizes[0] / 2),
+  ...sizes,
+  ...sizes.slice(1).map((size, index) => Math.floor((sizes[index] + size) / 2)),
+  2 * sizes.at(-1)
+];
+
+test("the stated numbers are the edge of what is taken: each is taken and one more is refused", async () => {
+    const { bodyNeed, valuesNeed } = await bodyRoomModule();
+    const { room, seen } = await roomWith(0, 64 * GiB);
+    const takesValues = (count) => {
+      const giveBack = room.takeValues(of(count), 0);
+      giveBack?.();
+      return giveBack !== null;
+    };
+    for (const size of around(BODIES.map(([bytes]) => bytes))) {
+      seen.free = bodyNeed(size);
+      const { bodyBytes } = room.largest();
+      assert.deepEqual([takes(room, bodyBytes), takes(room, bodyBytes + 1)], [true, false], `body of ${size}`);
+    }
+    for (const count of around(VALUES.map(([values]) => values))) {
+      seen.free = valuesNeed(count);
+      const { values } = room.largest();
+      assert.deepEqual([takesValues(values), takesValues(values + 1)], [true, false], `${count} values`);
+    }
+    seen.free = 64 * GiB;
+    for (const heap of [594_000, 100 * MiB, MILLION_HEAP]) {
+      seen.heap = heap;
+      const { values } = room.largest();
+      assert.deepEqual([takesValues(values), takesValues(values + 1)], [true, false], `${heap} bytes of heap`);
+    }
+  });
+
+test("what is promised is missing from the stated numbers until it is given back", async () => {
+  const { bodyNeed } = await bodyRoomModule();
+  const { room, seen } = await roomWith(1024 * MiB, 64 * GiB);
+  const whole = room.largest();
+  seen.free = 1024 * MiB - bodyNeed(MiB);
+  const less = room.largest();
+  seen.free = 1024 * MiB;
+  const giveBack = room.take(MiB, "a body");
+  assert.deepEqual(room.largest(), less);
+  giveBack();
+  assert.deepEqual(room.largest(), whole);
+  // The heap of promised values: room for two million values, one million of them promised.
+  seen.free = 64 * GiB;
+  seen.heap = 2 * MILLION_HEAP;
+  const giveBackValues = room.takeValues(of(1_000_000), 0);
+  assert.equal(room.largest().values, 1_000_000);
+  giveBackValues();
+  assert.equal(room.largest().values, 2_000_000);
+});
+
+test("stating the numbers writes no line and promises nothing", async () => {
+  const [bytes, need] = BODIES[0];
+  const { room, seen } = await roomWith(need);
+  for (let call = 0; call < 10; call += 1) room.largest();
+  assert.deepEqual(seen.lines, []);
+  assert.equal(takes(room, bytes), true);
+});

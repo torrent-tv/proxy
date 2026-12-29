@@ -267,7 +267,7 @@ that ping early and replaces nothing itself), WebRTC
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
 server through `loopback-forward.js`), `body-room.js` (whether the free memory holds a request's body, or what a
 torrent states, the latter also against the room left in the heap; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is
-asked for while it arrives and promised its memory when it is whole), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
+asked for while it arrives and promised its memory when it is whole; it also states the largest body and the most values it would take now), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
 `packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
 it. It imports nothing of another component.

@@ -50,15 +50,16 @@ function languageTag(language) {
 /**
  * Quote a value for an HLS attribute list.
  *
- * The quote would end the attribute early; a line break would end the LINE,
- * splitting one `#EXT-X-MEDIA` into two and corrupting the master. Both come
+ * The quote would end the attribute early; a line break, U+2028 and U+2029
+ * included, would end the LINE, splitting one `#EXT-X-MEDIA` into two and
+ * corrupting the master. All come
  * from the file's own metadata, which is not ours to trust.
  *
  * @param {string} value
  * @returns {string}
  */
 function escapeAttribute(value) {
-  return String(value ?? "").replace(/"/g, "'").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  return String(value ?? "").replace(/"/g, "'").replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ").trim();
 }
 
 // The smallest rate the HLS specification tolerates in a `BANDWIDTH` attribute.

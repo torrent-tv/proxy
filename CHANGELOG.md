@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.25
+
+### Patch Changes
+
+- A film opened by a magnet link is now built only from a file list that matches the link.
+
 ## 2.111.24
 
 ### Patch Changes

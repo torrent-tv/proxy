@@ -18,6 +18,7 @@ import { handleApiSourceFilesGet } from "../../routes/api/sources/files/get.js";
 import { demandFor } from "../../services/torrent/download/registry.js";
 import { logger } from "../../utils/logger.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { connectPeer, descriptionOf } from "./helpers/metadata-peer.js";
 import { hashes, torrentFile } from "./helpers/torrent-file.js";
 
 registerHooks({
@@ -388,4 +389,81 @@ test("a second add of a torrent the client already has is answered with the firs
   assert.equal(client.added[0].destroyed, true);
   assert.equal(await pool.getTorrent("magnet", magnetOf(AGREES)), first);
   assert.equal(client.added.length, 1, "the first is kept, so nothing is added again");
+});
+
+/** As long as the description of {@link AGREES}, with another name, so with another infohash. */
+const OTHER = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2), info: { name: "Fake" } });
+const AC11 = BOUND;
+
+/** Ask for {@link AGREES} by magnet; `connect` adds a peer that has `file`. */
+async function waitForPeers(t) {
+  const client = new ClientStandIn();
+  const { pool } = poolOver(t, client);
+  const adding = nextAdded(client);
+  const request = pool.getTorrent("magnet", magnetOf(AGREES));
+  // Awaited by a check that ends the wait; the others leave it open.
+  request.catch(() => {});
+  const torrent = await adding;
+  const connect = (file, address) =>
+    connectPeer(torrent, { infoHash: AGREES.infoHash, size: descriptionOf(file).length, address });
+  return { request, torrent, connect };
+}
+
+const refusals = () => logger.warn.mock.calls.map(({ arguments: [line] }) => line).filter((line) => line.includes("refused"));
+
+test("a peer's wrong description ends nothing, and the right one of another answers the request", BOUND, async (t) => {
+  const { request, torrent, connect } = await waitForPeers(t);
+  const wrong = connect(DISAGREES);
+  wrong.send(descriptionOf(DISAGREES));
+  await wrong.settled();
+  assert.deepEqual(torrent.builtFrom, []);
+  assert.equal(torrent.destroyed, false);
+  connect(AGREES).send(descriptionOf(AGREES));
+  assert.equal(await request, torrent);
+  assert.deepEqual(torrent.builtFrom.map(({ infoHash }) => infoHash), [AGREES.infoHash]);
+});
+
+test("a magnet's torrent is built from the description compared, not from what comes meanwhile", AC11, async (t) => {
+  const { request, torrent, connect } = await waitForPeers(t);
+  const peer = connect(AGREES);
+  peer.send(descriptionOf(AGREES));
+  peer.send(descriptionOf(OTHER));
+  assert.equal(await request, torrent);
+  assert.deepEqual(torrent.builtFrom.map(({ infoHash }) => infoHash), [AGREES.infoHash]);
+  assert.deepEqual(refusals(), []);
+});
+
+test("the log names both infohashes and the peer of each refused description, and whether it is asked again", AC11,
+  async (t) => {
+    const { connect } = await waitForPeers(t);
+    const peer = connect(OTHER, "192.0.2.7");
+    for (let time = 0; time < 2; time += 1) {
+      peer.send(descriptionOf(OTHER));
+      await peer.settled();
+    }
+    const line = `torrent-pool: [${AGREES.infoHash.slice(0, 8)}] refused a description from peer 192.0.2.7: ` +
+      `its infohash is ${OTHER.infoHash}, the link's is ${AGREES.infoHash}; `;
+    assert.deepEqual(refusals(), [`${line}asked again`, `${line}not asked again on this connection`]);
+  });
+
+test("the log has two lines for a connection whose peer goes on sending wrong descriptions", BOUND,
+  async (t) => {
+    const { connect } = await waitForPeers(t);
+    const peer = connect(OTHER);
+    for (let time = 0; time < 4; time += 1) {
+      peer.send(descriptionOf(OTHER));
+      await peer.settled();
+      peer.shake();
+    }
+    assert.deepEqual(refusals().map((line) => line.split("; ").at(-1)), ["asked again", "not asked again on this connection"]);
+  });
+
+test("the log line of a refused description holds the peer's address escaped", AC11, async (t) => {
+  const { connect } = await waitForPeers(t);
+  const peer = connect(OTHER, "192.0.2.7\n\u001b[2J");
+  peer.send(descriptionOf(OTHER));
+  await peer.settled();
+  const lines = refusals();
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].includes(" from peer 192.0.2.7\\u000a\\u001b[2J: its infohash is "), JSON.stringify(lines[0]));
 });

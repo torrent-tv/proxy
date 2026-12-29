@@ -526,9 +526,14 @@ function addStart(state, at, plan, origin, queue) {
 /**
  * Search downloaded bytes the search has not finished with for the Cluster id.
  *
- * The last `MAX_HEADER_BYTES - 1` bytes of every downloaded run are left
- * unfinished: an id and a size cut by the end of the run are found when the run
- * grows, by searching those bytes again.
+ * The last `MAX_HEADER_BYTES - 1` positions of every downloaded run that does
+ * not end the segment are left unfinished, whichever unsearched stretch they lie
+ * in: an id and a size cut by the end of the run are found when the run grows,
+ * by searching those positions again.
+ *
+ * Only the positions of an unsearched stretch are looked at, but the bytes read
+ * for it go up to an id's length less one past it, within the run: an id that
+ * begins in the stretch may end in bytes already searched.
  *
  * Each position found is decided at once ({@link settleCandidate}); one that is
  * accepted is followed by its chain, and the search goes on after the chain
@@ -556,6 +561,9 @@ async function searchForClusters(state, plan, held, readers, index) {
   for (const [runFrom, runTo] of held.ranges) {
     const from = Math.max(runFrom, plan.firstClusterAt);
     const to = Math.min(runTo, plan.segmentEnd - 1);
+    // Held back only where the run can grow within the segment.
+    const lastFinal = runTo < plan.segmentEnd - 1 ? to - (MAX_HEADER_BYTES - 1) : to;
+    const finishInRun = (first, last) => finish(first, Math.min(last, lastFinal));
     let at = from;
     while (at + idLength - 1 <= to) {
       // What is left to look at is worked out afresh at every step: a cluster
@@ -563,16 +571,17 @@ async function searchForClusters(state, plan, held, readers, index) {
       // stepped over rather than searched. They are not marked as searched, so
       // if the chain is ever taken back they are searched then.
       const next = index.taken.firstUncovered(at, to);
-      if (!next || next[1] - next[0] + 1 < idLength) {
+      if (!next || next[0] + idLength - 1 > to) {
         break;
       }
       const [start, end] = next;
+      const through = Math.min(to, end + idLength - 1);
       if (portionAt + portionRead.length - start < idLength) {
-        portionRead = await held.read(start, Math.min(end, start + portion - 1));
+        portionRead = await held.read(start, Math.min(through, start + portion - 1));
         portionAt = start;
         state.stats.bytesWalked += portionRead.length;
       }
-      const last = Math.min(end, portionAt + portionRead.length - 1);
+      const last = Math.min(through, portionAt + portionRead.length - 1);
       const bytes = portionRead.subarray(start - portionAt, last - portionAt + 1);
       let accepted = null;
       let found = bytes.indexOf(CLUSTER_ID_BYTES);
@@ -588,22 +597,19 @@ async function searchForClusters(state, plan, held, readers, index) {
         found = bytes.indexOf(CLUSTER_ID_BYTES, found + 1);
       }
       if (accepted !== null) {
-        finish(start, accepted - 1);
+        finishInRun(start, accepted - 1);
         at = accepted;
         continue;
       }
-      if (last < end) {
+      if (last < through) {
         // Every position whose whole id lies in this portion has been looked
         // at; the next portion overlaps by the id's length less one, so an id
         // cut by the boundary is found there.
-        finish(start, last - idLength + 1);
+        finishInRun(start, last - idLength + 1);
         at = last - idLength + 2;
         continue;
       }
-      // Held back only where the RUN ends here: a span that ends at a known
-      // element's boundary has nothing after it that could complete an id.
-      const runEndsHere = end === to && runTo < plan.segmentEnd - 1;
-      finish(start, runEndsHere ? end - (MAX_HEADER_BYTES - 1) : end);
+      finishInRun(start, end);
       at = end + 1;
     }
   }

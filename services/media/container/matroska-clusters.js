@@ -24,12 +24,21 @@
  *    together with every cue it gave — if a position established by the first
  *    two ways later lands inside it.
  *
+ * **Clusters over one another.** Those of a sound file never are, and a damaged or
+ * hostile one may name a place inside each child of a cluster. What one byte costs
+ * is bounded all the same: a child belongs to the latest cluster around it that the
+ * file established ({@link coversOf}), what the search led to inside another such
+ * cluster that can be read is passed over ({@link coveredStarts}), or ends the walk
+ * of one that is read after it, and only so many candidates, and walks that do not
+ * finish, go over one byte in a pass ({@link MAX_UNSETTLED_OVER_ONE_BYTE}).
+ *
  * **What is kept between passes, and what is not.** A cluster read whole is
- * DONE and never read again. One whose bytes are not all downloaded is left as
- * it is: nothing about it is recorded, because "not here yet" is not a fact
- * about the cluster (`unavailable.js`). One whose downloaded, hash-verified
- * bytes do not parse is UNREADABLE, with its reason, and not tried again —
- * reading the same bytes again gives the same answer.
+ * DONE and not read again, unless its walk ended at the children of one that is
+ * taken back since ({@link reopenCut}). One whose bytes are not all downloaded is
+ * left as it is: nothing about it is recorded, because "not here yet" is not a
+ * fact about the cluster (`unavailable.js`). One whose downloaded, hash-verified
+ * bytes do not parse is UNREADABLE, with its reason, and not tried again but in
+ * that same case — reading the same bytes again gives the same answer.
  *
  * **Order, and when a pass ends.** The cluster a viewer is standing in is read
  * first, then the one before it — a line on screen now may have started there.
@@ -42,9 +51,10 @@
  */
 
 import { crc32 } from "node:zlib";
-import { unionInclusive } from "../../../utils/byte-ranges.js";
+import { runEndFrom } from "../../../utils/byte-ranges.js";
 import { readUint, readVint } from "./ebml-reader.js";
 import { ElementReader, MAX_HEADER_BYTES } from "./ebml-stream.js";
+import { OrderedMap } from "./OrderedMap.js";
 import { isUnavailable } from "./unavailable.js";
 
 const ID_CLUSTER = 0x1f43b675;
@@ -101,6 +111,15 @@ const CLUSTER_START_PROBE = 64;
  * none of their frames.
  */
 const STRUCTURE_READ_BYTES = MAX_HEADER_BYTES + 8;
+
+/**
+ * Chosen: how many candidates may have read over one byte in one pass, those
+ * accepted with a known size aside: nothing inside one is a candidate. Each may go on through the children of the ones before it, so
+ * without a bound `n` of them read `n` children each. The next one there waits
+ * for the next pass, which does not read the refused ones again. As many walks that
+ * do not finish may go over one byte before the reading ({@link coveredStarts}).
+ */
+const MAX_UNSETTLED_OVER_ONE_BYTE = 64;
 
 /** Bits 1-2 of a block's flags byte say how it is laced, or that it is not. */
 const LACING_MASK = 0x06;
@@ -180,6 +199,68 @@ export function firstFrameOffset(buffer, dataOffset, end, flags) {
   return null;
 }
 
+/** A union of inclusive intervals of integers, touching ones merged. */
+class IntervalUnion {
+  /** The last integer of each interval by its first. */
+  #ends = new OrderedMap();
+
+  /**
+   * @param {number} from
+   * @param {number} to - An interval that ends before it begins adds nothing.
+   * @returns {void}
+   */
+  add(from, to) {
+    if (from > to) {
+      return;
+    }
+    let first = from;
+    let last = to;
+    const before = this.#ends.floor(from);
+    if (before && before[1] >= from - 1) {
+      first = before[0];
+      last = Math.max(last, before[1]);
+    }
+    for (let next = this.#ends.higher(first); next && next[0] <= last + 1; next = this.#ends.higher(first)) {
+      last = Math.max(last, next[1]);
+      this.#ends.delete(next[0]);
+    }
+    this.#ends.set(first, last);
+  }
+
+  /**
+   * @param {number} at
+   * @returns {boolean}
+   */
+  has(at) {
+    const interval = this.#ends.floor(at);
+    return interval !== null && interval[1] >= at;
+  }
+
+  /**
+   * The first part of `[from, to]` that no interval covers.
+   *
+   * @param {number} from
+   * @param {number} to
+   * @returns {[number, number] | null}
+   */
+  firstUncovered(from, to) {
+    const before = this.#ends.floor(from);
+    const start = before ? Math.max(from, before[1] + 1) : from;
+    if (start > to) {
+      return null;
+    }
+    const next = this.#ends.higher(start);
+    return [start, next ? Math.min(to, next[0] - 1) : to];
+  }
+
+  /** @returns {Generator<[number, number]>} */
+  *[Symbol.iterator]() {
+    for (let next = this.#ends.higher(-1); next; next = this.#ends.higher(next[0])) {
+      yield next;
+    }
+  }
+}
+
 /**
  * The walk's own record of one file, kept by the caller between passes.
  *
@@ -189,7 +270,14 @@ export function firstFrameOffset(buffer, dataOffset, end, flags) {
  * @property {number | null} seconds - The cluster's Timestamp, once read.
  * @property {"cluster" | "other" | null} kind - Null until its header is read.
  * @property {number | null} end - One past its last byte, null while unknown.
+ * @property {number | null} checkedEnd - For a cluster of unknown size that the
+ *   search found: where its check saw it end. `end` stays null until it is read.
  * @property {boolean} stepped - Whether the next start has been taken from it.
+ * @property {number | null} childrenAt - Where its first child begins, once it is done.
+ * @property {number | null} readTo - Once it is done, one past what counts as read:
+ *   where its walk ended, or past the first byte of its last child where it was cut.
+ * @property {number | null} cutAt - The child its walk ended at because a cluster
+ *   the search led to had been read there; null where it was not cut so.
  */
 
 /**
@@ -209,8 +297,8 @@ function stateOf(progress) {
       candidates: new Set(),
       /** Candidates the structure check refused. @type {Set<number>} */
       rejected: new Set(),
-      /** Inclusive intervals the search has finished with. @type {Array<[number, number]>} */
-      scanned: [],
+      /** What the search has finished with. */
+      scanned: new IntervalUnion(),
       stats: { refusedElements: 0, rejectedCandidates: 0, contradictions: 0, bytesWalked: 0, fromSearch: 0 }
     };
   }
@@ -218,40 +306,83 @@ function stateOf(progress) {
 }
 
 /**
- * The start a chain of starts began from.
+ * What the search asks of a file's starts, kept in order for one pass.
  *
- * @param {Map<number, ClusterStart>} starts
- * @param {number} at
- * @returns {ClusterStart | undefined}
+ * @typedef {object} SearchIndex
+ * @property {IntervalUnion} taken - Bytes the search has finished with and the
+ *   known elements: nothing there is left to search.
+ * @property {IntervalUnion} inside - Every byte of a known element but its first:
+ *   no cluster begins there.
+ * @property {OrderedMap<ClusterStart>} clusters - The cluster starts by position.
+ * @property {Set<number>} declaredTracks
+ * @property {number[]} unsettled - One past what each candidate has read over that
+ *   was not accepted, or was with an unknown size: of those that reach the last
+ *   candidate looked at.
  */
-function rootOf(starts, at) {
-  let current = starts.get(at);
-  const seen = new Set();
-  while (current && current.parent !== null && !seen.has(current.parent)) {
-    seen.add(current.parent);
-    const parent = starts.get(current.parent);
-    if (!parent) {
-      break;
-    }
-    current = parent;
+
+/**
+ * @param {object} state
+ * @param {object} plan
+ * @returns {SearchIndex}
+ */
+function searchIndexOf(state, plan) {
+  const index = {
+    taken: new IntervalUnion(),
+    inside: new IntervalUnion(),
+    clusters: new OrderedMap(),
+    declaredTracks: new Set(plan.allTrackNumbers),
+    unsettled: []
+  };
+  for (const [from, to] of state.scanned) {
+    index.taken.add(from, to);
   }
-  return current;
+  for (const [at, start] of state.starts) {
+    noteStart(index, at, start);
+  }
+  return index;
 }
 
 /**
- * Whether every byte of an inclusive range lies in one downloaded run.
- *
- * @param {Array<[number, number]>} ranges
- * @param {number} start
- * @returns {number} One past the end of the run holding `start`, or `start`.
+ * @param {SearchIndex} index
+ * @param {number} at
+ * @param {ClusterStart} start
+ * @returns {void}
  */
-function runEndFrom(ranges, start) {
-  for (const [from, to] of ranges) {
-    if (start >= from && start <= to) {
-      return to + 1;
-    }
+function noteStart(index, at, start) {
+  if (start.kind === "cluster") {
+    index.clusters.set(at, start);
   }
-  return start;
+  if (start.kind !== null && start.end !== null) {
+    index.taken.add(at, start.end - 1);
+    index.inside.add(at + 1, start.end - 1);
+  }
+}
+
+/**
+ * The start a chain of starts began from.
+ *
+ * A start's parent stands before it in the file, so a chain has no cycle.
+ *
+ * @param {Map<number, ClusterStart>} starts
+ * @param {number} at
+ * @param {Map<number, number>} ancestors - A start further up the chain of each
+ *   one already asked about, so no link is walked again and again. It is valid
+ *   within a pass: only a start that had no parent is ever given one.
+ * @returns {ClusterStart | undefined}
+ */
+function rootOf(starts, at, ancestors) {
+  const passed = [];
+  let root = at;
+  let above = ancestors.get(at) ?? starts.get(at)?.parent;
+  while (starts.has(above)) {
+    passed.push(root);
+    root = above;
+    above = ancestors.get(root) ?? starts.get(root).parent;
+  }
+  for (const position of passed) {
+    ancestors.set(position, root);
+  }
+  return starts.get(root);
 }
 
 /**
@@ -276,8 +407,8 @@ async function leadingTimestamp(reader, header, limit, secondsPerTick) {
       return null;
     }
     if (child.id === ID_TIMESTAMP) {
-      const bytes = await reader.bytes(child.dataOffset, child.size);
-      return readUint(bytes, 0, child.size) * secondsPerTick;
+      const ticks = await reader.uint(child, header.end ?? limit);
+      return ticks === null ? null : ticks * secondsPerTick;
     }
     if (child.id !== ID_CRC32 && child.id !== ID_VOID) {
       return null;
@@ -288,18 +419,19 @@ async function leadingTimestamp(reader, header, limit, secondsPerTick) {
 }
 
 /**
- * Take the next start from every start whose header is downloaded.
+ * Take the next start from every queued start whose header is downloaded, and
+ * from every start that gives.
  *
  * @param {object} state
  * @param {object} plan
  * @param {import("./Container.js").HeldReader} held
  * @param {ElementReader} reader
+ * @param {number[]} queue - Grows by the starts found.
+ * @param {SearchIndex} [index] - Told of every element whose bounds are read.
  * @returns {Promise<void>}
  */
-async function extendChains(state, plan, held, reader) {
-  const queue = [...state.starts.entries()].filter(([, start]) => !start.stepped).map(([at]) => at);
-  while (queue.length > 0) {
-    const at = queue.shift();
+async function extendChains(state, plan, held, reader, queue, index) {
+  for (const at of queue) {
     const start = state.starts.get(at);
     if (!start || start.stepped || state.unreadable.has(at)) {
       continue;
@@ -327,6 +459,9 @@ async function extendChains(state, plan, held, reader) {
     }
     start.kind = header.id === ID_CLUSTER ? "cluster" : "other";
     start.end = header.end;
+    if (index) {
+      noteStart(index, at, start);
+    }
     if (start.kind === "cluster" && start.seconds === null && held.isHeld(at, probeEnd)) {
       try {
         start.seconds = await leadingTimestamp(reader, header, plan.segmentEnd, plan.secondsPerTick);
@@ -364,6 +499,8 @@ function addStart(state, at, plan, origin, queue) {
     if (known.source === "search" && origin.source !== "search") {
       known.source = origin.source;
       known.parent = origin.parent;
+      // It may have been cut before its Timestamp by one the search led to.
+      state.unreadable.delete(at);
     }
     if (known.seconds === null && Number.isFinite(origin.seconds)) {
       known.seconds = origin.seconds;
@@ -376,55 +513,14 @@ function addStart(state, at, plan, origin, queue) {
     seconds: Number.isFinite(origin.seconds) ? origin.seconds : null,
     kind: null,
     end: null,
-    stepped: false
+    checkedEnd: null,
+    stepped: false,
+    childrenAt: null,
+    readTo: null,
+    cutAt: null
   });
   state.candidates.delete(at);
   queue?.push(at);
-}
-
-/**
- * The spans of the clusters already known, as inclusive intervals.
- *
- * @param {object} state
- * @returns {Array<[number, number]>}
- */
-function knownSpans(state) {
-  const spans = [];
-  for (const [at, start] of state.starts) {
-    if (start.kind !== null && start.end !== null) {
-      spans.push([at, start.end - 1]);
-    }
-  }
-  return spans.sort((left, right) => left[0] - right[0]);
-}
-
-/**
- * `[from, to]` with every interval in `taken` removed.
- *
- * @param {number} from
- * @param {number} to
- * @param {Array<[number, number]>} taken - Sorted.
- * @returns {Array<[number, number]>}
- */
-function subtract(from, to, taken) {
-  const left = [];
-  let cursor = from;
-  for (const [start, end] of taken) {
-    if (end < cursor || start > to) {
-      continue;
-    }
-    if (start > cursor) {
-      left.push([cursor, start - 1]);
-    }
-    cursor = Math.max(cursor, end + 1);
-    if (cursor > to) {
-      break;
-    }
-  }
-  if (cursor <= to) {
-    left.push([cursor, to]);
-  }
-  return left;
 }
 
 /**
@@ -438,16 +534,25 @@ function subtract(from, to, taken) {
  * accepted is followed by its chain, and the search goes on after the chain
  * ends. A file whose clusters follow one another is therefore searched only up
  * to its first cluster after each gap, and the rest is known by its headers.
+ * What was read is kept until the search has passed it: clusters parted by a few
+ * bytes lie in one read, and are looked for in it one after another.
  *
  * @param {object} state
  * @param {object} plan
  * @param {import("./Container.js").HeldReader} held
  * @param {{ whole: ElementReader, structure: ElementReader }} readers
+ * @param {SearchIndex} index
  * @returns {Promise<void>}
  */
-async function searchForClusters(state, plan, held, readers) {
+async function searchForClusters(state, plan, held, readers, index) {
   const portion = Number.isFinite(held.portionBytes) && held.portionBytes > 0 ? held.portionBytes : plan.fileSize;
   const idLength = CLUSTER_ID_BYTES.length;
+  const finish = (from, to) => {
+    state.scanned.add(from, to);
+    index.taken.add(from, to);
+  };
+  let portionAt = 0;
+  let portionRead = Buffer.alloc(0);
   for (const [runFrom, runTo] of held.ranges) {
     const from = Math.max(runFrom, plan.firstClusterAt);
     const to = Math.min(runTo, plan.segmentEnd - 1);
@@ -457,21 +562,24 @@ async function searchForClusters(state, plan, held, readers) {
       // accepted below starts a chain, and the bytes the chain covers are
       // stepped over rather than searched. They are not marked as searched, so
       // if the chain is ever taken back they are searched then.
-      const taken = [...state.scanned, ...knownSpans(state)].sort((left, right) => left[0] - right[0]);
-      const next = subtract(at, to, taken)[0];
+      const next = index.taken.firstUncovered(at, to);
       if (!next || next[1] - next[0] + 1 < idLength) {
         break;
       }
       const [start, end] = next;
-      const last = Math.min(end, start + portion - 1);
-      const bytes = await held.read(start, last);
-      state.stats.bytesWalked += bytes.length;
+      if (portionAt + portionRead.length - start < idLength) {
+        portionRead = await held.read(start, Math.min(end, start + portion - 1));
+        portionAt = start;
+        state.stats.bytesWalked += portionRead.length;
+      }
+      const last = Math.min(end, portionAt + portionRead.length - 1);
+      const bytes = portionRead.subarray(start - portionAt, last - portionAt + 1);
       let accepted = null;
       let found = bytes.indexOf(CLUSTER_ID_BYTES);
       while (found >= 0) {
         const position = start + found;
         if (!state.starts.has(position) && !state.rejected.has(position)) {
-          const outcome = await settleCandidate(state, plan, held, readers, position);
+          const outcome = await settleCandidate(state, plan, held, readers, position, index);
           if (outcome === "accepted") {
             accepted = position;
             break;
@@ -480,9 +588,7 @@ async function searchForClusters(state, plan, held, readers) {
         found = bytes.indexOf(CLUSTER_ID_BYTES, found + 1);
       }
       if (accepted !== null) {
-        if (accepted - 1 >= start) {
-          state.scanned = unionInclusive([...state.scanned, [start, accepted - 1]]);
-        }
+        finish(start, accepted - 1);
         at = accepted;
         continue;
       }
@@ -490,17 +596,14 @@ async function searchForClusters(state, plan, held, readers) {
         // Every position whose whole id lies in this portion has been looked
         // at; the next portion overlaps by the id's length less one, so an id
         // cut by the boundary is found there.
-        state.scanned = unionInclusive([...state.scanned, [start, last - idLength + 1]]);
+        finish(start, last - idLength + 1);
         at = last - idLength + 2;
         continue;
       }
       // Held back only where the RUN ends here: a span that ends at a known
       // element's boundary has nothing after it that could complete an id.
       const runEndsHere = end === to && runTo < plan.segmentEnd - 1;
-      const finished = runEndsHere ? end - (MAX_HEADER_BYTES - 1) : end;
-      if (finished >= start) {
-        state.scanned = unionInclusive([...state.scanned, [start, finished]]);
-      }
+      finish(start, runEndsHere ? end - (MAX_HEADER_BYTES - 1) : end);
       at = end + 1;
     }
   }
@@ -510,23 +613,34 @@ async function searchForClusters(state, plan, held, readers) {
  * Decide one position the search found the Cluster ID at.
  *
  * Accepted, it becomes a start and its chain is followed at once, so the
- * clusters after it are known by their headers and never searched for.
+ * clusters after it are known by their headers and never searched for. One that
+ * {@link MAX_UNSETTLED_OVER_ONE_BYTE} others have read over is left for the next
+ * pass; candidates are to be given in ascending order.
  *
  * @param {object} state
  * @param {object} plan
  * @param {import("./Container.js").HeldReader} held
  * @param {{ whole: ElementReader, structure: ElementReader }} readers
  * @param {number} at
+ * @param {SearchIndex} index
  * @returns {Promise<"accepted" | "rejected" | "pending">}
  */
-async function settleCandidate(state, plan, held, readers, at) {
-  if (knownSpans(state).some(([from, to]) => at > from && at <= to)) {
+async function settleCandidate(state, plan, held, readers, at, index) {
+  if (index.inside.has(at)) {
     // Inside an element whose bounds are known: not a cluster start.
     state.candidates.delete(at);
     state.rejected.add(at);
     return "rejected";
   }
-  const verdict = await verifyCandidate(readers.whole, at, plan, state, held);
+  index.unsettled = index.unsettled.filter((readTo) => readTo > at);
+  if (index.unsettled.length >= MAX_UNSETTLED_OVER_ONE_BYTE) {
+    state.candidates.add(at);
+    return "pending";
+  }
+  const verdict = await verifyCandidate(readers, at, plan, held, index);
+  if (verdict.status !== "confirmed") {
+    index.unsettled.push(verdict.readTo);
+  }
   if (verdict.status === "pending") {
     state.candidates.add(at);
     return "pending";
@@ -539,35 +653,19 @@ async function settleCandidate(state, plan, held, readers, at) {
   }
   addStart(state, at, plan, { source: "search", parent: null, seconds: verdict.seconds });
   const start = state.starts.get(at);
-  if (start) {
-    start.kind = "cluster";
-    start.end = verdict.end;
+  start.kind = "cluster";
+  start.end = verdict.end;
+  // Every other start left to follow was tried when the pass began, against the
+  // same held bytes.
+  await extendChains(state, plan, held, readers.structure, [at], index);
+  // Noted with the end its chain leaves it: null again for an unknown size.
+  noteStart(index, at, start);
+  if (start.end === null) {
+    // The bytes it was read over are still searched, so it counts like one refused.
+    start.checkedEnd = verdict.end;
+    index.unsettled.push(verdict.end);
   }
-  await extendChains(state, plan, held, readers.structure);
   return "accepted";
-}
-
-/**
- * The confirmed starts nearest a position on either side, with their times.
- *
- * @param {object} state
- * @param {number} at
- * @returns {{ before: { at: number, start: ClusterStart } | null, after: { at: number, start: ClusterStart } | null }}
- */
-function neighboursOf(state, at) {
-  let before = null;
-  let after = null;
-  for (const [position, start] of state.starts) {
-    if (start.kind !== "cluster") {
-      continue;
-    }
-    if (position < at && (!before || position > before.at)) {
-      before = { at: position, start };
-    } else if (position > at && (!after || position < after.at)) {
-      after = { at: position, start };
-    }
-  }
-  return { before, after };
 }
 
 /**
@@ -579,24 +677,31 @@ function neighboursOf(state, at) {
  * where there is one and the cluster before is known, matches; and the time
  * lies between the times of the known clusters either side.
  *
- * @param {ElementReader} reader
+ * @param {{ whole: ElementReader, structure: ElementReader }} readers - The
+ *   children through `structure`, so one that lies far away does not move a
+ *   whole portion; the bytes a CRC-32 covers through `whole`.
  * @param {number} at
  * @param {object} plan
- * @param {object} state
  * @param {import("./Container.js").HeldReader} held
- * @returns {Promise<{ status: "pending" } | { status: "rejected", reason: string } | { status: "confirmed", end: number, seconds: number }>}
+ * @param {SearchIndex} index
+ * @returns {Promise<{ status: "pending", readTo: number } | { status: "rejected", reason: string, readTo: number } | { status: "confirmed", end: number, seconds: number }>}
+ *   `readTo` is one past the first byte of the last child looked at, or past the
+ *   last one of what was read further: a block looked into, the span of a CRC-32.
  */
-async function verifyCandidate(reader, at, plan, state, held) {
+async function verifyCandidate({ whole, structure: reader }, at, plan, held, index) {
+  let readTo = at;
+  const pending = () => ({ status: "pending", readTo });
+  const rejected = (reason) => ({ status: "rejected", reason, readTo });
   try {
     const header = await reader.header(at, plan.segmentEnd);
     if (!header || header.id !== ID_CLUSTER) {
-      return { status: "rejected", reason: "no cluster header" };
+      return rejected("no cluster header");
     }
     if (header.end !== null && header.end > plan.segmentEnd) {
-      return { status: "rejected", reason: "runs past the segment" };
+      return rejected("runs past the segment");
     }
     if (header.end !== null && !held.isHeld(at, header.end - 1)) {
-      return { status: "pending" };
+      return pending();
     }
     const limit = header.end ?? plan.segmentEnd;
     let cursor = header.dataOffset;
@@ -609,37 +714,43 @@ async function verifyCandidate(reader, at, plan, state, held) {
     let first = true;
     while (cursor < limit) {
       if (!held.isHeld(cursor, Math.min(plan.fileSize, cursor + MAX_HEADER_BYTES) - 1)) {
-        return { status: "pending" };
+        return pending();
       }
+      readTo = cursor + 1;
       const child = await reader.header(cursor, limit);
       if (!child) {
-        return { status: "rejected", reason: "a child header does not parse" };
+        return rejected("a child header does not parse");
       }
       if (header.end === null && LEVEL_ONE.has(child.id)) {
         end = cursor;
         break;
       }
       if (!CLUSTER_CHILDREN.has(child.id)) {
-        return { status: "rejected", reason: `0x${child.id.toString(16)} is not a cluster child` };
+        return rejected(`0x${child.id.toString(16)} is not a cluster child`);
       }
       if (child.size === null || child.end > limit) {
-        return { status: "rejected", reason: "a child runs past the cluster" };
+        return rejected("a child runs past the cluster");
       }
       if (child.id === ID_CRC32) {
         if (!first || child.size !== 4) {
-          return { status: "rejected", reason: "a CRC-32 that is not the first child" };
+          return rejected("a CRC-32 that is not the first child");
         }
         crc = (await reader.bytes(child.dataOffset, 4)).readUInt32LE(0);
         crcEnd = child.end;
       } else if (child.id === ID_TIMESTAMP) {
         timestamps += 1;
-        ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+        ticks = await reader.uint(child, limit);
+        if (ticks === null) {
+          return rejected("a Timestamp that is no integer");
+        }
       } else if (child.id === ID_PREV_SIZE) {
-        prevSize = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+        // One that is no integer matches no size.
+        prevSize = (await reader.uint(child, limit)) ?? Number.NaN;
       } else if (child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) {
+        readTo = child.end;
         const track = await blockTrackOf(reader, child);
-        if (track === null || !plan.allTrackNumbers.includes(track)) {
-          return { status: "rejected", reason: "a block names no declared track" };
+        if (track === null || !index.declaredTracks.has(track)) {
+          return rejected("a block names no declared track");
         }
       }
       first = false;
@@ -649,34 +760,37 @@ async function verifyCandidate(reader, at, plan, state, held) {
       end = limit;
     }
     if (cursor !== end) {
-      return { status: "rejected", reason: "the children do not fill the cluster" };
+      return rejected("the children do not fill the cluster");
     }
     if (timestamps !== 1) {
-      return { status: "rejected", reason: `${timestamps} Timestamp elements` };
+      return rejected(`${timestamps} Timestamp elements`);
     }
     if (crc !== null) {
       // RFC 8794 §11.3.1: the CRC covers every byte of the parent's data after
       // the CRC-32 element itself, stored little-endian.
-      const computed = await crcOf(reader, crcEnd, end, held.portionBytes);
+      readTo = end;
+      const computed = await crcOf(whole, crcEnd, end, held.portionBytes);
       if (computed !== crc) {
-        return { status: "rejected", reason: "CRC-32 does not match" };
+        return rejected("CRC-32 does not match");
       }
     }
     const seconds = ticks * plan.secondsPerTick;
-    const { before, after } = neighboursOf(state, at);
-    if (prevSize !== null && before && before.start.end === at && prevSize !== at - before.at) {
-      return { status: "rejected", reason: "PrevSize does not match the cluster before" };
+    // The known clusters nearest it on either side.
+    const [beforeAt, before] = index.clusters.floor(at - 1) ?? [];
+    const [, after] = index.clusters.higher(at) ?? [];
+    if (prevSize !== null && before && before.end === at && prevSize !== at - beforeAt) {
+      return rejected("PrevSize does not match the cluster before");
     }
-    if (before && before.start.seconds !== null && seconds < before.start.seconds) {
-      return { status: "rejected", reason: "earlier than the cluster before it" };
+    if (before && before.seconds !== null && seconds < before.seconds) {
+      return rejected("earlier than the cluster before it");
     }
-    if (after && after.start.seconds !== null && seconds > after.start.seconds) {
-      return { status: "rejected", reason: "later than the cluster after it" };
+    if (after && after.seconds !== null && seconds > after.seconds) {
+      return rejected("later than the cluster after it");
     }
     return { status: "confirmed", end, seconds };
   } catch (error) {
     if (isUnavailable(error)) {
-      return { status: "pending" };
+      return pending();
     }
     throw error;
   }
@@ -735,54 +849,124 @@ async function blockTrackOf(reader, child) {
  * start the file established lands inside it — or it inside one.
  *
  * @param {object} state
- * @returns {number[]} The cluster starts withdrawn, whose cues must be taken back.
+ * @param {Map<number, number>} ancestors - See {@link rootOf}.
+ * @returns {number[]} The clusters whose cues must be taken back: those withdrawn,
+ *   and those to be read again without them.
  */
-function withdrawContradicted(state) {
+function withdrawContradicted(state, ancestors) {
   const established = [];
   const searched = [];
   for (const [at, start] of state.starts) {
     if (start.kind !== "cluster") {
       continue;
     }
-    const root = rootOf(state.starts, at);
+    const root = rootOf(state.starts, at, ancestors);
     (root?.source === "search" ? searched : established).push([at, start]);
   }
-  const contradicted = new Set();
-  for (const [at, start] of searched) {
-    for (const [other, otherStart] of established) {
-      const insideIt = start.end !== null && other > at && other < start.end;
-      const itInside = otherStart.end !== null && at > other && at < otherStart.end;
-      if (insideIt || itInside) {
-        contradicted.add(at);
-        break;
-      }
-    }
-  }
-  if (contradicted.size === 0) {
+  if (searched.length === 0) {
     return [];
   }
-  // Everything chained from a withdrawn start goes with it.
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const [at, start] of state.starts) {
-      if (!contradicted.has(at) && start.parent !== null && contradicted.has(start.parent)) {
-        contradicted.add(at);
-        grew = true;
-      }
+  const positions = new OrderedMap();
+  const inside = new IntervalUnion();
+  for (const [at, start] of established) {
+    positions.set(at, start);
+    if (start.end !== null) {
+      inside.add(at + 1, start.end - 1);
     }
   }
-  const withdrawn = [];
+  const direct = [];
+  for (const [at, start] of searched) {
+    const next = positions.higher(at);
+    if (inside.has(at) || (start.end !== null && next && next[0] < start.end)) {
+      direct.push(at);
+    }
+  }
+  if (direct.length === 0) {
+    return [];
+  }
+  const contradicted = [...direct, ...descendantsOf(state.starts, direct)];
+  const withdrawn = new Map();
   for (const at of contradicted) {
     const start = state.starts.get(at);
     state.starts.delete(at);
     state.rejected.add(at);
     if (state.done.delete(at) && start?.kind === "cluster") {
-      withdrawn.push(at);
+      withdrawn.set(at, start);
     }
   }
-  state.stats.contradictions += contradicted.size;
-  return withdrawn;
+  state.stats.contradictions += contradicted.length;
+  return [...withdrawn.keys(), ...reopenCut(state, [...withdrawn.values()])];
+}
+
+/**
+ * Leave to be read again every cluster whose walk ended among the children of one
+ * that is withdrawn: nobody else gives the lines behind that place. One that is
+ * read again may have cut others in its turn, and they are read again with it.
+ *
+ * @param {object} state
+ * @param {ClusterStart[]} withdrawn - Those that were done.
+ * @returns {number[]} The clusters that were done and are no longer.
+ */
+function reopenCut(state, withdrawn) {
+  /** The clusters cut at each place. @type {OrderedMap<number[]>} */
+  const cuts = new OrderedMap();
+  for (const [at, { cutAt }] of withdrawn.length > 0 ? state.starts : []) {
+    if (cutAt === null) {
+      continue;
+    }
+    const nearest = cuts.floor(cutAt);
+    if (nearest?.[0] === cutAt) {
+      nearest[1].push(at);
+    } else {
+      cuts.set(cutAt, [at]);
+    }
+  }
+  const reopened = [];
+  const gone = [...withdrawn];
+  // Grows by the clusters reopened; each place is taken out once.
+  for (const { childrenAt, readTo } of gone) {
+    for (let cut = cuts.higher(childrenAt - 1); cut && cut[0] < readTo; cut = cuts.higher(cut[0])) {
+      cuts.delete(cut[0]);
+      for (const at of cut[1]) {
+        const start = state.starts.get(at);
+        start.cutAt = null;
+        state.unreadable.delete(at);
+        if (state.done.delete(at)) {
+          reopened.push(at);
+          gone.push(start);
+        }
+      }
+    }
+  }
+  return reopened;
+}
+
+/**
+ * Everything chained from some starts, in the order repeated passes over
+ * `starts` would meet it: a pass takes each start whose parent has been taken,
+ * so a child that stands before its parent in `starts` waits for the next pass.
+ *
+ * @param {Map<number, ClusterStart>} starts
+ * @param {number[]} from
+ * @returns {number[]}
+ */
+function descendantsOf(starts, from) {
+  const place = new Map([...starts.keys()].map((at, index) => [at, index]));
+  const passOf = new Map(from.map((at) => [at, 0]));
+  const descendants = [];
+  // A parent stands before its children in the file.
+  for (const at of [...starts.keys()].sort((left, right) => left - right)) {
+    const { parent } = starts.get(at);
+    const parentPass = passOf.get(parent);
+    if (parentPass === undefined || passOf.has(at)) {
+      continue;
+    }
+    // Pass 0 is over before the first one begins.
+    const waits = parentPass === 0 || place.get(parent) > place.get(at);
+    passOf.set(at, waits ? parentPass + 1 : parentPass);
+    descendants.push(at);
+  }
+  return descendants.sort((left, right) => passOf.get(left) - passOf.get(right) || place.get(left) - place.get(right));
 }
 
 /**
@@ -875,7 +1059,196 @@ function readableNow(starts, at, held) {
 }
 
 /**
- * Read one cluster's subtitle blocks.
+ * What clusters lie over a place of the file.
+ *
+ * @typedef {object} Cover
+ * @property {number | null} innermost - The latest cluster that begins before the
+ *   place and ends after it: the one the place belongs to.
+ * @property {number} next - The first cluster that begins there or later, infinite
+ *   where there is none.
+ */
+
+/**
+ * What lies over each place, where clusters lie over one another. The clusters of
+ * a sound file never do; a Cues entry may name a place inside one.
+ *
+ * @param {Array<[number, number]>} clusters - Where each begins, and one past its
+ *   last byte.
+ * @returns {OrderedMap<Cover> | null} The cover from each key on, up to the next
+ *   key. Null where no cluster begins inside another.
+ */
+function coversOf(clusters) {
+  const byStart = [...clusters].sort((left, right) => left[0] - right[0]);
+  let furthestEnd = 0;
+  let overlap = false;
+  for (const [at, end] of byStart) {
+    overlap ||= at < furthestEnd;
+    furthestEnd = Math.max(furthestEnd, end);
+  }
+  if (!overlap) {
+    return null;
+  }
+  const byEnd = [...byStart].sort((left, right) => left[1] - right[1]);
+  const covers = new OrderedMap();
+  const open = new OrderedMap();
+  let opened = 0;
+  let closed = 0;
+  // Every cluster has ended once the last end is passed, so each has begun.
+  while (closed < byEnd.length) {
+    const nextStart = byStart[opened]?.[0] ?? Number.POSITIVE_INFINITY;
+    const place = Math.min(nextStart + 1, byEnd[closed][1]);
+    for (; byStart[opened]?.[0] < place; opened += 1) {
+      open.set(byStart[opened][0], true);
+    }
+    for (; byEnd[closed]?.[1] <= place; closed += 1) {
+      open.delete(byEnd[closed][0]);
+    }
+    covers.set(place, {
+      innermost: open.floor(place)?.[0] ?? null,
+      next: byStart[opened]?.[0] ?? Number.POSITIVE_INFINITY
+    });
+  }
+  return covers;
+}
+
+/**
+ * Follow a cluster's children by their headers: the one walk that decides whether a
+ * cluster can be read, and what of it.
+ *
+ * A child that lies in a later cluster the file established too is that one's
+ * ({@link coversOf}), and one among the children of a cluster the search led to
+ * that is read already is that one's: the walk is cut there. A block that holds the
+ * start of a later established cluster is stepped over: its bytes are that
+ * cluster's as well.
+ *
+ * @param {ElementReader} reader
+ * @param {number} at
+ * @param {ClusterStart} start
+ * @param {object} plan
+ * @param {import("./Container.js").HeldReader} held
+ * @param {(at: number) => { covers?: OrderedMap<Cover> | null, alreadyRead?: IntervalUnion }} othersFor -
+ *   What a cluster is read under: the covers of an established one, the children
+ *   already read of one the search led to.
+ * @param {(block: import("./ebml-stream.js").ElementHeader) => Promise<void>} [visit] -
+ *   Given each SimpleBlock and BlockGroup that is this cluster's.
+ * @returns {Promise<{ status: "pending", readTo: number } | { status: "unreadable", reason: string, readTo: number, cutAt?: number | null } | { status: "done", ticks: number, end: number | null, childrenAt: number, readTo: number, walkedTo: number, cutAt: number | null }>}
+ *   `readTo` is where the walk ended, or, where it did not finish or was cut, one
+ *   past the first byte of the last child looked at: that child may be damaged, so
+ *   nothing is known of what lies inside it. `cutAt` is the child of another cluster
+ *   the walk was cut at; `end` is null where it was cut and the size is unknown.
+ */
+async function followChildren(reader, at, start, plan, held, othersFor, visit) {
+  let readTo = at;
+  const unreadable = (reason) => ({ status: "unreadable", reason, readTo });
+  try {
+    if (start.end !== null && !held.isHeld(at, start.end - 1)) {
+      return { status: "pending", readTo };
+    }
+    const header = await reader.header(at, plan.segmentEnd);
+    if (!header || header.id !== ID_CLUSTER) {
+      return unreadable("no cluster header");
+    }
+    const limit = header.end ?? plan.segmentEnd;
+    let ticks = null;
+    let cursor = header.dataOffset;
+    let end = header.end;
+    let cutAt = null;
+    readTo = cursor;
+    const { covers, alreadyRead } = othersFor(at);
+    while (cursor < limit) {
+      const cover = covers?.floor(cursor)?.[1];
+      if (cover?.innermost > at || alreadyRead?.has(cursor)) {
+        cutAt = cursor;
+        break;
+      }
+      if (!held.isHeld(cursor, Math.min(plan.fileSize, cursor + MAX_HEADER_BYTES) - 1)) {
+        return { status: "pending", readTo };
+      }
+      const child = await reader.header(cursor, limit);
+      if (child && header.end === null && LEVEL_ONE.has(child.id)) {
+        end = cursor;
+        break;
+      }
+      readTo = cursor + 1;
+      if (!child) {
+        return unreadable("a child header does not parse");
+      }
+      if (child.size === null || child.end > limit) {
+        return unreadable("a child runs past the cluster");
+      }
+      if (header.end === null && !held.isHeld(child.at, child.end - 1)) {
+        return { status: "pending", readTo };
+      }
+      if (child.id === ID_TIMESTAMP) {
+        ticks = await reader.uint(child, limit);
+      } else if ((child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) && !(cover?.next < child.end)) {
+        await visit?.(child);
+      }
+      cursor = child.end;
+    }
+    if (cutAt === null) {
+      end ??= limit;
+      readTo = cursor;
+    }
+    if (ticks === null) {
+      return { ...unreadable("a cluster with no Timestamp that is an integer"), cutAt };
+    }
+    return { status: "done", ticks, end, childrenAt: header.dataOffset, readTo, walkedTo: cursor, cutAt };
+  } catch (error) {
+    if (isUnavailable(error)) {
+      return { status: "pending", readTo };
+    }
+    throw error;
+  }
+}
+
+/**
+ * The clusters found through the search to pass over: those that begin among the
+ * children of an earlier one found so that can be read now. What is a part of a
+ * cluster is none, and as many as a file holds would each be read through the
+ * children they share.
+ *
+ * One that cannot be read covers nothing: it is damaged or not all here, and a
+ * damaged size may span the sound clusters behind it. So one byte may lie under
+ * many such walks, and what begins under {@link MAX_UNSETTLED_OVER_ONE_BYTE} of
+ * them is passed over as well.
+ *
+ * It holds for one pass and is recorded nowhere: by the next one the cluster around
+ * is read, and cuts the walk of the one inside, or is unreadable.
+ *
+ * @param {ElementReader} reader
+ * @param {object} plan
+ * @param {import("./Container.js").HeldReader} held
+ * @param {Array<[number, ClusterStart]>} searched - Those still to be read.
+ * @param {Parameters<typeof followChildren>[5]} othersFor
+ * @returns {Promise<Set<number>>}
+ */
+async function coveredStarts(reader, plan, held, searched, othersFor) {
+  const passedOver = new Set();
+  const covered = new IntervalUnion();
+  /** How far each walk went that did not finish: of those that reach the last start looked at. */
+  let unfinished = [];
+  const inOrder = [...searched].sort((left, right) => left[0] - right[0]);
+  for (const [place, [at, start]] of inOrder.entries()) {
+    unfinished = unfinished.filter((readTo) => readTo > at);
+    if (covered.has(at) || unfinished.length >= MAX_UNSETTLED_OVER_ONE_BYTE) {
+      passedOver.add(at);
+    } else if (inOrder[place + 1]?.[0] < (start.end ?? start.checkedEnd ?? plan.segmentEnd)) {
+      const walk = await followChildren(reader, at, start, plan, held, othersFor);
+      if (walk.status === "done") {
+        covered.add(walk.childrenAt, walk.readTo - 1);
+      } else {
+        unfinished.push(walk.readTo);
+      }
+    }
+  }
+  return passedOver;
+}
+
+/**
+ * Read one cluster's subtitle blocks: those of the children {@link followChildren}
+ * leaves it, so no block is read twice, whatever clusters are named around it or
+ * arrive after it.
  *
  * @param {{ structure: ElementReader, exact: ElementReader }} readers - Headers
  *   and track numbers through `structure`; a subtitle block's data through
@@ -885,83 +1258,43 @@ function readableNow(starts, at, held) {
  * @param {object} plan
  * @param {object} state
  * @param {import("./Container.js").HeldReader} held
- * @returns {Promise<{ status: "pending" } | { status: "unreadable", reason: string } | { status: "done", blocks: object[], end: number }>}
+ * @param {Set<number>} subtitleTracks - The numbers of the tracks to read.
+ * @param {Parameters<typeof followChildren>[5]} othersFor
+ * @returns {Promise<{ status: "pending" } | { status: "unreadable", reason: string, cutAt?: number | null } | { status: "done", blocks: object[], end: number | null, seconds: number, childrenAt: number, readTo: number, cutAt: number | null }>}
  */
-async function readCluster({ structure: reader, exact }, at, start, plan, state, held) {
-  try {
-    if (start.end !== null && !held.isHeld(at, start.end - 1)) {
-      return { status: "pending" };
+async function readCluster({ structure: reader, exact }, at, start, plan, state, held, subtitleTracks, othersFor) {
+  const raw = [];
+  const walk = await followChildren(reader, at, start, plan, held, othersFor, async (child) => {
+    const track = await blockTrackOf(reader, child);
+    if (track === null || !subtitleTracks.has(track)) {
+      return;
     }
-    const header = await reader.header(at, plan.segmentEnd);
-    if (!header || header.id !== ID_CLUSTER) {
-      return { status: "unreadable", reason: "no cluster header" };
+    const data = await exact.data(child);
+    if (data === null) {
+      state.stats.refusedElements += 1;
+      return;
     }
-    const limit = header.end ?? plan.segmentEnd;
-    const wanted = new Set(plan.subtitleTrackNumbers);
-    const raw = [];
-    let ticks = null;
-    let cursor = header.dataOffset;
-    let end = header.end;
-    while (cursor < limit) {
-      if (!held.isHeld(cursor, Math.min(plan.fileSize, cursor + MAX_HEADER_BYTES) - 1)) {
-        return { status: "pending" };
-      }
-      const child = await reader.header(cursor, limit);
-      if (!child) {
-        return { status: "unreadable", reason: "a child header does not parse" };
-      }
-      if (header.end === null && LEVEL_ONE.has(child.id)) {
-        end = cursor;
-        break;
-      }
-      if (child.size === null || child.end > limit) {
-        return { status: "unreadable", reason: "a child runs past the cluster" };
-      }
-      if (header.end === null && !held.isHeld(child.at, child.end - 1)) {
-        return { status: "pending" };
-      }
-      if (child.id === ID_TIMESTAMP) {
-        ticks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
-      } else if (child.id === ID_SIMPLE_BLOCK || child.id === ID_BLOCK_GROUP) {
-        const track = await blockTrackOf(reader, child);
-        if (track !== null && wanted.has(track)) {
-          const data = await exact.data(child);
-          if (data === null) {
-            state.stats.refusedElements += 1;
-          } else {
-            const block = child.id === ID_SIMPLE_BLOCK ? simpleBlockOf(data) : blockGroupOf(data);
-            if (block) {
-              raw.push(block);
-            }
-          }
-        }
-      }
-      cursor = child.end;
+    const block = child.id === ID_SIMPLE_BLOCK ? simpleBlockOf(data) : blockGroupOf(data);
+    if (block) {
+      raw.push(block);
     }
-    if (end === null) {
-      end = limit;
-    }
-    if (ticks === null) {
-      return { status: "unreadable", reason: "a cluster with no Timestamp" };
-    }
-    state.stats.bytesWalked += end - at;
-    const blocks = raw.map((block) => {
-      const startSeconds = (ticks + block.relativeTicks) * plan.secondsPerTick;
-      return {
-        trackNumber: block.trackNumber,
-        startSeconds,
-        endSeconds: block.durationTicks === null ? null : startSeconds + block.durationTicks * plan.secondsPerTick,
-        payload: block.payload,
-        source: at
-      };
-    });
-    return { status: "done", blocks, end, seconds: ticks * plan.secondsPerTick };
-  } catch (error) {
-    if (isUnavailable(error)) {
-      return { status: "pending" };
-    }
-    throw error;
+  });
+  if (walk.status !== "done") {
+    return walk;
   }
+  const { ticks, end, childrenAt, readTo, walkedTo, cutAt } = walk;
+  state.stats.bytesWalked += walkedTo - at;
+  const blocks = raw.map((block) => {
+    const startSeconds = (ticks + block.relativeTicks) * plan.secondsPerTick;
+    return {
+      trackNumber: block.trackNumber,
+      startSeconds,
+      endSeconds: block.durationTicks === null ? null : startSeconds + block.durationTicks * plan.secondsPerTick,
+      payload: block.payload,
+      source: at
+    };
+  });
+  return { status: "done", blocks, end, seconds: ticks * plan.secondsPerTick, childrenAt, readTo, cutAt };
 }
 
 /**
@@ -996,13 +1329,13 @@ function blockGroupOf(data) {
     }
     const dataOffset = at + id.length + size.length;
     const end = dataOffset + size.value;
-    if (end > data.length) {
+    if (id.value === ID_BLOCK_DURATION) {
+      // One that is no integer states none, and the line is kept.
+      durationTicks = readUint(data, { dataOffset, size: size.value, limit: Math.min(end, data.length) });
+    } else if (end > data.length) {
       return null;
-    }
-    if (id.value === ID_BLOCK) {
+    } else if (id.value === ID_BLOCK) {
       block = { start: dataOffset, end };
-    } else if (id.value === ID_BLOCK_DURATION) {
-      durationTicks = readUint(data, dataOffset, size.value);
     }
     at = end;
   }
@@ -1064,10 +1397,12 @@ export async function walkHeldClusters({ plan, progress, held }) {
     readableUntil: (start) => runEndFrom(held.ranges, start)
   });
   const exact = new ElementReader({ read: held.read, fileSize: plan.fileSize, portionBytes: held.portionBytes });
-  await extendChains(state, plan, held, structure);
+  const unstepped = [...state.starts.entries()].filter(([, start]) => !start.stepped).map(([at]) => at);
+  await extendChains(state, plan, held, structure, unstepped);
 
   if (plan.cuesState === "absent") {
     const readers = { whole: reader, structure };
+    const index = searchIndexOf(state, plan);
     // Candidates left waiting for bytes by an earlier pass, then the bytes not
     // yet looked at.
     for (const at of [...state.candidates].sort((left, right) => left - right)) {
@@ -1075,17 +1410,53 @@ export async function walkHeldClusters({ plan, progress, held }) {
         state.candidates.delete(at);
         continue;
       }
-      await settleCandidate(state, plan, held, readers, at);
+      await settleCandidate(state, plan, held, readers, at, index);
     }
-    await searchForClusters(state, plan, held, readers);
+    // The search begins at the start of the file again.
+    index.unsettled = [];
+    await searchForClusters(state, plan, held, readers, index);
   }
 
-  const withdrawn = withdrawContradicted(state);
+  /** @type {Map<number, number>} */
+  const ancestors = new Map();
+  const withdrawn = withdrawContradicted(state, ancestors);
 
   /** @type {Map<number, object[]>} */
   const found = new Map();
   const clusters = [...state.starts.entries()].filter(([, start]) => start.kind === "cluster");
-  const pending = clusters.filter(([at]) => !state.done.has(at) && !state.unreadable.has(at));
+  const isSearched = (at) => rootOf(state.starts, at, ancestors)?.source === "search";
+  const isPending = ([at]) => !state.done.has(at) && !state.unreadable.has(at);
+  /** @type {OrderedMap<Cover> | null | undefined} */
+  let covers;
+  /** @type {IntervalUnion | undefined} */
+  let alreadyRead;
+  // Each is worked out when the first cluster of its kind is looked at: a pass may
+  // look at none.
+  const othersFor = (at) => {
+    // What the search led to lies over nothing the file established, or it is
+    // withdrawn above, nor over another of its kind that is still to be read, or
+    // that one is passed over or this one does not finish; it may lie over one that
+    // is read.
+    if (isSearched(at)) {
+      if (alreadyRead === undefined) {
+        alreadyRead = new IntervalUnion();
+        for (const [other, { childrenAt, readTo }] of clusters) {
+          if (state.done.has(other) && isSearched(other)) {
+            alreadyRead.add(childrenAt, readTo - 1);
+          }
+        }
+      }
+      return { alreadyRead };
+    }
+    // An unknown end counts as the segment's.
+    if (covers === undefined) {
+      covers = coversOf(clusters.filter(([other]) => !isSearched(other))
+        .map(([other, start]) => [other, Math.min(start.end ?? plan.segmentEnd, plan.fileSize)]));
+    }
+    return { covers };
+  };
+  const passedOver = await coveredStarts(structure, plan, held, clusters.filter((entry) => isPending(entry) && isSearched(entry[0])), othersFor);
+  const pending = clusters.filter((entry) => isPending(entry) && !passedOver.has(entry[0]));
   const wanted = wantedNow(held);
   const { urgent, rest } = readingOrder(pending, clusters, wanted);
   const urgentReadable = urgent.filter((at) => readableNow(state.starts, at, held));
@@ -1099,6 +1470,7 @@ export async function walkHeldClusters({ plan, progress, held }) {
     order = [...urgent, ...rest];
   }
   const asked = JSON.stringify(wanted);
+  const subtitleTracks = new Set(plan.subtitleTrackNumbers);
   for (const at of order) {
     if (urgentReadable.length === 0 && JSON.stringify(wantedNow(held)) !== asked) {
       // A viewer is somewhere else now: the next pass starts from there.
@@ -1109,23 +1481,31 @@ export async function walkHeldClusters({ plan, progress, held }) {
     if (!start) {
       continue;
     }
-    const result = await readCluster({ structure, exact }, at, start, plan, state, held);
+    const result = await readCluster({ structure, exact }, at, start, plan, state, held, subtitleTracks, othersFor);
     if (result.status === "pending") {
       continue;
     }
+    // What cuts an established cluster is established too, and never withdrawn.
+    start.cutAt = isSearched(at) ? result.cutAt ?? null : null;
     if (result.status === "unreadable") {
       state.unreadable.set(at, result.reason);
       continue;
     }
     state.done.add(at);
-    if (start.end === null) {
+    start.childrenAt = result.childrenAt;
+    start.readTo = result.readTo;
+    if (isSearched(at)) {
+      // More bytes may arrive while the pass reads, and the next one lie over it.
+      alreadyRead.add(result.childrenAt, result.readTo - 1);
+    }
+    if (start.end === null && result.end !== null) {
       start.end = result.end;
       addStart(state, result.end, plan, { source: "chain", parent: at });
     }
     if (start.seconds === null) {
       start.seconds = result.seconds;
     }
-    if (rootOf(state.starts, at)?.source === "search") {
+    if (isSearched(at)) {
       state.stats.fromSearch += 1;
     }
     for (const block of result.blocks) {

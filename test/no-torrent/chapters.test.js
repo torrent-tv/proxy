@@ -6,13 +6,15 @@ import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrato
 import { ChapterOrchestrator } from "../../services/media/ChapterOrchestrator.js";
 import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { IndexMemory } from "../../services/storage/IndexMemory.js";
-import { navigationSections } from "../../services/media/container/chapters.js";
+import { ChapterBytes, navigationSections } from "../../services/media/container/chapters.js";
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
+import { runEndFrom } from "../../utils/byte-ranges.js";
 import { handleApiSourceChaptersGet } from "../../routes/api/sources/chapters/get.js";
 import { ChapterController } from "../../services/server/controllers/ChapterController.js";
 import { box, u32 } from "./helpers/mp4-file.js";
 import { element } from "./helpers/matroska-file.js";
 import { settle } from "./helpers/wait.js";
+import { assertLinear, seeded } from "./helpers/matroska-growth.js";
 
 const u64 = (value) => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(value)); return b; };
 const u16 = (value) => { const b = Buffer.alloc(2); b.writeUInt16BE(value); return b; };
@@ -414,4 +416,60 @@ test("container forget prevents stale detection from repopulating its cache", as
   containers.forget("source", 0);
   finish(Buffer.alloc(16)); await assert.rejects(work, /withdrawn/);
   assert.equal(containers.known("source", 0), undefined);
+});
+
+// The chapter reader over many held runs (torrent-tv/meta#582).
+
+test("sixteen times as many Clusters in as many held runs take less than 64 times as long to pass for the chapters", async () => {
+  await assertLinear(1000, async (count) => {
+    const cluster = minimalElement(0x1f43b675, Buffer.alloc(16));
+    const chapters = minimalElement(0x1043a770, edition(atom(1, 0, "Credits")));
+    const bytes = mkv(...Array.from({ length: count }, () => cluster), chapters);
+    const first = bytes.indexOf(cluster);
+    // Of each Cluster all but its last byte has arrived; the file's head is in the first run, the chapters in the last.
+    const ranges = Array.from({ length: count }, (_, place) =>
+      [place === 0 ? 0 : first + place * cluster.length, first + (place + 1) * cluster.length - 2]);
+    ranges.push([bytes.length - chapters.length, bytes.length - 1]);
+    const container = new MatroskaContainer({ fileSize: bytes.length, readRange: async () => null });
+    const held = { ranges, read: async (start, end) => bytes.subarray(start, end + 1) };
+    return async () => async () => {
+      assert.equal((await container.readChapters(held)).state, "available");
+    };
+  });
+});
+
+test("chapter bytes are read exactly when one held run has all of them, at the edges of the runs too", async () => {
+  const file = Buffer.from(Array.from({ length: 48 }, (_, at) => at));
+  for (let seed = 0; seed < 200; seed += 1) {
+    const random = seeded(58900 + seed);
+    // Sorted runs that do not overlap, some touching, and none at all for some seeds.
+    const ranges = [];
+    for (let at = Math.floor(random() * 3); at < file.length && seed % 20 !== 0;) {
+      const last = Math.min(file.length - 1, at + Math.floor(random() * 8));
+      ranges.push([at, last]);
+      at = last + 1 + (random() < 0.4 ? 0 : 1 + Math.floor(random() * 3));
+    }
+    // An MP4 file's `moov` is added behind the held runs, out of order and over them (`readMp4Chapters`).
+    if (seed % 2 === 1) {
+      const from = Math.floor(random() * 40);
+      ranges.push([from, from + Math.floor(random() * 8)]);
+    }
+    for (let start = 0; start < file.length; start += 1) {
+      for (let length = 1; length <= 10 && start + length <= file.length; length += 1) {
+        const expected = ranges.some(([from, to]) => from <= start && to >= start + length - 1);
+        const reader = new ChapterBytes({ ranges, read: async (first, last) => file.subarray(first, last + 1) }, file.length);
+        const where = `seed ${58900 + seed}, ${length} bytes at ${start}`;
+        if (expected) {
+          assert.deepEqual(await reader.bytes(start, length), file.subarray(start, start + length), where);
+        } else {
+          await assert.rejects(reader.bytes(start, length), BytesUnavailable, where);
+        }
+      }
+    }
+  }
+});
+
+test("a held run reaches to one past its last byte, and no further than the position asked from where none holds it", () => {
+  const ranges = [[2, 4], [8, 9]];
+  assert.deepEqual([0, 2, 4, 5, 7, 8, 10, 12].map((at) => runEndFrom(ranges, at)), [0, 5, 5, 5, 7, 10, 10, 12]);
 });

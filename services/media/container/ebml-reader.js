@@ -54,18 +54,26 @@ export function readVint(buffer, offset, keepMarker) {
 }
 
 /**
+ * An element of a buffer: its id, the offset of its payload, the size it states,
+ * and one past the last byte of the payload that lies inside what holds the
+ * element — less than the stated size reaches where that runs past it.
+ *
+ * @typedef {{ id: number, dataOffset: number, size: number, limit: number }} BufferElement
+ */
+
+/**
  * Iterate the elements directly inside `buffer`, without descending.
  *
- * Yields each element's id, the offset of its payload and its size. An element
- * whose payload runs past the end of the buffer is still yielded (its header is
+ * An element whose payload runs past `end` is still yielded (its header is
  * intact and the caller may only need the id), but iteration stops after it.
  *
  * @param {Buffer} buffer
  * @param {number} [start=0]
  * @param {number} [end=buffer.length]
- * @yields {{ id: number, dataOffset: number, size: number }}
+ * @yields {BufferElement}
  */
 export function* iterateElements(buffer, start = 0, end = buffer.length) {
+  const held = Math.min(end, buffer.length);
   let offset = start;
   while (offset < end) {
     const id = readVint(buffer, offset, true);
@@ -77,7 +85,7 @@ export function* iterateElements(buffer, start = 0, end = buffer.length) {
       return;
     }
     const dataOffset = offset + id.length + size.length;
-    yield { id: id.value, dataOffset, size: size.value };
+    yield { id: id.value, dataOffset, size: size.value, limit: Math.min(held, dataOffset + size.value) };
     if (dataOffset + size.value > end) {
       return; // Truncated payload — nothing dependable follows it.
     }
@@ -85,18 +93,35 @@ export function* iterateElements(buffer, start = 0, end = buffer.length) {
   }
 }
 
+/** The most bytes an integer has (RFC 8794 §7.1, §7.2). */
+const MAX_INTEGER_BYTES = 8;
+
+/**
+ * Whether an element can be read as an integer: of at most eight bytes, all of
+ * them before `limit`.
+ *
+ * @param {{ dataOffset: number, size: number | null }} element
+ * @param {number} limit - One past the last byte that is the element's to have.
+ * @returns {boolean}
+ */
+export function statesInteger({ dataOffset, size }, limit) {
+  return size !== null && size <= MAX_INTEGER_BYTES && dataOffset + size <= limit;
+}
+
 /**
  * Read an EBML unsigned integer payload (big-endian, variable width).
  *
  * @param {Buffer} buffer
- * @param {number} offset
- * @param {number} size
- * @returns {number}
+ * @param {{ dataOffset: number, size: number, limit: number }} element
+ * @returns {number | null} Null where the element is no integer ({@link statesInteger}).
  */
-export function readUint(buffer, offset, size) {
+export function readUint(buffer, element) {
+  if (!statesInteger(element, element.limit)) {
+    return null;
+  }
   let value = 0;
-  for (let index = 0; index < size; index += 1) {
-    value = value * 256 + buffer[offset + index];
+  for (let at = element.dataOffset; at < element.limit; at += 1) {
+    value = value * 256 + buffer[at];
   }
   return value;
 }
@@ -107,26 +132,25 @@ export function readUint(buffer, offset, size) {
  *
  * Needed because Matroska writes `Duration` as a float, not as an integer:
  * reading it with {@link readUint} yields the bit pattern rather than the
- * number. Any other size is malformed and answered with null rather than a
- * guess.
+ * number. Any other size, or one that runs past what holds the element, is
+ * malformed and answered with null rather than a guess.
  *
  * @param {Buffer} buffer
- * @param {number} offset
- * @param {number} size
+ * @param {{ dataOffset: number, size: number, limit: number }} element
  * @returns {number | null}
  */
-export function readFloat(buffer, offset, size) {
+export function readFloat(buffer, { dataOffset, size, limit }) {
+  if (dataOffset + size > limit) {
+    return null;
+  }
   if (size === 0) {
     return 0;
   }
-  if (offset + size > buffer.length) {
-    return null;
-  }
   if (size === 4) {
-    return buffer.readFloatBE(offset);
+    return buffer.readFloatBE(dataOffset);
   }
   if (size === 8) {
-    return buffer.readDoubleBE(offset);
+    return buffer.readDoubleBE(dataOffset);
   }
   return null;
 }

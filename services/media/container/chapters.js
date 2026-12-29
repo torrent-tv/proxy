@@ -1,4 +1,5 @@
 /** File chapter declarations and bounded, non-fetching byte access. */
+import { byFurthestEnd, runEndFrom } from "../../../utils/byte-ranges.js";
 import { BytesUnavailable, strictReader } from "./unavailable.js";
 
 export class ChapterUnsupported extends Error {
@@ -16,6 +17,7 @@ export const CHAPTER_LIMITS = { entries: 4096, depth: 64, textBytes: 8192, readB
 export class ChapterBytes {
   constructor(held, size) {
     this.held = held;
+    this.ranges = held.ranges ? byFurthestEnd(held.ranges) : null;
     this.size = size;
     this.read = strictReader(held.read, size);
     this.used = 0;
@@ -33,8 +35,7 @@ export class ChapterBytes {
     if (this.window && start >= this.windowAt && start + length <= this.windowAt + this.window.length) {
       return this.window.subarray(start - this.windowAt, start - this.windowAt + length);
     }
-    const range = this.held.ranges?.find(([first, last]) => first <= start && last >= start + length - 1);
-    if (this.held.ranges && !range) {
+    if (this.ranges && runEndFrom(this.ranges, start) < start + length) {
       const error = new BytesUnavailable(start, start + length - 1, 0);
       error.passive = this.passiveMissing === true;
       throw error;

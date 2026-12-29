@@ -21,7 +21,8 @@ import { MatroskaContainer } from "../../services/media/container/MatroskaContai
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { AviContainer } from "../../services/media/container/AviContainer.js";
 import { box } from "./helpers/mp4-file.js";
-import { element, idBytes } from "./helpers/matroska-file.js";
+import { ID, element, elementStating, idBytes, invalidIntegers, trackEntry } from "./helpers/matroska-file.js";
+import { tracksOf } from "./helpers/matroska-tracks.js";
 
 /** @param {number} value @param {number} bytes @returns {Buffer} */
 function uint(value, bytes) {
@@ -257,4 +258,110 @@ test("an AVI whose streams state no length falls back to its main header", async
   assert.equal(read.format, "avi");
   assert.ok(Math.abs(read.durationSeconds - 2) < 1e-9, `duration was ${read.durationSeconds}`);
   assert.equal(read.startTimeSeconds, 0);
+});
+
+// Fields that are no integer: past the element that holds them, or longer than eight bytes (torrent-tv/meta#582).
+
+const AUDIO = { number: 1, type: 2, codecId: "A_AC3" };
+
+/** What a Matroska file of these top-level elements states about itself. */
+async function matroskaInfo(...elements) {
+  const file = Buffer.concat([element(ID_EBML_HEADER, Buffer.alloc(4)), element(ID_SEGMENT, Buffer.concat(elements))]);
+  return new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length }).readMediaInfo();
+}
+
+test("a TimestampScale that is no integer is taken for absent, a millisecond a tick", async () => {
+  for (const [form, scale] of Object.entries(invalidIntegers(ID_TIMESTAMP_SCALE, uint(2_000_000, 3)))) {
+    const info = await matroskaInfo(element(ID_INFO, scale), element(ID_CLUSTER, element(ID_TIMESTAMP, uint(1000, 2))));
+    assert.equal(info.startTimeSeconds, 1, form);
+  }
+});
+
+test("a first cluster whose Timestamp is no integer states no start", async () => {
+  for (const [form, timestamp] of Object.entries(invalidIntegers(ID_TIMESTAMP, uint(1, 1)))) {
+    const info = await matroskaInfo(element(ID_CLUSTER, timestamp), element(ID_VOID, Buffer.alloc(8)));
+    assert.equal(info.startTimeSeconds, null, form);
+  }
+});
+
+test("a track whose first block stands behind a Timestamp that is no integer states no start", async () => {
+  const longer = invalidIntegers(ID_TIMESTAMP, uint(1, 1))["nine bytes"];
+  const timed = [element(ID_TIMESTAMP, uint(1000, 2)), element(ID.SIMPLE_BLOCK, Buffer.from([0x81, 0, 0, 0x80, 1]))];
+  const startsOf = async (...children) =>
+    (await matroskaInfo(element(ID.TRACKS, trackEntry(AUDIO)), element(ID_CLUSTER, Buffer.concat(children)))).trackStarts.map(({ startSeconds }) => startSeconds);
+  assert.deepEqual([await startsOf(...timed), await startsOf(longer, ...timed)], [[1], []]);
+});
+
+/** The duration read where the SeekHead's `entries` lead to an Info element behind the first cluster. */
+async function durationThrough(entries) {
+  const cluster = element(ID_CLUSTER, element(ID_TIMESTAMP, uint(0, 1)));
+  const headOf = (position) => element(ID_SEEK_HEAD, Buffer.concat(entries(uint(position, 4))));
+  const { durationSeconds } = await matroskaInfo(headOf(headOf(0).length + cluster.length), cluster,
+    element(ID_INFO, element(ID_DURATION, float64(5000))));
+  return durationSeconds;
+}
+const seekTo = (id, position) => element(ID_SEEK, Buffer.concat([element(ID_SEEK_ID, idBytes(id)), position]));
+
+test("a SeekHead entry whose SeekPosition is no integer is left out, and the next one for the same element is used", async () => {
+  for (const [form, invalid] of Object.entries(invalidIntegers(ID_SEEK_POSITION, uint(1, 1)))) {
+    assert.equal(await durationThrough((position) => [seekTo(ID_INFO, invalid), seekTo(ID_INFO, element(ID_SEEK_POSITION, position))]), 5, form);
+  }
+});
+
+test("a SeekHead entry whose SeekID is no integer is left out", async () => {
+  for (const [form, invalid] of Object.entries(invalidIntegers(ID_SEEK_ID, idBytes(ID_INFO)))) {
+    assert.equal(await durationThrough((position) => [element(ID_SEEK, Buffer.concat([element(ID_SEEK_POSITION, position), invalid]))]), null, form);
+  }
+});
+
+const SUBTITLES = { number: 1, type: 17, codecId: "S_TEXT/UTF8" };
+/** A TrackEntry with `fields` behind its own. */
+const entryWith = (track, ...fields) => element(ID.TRACK_ENTRY, Buffer.concat([trackEntry(track).subarray(5), ...fields]));
+
+test("a track whose TrackNumber is no integer is counted, so the ones behind it keep their places", async () => {
+  for (const [form, number] of Object.entries(invalidIntegers(ID.TRACK_NUMBER, uint(1, 1)))) {
+    const tracks = await tracksOf(entryWith(SUBTITLES, number), trackEntry({ ...SUBTITLES, number: 2 }));
+    assert.deepEqual(tracks.map(({ trackNumber, declaredIndex }) => [trackNumber, declaredIndex]), [[Number.NaN, 0], [2, 1]], form);
+  }
+});
+
+test("a track whose TrackType is no integer is kept as one of an unknown type", async () => {
+  for (const [form, type] of Object.entries(invalidIntegers(ID.TRACK_TYPE, uint(17, 1)))) {
+    const tracks = await tracksOf(entryWith(SUBTITLES, type), trackEntry({ ...SUBTITLES, number: 2 }));
+    assert.deepEqual(tracks.map(({ trackNumber, type: kind, declaredIndex }) => [trackNumber, kind, declaredIndex]),
+      [[1, "other", -1], [2, "subtitle", 0]], form);
+  }
+});
+
+test("a track's flag that is no integer counts as set, and FlagDefault as not 1", async () => {
+  const flags = [
+    ["isEnabled", 0xb9, 0, AUDIO, true], ["isDefault", 0x88, 1, AUDIO, false], ["isForced", 0x55aa, 0, SUBTITLES, true],
+    ["isHearingImpaired", 0x55ab, 0, SUBTITLES, true], ["isVisualImpaired", 0x55ac, 0, AUDIO, true],
+    ["isOriginal", 0x55ae, 0, AUDIO, true], ["isCommentary", 0x55af, 0, AUDIO, true]
+  ];
+  for (const [property, id, value, track, expected] of flags) {
+    for (const [form, flag] of Object.entries(invalidIntegers(id, uint(value, 1)))) {
+      const [read] = await tracksOf(entryWith(track, flag));
+      assert.equal(read[property], expected, `${property}, ${form}`);
+    }
+  }
+});
+
+test("a track's DefaultDuration, SeekPreRoll or CodecDelay that is no integer is taken for absent", async () => {
+  const [without] = await tracksOf(trackEntry(AUDIO));
+  for (const [property, id] of [["defaultDurationSeconds", 0x23e383], ["seekPrerollSeconds", 0x56bb], ["codecDelaySeconds", 0x56aa]]) {
+    for (const [form, field] of Object.entries(invalidIntegers(id, uint(40_000_000, 4)))) {
+      const [read] = await tracksOf(entryWith(AUDIO, field));
+      assert.equal(read[property], without[property], `${property}, ${form}`);
+    }
+  }
+});
+
+test("a SamplingFrequency that runs past its Audio element is absent, and the file keeps its tracks", async () => {
+  // Seven bytes of 44 100 as a double, stated as eight.
+  const audio = element(0xe1, elementStating(0xb5, 8, float64(44_100).subarray(0, 7)));
+  for (const [place, entry] of [["the end of the entry", entryWith(AUDIO, audio)], ["another field", entryWith(AUDIO, audio, element(ID_VOID, Buffer.alloc(8)))]]) {
+    const tracks = await tracksOf(entry).catch((error) => error.name);
+    assert.deepEqual(Array.isArray(tracks) ? tracks.map((track) => track.samplingFrequency) : tracks, [null], `before ${place}`);
+  }
 });

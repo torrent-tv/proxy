@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import { AviContainer } from "../../services/media/container/AviContainer.js";
@@ -17,11 +18,14 @@ import { MatroskaContainer } from "../../services/media/container/MatroskaContai
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { isUnavailable } from "../../services/media/container/unavailable.js";
 import { externalIdsOf, isNumberingOnly } from "../../services/media/container/work-tags.js";
+import { chapterTitlesOf, trackRatesFromTags, workFromTags } from "../../services/media/container/matroska-work-tags.js";
 import { describeWorkTags, edgesOf } from "../../services/media/ContainerOrchestrator.js";
 import { handleApiSourceContainerMetadataGet } from "../../routes/api/sources/container-metadata/get.js";
 import { handleApiSourceCoverGet } from "../../routes/api/sources/cover/get.js";
+import { pastTheArgumentLimit } from "./helpers/argument-limit.js";
+import { assertLinear as assertReadLinear, bytesRead, seeded } from "./helpers/matroska-growth.js";
 import { box } from "./helpers/mp4-file.js";
-import { element } from "./helpers/matroska-file.js";
+import { element, elementStating, idBytes, invalidIntegers, readerOver as recordingReader } from "./helpers/matroska-file.js";
 import { assertLinear, forGeneratedTexts, GROWTH } from "./helpers/linear-text.js";
 
 /** The first bytes of a JPEG, which is what the cover's bytes are checked against. */
@@ -388,4 +392,340 @@ test("the routes answer 200, 202 and 404 and refuse what they cannot address", a
   assert.ok(image.body.equals(JPEG));
   assert.equal((await cover({ sourceKey: "s", fileIndex: "1" }, { kind: "needs-ranges" })).status, 202);
   assert.equal((await cover({ sourceKey: "s", fileIndex: "1" }, { kind: "terminal", reason: "no-cover" })).status, 404);
+});
+
+// Nested `SimpleTag`s and `ChapterAtom`s, and long lists of them (torrent-tv/meta#582). The `Tags` and `Chapters`
+// elements are given as the data the container reads out of them.
+
+const NOTHING = Buffer.alloc(0);
+
+/**
+ * A chain of `depth` elements of `id`, each inside the one before it: the level's own `fields`, then the next element,
+ * then what `after` puts behind that element. It is put together once, however deep.
+ *
+ * @param {number} id
+ * @param {number} depth
+ * @param {(level: number) => Buffer} fields
+ * @param {(level: number) => Buffer} [after]
+ */
+function nestedChain(id, depth, fields, after = () => NOTHING) {
+  const heads = [];
+  const tails = [];
+  let inner = 0;
+  for (let level = depth - 1; level >= 0; level -= 1) {
+    const own = fields(level);
+    const tail = level < depth - 1 ? after(level) : NOTHING;
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(0x10000000 + own.length + inner + tail.length, 0);
+    const head = Buffer.concat([idBytes(id), size]);
+    heads.push(own, head);
+    tails.push(tail);
+    inner += head.length + own.length + tail.length;
+  }
+  return Buffer.concat([...heads.reverse(), ...tails]);
+}
+
+/** A `Tags` element's data holding one `Tag` of these elements. */
+const tagsData = (...elements) => element(0x7373, Buffer.concat(elements));
+const nameAndValue = (name, value) => Buffer.concat([element(0x45a3, utf8(name)), element(0x4487, utf8(value))]);
+const atomFields = (title, hidden = false) => Buffer.concat([
+  ...(hidden ? [element(0x98, uint(1))] : []),
+  ...(title === null ? [] : [element(0x80, element(0x85, utf8(title)))])
+]);
+
+test("the genres of a tree of nested SimpleTags come in the order of the tree, each before its own and then the next", () => {
+  for (let seed = 0; seed < 40; seed += 1) {
+    const random = seeded(58100 + seed);
+    const expected = [];
+    let tags = 0;
+    const branch = (depth) => {
+      const elements = [];
+      while (tags < 30 && (elements.length === 0 || random() < 0.4)) {
+        const value = `g${tags}`;
+        tags += 1;
+        expected.push(value);
+        const inside = depth < 6 && random() < 0.6 ? branch(depth + 1) : [];
+        // An element that is no SimpleTag is not entered.
+        const other = random() < 0.2 ? [element(0x4444, simpleTag("GENRE", "never"))] : [];
+        elements.push(element(0x67c8, Buffer.concat([nameAndValue("GENRE", value), ...inside])), ...other);
+      }
+      return elements;
+    };
+    assert.deepEqual(workFromTags(tagsData(...branch(0))).genres, expected, `seed ${58100 + seed}`);
+  }
+});
+
+test("a track's rate is the first BPS of its nested SimpleTags, the nested one before the next", () => {
+  const targets = element(0x63c0, element(0x63c5, uint(42, 2)));
+  const nested = element(0x67c8, Buffer.concat([nameAndValue("X", "x"), simpleTag("BPS", "8000")]));
+  assert.deepEqual([...trackRatesFromTags(tagsData(targets, nested, simpleTag("BPS", "9000")))], [["2a", 8]]);
+});
+
+test("the chapter titles of a tree of editions and atoms come in the order of the tree, a hidden atom's children kept", () => {
+  for (let seed = 0; seed < 100; seed += 1) {
+    const random = seeded(58200 + seed);
+    const expected = [];
+    let atoms = 0;
+    const branch = (depth, entered) => {
+      const elements = [];
+      while (elements.length === 0 || random() < 0.45) {
+        const kind = random();
+        const deeper = depth < 6 && atoms < 200;
+        if (kind < 0.15 && deeper) {
+          elements.push(element(0x45b9, Buffer.concat(branch(depth + 1, entered))));
+        } else if (kind < 0.25 && deeper) {
+          // Neither an edition nor an atom: nothing in it is read.
+          elements.push(element(0x45bc, Buffer.concat(branch(depth + 1, false))));
+        } else {
+          const title = random() < 0.8 ? `c${atoms}` : null;
+          const hidden = random() < 0.25;
+          atoms += 1;
+          if (entered && title !== null && !hidden) expected.push(title);
+          const inside = deeper && random() < 0.6 ? branch(depth + 1, entered) : [];
+          elements.push(element(0xb6, Buffer.concat([atomFields(title, hidden), ...inside])));
+        }
+      }
+      return elements;
+    };
+    assert.deepEqual(chapterTitlesOf(Buffer.concat(branch(0, true))), expected, `seed ${58200 + seed}`);
+  }
+});
+
+/** Chosen: deeper than the 6 000 levels at which torrent-tv/meta#582 measured a throw. */
+const DEPTH = 20_000;
+
+test("SimpleTags nested thousands of levels deep are read, the deepest before what follows their parents", () => {
+  // Five levels at the bottom each state a genre, and so does a tag behind the nested one at five levels above them.
+  const chain = nestedChain(0x67c8, DEPTH,
+    (level) => (level >= DEPTH - 5 ? nameAndValue("GENRE", `deep ${level}`) : nameAndValue("X", "x")),
+    (level) => (level < 5 ? simpleTag("GENRE", `after ${level}`) : NOTHING));
+  assert.deepEqual(workFromTags(tagsData(chain)).genres, [
+    ...[5, 4, 3, 2, 1].map((back) => `deep ${DEPTH - back}`),
+    ...[4, 3, 2, 1, 0].map((level) => `after ${level}`)
+  ]);
+});
+
+test("a BPS at the bottom of thousands of nested SimpleTags is the track's rate", () => {
+  const targets = element(0x63c0, element(0x63c5, uint(42, 2)));
+  const chain = nestedChain(0x67c8, DEPTH, (level) => (level === DEPTH - 1 ? nameAndValue("BPS", "8000") : nameAndValue("X", "x")));
+  assert.deepEqual([...trackRatesFromTags(tagsData(targets, chain))], [["2a", 8]]);
+});
+
+test("chapters nested thousands of levels deep give their titles in the order of the file", () => {
+  const chain = nestedChain(0xb6, DEPTH, (level) => atomFields(`in ${level}`),
+    (level) => element(0xb6, atomFields(`after ${level}`)));
+  assert.deepEqual(chapterTitlesOf(element(0x45b9, chain)), [
+    ...Array.from({ length: DEPTH }, (_, level) => `in ${level}`),
+    ...Array.from({ length: DEPTH - 1 }, (_, place) => `after ${DEPTH - 2 - place}`)
+  ]);
+});
+
+/** `count` SimpleTags side by side, and `last` behind them. */
+const manyTags = (count, last = NOTHING) => {
+  const one = simpleTag("X", "x");
+  // One `concat` of an array: this many elements are more than a call accepts as arguments.
+  return element(0x7373, Buffer.concat(Array.from({ length: count }, () => one).concat([last])));
+};
+
+test("a Tag of more SimpleTags than a call accepts as arguments is read to its last one", () => {
+  const data = manyTags(pastTheArgumentLimit(), simpleTag("DESCRIPTION", "at the end"));
+  assert.equal(workFromTags(data).description, "at the end");
+});
+
+test("tags nested sixteen times as deep take less than 64 times as long to read", async () => {
+  await assertReadLinear(1000, async (depth) => {
+    const data = tagsData(nestedChain(0x67c8, depth, () => nameAndValue("X", "x")));
+    return async () => () => workFromTags(data);
+  });
+});
+
+test("sixteen times as many tags in one Tag take less than 64 times as long to read", async () => {
+  await assertReadLinear(Math.ceil(pastTheArgumentLimit() / 16), async (count) => {
+    const data = manyTags(count);
+    return async () => () => workFromTags(data);
+  });
+});
+
+test("chapters nested sixteen times as deep take less than 64 times as long to read", async () => {
+  await assertReadLinear(1000, async (depth) => {
+    const data = nestedChain(0xb6, depth, (level) => atomFields(`c${level}`));
+    return async () => () => {
+      assert.equal(chapterTitlesOf(data).length, depth);
+    };
+  });
+});
+
+test("a SimpleTag that states a size past the end of the one holding it reads nothing after that end", () => {
+  // The inner SimpleTag claims seven bytes more than its holder has: the TagString that follows the holder.
+  const stray = element(0x4487, utf8("stray"), { sizeWidth: 1 });
+  const inner = element(0x67c8, element(0x45a3, utf8("GENRE"), { sizeWidth: 1 }), { sizeWidth: 1 });
+  inner[2] += stray.length;
+  const holder = element(0x67c8, inner, { sizeWidth: 1 });
+  const data = element(0x7373, Buffer.concat([holder, stray]));
+  assert.deepEqual(workFromTags(data).genres ?? [], []);
+});
+
+test("a SimpleTag inside one that states a size past its holder is looked for no further than the holder", () => {
+  // The middle SimpleTag claims the whole of the SimpleTag that follows the holder.
+  const stray = element(0x67c8, nameAndValue("GENRE", "stray"));
+  const middle = elementStating(0x67c8, stray.length, NOTHING);
+  assert.deepEqual(workFromTags(Buffer.concat([element(0x7373, element(0x67c8, middle)), stray])).genres ?? [], []);
+});
+
+// A field counts only as far as the bytes of its parent, and an integer has at most eight of them (torrent-tv/meta#582).
+
+const NAME = 0x45a3;
+const STRING = 0x4487;
+const TAG_DEFAULT = 0x4484;
+const TARGETS = 0x63c0;
+const TARGET_LEVEL = 0x68ca;
+const TAG_TRACK_UID = 0x63c5;
+const HIDDEN = 0x98;
+const ZERO = Buffer.from([0]);
+
+/** What `read` answers for the data `around` puts about each invalid form of an integer field, by the form's name. */
+const readEach = (id, payload, around, read) =>
+  Object.fromEntries(Object.entries(invalidIntegers(id, payload)).map(([name, field]) => [name, read(around(field))]));
+const forEach = (answer) => ({ "one byte past its parent": answer, "past the bytes there are": answer, "nine bytes": answer });
+const genresOf = (data) => workFromTags(data).genres;
+const kept = element(0x7373, simpleTag("GENRE", "kept"));
+
+test("a tag's name and value end where their SimpleTag ends, whatever size they state", () => {
+  for (const past of [1, 100_000]) {
+    const value = element(0x67c8, Buffer.concat([element(NAME, utf8("GENRE")), elementStating(STRING, 5 + past, utf8("Drama"))]));
+    const name = element(0x67c8, Buffer.concat([element(STRING, utf8("Crime")), elementStating(NAME, 5 + past, utf8("GENRE"))]));
+    assert.deepEqual(genresOf(tagsData(value, name, simpleTag("GENRE", "last"))), ["Drama", "Crime", "last"], `${past} past the end`);
+  }
+});
+
+test("a chapter's title ends where its ChapterDisplay ends, whatever size it states", () => {
+  for (const past of [1, 100_000]) {
+    const titled = element(0xb6, element(0x80, elementStating(0x85, 3 + past, utf8("One"))));
+    assert.deepEqual(chapterTitlesOf(Buffer.concat([titled, chapter("Two")])), ["One", "Two"], `${past} past the end`);
+  }
+});
+
+test("a Tag whose TargetTypeValue is no integer is of no known level, and its tags are not used", () => {
+  // A level of 50 is what the bytes give when one byte too many is read: the element behind the Tag begins with 0x32.
+  const after = element(0x321234, NOTHING);
+  assert.deepEqual({
+    ...readEach(TARGET_LEVEL, ZERO, (field) => Buffer.concat([kept, tagsData(simpleTag("GENRE", "x"), element(TARGETS, field)), after]), genresOf),
+    "nine bytes": genresOf(Buffer.concat([kept,
+      tagsData(simpleTag("GENRE", "x"), element(TARGETS, invalidIntegers(TARGET_LEVEL, uint(50))["nine bytes"]))]))
+  }, forEach(["kept"]));
+});
+
+test("a Tag that names a target by a UID that is no integer describes that target and not the work", () => {
+  for (const id of [TAG_TRACK_UID, 0x63c9, 0x63c4, 0x63c6]) {
+    // Bytes of zero stand behind the Tag, so the UID read past its Targets would be 0, which names nothing.
+    const around = (field) => Buffer.concat([kept, tagsData(simpleTag("GENRE", "x"), element(TARGETS, field)), Buffer.alloc(4)]);
+    assert.deepEqual(readEach(id, ZERO, around, genresOf), forEach(["kept"]), id.toString(16));
+  }
+});
+
+test("a TagDefault that is no integer leaves its tag the default one", () => {
+  const other = element(0x67c8, Buffer.concat([nameAndValue("GENRE", "other"), element(TAG_DEFAULT, ZERO)]));
+  const around = (field) => Buffer.concat([
+    tagsData(other, element(0x67c8, Buffer.concat([nameAndValue("GENRE", "default"), field]))), Buffer.alloc(4)
+  ]);
+  assert.deepEqual(readEach(TAG_DEFAULT, ZERO, around, genresOf), forEach(["default", "other"]));
+});
+
+test("a ChapterFlagHidden that is no integer hides its chapter", () => {
+  const around = (field) => Buffer.concat([chapter("shown"), element(0xb6, Buffer.concat([atomFields("hidden"), field])), Buffer.alloc(4)]);
+  assert.deepEqual(readEach(HIDDEN, ZERO, around, chapterTitlesOf), forEach(["shown"]));
+});
+
+test("a TagTrackUID that is no integer names no track", () => {
+  const around = (field) => Buffer.concat([tagsData(simpleTag("BPS", "8000"), element(TARGETS, field)), kept]);
+  assert.deepEqual(readEach(TAG_TRACK_UID, uint(42), around, (data) => [...trackRatesFromTags(data)]), forEach([]));
+});
+
+test("an integer of eight bytes that ends with its parent is read", () => {
+  const eight = (id, value) => element(id, Buffer.concat([Buffer.alloc(7), uint(value)]));
+  assert.deepEqual(genresOf(tagsData(element(TARGETS, eight(TARGET_LEVEL, 50)), simpleTag("GENRE", "x"))), ["x"]);
+  assert.deepEqual([...trackRatesFromTags(tagsData(element(TARGETS, eight(TAG_TRACK_UID, 42)), simpleTag("BPS", "8000")))], [["2a", 8]]);
+  assert.deepEqual(chapterTitlesOf(element(0xb6, Buffer.concat([atomFields("shown"), eight(HIDDEN, 0)]))), ["shown"]);
+  assert.deepEqual(chapterTitlesOf(element(0xb6, Buffer.concat([atomFields("hidden"), eight(HIDDEN, 1)]))), []);
+});
+
+/** The size a field states in the checks of what a stated size costs: section 6 of the design. */
+const STATED = 2 ** 28;
+
+test("a tag's flag takes the time of the bytes it has, not of the size it states", async () => {
+  await assertReadLinear(1, async (stated) => {
+    const data = tagsData(element(0x67c8, Buffer.concat([nameAndValue("GENRE", "x"), elementStating(TAG_DEFAULT, stated, uint(1))])));
+    return async () => () => assert.deepEqual(genresOf(data), ["x"]);
+  }, { large: STATED });
+});
+
+test("a chapter's flag takes the time of the bytes it has, not of the size it states", async () => {
+  await assertReadLinear(1, async (stated) => {
+    const data = element(0xb6, Buffer.concat([atomFields("x"), elementStating(HIDDEN, stated, uint(1))]));
+    return async () => () => assert.deepEqual(chapterTitlesOf(data), []);
+  }, { large: STATED });
+});
+
+/** `count` SimpleTags in one Tag, the value of each stating a size past the end of the data. */
+const runningValues = (count) => {
+  const one = element(0x67c8, Buffer.concat([element(NAME, utf8("X")), elementStating(STRING, STATED, utf8("x"))]));
+  return element(0x7373, Buffer.concat(Array.from({ length: count }, () => one)));
+};
+
+test("sixteen times as many values stated past their SimpleTags take less than 64 times as long to read", async () => {
+  await assertReadLinear(250, async (count) => {
+    const data = runningValues(count);
+    return async () => () => workFromTags(data);
+  });
+});
+
+test("values stated past their SimpleTags hold no more memory than their bytes", () => {
+  const url = (path) => JSON.stringify(new URL(path, import.meta.url).href);
+  // 8 000 values, each read to the end of the data, would be a gigabyte: they are read in a process given 128 MiB.
+  const child = spawnSync(process.execPath, [
+    "--require", new URL("./support/refuse-torrent.cjs", import.meta.url).pathname,
+    "--max-old-space-size=128", "--input-type=module", "--eval", `
+      import { workFromTags } from ${url("../../services/media/container/matroska-work-tags.js")};
+      const data = Buffer.from(${JSON.stringify(runningValues(1).toString("hex"))}, "hex");
+      const head = data.subarray(0, 6), one = data.subarray(6), body = Buffer.concat(Array(8000).fill(one));
+      head.writeUInt32BE(0x10000000 + body.length, 2);
+      workFromTags(Buffer.concat([head, body]));
+      process.stdout.write("read");
+    `
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.deepEqual([child.stdout, child.status, child.signal], ["read", 0, null]);
+});
+
+/** A Matroska file holding these attachments' bytes, and a `Tags` element behind them. */
+const withAttachments = (...files) => matroska([info("x"), { id: 0x1941a469, element: element(0x1941a469, Buffer.concat(files)) }, cluster]);
+const coverOf = async (file) => (await new MatroskaContainer({ readRange: readerOver(file), fileSize: file.length }).readWorkTags(everything)).cover;
+
+test("an attachment's name or type that states a size past the attachment is not read", async () => {
+  for (const past of [1, 100_000]) {
+    const data = element(0x465c, JPEG);
+    const type = element(0x61a7, Buffer.concat([element(0x466e, utf8("cover.png")), data, elementStating(0x4660, 9 + past, utf8("image/png"))]));
+    // Read on, the name would end with the first byte of the element behind it, `g`.
+    const name = element(0x61a7, Buffer.concat([data, elementStating(0x466e, 8 + past, utf8("cover.jp"))]));
+    assert.deepEqual({ type: await coverOf(withAttachments(type)), name: await coverOf(withAttachments(name, element(0x67c8, NOTHING))) },
+      { type: { type: "image/jpeg", size: JPEG.length }, name: null }, `${past} past the end`);
+  }
+});
+
+test("an attachment's name that ends with the attachment is read", async () => {
+  const file = element(0x61a7, Buffer.concat([element(0x465c, JPEG), element(0x466e, utf8("cover.jpg"))]));
+  assert.deepEqual(await coverOf(withAttachments(file)), { type: "image/jpeg", size: JPEG.length });
+});
+
+test("looking for a cover reads no more than the headers and names there are", async () => {
+  const portionBytes = 1024 * 1024;
+  for (const count of [1000, 16_000]) {
+    const one = element(0x61a7, elementStating(0x466e, portionBytes, utf8("x")));
+    // As much again behind them, so that a name could run on past the last attachment.
+    const file = Buffer.concat([withAttachments(...Array.from({ length: count }, () => one)), Buffer.alloc(portionBytes)]);
+    const { read, reads } = recordingReader(file);
+    const container = new MatroskaContainer({ readRange: read, fileSize: file.length, portionBytes });
+    assert.equal((await container.readWorkTags(everything)).cover, null);
+    // A header is read in three steps, each from its first byte.
+    assert.ok(bytesRead(reads) <= 3 * file.length, `${count} attachments: ${bytesRead(reads)} bytes read of a file of ${file.length}`);
+  }
 });

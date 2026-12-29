@@ -460,6 +460,17 @@ export class Container {
   }
 
   /**
+   * Whether one pass of {@link Container#readHeldCues} reads the cues of every
+   * text track, whichever it is asked about, so a caller that wants them all
+   * makes one pass.
+   *
+   * @returns {boolean}
+   */
+  get walksEveryTrack() {
+    return false;
+  }
+
+  /**
    * Keyframe times for the video track, ascending seconds. Null when index
    * absent (MPEG-TS, fragmented MP4, truncated).
    *

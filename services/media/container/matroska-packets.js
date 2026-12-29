@@ -1,5 +1,5 @@
 import { ElementReader } from "./ebml-stream.js";
-import { readUint, readVint } from "./ebml-reader.js";
+import { readVint } from "./ebml-reader.js";
 import { readBlockHeader } from "./matroska-clusters.js";
 import { PacketIndex } from "./PacketIndex.js";
 import { PacketRecords } from "./PacketRecords.js";
@@ -75,6 +75,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
       return Number.isFinite(held) ? Math.min(reach, held) : reach;
     } });
   const declared = recordedTracks(tracks, trackIds);
+  const declaredNumbers = new Set(tracks.map(track => track.trackNumber));
   if (!state.packets) {
     state.packets = new Map([...declared.keys()].map(id => [id, new PacketRecords(packetMemory)]));
     state.at ??= layout.firstClusterAt ?? layout.segmentEnd;
@@ -107,7 +108,8 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
       if (cursor === clusterAt) return "misplaced";
       if (child.end === null) throw new Error("Matroska Cluster child has unknown size.");
       if (child.id === 0xe7) {
-        clusterTicks = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+        clusterTicks = await reader.uint(child, limit);
+        if (clusterTicks === null) throw new Error("Matroska Timestamp has an invalid integer size.");
       } else if (child.id === 0xa3 || child.id === 0xa0) {
         if (clusterTicks === null) throw new Error("Matroska block precedes its Cluster Timestamp.");
         const block = child.id === 0xa3 ? { element: child, duration: null, referenced: false } : await blockGroup(reader, child);
@@ -121,7 +123,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
           const track = header && declared.get(header.trackNumber);
           if (!header) throw new Error("Matroska block header is truncated.");
           if (!track) {
-            if (!tracks.some(track => track.trackNumber === header.trackNumber)) throw new Error("Matroska block names an undeclared media track.");
+            if (!declaredNumbers.has(header.trackNumber)) throw new Error("Matroska block names an undeclared media track.");
             cursor = child.end;
             state.cluster.cursor = cursor;
             continue;
@@ -247,7 +249,10 @@ async function blockGroup(reader, parent) {
       if (result.element) throw new Error("Matroska BlockGroup declares multiple Blocks.");
       result.element = child;
     }
-    if (child.id === 0x9b) result.duration = readUint(await reader.bytes(child.dataOffset, child.size), 0, child.size);
+    if (child.id === 0x9b) {
+      result.duration = await reader.uint(child, parent.end);
+      if (result.duration === null) throw new Error("Matroska BlockDuration has an invalid integer size.");
+    }
     if (child.id === 0x75a2) {
       if (child.size < 1 || child.size > 8) throw new Error("Matroska DiscardPadding has an invalid integer size.");
       const bytes = await reader.bytes(child.dataOffset, child.size);

@@ -12,7 +12,7 @@ import test from "node:test";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { configuration as avcConfiguration } from "./helpers/avc-configuration.js";
 import { blocksAt, cluster } from "./helpers/matroska-blocks.js";
-import { ID, buildMatroska, element } from "./helpers/matroska-file.js";
+import { ID, buildMatroska, element, invalidIntegers } from "./helpers/matroska-file.js";
 import { audioEntry, videoEntry } from "./helpers/matroska-tracks.js";
 
 const ID_TAGS = 0x1254c367;
@@ -39,10 +39,14 @@ const statistics = (uid, tags) => element(0x7373, Buffer.concat([
  * @param {Buffer[]} tags - `Tag` elements.
  * @param {object} [options]
  * @param {object} [options.picture] - Options of `videoEntry`.
+ * @param {Buffer[]} [options.fields] - Elements behind those of the picture's `TrackEntry`.
  */
-async function pictureOf(tags, { picture = {} } = {}) {
+async function pictureOf(tags, { picture = {}, fields = [] } = {}) {
   const { file } = buildMatroska({
-    tracks: [videoEntry({ number: 1, codecId: "V_MPEG2", uid: VIDEO_UID, ...picture }), audioEntry({ number: 2, uid: AUDIO_UID })],
+    tracks: [
+      element(ID.TRACK_ENTRY, Buffer.concat([videoEntry({ number: 1, codecId: "V_MPEG2", uid: VIDEO_UID, ...picture }).subarray(5), ...fields])),
+      audioEntry({ number: 2, uid: AUDIO_UID })
+    ],
     clusters: [{ ticks: 0, data: element(ID.TIMESTAMP, Buffer.from([0])) }],
     cues: null,
     trailingElements: [{ id: ID_TAGS, bytes: element(ID_TAGS, Buffer.concat(tags)) }]
@@ -128,11 +132,15 @@ test("a codec header's rate wins over the statistics", async () => {
 
 const DURATION = "00:01:40.100000000";
 
-/** The picture track after `readTracks()` and `readMediaInfo()` of a file whose blocks are at 25 frames a second. */
-async function measuredWith(tags) {
+/**
+ * The picture track after `readTracks()` and `readMediaInfo()` of a file whose blocks are at 25 frames a second, `before`
+ * being what stands in their Cluster ahead of its Timestamp.
+ */
+async function measuredWith(tags, { before = [] } = {}) {
+  const { data, ...blocks } = cluster({ ticks: 0, blocks: blocksAt([0, 40, 80, 120]) });
   const { file } = buildMatroska({
     tracks: [videoEntry({ number: 1, codecId: "V_VP9", uid: VIDEO_UID }), audioEntry({ number: 2, uid: AUDIO_UID })],
-    clusters: [cluster({ ticks: 0, blocks: blocksAt([0, 40, 80, 120]) })],
+    clusters: [{ ...blocks, data: Buffer.concat([...before, data]) }],
     cues: null,
     trailingElements: [{ id: ID_TAGS, bytes: element(ID_TAGS, Buffer.concat(tags)) }]
   });
@@ -183,4 +191,17 @@ test("a duration that overflows leaves the later source its turn: the block time
   const video = await measuredWith([statistics(VIDEO_UID, { NUMBER_OF_FRAMES: "2400", DURATION: `${"9".repeat(309)}:00:00.000000000` })]);
   near(video.fps, 25);
   assert.equal(video.fpsSource, "frame timestamps");
+});
+
+test("a track whose TrackUID is no integer takes no statistics", async () => {
+  for (const [form, uid] of Object.entries(invalidIntegers(0x73c5, VIDEO_UID))) {
+    const { video } = await pictureOf([statistics(VIDEO_UID, { BPS: "8000", ...FRAMES })], { picture: { uid: null }, fields: [uid] });
+    assert.deepEqual([video.fps, video.bitrateKbps ?? null], [null, null], form);
+  }
+});
+
+test("a Cluster with a Timestamp that is no integer gives no rate from its block times", async () => {
+  const longer = invalidIntegers(ID.TIMESTAMP, Buffer.from([1]))["nine bytes"];
+  near((await measuredWith([])).fps, 25);
+  assert.equal((await measuredWith([], { before: [longer] })).fps, null);
 });

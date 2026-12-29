@@ -27,6 +27,47 @@ The shared one-hour idle period is a chosen interim limit, not a measured viewer
 4. A spill write temporarily holds a memory block and a disk file on different resources. The block is returned after the write; both physical allocations are accounted on their respective resources while they overlap.
 5. FFmpeg's input cache is an operation-scoped working copy. It is retained only while its run needs it and removed by run cleanup; it is not a second reusable media cache.
 
+For the exceptional copied-video boundary proof (torrent-tv/meta#604), the
+segment store writes compact metadata beside the piece and a private
+fixed-size fMP4 storage prefix to the working file before its served-name
+rename. Its reserved size is impossible in a valid raw BMFF first-box header;
+malformed or incomplete recognized identities are unavailable. The complete
+typed record names the output, piece, run, video track/clock, both cuts, actual range extrema and excursions, and source
+continuity cap. SHA-256 binds the original media bytes, and the prefix
+contains the separate checksum binding the canonical record (not
+authentication against deliberate rewriting). The fMP4 format validates
+the record and original bytes on publication, including the working run
+tag, and again for a changed or adopted stored pair. The piece judge,
+not storage, validates the timeline and decides what the proof permits.
+
+A served name records closure, not by itself availability. Marked media
+requires the matching validated record; unmarked media with a present
+record is also unavailable, including same-byte ordinary replacements.
+An ordinary replacement retires its old record only after the media rename.
+A failed rename keeps the old pair available only if it still matches;
+a failed retirement leaves the replacement and record unavailable. The
+store reconciles the actual pair synchronously after a publication attempt
+and on named changes. Its available-path index answers queries, waits,
+serving and encoding readiness; proof-capable whole reads also check the
+current file stamps.
+Bulk queries check known proof-capable pieces, using only the proof stamp
+for unchanged ordinary media, and can recover media named by retained
+proof metadata. Known watched proof-incapable pieces require no such query I/O.
+A reconciliation that makes an unavailable piece available wakes waiting
+readers and notifies publication listeners, whether discovered by a query
+or by a watch event. The unchanged follow-up watch has no new arrival to
+report. A directory reading is completed before these notifications;
+successful explicit publication notifies after retaining its ranges.
+The format strips the private prefix before any serving or media parsing,
+so the original media bytes, offsets and trailing index are unchanged.
+
+The same physical disk inventory accounts for unavailable media, the
+prefix, proof files and interrupted metadata. Removal credits only bytes
+actually deleted. Adoption discards orphan and temporary metadata where
+possible. Transfer and peak-size forecasts count only original bytes of
+available media. No source payload or per-sample digest list is retained
+with a stored piece.
+
 ## Evidence and limits
 
 On 2026-10-18, field verification on Home Assistant saved a 737 MiB LostFilm episode as a completed source file in 18.9 seconds. After removing only its generated HLS output, playback regenerated the output from that completed file: the source was complete, there were zero planned or unknown pieces, the measured download rate was zero, and the piece store reported zero spilled bytes. The tab ran for 86 seconds without a playback error. This confirms reuse of the saved file without another torrent download and confirms that the completed file and its duplicate spilled pieces were not retained together.

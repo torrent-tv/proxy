@@ -15,13 +15,13 @@
  *
  * @type {ReadonlySet<string>}
  */
-const CONTAINER_BOXES = new Set(["moov", "mvex", "trak", "mdia", "minf", "stbl", "edts", "moof", "traf"]);
+const CONTAINER_BOXES = new Set(["moov", "mvex", "trak", "mdia", "minf", "stbl", "edts", "moof", "traf", "mfra", "dinf", "udta"]);
 
 /**
  * Walk the box tree, invoking `visit` for every box encountered.
  *
  * @param {Buffer} buffer
- * @param {(type: string, bodyStart: number, bodyEnd: number) => void} visit
+ * @param {(type: string, bodyStart: number, bodyEnd: number, headerStart: number, parents: string[]) => void} visit
  *   `bodyStart`/`bodyEnd` delimit the box payload (header excluded).
  * @param {number} [start=0]
  * @param {number} [end=buffer.length]
@@ -30,9 +30,17 @@ const CONTAINER_BOXES = new Set(["moov", "mvex", "trak", "mdia", "minf", "stbl",
  *   reader of a whole tree wants. A caller that needs to know WHOSE child a box
  *   is passes `() => false` and recurses itself, because a walk that descends
  *   for you cannot say which parent it descended from.
+ * @param {boolean} [strict=false] - Require the complete box tree, rather than stopping at a partial box.
  * @returns {void}
  */
-export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend = (type) => CONTAINER_BOXES.has(type)) {
+export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend = (type) => CONTAINER_BOXES.has(type), strict = false, parents = []) {
+  const malformed = () => {
+    if (strict) throw new Error("Malformed MP4 box boundary.");
+  };
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > buffer.length) {
+    malformed();
+    return;
+  }
   let offset = start;
   while (offset + 8 <= end) {
     let size = buffer.readUInt32BE(offset);
@@ -41,23 +49,27 @@ export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend
     if (size === 1) {
       // 64-bit `largesize` follows the type.
       if (offset + 16 > end) {
+        malformed();
         return;
       }
       size = Number(buffer.readBigUInt64BE(offset + 8));
       headerSize = 16;
     } else if (size === 0) {
       // "to end of file"
+      if (strict && parents.length) malformed();
       size = end - offset;
     }
-    if (size < headerSize || offset + size > end) {
+    if (!Number.isSafeInteger(size) || size < headerSize || size > end - offset) {
+      malformed();
       return; // truncated or malformed — stop rather than read out of bounds
     }
-    visit(type, offset + headerSize, offset + size);
+    visit(type, offset + headerSize, offset + size, offset, parents);
     if (descend(type)) {
-      walkBoxes(buffer, visit, offset + headerSize, offset + size, descend);
+      walkBoxes(buffer, visit, offset + headerSize, offset + size, descend, strict, [...parents, type]);
     }
     offset += size;
   }
+  if (offset !== end) malformed();
 }
 
 /**
@@ -72,26 +84,46 @@ export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend
  * @param {Buffer} initSegment
  * @returns {Map<number, number>} trackId → timescale
  */
-export function readTrackTimescales(initSegment) {
+export function readTrackTimescales(initSegment, strict = false) {
   const timescales = new Map();
   let currentTrackId = null;
-  walkBoxes(initSegment, (type, bodyStart) => {
+  let declaredId = null, inTrack = false;
+  const seen = new Set();
+  walkBoxes(initSegment, (type, bodyStart, bodyEnd, _header, parents) => {
+    if (strict && type === "trak") {
+      if (parents.join("/") !== "moov" || (inTrack && !timescales.has(declaredId))) throw new Error("Invalid track or missing media clock.");
+      currentTrackId = null;
+      declaredId = null;
+      inTrack = true;
+    }
     if (type === "tkhd") {
       const version = initSegment[bodyStart];
       // v1 widens creation/modification time to 64 bit, moving track_id by 8.
       const trackIdOffset = version === 1 ? bodyStart + 20 : bodyStart + 12;
-      if (trackIdOffset + 4 <= initSegment.length) {
+      if (strict && (parents.join("/") !== "moov/trak" || ![0, 1].includes(version) ||
+        bodyEnd - bodyStart !== (version === 1 ? 96 : 84) ||
+        (initSegment.readUIntBE(bodyStart + 1, 3) & ~0xf) !== 0 || declaredId !== null)) throw new Error("Invalid track declaration.");
+      if (trackIdOffset + 4 <= (strict ? bodyEnd : initSegment.length)) {
         currentTrackId = initSegment.readUInt32BE(trackIdOffset);
+        if (strict && (!currentTrackId || seen.has(currentTrackId))) throw new Error("Invalid track identity.");
+        declaredId = currentTrackId;
+        seen.add(currentTrackId);
       }
-    } else if (type === "mdhd" && currentTrackId !== null) {
+    } else if (type === "mdhd") {
       const version = initSegment[bodyStart];
       const timescaleOffset = version === 1 ? bodyStart + 20 : bodyStart + 12;
-      if (timescaleOffset + 4 <= initSegment.length) {
-        timescales.set(currentTrackId, initSegment.readUInt32BE(timescaleOffset));
+      if (strict && (parents.join("/") !== "moov/trak/mdia" || currentTrackId === null ||
+        ![0, 1].includes(version) || bodyEnd - bodyStart !== (version === 1 ? 36 : 24) ||
+        initSegment.readUIntBE(bodyStart + 1, 3) !== 0)) throw new Error("Invalid media clock declaration.");
+      if (currentTrackId !== null && timescaleOffset + 4 <= (strict ? bodyEnd : initSegment.length)) {
+        const timescale = initSegment.readUInt32BE(timescaleOffset);
+        if (strict && !timescale) throw new Error("Invalid media timescale.");
+        timescales.set(currentTrackId, timescale);
       }
       currentTrackId = null;
     }
-  });
+  }, 0, initSegment.length, undefined, strict);
+  if (strict && (seen.size === 0 || seen.size !== timescales.size || !timescales.has(declaredId))) throw new Error("Missing track clock.");
   return timescales;
 }
 
@@ -121,36 +153,49 @@ function roundedQuotient(numerator, denominator) {
  * @param {Buffer} initSegment
  * @returns {Map<number, { timescale: bigint, offset: bigint }>}
  */
-export function readTrackEdits(initSegment) {
-  const edits = new Map([...readTrackTimescales(initSegment)].map(([id, timescale]) =>
+export function readTrackEdits(initSegment, strict = false, affine = false) {
+  const edits = new Map([...readTrackTimescales(initSegment, strict)].map(([id, timescale]) =>
     [id, { timescale: BigInt(timescale), offset: 0n }]));
   let movieTimescale = 0n;
   let trackId = null;
-  walkBoxes(initSegment, (type, start, end) => {
+  const editLists = new Set();
+  walkBoxes(initSegment, (type, start, end, _header, parents) => {
     const version = initSegment[start];
     if (type === "mvhd") {
       const at = start + (version === 1 ? 20 : 12);
+      if (strict && (parents.join("/") !== "moov" || movieTimescale || ![0, 1].includes(version) ||
+        end - start !== (version === 1 ? 112 : 100) || initSegment.readUIntBE(start + 1, 3) !== 0)) throw new Error("Invalid movie clock declaration.");
       if (at + 4 <= end) movieTimescale = BigInt(initSegment.readUInt32BE(at));
+      if (strict && !movieTimescale) throw new Error("Invalid movie timescale.");
+    } else if (strict && type === "trak") {
+      trackId = null;
     } else if (type === "tkhd") {
       const at = start + (version === 1 ? 20 : 12);
       if (at + 4 <= end) trackId = initSegment.readUInt32BE(at);
-    } else if (type === "elst" && edits.has(trackId) && movieTimescale > 0n && start + 8 <= end) {
+    } else if (type === "elst") {
+      if (strict && (parents.join("/") !== "moov/trak/edts" ||
+        editLists.has(trackId) || !edits.has(trackId) || !movieTimescale || start + 8 > end ||
+        ![0, 1].includes(version) || initSegment.readUIntBE(start + 1, 3) !== 0)) throw new Error("Invalid edit list declaration.");
+      if (!edits.has(trackId) || !movieTimescale || start + 8 > end) return;
+      editLists.add(trackId);
       const edit = edits.get(trackId);
       const count = initSegment.readUInt32BE(start + 4);
       const width = version === 1 ? 20 : 12;
+      if (strict && start + 8 + count * width !== end) throw new Error("Invalid edit list size.");
       let emptyTicks = 0n;
       // A list of empty edits alone still places the track: its media follows
       // them from media time zero, which is where `readSelfContainedStartSeconds`
       // reads a piece's start from.
-      let mediaTime = 0n;
+      let mediaTime = 0n, realEdit = false;
       for (let entry = 0, at = start + 8; entry < count && at + width <= end; entry++, at += width) {
         const duration = version === 1 ? initSegment.readBigUInt64BE(at) : BigInt(initSegment.readUInt32BE(at));
         const entryMediaTime = version === 1 ? initSegment.readBigInt64BE(at + 8) : BigInt(initSegment.readInt32BE(at + 4));
-        if (entryMediaTime === -1n) {
+        if (strict && ((affine && realEdit) || entryMediaTime < -1n || initSegment.readUInt32BE(at + width - 4) !== 0x10000)) throw new Error("Unsupported edit list entry.");
+        if (!realEdit && entryMediaTime === -1n) {
           emptyTicks += duration;
-        } else {
+        } else if (!realEdit) {
           mediaTime = entryMediaTime;
-          break;
+          realEdit = true;
         }
       }
       edit.offset = roundedQuotient(emptyTicks * edit.timescale, movieTimescale) - mediaTime;
@@ -160,7 +205,8 @@ export function readTrackEdits(initSegment) {
         edit.positionErrorTicks = (edit.timescale + movieTimescale - 1n) / movieTimescale;
       }
     }
-  });
+  }, 0, initSegment.length, undefined, strict);
+  if (strict && !movieTimescale) throw new Error("Missing movie clock.");
   return edits;
 }
 
@@ -333,6 +379,11 @@ export function readPresentationRanges(raw) {
       frames.set(trackId, samples);
     }
   });
+  return presentationRangesOf(frames, edits, kinds);
+}
+
+/** Aggregate decoded sample facts without another box walk. */
+export function presentationRangesOf(frames, edits, kinds) {
   const tracks = [];
   for (const [id, samples] of frames) {
     // Gecko's longest frame since the last keyframe, in decode order, at the

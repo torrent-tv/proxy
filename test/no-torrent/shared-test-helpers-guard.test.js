@@ -62,6 +62,7 @@ const ABOUT_A_RUNTIME_DIRECTORY = new Set([
   "atomic-json.test.js", // the state directory: no temporary file left behind
   "check-yq-install.test.js", // the directory yq-install installs into: no yq or yq.part left behind
   "client-log-file.test.js", // the client log directory: its files by name
+  "copy-piece-boundary-proof.test.js", // the segment store's directory: named notices do not rescan it
   "even-grid-cut-by-list.test.js", // the encode directory: what a cut removes
   "host-calibration-store.test.js", // the state directory: the one store file and no temporary file left behind
   "proxy-key.test.js", // the state directory and a working directory: the key file alone, and nothing written without one

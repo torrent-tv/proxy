@@ -23,6 +23,7 @@ import { buildOriginalCommand } from "./source-command.js";
 import { writeAdmittedInput } from "./AdmittedInput.js";
 import { shareAdmittedInput } from "./shared-admitted-input.js";
 import { nextPacketInputs } from "./next-packet-input.js";
+import { expectedCopyBoundary, proveCopyBoundary } from "./copy-boundary-proof.js";
 import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksOnlyItsLeadingPictures } from "./piece-completeness.js";
 import { leadingPictures, presentationSegment } from "./segment-formats/presentation-segment.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
@@ -468,7 +469,25 @@ export class EncodeRuns {
     }
     const address = session.outputKey ?? "";
     try {
-      const mediaRanges = format.readMediaRanges(bytes ?? this.#host.segmentFiles.closedBytesOf(address, name));
+      if (run?.copyBoundaries && !run.copyBoundaries.has(index)) {
+        this.#host.logger.warn(`encode: not publishing piece ${index} of ${address}: copy-boundary-piece-not-admitted`);
+        return false;
+      }
+      const closed = bytes ?? this.#host.segmentFiles.closedBytesOf(address, name);
+      const expected = run?.copyBoundaries?.get(index);
+      let actual = null;
+      if (expected) {
+        try {
+          actual = format.readCopySamples(closed, { expectedCount: expected.count, withRanges: true });
+        } catch (error) {
+          const reason = error.sampleCount === undefined ? "copy-boundary-malformed-samples" :
+            `copy-boundary-sample-count: actual=${error.sampleCount}`;
+          this.#host.logger.warn(`encode: copy boundary piece #${index}: ${reason} count=${expected.count} ` +
+            `cut=${expected.fromMicros}..${expected.toMicros}us: ${error.message}`);
+          return false;
+        }
+      }
+      const mediaRanges = expected ? actual?.ranges : format.readMediaRanges(closed);
 
       const cut = cutOf(session.timeline, index);
       const grid = session.timeline.published ?? session.timeline.boundaries;
@@ -484,8 +503,21 @@ export class EncodeRuns {
       // THE NEXT KEYFRAME'S LEADING PICTURES end this piece before its cut. The
       // muxer cut where that keyframe is, and the file it closed next begins
       // with it: its pictures shown before it are the span (torrent-tv/meta#178).
-      if (mediaRanges && following && session.spec.carries !== "audio-only") {
-        mediaRanges.nextLeadingSeconds = leadingSecondsOf(format.readMediaRanges(this.#host.segmentFiles.closedBytesOf(address, following)));
+      if (mediaRanges && following && session.spec.carries !== "audio-only" && !expected) {
+        const nextBytes = this.#host.segmentFiles.closedBytesOf(address, following);
+        const nextIndex = format.segmentIndexFromName(format.servedNameOf?.(following) ?? following);
+        const nextRanges = run?.copyBoundaries?.get(nextIndex) ?
+          format.readCopySamples(nextBytes, { withRanges: true })?.ranges : format.readMediaRanges(nextBytes);
+        mediaRanges.nextLeadingSeconds = leadingSecondsOf(nextRanges);
+      }
+      if (expected) {
+        const result = proveCopyBoundary(format, closed, mediaRanges, expected, actual);
+        interval.copyBoundary = result;
+        if (result.proof) mediaRanges.copyBoundaryProof = result.proof;
+        const proof = result.proof;
+        this.#host.logger.info(`encode: copy boundary piece #${index}: ${result.reason ?? "proved"} count=${result.count} ` +
+          `cut=${expected.fromMicros}..${expected.toMicros}us ` +
+          (proof ? `clock=${proof.timescale} actual=${proof.first}..${proof.last} excursion=${proof.before}/${proof.after}` : ""));
       }
       if (run) {
         // Where the muxer counts this run's cuts from is known once its first
@@ -532,20 +564,25 @@ export class EncodeRuns {
             { startSeconds: grid[neighbor] });
           if (!ranges) continue;
           const [left, right] = neighbor < index ? [ranges, mediaRanges] : [mediaRanges, ranges];
-          const judged = judgeNeighbors(left, right);
+          const rightIndex = Math.max(index, neighbor);
+          const judged = judgeNeighbors(left, right, { address, rightIndex, cut: grid[rightIndex], grid });
+          if (judged.explained && judged.whole) this.#host.logger.info(`encode: copy boundary neighbors #${rightIndex - 1}/#${rightIndex} ` +
+            `cut=${grid[rightIndex]}s explained=${judged.explained} residual=${judged.residual} clock=${judged.clock}`);
           // The one discontinuity that is known and not a fault of either
           // piece: the right one's leading pictures, which a run starting at
           // its keyframe cannot make and no run before it left. The gap is
           // exactly the span the left one states it ends short by, and the
           // right one begins at its keyframe.
-          if (!judged.whole && judged.reason?.startsWith("neighbor-discontinuity") && lacksOnlyItsLeadingPictures(left, right)) {
+          if (!judged.whole && judged.reason?.startsWith("neighbor-discontinuity") && !left.copyBoundaryProof && !right.copyBoundaryProof && !left.copyBoundaryProofInvalid && !right.copyBoundaryProofInvalid && lacksOnlyItsLeadingPictures(left, right)) {
             this.#host.logger.warn(`encode: publishing piece ${index} of ${address} beside a piece without its leading ` +
               `pictures (${left.nextLeadingSeconds}s): the picture stands that long at #${Math.max(index, neighbor)}`);
             continue;
           }
           if (!judged.whole) {
             if (tentative) return false;
-            this.#host.logger.warn(`encode: not publishing piece ${index} of ${address}: ${judged.reason}`);
+            this.#host.logger.warn(`encode: not publishing piece ${index} of ${address}: ${judged.reason} ` +
+              `neighbor=#${neighbor} sharedCut=${grid[rightIndex]}s` +
+              (judged.residual ? ` residual=${judged.residual} clock=${judged.clock}` : ""));
             return false;
           }
         }
@@ -763,14 +800,14 @@ export class EncodeRuns {
    * Keep what a run's unpublished file says of the keyframe it begins with:
    * its leading pictures, or that it has none. Only for a piece not made yet.
    */
-  #keepLeadingPictures(session, admittedInput, name) {
+  #keepLeadingPictures(session, admittedInput, name, proofBearing) {
     if (!this.#copiesOriginalPicture(session, admittedInput) || session.segmentFormat?.id !== "fmp4") return;
     const address = session.outputKey ?? "";
     const index = session.segmentFormat.segmentIndexFromName(session.segmentFormat.servedNameOf?.(name) ?? name);
     if (!Number.isInteger(index) || this.#host.producedNumbers(session).includes(index)) return;
     try {
       const byIndex = this.#leadingByOutput.get(address) ?? new Map();
-      byIndex.set(index, leadingPictures(this.#host.segmentFiles.closedBytesOf(address, name)));
+      byIndex.set(index, leadingPictures(this.#host.segmentFiles.closedBytesOf(address, name), { proofBearing }));
       this.#leadingByOutput.set(address, byIndex);
     } catch (error) {
       this.#host.logger.warn(`encode: could not read the leading pictures of ${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1311,8 +1348,11 @@ export class EncodeRuns {
             const grid = session.timeline.published ?? session.timeline.boundaries;
             const raw = this.#host.segmentFiles.closedBytesOf(address, name);
             const leading = firstOfRun ? this.#leadingByOutput.get(address)?.get(index) ?? null : null;
+            const proofBearing = Boolean(run.copyBoundaries?.get(index));
+            const nextIndex = following ? session.segmentFormat.segmentIndexFromName(session.segmentFormat.servedNameOf?.(following) ?? following) : -1;
             bytes = presentationSegment(raw, soundInPiece && following ? this.#host.segmentFiles.closedBytesOf(address, following) : null,
-              { from: grid[index], to: grid[index + 1] }, { firstOfRun, leading });
+              { from: grid[index], to: grid[index + 1] }, { firstOfRun, leading, proofBearing,
+                followingProofBearing: proofBearing || Boolean(run.copyBoundaries?.get(nextIndex)) });
           } catch (error) {
             this.#host.logger.warn(`encode: could not prepare closed segment ${index}: ${error.message}`);
             throw error;
@@ -1340,6 +1380,7 @@ export class EncodeRuns {
             durationMs: publishEndedAt - publishStartedAt, outcome: publishOutcome });
         }
         if (!published) throw new Error(`Closed piece #${index} could not be stored.`);
+        run.copyBoundaries?.delete(index);
         if (index === safeIndex) this.#host.observeWait?.(session.file.sourceKey, "first-piece-published", {
           output: address, segment: index, startedAt: observedStart, endedAt: performance.now(),
           encoderWrittenAfterMs: Number.isFinite(writtenAt) ? writtenAt - run.startedAt : null,
@@ -1360,7 +1401,7 @@ export class EncodeRuns {
       // never published, but it begins with the next keyframe, made with the
       // group before it in hand — the leading pictures the run that starts
       // there cannot make.
-      onTail: (name) => this.#keepLeadingPictures(session, admittedInput, name),
+      onTail: (name) => this.#keepLeadingPictures(session, admittedInput, name, Boolean(run.copyBoundaries)),
       onSpeedMeasured: (reading) => {
         // WHAT ELSE RAN WHILE IT WAS TAKEN. A reading is a wall rate beside the
         // encoders running then; the forecast uses it as it was measured only
@@ -1388,6 +1429,7 @@ export class EncodeRuns {
             endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: ended.ending ?? "ended" });
         }
         this.#runsByInputToken.delete(inputToken);
+        run.copyBoundaries?.clear();
         if (admittedInput.original) {
           const reads = admittedInput.reads?.();
           if (reads) {
@@ -1454,6 +1496,17 @@ export class EncodeRuns {
       }
     } else if (admittedInput) {
       run.admittedInputKeys = new Map([[safeIndex, inputKey]]);
+      const grid = session.timeline.published ?? session.timeline.boundaries;
+      const noteCopyBoundary = (input, index) => {
+        if (!run.copyBoundaries) return;
+        run.copyBoundaries.set(index, expectedCopyBoundary(input, { from: grid[index], to: grid[index + 1],
+          origin: admittedInput.originSeconds, index, address: session.outputKey, run: admittedInput.runTag,
+          hasNextCut: index < session.timeline.segmentCount - 1 }));
+      };
+      if (session.segmentFormat.readCopySamples && !session.spec.transcodesVideo && session.spec.carries !== "audio-only") {
+        run.copyBoundaries = new Map();
+        noteCopyBoundary(admittedInput, safeIndex);
+      }
       const nextIndex = startIndex + 1;
       const canAppend = index => this.isLive(session) && run.isAlive &&
         this.#host.encodeOrchestrator.wantedSegmentsOn(session.outputKey).some(window => index >= window.from && index <= window.to) &&
@@ -1479,7 +1532,10 @@ export class EncodeRuns {
         onFirstInputBytes: bytes => this.noteFirstInputBytes(inputToken, session.file.fileIndex, bytes),
         next: async () => {
           const next = following.next(index => { run.to = index; });
-          if (next) run.admittedInputKeys.set(run.to, this.#inputFailures.key(next, inputParameters));
+          if (next) {
+            run.admittedInputKeys.set(run.to, this.#inputFailures.key(next, inputParameters));
+            noteCopyBoundary(next, run.to);
+          }
           return next;
         }
       }).catch(error => {

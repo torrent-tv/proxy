@@ -14,6 +14,7 @@
  */
 
 import { SEGMENT_CUT_TIME_DELTA_SECONDS } from "./output/index.js";
+import { boundaryProof, cappedFrame } from "./segment-formats/copy-boundary-record.js";
 
 /**
  * The time a piece must reach, or undefined for the final piece.
@@ -53,6 +54,7 @@ export function judgePiece(format, ranges, cutSeconds, interval) {
   }
   const shift = Number.isFinite(ranges?.cutShiftSeconds) ? ranges.cutShiftSeconds : 0;
   if (interval) {
+    if (interval.copyBoundary?.reason) return { whole: false, throughSeconds, reason: interval.copyBoundary.reason };
     const reason = intervalFailure(ranges, { ...interval, shift, nextLeadingSeconds: leadingOfNext(ranges) });
     return reason ? { whole: false, throughSeconds, reason } : { whole: true, throughSeconds };
   }
@@ -152,29 +154,54 @@ export function cutShiftOf(ranges, startSeconds, kind, endMicros = null) {
     ? Number(endMicros) / 1_000_000 - Number(track.ranges.at(-1).end - track.firstSampleStart) / timescale
     : Number(first.start) / timescale;
   const shift = firstSeconds - startSeconds;
-  const allowance = Number((track.productionFrame ?? first.frame) + (track.positionErrorTicks ?? 0n)) / timescale;
+  const proof = kind === "vide" ? boundaryProof(ranges, track, { from: startSeconds }) : null;
+  if (kind === "vide" && (ranges.copyBoundaryProofInvalid || (ranges.copyBoundaryProof && !proof))) return null;
+  const allowance = Number(cappedFrame(track.productionFrame ?? first.frame, proof && BigInt(proof.continuityFrame)) +
+    (track.positionErrorTicks ?? 0n)) / timescale;
   return Math.abs(shift) <= allowance ? shift : null;
 }
 
 /** Compare adjacent production ranges in their declared track clocks. */
-export function judgeNeighbors(left, right) {
+export function judgeNeighbors(left, right, shared = null) {
   if (!left?.tracks?.length || !right?.tracks?.length) return { whole: false, reason: "neighbor-tracks-are-missing" };
   for (const track of right.tracks) {
     if (!left.tracks.some(previous => previous.kind === track.kind)) return { whole: false, reason: `neighbor-missing-${track.kind}` };
   }
+  let boundary = null;
   for (const track of left?.tracks ?? []) {
     const next = right?.tracks?.find(candidate => candidate.kind === track.kind);
     if (!next?.ranges?.length || !track.ranges?.length) return { whole: false, reason: `neighbor-missing-${track.kind}` };
     if (!(track.timescale > 0n) || !(next.timescale > 0n)) return { whole: false, reason: "neighbor-clock-is-invalid" };
     const end = track.ranges.at(-1), start = next.ranges[0];
     const difference = start.start * track.timescale - end.end * next.timescale;
-    const leftFrame = (track.productionFrame ?? end.frame) * next.timescale;
-    const rightFrame = (next.productionFrame ?? start.frame) * track.timescale;
+    const proved = (coverage, candidate, index) => shared && candidate.kind === "vide" &&
+      Number.isFinite(shared.grid?.[index]) && Number.isFinite(shared.grid?.[index + 1])
+      ? boundaryProof(coverage, candidate, { address: shared.address, index, from: shared.grid[index], to: shared.grid[index + 1] })
+      : null;
+    const leftProof = proved(left, track, shared?.rightIndex - 1);
+    const rightProof = proved(right, next, shared?.rightIndex);
+    if (track.kind === "vide" && (left.copyBoundaryProofInvalid || right.copyBoundaryProofInvalid ||
+      (left.copyBoundaryProof && !leftProof) || (right.copyBoundaryProof && !rightProof))) {
+      return { whole: false, reason: "neighbor-copy-boundary-proof-invalid" };
+    }
+    const leftFrame = cappedFrame(track.productionFrame ?? end.frame, leftProof && BigInt(leftProof.continuityFrame)) * next.timescale;
+    const rightFrame = cappedFrame(next.productionFrame ?? start.frame, rightProof && BigInt(rightProof.continuityFrame)) * track.timescale;
     if (!(leftFrame > 0n) || !(rightFrame > 0n)) return { whole: false, reason: "neighbor-frame-is-invalid" };
     const allowance = leftFrame > rightFrame ? leftFrame : rightFrame;
-    if (difference > allowance || difference < -allowance) return { whole: false, reason: `neighbor-discontinuity-${track.kind}` };
+    const commonClock = track.timescale * next.timescale;
+    if (difference > allowance) return { whole: false, reason: `neighbor-discontinuity-${track.kind}`,
+      ...(shared ? { residual: String(difference), clock: String(commonClock) } : {}) };
+    if (difference < -allowance) {
+      const explained = shared && shared.grid?.[shared.rightIndex] === shared.cut && track.kind === "vide" && track.id === next.id
+        ? BigInt(leftProof?.after ?? 0) * next.timescale + BigInt(rightProof?.before ?? 0) * track.timescale
+        : 0n;
+      const residual = difference + explained;
+      if (residual < -allowance || residual > allowance) return { whole: false, reason: `neighbor-discontinuity-${track.kind}`,
+        ...(shared ? { residual: String(residual), clock: String(commonClock) } : {}) };
+      boundary = { explained: String(explained), residual: String(residual), clock: String(commonClock) };
+    }
   }
-  return { whole: true };
+  return { whole: true, ...boundary };
 }
 
 /**
@@ -197,7 +224,7 @@ export function judgeNeighbors(left, right) {
  * soundtrack's at 1419.904 s against a final cut of 1419.993 s, and both last
  * pieces were refused, so no viewer could reach the end of the episode.
  */
-function intervalFailure(coverage, { from, to, requiredKinds, sourceEnds = {}, shift = 0, shiftByKind = {}, endsWithSource = false, nextLeadingSeconds = 0 }) {
+function intervalFailure(coverage, { from, to, requiredKinds, sourceEnds = {}, shift = 0, shiftByKind = {}, endsWithSource = false, nextLeadingSeconds = 0, copyBoundary }) {
   if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || !requiredKinds?.length) return "segment-interval-is-not-declared";
   for (const kind of requiredKinds) {
     const track = coverage?.tracks?.find(track => track.kind === kind);
@@ -208,8 +235,14 @@ function intervalFailure(coverage, { from, to, requiredKinds, sourceEnds = {}, s
     const through = Number.isFinite(sourceEnds[kind]) ? Math.min(cutAt, sourceEnds[kind] + trackShift) : cutAt;
     if (!(through > from + trackShift)) return `segment-interval-is-empty-${kind}`;
     const end = BigInt(Math.round(through * Number(track.timescale)));
-    const first = track.ranges[0];
-    const frame = track.productionFrame ?? first.frame;
+    const proof = kind === "vide" && copyBoundary?.proof
+      ? boundaryProof({ copyBoundaryProof: copyBoundary.proof }, track, { from, to })
+      : null;
+    if (kind === "vide" && copyBoundary?.proof && !proof) return "copy-boundary-proof-invalid";
+    const trusted = proof && BigInt(proof.continuityFrame);
+    const guarded = proof ? copyBoundary.guardedRanges ?? track.ranges : track.ranges;
+    const first = guarded[0];
+    const frame = cappedFrame(track.productionFrame ?? first.frame, trusted);
     // The muxer rounds an empty edit to movie ticks independently of sample
     // cadence. Account for that recorded position uncertainty at the boundary,
     // without admitting another missing frame or widening internal gaps.
@@ -222,13 +255,16 @@ function intervalFailure(coverage, { from, to, requiredKinds, sourceEnds = {}, s
     // The first sample's cadence already bounds the interval start. A shorter
     // final sample must not replace that bound when this range is traversed.
     let reached = first.start;
-    for (const range of track.ranges) {
-      if (!(range.frame > 0n) || range.end <= range.start || range.start > reached + range.frame) return `segment-gap-within-interval-${kind}`;
+    for (const range of guarded) {
+      const allowance = cappedFrame(range.frame, trusted);
+      if (!(allowance > 0n) || range.end <= range.start || range.start > reached + allowance) return `segment-gap-within-interval-${kind}`;
       if (range.end > reached) reached = range.end;
     }
-    const finalFrame = track.productionFrame ?? track.ranges.at(-1).frame;
+    const finalFrame = cappedFrame(track.productionFrame ?? guarded.at(-1).frame, trusted);
     const endsInFile = endsWithSource && !Number.isFinite(sourceEnds[kind]);
-    if ((reached < end - finalFrame - positionError && !endsInFile) || reached > end + finalFrame + positionError) {
+    const provedEnd = proof && BigInt(proof.after) > 0n && reached === BigInt(proof.last);
+    if ((reached < end - finalFrame - positionError && !endsInFile) ||
+      (reached > end + finalFrame + positionError && !provedEnd)) {
       return `segment-end-outside-interval-${kind}`;
     }
   }

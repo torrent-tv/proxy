@@ -342,6 +342,17 @@ Written by the proxy while a viewer's session opens and its files are served
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
 
+## Copied-video boundary proof
+
+`encode: copy boundary piece #<index>` records whether an admitted exceptional
+slice matched its closed fMP4 samples, its expected count, and the cut in
+microseconds. Successful proof states the actual output clock, presentation
+bounds and the proved before/after excursions in that clock's ticks. A
+refusal states why it was not proved. `encode: copy boundary neighbors`
+records the shared cut and explained overlap and residual on the product of
+the two track clocks. It never writes the payload identities or hash.
+A neighbor refusal names the neighboring index and shared cut.
+
 ## Request demand lines
 
 Written by `Viewer` when the page's net report carries `requestDemand`

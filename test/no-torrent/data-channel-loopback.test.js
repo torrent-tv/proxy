@@ -3,9 +3,8 @@
  * the browser is told when it does not (torrent-tv/meta#281).
  *
  * A request from the browser becomes a call to 127.0.0.1, where some routes
- * trust the caller. Paths outside the browser's route set and bodies over the
- * cap never reach the local server; the browser gets a status with a problem body
- * (torrent-tv/meta#574). An answer that breaks off half-way is cancelled, never complete:
+ * trust the caller. Paths outside the browser's route set never reach the local
+ * server; the browser gets a status with a problem body (torrent-tv/meta#574). An answer that breaks off half-way is cancelled, never complete:
  * a done frame would make a cut-off segment look whole.
  *
  * The channel is a fake and the local server a stand-in on 127.0.0.1 at a free
@@ -17,14 +16,13 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { roomFor } from "./helpers/body-room.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
 import { cutOffAfter, startLoopbackServer } from "./helpers/loopback-server.js";
 import { settle, until as untilWithin } from "./helpers/wait.js";
 
 /** A bound short enough that a missing behaviour fails the test quickly. */
 const until = (check, what) => untilWithin(check, what, { limitMs: 3_000 });
-
-const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 
 const VIEWER = `/viewers/${randomUUID()}`;
 const requestOf = (data) =>
@@ -70,7 +68,7 @@ class FakeChannel {
 
 /** A handler forwarding to `server`, with one open channel. */
 function openChannel(t, server) {
-  const handler = createDataChannelHandler({ proxyPort: server.port, proxyId: "p1" });
+  const handler = createDataChannelHandler({ proxyPort: server.port, proxyId: "p1", bodyRoom: roomFor() });
   const channel = new FakeChannel("proxy");
   handler.handleChannel("loopback-peer", channel);
   t.after(() => channel.close());
@@ -121,20 +119,6 @@ test("a data-channel request for /media with a query is answered 400 and never r
   await settle(5);
 
   assertRefused(channel, request.id, 400, "Invalid request path.");
-  assert.equal(server.connections(), 0);
-});
-
-test("a body announced one byte over the cap is answered 413 and never reaches the local server", async (t) => {
-  const server = await startLoopbackServer();
-  t.after(() => server.close());
-  const channel = openChannel(t, server);
-
-  const request = requestOf({ method: "POST", path: "/api/x", headers: { "content-type": "text/plain" }, bodyBytes: MAX_REQUEST_BODY_BYTES + 1 });
-  channel.message(JSON.stringify(request));
-  await until(ended(channel, request.id), "the answer to the oversized body");
-  await settle(5);
-
-  assertRefused(channel, request.id, 413, "Request body too large.");
   assert.equal(server.connections(), 0);
 });
 

@@ -1,11 +1,11 @@
 import { parseRange } from "../../utils/parse-range.js";
 import { Readable } from "node:stream";
 import { replyHead, replyUnsatisfiable } from "../../services/server/byte-range-reply.js";
+import { isLoopbackAddress } from "../../utils/loopback-address.js";
 
 /** FFmpeg reads only original byte ranges already owned by its live run. */
 export async function handleEncodeInputGet(req, reply, { inputOf, refused = () => {}, noteFirstInputBytes = () => {} }) {
-  const address = req.raw?.socket?.remoteAddress;
-  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address)) return reply.code(403).send();
+  if (!isLoopbackAddress(req.raw?.socket?.remoteAddress)) return reply.code(403).send();
   const token = Number(req.params.token), fileIndex = Number(req.params.fileIndex);
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(fileIndex) || fileIndex < 0) return reply.code(400).send();
   const input = inputOf(token);

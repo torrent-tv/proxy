@@ -11,6 +11,7 @@ import Fastify from "fastify";
 import { handleApiSourcesPost } from "../../routes/api/sources/post.js";
 import { createSourceRegistry } from "../../store/source-registry.js";
 import { logger } from "../../utils/logger.js";
+import { roomFor } from "./helpers/body-room.js";
 import { hashes, torrentFile } from "./helpers/torrent-file.js";
 
 const AGREES = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2) });
@@ -22,7 +23,7 @@ const UNREADABLE = Buffer.from("not a torrent").toString("base64");
 function door(t) {
   const lines = [];
   for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(line); });
-  const registry = createSourceRegistry();
+  const registry = createSourceRegistry(200, { bodyRoom: roomFor() });
   const app = Fastify();
   t.after(() => app.close());
   app.post("/api/sources", (req, reply) => handleApiSourcesPost(req, reply, { sourceRegistry: registry }));

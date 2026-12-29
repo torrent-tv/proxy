@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { PROBE_INTERVAL_MS } from "../../services/transport/delivery-probe.js";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { JUDGED_BYTES, roomFor } from "./helpers/body-room.js";
 import { droppedLines, eventOf, frameOf, PREFIX, sampleOf, typeOf, UUID, wrongFields } from "./helpers/contract-events.js";
 import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 import { eventsSentBy } from "./helpers/contract-senders.js";
@@ -26,7 +27,6 @@ const BOUND = 20_000;
 /** A bound short enough that a missing behaviour fails the test quickly. */
 const until = (check, what) => untilWithin(check, what, { limitMs: 3_000 });
 const VIEWER = `/viewers/${randomUUID()}`;
-const MAX_BODY = 32 * 1024 * 1024;
 /** `PARTIAL_REQUEST_TTL_MS` of the handler. */
 const BODY_WAIT_MS = 60_000;
 const INBOUND = ["link.ping", "link.report", "link.tunnel-unseen", "http.request", "http.cancel"];
@@ -78,6 +78,7 @@ function startHandler(t, options = {}) {
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
     onViewerPresent: (consumerId) => { seen.present.push(consumerId); },
     onTunnelUnseen: (tag) => { seen.hints.push(tag); },
+    bodyRoom: roomFor(),
     ...options
   });
   const open = (label = "proxy", sessionId = "abcdefgh-session") => {
@@ -90,10 +91,10 @@ function startHandler(t, options = {}) {
 }
 
 /** The proxy's own HTTP server as a stand-in, a handler forwarding to it and one channel. */
-async function startServed(t, respond) {
+async function startServed(t, respond, options = {}) {
   const server = await startLoopbackServer(respond);
   t.after(() => server.close());
-  const proxy = startHandler(t, { proxyPort: server.port });
+  const proxy = startHandler(t, { proxyPort: server.port, ...options });
   return { server, ...proxy, channel: proxy.open() };
 }
 
@@ -482,18 +483,6 @@ test("a body that has not arrived in its time is answered 408, not before", { ti
   assert.equal(fetches.mock.callCount(), 0, "the rest of the body comes too late");
 });
 
-test("a body announced one byte above 32 MiB is answered 413 at once; one of 32 MiB is waited for", { timeout: BOUND }, async (t) => {
-  const { server, channel } = await startServed(t);
-  const [over, fits] = [MAX_BODY + 1, MAX_BODY].map((bodyBytes) => requestOf({ method: "POST", path: "/api/sources", bodyBytes }));
-  channel.say(fits);
-  channel.say(over);
-  await answered(channel, over.id);
-  assertProblem(channel, over.id, 413, "Request body too large.");
-  await settle(5);
-  assert.deepEqual(channel.answerTo(fits.id).responses, []);
-  assert.equal(server.connections(), 0);
-});
-
 test("a local server that cannot be reached is answered 502 with the error's message", { timeout: BOUND }, async (t) => {
   t.mock.method(globalThis, "fetch", async () => { throw new Error("fixture: connection refused"); });
   const { open } = startHandler(t);
@@ -505,11 +494,11 @@ test("a local server that cannot be reached is answered 502 with the error's mes
 });
 
 test("a request that was answered, or that failed, is forgotten: its id may be used again", { timeout: BOUND }, async (t) => {
-  const { lines, channel } = await startServed(t);
+  const { lines, channel } = await startServed(t, undefined, { bodyRoom: roomFor({ bodies: 0 }) });
   const id = randomUUID();
   const wrong = [
     { path: "/media" },
-    { method: "POST", path: "/api/sources", bodyBytes: MAX_BODY + 1 }
+    { method: "POST", path: "/api/sources", bodyBytes: JUDGED_BYTES }
   ];
   for (const [index, data] of wrong.entries()) {
     channel.say({ ...requestOf(data), id });

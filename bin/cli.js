@@ -27,9 +27,10 @@ import { createProxyShutdown, createServerStartupCleanup } from "../services/ser
 import { createStartupProcessScope } from "../services/server/startup-process-scope.js";
 import { createTunnelClient } from "../services/transport/tunnel-client.js";
 import { createWebRtcManager } from "../services/transport/webrtc-manager.js";
+import { BodyRoom } from "../services/transport/body-room.js";
 import { createDataChannelHandler } from "../services/transport/data-channel-handler.js";
 import { dumpsToRemove, pruneCoreDumps } from "../services/storage/core-dumps.js";
-import { availableMemory } from "../services/storage/machine-memory.js";
+import { availableMemory, availableMemoryBytes } from "../services/storage/machine-memory.js";
 import { Diagnostics } from "../services/storage/Diagnostics.js";
 import { adoptOrphanRingFiles, createPacketWitness, pruneWitnessCaptures } from "../services/transport/packet-witness.js";
 import { createUsrsctpStateReader } from "../services/transport/usrsctp-state.js";
@@ -390,9 +391,12 @@ async function startProxy() {
     return;
   }
   logger.info(`ffprobe: using ${ffprobe.source} ${ffprobe.binary} (version ${ffprobe.version}), which names section stream_side_data`);
+  // One for the process: the HTTP server and the data channels take bodies from the same free memory.
+  const bodyRoom = new BodyRoom({ freeBytes: availableMemoryBytes, logger });
   const serverStartup = startProxyServer({
     host: bindHost,
     port: localPort,
+    bodyRoom,
     strictPort: options.strictPort === true,
     transcodeAudio,
     ffmpegBin,
@@ -665,6 +669,7 @@ async function startProxy() {
     proxyPort: actualPort,
     proxyId: clientId,
     logger,
+    bodyRoom,
     // Who wants pushed subtitle cues for a file, by name. Late-bound like the
     // rest: the registry lives on the manager, built inside `startProxyServer`
     // with this handler already in hand. The transport gets opaque ids and

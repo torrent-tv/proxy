@@ -61,12 +61,12 @@ import { STATUS_CODES } from "node:http";
 import { createDropLog, read, sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
+import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
-import {
-  forwardToLoopback,
-  isValidRequestPath,
-  MAX_REQUEST_BODY_BYTES
-} from "./loopback-forward.js";
+import { forwardToLoopback, isValidRequestPath } from "./loopback-forward.js";
+
+/** The members a body that has no room adds to its problem body (RFC 9457, section 3.2); no figure of the proxy. */
+const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
 
 /**
  * Configuration for the data channel handler.
@@ -77,6 +77,8 @@ import {
  *   Incoming requests are forwarded to `http://127.0.0.1:{proxyPort}`.
  * @property {string} proxyId
  *   This proxy's id, the sender of every event it writes.
+ * @property {Pick<import("./body-room.js").BodyRoom, "take">} bodyRoom
+ *   Says whether a body is taken. Required: without it a body is not judged.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
  * @property {ReturnType<typeof createThreadTime>} [threadTime]
@@ -711,6 +713,7 @@ export function createDataChannelHandler({
   proxyPort,
   proxyId,
   logger,
+  bodyRoom,
   threadTime = createThreadTime(),
   getTransportSnapshot,
   // Who wants pushed subtitle cues for a file, BY NAME. A plain function
@@ -1038,39 +1041,45 @@ export function createDataChannelHandler({
 
     // Requests on THIS channel whose body is still arriving, by their id. Each
     // entry buffers frames until the done frame, then the request is run.
-    /** @type {Map<string, { request: DataChannelRequest, chunks: Buffer[], receivedBytes: number, bodyBytes: number, timer: ReturnType<typeof setTimeout> }>} */
+    /** @type {Map<string, { request: DataChannelRequest, chunks: Buffer[], receivedBytes: number,
+     *   giveBack: () => void, timer: ReturnType<typeof setTimeout> }>} */
     const partials = new Map();
     const requests = new Map();
     activeRequests.set(channel, requests);
 
-    const dropPartial = (requestId) => {
+    /** Stop waiting for a body; what was promised for it is the caller's to give back or to hand on. */
+    const takePartial = (requestId) => {
       const entry = partials.get(requestId);
       if (entry) {
         clearTimeout(entry.timer);
         partials.delete(requestId);
       }
+      return entry;
     };
+
+    const dropPartial = (requestId) => takePartial(requestId)?.giveBack();
 
     /**
      * Run a request whose body, if it has one, is here.
      *
      * @param {DataChannelRequest} request
-     * @param {Buffer | null} body
+     * @param {Buffer[] | null} chunks - The body as its frames brought it.
+     * @param {(() => void) | null} giveBack - Gives back what was promised for the body.
      */
-    const run = (request, body) => {
-      void handleRequest(channel, request, body).catch((error) => {
+    const run = (request, chunks, giveBack) => {
+      void handleRequest(channel, request, chunks, giveBack).catch((error) => {
         logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
       });
     };
 
     /**
-     * Take an `http.request`. The path and the size are checked before a body is
-     * waited for, so an invalid or oversized request never buffers one.
+     * Take an `http.request`. The path and the room for the body are checked
+     * before it is waited for, so a request that is not taken never buffers one.
      *
      * @param {DataChannelRequest} request
      */
     const startRequest = (request) => {
-      const { requestId, path, bodyBytes } = request;
+      const { requestId, method, path, bodyBytes } = request;
       if (requests.has(requestId) || partials.has(requestId)) {
         // Not answered: an answer under this id would settle the first request.
         peer.drops.dropped({ type: "http.request", reason: "duplicate", path: "/id" });
@@ -1080,21 +1089,23 @@ export function createDataChannelHandler({
         sendProblem(channel, requestId, 400, "Invalid request path.");
         return;
       }
-      if (bodyBytes > MAX_REQUEST_BODY_BYTES) {
-        sendProblem(channel, requestId, 413, "Request body too large.");
+      if (bodyBytes === 0) {
+        run(request, null, null);
         return;
       }
-      if (bodyBytes === 0) {
-        run(request, null);
+      const giveBack = bodyRoom.take(bodyBytes,
+        `Session ${escapeLogLine(tag)}: ${escapeLogLine(method)} ${escapeLogLine(path)}`);
+      if (!giveBack) {
+        sendProblem(channel, requestId, 409, "This proxy has no memory for this request now.", NO_MEMORY);
         return;
       }
       const timer = setTimeout(() => {
-        const entry = partials.get(requestId);
-        partials.delete(requestId);
+        const entry = takePartial(requestId);
+        entry?.giveBack();
         logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
         sendProblem(channel, requestId, 408, "Request body not received.");
       }, PARTIAL_REQUEST_TTL_MS);
-      partials.set(requestId, { request, chunks: [], receivedBytes: 0, timer });
+      partials.set(requestId, { request, chunks: [], receivedBytes: 0, giveBack, timer });
     };
 
     /**
@@ -1127,8 +1138,8 @@ export function createDataChannelHandler({
         return;
       }
       if (isLast) {
-        dropPartial(requestId);
-        run(entry.request, Buffer.concat(entry.chunks));
+        takePartial(requestId);
+        run(entry.request, entry.chunks, entry.giveBack);
       }
     };
 
@@ -1211,10 +1222,7 @@ export function createDataChannelHandler({
     channel.onClosed(() => {
       stopWatchdog("the connection closed");
       deliveryProbe.detach(sessionId, channel);
-      for (const entry of partials.values()) {
-        clearTimeout(entry.timer);
-      }
-      partials.clear();
+      for (const requestId of partials.keys()) dropPartial(requestId);
       for (const controller of requests.values()) controller.abort();
       requests.clear();
       forgetChannel(channel);
@@ -1233,23 +1241,28 @@ export function createDataChannelHandler({
    * Fetch a resource from the local proxy HTTP server and stream the response
    * back to the browser over the data channel.
    *
-   * `forwardToLoopback` refuses paths outside the browser routes and oversized
-   * bodies, and rewrites the `Host` header to `127.0.0.1:{proxyPort}` so that
-   * Fastify routes the request correctly regardless of what the browser sent.
+   * `forwardToLoopback` refuses paths outside the browser routes, and rewrites
+   * the `Host` header to `127.0.0.1:{proxyPort}` so that Fastify routes the
+   * request correctly regardless of what the browser sent. What was promised
+   * for the body is given back when the request ends, however it ends.
    *
    * @param {DataChannel}        channel
    * @param {DataChannelRequest} request
-   * @param {Buffer | null}      body
+   * @param {Buffer[] | null}    chunks
+   * @param {(() => void) | null} giveBack
    * @returns {Promise<void>}
    */
-  async function handleRequest(channel, request, body) {
+  async function handleRequest(channel, request, chunks, giveBack) {
     const requests = activeRequests.get(channel);
     const controller = new AbortController();
     requests.set(request.requestId, controller);
     try {
+      // The frames are let go as they are joined, so the body is not held twice while the request runs.
+      const body = chunks && Buffer.concat(chunks.splice(0));
       await forwardRequest(channel, request, body, controller.signal);
     } finally {
       if (requests.get(request.requestId) === controller) requests.delete(request.requestId);
+      giveBack?.();
     }
   }
 
@@ -1430,10 +1443,11 @@ export function createDataChannelHandler({
    * @param {string}      requestId
    * @param {number}      status
    * @param {string}      detail
+   * @param {object}      [extensions] - Further members of the problem body.
    * @returns {void}
    */
-  function sendProblem(channel, requestId, status, detail) {
-    const problem = { type: "about:blank", title: STATUS_CODES[status], status, detail };
+  function sendProblem(channel, requestId, status, detail, extensions) {
+    const problem = { type: "about:blank", title: STATUS_CODES[status], status, detail, ...extensions };
     try {
       channel.sendMessage(write("http.response", source, { status, headers: { "content-type": "application/problem+json" } }, { causationid: requestId }).text);
       sendChunk(channel, requestId, Buffer.from(JSON.stringify(problem)), false);
@@ -1618,9 +1632,6 @@ export function createDataChannelHandler({
 
 /** The types a page may send; `viewer` still comes in its own form. */
 const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "http.request", "http.cancel"];
-
-/** How long the whole body of a request may take to arrive. */
-const PARTIAL_REQUEST_TTL_MS = 60_000;
 
 /** Pause sending body chunks once the channel buffer exceeds this many bytes. */
 // How often the send queue is sampled, and how long it must fail to fall

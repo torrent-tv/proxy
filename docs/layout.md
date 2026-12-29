@@ -15,7 +15,7 @@ import is enforced by the `overrides` in `biome.json`.
   memory reading and the rule for which captures are kept. `bin/thread-pool.js`
   sets the size of libuv's thread pool before anything blocks on it.
 - `server.js` — the composition root. Creates Fastify and its hooks (through
-  `services/server/forwarded-response-log.js`), initialises process-wide
+  `services/server/forwarded-response-log.js` and `services/server/direct-body-room.js`), initialises process-wide
   resources, calls `measureHost` (`services/encode/measure-host.js`), then
   constructs the torrent pool and calls `services/server/wire-outputs.js` for
   the output and encode graph. It constructs every owner with its ports, runs the
@@ -241,7 +241,8 @@ through their child process handles and release their pipes), `start-playback.js
 `PreparationReads.js`, `forecast-stub.js` (the answers of a progress request that
 gets no forecast: one that finds its viewer's run computing, and one of a viewer who is not waiting; and the refusal
 `no-capacity` the route sends when the forecast finds the start stock larger than the room), `forwarded-response-log.js` (the
-`[forecast-http]` and `[http-response]` hooks), `torrent-pool-ports.js`, and
+`[forecast-http]` and `[http-response]` hooks), `direct-body-room.js` (the hook that asks `transport/body-room.js`, handed
+to it, for the body of a request the data channel did not forward), `torrent-pool-ports.js`, and
 `controllers/` (`PlaybackController`, `SubtitleController`,
 `ChapterController`). Long-lived facts belong to their owners: the init served
 for an output to `SegmentStore`, bytes read for an output to `EncodeRuns`, the
@@ -259,7 +260,8 @@ connection whose ping got none; a viewer's `link.tunnel-unseen` message on a dat
 that ping early and replaces nothing itself), WebRTC
 (`webrtc-manager.js`, one UDP port multiplexed for all sessions),
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
-server through `loopback-forward.js`), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
+server through `loopback-forward.js`), `body-room.js` (whether the free memory holds a request's body, or the lists of
+the files a torrent has; one object, made in `bin/cli.js`, owns what the requests in progress were promised), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
 `packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
 it. It imports nothing of another component.
@@ -291,6 +293,9 @@ with another version of them.
   `utils/stated-magnet.js` — a magnet link reduced to the parameters the proxy
   uses, asked where a source key is derived (`utils/torrent-source-key.js`) and
   where a torrent is added (`torrent/torrent-pool.js`).
+  `utils/listed-files.js` — how many files a `.torrent` lists, counted without parsing it (`utils/torrent-source-key.js`).
+  `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
+  `server/direct-body-room.js`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

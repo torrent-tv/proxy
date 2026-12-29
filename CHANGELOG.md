@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.20
+
+### Patch Changes
+
+- MKV films with no seek index no longer lose subtitle lines because of the order in which the parts of the film are downloaded.
+
 ## 2.111.19
 
 ### Patch Changes

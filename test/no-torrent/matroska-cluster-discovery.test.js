@@ -714,33 +714,36 @@ test("a searched cluster of sixteen times the blocks and tracks takes less than 
 
 /**
  * What a search through bytes that hold no cluster reads and has finished with, worked out byte by byte: every stretch of
- * a downloaded run not finished with yet, of at least the id's four bytes, a portion at a time, the next one overlapping
- * by three; the last eleven bytes of a run that does not end the file are left for when it grows.
+ * a downloaded run not finished with yet, where a whole id of four bytes fits before the run's end, read up to three
+ * bytes past itself but not past the run, a portion at a time, the next one overlapping by three; the last eleven bytes
+ * of a run that does not end the file are left for when it grows.
  */
 function searchedByByte(done, ranges, portion) {
   const reads = [];
   const finish = (from, to) => done.fill(1, from, Math.max(from, to + 1));
   for (const [from, to] of ranges) {
+    const lastFinal = to < done.length - 1 ? to - 11 : to;
     let at = from;
     while (at + 3 <= to) {
       let start = at;
       while (start <= to && done[start]) {
         start += 1;
       }
+      if (start + 3 > to) {
+        break;
+      }
       let end = start;
       while (end < to && !done[end + 1]) {
         end += 1;
       }
-      if (start > to || end - start + 1 < 4) {
-        break;
-      }
-      const last = Math.min(end, start + portion - 1);
+      const through = Math.min(to, end + 3);
+      const last = Math.min(through, start + portion - 1);
       reads.push([start, last]);
-      if (last < end) {
-        finish(start, last - 3);
+      if (last < through) {
+        finish(start, Math.min(last - 3, lastFinal));
         at = last - 2;
       } else {
-        finish(start, end === to && to < done.length - 1 ? end - 11 : end);
+        finish(start, Math.min(end, lastFinal));
         at = end + 1;
       }
     }
@@ -2023,3 +2026,150 @@ for (const [name, fileOf] of Object.entries({
     });
   });
 }
+
+// Clusters on the edges of what has arrived (torrent-tv/meta#582, AC6).
+
+/**
+ * Clusters "a", "b" and "d" with bytes that are no element before "b" and, where "b" states its size, after it: a cluster
+ * of unknown size ends only where an element begins.
+ */
+function threeApart({ unknown = false, lastUnknown = false } = {}) {
+  const a = clusterOf(0, [line("a")]);
+  const b = clusterOf(10_000, [line("b")], { unknown });
+  const d = clusterOf(20_000, [line("d")], { unknown: lastUnknown });
+  const file = Buffer.concat([a, GAP, b, ...(unknown ? [] : [GAP]), d]);
+  return { file, aEnd: a.length, bAt: a.length + GAP.length };
+}
+
+const sizeNamed = (unknown) => (unknown ? "of unknown size" : "of a stated size");
+
+for (const cut of [1, 2, 3]) {
+  for (const unknown of [false, true]) {
+    test(`a cluster ${sizeNamed(unknown)} with ${cut} of its id's bytes before the downloaded run is found once they arrive`, async () => {
+      const { file, bAt } = threeApart({ unknown });
+      const plan = walkPlan(file);
+      const progress = {};
+      const first = await walkPass(plan, progress, file, [[bAt + cut, file.length - 1]]);
+      const second = await walkPass(plan, progress, file, whole(file));
+      const third = await walkPass(plan, progress, file, whole(file));
+      assert.deepEqual([first.texts, second.texts.sort(), third.texts], [["d"], ["a", "b"], []]);
+    });
+  }
+}
+
+test("an id cut by the beginning of a run is found where the largest read ends in the bytes behind the unsearched stretch", async () => {
+  const { file, aEnd, bAt } = threeApart();
+  const plan = walkPlan(file);
+  for (const cut of [1, 2, 3]) {
+    // The unsearched stretch of the second pass runs from the end of "a" to the last byte that was not held.
+    for (const past of [0, 1, 2]) {
+      const options = { portionBytes: bAt + cut - aEnd + past };
+      const progress = {};
+      await walkPass(plan, progress, file, [[bAt + cut, file.length - 1]], options);
+      const second = await walkPass(plan, progress, file, whole(file), options);
+      assert.deepEqual(second.texts.sort(), ["a", "b"], `${cut} bytes of the id before the run, reads of ${options.portionBytes} bytes`);
+    }
+  }
+});
+
+for (const short of [1, 2, 3]) {
+  for (const unknown of [false, true]) {
+    test(`an unsearched stretch of ${short} before a cluster does not keep the search from a later cluster ${sizeNamed(unknown)}`, async () => {
+      const { file, bAt } = threeApart({ lastUnknown: unknown });
+      const plan = walkPlan(file);
+      const progress = {};
+      // The run ends so that its last eleven bytes, which are searched again, begin `short` bytes before "b".
+      const first = await walkPass(plan, progress, file, [[0, bAt + 10 - short]]);
+      const second = await walkPass(plan, progress, file, whole(file));
+      const third = await walkPass(plan, progress, file, whole(file));
+      assert.deepEqual([first.texts, second.texts.sort(), third.texts], [["a"], ["b", "d"], []]);
+    });
+  }
+}
+
+for (const unknown of [false, true]) {
+  test(`a cluster ${sizeNamed(unknown)} whose header the end of a downloaded run cuts is read once the run grows`, async () => {
+    const { file, bAt } = threeApart({ unknown });
+    const plan = walkPlan(file);
+    // The id has four bytes; the size has four where it is stated, and one where it is unknown.
+    const headerBytes = unknown ? 5 : 8;
+    for (let here = 4; here < headerBytes; here += 1) {
+      const progress = {};
+      const first = await walkPass(plan, progress, file, [[0, bAt + here - 1]]);
+      const second = await walkPass(plan, progress, file, whole(file));
+      assert.deepEqual([first.texts, second.texts.sort()], [["a"], ["b", "d"]], `${here} bytes of the header`);
+    }
+  });
+}
+
+test("the last eleven bytes of a run are left to be searched again where the unsearched stretch ends before the run does", async () => {
+  const known = clusterOf(10_000, [line("c")]);
+  const file = Buffer.concat([Buffer.alloc(64), known, Buffer.alloc(32)]);
+  const knownAt = 64;
+  const plan = walkPlan(file);
+  const progress = {};
+  assert.deepEqual((await walkPass(plan, progress, file, [[knownAt, file.length - 1]])).texts, ["c"]);
+  // The bytes of the cluster behind its id are no longer held, and the ones before it have arrived.
+  const runTo = knownAt + 3;
+  await walkPass(plan, progress, file, [[0, runTo]]);
+  assert.deepEqual([...progress.matroska.scanned], [[0, runTo - 11], [knownAt + known.length, file.length - 1]]);
+});
+
+/** Chosen: sizes of pieces from four ids to about three clusters; the change measured 300 clusters in pieces of 256 bytes. */
+const PIECE_SIZES = [256, 64, 40, 16];
+
+for (const [sizes, shape] of [["of stated sizes", { junk: true, gaps: true }], ["of stated and unknown sizes", { junk: true, gaps: true, unknown: true }]]) {
+  for (const [order, arrange] of [
+    ["ascending", (pieces) => pieces],
+    ["descending", (pieces) => [...pieces].reverse()],
+    ["shuffled", shuffled]
+  ]) {
+    test(`clusters ${sizes} with bytes between them are all found, and each line given once, from pieces in ${order} order`, async () => {
+      const random = seeded(59100);
+      const { file, lines } = generatedFile(random, 300, shape);
+      for (const size of PIECE_SIZES) {
+        const given = await walkArrivals(walkPlan(file), file, arrange(piecesOf(file, size), random));
+        assert.deepEqual(given, { texts: lines, covered: 300, indexed: 300 }, `pieces of ${size} bytes`);
+      }
+    });
+  }
+}
+
+test("sixteen times as many unsearched stretches of one to three bytes make the walk read less than 64 times the bytes", async () => {
+  await assertLinearReads(250, async (count) => {
+    const parts = [];
+    const entryPoints = [];
+    let at = 0;
+    // Each cluster is named by the file, so what lies between two of them is a stretch of its own.
+    for (let number = 0; number < count; number += 1) {
+      const cluster = clusterOf(number * 100, [line("x")]);
+      const between = Buffer.alloc(1 + (number % 3));
+      entryPoints.push({ at, seconds: number * 0.1 });
+      parts.push(cluster, between);
+      at += cluster.length + between.length;
+    }
+    const file = Buffer.concat(parts);
+    const reads = [];
+    const { covered } = await walkPass(walkPlan(file, { entryPoints }), {}, file, whole(file), { portionBytes: 4 * 1024 * 1024, reads });
+    assert.equal(covered, count);
+    return bytesRead(reads);
+  });
+});
+
+test("a stretch where no whole id fits before the end of the file is not searched", async () => {
+  const known = clusterOf(0, [line("a")]);
+  for (const after of [1, 2, 3]) {
+    const file = Buffer.concat([known, Buffer.alloc(after)]);
+    const progress = {};
+    await walkPass(walkPlan(file), progress, file, whole(file));
+    assert.deepEqual([...progress.matroska.scanned], [], `${after} bytes after the cluster`);
+  }
+});
+
+test("the bytes of a known cluster read with the stretch before it are not marked as searched", async () => {
+  const known = clusterOf(10_000, [line("c")]);
+  const file = Buffer.concat([Buffer.alloc(64), known, Buffer.alloc(32)]);
+  const progress = {};
+  await walkPass(walkPlan(file, { entryPoints: [{ at: 64, seconds: 10 }] }), progress, file, whole(file));
+  assert.deepEqual([...progress.matroska.scanned], [[0, 63], [64 + known.length, file.length - 1]]);
+});

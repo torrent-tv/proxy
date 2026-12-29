@@ -236,15 +236,19 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 ## Request body lines
 
 Written by `BodyRoom` (`services/transport/body-room.js`) for a body longer than one data-channel message (262 144
-bytes), and for the files of a torrent that need, with its body, more than such a message does (torrent-tv/meta#588):
+bytes), and for what a torrent states when it adds to the need of its body and the two together need more than such a
+message does (torrent-tv/meta#588):
 
 - `[body] <what>: <n> KiB stated, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s): taken`, or the same
   ending in `refused` as a warning. `<what>` is `Session <8 characters>: <method> <path>` for a request of a data
   channel and `direct <method> <path>` for one sent straight to the HTTP server, with no query. `taken` comes when the
   body is whole. `refused` comes when its length is stated, while it arrives (then `<n> KiB stated, <n> KiB here`) or
   when it is whole.
-- `[body] files of a torrent of <n> KiB: <n> listed, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s):
-  taken` or `refused`. The KiB are of the torrent's text as sent (base64).
+- `[body] values of a torrent of <n> KiB: <n> stated, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s);
+  <n> of <n> MiB of heap: taken` or `refused`. The KiB are of the torrent's text as sent (base64). `<n> stated` is the
+  number of values, each `/` or `\` inside the name and the paths counted as one. It is followed by `, <n> of them keys that are numbers` and by `, names copied to <n> MiB` (the
+  names the parser copies into the files), each only when it adds to the need. The heap is what the torrent needs of
+  what is free of it less what is promised.
 - `[body] <what>: ended, <n> MiB free when taken, <n> MiB now`: what a taken one was promised is given back.
 
 The need and what is promised are rounded up and the free memory down, so a line never contradicts its verdict.

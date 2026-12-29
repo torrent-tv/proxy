@@ -30,7 +30,7 @@ import { createWebRtcManager } from "../services/transport/webrtc-manager.js";
 import { BodyRoom } from "../services/transport/body-room.js";
 import { createDataChannelHandler } from "../services/transport/data-channel-handler.js";
 import { dumpsToRemove, pruneCoreDumps } from "../services/storage/core-dumps.js";
-import { availableMemory, availableMemoryBytes } from "../services/storage/machine-memory.js";
+import { availableMemory, availableMemoryBytes, freeHeapBytes } from "../services/storage/machine-memory.js";
 import { Diagnostics } from "../services/storage/Diagnostics.js";
 import { adoptOrphanRingFiles, createPacketWitness, pruneWitnessCaptures } from "../services/transport/packet-witness.js";
 import { createUsrsctpStateReader } from "../services/transport/usrsctp-state.js";
@@ -392,7 +392,7 @@ async function startProxy() {
   }
   logger.info(`ffprobe: using ${ffprobe.source} ${ffprobe.binary} (version ${ffprobe.version}), which names section stream_side_data`);
   // One for the process: the HTTP server and the data channels take bodies from the same free memory.
-  const bodyRoom = new BodyRoom({ freeBytes: availableMemoryBytes, logger });
+  const bodyRoom = new BodyRoom({ freeBytes: availableMemoryBytes, heapBytes: freeHeapBytes, logger });
   const serverStartup = startProxyServer({
     host: bindHost,
     port: localPort,

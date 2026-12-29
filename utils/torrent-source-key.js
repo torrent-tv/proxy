@@ -16,7 +16,7 @@
 
 import parseTorrent from "parse-torrent";
 
-import { countListedFiles } from "./listed-files.js";
+import { readStated } from "./bencoded-values.js";
 import { statedMagnet } from "./stated-magnet.js";
 import { statedPiecesDisagreement } from "./stated-pieces.js";
 
@@ -24,8 +24,8 @@ import { statedPiecesDisagreement } from "./stated-pieces.js";
  * @param {"magnet" | "torrent"} sourceType
  * @param {string} source - Magnet URI, or base64-encoded `.torrent` bytes.
  * @param {object} [options]
- * @param {(files: number) => void} [options.admitFiles] - Told how many files a `.torrent` lists before it is parsed;
- *   what it throws is thrown as it is.
+ * @param {(stated: ReturnType<typeof readStated>) => void} [options.admitValues] - Told what a `.torrent` states
+ *   before it is parsed; what it throws is thrown as it is.
  * @returns {Promise<string>} `torrent:<infohash>` — identical for a magnet
  *   and a `.torrent` file describing the same content.
  * @throws {Error} When the source cannot be read, or is a `.torrent` file whose
@@ -33,18 +33,18 @@ import { statedPiecesDisagreement } from "./stated-pieces.js";
  *   infohash states neither; its metadata is asked when it arrives. Only the
  *   used parameters of a magnet are parsed (`stated-magnet.js`).
  */
-export async function deriveSourceKey(sourceType, source, { admitFiles } = {}) {
+export async function deriveSourceKey(sourceType, source, { admitValues } = {}) {
   const torrentId = sourceType === "torrent" ? Buffer.from(source, "base64") : statedMagnet(source).link;
   const unreadable = (error) =>
     new Error(`Could not read an infohash from this ${sourceType}: ${error instanceof Error ? error.message : String(error)}`);
-  if (admitFiles && sourceType === "torrent") {
-    let files;
+  if (admitValues && sourceType === "torrent") {
+    let stated;
     try {
-      files = countListedFiles(torrentId);
+      stated = readStated(torrentId);
     } catch (error) {
       throw unreadable(error);
     }
-    admitFiles(files);
+    admitValues(stated);
   }
   let parsed;
   try {

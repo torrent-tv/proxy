@@ -1,6 +1,6 @@
 /**
- * @file Whether the memory free at this moment holds what a request needs: its body, or the lists made of the files a
- * torrent has (torrent-tv/meta#588). One `BodyRoom` serves the process. It owns what the requests in progress were
+ * @file Whether the memory free at this moment holds what a request needs: its body, or what the parser builds from what
+ * a torrent states (torrent-tv/meta#588). One `BodyRoom` serves the process. It owns what the requests in progress were
  * promised and keeps no copy of the free memory, which is read anew for each question.
  */
 
@@ -24,14 +24,34 @@ const BODY_POINTS = [
   [32_156_240, 1_263_336_280]
 ];
 
-/** [files listed, memory they need besides the body]: two real torrents, then built ones of their shape. */
-const FILE_POINTS = [
-  [5_686, 217_140_958],
-  [10_786, 380_736_485],
-  [30_000, 746_016_857],
-  [100_000, 1_195_959_361],
-  [300_000, 1_972_654_759]
+/*
+ * The points of openspec change `torrent-room-by-values`, design.md, "The need": [values stated, memory they need
+ * besides the body]. The first is the largest real `.torrent`, whose values are in the need of a body already; then
+ * two real ones and built ones.
+ */
+const VALUE_POINTS = [
+  [2_355, 0],
+  [34_141, 217_140_958],
+  [64_741, 380_736_485],
+  [105_011, 560_755_702],
+  [180_011, 746_016_857],
+  [600_013, 2_209_600_012],
+  [2_000_013, 4_059_352_421]
 ];
+
+/** The heap of a thread that one value needs: the same design, "The heap". */
+const HEAP_PER_VALUE = 594;
+
+/*
+ * What is not in proportion to the values: the same design, "What is not in proportion to the values". The bytes of
+ * names copied into the files, and the keys that are numbers.
+ */
+const MEMORY_PER_NAME_BYTE = 16.04;
+const HEAP_PER_NAME_BYTE = 2.16;
+const MEMORY_PER_NUMBER_KEY = 103_984;
+const HEAP_PER_NUMBER_KEY = 18_314;
+/** The bytes of names of the torrent with 2355 values, which are in the need of a body: the same section. */
+const MEASURED_NAME_BYTES = 3_330;
 
 /**
  * The need at `x`: between two points on their line, below the first and above the last by the ratio of that point.
@@ -53,8 +73,8 @@ export function needOf(points, x) {
 
 /** @param {number} bytes */
 export const bodyNeed = (bytes) => Math.ceil(needOf(BODY_POINTS, bytes));
-/** @param {number} files */
-export const filesNeed = (files) => Math.ceil(needOf(FILE_POINTS, files));
+/** @param {number} values */
+export const valuesNeed = (values) => Math.ceil(needOf(VALUE_POINTS, values));
 
 const KIB = 1024;
 const MIB = 1024 * 1024;
@@ -66,16 +86,19 @@ const statedKib = (bytes) => `${Math.round(bytes / KIB)} KiB stated`;
 export class BodyRoom {
   /** How long a body may take to arrive, for the HTTP server's own check. */
   arrivalMs = PARTIAL_REQUEST_TTL_MS;
-  /** @type {Set<{ need: number }>} */
+  /** @type {Set<{ need: number, heapNeed: number }>} */
   #promises = new Set();
   #freeBytes;
+  #heapBytes;
   #logger;
 
   /**
-   * @param {{ freeBytes: () => number, logger: import("../../utils/logger.js").ProxyLogger }} ports
+   * @param {{ freeBytes: () => number, heapBytes: () => number,
+   *   logger: import("../../utils/logger.js").ProxyLogger }} ports - `heapBytes` is the room left in the heap.
    */
-  constructor({ freeBytes, logger }) {
+  constructor({ freeBytes, heapBytes, logger }) {
     this.#freeBytes = freeBytes;
+    this.#heapBytes = heapBytes;
     this.#logger = logger;
   }
 
@@ -122,35 +145,52 @@ export class BodyRoom {
   }
 
   /**
-   * The same for the files a received torrent lists. Taken without a reading: a torrent that lists none, and one that
-   * needs, body and files together, no more than a body that is always taken.
+   * The same for what a received torrent states, which also has to fit in the heap. Taken without a reading: a
+   * torrent that needs nothing besides its body, and one that needs, body included, no more than a body that is always
+   * taken.
    *
-   * @param {number} files - How many the torrent lists.
+   * @param {{ values: number, numberKeys: number, nameBytes: number }} stated - As `readStated` returns it.
    * @param {number} sourceBytes - The length of the torrent's text as sent.
    * @returns {(() => void) | null}
    */
-  takeFiles(files, sourceBytes) {
-    if (files === 0) return () => {};
-    const need = filesNeed(files);
-    if (bodyNeed(sourceBytes) + need <= bodyNeed(MAX_DC_MESSAGE_BYTES)) return () => {};
-    return this.#promise(need, `files of a torrent of ${Math.round(sourceBytes / KIB)} KiB`, `${files} listed`);
+  takeValues({ values, numberKeys, nameBytes }, sourceBytes) {
+    const names = Math.max(0, nameBytes - MEASURED_NAME_BYTES);
+    const need = Math.ceil(valuesNeed(values) + names * MEMORY_PER_NAME_BYTE + numberKeys * MEMORY_PER_NUMBER_KEY);
+    if (need === 0 || bodyNeed(sourceBytes) + need <= bodyNeed(MAX_DC_MESSAGE_BYTES)) return () => {};
+    const heapNeed = Math.ceil(values * HEAP_PER_VALUE + names * HEAP_PER_NAME_BYTE + numberKeys * HEAP_PER_NUMBER_KEY);
+    const what = `values of a torrent of ${Math.round(sourceBytes / KIB)} KiB`;
+    let stated = `${values} stated`;
+    if (numberKeys > 0) stated += `, ${numberKeys} of them keys that are numbers`;
+    if (names > 0) stated += `, names copied to ${needMib(nameBytes)} MiB`;
+    return this.#promise(need, what, stated, heapNeed);
   }
 
   /**
-   * Whether the free memory holds `need` beside what is promised. A refusal is logged here.
+   * Whether the free memory holds `need`, and the heap `heapNeed`, beside what is promised. A refusal is logged here.
    *
    * @param {number} need
    * @param {string} what
    * @param {string} stated - What the need was read from, for the log.
+   * @param {number} [heapNeed] - 0 for a body, which is not compared with the heap.
    * @returns {{ free: number, line: string } | null} The reading and its line without a verdict; null when refused.
    */
-  #judge(need, what, stated) {
+  #judge(need, what, stated, heapNeed = 0) {
     const free = this.#freeBytes();
     let promised = 0;
-    for (const other of this.#promises) promised += other.need;
-    const line = `[body] ${what}: ${stated}, needs ${needMib(need)} MiB; ${freeMib(free)} MiB free, ` +
+    let promisedHeap = 0;
+    for (const other of this.#promises) {
+      promised += other.need;
+      promisedHeap += other.heapNeed;
+    }
+    let line = `[body] ${what}: ${stated}, needs ${needMib(need)} MiB; ${freeMib(free)} MiB free, ` +
       `${needMib(promised)} MiB promised to ${this.#promises.size} other(s)`;
-    if (need > free - promised) {
+    let fits = need <= free - promised;
+    if (heapNeed > 0) {
+      const heap = this.#heapBytes() - promisedHeap;
+      line += `; ${needMib(heapNeed)} of ${freeMib(heap)} MiB of heap`;
+      fits = fits && heapNeed <= heap;
+    }
+    if (!fits) {
       this.#logger.warn(`${line}: refused`);
       return null;
     }
@@ -161,13 +201,14 @@ export class BodyRoom {
    * @param {number} need
    * @param {string} what
    * @param {string} stated - As for `#judge`.
+   * @param {number} [heapNeed] - As for `#judge`.
    * @returns {(() => void) | null}
    */
-  #promise(need, what, stated) {
-    const judged = this.#judge(need, what, stated);
+  #promise(need, what, stated, heapNeed = 0) {
+    const judged = this.#judge(need, what, stated, heapNeed);
     if (!judged) return null;
     const { free, line } = judged;
-    const kept = { need };
+    const kept = { need, heapNeed };
     this.#promises.add(kept);
     this.#logger.info(`${line}: taken`);
     return () => {

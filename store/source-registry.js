@@ -21,8 +21,8 @@ import { deriveSourceKey } from "../utils/torrent-source-key.js";
  *
  * @param {number} maxSources - Maximum number of entries to retain.
  * @param {object} ports
- * @param {Pick<import("../services/transport/body-room.js").BodyRoom, "takeFiles">} ports.bodyRoom - Says whether
- *   there is room for the files a torrent lists.
+ * @param {Pick<import("../services/transport/body-room.js").BodyRoom, "takeValues">} ports.bodyRoom - Says whether
+ *   there is room for what a torrent states.
  * @returns {{
  *   upsert: (sourceType: string, source: string) => Promise<string>,
  *   get:    (sourceKey: string) => SourceRecord | null
@@ -40,17 +40,17 @@ export function createSourceRegistry(maxSources = 200, { bodyRoom }) {
      * @param {string} sourceType
      * @param {string} source
      * @returns {Promise<string>} Canonical `torrent:<infohash>` key.
-     * @throws {Error} With the code `NO_MEMORY` when there is no room for the files of the torrent.
+     * @throws {Error} With the code `NO_MEMORY` when there is no room for what the torrent states.
      */
     async upsert(sourceType, source) {
-      // What was promised for the lists of a torrent's files is held while it is read, and no longer.
+      // What was promised for what a torrent states is held while it is read, and no longer.
       let giveBack = null;
       try {
         const sourceKey = await deriveSourceKey(sourceType, source, {
-          admitFiles: (files) => {
-            giveBack = bodyRoom.takeFiles(files, source.length);
+          admitValues: (stated) => {
+            giveBack = bodyRoom.takeValues(stated, source.length);
             if (!giveBack) {
-              throw Object.assign(new Error("No memory for the files of this torrent."), { code: "NO_MEMORY" });
+              throw Object.assign(new Error("No memory for what this torrent states."), { code: "NO_MEMORY" });
             }
           }
         });

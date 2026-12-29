@@ -51,6 +51,7 @@
 
 import { readFileSync } from "node:fs";
 import os from "node:os";
+import v8 from "node:v8";
 
 /**
  * Where each cgroup version keeps its memory controller, and under which names.
@@ -131,6 +132,16 @@ export function availableMemory({ readFile = (path) => readFileSync(path, "utf8"
  */
 export function availableMemoryBytes() {
   return availableMemory().bytes;
+}
+
+/**
+ * The room left in the JavaScript heap of this thread under its limit, which does not grow with the free memory.
+ *
+ * @returns {number}
+ */
+export function freeHeapBytes() {
+  const { heap_size_limit: limit, used_heap_size: used } = v8.getHeapStatistics();
+  return limit - used;
 }
 
 /**

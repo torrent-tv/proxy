@@ -9,8 +9,9 @@ TBD - created by archiving change loopback-forward. Update Purpose after archive
 
 The proxy SHALL forward every request relayed from a remote peer to its local
 HTTP server through `services/transport/loopback-forward.js`, which refuses
-paths outside the browser route set and bodies over 32 MiB before opening a
-connection, and uses no header or body timeout. A refusal reaches the page as an
+paths outside the browser route set before opening a connection, and uses no
+header or body timeout. Whether a body is taken is decided before it is received
+(`request-body-room`), not here. A refusal reaches the page as an
 `http.response` with a problem body (`link-messages`, "A request that fails before
 its status is answered by a status").
 
@@ -20,9 +21,8 @@ its status is answered by a status").
   connection to the local server is opened
 
 #### Scenario: Oversized body is refused
-- **WHEN** a relayed request carries a body larger than 32 MiB
-- **THEN** it is answered 413 with the detail "Request body too large." and no
-  connection is opened
+- **WHEN** a relayed request states a body that free memory does not hold
+- **THEN** it is answered 409 (`request-body-room`) and no connection is opened
 
 #### Scenario: Cut-off answer is not reported complete
 - **WHEN** the local server's response body fails after some bytes

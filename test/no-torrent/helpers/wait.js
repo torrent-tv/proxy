@@ -60,3 +60,20 @@ export async function settle(turns = 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
 }
+
+/**
+ * Lets the loop turn until `check` answers true, for a check that holds the
+ * clock: neither `setTimeout` nor `Date` is used, which such a check replaces.
+ *
+ * @param {() => boolean} check
+ * @param {string} what - named in the error when the limit passes
+ * @param {{ limitMs?: number }} [options]
+ * @returns {Promise<void>}
+ */
+export async function turnsUntil(check, what, { limitMs = 3_000 } = {}) {
+  const deadline = performance.now() + limitMs;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(`gave up after ${limitMs} ms waiting for ${what}`);
+    await settle();
+  }
+}

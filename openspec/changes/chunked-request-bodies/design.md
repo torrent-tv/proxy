@@ -37,17 +37,18 @@ for tabs still running the single-send bundle.
 
 ## Constants
 
-    PROXY_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
     PARTIAL_REQUEST_TTL_MS = 60_000
+
+Whether a body is taken is the memory rule of `request-body-room`.
 
 ## Assembly (all state per channel, inside `handleChannel`'s closure)
 
     const partials = new Map(); // requestId → { meta, chunks: [], receivedBytes, timer }
 
 - `http.request` with a body: validate the path before accepting the body;
-  answer 400 immediately on a bad path. Answer `bodyBytes` >
-  PROXY_MAX_REQUEST_BODY_BYTES with 413 "Request body too
-  large." and do NOT create state. Otherwise store `{ meta, chunks: [],
+  answer 400 immediately on a bad path. Answer a body that the
+  memory rule of `request-body-room` does not take with its 409 and
+  do NOT create state. Otherwise store `{ meta, chunks: [],
   receivedBytes: 0 }` and arm the TTL timer.
 - Binary frame: parse header; unknown requestId → ignore (stale/aborted).
   Append payload, add to receivedBytes; receivedBytes > bodyBytes →

@@ -1,3 +1,4 @@
+import { replyNoCapacity } from "../../../services/server/http-responses.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -39,6 +40,8 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
   try {
     sourceKey = await sourceRegistry.upsert(sourceType, source);
   } catch (error) {
+    // The `[body]` line has said why.
+    if (error?.code === "NO_MEMORY") return replyNoCapacity(reply, { reason: "memory" });
     logger.warn(`source refused: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
   }

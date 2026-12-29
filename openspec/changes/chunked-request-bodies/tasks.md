@@ -9,7 +9,7 @@ its top first.
       `handleRequest` so a request without a body and one with an
       assembled body run the SAME function. `node --check`.
 - [ ] 1.2 `http.request` with `bodyBytes` + binary inbound frames + per-channel assembly
-      with cap (32 MB), size-mismatch check, `http.cancel`, TTL
+      with the memory rule of `request-body-room`, size-mismatch check, `http.cancel`, TTL
       (60 s), cleanup on channel close. Unknown-requestId frames ignored.
 - [ ] 1.3 Logging: `body=<bytes> bytes` on execution; stale-drop
       line on TTL.
@@ -21,7 +21,7 @@ its top first.
       ~600 KB body through a real channel into a handler instance wired to
       a stub local server; assert the assembled body bytes match and a
       response comes back. Also: `http.cancel` → no reply, state dropped;
-      oversized announcement → status 413.
+      an announcement the memory rule of `request-body-room` does not take → status 409.
 - [ ] 2.2 A request without a body starts at once and is answered as one
       with a body is.
 - [ ] 2.3 E2E (after the server-side change lands in preview): local stack

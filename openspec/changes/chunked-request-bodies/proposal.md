@@ -22,7 +22,7 @@ should be symmetric.
   (`[flags][idLen][request id][payload]`, bit 0 = done),
   announced by the `bodyBytes` of the `http.request` event.
   On the done frame the assembled body runs through the SAME request
-  execution path as a request without a body. Bounded: per-body cap 32 MB, partial
+  execution path as a request without a body. Bounded: the memory rule of `request-body-room`, partial
   bodies dropped after a 60 s TTL or an `http.cancel`, all per-channel state
   freed on channel close.
 - **No capability negotiation.** POC: the pool is one proxy, released in

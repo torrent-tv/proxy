@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.28
+
+### Patch Changes
+
+- A torrent file of any size is accepted when the proxy has the free memory for it.
+
 ## 2.111.27
 
 ### Patch Changes

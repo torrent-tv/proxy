@@ -76,9 +76,6 @@ RFC 9457 body `{ "type": "about:blank", "title", "status", "detail" }`, `title` 
 | Failure | Status | `detail` |
 |---|---|---|
 | the path is not a browser route | 400 | `Invalid request path.` |
-| the body's bytes are not `bodyBytes` | 400 | `Request body size mismatch.` |
-| the body did not arrive within `PARTIAL_REQUEST_TTL_MS` | 408 | `Request body not received.` |
-| `bodyBytes` is above 32 MiB | 413 | `Request body too large.` |
 | the local server could not be reached | 502 | the error's message |
 
 #### Scenario: Each failure
@@ -104,3 +101,22 @@ the end of `holds` until it fits, with one line `[tunnel] state left out films=<
 #### Scenario: Too many films
 - **WHEN** the state's `holds` makes the text longer than 262 144 bytes
 - **THEN** a text of at most that length is sent, with the first entries of `holds`, and the line is written
+
+### Requirement: A body that is not taken is answered by a status
+
+A request whose body is not taken SHALL be answered in the same form:
+
+| Failure | Status | `detail` |
+|---|---|---|
+| free memory does not hold the body (`request-body-room`) | 409 | `This proxy has no memory for this request now.` |
+| the body's bytes are not `bodyBytes` | 400 | `Request body size mismatch.` |
+| the body did not arrive within `PARTIAL_REQUEST_TTL_MS` | 408 | `Request body not received.` |
+
+#### Scenario: Each failure of a body
+- **WHEN** each failure of the table happens
+- **THEN** one `http.response` with that status and body reaches the page, and the request is forgotten
+
+#### Scenario: No room for the body
+- **WHEN** a request is answered 409 because free memory does not hold its body
+- **THEN** the problem body also has `outcome: "no-capacity"`, `reason: "memory"` and `figures: null`, and no figure
+  of the proxy

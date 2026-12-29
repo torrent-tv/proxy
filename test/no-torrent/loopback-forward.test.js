@@ -4,10 +4,10 @@
  *
  * Every forwarded call comes from 127.0.0.1, and some routes trust loopback
  * (`/encode-input/*`, `/media`). So the forwarder refuses every path outside
- * the browser's route set, and every body over 32 MiB, before it opens a
- * connection. What it does forward reaches the local server with the local
- * host, the relayed request's id, the query and the body, and a redirect comes
- * back to the caller rather than being followed.
+ * the browser's route set before it opens a connection. What it does forward
+ * reaches the local server with the local host, the relayed request's id, the
+ * query and the body, and a redirect comes back to the caller rather than being
+ * followed.
  *
  * The local server here is a stand-in on 127.0.0.1 at a free port; no proxy
  * route and no torrent is started.
@@ -19,8 +19,7 @@ import test from "node:test";
 import {
   forwardToLoopback,
   isValidRequestPath,
-  LoopbackRefusal,
-  MAX_REQUEST_BODY_BYTES
+  LoopbackRefusal
 } from "../../services/transport/loopback-forward.js";
 import { cutOffAfter, startLoopbackServer } from "./helpers/loopback-server.js";
 
@@ -169,49 +168,6 @@ test("a request for a path that resolves outside the browser's routes is refused
 
   assert.equal(server.connections(), 0);
   await assertOnlyLaterRequestArrived(server);
-});
-
-test("the body cap is 32 MiB", () => {
-  assert.equal(MAX_REQUEST_BODY_BYTES, 32 * 1024 * 1024);
-});
-
-test("a body one byte over the cap is refused without a connection to the local server", async (t) => {
-  const server = await startLoopbackServer();
-  t.after(() => server.close());
-
-  await assertRefused(
-    forwardToLoopback(requestTo(server, { method: "POST", path: "/api/x", body: Buffer.alloc(MAX_REQUEST_BODY_BYTES + 1, 97) })),
-    "Request body too large."
-  );
-
-  assert.equal(server.connections(), 0);
-  await assertOnlyLaterRequestArrived(server);
-});
-
-test("a string body is measured in bytes, not characters, against the cap", async (t) => {
-  const server = await startLoopbackServer();
-  t.after(() => server.close());
-  // Two bytes per character in UTF-8: under the cap in characters, over it in bytes.
-  const body = "é".repeat(MAX_REQUEST_BODY_BYTES / 2 + 1);
-  assert.ok(body.length <= MAX_REQUEST_BODY_BYTES);
-
-  await assertRefused(forwardToLoopback(requestTo(server, { method: "POST", path: "/api/x", body })), "Request body too large.");
-
-  assert.equal(server.connections(), 0);
-});
-
-test("a body of exactly the cap is forwarded whole", async (t) => {
-  const server = await startLoopbackServer();
-  t.after(() => server.close());
-
-  const response = await forwardToLoopback(
-    requestTo(server, { method: "POST", path: "/api/x", body: Buffer.alloc(MAX_REQUEST_BODY_BYTES, 98) })
-  );
-  await response.arrayBuffer();
-
-  assert.equal(response.status, 200);
-  assert.equal(server.requests.length, 1);
-  assert.equal(server.requests[0].body.length, MAX_REQUEST_BODY_BYTES);
 });
 
 // ── What a forwarded request carries ─────────────────────────────────────────

@@ -10,6 +10,7 @@ import Fastify from "fastify";
 import fastifyCors from "@fastify/cors";
 import fastifyHelmet from "@fastify/helmet";
 import getPort from "get-port";
+import { constants } from "node:buffer";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { SourceWaitTrace } from "./utils/wait-trace.js";
@@ -28,6 +29,7 @@ import { PreparationReads } from "./services/server/PreparationReads.js";
 import { MediaReadParams } from "./services/server/MediaReadParams.js";
 import { torrentPoolPorts } from "./services/server/torrent-pool-ports.js";
 import { installForwardedResponseLog } from "./services/server/forwarded-response-log.js";
+import { installDirectBodyRoom } from "./services/server/direct-body-room.js";
 import { handleHealthzGet } from "./routes/healthz/get.js";
 import { handleApiDeliverySinkGet } from "./routes/api/delivery-sink/get.js";
 import { handleApiLinkProbeGet } from "./routes/api/link-probe/get.js";
@@ -118,6 +120,8 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {boolean} transcodeAudio - Whether HLS audio transcoding is enabled.
  * @property {string}  ffmpegBin      - Path to the ffmpeg executable.
  * @property {string}  ffprobeBin     - Path to the ffprobe executable chosen at startup (`services/media/ffprobe-selection.js`).
+ * @property {import("./services/transport/body-room.js").BodyRoom} bodyRoom - Says whether a request body, and the
+ *   files of a torrent, are taken; the same object as the data channels ask.
  * @property {number}  [memoryBytes]  - Per-torrent budget for pieces held in memory (undefined = store default).
  * @property {string}  [segmentFormat] - HLS output container: "fmp4" (default) or "mpegts".
  * @property {string}  [stateDir] - Where to keep what this host has measured about itself.
@@ -137,7 +141,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
  */
 export async function startProxyServer({
-  host, port, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
+  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -159,9 +163,9 @@ export async function startProxyServer({
   onStateChanged = () => undefined
 }) {
   const app = Fastify({
-    // No practical body-size limit — the proxy server is localhost-only and
-    // receives torrent source payloads that may be arbitrarily large.
-    bodyLimit: 256 * 1024 * 1024 // 256 MB
+    // The body becomes one string, and above this length that throws outside any
+    // `try` of Fastify. Whether a body is taken is `bodyRoom`'s to say.
+    bodyLimit: constants.MAX_STRING_LENGTH
   });
   installFatalHttpClose(app, getHealthReason);
   const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });
@@ -188,6 +192,7 @@ export async function startProxyServer({
     reply.header("Access-Control-Allow-Private-Network", "true");
   });
   installForwardedResponseLog(app, { logger });
+  installDirectBodyRoom(app, { bodyRoom });
 
   const selectedPort = strictPort ? port : await getPort({
     port: buildPortCandidates(port)
@@ -212,7 +217,7 @@ export async function startProxyServer({
   if (isShuttingDown()) return app.close().then(() => null);
 
   onManagedStartup?.();
-  const sourceRegistry = createSourceRegistry(200);
+  const sourceRegistry = createSourceRegistry(200, { bodyRoom });
   // The torrent runs on its own thread. Profiling a live seek (2026-08-02)
   // found the main thread ~85% occupied by WebTorrent — buffer concatenation
   // ~15%, wire updates ~9%, garbage collection ~5% — while three of four cores

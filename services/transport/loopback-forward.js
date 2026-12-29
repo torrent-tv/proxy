@@ -4,17 +4,13 @@
  *
  * Every forwarded request arrives at the local server from the loopback
  * address, so routes that trust loopback callers (`/encode-input/*`, `/media`)
- * would accept it. The path allowlist and the body cap here keep a relayed
- * request to the routes the browser uses and to a bounded size, and both are
- * checked before any connection is opened.
+ * would accept it. The path allowlist here keeps a relayed request to the routes
+ * the browser uses, and it is checked before any connection is opened.
  */
 
 import diagnosticsChannel from "node:diagnostics_channel";
 
 import { Agent } from "undici";
-
-/** Max size of a forwarded request body, in bytes (32 MiB). */
-export const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 
 /**
  * The routes the browser uses: /api/*, /stream, /transcode/*, /health, /healthz.
@@ -90,9 +86,6 @@ export class LoopbackRefusal extends Error {
  */
 export async function forwardToLoopback({ port, requestId, method, path, query, headers, body, signal, onConnection }) {
   if (!isValidRequestPath(path)) throw new LoopbackRefusal("Invalid request path.");
-  if (body != null && Buffer.byteLength(body) > MAX_REQUEST_BODY_BYTES) {
-    throw new LoopbackRefusal("Request body too large.");
-  }
   if (onConnection) callsInFlight.set(requestId, onConnection);
   try {
     return await fetch(`http://127.0.0.1:${port}${path}${query ? `?${query}` : ""}`, {

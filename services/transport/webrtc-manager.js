@@ -38,7 +38,7 @@ const PORT_PREDICTION_WINDOW = 16;
 // to 16 MiB of video: 2.8-5.1 s on Home Assistant while copied 1080p pieces
 // crossed (r46, torrent-tv/meta#178). At the default the buffer is the 1 MiB
 // libdatachannel gives usrsctp (`SctpTransport::SetSettings`).
-const MAX_DC_MESSAGE_BYTES = 256 * 1024;
+export const MAX_DC_MESSAGE_BYTES = 256 * 1024;
 
 /**
  * Build predicted srflx ICE candidates for a symmetric NAT.

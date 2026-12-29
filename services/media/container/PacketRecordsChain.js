@@ -114,13 +114,16 @@ export class PacketRecordsChain {
     }
   }
 
-  someAtTime(seconds, matches) {
+  firstAtTime(seconds, matches) {
     for (let part = 0; part < this.#parts.length; part++) {
       const offset = this.#offsets[part];
-      if (this.#parts[part].someAtTime(seconds, index => matches(offset + index))) return true;
+      const found = this.#parts[part].firstAtTime(seconds, index => matches(offset + index));
+      if (found >= 0) return offset + found;
     }
-    return false;
+    return -1;
   }
+
+  someAtTime(seconds, matches) { return this.firstAtTime(seconds, matches) >= 0; }
 
   /** The tables are the container's: a request's index lets go of nothing. */
   dispose() {}

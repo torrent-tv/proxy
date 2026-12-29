@@ -52,7 +52,7 @@ import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { iterateElements, readFloat, readUint } from "./ebml-reader.js";
 import { ElementReader } from "./ebml-stream.js";
 import { firstFrameOffset, readBlockHeader, walkHeldClusters } from "./matroska-clusters.js";
-import { buildMatroskaIndex, matroskaIntervalCovered, walkMatroskaPackets } from "./matroska-packets.js";
+import { buildMatroskaIndex, matroskaClosingSyncAt, matroskaTrackCovered, walkMatroskaPackets } from "./matroska-packets.js";
 import { PacketRecords } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
 import { RetainedReads } from "./RetainedReads.js";
@@ -1026,8 +1026,9 @@ export class MatroskaContainer extends Container {
    *
    * `lastLineAt` is the last cluster of the interval's lines where the Cues
    * state them (`#clustersOfLines`): the walk ends once it has passed that
-   * cluster. Without it the walk ends at a packet at or past the interval's
-   * end, which for a subtitle before a silence may lie far on.
+   * cluster. Without it the walk ends when the packet tail covers the interval,
+   * which for a subtitle before a silence may lie far on. A video copy must
+   * also settle the closing sync, including one in an earlier reading.
    *
    * With it, `start` is a place the Cues name for a line, and a Cluster must
    * start there. A reading that has gone past it knows (`#clusterStarts`);
@@ -1074,7 +1075,6 @@ export class MatroskaContainer extends Container {
         .filter(Boolean));
       // Asked after every block of a walk: the reading being extended answers
       // alone once it holds the packets the question looks at.
-      const declared = new Map([[id, track]]);
       const asked = interval ? { ...interval, trackIds: [id] } : null;
       const depth = track.type === "video" ? track.reorderDepth : 0;
       // WHERE THE WALK WILL READ, as the Cues name it (`packetWalkRanges`):
@@ -1092,21 +1092,27 @@ export class MatroskaContainer extends Container {
       } : null;
       // A reading stands at the start of a cluster until it has read it whole.
       const passedLastLine = reading => reading.at > lastLineAt;
-      let current = null;
-      const covered = () => {
-        if (!asked) return false;
-        if (lastLineAt !== null) return passedLastLine(current);
-        const own = current?.packets?.get(id);
-        if (own && Number.isSafeInteger(depth) && own.length > depth) {
-          return matroskaIntervalCovered(declared, new Map([[id, own]]), asked);
-        }
-        const parts = chainOf();
-        if (!parts.every(reading => reading.packets)) return false;
-        return matroskaIntervalCovered(declared, new Map([[id, viewOf(parts)]]), asked);
-      };
+      // Each joined reading keeps the proof with its own records, so a walk
+      // interrupted by missing bytes resumes the same search on its next call.
+      const closingSyncAt = matroskaClosingSyncAt(asked?.to);
       for (;;) {
-        current = chainOf().at(-1);
+        const parts = chainOf();
+        const current = parts.at(-1);
         if (current.reachedEnd) break;
+        let earlierSync, view;
+        const covered = () => {
+          if (!asked || !Number.isFinite(asked.to)) return false;
+          if (lastLineAt !== null) return passedLastLine(current);
+          const own = current.packets?.get(id);
+          const closingSync = () => {
+            earlierSync ??= parts.slice(0, -1).some(reading => closingSyncAt(reading.packets.get(id)));
+            return earlierSync || closingSyncAt(own);
+          };
+          if (own && Number.isSafeInteger(depth) && own.length > depth) return matroskaTrackCovered(track, own, asked, closingSync);
+          if (!parts.every(reading => reading.packets)) return false;
+          view ??= viewOf(parts);
+          return matroskaTrackCovered(track, view, asked, closingSync);
+        };
         const following = readings.find(reading => reading.startAt > current.startAt);
         const outcome = await walkMatroskaPackets({ readRange: read, fileSize: this.fileSize,
           portionBytes: this.portionBytes, layout, tracks, trackIds: [id], interval, packetMemory: this.packetMemory,
@@ -1121,10 +1127,12 @@ export class MatroskaContainer extends Container {
       // adjoined since: each of its packets is looked at once per request.
       const parts = chainOf();
       if (asked && Number.isSafeInteger(depth)) {
+        let closingSync = false;
         const reaching = parts.findIndex(reading => {
           if (lastLineAt !== null) return passedLastLine(reading);
           const own = reading.packets.get(id);
-          return own.length > depth && matroskaIntervalCovered(declared, new Map([[id, own]]), asked);
+          if (track.type === "video" && asked.modes?.[id] === "copy") closingSync ||= closingSyncAt(own);
+          return own.length > depth && matroskaTrackCovered(track, own, asked, () => closingSync);
         });
         if (reaching >= 0) parts.length = reaching + 1;
       }

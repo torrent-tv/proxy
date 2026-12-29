@@ -2,6 +2,7 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
+import { PacketRecordsChain } from "../../services/media/container/PacketRecordsChain.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { ready } from "../../services/media/container/mpeg-ts-packets.js";
 import { assertProportional } from "./helpers/packet-growth.js";
@@ -12,7 +13,7 @@ test("a final copied interval retains all video packets when the movie ends afte
   for (let pts = 0; pts < 4; pts++) index.append(1, {
     pts, duration: 1, keyframe: pts === 0 || pts === 2, ranges: [[pts * 10, pts * 10 + 9]]
   });
-  assert.equal(index.inputFor({ trackId: 1, from: 2, to: 4.064, mode: "copy" }).kind, "terminal",
+  assert.equal(index.inputFor({ trackId: 1, from: 2, to: 4.064, mode: "copy" }).kind, "needs-index",
     "an unfinished index cannot prove that no more video follows");
   index.complete(1);
   const final = index.inputFor({ trackId: 1, from: 2, to: 4.064, mode: "copy" });
@@ -191,8 +192,7 @@ test("a last piece is not taken as reaching the end before the track is indexed 
   index.declareTrack(1, { type: "video" });
   for (let pts = 0; pts < 4; pts++) index.append(1, { pts, duration: 1, keyframe: pts === 0 || pts === 2, ranges: [[pts * 10, pts * 10 + 9]] });
   const early = index.inputFor({ trackId: 1, from: 2, to: 3.5, mode: "copy", endsWithSource: true });
-  assert.equal(early.reason, "video-copy-cut-is-not-a-keyframe");
-  assert.match(early.message, /\(the last piece\).*the track is not indexed to its end yet/);
+  assert.equal(early.kind, "needs-index");
 });
 
 // torrent-tv/meta#582: the records held back for memory are counted without reading them all, and whether an interval
@@ -400,13 +400,17 @@ test("an interval no record falls inside needs the index until the track is comp
   assert.equal(index.kindFor(request), "terminal");
 });
 
-test("kindFor answers terminal for a video copy that cannot be cut before the interval is covered", () => {
+test("kindFor waits for a video copy whose missing cuts are not yet proved", () => {
   const index = new PacketIndex();
   index.declareTrack(1, { type: "video" });
   index.append(1, addressed(0));
   index.append(1, addressed(1, { keyframe: false }));
-  assert.equal(index.kindFor({ trackId: 1, from: 1, to: 2, mode: "copy" }), "terminal");
+  const request = { trackId: 1, from: 1, to: 2, mode: "copy" };
+  assert.equal(index.kindFor(request), "needs-index");
   assert.equal(index.kindFor({ trackId: 1, from: 1, to: 2 }), "needs-index");
+  index.coverThrough(1, 2.5);
+  assert.equal(index.kindFor(request), "terminal");
+  assert.equal(index.inputFor(request).reason, "video-copy-cut-is-not-a-keyframe");
 });
 
 test("kindFor refuses as inputFor does while records are held back for memory", () => {
@@ -518,4 +522,248 @@ for (const [name, extended] of [["", false], [" while the presentation of its la
         }
       });
     });
+}
+
+// The packet numbers, times, durations and sync flags 302–307 are the field measurement in meta#604.
+// The remaining records enclose that exact sequence in two synthetic copy intervals.
+const COPY_SCALE = 11988;
+const CUTS = [120400, 121200, 123200].map(ticks => ticks / COPY_SCALE);
+const measuredCopyPackets = [
+  [301, 120400, 400, true], [302, 120800, 400, false], [303, 121600, 1, false],
+  [304, 121200, 399, true], [305, 122800, 400, false], [306, 122000, 400, false], [307, 121600, 400, false],
+  [308, 123600, 1, false], [309, 123200, 399, true], [310, 123600, 400, false]
+].map(([number, pts, duration, keyframe]) => ({ pts: pts / COPY_SCALE, duration: duration / COPY_SCALE,
+  keyframe, ranges: [[number * 10, number * 10 + 4]] }));
+
+function copyIndex(parts) {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
+  const records = parts.map(packets => {
+    const table = new PacketRecords();
+    for (const packet of packets) table.push(packet);
+    return table;
+  });
+  index.sharePackets(1, records.length === 1 ? records[0] : new PacketRecordsChain(records));
+  index.complete(1);
+  return index;
+}
+
+const copyRequest = (from, to, options = {}) => ({ trackId: 1, from, to, mode: "copy", ...options });
+
+function assertCopy(index, request, expected) {
+  assert.equal(index.kindFor(request), "result", `kind of copy ${request.from}..${request.to}`);
+  const actual = index.inputFor(request);
+  assert.equal(actual.kind, "result", actual.message);
+  assert.deepEqual(actual.packets, expected, `decode records of copy ${request.from}..${request.to}`);
+  assert.deepEqual(actual.ranges, [[0, 3], ...expected.flatMap(packet => packet.ranges)], "only the codec and selected packet bytes");
+  assert.equal(actual.decodeFrom, request.from);
+  return actual.packets;
+}
+
+for (const [shape, parts] of [
+  ["contiguous records", [measuredCopyPackets]],
+  ["records split at and inside sync boundaries", [measuredCopyPackets.slice(0, 3), measuredCopyPackets.slice(3, 6),
+    measuredCopyPackets.slice(6, 8), measuredCopyPackets.slice(8)]],
+  ["records spanning storage blocks", [[...Array.from({ length: 55 }, (_, number) => ({
+    pts: number / COPY_SCALE, duration: 1 / COPY_SCALE, keyframe: number === 0, ranges: [[100 + number * 10, 104 + number * 10]]
+  })), ...measuredCopyPackets]]]
+]) {
+  test(`adjacent copied intervals retain decode-order packet identities in ${shape}`, () => {
+    const index = copyIndex(parts);
+    const preceding = assertCopy(index, copyRequest(CUTS[0], CUTS[1]), measuredCopyPackets.slice(0, 3));
+    const following = assertCopy(index, copyRequest(CUTS[1], CUTS[2]), measuredCopyPackets.slice(3, 8));
+    const combined = assertCopy(index, copyRequest(CUTS[0], CUTS[2]), measuredCopyPackets.slice(0, 8));
+    assert.deepEqual([...preceding, ...following], combined);
+  });
+  test(`a copy starting at the field sync excludes earlier decode records in ${shape}`, () => {
+    assertCopy(copyIndex(parts), copyRequest(CUTS[1], CUTS[2]), measuredCopyPackets.slice(3, 8));
+  });
+  test(`a combined copy ending at a reordered boundary includes the last preceding record in ${shape}`, () => {
+    assertCopy(copyIndex(parts), copyRequest(CUTS[0], CUTS[2]), measuredCopyPackets.slice(0, 8));
+  });
+}
+
+test("the first exact sync owns the boundary even when non-sync and another sync have the same timestamp", () => {
+  const packets = [0, 1, 1, 1, 1.5, 2].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: [0, 2, 3, 5].includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const index = copyIndex([packets.slice(0, 2), packets.slice(2, 3), packets.slice(3)]);
+  assertCopy(index, copyRequest(1, 2), packets.slice(2, 5));
+  assertCopy(index, copyRequest(0, 1), packets.slice(0, 2));
+});
+
+test("two exact sync boundaries in backwards decode order cannot describe a copy interval", () => {
+  const packets = [2, 1, 1.5].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: position < 2, ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const index = copyIndex([packets]);
+  const request = copyRequest(1, 2);
+  assert.equal(index.kindFor(request), "terminal");
+  assert.equal(index.inputFor(request).kind, "terminal");
+});
+
+function assertNeedIndex(index, request) {
+  assert.equal(index.kindFor(request), "needs-index");
+  assert.equal(index.inputFor(request).kind, "needs-index");
+}
+
+for (const [which, request, initial, arriving] of [
+  ["start", copyRequest(1, 3), [[0, true], [1.5, false]], [[1, true], [2, false], [3, true]]],
+  ["end", copyRequest(0, 1), [[0, true], [1.5, false]], [[1, true], [2, false]]]
+]) {
+  test(`a reordered prefix waits for a missing copy ${which} sync until it arrives and coverage is proved`, () => {
+    const index = new PacketIndex();
+    index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
+    const packets = [...initial, ...arriving].map(([pts, keyframe], position) => ({ pts, keyframe, duration: 0.5,
+      ranges: [[10 + position * 10, 14 + position * 10]] }));
+    for (const packet of packets.slice(0, initial.length)) index.append(1, packet);
+    assertNeedIndex(index, request);
+    for (const packet of packets.slice(initial.length)) index.append(1, packet);
+    assertNeedIndex(index, request);
+    index.coverThrough(1, request.to + 0.5);
+    assertCopy(index, request, which === "start" ? packets.slice(2, 4) : packets.slice(0, 2));
+  });
+  test(`coverage proves an absent exact ${which} sync is a genuine refusal rather than a wait`, () => {
+    const index = new PacketIndex();
+    index.declareTrack(1, { type: "video" });
+    for (const [position, [pts, keyframe]] of [...initial, [2, false], [3, which === "start"]].entries()) {
+      index.append(1, { pts, keyframe, duration: 0.5, ranges: [[10 + position * 10, 14 + position * 10]] });
+    }
+    assertNeedIndex(index, request);
+    index.coverThrough(1, request.to + 0.5);
+    assert.equal(index.kindFor(request), "terminal");
+    assert.equal(index.inputFor(request).reason, "video-copy-cut-is-not-a-keyframe");
+  });
+}
+
+test("a final copied interval includes the remainder in decode order despite a later presenting last packet", () => {
+  const packets = [0, 1, 1.5, 2 + Number.EPSILON * 2].map((pts, position) => ({ pts, duration: position === 3 ? 0.000001 : 0.5,
+    keyframe: position === 0 || position === 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const index = copyIndex([packets]);
+  assertCopy(index, copyRequest(1, 2, { endsWithSource: true }), packets.slice(1));
+});
+
+test("coverage through exactly the closing cut waits for its sync and admits after that record arrives", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
+  const packets = [0, 1.5, 1].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: position !== 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const request = copyRequest(0, 1);
+  index.append(1, packets[0]);
+  index.append(1, packets[1]);
+  index.coverThrough(1, 1);
+  assertNeedIndex(index, request);
+  index.append(1, packets[2]);
+  assertCopy(index, request, packets.slice(0, 2));
+});
+
+for (const endsWithSource of [false, true]) {
+  test(`coverage alone cannot prove the final copied source end (last piece: ${endsWithSource})`, () => {
+    const index = new PacketIndex();
+    index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
+    const packets = [0, 1].map((pts, position) => ({ pts, duration: 0.5,
+      keyframe: position === 0, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    for (const packet of packets) index.append(1, packet);
+    const request = copyRequest(0, 2, { endsWithSource });
+    index.coverThrough(1, endsWithSource ? 2.5 : 2);
+    assertNeedIndex(index, request);
+    index.complete(1);
+    assertCopy(index, request, packets);
+  });
+}
+
+for (const [shape, times, syncs] of [
+  ["ordered", [0, 1, 1, 1, 1.5, 2], [0, 2, 3, 5]],
+  ["reordered", [0, 1.5, 1, 1, 1, 2], [0, 3, 4, 5]]
+]) {
+  test(`the first matching sync owns duplicate timestamps inside one ${shape} table`, () => {
+    const packets = times.map((pts, position) => ({ pts, duration: 0.5,
+      keyframe: syncs.includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+    const first = syncs[1];
+    const index = copyIndex([packets]);
+    assertCopy(index, copyRequest(0, 1), packets.slice(0, first));
+    assertCopy(index, copyRequest(1, 2), packets.slice(first, -1));
+  });
+}
+
+for (const [shape, times] of [
+  ["ordered", [0, 1, 1.000001, 2]],
+  ["reordered", [0, 1.000001, 1, 2]]
+]) {
+  test(`a nearby sync is not an exact copy cut in an ${shape} table`, () => {
+    const packets = times.map((pts, position) => ({ pts, duration: 0.5,
+      keyframe: pts !== 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    const index = copyIndex([packets]);
+    for (const request of [copyRequest(0, 1), copyRequest(1, 2)]) {
+      assert.equal(index.kindFor(request), "terminal");
+      assert.equal(index.inputFor(request).reason, "video-copy-cut-is-not-a-keyframe");
+    }
+  });
+}
+
+test("a sync within a later table is selected using its own global decode position", () => {
+  const packets = [0, 0.5, 1, 1, 2].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: [0, 3, 4].includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const index = copyIndex([packets.slice(0, 2), packets.slice(2)]);
+  assertCopy(index, copyRequest(1, 2), packets.slice(3, 4));
+});
+
+test("copied audio with sync packets retains its packet that crosses the opening cut", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecRanges: [[0, 3]] });
+  const packets = [0.75, 1, 2].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: true, ranges: [[10 + position * 10, 14 + position * 10]] }));
+  for (const packet of packets) index.append(1, packet);
+  index.complete(1);
+  const request = copyRequest(1, 2);
+  assert.equal(index.kindFor(request), "result");
+  const actual = index.inputFor(request);
+  assert.equal(actual.kind, "result");
+  assert.deepEqual(actual.packets, packets.slice(0, 2));
+});
+
+test("the boolean time lookup finds the first record and rejects an absent time in both table views", () => {
+  const first = new PacketRecords();
+  first.push({ pts: 0, duration: 1, keyframe: true, ranges: [[10, 14]] });
+  const second = new PacketRecords();
+  second.push({ pts: 1, duration: 1, keyframe: true, ranges: [[20, 24]] });
+  for (const records of [first, new PacketRecordsChain([first, second])]) {
+    assert.equal(records.someAtTime(0, index => records.keyframeAt(index)), true);
+    assert.equal(records.someAtTime(0.5, index => records.keyframeAt(index)), false);
+  }
+});
+
+test("a completed last piece refuses an exact closing sync before its opening sync in decode order", () => {
+  const packets = [2, 1, 1.5].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: position < 2, ranges: [[10 + position * 10, 14 + position * 10]] }));
+  const index = copyIndex([packets]);
+  const request = copyRequest(1, 2, { endsWithSource: true });
+  assert.equal(index.kindFor(request), "terminal");
+  const input = index.inputFor(request);
+  assert.equal(input.kind, "terminal");
+  assert.equal(input.reason, "video-copy-cut-is-not-a-keyframe");
+});
+
+for (const { name, times, syncs, from, to, reason } of [
+  { name: "no decode start", times: [0, 0.5, 1, 1.25], syncs: [1], from: 0, to: 1,
+    reason: "video-interval-has-no-decode-start" },
+  { name: "no packets in the interval", times: [0, 1, 1.25], syncs: [0, 1], from: 0.5, to: 0.75,
+    reason: "track-has-no-packets-in-interval" }
+]) {
+  test(`coverage settles a copied video interval with ${name} without waiting for track completion`, () => {
+    const index = new PacketIndex();
+    index.declareTrack(1, { type: "video", reorderDepth: 1 });
+    for (const [position, pts] of times.entries()) index.append(1, {
+      pts, duration: 0.25, keyframe: syncs.includes(pts), ranges: [[10 + position * 10, 14 + position * 10]]
+    });
+    const request = copyRequest(from, to);
+    assertNeedIndex(index, request);
+    index.coverThrough(1, (from + to) / 2);
+    assertNeedIndex(index, request);
+    index.coverThrough(1, 1);
+    const transcode = { ...request, mode: "transcode" };
+    assertNeedIndex(index, transcode);
+    const answers = Array.from({ length: 2 }, () => [index.kindFor(request), index.inputFor(request).kind,
+      index.inputFor(request).reason]);
+    assert.deepEqual(answers, Array.from({ length: 2 }, () => ["terminal", "terminal", reason]));
+    assert.equal(index.isComplete(), false);
+  });
 }

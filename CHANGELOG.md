@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.22
+
+### Patch Changes
+
+- Copied video keeps reordered pictures on the correct side of each keyframe cut, so films with those timestamps no longer fail when playback reaches the cut.
+
 ## 2.111.21
 
 ### Patch Changes

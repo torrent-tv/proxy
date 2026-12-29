@@ -572,6 +572,14 @@ Written once when such a grid of the file is made:
 there are segment names, so <n> pieces of <s> s are made`. The first count is the length over the asked segment
 length; keyframes closer than a piece can make the cuts outnumber it.
 
+## Where a file of another format is refused
+
+A file that has no native reader is read through `ffprobe`, which is given a list of picture and sound formats
+(`services/media/ffprobe-formats.js`, torrent-tv/meta#588). A file whose bytes are of a format outside it:
+`media request=<id> terminal=media-read-failed: the file's bytes are of format "<name>", which is none of the picture
+and sound formats this proxy reads`. `<name>` is FFmpeg's name of the format; `of another format` stands in place of
+`of format "<name>"` when the name holds anything but lower-case letters, digits, `_` and `,`.
+
 ## Where a version 0 `ctts` holds negative composition offsets
 
 Written once per track of a file by the container orchestrator when an MP4 or MOV `ctts` box of version 0 holds an

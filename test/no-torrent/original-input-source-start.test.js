@@ -52,7 +52,7 @@ async function runOriginal(directory, { files, command }) {
   const contents = await Promise.all(files.map(item => fs.readFile(item.file)));
   const input = await admitOriginalInput({
     sources: files.map((item, fileIndex) => ({ sourceKey: "generated", fileIndex, timeShiftSeconds: item.start,
-      input: { original: true, from: item.start + 2, fileLength: contents[fileIndex].length,
+      input: { original: true, demuxer: "matroska", from: item.start + 2, fileLength: contents[fileIndex].length,
         ranges: [[0, contents[fileIndex].length - 1]], selections: item.selections } })),
     reserve: async () => () => {}, readRanges: async source => [contents[source.fileIndex]] });
   input.runTag = "start";

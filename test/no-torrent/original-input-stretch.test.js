@@ -42,7 +42,7 @@ import { recordingLogger } from "./helpers/logger.js";
 const HEADER = [1000, 1009];
 const bytesOf = (from, to) => 10 + 10 * (to - from + 1);
 const resolve = async (_output, from, to) => ({ kind: "result", sources: [{ sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0,
-  input: { original: true, from, fileLength: 2000, ranges: [[from * 10, to * 10 + 9], HEADER],
+  input: { original: true, demuxer: "matroska", from, fileLength: 2000, ranges: [[from * 10, to * 10 + 9], HEADER],
     selections: [{ track: { type: "video" }, index: 0 }] } }] });
 
 /**
@@ -312,9 +312,9 @@ test("a failure inside a stretch is refused only while the commanded stretch is 
 test("a stretch's command cuts at every boundary inside it, ends at its end and numbers from its start", () => {
   const grid = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60];
   const picture = { sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0.5,
-    input: { original: true, from: 40.5, fileLength: 100, ranges: [[0, 99]], selections: [{ track: { type: "video" }, index: 0 }] } };
+    input: { original: true, demuxer: "matroska", from: 40.5, fileLength: 100, ranges: [[0, 99]], selections: [{ track: { type: "video" }, index: 0 }] } };
   const sound = { sourceKey: "film", fileIndex: 1, timeShiftSeconds: 0.25,
-    input: { original: true, from: 40.25, fileLength: 100, ranges: [[0, 99]], selections: [{ track: { type: "audio" }, index: 2 }] } };
+    input: { original: true, demuxer: "matroska", from: 40.25, fileLength: 100, ranges: [[0, 99]], selections: [{ track: { type: "audio" }, index: 2 }] } };
   const base = { admittedInput: { sources: [picture, sound], runTag: "10r7" }, inputToken: 7, baseUrl: "http://127.0.0.1:9090",
     timeline: { published: grid, cutGrid: "keyframe" }, startIndex: 10, endIndex: 12, audioOnly: false,
     transcodeAudio: true, output: {}, videoEncoder: { buildVideoArgs: () => ["-c:v", "libx264"] },
@@ -353,7 +353,7 @@ for (const [label, startIndex, endIndex, seconds] of [["before the film's end", 
       const bytes = await fs.readFile(file);
       const grid = Array.from({ length: 7 }, (_, index) => index * cut);
       input = await admitOriginalInput({ sources: [{ sourceKey: "generated", fileIndex: 0, timeShiftSeconds: 0,
-        input: { original: true, from: startIndex * cut, fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
+        input: { original: true, demuxer: "matroska", from: startIndex * cut, fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
           selections: [{ track: { type: "video", reorderDepth: 2 }, index: 0 }] } }],
         reserve: async () => () => {}, readRanges: async () => [bytes] });
       input.runTag = "stretch";

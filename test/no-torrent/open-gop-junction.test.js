@@ -31,7 +31,7 @@ const grid = [0, cut, cut * 2, cut * 3];
 /** One original-source run over one piece, as the proxy commands it; its piece and the file past its cut. */
 async function runOnePiece(directory, file, bytes, startIndex, tag) {
   const input = await admitOriginalInput({ sources: [{ sourceKey: "generated", fileIndex: 0, timeShiftSeconds: 0,
-    input: { original: true, from: grid[startIndex], fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
+    input: { original: true, demuxer: "matroska", from: grid[startIndex], fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
       selections: [{ track: { type: "video", reorderDepth: 4 }, index: 0 }] } }],
   reserve: async () => () => {}, readRanges: async () => [bytes] });
   input.runTag = tag;

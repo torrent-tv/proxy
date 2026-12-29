@@ -284,8 +284,13 @@ export function buildOriginalCommand(params) {
   const url = source => `${readThroughCache ? "cache:" : ""}${new URL(`/encode-input/${inputToken}/${source.fileIndex}`, baseUrl).href}`;
   // The container named the bytes FFmpeg's stream search reads for this much
   // media time; the search is told the same, whatever its own default.
-  const openArgs = source => Number.isFinite(source.input.streamSearchSeconds)
-    ? ["-analyzeduration", String(Math.round(source.input.streamSearchSeconds * 1_000_000))] : [];
+  // The container also named FFmpeg's reader of it: none is left to FFmpeg's choice.
+  const openArgs = source => {
+    const { demuxer, streamSearchSeconds } = source.input;
+    if (!demuxer) throw new Error("Original input names no container.");
+    return ["-f", demuxer, ...(Number.isFinite(streamSearchSeconds)
+      ? ["-analyzeduration", String(Math.round(streamSearchSeconds * 1_000_000))] : [])];
+  };
   const local = [...stretch, to + (to - last)];
   const localTimeline = { ...timeline, published: local,
     boundaries: local, sourceStartOf: () => primary.input.from ?? from + primary.timeShiftSeconds };
@@ -299,7 +304,7 @@ export function buildOriginalCommand(params) {
   const args = command.args;
   // The segment muxer otherwise shifts negative initial DTS to zero before
   // the inner muxer writes its edit list, moving B-picture PTS off the source.
-  args.splice(args.indexOf("-f"), 0, "-avoid_negative_ts", "disabled");
+  args.splice(args.lastIndexOf("-f"), 0, "-avoid_negative_ts", "disabled");
   const formatOptions = args.indexOf("-segment_format_options");
   if (formatOptions >= 0) args[formatOptions + 1] += ":avoid_negative_ts=disabled:movie_timescale=1000000";
   const numbering = args.indexOf("-segment_start_number");

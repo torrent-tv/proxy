@@ -6,7 +6,7 @@ import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 
 const sources = [{ sourceKey: "source", fileIndex: 3, timeShiftSeconds: 0, input: {
-  original: true, fileLength: 20, ranges: [[0, 3], [10, 13]], selections: [{ track: { type: "audio" }, index: 1 }]
+  original: true, demuxer: "matroska", fileLength: 20, ranges: [[0, 3], [10, 13]], selections: [{ track: { type: "audio" }, index: 1 }]
 } }];
 
 // The file those ranges are read from: "abcd" at 0, "klmn" at 10.

@@ -30,7 +30,7 @@ for (const [bFrames, startIndex, videoIndex = 0, sourceStart = 0, codec = "libx2
     assert.equal(generated.status, 0, generated.stderr);
     const bytes = await fs.readFile(file);
     const sources = [{ sourceKey: "generated", fileIndex: 0, timeShiftSeconds: sourceStart,
-      input: { original: true, from: sourceStart + startIndex * cut, fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
+      input: { original: true, demuxer: "matroska", from: sourceStart + startIndex * cut, fileLength: bytes.length, ranges: [[0, bytes.length - 1]],
         commonRanges: [[0, Math.min(2047, bytes.length - 1)]],
         selections: [{ track: { type: audioOnly ? "audio" : "video", reorderDepth: bFrames }, index: videoIndex }] } }];
     const fromDisk = codec === "libx265" && final;

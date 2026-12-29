@@ -226,7 +226,7 @@ function containerOf(bytes) {
 async function runOver(directory, { bytes, ranges, from, command, format = fmp4Format }) {
   const input = await admitOriginalInput({
     sources: [{ sourceKey: "generated", fileIndex: 0, timeShiftSeconds: 0,
-      input: { original: true, from, fileLength: bytes.length, ranges, selections: command.selections } }],
+      input: { original: true, demuxer: "avi", from, fileLength: bytes.length, ranges, selections: command.selections } }],
     reserve: async () => () => {}, readRanges: async (_source, list) => list.map(([start, end]) => bytes.subarray(start, end + 1)) });
   input.runTag = "avi";
   const refused = [];

@@ -1,5 +1,15 @@
 import { spawn } from "node:child_process";
 import { ffprobeRecord } from "./container/ffprobe-record.js";
+import { FFPROBE_FORMATS } from "./ffprobe-formats.js";
+
+/** ffprobe's refusal of a format that is not listed (`avformat_open_input`), in words of the proxy; null for any other error. */
+function formatRefusal(diagnostics) {
+  const found = /^\[(.*) @ [^\]]*\] Format not on whitelist /m.exec(diagnostics);
+  if (!found) return null;
+  // The name is written to the log and to the answer, so only FFmpeg's own letters are taken.
+  const format = /^[a-z0-9_,]+$/.test(found[1]) ? `of format "${found[1]}"` : "of another format";
+  return `the file's bytes are ${format}, which is none of the picture and sound formats this proxy reads`;
+}
 
 /**
  * Read only the strict available-byte endpoint; missing reads abort through ProbeRequests.
@@ -14,7 +24,8 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     ? "stream=index,codec_type,codec_name,width,height,sample_rate,channels,bits_per_sample,bits_per_raw_sample,r_frame_rate,avg_frame_rate,has_b_frames,start_time,duration,extradata,extradata_size:stream_tags=language,title:stream_disposition=default,forced:stream_side_data=:format=format_name,start_time,duration"
     : "packet=stream_index,pts_time,dts_time,duration_time,pos,size,flags,data_hash:packet_side_data=";
   const args = ["-v", "error", ...(statement === "streams" ? ["-show_streams", "-show_format", "-show_data"] : ["-show_packets", "-show_data_hash", "sha256"]),
-    "-show_entries", entries, "-of", "compact=p=1:nk=0:escape=c", "-i", url];
+    "-show_entries", entries, "-of", "compact=p=1:nk=0:escape=c",
+    "-format_whitelist", FFPROBE_FORMATS.join(","), "-i", url];
   return new Promise((resolve, reject) => {
     const records = [];
     // The pieces of the line whose end has not come.
@@ -54,7 +65,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
       }
       catch (error) { failure = error; }
       if (failure) reject(failure);
-      else if (code !== 0 || diagnostics.trim()) reject(new Error(`ffprobe refused the input (${code}): ${diagnostics.trim()}`));
+      else if (code !== 0 || diagnostics.trim()) reject(new Error(formatRefusal(diagnostics) ?? `ffprobe refused the input (${code}): ${diagnostics.trim()}`));
       else resolve(records);
     });
   });

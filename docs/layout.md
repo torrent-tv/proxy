@@ -100,7 +100,9 @@ The request and response fields the page relies on:
     `audio-inventory.js`, `ffmpeg-banner.js`, `ffprobe-selection.js` (the one
     owner of which ffprobe binary is used: the first candidate, the bundled one
     then `ffprobe` on `PATH`, whose `-sections` names `stream_side_data`;
-    `probe-packets.js` takes the chosen binary and never picks one).
+    `probe-packets.js` takes the chosen binary and never picks one),
+    `ffprobe-formats.js` (the one owner of the list of formats ffprobe is
+    allowed to read; `probe-packets.js` passes it).
 
 ## `services/torrent/`
 

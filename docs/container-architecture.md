@@ -298,6 +298,15 @@ ffprobe additionally supplies strict declarations and packet facts for formats
 without a native reader. Neither operation establishes independent download
 priority. Metadata activity is excluded from learned torrent CPU cost.
 
+Neither program chooses among all its formats for the bytes of a torrent file.
+Where the container is known it names its reader (`demuxer` of its source
+ranges, `avi` or `matroska`), and `buildOriginalCommand` puts `-f <demuxer>`
+before each `-i`; an input that names none is not run. Where it is not known,
+`ffprobe` finds the format by content and reads it only when it is in
+`services/media/ffprobe-formats.js` (`-format_whitelist`); the file's name and
+extension are not consulted. A file of another format is one that cannot be
+read (`docs/logs.md`, "Where a file of another format is refused").
+
 ## Subtitles
 
 `SubtitleOrchestrator` uses the shared container track and packet declarations.

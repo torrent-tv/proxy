@@ -5,6 +5,7 @@
  * changes.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import parseTorrent from "parse-torrent";
 
@@ -151,7 +152,7 @@ export function wrapInternalAddPeer(torrent, wrap) {
 }
 
 export function wrapStartDiscovery(torrent, wrap) {
-  return wrapTorrentMethod(torrent, "_startDiscovery", wrap);
+  return wrapTorrentMethod(torrent, "_startDiscovery", original => wrap(original, () => torrent.discovery));
 }
 
 export function wrapOnStore(torrent, wrap) {
@@ -254,6 +255,52 @@ export function countDescriptionHolders(torrent) {
 
 export function wrapVerifyPieces(torrent, wrap) {
   return wrapTorrentMethod(torrent, "_verifyPieces", wrap);
+}
+
+/** Keep work in the existing startup batches, not later verification/rescans. */
+export function observeStartupVerification(torrent, begin) {
+  const running = new AsyncLocalStorage();
+  wrapVerifyPieces(torrent, original => function (done, ...args) {
+    const startup = begin();
+    if (!startup) return original.call(this, done, ...args);
+    try {
+      return running.run({ startup }, () => original.call(this, (...result) => {
+        startup.end(result[0]);
+        return done?.(...result);
+      }, ...args));
+    } catch (error) {
+      startup.end(error);
+      throw error;
+    }
+  });
+  wrapTorrentMethod(torrent, "_verifyPiecesUsingHash", original => function (pieces, done, ...args) {
+    const startup = running.getStore()?.startup;
+    const batch = Array.isArray(pieces) ? startup?.batch(pieces.length) : null;
+    if (!batch) return original.call(this, pieces, done, ...args);
+    try {
+      return running.run({ startup, batch }, () => original.call(this, pieces, (...result) => {
+        batch.end(result[0]);
+        // The bitfield callback may dispatch a fallback. It belongs to the
+        // same startup, never to the sample batch that just settled.
+        return running.run({ startup }, () => done?.(...result));
+      }, ...args));
+    } catch (error) {
+      batch.end(error);
+      throw error;
+    }
+  });
+  wrapTorrentMethod(torrent, "_verifyPiece", original => function (index, done, ...args) {
+    const batch = running.getStore()?.batch;
+    if (!batch) return original.call(this, index, done, ...args);
+    let checked = false;
+    return original.call(this, index, (...result) => {
+      if (!checked) {
+        checked = true;
+        batch.checked(result[0]);
+      }
+      return done?.(...result);
+    }, ...args);
+  });
 }
 
 export function createPeerRegistrationScratch() {

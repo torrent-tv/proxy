@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.4.0
+
+### Minor Changes
+
+- Validate detailed opening-work observations and replay exactly what the browser and each work owner could know when playback opened.
+
 ## 0.3.0
 
 ### Minor Changes

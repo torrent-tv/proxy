@@ -1,3 +1,5 @@
+import { openingRead } from "../../../utils/opening-owner.js";
+
 /**
  * Determine the best playback mode (direct stream or HLS transcode) for a
  * torrent file and return the corresponding plan.
@@ -27,7 +29,7 @@ function getPayload(body) {
   return {};
 }
 
-export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, observeWait }) {
+export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, observeWait, openingForRequest, openingPlaybackFacts }) {
   const payload = getPayload(req.body);
   const sourceKey = typeof payload.sourceKey === "string" ? payload.sourceKey.trim() : "";
   const fileIndex = Number(payload.fileIndex);
@@ -36,6 +38,7 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   if (!sourceKey || !Number.isSafeInteger(fileIndex) || fileIndex < 0) {
     return reply.code(400).send({ error: "sourceKey and valid fileIndex are required." });
   }
+  const opening = openingForRequest?.(req);
   const startedAt = performance.now();
 
   // Interface delegates to PlaybackController (orchestrator + domain). Keeps route thin.
@@ -50,13 +53,20 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   reply.raw?.once?.("close", closed);
   // The page may have gone during the import above. A request whose body was read is not `aborted` then, only its response is.
   if (req.raw?.aborted || reply.raw?.destroyed) aborted();
+  const openingIsCurrent = opening && (() =>
+    !cancellation.signal.aborted && opening.isCurrent());
   try {
-    const params = { sourceKey, fileIndex, userAgent };
+    const params = { sourceKey, fileIndex, userAgent,
+      ...(opening ? { openingTrace: opening.openingTrace, openingContext: opening.openingContext,
+        openingIsCurrent, openingSignal: cancellation.signal } : {}) };
     const plan = payload.waitForReady === true
       ? await controller.getReadyPlan(params, { signal: cancellation.signal }) : await controller.getPlan(params);
     const endedAt = performance.now();
     observeWait?.(sourceKey, "process", { ...waitFields, phase: "end", at: endedAt, startedAt,
       endedAt, durationMs: endedAt - startedAt, outcome: "plan-ready" });
+    if (openingPlaybackFacts && plan && !plan.pending && !plan.cannotServe && openingIsCurrent?.()) {
+      observeUnreleasedPlaybackMap(opening, openingPlaybackFacts, sourceKey, fileIndex);
+    }
     return reply.send(plan);
   } catch (error) {
     const endedAt = performance.now();
@@ -75,4 +85,19 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
     req.raw?.removeListener?.("aborted", aborted);
     reply.raw?.removeListener?.("close", closed);
   }
+}
+
+/** Absence is an answer from both owners, not an inference from the plan or missing logs. */
+function observeUnreleasedPlaybackMap(observation, factsFor, sourceKey, fileIndex) {
+  try {
+    const { openingTrace, openingContext, isCurrent } = observation;
+    const facts = factsFor({ sourceKey, fileIndex, openingContext, isCurrent });
+    if (facts?.outputCount !== 0 || facts.hasPlaybackDemand !== false) return;
+    for (const row of ["P4", "P4.1"]) {
+      const branch = openingRead(openingTrace, row, openingContext, { file: undefined });
+      branch?.mark("milestone", { mark: "branch-selected", reason: "not-reached", count: facts.outputCount });
+      branch?.state(openingContext, "not-released", "not-reached");
+      branch?.finish("skipped", "not-reached");
+    }
+  } catch { /* Observations cannot change the playback plan reply. */ }
 }

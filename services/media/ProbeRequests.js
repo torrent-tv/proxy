@@ -1,3 +1,4 @@
+import { openingPort, openingRead } from "../../utils/opening-owner.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 
 /** Probes repeat only after the resource they need changes. */
@@ -9,23 +10,56 @@ export class ProbeRequests {
   #next = 0;
   #listeners = new Map();
   #memoryRevision = 0;
+  #openingTrace;
+  #openingTraceFor;
+  #observations = new WeakMap();
 
-  constructor({ publish, failed }) {
+  constructor({ publish, failed, openingTrace, openingTraceFor }) {
     this.#publish = publish;
     this.#failed = failed;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
   }
 
-  read({ sourceKey, fileIndex, statement, probe }) {
+  read({ sourceKey, fileIndex, statement, probe, signal, openingContext, openingRole, openingTrace, openingIsCurrent, openingEdges }) {
     const key = `${sourceKey}:${fileIndex}:${statement}`;
     let request = this.#files.get(key);
     if (!request) {
       request = { key, sourceKey, fileIndex, statement, probe, revision: 0, readRevision: -1, result: null, pending: null, ranges: [] };
       this.#files.set(key, request);
     }
-    if (request.pending) return request.pending;
-    if (request.result && !["needs-ranges", "needs-memory"].includes(request.result.kind)) return Promise.resolve(request.result);
-    if (request.result?.kind === "needs-memory" ? request.readMemoryRevision === this.#memoryRevision : request.readRevision === request.revision) return Promise.resolve(request.result);
-    return this.#start(request);
+    const port = openingPort(sourceKey, openingTrace ?? this.#openingTrace, this.#openingTraceFor);
+    const captured = port ? { port, context: openingContext, openingRole, signal, edges: openingEdges,
+      current: () => this.#files.get(key) === request && openingIsCurrent?.() !== false } : null;
+    const observed = this.#observations.get(request);
+    if (request.pending) {
+      if (captured) {
+        const shared = observed?.operation;
+        if (shared?.sameStream(port)) {
+          shared.cache("probe", "joined", "pending-promise");
+          attachProbe(shared, captured);
+        } else {
+          const late = makeProbeOperation(request, captured);
+          late?.cache("probe", "unknown", "unobserved", { reason: "before-opt-in" });
+          late?.finish("pending", "before-opt-in");
+        }
+      }
+      return request.pending;
+    }
+    if (request.result && !["needs-ranges", "needs-memory"].includes(request.result.kind)) {
+      if (captured?.current() && !signal?.aborted && request.result.kind === "result") {
+        const held = makeProbeOperation(request, captured);
+        held?.cache("probe", "hit", "answer-returned");
+        held?.finish("success");
+      }
+      return Promise.resolve(request.result);
+    }
+    if (request.result?.kind === "needs-memory" ? request.readMemoryRevision === this.#memoryRevision : request.readRevision === request.revision) {
+      const waiting = makeProbeOperation(request, captured, "envelope");
+      waiting?.finish("pending", request.result?.kind === "needs-memory" ? "memory-blocked" : "source-ranges-missing");
+      return Promise.resolve(request.result);
+    }
+    return this.#start(request, captured);
   }
 
   subscribe(sourceKey, fileIndex, listener) {
@@ -48,6 +82,7 @@ export class ProbeRequests {
       if (request.sourceKey !== sourceKey || request.fileIndex !== fileIndex ||
         (!request.pending && ["result", "terminal"].includes(request.result?.kind))) continue;
       this.#files.delete(key);
+      this.#observations.get(request)?.waiting?.finish("cancelled", "stale-result", "discard");
       request.controller?.abort();
       this.#notify(request, { kind: "cancelled" });
     }
@@ -61,12 +96,27 @@ export class ProbeRequests {
     return true;
   }
 
+  /** Bind each physical held read to the exact live probe child and file. */
+  observeRead({ sourceKey, fileIndex, requestId, probeTraceId, start, end }) {
+    const request = this.#ids.get(requestId);
+    if (!request || request.sourceKey !== sourceKey || request.fileIndex !== fileIndex ||
+      this.#files.get(request.key) !== request) return null;
+    const observed = this.#observations.get(request);
+    if (!observed?.nonce || observed.nonce !== probeTraceId) return null;
+    const { operation } = observed;
+    operation.range("requested", [[start, end]]);
+    return accepted => {
+      if (accepted) operation.accepted(start, end);
+      else operation.range("missing", [[start, end]]);
+    };
+  }
+
   bytesChanged(sourceKey, fileIndex) {
     for (const request of this.#files.values()) {
       if (request.sourceKey !== sourceKey || request.fileIndex !== fileIndex) continue;
       request.revision++;
       if (!request.pending && request.result?.kind === "needs-ranges") {
-        void this.#start(request).catch(error => this.#failed?.(request, error));
+        void this.#start(request, null, "resource-changed").catch(error => this.#failed?.(request, error));
       }
     }
   }
@@ -75,7 +125,7 @@ export class ProbeRequests {
     this.#memoryRevision++;
     for (const request of this.#files.values()) {
       if (!request.pending && request.result?.kind === "needs-memory") {
-        void this.#start(request).catch(error => this.#failed?.(request, error));
+        void this.#start(request, null, "memory-changed").catch(error => this.#failed?.(request, error));
       }
     }
   }
@@ -84,12 +134,23 @@ export class ProbeRequests {
     for (const [key, request] of this.#files) {
       if (request.sourceKey !== sourceKey || (fileIndex !== undefined && request.fileIndex !== fileIndex)) continue;
       this.#files.delete(key);
+      this.#observations.get(request)?.waiting?.finish("cancelled", "stale-result", "discard");
       request.controller?.abort();
       this.#notify(request, { kind: "cancelled", reason: "source-forgotten" });
     }
   }
 
-  async #start(request) {
+  async #start(request, captured, wake) {
+    const prior = this.#observations.get(request);
+    if (wake) {
+      prior?.waiting?.retry("wake", wake);
+      captured ??= prior?.captured;
+    } else prior?.waiting?.finish("superseded", "stale-result", "discard");
+    const operation = makeProbeOperation(request, captured);
+    const observation = operation ? { operation, captured, nonce: crypto.randomUUID(), waiting: null } : null;
+    if (observation) this.#observations.set(request, observation);
+    else this.#observations.delete(request);
+    operation?.cache("probe", "miss", "absent");
     const requestId = `${request.key}:${++this.#next}`;
     request.readRevision = request.revision;
     request.readMemoryRevision = this.#memoryRevision;
@@ -99,7 +160,13 @@ export class ProbeRequests {
     const pending = Promise.resolve().then(async () => {
       let value;
       try {
-        value = await request.probe({ requestId, signal: request.controller.signal });
+        if (wake) {
+          prior?.waiting?.retry("dispatch", wake);
+          prior?.waiting?.finish("no-change", wake);
+        }
+        operation?.mark("start");
+        value = await request.probe({ requestId, signal: request.controller.signal,
+          ...(operation ? { openingOperation: operation, probeTraceId: observation.nonce } : {}) });
       } catch (error) {
         if (this.#files.get(request.key) !== request) return { kind: "cancelled", requestId };
         // Aborting a strict missing-byte read may reject the process promise.
@@ -114,10 +181,22 @@ export class ProbeRequests {
       request.result = request.ranges.length > 0
         ? { kind: "needs-ranges", ranges: [...request.ranges], requestId }
         : ["terminal", "needs-memory"].includes(value?.kind) ? { ...value, requestId } : { kind: "result", value, requestId };
+      const kind = request.result.kind;
+      if (kind === "needs-ranges" || kind === "needs-memory") {
+        const reason = kind === "needs-ranges" ? "source-ranges-missing" : "memory-blocked";
+        operation?.finish("pending", reason);
+        if (observation) {
+          observation.waiting = makeProbeOperation(request, captured, "envelope");
+          observation.waiting?.mark("suspend", { reason });
+        }
+      } else if (kind === "result") operation?.finish("success");
+      else operation?.finish("failed", "invalid-result");
       await this.#publish({ sourceKey: request.sourceKey, fileIndex: request.fileIndex, statement: request.statement, result: request.result });
       if (this.#files.get(request.key) === request) this.#notify(request, request.result);
       return request.result;
     }).finally(() => {
+      operation?.finish(this.#files.get(request.key) !== request ? "superseded" : "failed",
+        this.#files.get(request.key) !== request ? "stale-result" : "invalid-result", "discard");
       this.#ids.delete(requestId);
       request.pending = null;
       const changed = request.result?.kind === "needs-memory"
@@ -125,11 +204,27 @@ export class ProbeRequests {
         : request.result?.kind === "needs-ranges" && request.revision !== request.readRevision;
       if (this.#files.get(request.key) === request && changed) {
         queueMicrotask(() => {
-          if (!request.pending) void this.#start(request).catch(error => this.#failed?.(request, error));
+          if (!request.pending) void this.#start(request, null,
+            request.result?.kind === "needs-memory" ? "memory-changed" : "resource-changed").catch(error => this.#failed?.(request, error));
         });
       }
     });
     request.pending = pending;
     return pending;
+  }
+}
+
+function makeProbeOperation(request, captured, role = captured?.openingRole) {
+  if (!captured) return null;
+  const statement = request.statement === "ffprobe:streams" ? "probe-streams" : "probe-packets";
+  const operation = openingRead(captured.port, "X1", request, { statement, lane: "probe", ...(role ? { role } : {}) });
+  attachProbe(operation, captured);
+  return operation;
+}
+
+function attachProbe(operation, captured) {
+  operation?.attach(captured.context, captured.signal, captured.current);
+  for (const edge of captured.edges ?? []) {
+    operation?.attach(edge.context, captured.signal, () => captured.current() && edge.isCurrent());
   }
 }

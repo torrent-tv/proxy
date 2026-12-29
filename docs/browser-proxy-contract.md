@@ -561,3 +561,25 @@ viewer's adopted seek for equality only; a request of another seek is observed
 and is no demand of a job. A rejected diagnostic
 context does not reject or change the playback request. The version 2 event
 dictionary, bounds and loss semantics are in [logs.md](logs.md#actual-first-frame-action-evidence-wait-trace-version-2).
+
+For opt-in opening work, a request to the proxy may also carry
+`x-ttv-opening-generation`. Its complete value is a canonical JSON nonnegative
+safe integer or bounded opaque generation string captured with that request.
+It does not replace the strict actual context or name an adopted seek. After
+the normal transport and viewer checks, the observer joins the generation
+with the same accepted page, action, revision, consumer and request. Missing,
+invalid, or duplicate diagnostic values do not change the playback request or
+allow a remote opening scope. Accepting a request and preparing a response are
+separate observations; neither makes a plan or progress browser-visible until
+the browser accepts that exact return.
+
+An offer may opt into the separate signal witness. The relay supplies the
+opaque `openingTraceId` on the existing forwarded offer; the proxy echoes it
+only on the uniquely attributable native answer. An invalid or ambiguous
+identifier removes diagnostic attribution, not the signaling message. The
+nonce carries no browser request scope or timing and does not mean either
+browser channel is open. No new request or message is added.
+If the established tunnel is retired before a native answer arrives, the
+ordinary answer still follows its existing route, but cannot carry the
+retired diagnostic association. A fresh serial offer and answer on the
+surviving peer can earn a new association after the old callback drains.

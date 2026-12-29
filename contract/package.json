@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/contract",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "The messages between the page, the proxy and the server of Torrent TV, and their checks.",
   "license": "UNLICENSED",
   "repository": {
@@ -17,7 +17,8 @@
     "./envelope.js": "./envelope.js",
     "./replica.js": "./replica.js",
     "./validators.js": "./validators.js",
-    "./actual-trace.js": "./actual-trace.js"
+    "./actual-trace.js": "./actual-trace.js",
+    "./opening-trace-replay.js": "./opening-trace-replay.js"
   },
   "files": [
     "LICENSE",
@@ -25,7 +26,8 @@
     "envelope.js",
     "replica.js",
     "validators.js",
-    "actual-trace.js"
+    "actual-trace.js",
+    "opening-trace-replay.js"
   ],
   "dependencies": {
     "tinybase": "10.1.0"

@@ -147,6 +147,7 @@ function buildHttpBaseUrl(host, port) {
  * @property {number}  [sessionTtlMs]       - Session idle TTL in milliseconds.
  * @property {number}  [startupWaitMs]      - Max time to wait for the first playlist file.
  * @property {(request: object) => object[]} [startupWorkOf] - Opening work read from its owner.
+ * @property {(opening: object) => object | undefined} [openingObservationFor] - Diagnostic context captured for that opening.
  * @property {string}  [segmentFormatId]    - Output container: "fmp4" (default)
  *   or "mpegts". See `../segment-formats/index.js`.
  * @property {(event: { consumerId: string, sessionId: string, requestedHeight: number, requestedUrgent: boolean,
@@ -176,6 +177,7 @@ function buildHttpBaseUrl(host, port) {
  */
 export function wireOutputs({
     observeWait = null,
+    openingObservationFor = null,
     onLeftWaiting = null,
     onSeekAdopted = null,
     // Told when a viewer's advice or a session's end is for the page: the transport carries them
@@ -241,6 +243,7 @@ export function wireOutputs({
     encodeInputResolution = null,
     repriceEncodeDemand = null,
     readSourceMedia = null,
+    hasPlaybackDemand = null,
     readMetadataActivity = null,
     sourceInputsFor = null,
     readEncodeRanges = null,
@@ -257,6 +260,7 @@ export function wireOutputs({
   const waits = new WaitLedger();
   const parts = {};
   parts.startupWorkOf = startupWorkOf;
+  parts.openingObservationFor = openingObservationFor;
   parts.viewerPlaybackState = new ViewerPlaybackState();
   parts.outputForecastGeometry = new OutputForecastGeometry({
     lookaheadSeconds: LOOKAHEAD_PAUSE_SECONDS,
@@ -631,6 +635,7 @@ export function wireOutputs({
   // What a viewer asks for: an output of a file, a position, a report of progress.
   parts.viewerRequests = new ViewerRequests({
     observeWait,
+    hasPlaybackDemand,
     onViewingAdvice,
     onSeekAdopted,
     viewerPlaybackState: parts.viewerPlaybackState,
@@ -1090,6 +1095,7 @@ export function wireOutputs({
     },
     get viewers() { return parts.viewers; },
     openingFor: (session, viewer) => parts.viewerPlaybackState.openingFor(viewer, session.file),
+    openingObservationFor: opening => parts.openingObservationFor?.(opening),
     // WHERE THE TWO FACTS MEET, and this is the only place that holds both.
     // Which step is on somebody's screen belongs to the person; which output
     // a step supersedes belongs to the film's shape. Neither layer is handed

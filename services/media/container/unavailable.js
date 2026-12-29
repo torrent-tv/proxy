@@ -60,12 +60,13 @@ export function isUnavailable(error) {
  * @param {number} fileSize
  * @returns {(start: number, end: number, options?: { signal?: AbortSignal }) => Promise<Buffer>}
  */
-export function strictReader(read, fileSize) {
-  return async (start, end, { signal } = {}) => {
+export function strictReader(read, fileSize, observe = null) {
+  const strict = async (start, end, { signal } = {}) => {
     const last = Math.min(end, fileSize - 1);
     if (!(start >= 0) || last < start) {
       return Buffer.alloc(0);
     }
+    const settled = strict.observe?.(start, last);
     let bytes;
     if (!signal) {
       bytes = await read(start, last);
@@ -89,9 +90,12 @@ export function strictReader(read, fileSize) {
     }
     const wanted = last - start + 1;
     const received = bytes ? bytes.length : 0;
+    settled?.(received >= wanted);
     if (received < wanted) {
       throw new BytesUnavailable(start, last, received);
     }
     return received === wanted ? bytes : bytes.subarray(0, wanted);
   };
+  if (observe) strict.observe = observe;
+  return strict;
 }

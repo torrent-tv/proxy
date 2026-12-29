@@ -1,5 +1,6 @@
 import { replyNoCapacity } from "../../../services/server/http-responses.js";
 import { logger } from "../../../utils/logger.js";
+import { beginOpeningRegistration } from "../../../utils/wait-trace.js";
 
 /**
  * Register a torrent source with the proxy and receive a stable source key.
@@ -36,10 +37,12 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
 
   const consumerId = typeof payload.consumerId === "string" ? payload.consumerId.trim() : "";
   const viewer = consumerId ? viewers?.present(consumerId) : null;
+  const finishOpening = beginOpeningRegistration(req, source);
   let sourceKey;
   try {
     sourceKey = await sourceRegistry.upsert(sourceType, source);
   } catch (error) {
+    finishOpening?.("failed");
     // The `[body]` line has said why.
     if (error?.code === "NO_MEMORY") return replyNoCapacity(reply, { reason: "memory" });
     logger.warn(`source refused: ${error instanceof Error ? error.message : String(error)}`);
@@ -49,5 +52,6 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
   // Deliver the original viewer even after replacement: the observation
   // owner explicitly refuses the stale association and records evidence loss.
   associateWaitTrace?.(req, sourceKey, viewer);
+  finishOpening?.("success");
   return reply.send({ sourceKey, playbackMapVersion: 1 });
 }

@@ -147,4 +147,9 @@ export function createDropLog({ from, warn }) {
   };
 }
 
-export { ACTUAL_TRACE_HEADER, MAX_ACTUAL_TRACE_BYTES, createActualTrace, readActualContext, reconstructActualTrace, validateActualTrace } from "./actual-trace.js";
+export {
+  ACTUAL_TRACE_HEADER, MAX_ACTUAL_TRACE_BYTES, OPENING_CUT_KINDS, OPENING_GENERATION_HEADER, OPENING_MAX_INTERVALS_PER_OPERATION,
+  OPENING_MAX_INTERVALS_PER_RECORD, OPENING_MAX_OPERATIONS, OPENING_ROW_IDS, createActualTrace,
+  isOpeningId, readActualContext, readOpeningContext, readOpeningGeneration, reconstructActualTrace, validateActualTrace
+} from "./actual-trace.js";
+export { reconstructOpeningCut } from "./opening-trace-replay.js";

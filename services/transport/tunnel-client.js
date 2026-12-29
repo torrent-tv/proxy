@@ -37,7 +37,7 @@
  */
 
 import { WebSocket } from "ws";
-import { bytesOf, createDropLog, MAX_MESSAGE_BYTES, read, sourceOf, write } from "../../contract/envelope.js";
+import { bytesOf, createDropLog, isOpeningId, MAX_MESSAGE_BYTES, read, sourceOf, write } from "../../contract/envelope.js";
 import { proofText } from "../identity/proxy-key.js";
 import { createReplyWatch } from "./tunnel-liveness.js";
 
@@ -54,9 +54,9 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   Auth token sent as the `x-proxy-id` / `x-proxy-token` headers during the WS handshake.
  * @property {string}  [baseUrl]
  *   Advertised direct URL, sent with every connection for the same reason.
- * @property {(sessionId: string, signal: WebRtcSignal) => void} [onSignal]
+ * @property {(sessionId: string, signal: WebRtcSignal, openingRoute?: () => boolean) => void} [onSignal]
  *   Called when the server forwards a WebRTC signal (SDP offer or ICE candidate)
- *   from a browser to this proxy.  `sessionId` scopes the signal to a P2P session.
+ *   from a browser to this proxy. The optional openingRoute only verifies an observation still owns its tunnel.
  * @property {() => void} [onConnect]
  *   Called each time the WebSocket connection becomes open (including reconnects),
  *   and again after each identity proof (see `identity`). Use it to send what a
@@ -212,6 +212,8 @@ export function createTunnelClient({
    * @type {Map<string, WebSocket>}
    */
   const signalRoutes = new Map();
+  // Only a valid observed offer needs an identity for this route lifetime.
+  let openingRoutes;
   /**
    * What each open connection's liveness is: its reply watch, whether it is
    * established (open and, for a proxy with a key, its proof sent: the server
@@ -386,8 +388,29 @@ export function createTunnelClient({
       // WebRTC signalling: server forwards a signal from a browser session.
       if (message.type === "signal") {
         if (typeof message.sessionId === "string" && message.signal && typeof onSignal === "function") {
-          signalRoutes.set(message.sessionId, connection);
-          onSignal(message.sessionId, message.signal);
+          const { sessionId } = message;
+          signalRoutes.set(sessionId, connection);
+          let owner = openingRoutes?.size ? openingRoutes.get(sessionId) : null;
+          if (owner && owner.connection !== connection) {
+            openingRoutes.delete(sessionId);
+            owner = null;
+          }
+          const { signal } = message;
+          if (!Object.hasOwn(signal, "openingTraceId")) {
+            onSignal(sessionId, signal);
+          } else {
+            const { openingTraceId, ...ordinary } = signal;
+            if (ordinary.type !== "offer" || typeof ordinary.sdp !== "string" || !isOpeningId(openingTraceId)) {
+              onSignal(sessionId, ordinary);
+            } else {
+              if (!owner) (openingRoutes ??= new Map()).set(sessionId, owner = { connection });
+              onSignal(sessionId, signal, () => {
+                const status = liveness.get(connection);
+                return !stopped && openingRoutes.get(sessionId) === owner && connection.readyState === WebSocket.OPEN &&
+                  status?.established === true && !status.dead;
+              });
+            }
+          }
         }
         return;
       }
@@ -443,6 +466,7 @@ export function createTunnelClient({
       for (const [sessionId, route] of signalRoutes) {
         if (route === connection) {
           signalRoutes.delete(sessionId);
+          if (openingRoutes?.size) openingRoutes.delete(sessionId);
         }
       }
       // Closed because this proxy is stopping (`disconnect`), which clears the

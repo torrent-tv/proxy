@@ -6,6 +6,7 @@
  * Results are cached indefinitely (keyed by source + file index).
  */
 
+import { openingPort, openingRead, openingRetries } from "../../utils/opening-owner.js";
 import { logger } from "../../utils/logger.js";
 import { Container } from "./container/Container.js";
 import { buildAudioInventory, enrichAudioInventoryFromSidecar } from "./audio-inventory.js";
@@ -213,6 +214,8 @@ export function createPlaybackPlanner({
   declaredTracksOf = null,
   readDeclarations = null,
   subscribeSource = null,
+  openingTrace,
+  openingTraceFor,
   // Optional. Called once the file's edges are downloaded, so the keyframe
   // index — which reads the same tail of the file — is fetched alongside the
   // codec probe instead of after it. It goes straight to `KeyframeTables`,
@@ -328,7 +331,7 @@ export function createPlaybackPlanner({
    * @param {object[]} bannerAudioTracks - The probe's own audio streams.
    * @returns {Promise<{ audioTracks: import("./audio-inventory.js").AudioInventoryEntry[], pendingFileIndexes: number[] }>}
    */
-  async function declaredAudioOf(sourceKey, wantedFileIndex, label) {
+  async function declaredAudioOf(sourceKey, wantedFileIndex, label, traceInput) {
     if (typeof declaredTracksOf !== "function") {
       return { tracks: [], complete: false, timedOut: false };
     }
@@ -336,7 +339,7 @@ export function createPlaybackPlanner({
     let readPromise = declaredAudioReads.get(readKey);
     if (!readPromise) {
       readPromise = Promise.resolve()
-        .then(() => declaredTracksOf({ sourceKey, fileIndex: wantedFileIndex }))
+        .then(() => declaredTracksOf({ sourceKey, fileIndex: wantedFileIndex, ...traceInput }))
         .then((tracks) => ({
           tracks: tracks
             .filter((track) => track?.type === "audio")
@@ -370,7 +373,7 @@ export function createPlaybackPlanner({
     }
   }
 
-  async function buildInventory(sourceKey, torrent, fileIndex, bannerAudioTracks) {
+  async function buildInventory(sourceKey, torrent, fileIndex, bannerAudioTracks, traceInput) {
     const banner = Array.isArray(bannerAudioTracks) ? bannerAudioTracks : [];
     // The picture's own tracks: ffmpeg numbers them, the container declares what
     // they are. Both readings, lined up and checked — see `audio-inventory.js`.
@@ -399,7 +402,7 @@ export function createPlaybackPlanner({
         // A bare elementary stream — `.ac3`, `.dts`, `.mp3` — has no table to
         // read, so nothing is asked of the swarm for it at all.
         ...(file.declaresTracks
-          ? await declaredAudioOf(sourceKey, file.fileIndex, file.name)
+          ? await declaredAudioOf(sourceKey, file.fileIndex, file.name, traceInput)
           : { tracks: [], timedOut: false })
       }))
     );
@@ -418,7 +421,8 @@ export function createPlaybackPlanner({
     }
     return {
       audioTracks: inventory,
-      pendingFileIndexes: sidecars.filter((sidecar) => sidecar.timedOut).map((sidecar) => sidecar.file.fileIndex)
+      pendingFileIndexes: sidecars.filter((sidecar) => sidecar.timedOut).map((sidecar) => sidecar.file.fileIndex),
+      ...(traceInput ? { sidecarDeclarations: sidecars.some(sidecar => sidecar.file.declaresTracks) } : {})
     };
   }
 
@@ -524,7 +528,17 @@ export function createPlaybackPlanner({
     },
     getReadyPlan(params, { signal } = {}) {
       if (!subscribeSource) throw new Error("Event-driven source preparation is unavailable.");
-      return waitForPlan({ read: () => this.getPlan(params), signal,
+      const port = openingPort(params.sourceKey, params.openingTrace ?? openingTrace, openingTraceFor);
+      const current = port ? () => !signal?.aborted && params.openingIsCurrent?.() !== false : undefined;
+      const observed = port ? () => {
+        const operation = openingRead(port, "PlanWait", params, { role: "envelope", statement: "plan" });
+        operation?.attach(params.openingContext, signal, current);
+        return operation;
+      } : null;
+      const openingOperation = observed?.();
+      openingOperation?.mark("demand");
+      const retries = observed && openingRetries(observed, current);
+      return waitForPlan({ read: () => this.getPlan(params), signal, openingOperation, retries,
         subscribe: listener => subscribeSource(params.sourceKey, params.fileIndex, listener) });
     },
     /**
@@ -570,7 +584,7 @@ export function createPlaybackPlanner({
      * @param {string} [params.userAgent=""]
      * @returns {Promise<PlaybackPlan & { pending?: boolean }>}
      */
-    async getPlan({ sourceKey, fileIndex, background = false }) {
+    async getPlan({ sourceKey, fileIndex, background = false, openingTrace: supplied, openingContext, openingIsCurrent, openingSignal }) {
       const cacheKey = `${sourceKey}:${fileIndex}`;
       let lifetime = lifetimes.get(cacheKey);
       if (!lifetime) lifetimes.set(cacheKey, lifetime = {});
@@ -581,199 +595,236 @@ export function createPlaybackPlanner({
         error.canRetry = false;
         throw error;
       };
-      const cached = cache.get(cacheKey);
-      if (cached) {
-        return withLiveFigures(cached);
-      }
-      // Where the time before playback goes. `cold-start` already breaks down
-      // everything from the transcode-session request onwards, but the plan
-      // runs BEFORE that and was a single opaque wait: a field session spent
-      // 5.7 s here on a torrent already in the store, with the codec probe
-      // cached, and nothing said which part of it was slow.
-      const planEntryMs = Date.now();
-      let torrentReadyMs = 0;
-
-      const sourceRecord = sourceRegistry.get(sourceKey);
-      if (!sourceRecord) {
-        const error = new Error("Source key was not found.");
-        error.code = "SOURCE_NOT_FOUND";
-        throw error;
-      }
-
-      const torrent = await torrentPool.getTorrent(sourceRecord.sourceType, sourceRecord.source);
-      ensureCurrent();
-      torrentReadyMs = Date.now() - planEntryMs;
-      const file = torrent.files[fileIndex];
-      if (!file) {
-        const error = new Error("File index was not found in torrent.");
-        error.code = "FILE_NOT_FOUND";
-        throw error;
-      }
-
-      const directUrl = buildDirectUrl(localBaseUrl, sourceKey, fileIndex);
-      if (!transcodeAudioEnabled) {
-        const plan = {
-          mode: "direct",
-          directUrl,
-          reason: "transcode-disabled",
-          audioCodec: "",
-          videoCodec: "",
-          container: "",
-          durationSeconds: 0,
-          videoWidth: 0,
-          videoHeight: 0,
-          audioTracks: [],
-          audioTracksPending: false,
-          subtitleTracks: []
-        };
-        cache.set(cacheKey, plan);
-        return withLiveFigures(plan);
-      }
-
-      // Structural reads state their exact missing bytes through
-      // the shared download map. No separate edge or body demand is created.
-      if (typeof declaredTracksOf === "function") await declaredTracksOf({ sourceKey, fileIndex });
-      if (!background) {
-        warmKeyframeIndex?.({ sourceKey, fileIndex, logName: file.name });
-      }
-      if (typeof readDeclarations !== "function") throw new Error("Source container declarations are unavailable.");
-      const probeResult = await readDeclarations({ sourceKey, fileIndex });
-      ensureCurrent();
-      if (probeResult.kind === "terminal") {
-        const error = new Error(probeResult.message || probeResult.reason);
-        error.code = probeResult.reason;
-        error.canRetry = false;
-        throw error;
-      }
-      if (probeResult.kind === "cancelled") {
-        throw new DOMException("Playback preparation was cancelled.", "AbortError");
-      }
-      const probe = probeResult.kind === "result" ? playbackDeclarations({ ...probeResult.value, fileBytes: file.length })
-        : { audioCodec: "", videoCodec: "", container: "", durationSeconds: null,
-          videoWidth: 0, videoHeight: 0, audioTracks: [], subtitleTracks: [] };
-      const { audioCodec, videoCodec, container, durationSeconds, videoWidth, videoHeight, audioTracks, subtitleTracks } = probe;
-      const codecsDetected = audioCodec.length > 0 || videoCodec.length > 0;
-      if (!codecsDetected && probeResult?.kind === "result") {
-        const error = new Error("The available source bytes declare no playable audio or video track.");
-        error.code = "media-probe-no-tracks";
-        error.canRetry = false;
-        throw error;
-      }
-      const requiresTranscode = audioCodec.length > 0 && !DIRECT_AUDIO_CODECS.has(audioCodec);
-      const videoFacts = Container.mergeVideoFacts({ width: videoWidth, height: videoHeight,
-        fps: probe.fps, isHdr: probe.isHdr, bitDepth: probe.bitDepth }, probe.video ?? null);
-      // The picture's size and rate, and where the rate came from, close the
-      // line (torrent-tv/meta#520). Every video track the proxy plays has a
-      // rate; a declaration without one, which only a fake makes, names the size alone.
-      const picture = videoCodec.length === 0 ? ""
-        : ` picture ${videoFacts.width ?? "?"}x${videoFacts.height ?? "?"}` +
-          (videoFacts.fps === null ? "" : ` at ${videoFacts.fps.toFixed(3)} fps (${probe.fpsSource ?? "source not named"})`);
-      logger.info(
-        `plan ${sourceKey.slice(0, 8)}:${fileIndex} torrent-ready=${torrentReadyMs}ms ` +
-          `probe=${Date.now() - planEntryMs - torrentReadyMs}ms total=${Date.now() - planEntryMs}ms ` +
-          `${codecsDetected ? `${videoCodec || "-"}/${audioCodec || "-"}` : "codec declaration awaits source bytes"}${picture}`
-      );
-      const sidecars = sidecarsOf(torrent, fileIndex);
-      const inventory = await buildInventory(sourceKey, torrent, fileIndex, audioTracks ?? []);
-      ensureCurrent();
-      const plan = {
-        mode: requiresTranscode ? "hls" : "direct",
-        directUrl,
-        reason: requiresTranscode ? "audio-codec-transcode-required" : "audio-codec-supported",
-        audioCodec,
-        videoCodec,
-        container,
-        durationSeconds,
-        // Source coded resolution — drives the browser's manual quality menu
-        // (list of forced resolutions <= source). 0 when unknown.
-        videoWidth: videoFacts.width ?? 0,
-        videoHeight: videoFacts.height ?? 0,
-        // Full track inventory for the browser's audio/subtitle menus. The audio
-        // half spans the picture's own tracks AND the soundtracks shipped as
-        // files beside it, under one numbering — see `buildInventory`.
-        audioTracks: inventory.audioTracks,
-        audioTracksPending: inventory.pendingFileIndexes.length > 0,
-        subtitleTracks: await withContainerDefaults(sourceKey, torrent, fileIndex, subtitleTracks ?? []),
-        // The files BESIDE this picture that belong to it, and what each one's
-        // own path says about the track in it. Both answers are made here, by
-        // one grammar, because the browser used to make them again: it paired
-        // with a looser rule and read the names with a stricter one, and nothing
-        // compared the two. Measured 2026-09-04 over 115 real torrents — 1249
-        // video files, ten pairings differing — and the difference reached the
-        // viewer as a subtitle track offered but never warmed.
-        //
-        // The soundtracks are NOT repeated here: they are already in
-        // `audioTracks`, under the one flat numbering the browser addresses them
-        // by. What this adds is the two groups that had no place in the plan at
-        // all.
-        sidecarSubtitles: sidecars.subtitles,
-        sidecarImages: sidecars.images,
-        // Filled in by `withLiveFigures` on the way out, never here: read at
-        // build time it would be frozen into the cached plan, which is the bug
-        // fixed in 2.9.106.
-        offeredHeights: null,
-        // What the offer is computed FROM, kept on the cached plan so the offer
-        // itself can be recomputed on every response. The figures are the
-        // probe's own and never change for a file; the answer derived from them
-        // does, as the host learns what this source costs. Stripped on the way
-        // out — it is not part of the plan the browser is given.
-        mediaInfoForOffer: {
-          width: videoFacts.width,
-          height: videoFacts.height,
-          fps: videoFacts.fps,
-          bitrateKbps: probe.bitrateKbps,
-          videoBitrateKbps: probe.videoBitrateKbps,
-          audioTracks: probe.audioTracks,
-          // Which family of the decode measurement prices this source. A video
-          // that has to be re-encoded is one the browser could not play, so it
-          // is usually NOT H.264, and H.264 constants are wrong for it.
-          codec: videoCodec,
-          bitDepth: videoFacts.bitDepth,
-          // Which file this is, so the offer can be answered from what an
-          // encoder has already learned about THIS source rather than from the
-          // startup clips — the same correction a live session applies.
-          sourceKey,
-          fileIndex
+      const port = openingPort(sourceKey, supplied ?? openingTrace, openingTraceFor);
+      const traceCurrent = port ? () => lifetimes.get(cacheKey) === lifetime && !openingSignal?.aborted && openingIsCurrent?.() !== false : undefined;
+      const traceInput = port ? { openingTrace: port, openingContext, openingIsCurrent: traceCurrent,
+        ...(background ? { openingRole: "competing" } : {}) } : null;
+      const operation = port && openingRead(port, "P3", lifetime, { statement: "plan", role: background ? "competing" : "required" });
+      operation?.attach(openingContext, openingSignal, traceCurrent);
+      let pendingReason, failed;
+      try {
+        const cached = cache.get(cacheKey);
+        if (cached) {
+          if (operation && traceCurrent()) operation.cache("base-plan", "hit", "answer-returned");
+          return withLiveFigures(cached);
         }
-      };
-      ensureCurrent();
-      // Only cache a plan whose codecs were actually detected. An empty probe is
-      // a "header not downloaded yet" signal, not a valid result — caching it
-      // would permanently mis-plan the file. In that case flag the plan
-      // `pending`; the media request's missing ranges remain in the shared map.
-      if (codecsDetected && durationSeconds > 0) {
-        cache.set(cacheKey, plan);
-        pendingSidecarHeaders.set(cacheKey, inventory.pendingFileIndexes);
-        // Cache the full media info from THIS probe's banner (same helpers the
-        // session manager uses) so createSession can skip its own probe.
-        mediaInfoCache.set(cacheKey, {
-          // The codecs, because the session manager asks this cache which
-          // tracks the output will carry — and they were never stored here. It
-          // read `videoCodec`/`audioCodec` off an object that has only ever had
-          // dimensions and duration, got `undefined` for both, and declared
-          // `{video: false, audio: false}` for EVERY session since the check was
-          // written. Measured 2026-08-11: `declared tracks video=false
-          // audio=false`, which left the browser unable to tell "this file has
-          // no video" from "the video was lost on the way", and left the init
-          // guard expecting zero tracks and therefore accepting any header.
-          videoCodec: plan.videoCodec,
-          audioCodec: plan.audioCodec,
-          durationSeconds: durationSeconds,
-          width: videoFacts.width,
-          height: videoFacts.height,
-          bitrateKbps: probe.bitrateKbps,
-          videoBitrateKbps: probe.videoBitrateKbps,
-          audioTracks: probe.audioTracks,
-          fps: videoFacts.fps,
-          startTime: probe.startTimeSeconds,
-          isHdr: videoFacts.isHdr,
-          bitDepth: videoFacts.bitDepth,
-          // Retain every declared stream count for failed-run diagnostics.
-          streamCounts: probe.streamCounts
-        });
-        return withLiveFigures(plan);
+        operation?.cache("base-plan", "miss", "absent");
+        operation?.mark("start");
+        // Where the time before playback goes. `cold-start` already breaks down
+        // everything from the transcode-session request onwards, but the plan
+        // runs BEFORE that and was a single opaque wait: a field session spent
+        // 5.7 s here on a torrent already in the store, with the codec probe
+        // cached, and nothing said which part of it was slow.
+        const planEntryMs = Date.now();
+        let torrentReadyMs = 0;
+
+        const sourceRecord = sourceRegistry.get(sourceKey);
+        if (!sourceRecord) {
+          const error = new Error("Source key was not found.");
+          error.code = "SOURCE_NOT_FOUND";
+          throw error;
+        }
+
+        const openingLookup = port && openingContext ? { openingTrace: port, openingContext,
+          isCurrent: traceCurrent } : null;
+        const torrent = await torrentPool.getTorrent(sourceRecord.sourceType, sourceRecord.source,
+          ...(openingLookup ? [openingLookup] : []));
+        ensureCurrent();
+        torrentReadyMs = Date.now() - planEntryMs;
+        const file = torrent.files[fileIndex];
+        if (!file) {
+          const error = new Error("File index was not found in torrent.");
+          error.code = "FILE_NOT_FOUND";
+          throw error;
+        }
+
+        const directUrl = buildDirectUrl(localBaseUrl, sourceKey, fileIndex);
+        if (!transcodeAudioEnabled) {
+          operation?.mark("milestone", { mark: "branch-selected", reason: "not-required" });
+          const plan = {
+            mode: "direct",
+            directUrl,
+            reason: "transcode-disabled",
+            audioCodec: "",
+            videoCodec: "",
+            container: "",
+            durationSeconds: 0,
+            videoWidth: 0,
+            videoHeight: 0,
+            audioTracks: [],
+            audioTracksPending: false,
+            subtitleTracks: []
+          };
+          cache.set(cacheKey, plan);
+          return withLiveFigures(plan);
+        }
+
+        // Structural reads state their exact missing bytes through
+        // the shared download map. No separate edge or body demand is created.
+        if (typeof declaredTracksOf === "function") await declaredTracksOf({ sourceKey, fileIndex, ...traceInput });
+        if (!background) {
+          warmKeyframeIndex?.({ sourceKey, fileIndex, logName: file.name, ...traceInput });
+        }
+        if (typeof readDeclarations !== "function") throw new Error("Source container declarations are unavailable.");
+        let nativeObservation;
+        const probeResult = await readDeclarations({ sourceKey, fileIndex, ...traceInput,
+          ...(port && openingContext ? { deferNativeObservation: record => { nativeObservation = record; } } : {}) });
+        ensureCurrent();
+        if (probeResult.kind === "terminal") {
+          const error = new Error(probeResult.message || probeResult.reason);
+          error.code = probeResult.reason;
+          error.canRetry = false;
+          throw error;
+        }
+        if (probeResult.kind === "cancelled") {
+          throw new DOMException("Playback preparation was cancelled.", "AbortError");
+        }
+        const probe = probeResult.kind === "result" ? playbackDeclarations({ ...probeResult.value, fileBytes: file.length })
+          : { audioCodec: "", videoCodec: "", container: "", durationSeconds: null,
+            videoWidth: 0, videoHeight: 0, audioTracks: [], subtitleTracks: [] };
+        const { audioCodec, videoCodec, container, durationSeconds, videoWidth, videoHeight, audioTracks, subtitleTracks } = probe;
+        const codecsDetected = audioCodec.length > 0 || videoCodec.length > 0;
+        if (!codecsDetected && probeResult?.kind === "result") {
+          const error = new Error("The available source bytes declare no playable audio or video track.");
+          error.code = "media-probe-no-tracks";
+          error.canRetry = false;
+          throw error;
+        }
+        const requiresTranscode = audioCodec.length > 0 && !DIRECT_AUDIO_CODECS.has(audioCodec);
+        const videoFacts = Container.mergeVideoFacts({ width: videoWidth, height: videoHeight,
+          fps: probe.fps, isHdr: probe.isHdr, bitDepth: probe.bitDepth }, probe.video ?? null);
+        // The picture's size and rate, and where the rate came from, close the
+        // line (torrent-tv/meta#520). Every video track the proxy plays has a
+        // rate; a declaration without one, which only a fake makes, names the size alone.
+        const picture = videoCodec.length === 0 ? ""
+          : ` picture ${videoFacts.width ?? "?"}x${videoFacts.height ?? "?"}` +
+            (videoFacts.fps === null ? "" : ` at ${videoFacts.fps.toFixed(3)} fps (${probe.fpsSource ?? "source not named"})`);
+        logger.info(
+          `plan ${sourceKey.slice(0, 8)}:${fileIndex} torrent-ready=${torrentReadyMs}ms ` +
+            `probe=${Date.now() - planEntryMs - torrentReadyMs}ms total=${Date.now() - planEntryMs}ms ` +
+            `${codecsDetected ? `${videoCodec || "-"}/${audioCodec || "-"}` : "codec declaration awaits source bytes"}${picture}`
+        );
+        const sidecars = sidecarsOf(torrent, fileIndex);
+        const inventory = await buildInventory(sourceKey, torrent, fileIndex, audioTracks ?? [], openingContext ? traceInput : undefined);
+        if (inventory.pendingFileIndexes.length > 0) {
+          operation?.mark("milestone", { mark: "branch-selected", reason: "dependency-pending", count: inventory.pendingFileIndexes.length });
+        }
+        ensureCurrent();
+        const plan = {
+          mode: requiresTranscode ? "hls" : "direct",
+          directUrl,
+          reason: requiresTranscode ? "audio-codec-transcode-required" : "audio-codec-supported",
+          audioCodec,
+          videoCodec,
+          container,
+          durationSeconds,
+          // Source coded resolution — drives the browser's manual quality menu
+          // (list of forced resolutions <= source). 0 when unknown.
+          videoWidth: videoFacts.width ?? 0,
+          videoHeight: videoFacts.height ?? 0,
+          // Full track inventory for the browser's audio/subtitle menus. The audio
+          // half spans the picture's own tracks AND the soundtracks shipped as
+          // files beside it, under one numbering — see `buildInventory`.
+          audioTracks: inventory.audioTracks,
+          audioTracksPending: inventory.pendingFileIndexes.length > 0,
+          subtitleTracks: await withContainerDefaults(sourceKey, torrent, fileIndex, subtitleTracks ?? []),
+          // The files BESIDE this picture that belong to it, and what each one's
+          // own path says about the track in it. Both answers are made here, by
+          // one grammar, because the browser used to make them again: it paired
+          // with a looser rule and read the names with a stricter one, and nothing
+          // compared the two. Measured 2026-09-04 over 115 real torrents — 1249
+          // video files, ten pairings differing — and the difference reached the
+          // viewer as a subtitle track offered but never warmed.
+          //
+          // The soundtracks are NOT repeated here: they are already in
+          // `audioTracks`, under the one flat numbering the browser addresses them
+          // by. What this adds is the two groups that had no place in the plan at
+          // all.
+          sidecarSubtitles: sidecars.subtitles,
+          sidecarImages: sidecars.images,
+          // Filled in by `withLiveFigures` on the way out, never here: read at
+          // build time it would be frozen into the cached plan, which is the bug
+          // fixed in 2.9.106.
+          offeredHeights: null,
+          // What the offer is computed FROM, kept on the cached plan so the offer
+          // itself can be recomputed on every response. The figures are the
+          // probe's own and never change for a file; the answer derived from them
+          // does, as the host learns what this source costs. Stripped on the way
+          // out — it is not part of the plan the browser is given.
+          mediaInfoForOffer: {
+            width: videoFacts.width,
+            height: videoFacts.height,
+            fps: videoFacts.fps,
+            bitrateKbps: probe.bitrateKbps,
+            videoBitrateKbps: probe.videoBitrateKbps,
+            audioTracks: probe.audioTracks,
+            // Which family of the decode measurement prices this source. A video
+            // that has to be re-encoded is one the browser could not play, so it
+            // is usually NOT H.264, and H.264 constants are wrong for it.
+            codec: videoCodec,
+            bitDepth: videoFacts.bitDepth,
+            // Which file this is, so the offer can be answered from what an
+            // encoder has already learned about THIS source rather than from the
+            // startup clips — the same correction a live session applies.
+            sourceKey,
+            fileIndex
+          }
+        };
+        ensureCurrent();
+        // Only cache a plan whose codecs were actually detected. An empty probe is
+        // a "header not downloaded yet" signal, not a valid result — caching it
+        // would permanently mis-plan the file. In that case flag the plan
+        // `pending`; the media request's missing ranges remain in the shared map.
+        if (codecsDetected && durationSeconds > 0) {
+          cache.set(cacheKey, plan);
+          pendingSidecarHeaders.set(cacheKey, inventory.pendingFileIndexes);
+          // Cache the full media info from THIS probe's banner (same helpers the
+          // session manager uses) so createSession can skip its own probe.
+          mediaInfoCache.set(cacheKey, {
+            // The codecs, because the session manager asks this cache which
+            // tracks the output will carry — and they were never stored here. It
+            // read `videoCodec`/`audioCodec` off an object that has only ever had
+            // dimensions and duration, got `undefined` for both, and declared
+            // `{video: false, audio: false}` for EVERY session since the check was
+            // written. Measured 2026-08-11: `declared tracks video=false
+            // audio=false`, which left the browser unable to tell "this file has
+            // no video" from "the video was lost on the way", and left the init
+            // guard expecting zero tracks and therefore accepting any header.
+            videoCodec: plan.videoCodec,
+            audioCodec: plan.audioCodec,
+            durationSeconds: durationSeconds,
+            width: videoFacts.width,
+            height: videoFacts.height,
+            bitrateKbps: probe.bitrateKbps,
+            videoBitrateKbps: probe.videoBitrateKbps,
+            audioTracks: probe.audioTracks,
+            fps: videoFacts.fps,
+            startTime: probe.startTimeSeconds,
+            isHdr: videoFacts.isHdr,
+            bitDepth: videoFacts.bitDepth,
+            // Retain every declared stream count for failed-run diagnostics.
+            streamCounts: probe.streamCounts
+          });
+          const answer = withLiveFigures(plan);
+          if (!inventory.sidecarDeclarations && !answer.cannotServe && nativeObservation) {
+            try { nativeObservation(); } catch { /* The accepted plan stands. */ }
+          }
+          return answer;
+        }
+        pendingReason = probeResult.kind === "needs-ranges" ? "source-ranges-missing"
+          : probeResult.kind === "needs-memory" ? "memory-blocked" : "pending-result";
+        return withLiveFigures({ ...plan, pending: true });
+      } catch (error) {
+        failed = error;
+        throw error;
+      } finally {
+        if (operation) {
+          if (!traceCurrent() || openingSignal?.aborted) operation.finish("superseded", "stale-result", "discard");
+          else if (failed) operation.finish("failed", "invalid-result");
+          else if (pendingReason) operation.finish("pending", pendingReason);
+          else operation.finish("success");
+        }
       }
-      return withLiveFigures({ ...plan, pending: true });
     }
   };
 }

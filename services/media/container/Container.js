@@ -80,12 +80,17 @@ export class Container {
    * @param {string} [params.label]
    * @param {number} [params.portionBytes]
    */
-  constructor({ readRange, fileSize, label = "", portionBytes, packetMemory } = {}) {
+  constructor({ readRange, fileSize, label = "", portionBytes, packetMemory, observeRead } = {}) {
     this.fileSize = fileSize;
-    this.readRange = typeof readRange === "function" ? strictReader(readRange, fileSize) : readRange;
+    this.readRange = typeof readRange === "function" ? strictReader(readRange, fileSize, observeRead) : readRange;
     this.label = label;
     this.packetMemory = packetMemory;
     this.portionBytes = Number.isFinite(portionBytes) && portionBytes > 0 ? portionBytes : Number.POSITIVE_INFINITY;
+  }
+
+  /** Install a late observer without replacing the file's strict reader. */
+  observeReads(observe) {
+    if (typeof this.readRange === "function") this.readRange.observe = observe;
   }
 
 

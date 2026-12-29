@@ -10,6 +10,8 @@
  * via the `onDataChannel` callback — this module only owns the signalling phase.
  */
 
+import { isOpeningId, OPENING_MAX_OPERATIONS } from "../../contract/envelope.js";
+
 /** @import { WebRtcSignal } from './tunnel-client.js' */
 
 // Two STUN servers from different operators, both with IPv6 (AAAA) records, so
@@ -181,7 +183,7 @@ function candidateAddrKind(candidate) {
  * The object returned by {@link createWebRtcManager}.
  *
  * @typedef {Object} WebRtcManager
- * @property {(sessionId: string, signal: WebRtcSignal) => void} handleSignal
+ * @property {(sessionId: string, signal: WebRtcSignal, openingRoute?: () => boolean) => void} handleSignal
  *   Dispatch an incoming signal (offer / ICE candidate) from the browser to
  *   the matching peer connection, creating it if necessary.
  * @property {(sessionId: string) => void} closeSession
@@ -197,10 +199,56 @@ function candidateAddrKind(candidate) {
  * @param {WebRtcManagerOptions} options
  * @returns {WebRtcManager}
  */
-export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort, getNatInfo, rtc }) {
+export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort, getNatInfo, rtc, openingTrace }) {
   /** @type {Map<string, import("node-datachannel").PeerConnection>} */
   const peers = new Map();
   const controlPeers = new Map();
+  let openingPeers;
+  let nonceOwners;
+  const trace = openingTrace?.stream;
+  const observe = (event, fields) => trace?.write(event, fields);
+
+  function discardOpening(opening, reason) {
+    const pending = opening.pending;
+    if (!pending) return;
+    opening.pending = null;
+    nonceOwners.delete(pending.nonce);
+    observe("opening-op", { ...pending.fields, phase: "discard", outcome: "cancelled", reason });
+  }
+
+  function expectAnswer(opening, nonce, current) {
+    if (opening.awaiting) opening.ambiguous = true;
+    opening.awaiting = true;
+    const accepted = opening.accepted;
+    if (accepted) nonceOwners.delete(accepted.nonce);
+    opening.accepted = null;
+    if (opening.ambiguous || accepted && nonce === accepted.nonce) {
+      // The callback has no per-offer token. After an overlap we cannot tell
+      // which offer its answers belong to, even after the first callback.
+      discardOpening(opening, "ambiguous-signal");
+      if (isOpeningId(nonce)) observe("opening-witness", { row: "Signal", link: nonce, phase: "reject", reason: "ambiguous-signal" });
+      return;
+    }
+    if (!isOpeningId(nonce) || current?.() === false) return;
+    const owner = nonceOwners.get(nonce);
+    if (owner) {
+      discardOpening(owner, "ambiguous-signal");
+      owner.accepted = null;
+      nonceOwners.delete(nonce);
+      observe("opening-witness", { row: "Signal", link: nonce, phase: "reject", reason: "ambiguous-signal" });
+      return;
+    }
+    if (nonceOwners.size >= OPENING_MAX_OPERATIONS) {
+      observe("loss", { reason: "capacity" });
+      return;
+    }
+    const peer = opening.peer ??= crypto.randomUUID();
+    const fields = { row: "Signal", op: crypto.randomUUID(), resource: peer, peer };
+    opening.pending = { nonce, fields, current };
+    nonceOwners.set(nonce, opening);
+    observe("opening-witness", { ...fields, link: nonce, phase: "signal-accept" });
+    observe("opening-op", { ...fields, phase: "start", lane: "transport", statement: "signal", mark: "offer-received" });
+  }
 
   // Base PeerConnection config shared by every session.
   const pcConfig = { iceServers: ICE_SERVERS, maxMessageSize: MAX_DC_MESSAGE_BYTES };
@@ -241,7 +289,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
    * @param {string} sessionId
    * @returns {import("node-datachannel").PeerConnection}
    */
-  function getOrCreatePeer(sessionId, connectionId = null) {
+  function getOrCreatePeer(sessionId, connectionId = null, observeOffer = false) {
     const peerId = connectionId === null ? sessionId : `${sessionId}/${connectionId}`;
     const existing = peers.get(peerId);
     if (existing) {
@@ -254,6 +302,9 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     }
     const pc = new rtc.PeerConnection(`proxy-${peerId}`, pcConfig);
     if (connectionId !== null) controlPeers.set(sessionId, peerId);
+    // Only an observed first offer establishes a native answer lifetime.
+    // An ordinary peer does not keep a history solely for future tracing.
+    const opening = observeOffer ? {} : null;
     const signalBrowser = (signal) => sendSignal(sessionId, {
       ...signal,
       ...(connectionId === null ? {} : { connectionId })
@@ -306,7 +357,24 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     // Forward our SDP answer to the browser through the tunnel.
     pc.onLocalDescription((sdp, type) => {
       logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: sending ${type}`);
-      signalBrowser({ type, sdp, ...(connectionId === null ? { separateControl: 2 } : {}) });
+      // Pinned libdatachannel auto-answers an installed remote offer once:
+      // processLocalDescription enqueues one description callback. A serial
+      // next offer is observable only after that answer has actually drained,
+      // even when the previous answer's tunnel lease no longer qualifies.
+      if (opening && type === "answer") opening.awaiting = false;
+      const pending = type === "answer" && opening?.pending;
+      let matching;
+      if (pending) {
+        if (peers.get(peerId) === pc && pending.current?.() !== false) {
+          matching = pending;
+          opening.pending = null;
+          observe("opening-witness", { ...pending.fields, link: pending.nonce, phase: "signal-answer" });
+          opening.accepted = pending;
+        } else discardOpening(opening, "stale-result");
+      }
+      signalBrowser({ type, sdp, ...(connectionId === null ? { separateControl: 2 } : {}),
+        ...(matching ? { openingTraceId: matching.nonce } : {}) });
+      if (matching) observe("opening-op", { ...matching.fields, phase: "end", outcome: "success", mark: "local-installed" });
     });
 
     pc.onStateChange((state) => {
@@ -347,10 +415,21 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
         return;
       }
       logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: ${connectionId === null ? "media" : `control ${connectionId}`} channel "${channel.getLabel()}" opened`);
+      const accepted = opening?.accepted;
+      if (accepted && !accepted.channelRecorded && accepted.current?.() !== false) {
+        // This is the native callback that accepted one channel, not the
+        // browser's assertion that both of its application channels opened.
+        accepted.channelRecorded = true;
+        observe("opening-op", { ...accepted.fields, phase: "milestone", mark: connectionId === null ? "media-open" : "control-open" });
+      }
       onDataChannel(peerId, channel);
     });
 
     peers.set(peerId, pc);
+    if (opening) {
+      (openingPeers ??= new Map()).set(pc, opening);
+      nonceOwners ??= new Map();
+    }
     return pc;
   }
 
@@ -364,9 +443,10 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
    *
    * @param {string} sessionId
    * @param {WebRtcSignal} signal
+   * @param {() => boolean} [openingRoute] - Whether the observed offer still owns its tunnel.
    * @returns {void}
    */
-  function handleSignal(sessionId, signal) {
+  function handleSignal(sessionId, signal, openingRoute) {
     if (!signal || typeof signal.type !== "string") {
       return;
     }
@@ -384,7 +464,16 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
       // single bad session must never crash the whole proxy — that would drop
       // every other viewer and the tunnel. Contain it: fail this session only.
       try {
-        const pc = getOrCreatePeer(sessionId, connectionId);
+        const nonce = signal.openingTraceId;
+        const traced = nonce !== undefined && isOpeningId(nonce);
+        const pc = getOrCreatePeer(sessionId, connectionId, traced);
+        const opening = openingPeers?.size ? openingPeers.get(pc) : null;
+        if (opening) expectAnswer(opening, nonce, openingRoute);
+        else if (traced) {
+          // A peer started without observation may still have queued native
+          // answers. A later nonce cannot identify one of them retroactively.
+          observe("opening-witness", { row: "Signal", link: nonce, phase: "reject", reason: "ambiguous-signal" });
+        }
         pc.setRemoteDescription(signal.sdp, "offer");
         // `onLocalDescription` fires automatically with the SDP answer.
       } catch (error) {
@@ -422,6 +511,13 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     const pc = peers.get(peerId);
     if (pc) {
       peers.delete(peerId);
+      const opening = openingPeers?.size ? openingPeers.get(pc) : null;
+      if (opening) {
+        discardOpening(opening, "stale-result");
+        if (opening.accepted) nonceOwners.delete(opening.accepted.nonce);
+        opening.accepted = null;
+        openingPeers.delete(pc);
+      }
       const sessionId = peerId.split("/")[0];
       if (controlPeers.get(sessionId) === peerId) controlPeers.delete(sessionId);
       try { pc.close(); } catch { /* ignore */ }

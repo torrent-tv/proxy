@@ -696,7 +696,7 @@ unknown or known) is said once at each edge, never for a state that continues:
 The opt-in `[wait-trace]` JSON record format extends the existing version 1
 diagnostic. `contract/actual-trace.js` is shared with the browser; no playback
 decision reads these records. Every record has `version: 2`, `producer`
-(browser, proxy or worker), opaque producer `incarnation`, positive safe
+(browser, proxy, worker or relay), opaque producer `incarnation`, positive safe
 integer `sequence` and monotonic `at` (milliseconds in that producer).
 The sequence is local evidence identity, not an application state revision.
 A delayed terminal observation or owner-captured job start includes `observedAt` (the later same-clock
@@ -733,6 +733,12 @@ cache hits are observations, not acquisitions. Encode jobs use their actual
 output's identity and the viewer owner's exact file/output membership; a
 failed or stopped job does not satisfy the dependency.
 
+The separate `x-ttv-opening-generation` value opts an accepted proxy request
+into typed opening work. This value is not a seek ID and provides neither
+playback authority nor a second request name. For example, `2` and `"2"`
+name different diagnostic generations. A generation without a valid matching
+actual request does not establish a remote scope.
+
 The header is capped at 1024 bytes and identities at 128 characters; JSON is
 capped at 1900 bytes (below the browser log receiver's 2000-character cap).
 Invalid or oversized version 2 log lines are represented by loss instead of
@@ -740,4 +746,113 @@ truncated JSON. Source subscriptions retain at most 64 sources, 64 demands per
 source, and 128 tracked jobs per source; subscriptions expire after 30 minutes.
 These bounds affect evidence only; overflow/expiry is reported as loss. The
 reader uses the recorded identities and owner-local sequence, never nearest
-timestamps. An unfinished or repeated stream endpoint, unresolved action/job/cache/quantity/request reference, or attachment without detach/satisfy cannot establish complete evidence. Loss/expiry detaches evidence, not the underlying operation. A worker resource alias stays stable until release; capacity refuses further aliases with explicit loss. A late-traced acquisition uses the original owner-captured start and reports missing earlier evidence.
+timestamps. In closed-window replay, an unfinished or repeated stream
+endpoint, unresolved action/job/cache/quantity/request reference, or attachment
+without detach/satisfy cannot establish complete evidence. Loss or expiry
+detaches evidence, not the underlying operation. A worker resource alias stays
+stable until release; capacity refuses further aliases with explicit loss. A
+late-traced acquisition uses the original owner-captured start and reports
+missing earlier evidence.
+
+#### Opening-work records and cuts
+
+The opening records use the same version 2 envelope. `row` names the audited
+operation, such as `P2` for the file statement, `P4.1` for segment input ranges
+or `W5` for startup verification. Physical work has an opaque `op` scoped to
+the owner's `incarnation` and tied to a `resource`. `scope` contains page,
+action, revision, consumer and generation. A scoped witness also names its
+`request`. Only the browser can supply its connection `attempt`.
+
+| Event | Fields and meaning |
+| --- | --- |
+| `opening-op` | Owner, row, operation, resource and actual phase, including queue, acquire, dispatch, start, suspend, wake, release, end or discard. A predecessor or milestone is part of the actual owner operation, not a second service. |
+| `opening-link` | Exact demand `edge` and scope with attach, detach, satisfy or retain. Multiple callers may share one operation; ending one edge does not end the others. |
+| `opening-work` | Unit and provenance, and only the known parts of total, done or remaining. Active time and sample marks are on the owner clock when known. A known partial amount can coexist with an unknown total. |
+| `opening-range` | Owner file and normalized half-open byte intervals `[start, end)`, with a kind (requested, completed, missing, raw-map or merged-map). Use the union of completed intervals for work done, not the sum of overlapping reads. Map revision, pass, segment and selection are included where observed. |
+| `opening-cache` | Cache kind, result and kind-specific proof. `hit` needs the actual returned resource or answer. `joined` means pending promise, not hit. `miss` means absent; `unknown` names why the branch was not observed. |
+| `opening-state` | Scoped state and bounded reason. The browser may report its own dependency on unknown or blocked remote work, not certify remote completion, a hit or byte ranges. |
+| `opening-retry` | Actual arm, wake, dispatch, discard or end. A timer arm carries its schedule and due marks; a resource wake has no invented due mark. |
+| `opening-witness` | Opaque `link` and actual request/worker/signal handoff phase. A native signal answer has no HTTP action scope. A proxy P3 `reject`/`reject-reply` pair with `seek-not-adopted-at-intake` names an unanswered ownership question, not accepted work. |
+| `opening-cut` | Browser intent, early, first-dispatch, first-progress, plan or no-plan marker; scope, attempt and original origin mark. The marker's sequence is the browser watermark. A direct no-plan cut needs adopted route evidence. |
+
+A read-only playback-plan request may reach its authenticated source before
+the requested viewer seek is adopted. The opt-in proxy records that fact at
+intake and matches it to the finished successful HTTP reply by the original
+attempted scope and request. Only the matching browser send, receipt and
+adoption can use the pair at its plan cut: it marks missing P2, P3, P4, P4.1,
+P5 and X1 evidence as unknown. It never grants ownership, sets work to zero,
+displaces an independent observation or changes the ordinary reply.
+Its attempted-only record expires with that native request. Contradictory
+positive and negative brackets for the same selected request leave a gap.
+The selected proxy PlanWait can supplement a browser cut without importing
+unrelated proxy rows, but a reused operation or edge identity anywhere in
+its admissible prefix invalidates that evidence.
+
+Use the shared package's `reconstructOpeningCut` for live prefix analysis or
+run the offline command on sanitized, producer-separated newline-delimited
+JSON (each line can instead start with `[wait-trace] `):
+
+```sh
+node scripts/replay-opening-trace.mjs --browser browser.ndjson --proxy proxy.ndjson --relay relay.ndjson
+```
+
+The proxy input includes worker records. Omit the relay input when there is
+none. By default the command checks the early and plan cuts of a single
+opening (or early and no-plan for a direct result). Use `--page`, `--action`,
+`--revision`, `--attempt` or `--kind` to select an opening, and `--sequence`
+with `--kind` to select its exact marker. The output separates `ownerFacts`
+from `browserFacts`, names gaps and reports coverage against the scheduler's
+33 immutable inputs. It exits 1 if coverage is incomplete, 2 for invalid
+input or arguments. This does not start the proxy or contact a peer.
+
+A matching current retained contents answer (`A6`), or a retained metadata
+lookup (`P1`) with `metadata-accepted` cache proof, establishes that metadata
+is held (`W4`). Without current worker evidence it leaves discovery (`W2`),
+peer arrival (`W3`) and verification (`W5`) unknown with reason
+`no-snapshot`. Replay returns the actual records supporting that limitation,
+not an invented worker operation, timestamp or zero amount. A current worker
+observation of one of those rows takes precedence.
+
+Worker discovery, wire, metadata and verification facts include independent
+physical operation identifiers and eligible current command demand edges.
+Known checked-piece counts with mixed disk and CPU service keep
+`activeMs` unknown. The whole-source fallback checks actual retained files
+again and, if its accepted command is still eligible, records a new
+retained-answer proof within the original IPC bracket. Retirement or source
+forget does not grant that old command a new retain.
+
+An accepted non-pending plan can record `branch-selected` and scoped
+`not-released / not-reached` for `P4` and `P4.1` when the live output owner
+counts no relevant outputs and the playback-map owner has no current
+playback demand. Preparation and native-only maps do not count as playback
+demand. A count of zero outputs is not a measurement of unfinished map work.
+The branch observation creates no map pass.
+
+`X1` can report `inapplicable / skipped-native` when accepted tracks, media
+and any required index came from the same current native container, and the
+accepted plan has no required probe. An extension, missing log or cached
+base plan does not establish that fact. Actual partial maps and historical
+range results remain observations, not proof of current full range
+resolution or of a retained current cache answer.
+
+Replay admits these logical branch dispositions within their exact request
+bracket without inventing a physical attachment. Actual current map or probe
+work takes precedence over a superseded earlier negative branch. A current
+worker terminal and matching satisfied demand take precedence over their
+earlier wait, while keeping the original wait among the facts. An actual
+held-wire observation without a captured arrival and an actual verification
+skip retain their scoped unknown or inapplicable states instead of a
+fictitious service completion.
+
+The owner prefix ends at the exact witnessed acceptance or preparation
+record. Equal link identifiers do not bridge different owner epochs. A
+resource-driven plan retry requires its earlier wake on the same operation;
+explicit pending edge, link or request identities must agree where both are
+observed. A files retry can change request and attempt only by preserving its
+exact prior pending link and proving the actual timer wake. A retained cache
+hit needs the owner's returned-answer proof, not an earlier successful read.
+An adopted direct result must match the no-plan marker's locator and the
+same current browser operation. Its unused proxy plan and probe prerequisites
+are off-path; any separately observed real work remains evidence. A detached
+native offer is not current Signal evidence. Overflow or capture loss in the
+applicable prefix is a gap even if the remaining rows appear complete.

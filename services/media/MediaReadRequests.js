@@ -1,3 +1,5 @@
+import { openingPort, openingRead, openingRetries } from "../../utils/opening-owner.js";
+
 /**
  * Retry unfinished statements when their missing resource changes.
  *
@@ -22,6 +24,9 @@ export class MediaReadRequests {
   #versions = new Map();
   #listeners = new Map();
   #memoryVersion = 0;
+  #openingTrace;
+  #openingTraceFor;
+  #waiting;
 
   memoryRevision() { return this.#memoryVersion; }
 
@@ -40,9 +45,11 @@ export class MediaReadRequests {
     for (const listener of [...(this.#listeners.get(`${sourceKey}:${fileIndex}`) ?? [])]) listener(result);
   }
 
-  constructor({ read, failed }) {
+  constructor({ read, failed, openingTrace, openingTraceFor }) {
     this.#read = read;
     this.#failed = failed;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
   }
 
   revision(sourceKey, fileIndex) {
@@ -52,11 +59,20 @@ export class MediaReadRequests {
   record(params, statement, result, revision = this.revision(params.sourceKey, params.fileIndex), memoryRevision = this.#memoryVersion) {
     const key = requestKey(params, statement);
     if (!["needs-ranges", "needs-memory"].includes(result.kind)) {
+      const current = this.#requests.get(key);
+      const observation = this.#waiting?.get(current);
+      if (current?.params !== params) observation?.cancel("superseded");
+      else observation?.complete(result.kind === "result" ? "success" : "failed", result.kind === "result" ? undefined : "invalid-result");
+      this.#waiting?.delete(current);
       this.#notify(params.sourceKey, params.fileIndex, result);
       return this.#requests.delete(key);
     }
     if (result.kind === "needs-memory") this.#refusedMemory.set(statementKey(params, statement), memoryRevision);
     const existing = this.#requests.get(key);
+    if (existing && existing.params.openingContext !== params.openingContext) {
+      this.#waiting?.get(existing)?.cancel("superseded");
+      this.#waiting?.delete(existing);
+    }
     if (existing) { existing.params = params; existing.kind = result.kind; }
     else this.#requests.set(key, { params, statement, kind: result.kind, running: false, changed: false });
     const request = this.#requests.get(key);
@@ -64,7 +80,50 @@ export class MediaReadRequests {
     // its previous resource cannot authorize another read of unchanged bytes.
     request.changed = result.kind === "needs-memory"
       ? memoryRevision !== this.#memoryVersion : revision !== this.revision(params.sourceKey, params.fileIndex);
+    const reason = result.kind === "needs-memory" ? "memory-blocked" : "source-ranges-missing";
+    let observation = this.#waiting?.get(request);
+    if (!observation) {
+      const port = openingPort(params.sourceKey, params.openingTrace ?? this.#openingTrace, this.#openingTraceFor);
+      if (port) {
+        const current = () => this.#requests.get(key) === request && !params.signal?.aborted && params.openingIsCurrent?.() !== false;
+        const make = () => {
+          const operation = openingRead(port, "P2", request, { role: "envelope" });
+          operation?.attach(params.openingContext, params.signal, current);
+          return operation;
+        };
+        const parent = current() ? make() : null;
+        if (parent) {
+          parent.mark("suspend", { reason });
+          const retries = openingRetries(make, current);
+          const aborted = () => {
+            observation.cancel();
+            if (this.#waiting?.get(request) === observation) this.#waiting.delete(request);
+          };
+          observation = {
+            ...retries,
+            cancel(outcome = "cancelled") {
+              params.signal?.removeEventListener("abort", aborted);
+              retries.cancel();
+              parent.finish(outcome, "stale-result", "discard");
+            },
+            complete(outcome, cause) {
+              params.signal?.removeEventListener("abort", aborted);
+              retries.settle(outcome, cause);
+              retries.cancel();
+              if (current()) parent.finish(outcome, cause);
+              else parent.finish("cancelled", "stale-result", "discard");
+            }
+          };
+          (this.#waiting ??= new WeakMap()).set(request, observation);
+          if (params.signal?.aborted) aborted();
+          else params.signal?.addEventListener("abort", aborted, { once: true });
+        }
+      }
+    }
+    observation?.settle("pending", reason);
+    if (!request.changed) observation?.discardQueued();
     if (request.changed) {
+      this.#wake(request);
       if (!request.running) queueMicrotask(() => { if (!request.running) void this.#retry(request); });
     }
   }
@@ -76,6 +135,7 @@ export class MediaReadRequests {
       if (request.kind !== "needs-memory") continue;
       // The retried statement announces its result. A memory event is not a
       // source change for another statement still waiting for missing bytes.
+      if (!request.changed) this.#wake(request);
       request.changed = true;
       if (!request.running) wave.push(request);
     }
@@ -90,6 +150,7 @@ export class MediaReadRequests {
     for (const request of this.#requests.values()) {
       if (request.params.sourceKey !== sourceKey || request.params.fileIndex !== fileIndex) continue;
       if (request.kind !== "needs-ranges") continue;
+      if (!request.changed) this.#wake(request);
       request.changed = true;
       if (!request.running) wave.push(request);
     }
@@ -126,6 +187,8 @@ export class MediaReadRequests {
     }
     for (const [key, request] of this.#requests) {
       if (request.params.sourceKey === sourceKey && (fileIndex === undefined || request.params.fileIndex === fileIndex)) {
+        this.#waiting?.get(request)?.cancel();
+        this.#waiting?.delete(request);
         this.#requests.delete(key);
       }
     }
@@ -141,8 +204,16 @@ export class MediaReadRequests {
   retain(sourceKey, fileIndex, wanted) {
     for (const [key, request] of this.#requests) {
       if (request.params.sourceKey === sourceKey && request.params.fileIndex === fileIndex &&
-        !wanted(request.params, request.statement)) this.#requests.delete(key);
+        !wanted(request.params, request.statement)) {
+        this.#waiting?.get(request)?.cancel();
+        this.#waiting?.delete(request);
+        this.#requests.delete(key);
+      }
     }
+  }
+
+  #wake(request) {
+    this.#waiting?.get(request)?.wake(request.kind === "needs-memory" ? "memory-changed" : "resource-changed");
   }
 
   async #retry(request) {
@@ -155,11 +226,19 @@ export class MediaReadRequests {
           // The same statement of the same file was refused memory in this
           // very state of memory: so is this one, without reading it.
           request.kind = "needs-memory";
+          this.#waiting?.get(request)?.discardQueued();
           break;
         }
+        const observed = this.#waiting?.get(request);
+        observed?.dispatch(request.kind === "needs-memory" ? "memory-changed" : "resource-changed");
         await this.#read(request.params, request.statement);
+        // A read that returned after its existing demand/revision checks withdrew it
+        // does not call record(). Its consumed observation closes without admission.
+        observed?.discardActive();
       }
     } catch (error) {
+      this.#waiting?.get(request)?.complete("failed", "invalid-result");
+      this.#waiting?.delete(request);
       this.#failed?.(request.params, request.statement, error);
     } finally {
       request.running = false;

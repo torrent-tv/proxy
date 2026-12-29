@@ -61,19 +61,22 @@ export function createCaller(port) {
       return closedReason;
     },
 
-    call(command, params = {}) {
+    call(command, params = {}, opening = null) {
       if (closedReason) {
         return Promise.reject(closedReason);
       }
       return new Promise((resolve, reject) => {
         const id = nextId();
-        pending.set(id, { resolve, reject });
+        const openingLink = opening ? crypto.randomUUID() : null;
+        pending.set(id, { resolve, reject, openingLink, opening });
         try {
-          port.postMessage({ command, id, params });
+          port.postMessage({ command, id, params: openingLink ? { ...params, openingLink, openingContext: opening.context } : params });
         } catch (error) {
           pending.delete(id);
           reject(error);
+          return;
         }
+        noteIpc(opening?.sent, openingLink);
       });
     },
 
@@ -85,13 +88,17 @@ export function createCaller(port) {
       if (!entry) {
         return false;
       }
-      if (message.type === Event.RESULT) {
+      if (message.type === Event.RESULT || message.type === Event.ERROR) {
         pending.delete(message.id);
+        // Keep the command result independent of optional evidence. A reply
+        // belongs to this diagnostic only with BOTH the caller's id and nonce.
+        if (entry.openingLink && entry.openingLink === message.openingLink) noteIpc(entry.opening?.received, entry.openingLink);
+      }
+      if (message.type === Event.RESULT) {
         entry.resolve(message.result);
         return true;
       }
       if (message.type === Event.ERROR) {
-        pending.delete(message.id);
         entry.reject(workerReplyError(message));
         return true;
       }
@@ -109,6 +116,10 @@ export function createCaller(port) {
       pending.clear();
     }
   };
+}
+
+function noteIpc(observe, link) {
+  try { observe?.(link); } catch { /* The owning command still settles normally. */ }
 }
 
 /**

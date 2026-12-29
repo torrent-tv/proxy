@@ -8,6 +8,7 @@
  */
 
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
+import { openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
@@ -293,6 +294,27 @@ function observeForecastInput(observeWait, sourceKey, state, event) {
   });
 }
 
+function observeOpeningBlocker(observation, session, tracks, state, change) {
+  const port = observation?.openingTrace;
+  const context = observation?.openingContext;
+  if (!port || !context || observation.isCurrent?.() === false) return;
+  const track = tracks.find(candidate => candidate.id === state.trackId);
+  const segment = track?.segments.find(candidate => candidate.index === state.segmentIndex);
+  const input = segment?.sourceInputs?.find(candidate => candidate.sourceId === state.sourceId);
+  const operation = openingRead(port, "P4.2", input ?? segment ?? session.file, { output: openingAlias(port, session),
+    ...(Number.isSafeInteger(state.segmentIndex) && state.segmentIndex >= 0 ? { segment: state.segmentIndex } : {}) });
+  operation?.attach(context, undefined, observation.isCurrent);
+  if (change === "blocked") {
+    const reason = state.sourceInputFound && !state.rangesKnown ? "source-ranges-missing" : "dependency-pending";
+    operation?.state(context, "blocked", reason);
+    operation?.finish("pending", reason);
+  } else {
+    // A changed forecast diagnostic is not proof of an accepted read.
+    operation?.mark("milestone", { mark: "no-change", reason: change === "replacement" ? "stale-result" : "no-change" });
+    operation?.finish("no-change", "no-change");
+  }
+}
+
 function segmentAddressOf(output, fileName) {
   const format = output.segmentFormat;
   if (!format) {
@@ -310,6 +332,7 @@ function segmentAddressOf(output, fileName) {
 export class ViewerRequests {
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
+  #observedOpenings;
   /**
    * The wait for a chosen subtitle that was said last, per viewer: which choice and action it is of, when a request
    * first found it, what was said and the first finish stated.
@@ -377,6 +400,25 @@ export class ViewerRequests {
 
   ownsTraceContext(context, request, sourceKey, registrationViewer) {
     return Boolean(this.traceOwnershipOf(context, request, sourceKey, registrationViewer));
+  }
+
+  /** Current playback ownership only. Missing ownership never means no demand. */
+  openingPlaybackFacts({ sourceKey, fileIndex, openingContext, isCurrent }) {
+    const viewer = this.viewerTokenOf(openingContext.consumer);
+    const outputs = this.#host.outputs;
+    if (!isCurrent() || !viewer?.isPresent() || viewer.source?.sourceKey !== sourceKey ||
+        viewer.source.selectedFileIndex !== fileIndex || !outputs?.values) return null;
+    let outputCount = 0;
+    for (const output of outputs.values()) {
+      if (!output?.file) return null;
+      if (output.file.sourceKey !== sourceKey) continue;
+      if (output.file.fileIndex === fileIndex) { outputCount++; continue; }
+      const indexes = output.spec?.sourceFileIndexes;
+      if (!Array.isArray(indexes)) return null;
+      if (indexes.includes(fileIndex)) outputCount++;
+    }
+    const hasPlaybackDemand = this.#host.hasPlaybackDemand?.(sourceKey, fileIndex);
+    return typeof hasPlaybackDemand === "boolean" ? { outputCount, hasPlaybackDemand } : null;
   }
 
   /** Capture the viewer, their seek and their selection before any deferred read. */
@@ -453,7 +495,7 @@ export class ViewerRequests {
    * chooses one, so the request names no seek: the facts are of the viewer's adopted seek when it is in that file, and
    * otherwise wait for their first seek there.
    */
-  noteWaitFileSnapshot({ consumerId, sourceKey, fileIndex, fileName, fileLength, viewerToken }) {
+  noteWaitFileSnapshot({ consumerId, sourceKey, fileIndex, fileName, fileLength, viewerToken, openingObservation }) {
     if (!consumerId || typeof sourceKey !== "string" || !Number.isSafeInteger(fileIndex) || fileIndex < 0) return;
     const viewer = this.#currentViewerToken(consumerId, viewerToken);
     if (!viewer) return;
@@ -470,7 +512,7 @@ export class ViewerRequests {
       headerRemaining: null,
       peers: null
     };
-    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features);
+    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features, openingObservation);
   }
 
   /**
@@ -482,7 +524,7 @@ export class ViewerRequests {
    * @returns {object | null}
    */
   noteWaitSourceSnapshot({ consumerId, sourceKey, fileIndex, fileName = "", fileLength = null,
-    stats = {}, processing = {}, viewerToken }) {
+    stats = {}, processing = {}, viewerToken, openingObservation }) {
     if (!consumerId || typeof sourceKey !== "string") return;
     const viewer = this.#currentViewerToken(consumerId, viewerToken);
     if (!viewer) return;
@@ -506,16 +548,28 @@ export class ViewerRequests {
       videoSpeedX: processing.videoSpeedX ?? null,
       audioSpeedX: processing.audioSpeedX ?? null
     };
-    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features);
+    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features, openingObservation);
   }
 
   /** What is known of a wait in this file, under the viewer's adopted seek there or, before one, under none. */
-  #recordWait(viewer, consumerId, { sourceKey, fileIndex }, features) {
+  #recordWait(viewer, consumerId, { sourceKey, fileIndex }, features, openingObservation) {
     const seekId = seekIdIn(viewer, { sourceKey, fileIndex });
     const waitId = actionIdOf({ sourceKey, fileIndex }, seekId) ?? `${sourceKey}:${fileIndex ?? "all"}`;
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, seekId, sourceKey, fileIndex, waitId,
+    const opening = this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, seekId, sourceKey, fileIndex, waitId,
       features, opening: true });
+    if (openingObservation) this.#captureOpening(opening, openingObservation);
     this.#host.viewerPlaybackState.pruneWaits();
+  }
+
+  #captureOpening(opening, observation) {
+    if (!observation || !opening || observation.openingContext?.consumer !== opening.consumerId ||
+      observation.seekId !== opening.seekId || !observation.isCurrent()) return;
+    if (!this.openingObservationFor(opening)) (this.#observedOpenings ??= new WeakMap()).set(opening, observation);
+  }
+
+  openingObservationFor(opening) {
+    const observation = this.#observedOpenings?.get(opening);
+    return observation?.seekId === opening.seekId && observation?.isDemandCurrent() ? observation : undefined;
   }
 
   /**
@@ -896,7 +950,7 @@ export class ViewerRequests {
    * @param {string} [consumerId]
    * @returns {Promise<object | null>}
    */
-  async getSessionProgress(sessionId, consumerId = "", frameQuery = null) {
+  async getSessionProgress(sessionId, consumerId = "", frameQuery = null, openingObservation = null) {
     if (!isOutputName(sessionId)) {
       return null;
     }
@@ -926,7 +980,7 @@ export class ViewerRequests {
     const progress = this.#host.encodeRuns.progressOf(session);
     const playbackReadiness = waits
       ? await this.#forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
-        seekId)
+        seekId, openingObservation)
       : viewerNotWaiting(this.#subtitleStateOf(session, viewer).term);
     if (!stillOwnsProgress()) return null;
     // A wait whose start stock does not fit the room is refused, not answered: the page moves the viewer to
@@ -1180,7 +1234,7 @@ export class ViewerRequests {
    * named: the address the page asks by, which a quality move leaves on the picture (`Renditions.js`, "THE ADDRESS
    * DOES NOT CHANGE").
    */
-  async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, seekId) {
+  async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, seekId, openingObservation) {
     const state = this.#host.viewerPlaybackState;
     const begun = state.beginForecast(viewer, session, seekId);
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
@@ -1196,7 +1250,7 @@ export class ViewerRequests {
     }
     try {
       return await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
-        stillOwnsProgress, begun.run);
+        stillOwnsProgress, begun.run, openingObservation);
     } finally {
       this.#sayRunEnded(session, consumerId, state.endForecast(viewer, session, begun.run));
     }
@@ -1232,7 +1286,7 @@ export class ViewerRequests {
     }
   }
 
-  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run) {
+  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run, openingObservation) {
     if (!stillOwnsProgress()) return null;
     const waitStartedAt = performance.now();
     const waitFields = { process: "P14", sessionId: session.id, consumerId };
@@ -1656,9 +1710,11 @@ export class ViewerRequests {
       const resolvedInputState = forecastInputState(tracks, previousInputState) ?? previousInputState;
       observeForecastInput(this.#host.observeWait, session.file.sourceKey, resolvedInputState,
         currentInputState ? "forecast-blocker-replaced" : "forecast-blocker-cleared");
+      observeOpeningBlocker(openingObservation, session, tracks, resolvedInputState, currentInputState ? "replacement" : "clear");
     }
     if (currentInputState && JSON.stringify(previousInputState) !== JSON.stringify(currentInputState)) {
       observeForecastInput(this.#host.observeWait, session.file.sourceKey, currentInputState, "forecast-blocked");
+      observeOpeningBlocker(openingObservation, session, tracks, currentInputState, "blocked");
     }
     measurement.forecastInputState = currentInputState;
     const forecastInputKey = unavailableInput ? JSON.stringify([

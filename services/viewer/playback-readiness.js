@@ -1634,7 +1634,7 @@ export function forecastPlaybackContinuity(input) {
   return { ...readiness, openingRangeInputs };
 }
 
-const OPENING_ATOM_IDS = Object.freeze([
+export const OPENING_ATOM_IDS = Object.freeze([
   "A0.0", "A0.1", "A0.2", "A1", "A2.1", "A2.2.1", "A2.2.2", "A2.2.3", "A2.2.4",
   "A2.2.5", "A2.2m", "A2.2c", "A2.3", "A2.4.1", "A2.4.2", "A2.4.3", "A2.4.4",
   "A2.4.5", "A3", "A4", "A6", "A9", "A15", "W2", "W3", "W4", "W5", "P2", "P3",

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.113.0
+
+### Minor Changes
+
+- Show where an opening waits and how much work is already done in opt-in diagnostics, without changing when playback starts.
+
 ## 2.112.3
 
 ### Patch Changes

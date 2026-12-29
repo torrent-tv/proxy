@@ -45,8 +45,14 @@ export class FfprobeContainer extends Container {
   get formatName() { return "ffprobe"; }
   packetIndexBytes() { return this.#index?.allocatedBytes() ?? 0; }
 
+  /** Capture the scope at each probe, including after a late opt-in. */
+  observeProbe(context) {
+    const probe = this.#probe;
+    this.#probe = (statement, onRecord) => probe(statement, onRecord, context());
+  }
+
   async #read(statement, onRecord) {
-    const result = await this.#probe(statement, onRecord);
+    const result = await this.#probe(statement, onRecord, null);
     if (result.kind === "needs-memory") throw new IndexMemoryUnavailable(result.bytes);
     if (result.kind === "needs-ranges") {
       const [start, end] = result.ranges[0];

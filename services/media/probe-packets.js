@@ -15,7 +15,7 @@ function formatRefusal(diagnostics) {
  * Read only the strict available-byte endpoint; missing reads abort through ProbeRequests.
  * `ffprobeBin` is the binary chosen once at startup (`ffprobe-selection.js`); this function never chooses one.
  */
-export function probePackets({ url, statement, signal, onRecord = () => {}, ffprobeBin, spawnProcess = spawn }) {
+export function probePackets({ url, statement, signal, onRecord = () => {}, ffprobeBin, spawnProcess = spawn, openingOperation, probeTraceId }) {
   if (typeof ffprobeBin !== "string" || ffprobeBin === "") throw new TypeError("probePackets needs the ffprobe binary chosen at startup.");
   if (!["streams", "packets"].includes(statement)) throw new TypeError("Unknown ffprobe statement.");
   if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Probe cancelled."));
@@ -25,12 +25,15 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     : "packet=stream_index,pts_time,dts_time,duration_time,pos,size,flags,data_hash:packet_side_data=";
   const args = ["-v", "error", ...(statement === "streams" ? ["-show_streams", "-show_format", "-show_data"] : ["-show_packets", "-show_data_hash", "sha256"]),
     "-show_entries", entries, "-of", "compact=p=1:nk=0:escape=c",
-    "-format_whitelist", FFPROBE_FORMATS.join(","), "-i", url];
+    "-format_whitelist", FFPROBE_FORMATS.join(","),
+    ...(probeTraceId ? ["-headers", `X-Ttv-Probe-Trace: ${probeTraceId}\r\n`] : []), "-i", url];
   return new Promise((resolve, reject) => {
     const records = [];
     // The pieces of the line whose end has not come.
     let openLine = [], diagnostics = "", failure = null;
+    let accepted = 0;
     const child = spawnProcess(ffprobeBin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    openingOperation?.mark("milestone", { mark: "service-start" });
     const aborted = () => { failure = signal.reason ?? new Error("Probe cancelled."); child.kill(); };
     signal?.addEventListener("abort", aborted, { once: true });
     if (signal?.aborted) aborted();
@@ -40,6 +43,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
       if (!line || failure) return;
       const record = ffprobeRecord(line);
       onRecord(record);
+      if (openingOperation && record.kind === (statement === "streams" ? "stream" : "packet")) accepted++;
       if (statement === "streams") records.push(record);
     };
     child.stdout.on("data", chunk => {
@@ -64,6 +68,13 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
         if (!failure && code === 0 && !diagnostics.trim()) onRecord({ kind: "scan-end" });
       }
       catch (error) { failure = error; }
+      openingOperation?.mark("milestone", { mark: "service-end" });
+      if (openingOperation) {
+        const unit = statement === "streams" ? "items" : "packets";
+        if (!failure && code === 0 && !diagnostics.trim()) {
+          openingOperation.work(unit, "measured", { total: accepted, done: accepted, remaining: 0 });
+        } else if (accepted) openingOperation.work(unit, "measured", { done: accepted, reason: "workload-unknown" });
+      }
       if (failure) reject(failure);
       else if (code !== 0 || diagnostics.trim()) reject(new Error(formatRefusal(diagnostics) ?? `ffprobe refused the input (${code}): ${diagnostics.trim()}`));
       else resolve(records);

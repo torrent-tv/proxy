@@ -1,3 +1,5 @@
+import { openingMapObservation } from "./opening-map-observation.js";
+
 /**
  * How often what the publications of one file cost is said, at most: the
  * cadence of the proxy's other once-a-minute readings.
@@ -21,6 +23,9 @@ export class DownloadMaps {
   /** What the torrent is told of the playback zones: as many windows as say the same thing. */
   #pack;
   #observeWait;
+  #openingTrace;
+  #openingTraceFor;
+  #openingBudget;
   /**
    * Whether a present viewer holds this file, chosen or listed. A read the
    * file itself made — its track table, media info, keyframes, cover — has no
@@ -30,7 +35,7 @@ export class DownloadMaps {
 
   constructor({ publish, resolvePlayback = async map => map.zones, logger, now = Date.now,
     clock = () => performance.timeOrigin + performance.now(), pack = zones => zones, observeWait = null,
-    fileWanted = () => true }) {
+    fileWanted = () => true, openingTrace, openingTraceFor, openingBudget }) {
     if (typeof publish !== "function") throw new TypeError("Download map publication is required.");
     this.#publish = publish;
     this.#resolvePlayback = resolvePlayback;
@@ -40,12 +45,25 @@ export class DownloadMaps {
     this.#now = now;
     this.#clock = clock;
     this.#observeWait = typeof observeWait === "function" ? observeWait : null;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
+    this.#openingBudget = openingBudget;
   }
 
-  async playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands = [] }) {
+  async playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands = [], openingContext, openingTrace }) {
     const file = this.#file(sourceKey, fileIndex);
     file.durationSeconds = durationSeconds;
     const revision = ++file.revision;
+    const fileKey = `${sourceKey}:${fileIndex}`;
+    const isCurrent = () => this.#files.get(fileKey) === file && revision === file.revision;
+    const port = openingTrace ?? this.#openingTrace ?? this.#openingTraceFor?.(sourceKey);
+    const observe = port ? () => {
+      const operation = openingMapObservation(port, file, revision, this.#openingBudget);
+      operation?.attach(openingContext, undefined, isCurrent);
+      for (const demand of openingDemands) operation?.attach(demand.openingContext, undefined,
+        () => isCurrent() && demand.isCurrent() && demand.openingIsCurrent?.() !== false);
+      return operation;
+    } : null;
     file.openingDemands = openingDemands;
     const now = Date.now();
     file.sourceZones = zones.map(zone => Number.isFinite(zone.deadlineAt) || !Number.isFinite(zone.withinSeconds)
@@ -100,10 +118,8 @@ export class DownloadMaps {
         metadata.deadlineAt = deadlineAt;
       }
     }
-    if (changed) await this.#emit(file);
+    if (changed) await this.#emit(file, observe && { operation: observe(), isCurrent, complete: false });
     if (revision !== file.revision) return;
-    const fileKey = `${sourceKey}:${fileIndex}`;
-    const isCurrent = () => this.#files.get(fileKey) === file && revision === file.revision;
     // WHAT IS RESOLVED IS STATED WHILE THE REST IS STILL BEING RESOLVED. A pass
     // works the zones out in the order the swarm is to fetch them, and
     // published only at its end it kept the first bytes from the swarm for as
@@ -126,8 +142,12 @@ export class DownloadMaps {
       const zones = typeof zonesOf === "function" ? zonesOf() : zonesOf;
       if (zones.length === 0 || !isCurrent()) return;
       this.#setZones(file, withRetained(zones, retained));
-      this.#emit(file).catch(() => undefined);
+      this.#emit(file, observe && { operation: observe(), isCurrent, complete: false }).catch(() => undefined);
     };
+    const operation = observe?.();
+    operation?.mark("start", { count: file.sourceZones.length });
+    let complete = false;
+    let incompleteReason;
     const resolverStartedAt = performance.now();
     this.#observeWait?.(sourceKey, "process", { process: "P4", phase: "begin", fileIndex,
       revision, zones: file.sourceZones.length, startedAt: resolverStartedAt });
@@ -135,11 +155,21 @@ export class DownloadMaps {
     let resolverOutcome = "ok";
     try {
       resolved = await this.#resolvePlayback({ sourceKey, fileIndex, durationSeconds, zones: file.sourceZones,
-        revision, openingDemands, isCurrent, workingOut });
+        revision, openingDemands, isCurrent, workingOut,
+        ...(port ? { openingTrace: port, openingContext, openingResolved: (result, reason) => {
+          complete = result;
+          incompleteReason = reason;
+        } } : {}) });
     } catch (error) {
       resolverOutcome = "error";
       throw error;
     } finally {
+      if (operation) {
+        if (!isCurrent()) operation.finish("superseded", "stale-result", "discard");
+        else if (resolverOutcome === "error") operation.finish("failed", "invalid-result");
+        else if (complete) operation.finish("success");
+        else operation.finish("pending", incompleteReason ?? "source-ranges-missing");
+      }
       const resolverEndedAt = performance.now();
       this.#observeWait?.(sourceKey, "process", { process: "P4", phase: "end", fileIndex, revision,
         startedAt: resolverStartedAt, endedAt: resolverEndedAt, durationMs: resolverEndedAt - resolverStartedAt,
@@ -147,7 +177,7 @@ export class DownloadMaps {
     }
     if (revision !== file.revision) return;
     this.#setZones(file, resolved);
-    return this.#emit(file);
+    return this.#emit(file, observe && { operation: observe(), isCurrent, complete, incompleteReason });
   }
 
   refresh(sourceKey, fileIndex) {
@@ -170,6 +200,12 @@ export class DownloadMaps {
 
   epoch(sourceKey, fileIndex) {
     return this.#files.get(`${sourceKey}:${fileIndex}`)?.epoch ?? 0;
+  }
+
+  /** Playback demand may precede resolution or remain as kept playback zones. */
+  hasPlaybackDemand(sourceKey, fileIndex) {
+    const file = this.#files.get(`${sourceKey}:${fileIndex}`);
+    return Boolean(file && (file.sourceZones.length || file.zones.length || file.openingDemands?.length));
   }
 
   hasAppliedPlayback(sourceKey, fileIndex) {
@@ -355,7 +391,8 @@ export class DownloadMaps {
     file.dirty = true;
   }
 
-  #emit(file) {
+  #emit(file, evidence = null) {
+    const operation = evidence?.operation;
     file.dirty = false;
     const builtFrom = this.#clock();
     // Compared and sent as the torrent is to act on it: the playback zones
@@ -391,17 +428,26 @@ export class DownloadMaps {
     if (file.shape && sameShape(file.shape, shape)) {
       const stats = this.#statsOf(file);
       stats.unchanged += 1;
+      operation?.mark("milestone", { mark: "no-change" });
+      operation?.finish("no-change", "no-change");
       stats.unsentBuildMs += builtMs;
       this.#report(file);
       return Promise.resolve();
     }
     file.shape = shape;
     const askedAt = this.#clock();
+    operation?.mark("queue", { count: zones.length });
     const pending = file.pending.then(() => {
-      if (this.#files.get(`${file.sourceKey}:${file.fileIndex}`) !== file) return undefined;
+      if (this.#files.get(`${file.sourceKey}:${file.fileIndex}`) !== file) {
+        operation?.finish("superseded", "stale-result", "discard");
+        return undefined;
+      }
+      if (operation && evidence.isCurrent()) operation.mark("milestone", { mark: evidence.complete ? "publish-full" : "publish-partial",
+        ...(evidence.incompleteReason ? { reason: evidence.incompleteReason } : {}) });
       const sentAt = this.#now();
       const postedAt = this.#clock();
       const sent = this.#publish({ ...publication, postedAt });
+      if (operation && evidence.isCurrent()) operation.mark("milestone", { mark: "worker-post" });
       const postMs = this.#clock() - postedAt;
       return Promise.resolve(sent).then(reply => {
         const answeredAt = this.#clock();
@@ -412,6 +458,14 @@ export class DownloadMaps {
           if (file.appliedShape === shape) file.appliedShape = null;
         } else {
           file.appliedShape = shape;
+        }
+        if (operation) {
+          if (!evidence.isCurrent()) operation.finish("superseded", "stale-result", "discard");
+          else if (Number.isFinite(reply?.appliedMs)) {
+            operation.mark("milestone", { mark: "worker-ack" });
+            operation.finish(evidence.complete ? "success" : "pending",
+              evidence.complete ? undefined : (evidence.incompleteReason ?? "source-ranges-missing"));
+          } else operation.finish("pending", "device-service-unobserved");
         }
         // The window open now, which a report since this map was asked for may have started.
         const stats = this.#statsOf(file);
@@ -431,6 +485,7 @@ export class DownloadMaps {
     // A failed publication must not prevent the next state change from being
     // sent, and leaves nothing to compare the next one against.
     file.pending = pending.catch(() => {
+      operation?.finish("failed", "invalid-result");
       if (file.shape === shape) file.shape = null;
       if (file.appliedShape === shape) file.appliedShape = null;
     });

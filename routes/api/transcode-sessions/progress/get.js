@@ -10,7 +10,7 @@ import { replyNoCapacity } from "../../../../services/server/http-responses.js";
  * @param {{ viewerRequests: object }} deps
  * @returns {Promise<void>}
  */
-export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests }) {
+export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests, openingForRequest }) {
   const requestReceivedAtProxyMs = performance.now();
   const sessionId = typeof req.params.sessionId === "string" ? req.params.sessionId : "";
   if (!sessionId) {
@@ -21,7 +21,10 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   // quality change the stream on screen is another session — a different one
   // for each viewer who changed.
   const consumerId = typeof req.query?.consumer === "string" ? req.query.consumer : "";
-  const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, req.query);
+  const observation = openingForRequest?.(req);
+  const progress = await (observation
+    ? viewerRequests.getSessionProgress(sessionId, consumerId, req.query, observation)
+    : viewerRequests.getSessionProgress(sessionId, consumerId, req.query));
   if (progress?.noCapacity) {
     return replyNoCapacity(reply, { reason: progress.noCapacity.reason, figures: null });
   }

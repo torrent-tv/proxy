@@ -13,6 +13,7 @@
  */
 
 import { performance } from "node:perf_hooks";
+import { openingAlias, openingPort, openingRead, openingTime } from "../../utils/opening-owner.js";
 import { takeTurns } from "../../utils/take-turns.js";
 import { joinedWithinPieces } from "./demand/pieces.js";
 import { PlaybackProjection } from "./PlaybackProjection.js";
@@ -79,6 +80,8 @@ export class PlaybackResolution {
   #refresh;
   #observeWait;
   #observeOpeningWork;
+  #openingTrace;
+  #openingTraceFor;
   #logger;
   #now;
   #clock;
@@ -143,7 +146,8 @@ export class PlaybackResolution {
    * @param {() => (() => Promise<unknown>)} [ports.turns]
    */
   constructor({ paramsFor, sourceRanges, segmentReading, playedOutputsOf, pieceLengthOf, noteSegmentInput, refresh,
-    observeWait, observeOpeningWork = null, logger, now = Date.now, clock = () => performance.now(), turns = takeTurns }) {
+    observeWait, observeOpeningWork = null, logger, now = Date.now, clock = () => performance.now(), turns = takeTurns,
+    openingTrace, openingTraceFor }) {
     this.#paramsFor = paramsFor;
     this.#sourceRanges = sourceRanges;
     this.#segmentReading = segmentReading;
@@ -153,6 +157,8 @@ export class PlaybackResolution {
     this.#refresh = refresh;
     this.#observeWait = observeWait;
     this.#observeOpeningWork = observeOpeningWork;
+    this.#openingTrace = openingTrace;
+    this.#openingTraceFor = openingTraceFor;
     this.#logger = logger;
     this.#now = now;
     this.#clock = clock;
@@ -328,7 +334,10 @@ export class PlaybackResolution {
       lifetime = { id: ++this.#nextSourceLifetime, samples: new WeakMap() };
       this.#mergeCaptures.set(fileKey, lifetime);
     }
-    const pass = { map, id: ++this.#nextOpeningPass, lifetime, queue: null };
+    const trace = openingPort(map.sourceKey, map.openingTrace ?? this.#openingTrace, this.#openingTraceFor);
+    const pass = { map, id: ++this.#nextOpeningPass, lifetime, queue: null, trace };
+    const traceCurrent = trace ? () => map.isCurrent() && this.#mergeCaptures.get(fileKey) === lifetime : undefined;
+    pass.traceCurrent = traceCurrent;
     if (map.openingDemands?.length && Number.isSafeInteger(map.revision)) this.#openingPasses.set(fileKey, pass);
     try {
       return await this.#resolve(map, fileKey, pass);
@@ -340,9 +349,17 @@ export class PlaybackResolution {
   async #resolve(map, fileKey, pass) {
     if (map.zones.length === 0) {
       this.#projections.get(fileKey)?.clear();
+      map.openingResolved?.(true);
       return [];
     }
-    const params = await this.#paramsFor({ sourceKey: map.sourceKey, fileIndex: map.fileIndex });
+    const { trace, traceCurrent } = pass;
+    const traceOf = trace ? demands => ({ openingTrace: trace, openingContext: map.openingContext, openingIsCurrent: traceCurrent,
+      openingEdges: Object.freeze((demands ?? []).filter(demand => demand.openingContext).map(demand => Object.freeze({
+        context: demand.openingContext, isCurrent: () => traceCurrent() && demand.isCurrent() && demand.openingIsCurrent?.() !== false
+      }))) }) : undefined;
+    const traceInput = traceOf?.(map.openingDemands);
+    const address = { sourceKey: map.sourceKey, fileIndex: map.fileIndex };
+    const params = await this.#paramsFor({ ...address, ...traceInput });
     if (!params || !map.isCurrent()) return [];
     const tracks = await this.#sourceRanges.tracksOf(params, () => map.isCurrent());
     if (tracks.kind !== "result") return [];
@@ -435,6 +452,19 @@ export class PlaybackResolution {
       await turn();
       if (!map.isCurrent()) return [];
       const resolutionStartedAt = this.#clock();
+      const dimensions = trace ? { lane: direct ? "direct" : "file", statement: "segment-ranges",
+        ...(Number.isSafeInteger(map.revision) ? { mapRevision: map.revision } : {}), pass: pass.id, segment: zone.index,
+        ...(reader ? { output: openingAlias(trace, reader.facts.timeline), selection: openingAlias(trace, reader.choices) } : {}) } : undefined;
+      const operation = trace && openingRead(trace, "P4.1", pass.lifetime, dimensions);
+      const attach = trace ? op => {
+        if (!op) return;
+        op.attach(map.openingContext, undefined, traceCurrent);
+        for (const demand of openings) op.attach(demand.openingContext, undefined,
+          () => traceCurrent() && demand.isCurrent() && demand.firstSegmentIsCurrent?.() !== false && demand.openingIsCurrent?.() !== false);
+      } : undefined;
+      attach?.(operation);
+      operation?.mark("demand");
+      let traceReason = "index-missing";
       const resolution = { outcome: "unresolved", method: null, trackCount: null, rangeCount: null, rangeBytes: null };
       const resolutionId = `${map.fileIndex}:${zone.outputKey}:${zone.index}:${passStartedAt.toFixed(3)}`;
       this.#observeWait(map.sourceKey, "process", { process: "P4.1", phase: "begin", resolutionId,
@@ -455,13 +485,19 @@ export class PlaybackResolution {
         if (!reading) {
           resolution.outcome = "segment-reading-unavailable";
           projection.setUnreadable(zone.outputKey, zone.index);
+          if (trace) projection.noteRangeProof(zone.outputKey, zone.index, false);
           continue;
         }
         const { wanted, modes, interval, rangesKey } = reading;
         resolution.trackCount = wanted.length;
         resolution.trackIds = wanted.map(track => track.trackNumber);
         resolution.sourceInterval = { from: interval.from, to: interval.to };
-        const convert = (ranges, method) => {
+        const convert = (ranges, method, retained = false) => {
+          const currentProof = trace && traceCurrent() && this.#sourceRanges.hasCurrentRangeProof?.(ranges) !== false;
+          if (operation && currentProof) {
+            operation.range("raw-map", ranges);
+            if (retained) operation.cache("raw-ranges", "hit", "map-returned");
+          } else if (operation) traceReason = "stale-result";
           if (record.ranges !== ranges || record.pieceLength !== pieceLength) {
             // A result from a read is now known, but has not been merged.
             // Pin that exact array before observing the live pending record.
@@ -484,9 +520,21 @@ export class PlaybackResolution {
                 this.#observeOpeningWork(records, { resolutionId, observedAt: this.#clock() });
               }
             }
+            const merge = operation && currentProof ? openingRead(trace, "Merge", pass.lifetime, dimensions) : null;
+            attach?.(merge);
+            merge?.mark("start");
+            const sampleStart = merge ? openingTime(trace) : undefined;
             const startedAt = this.#clock();
             record.joined = joinedWithinPieces(ranges, pieceLength);
             const completedAt = this.#clock();
+            if (merge) {
+              const sampleEnd = openingTime(trace);
+              const active = Number.isFinite(sampleStart) && Number.isFinite(sampleEnd) && sampleEnd > sampleStart
+                ? { sampleStart, sampleEnd, activeMs: sampleEnd - sampleStart } : {};
+              merge.work("items", "measured", { total: ranges.length, done: ranges.length, remaining: 0, ...active });
+              merge.range("merged-map", record.joined);
+              merge.finish("success");
+            }
             const rate = ranges.length * 1000 / (completedAt - startedAt);
             if (canMerge && Number.isSafeInteger(map.revision) && ranges.length > 0 &&
               Number.isFinite(startedAt) && Number.isFinite(completedAt) && completedAt > startedAt &&
@@ -507,8 +555,9 @@ export class PlaybackResolution {
             }
             record.ranges = ranges;
             record.pieceLength = pieceLength;
-          }
+          } else if (operation && currentProof) operation.cache("merged-ranges", "hit", "map-returned");
           const joined = record.joined;
+          if (operation && currentProof) operation.range("merged-map", joined);
           resolution.method = method;
           resolution.rangeCount = joined.length;
           resolution.rangeBytes = joined.reduce((total, [start, end]) => total + end - start + 1, 0);
@@ -519,6 +568,7 @@ export class PlaybackResolution {
             record.registered = joined;
           }
           projection.setRanges(zone.outputKey, zone.index, joined);
+          if (trace) projection.noteRangeProof(zone.outputKey, zone.index, currentProof);
           resolution.outcome = "resolved";
           resolved += 1;
         };
@@ -529,7 +579,7 @@ export class PlaybackResolution {
         // were never asked for (Home Assistant 2026-10-08, torrent-tv/meta#151).
         const known = knownBeforeTurn ?? this.#knownRangesOf(record);
         if (pass.queue.active) pass.queue.active.known = known;
-        if (known) { convert(known.ranges, known.method); continue; }
+        if (known) { convert(known.ranges, known.method, true); continue; }
         if (waiting.has(zone.outputKey)) {
           resolution.outcome = "waiting-for-output-input";
           continue;
@@ -538,17 +588,25 @@ export class PlaybackResolution {
         // (DownloadMaps, torrent-tv/meta#178).
         map.workingOut?.(zone.priority, () => projection.windows());
         if (pass.queue.active) pass.queue.active.reading = true;
+        operation?.mark("start");
+        const intervalTrace = traceOf?.(openings);
         const found = await this.#sourceRanges.resolve({ rangesKey, direct, interval, tracks: wanted, modes,
           isCurrent: () => map.isCurrent(),
+          ...(operation ? { openingInput: { ...address, ...intervalTrace }, openingOperation: operation, openingIsCurrent: traceCurrent } : {}),
           whenBuilt: built => this.#refreshWhenBuilt(direct, built, map),
           intervalParams: () => {
             resolution.method = "container-index-fallback";
-            return this.#paramsFor({ sourceKey: map.sourceKey, fileIndex: map.fileIndex, packetInterval: interval,
+            return this.#paramsFor({ ...address, ...intervalTrace, packetInterval: interval,
               requestId: `download:${map.sourceKey}:${map.fileIndex}:${zone.outputKey}:${zone.index}`,
               demand: { ...zone.owner, leadSeconds: zone.leadSeconds } });
           } });
         if (found.kind === "result") { convert(found.ranges, found.method); continue; }
         resolution.method = found.method;
+        if (operation) {
+          const blocked = found.answer ?? found;
+          traceReason = blocked.kind === "needs-ranges" ? "source-ranges-missing"
+            : blocked.kind === "needs-memory" ? "memory-blocked" : blocked.kind === "needs-source" ? "source-pending" : "index-missing";
+        }
         if (found.kind === "stale") {
           resolution.outcome = "map-replaced";
           return [];
@@ -576,6 +634,12 @@ export class PlaybackResolution {
         resolution.error = error?.message ?? String(error);
         throw error;
       } finally {
+        if (operation) {
+          if (!traceCurrent() || traceReason === "stale-result") operation.finish("superseded", "stale-result", "discard");
+          else if (resolution.outcome === "resolved") operation.finish("success");
+          else if (resolution.outcome === "error") operation.finish("failed", "invalid-result");
+          else operation.finish("pending", traceReason);
+        }
         if (pass.queue.active) {
           pass.queue.active = null;
           if (projection.unresolvedIntervalOf(zone.outputKey, zone.index)) {
@@ -591,6 +655,11 @@ export class PlaybackResolution {
       }
     }
     const result = projection.windows();
+    if (map.openingResolved && traceCurrent?.()) {
+      const unproven = projection.hasUnprovenDemand();
+      map.openingResolved(projection.unresolvedCount === 0 && readers.size > 0 && !unproven,
+        unproven ? "invalid-result" : undefined);
+    }
     this.#notePass({ whole: reworked.whole, reworked: reworked.segments, resolved, windows: result.length,
       ms: this.#clock() - passStartedAt });
     return result;

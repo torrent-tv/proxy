@@ -33,11 +33,13 @@ import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
-  installWireRequestTiming, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
+  installWireRequestTiming, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
   wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
-import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer } from "./worker/trace-swarm-lifecycle.js";
+import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer, openingSwarm } from "./worker/trace-swarm-lifecycle.js";
+
+const openingSwarms = new WeakMap();
 
 /**
  * The second-peer requests for the last blocks of a piece somebody waits for,
@@ -1863,7 +1865,16 @@ export class TorrentPool {
    * @param {import("webtorrent").Torrent} torrent
    * @returns {void}
    */
-  #attachSwarmDiagnostics(torrent, waitTrace = null) {
+  #attachSwarmDiagnostics(torrent, waitTrace = null, skipVerify = false) {
+    if (waitTrace?.openingTrace && !openingSwarms.has(torrent)) {
+      const opening = openingSwarm(torrent, waitTrace);
+      openingSwarms.set(torrent, opening);
+      if (skipVerify) opening.skipVerification();
+      observeStartupVerification(torrent, () => opening.verification());
+      torrent.on("metadata", opening.metadata);
+      torrent.on("wire", opening.wire);
+      torrent.once("ready", opening.ready);
+    }
     if (waitTrace?.trace === true && typeof waitTrace.sourceKey === "string") {
       this.#waitTraceByTorrent.set(torrent, waitTrace);
     }
@@ -1882,7 +1893,14 @@ export class TorrentPool {
       tracePieceStorePut(pieceStoreOf(torrent), trace);
     }
     const pool = this;
-    const traceCall = process => original => function (...args) {
+    const traceCall = process => (original, discoveryOf) => function (...args) {
+      const opening = openingSwarms.get(torrent);
+      const finish = opening?.call(process);
+      const previousDiscovery = finish && discoveryOf?.();
+      const conclude = value => {
+        const discovered = process !== "W2" || value === true || (!previousDiscovery && Boolean(discoveryOf?.()));
+        finish?.(discovered ? "success" : "no-change", discovered ? undefined : "no-change");
+      };
       const startedAt = performance.now();
       trace(process, "begin", { startedAt });
       try {
@@ -1896,10 +1914,12 @@ export class TorrentPool {
         if (result && typeof result.then === "function") {
           return result.then(value => {
             noteDiscoveryEnd();
+            conclude(value);
             const endedAt = performance.now();
             trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "resolved" });
             return value;
           }, error => {
+            finish?.("failed");
             const endedAt = performance.now();
             trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
               error: String(error?.message ?? error) });
@@ -1907,17 +1927,19 @@ export class TorrentPool {
           });
         }
         noteDiscoveryEnd();
+        conclude(result);
         const endedAt = performance.now();
         trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "returned" });
         return result;
       } catch (error) {
+        finish?.("failed");
         const endedAt = performance.now();
         trace(process, "end", { startedAt, endedAt, durationMs: endedAt - startedAt, outcome: "error",
           error: String(error?.message ?? error) });
         throw error;
       }
     };
-    if (waitTrace?.trace === true && !this.#waitTraceHooks.has(torrent)) {
+    if ((waitTrace?.trace === true || waitTrace?.openingTrace) && !this.#waitTraceHooks.has(torrent)) {
       this.#waitTraceHooks.add(torrent);
       wrapStartDiscovery(torrent, traceCall("W2"));
       wrapOnStore(torrent, traceCall("W6"));
@@ -2372,7 +2394,7 @@ export class TorrentPool {
       // `wire` is emitted at the moment of connection and never replayed. The
       // torrent that waited minutes for its first peer would have been the one
       // case this could not measure.
-      this.#attachSwarmDiagnostics(added, waitTrace);
+      this.#attachSwarmDiagnostics(added, waitTrace, skipVerify);
     });
 
     this.#pending.set(key, promise);

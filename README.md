@@ -117,19 +117,24 @@ The sender of the first valid event on a peer connection is its viewer. Four kin
 
 ### HealthCollector
 
-Collects system-level health metrics on every request from the server:
+Reads the machine's load and free memory. The proxy puts them, with what else is below, into `metrics` of `proxy-state`, its description of itself to the server. It describes itself when the torrents or files it holds change, when its encoders or viewers change, and every 5 s. It sends the description when it differs from the last one sent, and on every connection to the server.
 
 | Metric | Range | Description |
 |---|---|---|
 | `cpuLoad` | 0 – ∞ | 1-minute load average divided by CPU count (>1 = overloaded) |
-| `memFree` | 0 – 1 | Free memory fraction |
-| `activeSessions` | 0 – ∞ | Number of active HLS transcode sessions |
+| `memFree` | 0 – 1 | Memory the proxy can still obtain, as a fraction of the most it could hold |
+| `takesBodyBytes` | bytes | Longest request body taken now |
+| `takesValues` | count | Most values in a torrent file's text taken now |
+| `encodeSpeedX` | 0 – ∞ or `null` | Speed, relative to playback, of the encodes that hold a place now; 0 when the cost of one is unknown, `null` when there is none |
+| `encodeOccupiedCostSec` | 0 – ∞ | Seconds of encoding work per second of film for the encodes whose cost is known |
 
-The browser uses these metrics together with tunnel RTT to score proxies:
+The server chooses the proxy. It prefers one whose `takesBodyBytes` and `takesValues` hold the torrent, and one with `encodeSpeedX` above 1 or `null`. It orders proxies by a score of two metrics and the tunnel round trip:
 
 ```
-score = memFree × 0.4 + (1 - clamp(cpuLoad, 0, 1)) × 0.4 − (rttMs / 2000) × 0.2
+score = clamp(memFree, 0, 1) × 0.4 + (1 - clamp(cpuLoad, 0, 1)) × 0.4 − min(rttMs / 2000, 1) × 0.2
 ```
+
+A round trip not measured yet counts as 1000 ms. A proxy whose description has not arrived scores 0.1 less the round-trip term.
 
 ### PlaybackPlanner
 
@@ -352,11 +357,11 @@ sequenceDiagram
   P->>S: WebSocket /ws/proxy-tunnel (persistent; name and base URL in the headers)
   S-->>P: identity.challenge (nonce)
   P->>S: identity.proof (public key, signature)
-  P->>S: proxy-state (load, room for one more encode, films held), again when it changes
+  P->>S: proxy-state (load, room for one more encode, largest torrent taken now, films held), again when it changes
 
   Note over B,P: Playback start
-  B->>S: GET /api/proxy-clients/health
-  S-->>B: scored proxy list
+  B->>S: POST /api/proxy-clients/choose
+  S-->>B: chosen proxy
 
   Note over B,P: WebRTC setup
   B->>S: WebSocket /ws/browser-signal

@@ -76,6 +76,9 @@ export const bodyNeed = (bytes) => Math.ceil(needOf(BODY_POINTS, bytes));
 /** @param {number} values */
 export const valuesNeed = (values) => Math.ceil(needOf(VALUE_POINTS, values));
 
+/** The largest size whose need is at most `room`: `needOf` read the other way. */
+const sizeWithin = (points, room) => Math.floor(needOf(points.map(([size, need]) => [need, size]), room));
+
 const KIB = 1024;
 const MIB = 1024 * 1024;
 // In a line the need and what is promised are rounded up and the free memory down, so a verdict is never contradicted.
@@ -166,6 +169,33 @@ export class BodyRoom {
   }
 
   /**
+   * The longest body and the most values of a torrent that would be taken now, each asked for alone: the values without
+   * the need of the text's own length, of its names and of its keys that are numbers. A torrent above either is refused.
+   * A body of one data-channel message is always taken, so neither number is below what its need has room for.
+   *
+   * @returns {{ bodyBytes: number, values: number }}
+   */
+  largest() {
+    const always = bodyNeed(MAX_DC_MESSAGE_BYTES);
+    const room = Math.max(this.#freeBytes() - this.#promised(), always);
+    const inHeap = Math.floor((this.#heapBytes() - this.#promisedHeap()) / HEAP_PER_VALUE);
+    return {
+      bodyBytes: sizeWithin(BODY_POINTS, room),
+      values: Math.max(sizeWithin(VALUE_POINTS, always), Math.min(sizeWithin(VALUE_POINTS, room), inHeap))
+    };
+  }
+
+  /** @returns {number} The memory promised to the requests in progress. */
+  #promised() {
+    return [...this.#promises].reduce((sum, { need }) => sum + need, 0);
+  }
+
+  /** @returns {number} The same of the heap. */
+  #promisedHeap() {
+    return [...this.#promises].reduce((sum, { heapNeed }) => sum + heapNeed, 0);
+  }
+
+  /**
    * Whether the free memory holds `need`, and the heap `heapNeed`, beside what is promised. A refusal is logged here.
    *
    * @param {number} need
@@ -176,17 +206,12 @@ export class BodyRoom {
    */
   #judge(need, what, stated, heapNeed = 0) {
     const free = this.#freeBytes();
-    let promised = 0;
-    let promisedHeap = 0;
-    for (const other of this.#promises) {
-      promised += other.need;
-      promisedHeap += other.heapNeed;
-    }
+    const promised = this.#promised();
     let line = `[body] ${what}: ${stated}, needs ${needMib(need)} MiB; ${freeMib(free)} MiB free, ` +
       `${needMib(promised)} MiB promised to ${this.#promises.size} other(s)`;
     let fits = need <= free - promised;
     if (heapNeed > 0) {
-      const heap = this.#heapBytes() - promisedHeap;
+      const heap = this.#heapBytes() - this.#promisedHeap();
       line += `; ${needMib(heapNeed)} of ${freeMib(heap)} MiB of heap`;
       fits = fits && heapNeed <= heap;
     }

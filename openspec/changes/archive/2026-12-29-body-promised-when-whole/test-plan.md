@@ -8,7 +8,7 @@ those of `design.md`, "Tests".
 | Files | Tests | Depth |
 |---|---|---|
 | `services/transport/body-room.js` | `body-room.test.js` (1 to 4) | high: each edge |
-| `services/transport/data-channel-handler.js` | `data-channel-body-room.test.js` (5 to 7), `contract-messages-data-channel.test.js`, `data-channel-loopback.test.js` | high: each end of a request |
+| `services/transport/data-channel-handler.js` | `data-channel-body-room.test.js` (5 to 7, 10, 11), `contract-messages-data-channel.test.js`, `data-channel-loopback.test.js` | high: each end of a request |
 | `services/server/direct-body-room.js` | `direct-body-room.test.js` (8, 9) | high: each end of a request |
 
 Out of scope: `takeFiles` and its callers, which do not change (`listed-files.test.js`, `source-refusal.test.js` and
@@ -48,9 +48,13 @@ Beside those of `design.md`, for a rule that had none:
 | A request answered before its body was read, the rest of which is never sent, still has its time: its connection ends when `arrivalMs` has passed. That a whole request is not touched after its answer is checked by the existing test of the time | section 3, the timer |
 | Nothing of a direct request outlives it: the stream handed to Fastify and the request of Node can be collected, the time of the body being far off, after its sender leaves midway; after it is refused while it arrives, while the sender keeps its side open; after a `415` whose body was not whole, once the rest is read; after an answered `GET` with a body, once the sender leaves without the rest; after an answered request with a whole body (this last one passes before and after). Both of the kept connections stay open | section 3, the time of a body |
 | A kept connection has the same listeners after four requests of each kind as after one: taken whole, a `415` before the rest, a route that takes no body before the rest. Passes before and after | section 3, the time of a body |
+| The promises stay until the third reading without a transport | section 4 |
+| Two channels, each with a request, with a viewer named and with none | section 4 |
+| A channel that closes ends its own requests and not those of another channel of its connection; passes before and after | section 4, `onClosed` |
 
 Inputs of `expect`, `add` and `whole`: the stated length, the bytes here, the free memory, the promises and who asks,
-each varied.
+each varied. Inputs of `connectionGone`: the channels open, the viewers named, what each channel has running or
+arriving, and other connections, each varied.
 
 Not covered: a direct body refused for its length (`413`), where Fastify itself ends the connection; how many further
 bytes are free of a question when one part passes the mark (the design leaves it open, and no scenario depends on it);
@@ -71,8 +75,10 @@ forced by `--expose-gc`, set from the check itself.
 ## Rules and exit
 
 Each marked test fails before the code exists: `room.expect is not a function` for the room; for the channel and the
-direct requests the second body is refused, a promise is found where none may be, or no refusal comes. On a kept connection the
+direct requests the second body is refused, a promise is found where none may be, or no refusal comes. For a connection
+that is gone the promise is not given back, and the body that was arriving is answered `408`. On a kept connection the
 second request has no answer. A direct request that should be gone cannot be collected.
 
-The clock is mocked where a time is checked (60 s on a channel, `arrivalMs` for a direct request); nothing sleeps.
+The clock is mocked where a time is checked (60 s on a channel, `arrivalMs` for a direct request, the readings of the
+transport, passed one second at a time); nothing sleeps.
 Exit: `npm test`.

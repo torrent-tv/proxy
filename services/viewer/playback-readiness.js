@@ -541,7 +541,6 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   const heldTestShortBy = trackState.map((state, trackIndex) => shortByOf(heldTestPieces[trackIndex], reported[trackIndex]));
   const loaders = loaderFragmentOf({
     report: input.requestDemand?.report,
-    generation: input.requestDemand?.capture?.generation ?? null,
     tracks: trackState.map((state, trackIndex) => ({ outputIndex: trackIndex, sessionId: outputs[trackIndex]?.sessionId,
       audioTrackIndex: outputs[trackIndex]?.audioTrackIndex ?? null, segmentFormat: outputs[trackIndex]?.segmentFormat,
       heldTestIndex: heldTestPieces[trackIndex]?.index ?? null }))
@@ -884,11 +883,9 @@ function predictPlaybackContinuity(input = {}, openingRangeInputs = null) {
   // size the proxy does not know, is said and never taken as zero.
   const demand = demandJobsOf({
     report: input.requestDemand?.report,
-    capture: input.requestDemand?.capture,
     receivedAtAgeMs: input.requestDemand?.receivedAtAgeMs ?? 0,
     seekAnsweredAgeMs: input.requestDemand?.seekAnsweredAgeMs ?? null,
     controlAnswerBytes: input.requestDemand?.controlAnswerBytes ?? {},
-    generation: input.requestDemand?.capture?.generation ?? null,
     positionSeconds: finiteNonNegative(input.positionSeconds),
     tracks: trackState.map((state, trackIndex) => {
       const output = outputs[trackIndex] ?? {};

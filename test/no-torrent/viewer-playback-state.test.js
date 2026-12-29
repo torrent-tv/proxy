@@ -6,6 +6,8 @@ import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
+import { Viewers } from "../../services/viewer/Viewers.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const playbackReadiness = { RateTrend, SessionRate };
 
@@ -21,7 +23,7 @@ test("viewer history is released on departure while another viewer keeps its sam
     const viewer = {};
     const history = state.rateState(viewer, output, playbackReadiness, 20);
     state.addLinkReading(history, 100 + index, 10 + index);
-    state.recordWaitSnapshot({ viewer, consumerId: `viewer-${index}`, generation: 1,
+    state.recordWaitSnapshot({ viewer, consumerId: `viewer-${index}`, seekId: SEEK_A,
       sourceKey: "source", fileIndex: 0, waitId: `wait-${index}`, features: { linkMbps: 10 + index } });
     assert.equal(state.viewerCount(), 2);
     assert.equal(state.waitCount(viewer), 1);
@@ -120,7 +122,7 @@ test("a final viewerLeaves transition releases wait history when the registry fo
   };
   const requests = new ViewerRequests({ viewers, viewerPlaybackState: state });
   state.rateState(viewer, output, playbackReadiness, 20);
-  state.recordWaitSnapshot({ viewer, consumerId: viewer.id, generation: 0,
+  state.recordWaitSnapshot({ viewer, consumerId: viewer.id, seekId: SEEK_A,
     sourceKey: "source", fileIndex: 0, waitId: "wait", features: {} });
   const lifecycle = new OutputLifecycle({ viewers, outputViewerDeparted: (owner, target) =>
     requests.outputViewerDeparted(owner, target), releasePlaybackStorageDemand() {} });
@@ -128,4 +130,30 @@ test("a final viewerLeaves transition releases wait history when the registry fo
   assert.equal(lifecycle.viewerLeaves(output, viewer.id), true);
   assert.equal(state.viewerCount(), 0);
   assert.equal(state.waitCount(viewer), 0);
+});
+
+test("an opening is current while the viewer waits after its seek, and not after the next one (AC 3.2)", () => {
+  const state = new ViewerPlaybackState();
+  const file = { sourceKey: "source", fileIndex: 0 };
+  const viewer = withSeek(new Viewers().selectsFile("viewer", file.sourceKey, file.fileIndex), SEEK_A);
+  const waitId = `source:0:${SEEK_A}`;
+  state.recordWaitSnapshot({ viewer, consumerId: "viewer", seekId: SEEK_A, ...file, waitId, features: {}, opening: true });
+  assert.equal(state.openingFor(viewer, file, SEEK_A)?.waitId, waitId);
+  withSeek(viewer, SEEK_B);
+  assert.equal(state.openingFor(viewer, file, SEEK_A), null, "of a place they have left");
+  withSeek(viewer, SEEK_A);
+  viewer.report({ seekId: SEEK_A, positionSeconds: 1, bufferedAheadSec: 5, playing: true, waiting: false });
+  assert.equal(state.openingFor(viewer, file, SEEK_A), null, "of a viewer who plays");
+});
+
+test("what the first seek drops takes no room from the waits that stand (AC 3.2)", () => {
+  const state = new ViewerPlaybackState();
+  const viewer = {}, other = {};
+  const knows = (who, fileIndex) => state.recordWaitSnapshot({ viewer: who, consumerId: "viewer", seekId: null, sourceKey: "source",
+    fileIndex, waitId: `source:${fileIndex}`, features: {} });
+  knows(other, 0);
+  for (const fileIndex of [0, 1, 2]) knows(viewer, fileIndex);
+  assert.equal(state.takeOverWait(viewer, { sourceKey: "source", fileIndex: 2, seekId: SEEK_A, waitId: `source:2:${SEEK_A}` }), true);
+  state.pruneWaits(Date.now(), 2);
+  assert.deepEqual([state.hasWait(viewer, `source:2:${SEEK_A}`), state.waitCount(viewer), state.waitCount(other)], [true, 1, 1]);
 });

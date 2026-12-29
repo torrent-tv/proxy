@@ -14,6 +14,8 @@ import { outputOn } from "./helpers/output.js";
 import { readFileSync } from "node:fs";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
+import { captureOf, linkSampleOf, reportOf } from "./helpers/viewer-reports.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
 import { PriorityOrchestrator } from "../../services/viewer/PriorityOrchestrator.js";
 import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
@@ -62,18 +64,13 @@ async function forecastProjection(t, { lookaheadSeconds = 120, missingMapAt = nu
   store.keepInit(session.outputKey, Buffer.alloc(100, 1));
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
+  withSeek(viewer);
   const captureAt = performance.timeOrigin + performance.now();
-  viewer.report({ linkMbps: 100, linkSampleMbps: 100, linkSampleAt: captureAt,
-    linkSampleAgeMs: 0, linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
-    linkSampleActionId: session.id, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-    linkSampleRevision: 1, captureClockEpoch: performance.timeOrigin, captureEpoch: String(performance.timeOrigin),
-    captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
-    captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
-    appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
-    waiting: true, playing: false,
+  viewer.linkSample(linkSampleOf(100, { startedAt: captureAt, completedAt: captureAt }));
+  viewer.report({ ...reportOf(SEEK_A, 0), ...captureOf({ startedAt: captureAt }), sessionId: session.id,
+    bufferedAheadSec: 0, bufferLimitSeconds: 30,
     // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
-    appendEpoch: String(performance.timeOrigin),
-    requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
+    requestDemand: { available: true, snapshotAt: captureAt,
       forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
       open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
         path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
@@ -210,6 +207,7 @@ test("a disposed session's pending progress request cannot create viewer or geom
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
   manager.viewers.of(other, "viewer");
+  withSeek(viewer);
   let resolveQuality;
   let qualityStarted;
   const started = new Promise(resolve => { qualityStarted = resolve; });
@@ -233,7 +231,7 @@ test("a late separate-audio answer cannot restore geometry after that output is 
   t.after(cleanup);
   const session = fakeSession(manager);
   const audio = fakeSession(manager, { id: "bbbbbbbbccccdddd", outputKey: "audio-output" });
-  manager.viewers.selectsFile("viewer", "torrent:abc", 0);
+  withSeek(manager.viewers.selectsFile("viewer", "torrent:abc", 0));
   manager.viewers.of(session, "viewer");
   manager.viewers.of(audio, "viewer");
   manager.renditions.servesAudioSeparately = () => true;
@@ -279,6 +277,7 @@ test("a pending answer cannot recreate an old variant after the viewer selects a
   const viewer = manager.viewers.of(oldVariant, "viewer");
   manager.viewers.of(newVariant, "viewer");
   viewer.activeVariantId = oldVariant.id;
+  withSeek(viewer);
 
   let resolveQuality;
   let qualityStarted;
@@ -298,11 +297,11 @@ test("a pending answer cannot recreate an old variant after the viewer selects a
   assert.equal(manager.outputForecastGeometry.get(oldVariant), null);
 });
 
-test("a seek that replaces the forecast generation cancels its pending source snapshot", async t => {
+test("a seek adopted during the source statistics leaves the answer with the seek the request came with", async t => {
   const { manager, cleanup } = managerWithOwnStore();
   t.after(cleanup);
   const session = fakeSession(manager);
-  const viewer = manager.viewers.of(session, "viewer");
+  const viewer = withSeek(manager.viewers.of(session, "viewer"));
 
   let resolveStats;
   let statsStarted;
@@ -310,20 +309,20 @@ test("a seek that replaces the forecast generation cancels its pending source sn
   const stats = new Promise(resolve => { resolveStats = resolve; });
   manager.getSourceStats = () => { statsStarted(); return stats; };
 
-  const pending = manager.viewerRequests.getSessionProgress(session.id, "viewer", 0);
+  const pending = manager.viewerRequests.getSessionProgress(session.id, "viewer");
   await started;
-  viewer.assignments.statedGeneration(1, Date.now());
+  withSeek(viewer, SEEK_B);
   resolveStats({ fileAvailable: false, downloadSpeed: 10_000_000, fileOffset: 0,
     fileLength: 100_000_000, pieceLength: 1 << 20 });
 
-  assert.deepEqual(await pending, { superseded: true }, "a response assembled for the old seek cannot become current");
+  assert.equal((await pending).seekId, SEEK_A, "the answer is for the old seek, which the page drops");
 });
 
-test("a seek that happens during the initial rate lookup cancels the progress response", async t => {
+test("a seek adopted during the initial rate lookup leaves the answer with the seek the request came with", async t => {
   const { manager, cleanup } = managerWithOwnStore();
   t.after(cleanup);
   const session = fakeSession(manager);
-  const viewer = manager.viewers.of(session, "viewer");
+  const viewer = withSeek(manager.viewers.of(session, "viewer"));
 
   let resolveRate;
   let rateStarted;
@@ -331,12 +330,12 @@ test("a seek that happens during the initial rate lookup cancels the progress re
   const rate = new Promise(resolve => { resolveRate = resolve; });
   manager.quality.observedStreamMbps = () => { rateStarted(); return rate; };
 
-  const pending = manager.viewerRequests.getSessionProgress(session.id, "viewer", 0);
+  const pending = manager.viewerRequests.getSessionProgress(session.id, "viewer");
   await started;
-  viewer.assignments.statedGeneration(1, Date.now());
+  withSeek(viewer, SEEK_B);
   resolveRate(5);
 
-  assert.deepEqual(await pending, { superseded: true }, "a pre-seek request cannot be restamped with the new generation");
+  assert.equal((await pending).seekId, SEEK_A, "a pre-seek request is not restamped with the new seek");
 });
 
 const MERGE_CLOCK_STEP_MS = 10;
@@ -364,8 +363,8 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
   }
   const { sourceKey, fileIndex } = session.file;
   const { timeline } = session;
-  const generation = 0;
-  const waitId = `${sourceKey}:${fileIndex}:${generation}`;
+  const seekId = SEEK_A;
+  const waitId = `${sourceKey}:${fileIndex}:${seekId}`;
   const rawRanges = [[100, 109], [140, 149]];
   const rangeInputs = new Map([
     [String(timeline.publishedStartOf(0)), { ranges: actualDemand ? [[0, 9]] : rawRanges, method: "source-range-cache" }],
@@ -460,7 +459,7 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
   function recordWait(consumerId, watched = session) {
     const viewerToken = manager.viewers.get(consumerId);
     manager.viewerRequests.noteWaitFileSnapshot({
-      consumerId, generation, sourceKey, fileIndex, fileName: watched.file.name, fileLength: watched.file.length, viewerToken
+      consumerId, sourceKey, fileIndex, fileName: watched.file.name, fileLength: watched.file.length, viewerToken
     });
     return manager.viewerPlaybackState.getWait(viewerToken, waitId);
   }
@@ -469,16 +468,17 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
     const positionSeconds = (timeline.publishedStartOf(neededIndex) + timeline.publishedStartOf(neededIndex + 1)) / 2;
     manager.viewers.selectsFile(consumerId, sourceKey, fileIndex, Date.now(), { positionSeconds, wantsToPlay: true });
     const viewer = manager.viewers.of(watched, consumerId);
+    if (!viewer.seek) withSeek(viewer, seekId);
     const wait = recordWait(consumerId, watched);
     return {
-      consumerId, generation, waitId, outputKey: watched.outputKey, actionId: wait.openingId,
+      consumerId, seekId, waitId, outputKey: watched.outputKey, actionId: wait.openingId,
       from: timeline.publishedStartOf(0), to: timeline.publishedStartOf(2),
       isCurrent: () => manager.viewerPlaybackState.getWait(viewer, waitId) === wait,
       replaceWait() {
         manager.viewerPlaybackState.deleteWait(viewer, waitId);
         recordWait(consumerId);
       },
-      seek() { viewer.assignments.statedGeneration(generation + 1, Date.now()); },
+      seek() { withSeek(viewer, SEEK_B); },
       setPaused(paused) { viewer.pausedAt = paused ? Date.now() : null; }
     };
   }
@@ -489,7 +489,7 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
       type() { return this; },
       send(value) { body = typeof value === "string" ? JSON.parse(value) : value; }
     };
-    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query: { consumer, generation } },
+    await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id }, query: { consumer } },
       reply, manager);
     const forecast = body?.playbackReadiness;
     assert.ok(forecast, "a waiting viewer receives playback readiness through progress");
@@ -538,8 +538,8 @@ function openingRangeMerges(t, { secondRangesKnown = true, compatibleRanges = tr
     await publication;
   }
   function ownedWork(opening, index, options = {}) {
-    const { consumerId, generation, waitId, actionId, outputKey } = opening;
-    return resolution.startupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex: index, ...options });
+    const { consumerId, seekId, waitId, actionId, outputKey } = opening;
+    return resolution.startupWorkOf({ consumerId, seekId, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex: index, ...options });
   }
   return { opening, map, run, progress, loggedWork, readiness, turns, zoneBegins, zoneEnds, ownerEdges, cacheLookups, registered, registrations, reads, sourceReadAttempts,
     session, primer, intermediate, audio, publish, withdraw, ownedWork, workRequests,
@@ -1044,7 +1044,7 @@ test("two distinct measured merges supply distinct immutable capture identities"
   assert.notEqual(current.operationId, secondCapture.operationId);
 });
 
-test("a valid queued operation cannot be looked up using a different consumer, generation, wait or action", { timeout: PROGRESS_BOUND_MS }, async t => {
+test("a valid queued operation cannot be looked up using a different consumer, seek, wait or action", { timeout: PROGRESS_BOUND_MS }, async t => {
   const rig = openingRangeMerges(t, { actualDemand: true, multipleOutputs: true });
   rig.opening("primer", 1, rig.primer);
   rig.opening("intermediate", 1, rig.intermediate);
@@ -1057,7 +1057,7 @@ test("a valid queued operation cannot be looked up using a different consumer, g
     const valid = rig.ownedWork(viewer, 1);
     assert.equal(valid.length, 1);
     assert.ok(valid[0].service, "a genuinely queued numeric record is still live");
-    for (const mismatch of [{ consumerId: "other-viewer" }, { generation: viewer.generation + 1 },
+    for (const mismatch of [{ consumerId: "other-viewer" }, { seekId: SEEK_B },
       { waitId: "other-wait" }, { actionId: "other-action" }]) {
       assert.deepEqual(rig.ownedWork(viewer, 1, mismatch), [], JSON.stringify(mismatch));
     }

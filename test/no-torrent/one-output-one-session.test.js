@@ -22,6 +22,7 @@ import { AudioOutput, CutGrid, OutputSpec, VideoOutput } from "../../services/en
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 
 const TORRENT = "torrent:11f0929918e2b5aa2e5b71ecdbe5c0f1a4bbf7d1";
 
@@ -126,6 +127,12 @@ function knownFile(manager) {
   manager.keyframeTables.learn({ sourceKey: TORRENT, fileIndex: 0 }, { times: [0, 4], format: "test" });
 }
 
+/** A start of a viewer whose seek in this file was adopted. */
+function start(manager, body) {
+  adoptSeek(manager, body.consumerId, { id: SEEK_A, sourceKey: TORRENT });
+  return manager.viewerRequests.createOrGetSession(body);
+}
+
 test("a second viewer of one output is served by the session that exists", async (t) => {
   const manager = managerWithOwnStore({ planless: true, readSourceMedia }).manager;
   t.after(() => manager.lifecycle.disposeAll());
@@ -134,7 +141,7 @@ test("a second viewer of one output is served by the session that exists", async
   knownFile(manager);
   const seeded = seedOneSession(manager);
 
-  const answered = await manager.viewerRequests.createOrGetSession(request({ consumerId: "viewer-two" }));
+  const answered = await start(manager, request({ consumerId: "viewer-two" }));
 
   assert.equal(answered, seeded, "one output, one session");
   assert.ok(manager.viewers.forOutput(seeded).has("viewer-two"), "and the second viewer is on it");
@@ -157,7 +164,7 @@ test("a request whose parameters differ is not that session", async (t) => {
 
   let answered = null;
   try {
-    answered = await manager.viewerRequests.createOrGetSession(request({ consumerId: "viewer-two", transcodeAudio: true }));
+    answered = await start(manager, request({ consumerId: "viewer-two", transcodeAudio: true }));
   } catch {
     // Making a session for real needs a probe and a disk, which this file does
     // not give it. Failing there is the proof: it did not take the seeded one.
@@ -194,14 +201,14 @@ test("two screens that come to the same format share one output, and a different
   manager.outputs.set(seeded.id, seeded);
 
   // A taller window than the film: fitted to the source it is the same 1920x1080.
-  const joined = await manager.viewerRequests.createOrGetSession(
+  const joined = await start(manager,
     request({ consumerId: "tall-window", transcodeVideo: true, targetWidth: 1920, targetHeight: 1200 })
   );
   assert.equal(joined, seeded, "the key names the format produced, not the window it was asked for");
 
   let other = null;
   try {
-    other = await manager.viewerRequests.createOrGetSession(
+    other = await start(manager,
       request({ consumerId: "small-window", transcodeVideo: true, targetWidth: 1280, targetHeight: 720 })
     );
   } catch {
@@ -228,7 +235,7 @@ test("a remembered dub with no stated rate opens on the output that sends it as 
   const copied = seedOneSession(manager, { trackIndex: 1, transcode: false });
   const encoded = seedOneSession(manager, { trackIndex: 1, transcode: true });
 
-  const answered = await manager.viewerRequests.createOrGetSession(
+  const answered = await start(manager,
     request({ consumerId: "viewer-two", audioTrackIndex: 1, transcodeAudio: false })
   );
 
@@ -254,7 +261,7 @@ test("a track whose rate is stated is still copied for a browser that plays it",
   const copied = seedOneSession(manager);
   seedOneSession(manager, { trackIndex: 0, transcode: true });
 
-  const answered = await manager.viewerRequests.createOrGetSession(request({ consumerId: "viewer-two" }));
+  const answered = await start(manager, request({ consumerId: "viewer-two" }));
 
   assert.equal(answered, copied);
 });

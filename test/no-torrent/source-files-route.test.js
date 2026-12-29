@@ -19,6 +19,8 @@ import { handleApiSourceFilesGet } from "../../routes/api/sources/files/get.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
+import { linkSampleOf } from "./helpers/viewer-reports.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 test("a cancelled metadata request removes its subscription without sending a file list", async () => {
   const { req, reply, sent, deps } = harness([]);
@@ -101,7 +103,8 @@ test("source facts are recorded without attaching a first-frame estimate", async
     { path: "Film/episode.mkv", length: 900 },
     { path: "Film/subtitle.srt", length: 12 }
   ]);
-  req.query = { consumerId: "viewer", generation: "0", linkMbps: "18.5", linkSampleAgeMs: "120" };
+  // An old page says its link in the query.
+  req.query = { consumerId: "viewer", linkMbps: "18.5", linkSampleAgeMs: "120" };
   const calls = [];
   deps.viewerRequests = {
     noteWaitFileSnapshot: value => {
@@ -113,8 +116,8 @@ test("source facts are recorded without attaching a first-frame estimate", async
 
   assert.equal(sent.body.files.find(file => file.kind === "video").waitEstimate, undefined);
   assert.equal(sent.body.files.find(file => file.kind === "subtitle").waitEstimate, undefined);
-  assert.deepEqual(calls[0], { consumerId: "viewer", generation: 0, sourceKey: "key", fileIndex: 0,
-    fileName: "Film/episode.mkv", fileLength: 900, linkMbps: 18.5, linkSampleAgeMs: 120 });
+  assert.deepEqual(calls[0], { consumerId: "viewer", sourceKey: "key", fileIndex: 0,
+    fileName: "Film/episode.mkv", fileLength: 900 });
 });
 
 test("late file listing cannot attach old facts to a reused viewer id", async () => {
@@ -124,12 +127,13 @@ test("late file listing cannot attach old facts to a reused viewer id", async ()
   const torrentWait = new Promise(resolve => { resolveTorrent = resolve; });
   const viewers = new Viewers();
   const original = viewers.selectsFile("reused", "old-source", 0);
-  original.report({ linkMbps: 99, linkSampleMbps: 99, linkSampleAgeMs: 0 });
+  withSeek(original, SEEK_A);
+  original.linkSample(linkSampleOf(99));
   const playbackState = new ViewerPlaybackState();
   const viewerRequests = new ViewerRequests({ viewers, viewerPlaybackState: playbackState });
   const { req, reply, deps } = harness([]);
   req.params.sourceKey = "old-source";
-  req.query = { consumerId: "reused", generation: "0", linkMbps: "99", linkSampleAgeMs: "0" };
+  req.query = { consumerId: "reused", linkMbps: "99", linkSampleAgeMs: "0" };
   deps.sourceRegistry.get = () => ({ sourceType: "magnet", source: "unused" });
   deps.torrentPool.getTorrent = () => { torrentStarted(); return torrentWait; };
   deps.viewers = viewers;
@@ -139,7 +143,8 @@ test("late file listing cannot attach old facts to a reused viewer id", async ()
 
   viewers.hasGone("reused");
   const replacement = viewers.selectsFile("reused", "new-source", 1);
-  replacement.report({ linkMbps: 3, linkSampleMbps: 3, linkSampleAgeMs: 0 });
+  withSeek(replacement, SEEK_B);
+  replacement.linkSample(linkSampleOf(3));
   resolveTorrent({ name: "Old", infoHash: "abc", files: [{ path: "Old.mkv", length: 100 }] });
   await pending;
 

@@ -26,7 +26,7 @@
  * manager's viewers; the manager's two host callbacks into the handler's two
  * `publish` methods). Everything a check does goes through the proxy's own entry
  * points: a viewer's report judged by `QualityController.noteViewerReported` or
- * by the net-report route, a viewer naming itself with a `viewer` message on a
+ * by the intents of the viewer's store, a viewer naming itself with a `viewer` message on a
  * channel, an output disposed by `OutputLifecycle.disposeSession` or by the
  * failure of a hardware encoder. What is asserted is the traffic on the fake
  * channels, never a method of the handler.
@@ -43,16 +43,18 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
 import { handleApiSourcesPost } from "../../routes/api/sources/post.js";
-import { handleApiTranscodeSessionNetReportPost } from "../../routes/api/transcode-sessions/net-report/post.js";
 import { ENCODE_EXIT } from "../../services/encode/encode-exit.js";
 import { Output } from "../../services/encode/output/Output.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
+import { eventOf } from "./helpers/contract-events.js";
 import { fakeProcess as fakeEncoder, startRunOn } from "./helpers/encode-run.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { linkSampleOf, reportOf } from "./helpers/viewer-reports.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 /**
  * The options by which the manager's host hands the handler what to send. Each
@@ -142,16 +144,18 @@ function produceSegments(manager, session, bytesEach) {
 /** The viewer's buffer falls a second per second on a link too thin for the stream. */
 function drainingReports(viewer, linkMbps) {
   const now = Date.now();
+  viewer.linkSample(linkSampleOf(linkMbps), now - 8_000);
   for (const [ago, held] of [[8_000, 9], [4_000, 5], [0, 1.5]]) {
-    viewer.report({ linkMbps, bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
+    viewer.report({ bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
   }
 }
 
 /** The viewer's buffer grows, on a link that carries the stream. */
 function fillingReports(viewer, linkMbps) {
   const now = Date.now();
+  viewer.linkSample(linkSampleOf(linkMbps), now - 8_000);
   for (const [ago, held] of [[8_000, 40], [4_000, 50], [0, 60]]) {
-    viewer.report({ linkMbps, bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
+    viewer.report({ bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
   }
 }
 
@@ -192,8 +196,7 @@ function room(t, managerOptions = {}) {
     built.cleanup();
   });
   /**
-   * The viewer names itself on a new connection, as the page does on its
-   * control channel.
+   * The first message of the page on a new connection, which names its viewer.
    *
    * @param {string} consumerId
    * @param {string} [connection] - The WebRTC session id of the connection.
@@ -203,7 +206,7 @@ function room(t, managerOptions = {}) {
     const control = new FakeDataChannel("proxy-control");
     channels.push(control);
     handler.handleChannel(connection, control);
-    control.message(JSON.stringify({ type: "viewer", consumerId }));
+    control.message(JSON.stringify(eventOf("link.ping", `/viewers/${encodeURIComponent(consumerId)}`)));
     return control;
   }
   return { manager, handler, connect };
@@ -225,7 +228,7 @@ function roomWithCopy(t, names = ["viewer"]) {
   return { ...made, session };
 }
 
-/** One judgement of a viewer's report, as the net-report route asks for it. */
+/** One judgement of a viewer's report, as a report that arrives asks for it. */
 async function judged(manager, session, consumerId) {
   await manager.quality.noteViewerReported(session.id, consumerId);
   await turn();
@@ -496,7 +499,7 @@ test("a second viewer on the same session is judged on its own values", async (t
     "and the first viewer is not told a second time");
 });
 
-test("an ask judged from a report posted to the net-report route is told to the viewer", async (t) => {
+test("an ask judged from a report of the viewer's store is told to the viewer (AC 3.2)", async (t) => {
   const { manager, session, connect } = roomWithCopy(t);
   const channel = connect("viewer");
   const before = channel.sent("viewing-advice").length;
@@ -509,20 +512,15 @@ test("an ask judged from a report posted to the net-report route is told to the 
   };
   drainingReports(manager.viewers.get("viewer"), 1.0);
 
-  const reply = { code: (status) => ({ send: () => status }) };
-  await handleApiTranscodeSessionNetReportPost({
-    params: { sessionId: session.id },
-    body: { consumerId: "viewer", bufferedAheadSec: 1.5, linkMbps: 1.0, positionSeconds: 40, playing: true, qualityMode: "auto" }
-  }, reply, {
-    outputs: manager.outputs,
-    viewers: manager.viewers,
-    renditions: manager.renditions,
-    quality: manager.quality
-  });
+  const { createViewerIntents } = await import("../../services/server/viewer-intents.js");
+  const { outputs, viewers, renditions, quality, viewerRequests } = manager;
+  const intents = createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests });
+  intents.picture("viewer", { mode: "auto" });
+  intents.report("viewer", reportOf(SEEK_A, 40, { sessionId: session.id, bufferedAheadSec: 1.5, playing: true, waiting: false }), Date.now());
   await Promise.all(judgements);
   await turn();
 
-  assert.equal(manager.viewers.get("viewer").qualityAsk?.height, 720, "the posted report was judged to an ask of 720p");
+  assert.equal(manager.viewers.get("viewer").qualityAsk?.height, 720, "the report was judged to an ask of 720p");
   const sent = channel.sent("viewing-advice").slice(before);
   assert.equal(sent.length, 1, `one viewing-advice message with requestedHeight 720 was sent to that viewer's channel; found ${sent.length}`);
   assert.equal(sent[0].requestedHeight, 720);

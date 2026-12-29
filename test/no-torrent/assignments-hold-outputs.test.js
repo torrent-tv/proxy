@@ -1,12 +1,10 @@
 /**
- * @file A viewer's own viewings, and what each request made in one of them
- * holds — roadmap item 97, step 9.
+ * @file What a viewer's requests hold of the outputs that answered them —
+ * roadmap item 97, step 9; torrent-tv/meta#574, AC 3.2.
  *
- * The property under all of it: a seek of ONE viewer decides nothing about
- * another viewer's requests, a request made for a viewing its viewer has left
- * is refused before it can cause anything, and an output is not taken away
- * while a response is still being sent from it or a request made against it
- * may still be repeated.
+ * The property under all of it: an output is not taken away while a response is
+ * still being sent from it or a request it answered stands, and the file routes
+ * hand the id of the request on, by which its cancellation ends that.
  *
  * Nothing here starts a torrent, a worker or ffmpeg: the routes, the viewer
  * registry and the lifecycle are driven with plain values.
@@ -18,14 +16,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { handleTranscodeVariantFileGet } from "../../routes/transcode/variant-file/get.js";
-import { handleTranscodeAudioFileGet } from "../../routes/transcode/audio-file/get.js";
-import { serveSessionFile, statedGenerationOf } from "../../services/server/transcode-session-files.js";
+import { handleTranscodeSessionFileGet } from "../../routes/transcode/session-file/get.js";
+import { serveSessionFile } from "../../services/server/transcode-session-files.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
-import { ACCEPT_WINDOW_MS } from "../../services/viewer/Viewer.js";
 import {
-  acceptsGeneration,
   chooseOutput,
-  generationOfRequest,
   givenOutputOf,
   holdForResponse,
   noteGivenOutput
@@ -74,118 +69,41 @@ function requestOf(params, query) {
   return { params, query, headers: {}, raw: { on() {}, off() {} } };
 }
 
-test("a request for a viewing that was left is refused before the step is resolved", async () => {
+/** A request as the data channel hands it to the local server: its id in a header. */
+const forwarded = (params, id, query = {}) =>
+  ({ ...requestOf(params, { consumer: "viewer-a", ...query }), headers: { "x-ttv-forwarded-request-id": id } });
+
+test("the step route hands on who asks and the id of the request, whatever number an old page adds (AC 3.2)", async () => {
   const resolved = [];
-  const renditions = {
-    resolveVariantFile: async (...args) => {
-      resolved.push(args);
-      return { sessionId: null };
-    }
-  };
-  const viewerRequests = { acceptsRequest: (_consumerId, generation) => generation !== 3 };
-
-  const stale = recordingReply();
-  await handleTranscodeVariantFileGet(
-    requestOf({ sessionId: OUTPUT_ID, height: "720", fileName: "segment-00005.mp4" }, { consumer: "viewer-a", generation: "3" }),
-    stale.reply,
-    { renditions, serving: {}, viewerRequests }
-  );
-  assert.equal(resolved.length, 0, "resolving could make a step and register the viewer on it");
-  assert.equal(stale.sent.code, 409);
-  assert.equal(stale.sent.headers["retry-after"], undefined);
-  assert.equal(stale.sent.body.reason, "request-obsolete");
-  assert.equal(stale.sent.body.canRetry, false);
-
-  const current = recordingReply();
-  await handleTranscodeVariantFileGet(
-    requestOf({ sessionId: OUTPUT_ID, height: "720", fileName: "segment-00005.mp4" }, { consumer: "viewer-a", generation: "4" }),
-    current.reply,
-    { renditions, serving: {}, viewerRequests }
-  );
-  assert.equal(resolved.length, 1, "a request of the current viewing is resolved");
-  assert.equal(resolved[0][4], 4, "and it is handed the generation it carried");
+  const renditions = { resolveVariantFile: async (...args) => { resolved.push(args); return { sessionId: null }; } };
+  for (const query of [{}, { generation: "3" }]) {
+    const { reply } = recordingReply();
+    await handleTranscodeVariantFileGet(forwarded({ sessionId: OUTPUT_ID, height: "720", fileName: "segment-00005.mp4" }, "r7", query),
+      reply, { renditions, serving: {}, viewerRequests: {} });
+  }
+  const asked = [OUTPUT_ID, 720, "segment-00005.mp4", "viewer-a", "r7"];
+  assert.deepEqual(resolved, [asked, asked]);
 });
 
-test("a request for a soundtrack of a viewing that was left is refused before it is resolved", async () => {
-  const resolved = [];
-  const renditions = {
-    resolveAudioRenditionFile: async (...args) => {
-      resolved.push(args);
-      return { sessionId: null };
-    }
+test("the picture's route notes its answer under the id of the request (AC 3.2)", async () => {
+  const noted = [];
+  const serving = {
+    subscribeFileChange: () => ({ changed: new Promise(() => {}), release: () => {} }),
+    getFileStream: async () => ({ kind: "file", contentType: "video/mp4", stream: "bytes", isPlaylist: false })
   };
-  const viewerRequests = { acceptsRequest: () => false };
+  const viewerRequests = { holdResponse: () => () => {}, noteAnsweredDirectly: (...args) => { noted.push(args); } };
   const { reply, sent } = recordingReply();
-
-  await handleTranscodeAudioFileGet(
-    requestOf({ sessionId: OUTPUT_ID, trackIndex: "1", fileName: "segment-00005.mp4" }, { consumer: "viewer-a", generation: "0" }),
-    reply,
-    { renditions, serving: {}, viewerRequests }
-  );
-
-  assert.equal(resolved.length, 0);
-  assert.equal(sent.code, 409);
-  assert.equal(sent.body.reason, "request-obsolete");
-  assert.equal(sent.body.canRetry, false);
+  await handleTranscodeSessionFileGet(forwarded({ sessionId: OUTPUT_ID, fileName: "segment-00005.mp4" }, "r7"), reply, { serving, viewerRequests });
+  assert.equal(sent.body, "bytes");
+  assert.deepEqual(noted, [[OUTPUT_ID, "viewer-a", "segment-00005.mp4", "r7"]]);
 });
 
-test("only a stated non-negative integer is a generation", () => {
-  assert.equal(statedGenerationOf({ query: { generation: "7" } }), 7);
-  assert.ok(Number.isNaN(statedGenerationOf({ query: {} })), "nothing stated");
-  assert.ok(Number.isNaN(statedGenerationOf({ query: { generation: "-1" } })));
-  assert.ok(Number.isNaN(statedGenerationOf({ query: { generation: "2.5" } })));
-  assert.ok(Number.isNaN(statedGenerationOf({ query: { generation: "abc" } })));
-});
-
-test("one viewer's seek does not touch another viewer's assignments on a shared output", () => {
-  const viewers = new Viewers();
-  const shared = { id: OUTPUT_ID, outputKey: "key-shared" };
-  viewers.of(shared, "viewer-a");
-  viewers.of(shared, "viewer-b");
-  noteGivenOutput(viewers, "viewer-a", 0, "picture-a", 720, 5, "key-shared");
-  noteGivenOutput(viewers, "viewer-b", 0, "picture-a", 720, 5, "key-shared");
-  const seekedAt = Date.now();
-
-  viewers.get("viewer-a").assignments.statedGeneration(1, seekedAt);
-
-  const longAfter = seekedAt + ACCEPT_WINDOW_MS + 1;
-  assert.equal(acceptsGeneration(viewers, "viewer-b", 0, longAfter), true, "the other viewer did not seek");
-  assert.equal(givenOutputOf(viewers, "viewer-b", 0, "picture-a", 720, 5), "key-shared");
-
-  assert.equal(
-    acceptsGeneration(viewers, "viewer-a", 0, seekedAt + 1_000),
-    true,
-    "a request of the viewing just left, arriving late, is still taken within the window"
-  );
-  assert.equal(
-    givenOutputOf(viewers, "viewer-a", 0, "picture-a", 720, 5),
-    "key-shared",
-    "and is answered by what answered it, not decided anew"
-  );
-  assert.equal(
-    acceptsGeneration(viewers, "viewer-a", 0, longAfter),
-    false,
-    "past the window, a request of the viewing left is refused"
-  );
-});
-
-test("a request that states no generation belongs to the viewer's current one", () => {
-  const viewers = new Viewers();
-  viewers.of({ id: OUTPUT_ID, outputKey: "key" }, "viewer-a");
-  viewers.get("viewer-a").assignments.statedGeneration(3);
-
-  assert.equal(generationOfRequest(viewers, "viewer-a", Number.NaN), 3);
-  assert.equal(generationOfRequest(viewers, "viewer-a", 1), 1, "a stated one is kept as stated");
-  assert.equal(acceptsGeneration(viewers, "nobody", 0), true, "a viewer not known yet takes everything");
-});
-
-test("a response already begun holds its output across a change of viewing, and its release is safe to repeat", async () => {
+test("a response already begun holds its output across a seek, and its release is safe to repeat", async () => {
   const viewers = new Viewers();
   const output = { id: OUTPUT_ID, outputKey: "key-sent" };
   viewers.of({ id: OTHER_ID, outputKey: "key-other" }, "viewer-a");
   const serving = {
     subscribeFileChange: () => ({ changed: new Promise(() => {}), release: () => {} }),
-    seekEpoch: () => 0,
     getFileStream: async () => ({ kind: "file", contentType: "video/mp4", stream: "bytes", isPlaylist: false })
   };
   const viewerRequests = {
@@ -200,7 +118,7 @@ test("a response already begun holds its output across a change of viewing, and 
   );
   assert.equal(sent.body, "bytes", "the fixture must reach sending");
 
-  viewers.get("viewer-a").assignments.statedGeneration(9, Date.now() - 10 * ACCEPT_WINDOW_MS);
+  viewers.get("viewer-a").assignments.forgetGiven();
   assert.equal(viewers.assignmentsHold(output), true, "the response is still going out");
 
   reply.raw.emit("finish");
@@ -216,7 +134,6 @@ test("a response over before it began is released at once", async () => {
   viewers.of({ id: OTHER_ID, outputKey: "key-other" }, "viewer-a");
   const serving = {
     subscribeFileChange: () => ({ changed: new Promise(() => {}), release: () => {} }),
-    seekEpoch: () => 0,
     getFileStream: async () => ({ kind: "file", contentType: "video/mp4", stream: "bytes", isPlaylist: false })
   };
   const viewerRequests = {
@@ -252,17 +169,16 @@ test("the picture's own route records its answer under the height it is named af
   const byId = new Map([[picture.id, picture], [soundtrack.id, soundtrack]]);
   const requests = new ViewerRequests({
     outputs: { get: (id) => byId.get(id) ?? null, variantHeightOf: () => 1080 },
-    generationOfRequest: (consumerId, stated) => generationOfRequest(viewers, consumerId, stated),
     noteGivenOutput: (...args) => noteGivenOutput(viewers, ...args)
   });
 
-  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", 0, "segment-00012.mp4");
-  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", 0, "init.mp4");
-  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", 0, "index.m3u8");
-  requests.noteAnsweredDirectly(OTHER_ID, "viewer-a", 0, "segment-00012.mp4");
+  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", "segment-00012.mp4", "r1");
+  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", "init.mp4", "r1");
+  requests.noteAnsweredDirectly(OUTPUT_ID, "viewer-a", "index.m3u8", "r1");
+  requests.noteAnsweredDirectly(OTHER_ID, "viewer-a", "segment-00012.mp4", "r1");
 
-  assert.equal(givenOutputOf(viewers, "viewer-a", 0, pictureKeyOf(picture.spec), 1080, 12), "key-picture");
-  assert.equal(givenOutputOf(viewers, "viewer-a", 0, pictureKeyOf(picture.spec), 1080, -1), "key-picture", "the init is segment -1");
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(picture.spec), 1080, 12), "key-picture");
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(picture.spec), 1080, -1), "key-picture", "the init is segment -1");
   const held = viewers.get("viewer-a").assignments.heldKeys();
   assert.equal(held.has("key-sound"), false, "a soundtrack is not a height and records nothing");
   assert.deepEqual([...held], ["key-picture"], "and a playlist records nothing either");
@@ -308,7 +224,10 @@ function lifecycleOver({ viewers, outputs }) {
   return { lifecycle, disposed };
 }
 
-test("an output an assignment holds is kept when its last viewer leaves, and by the idle expiry until it lapses", async () => {
+for (const [how, end] of [
+  ["its request is cancelled", (assignments) => assignments.requestCancelled("r1")],
+  ["the viewer of that request seeks", (assignments) => assignments.forgetGiven()]
+]) test(`an output an assignment holds is kept when its last viewer leaves, and by the idle expiry until ${how} (AC 3.2)`, async () => {
   const viewers = new Viewers();
   const output = { id: OUTPUT_ID, outputKey: "key-held" };
   const elsewhere = { id: OTHER_ID, outputKey: "key-elsewhere" };
@@ -316,7 +235,7 @@ test("an output an assignment holds is kept when its last viewer leaves, and by 
   // Viewer B moved to another output a moment ago; a request of theirs made
   // against this one may still be repeated.
   viewers.of(elsewhere, "viewer-b");
-  noteGivenOutput(viewers, "viewer-b", 0, "picture-a", 720, 5, output.outputKey);
+  noteGivenOutput(viewers, "viewer-b", "picture-a", 720, 5, output.outputKey, "r1");
   const { lifecycle, disposed } = lifecycleOver({ viewers, outputs: [output] });
 
   await lifecycle.releaseSessionConsumer(OUTPUT_ID, "viewer-a", "test");
@@ -325,9 +244,9 @@ test("an output an assignment holds is kept when its last viewer leaves, and by 
   await lifecycle.cleanupExpired();
   assert.deepEqual(disposed, [], "the idle expiry asks the same assignments");
 
-  viewers.get("viewer-b").assignments.statedGeneration(1, Date.now() - ACCEPT_WINDOW_MS - 1);
+  end(viewers.get("viewer-b").assignments);
   await lifecycle.cleanupExpired();
-  assert.deepEqual(disposed, [OUTPUT_ID], "once the window of that viewing has passed, it goes");
+  assert.deepEqual(disposed, [OUTPUT_ID], "nothing holds it any more, and it goes");
 });
 
 test("a paused viewer protects its output from idle expiry", async () => {
@@ -365,13 +284,12 @@ test("a response already begun holds its output across a change of choice and th
 
 test("the step route answers what the rule decided: unavailable, lost, or the stored piece", async () => {
   const viewerRequests = {
-    acceptsRequest: () => true,
     holdResponseForKey: () => () => {}
   };
   const route = async (resolved, serving = {}) => {
     const { reply, sent } = recordingReply();
     await handleTranscodeVariantFileGet(
-      requestOf({ sessionId: OUTPUT_ID, height: "720", fileName: "segment-00005.mp4" }, { consumer: "viewer-a", generation: "0" }),
+      requestOf({ sessionId: OUTPUT_ID, height: "720", fileName: "segment-00005.mp4" }, { consumer: "viewer-a" }),
       reply,
       { renditions: { resolveVariantFile: async () => resolved }, serving, viewerRequests }
     );

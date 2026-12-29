@@ -425,7 +425,9 @@ async function startProxy() {
     onStateChanged: () => void stateReporter.changed(),
     onChaptersChanged: (event) => dataChannelHandler?.publishChaptersChanged(event),
     onViewingAdvice: (event) => dataChannelHandler?.publishViewingAdvice(event),
-    onSessionGone: (event) => dataChannelHandler?.publishSessionGone(event)
+    onSessionGone: (event) => dataChannelHandler?.publishSessionGone(event),
+    // Asked by a request of a data channel, so the handler is there; one that came past it has no id to ask about.
+    isRequestOpen: (requestId) => dataChannelHandler?.isRequestOpen(requestId) ?? true
   });
   serverStartupCleanup.track(serverStartup);
   const started = await serverStartup;
@@ -690,8 +692,8 @@ async function startProxy() {
     // Presence, from the one thing that knows it. Late-bound for the same
     // reason as the transport snapshot above: the manager is built inside
     // `startProxyServer`, with this handler already in hand.
-    // Naming a viewer on a connection is also the one place the page is told the advice of each picture it is on
-    // (`viewerNamed`): `present()` is called by routes as well and sends nothing (torrent-tv/meta#539).
+    // Its first message on a connection names a viewer. That is also the one place the page is
+    // told the advice of each picture it is on (`viewerNamed`): `present()` is called by routes as well and sends nothing (torrent-tv/meta#539).
     onViewerPresent: (consumerId) => {
       try {
         const parts = started?.outputParts;
@@ -703,6 +705,7 @@ async function startProxy() {
       }
     },
     onViewerGone: (consumerId, because) => {
+      started?.viewerStores?.viewerHasGone(consumerId);
       void started?.outputParts?.lifecycle?.viewerHasGone?.(consumerId, because)
         ?.catch?.((error) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -712,7 +715,13 @@ async function startProxy() {
     // A viewer's page found the server not listing this proxy: the tunnel
     // client checks it. `tunnelClient` is cleared at shutdown, so a hint that
     // arrives then does nothing.
-    onTunnelUnseen: (tag) => tunnelClient?.verify(tag)
+    onTunnelUnseen: (tag) => tunnelClient?.verify(tag),
+    onStoreEvent: (connection, event) => started?.viewerStores?.receive(connection, event),
+    onStoreClosed: (connection) => started?.viewerStores?.disconnected(connection),
+    onRequestCancelled: (viewerId, requestId) =>
+      started?.outputParts?.viewers?.get(viewerId)?.assignments.requestCancelled(requestId),
+    onLinkSample: (viewerId, sample) => started?.viewerIntents?.linkSample(viewerId, sample),
+    closeConnection: (sessionId) => webRtcManager?.closeSession(sessionId)
   });
 
   webRtcManager = createWebRtcManager({

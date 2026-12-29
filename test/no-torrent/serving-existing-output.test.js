@@ -9,6 +9,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
@@ -80,9 +81,15 @@ function request(over) {
   };
 }
 
+/** A start of a viewer whose seek in this file was adopted. */
+function start(manager, body) {
+  adoptSeek(manager, body.consumerId, { id: SEEK_A, sourceKey: TORRENT });
+  return manager.viewerRequests.createOrGetSession(body);
+}
+
 test("the automatic choice is served by a better output whose piece at the viewer's position is made", async (t) => {
   const { manager, made } = hostWithA1080pOutput(t);
-  const answered = await manager.viewerRequests.createOrGetSession(
+  const answered = await start(manager,
     request({ consumerId: "auto-viewer", targetWidth: 1280, targetHeight: 720 })
   );
   assert.equal(answered, made);
@@ -92,7 +99,7 @@ test("a size picked by hand is not served by another size", async (t) => {
   const { manager, made } = hostWithA1080pOutput(t);
   let answered = null;
   try {
-    answered = await manager.viewerRequests.createOrGetSession(
+    answered = await start(manager,
       request({ consumerId: "picker", targetWidth: 1280, targetHeight: 720, exactSize: true })
     );
   } catch {

@@ -27,6 +27,10 @@ constrained-CRF). Do NOT touch hardware descriptors in this change.
 
 ## (b) Net report intake
 
+Amended for torrent-tv/meta#574: there is no such route. The page states `bufferedAheadSec` in the `report` of its store and
+the speed of the link in `link.sample` (`docs/browser-proxy-contract.md`). This section and "Net report intake" of
+`tasks.md` describe the form at the time of this change.
+
 Route: `POST /api/transcode-sessions/:id/net-report` (data-channel path, so
 add the prefix to the allowlist regex in `transport/data-channel-handler.js` if not
 covered by the existing `/api/` rule — verify). Body:

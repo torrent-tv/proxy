@@ -14,6 +14,7 @@ import test from "node:test";
 
 import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
 import { waitingViewerScene } from "./support/forecast-state-scene.js";
+import { adoptSeek, SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const NOT_WAITING = Object.freeze({ version: 1, ready: false, delaySeconds: null, bufferedSeconds: null, reserveSeconds: null,
   neededSeconds: null, reason: "viewer-not-waiting", preparedSegments: null, bufferedAtStartSeconds: null, subtitles: null });
@@ -52,7 +53,7 @@ async function viewerIn(t, phase) {
   const waiting = await scene.ask();
   assert.equal(typeof waiting.playbackReadiness.snapshotAtProxyMs, "number", "the waiting viewer was computed");
   scene.advance(1_000);
-  assert.equal(await scene.netReport(PHASES[phase]), 204);
+  await scene.pageReports(PHASES[phase]);
   return { scene, calls, waiting };
 }
 
@@ -115,32 +116,53 @@ test("a viewer that has not yet stated its phase is computed", async t => {
 // AC-13: a seek and a stall
 // ---------------------------------------------------------------------------------------------------------------
 
-test("a seek puts the viewer back in the waiting phase: computed after the generation rises, outside waiting again after the new generation's playing", async t => {
+test("a seek puts the viewer back in the waiting phase: computed after the seek is adopted, outside waiting again after a playing report that names it", async t => {
     const { scene, calls } = await viewerIn(t, "playing");
     const before = snapshot(scene, calls);
-    assert.equal((await scene.ask()).playbackReadiness.reason, "viewer-not-waiting", "playing in generation 0");
+    assert.equal((await scene.ask()).playbackReadiness.reason, "viewer-not-waiting", "playing at the first seek");
     assert.equal(snapshot(scene, calls).forecasts, before.forecasts);
-    scene.viewer.assignments.statedGeneration(1, Date.now());
+    withSeek(scene.viewer, SEEK_B);
     scene.advance(500);
     const seeking = await scene.ask();
-    assert.equal(scene.forecasts.length, before.forecasts + 1, "the forecast is called: no report of generation 1 yet");
+    assert.equal(scene.forecasts.length, before.forecasts + 1, "the forecast is called: no report names the new seek yet");
     assert.notEqual(seeking.playbackReadiness.reason, "viewer-not-waiting");
-    assert.equal(await scene.netReport({ generation: 1, waiting: true, playing: false }), 204);
+    await scene.pageReports({ seekId: SEEK_B, waiting: true, playing: false });
     scene.advance(500);
     await scene.ask();
-    assert.equal(scene.forecasts.length, before.forecasts + 2, "a request after the first report of generation 1 (waiting) is computed");
-    assert.equal(await scene.netReport({ generation: 1, waiting: false, playing: true }), 204);
+    assert.equal(scene.forecasts.length, before.forecasts + 2, "a request after the first report that names the new seek (waiting) is computed");
+    await scene.pageReports({ seekId: SEEK_B, waiting: false, playing: true });
     scene.advance(500);
     const playing = await scene.ask();
-    assert.equal(scene.forecasts.length, before.forecasts + 2, "a request after playing of generation 1 is not computed");
+    assert.equal(scene.forecasts.length, before.forecasts + 2, "a request after playing at the new seek is not computed");
     assert.equal(playing.playbackReadiness.reason, "viewer-not-waiting");
   });
+
+test("a film opened paused gets its forecast before its first report, and none after a report that says the pause (AC 3.2)", async t => {
+  const scene = waitingViewerScene(t);
+  const { manager, session } = scene;
+  manager.admission.admitsWatching = () => ({ admitted: true, reason: "", speedX: 1 });
+  manager.opening.open = async ({ claim }) => {
+    claim(session);
+    return { output: session, existed: true, audio: { trackIndex: 0, transcode: false }, verdict: null };
+  };
+  const file = { sourceKey: session.file.sourceKey, fileIndex: session.file.fileIndex };
+  adoptSeek(manager, "paused-viewer", { id: SEEK_A, ...file, paused: true });
+  await manager.viewerRequests.createOrGetSession({ ...file, consumerId: "paused-viewer" });
+  const viewer = manager.viewers.get("paused-viewer");
+  assert.deepEqual([viewer.playing, viewer.waiting], [false, false]);
+  const read = scene.gate.calls.length;
+  const opened = await scene.ask("paused-viewer");
+  assert.notEqual(opened.playbackReadiness.reason, "viewer-not-waiting");
+  assert.ok(scene.gate.calls.length > read, "the source is read for it");
+  viewer.report({ seekId: SEEK_A, positionSeconds: 0, bufferedAheadSec: 5, ...PHASES.paused });
+  assert.equal((await scene.ask("paused-viewer")).playbackReadiness.reason, "viewer-not-waiting");
+});
 
 test("a stall during playback: the forecast is called again and the answer carries the forecast's own fields", async t => {
   const { scene, calls } = await viewerIn(t, "playing");
   const before = snapshot(scene, calls);
   scene.advance(500);
-  assert.equal(await scene.netReport({ playing: false, waiting: true }), 204);
+  await scene.pageReports({ playing: false, waiting: true });
   const stalled = await scene.ask();
   assert.equal(scene.forecasts.length, before.forecasts + 1, "the forecast is called");
   assert.equal(typeof stalled.playbackReadiness.snapshotAtProxyMs, "number");
@@ -154,7 +176,7 @@ test("the report that precedes the request has not arrived: a stalled viewer's r
     scene.advance(500);
     const early = await scene.ask();
     assert.equal(early.playbackReadiness.reason, "viewer-not-waiting", "the last report says playing");
-    assert.equal(await scene.netReport({ playing: false, waiting: true }), 204);
+    await scene.pageReports({ playing: false, waiting: true });
     await scene.ask();
     assert.equal(scene.forecasts.length, before.forecasts + 1, "after the report the request is computed");
   });
@@ -178,19 +200,19 @@ for (const phase of ["playing", "paused"]) {
       assert.ok(lastWait && lastWait[1] !== null, "while waiting the viewer's wait names the encoder it waits for");
       const waitsBefore = calls.waits.length;
       scene.advance(1_000);
-      assert.equal(await scene.netReport(PHASES[phase]), 204);
+      await scene.pageReports(PHASES[phase]);
       const cleared = calls.waits.slice(waitsBefore).filter(([viewer, said]) => viewer === "viewer" && said === null);
       assert.equal(cleared.length, 1, `noteViewerWaiting("viewer", null) was said ${cleared.length} times at the transition`);
       assert.equal(scene.manager.playbackStorageDemand.bytes(), demand, "the storage demand is unchanged");
       // The kept result of the wait is gone: when the viewer waits again with every mark as it was, the request computes.
       const forecastsBefore = scene.forecasts.length;
-      assert.equal(await scene.netReport({ playing: false, waiting: true }), 204);
+      await scene.pageReports({ playing: false, waiting: true });
       const again = await scene.ask();
       assert.equal(scene.forecasts.length, forecastsBefore + 1, "the kept result was dropped when the viewer left the waiting phase");
       assert.equal(again.playbackReadiness.stored, undefined);
       const clearingsDuring = async fields => {
         const before = calls.waits.length;
-        assert.equal(await scene.netReport(fields), 204);
+        await scene.pageReports(fields);
         return calls.waits.slice(before).filter(([, said]) => said === null).length;
       };
       assert.equal(await clearingsDuring(PHASES[phase]), 1, "the second transition out of waiting clears once");
@@ -218,10 +240,10 @@ test("a stall after playback notes the wait again and a new waiting phase may no
   const calls = watch(scene);
   await scene.ask();
   scene.advance(1_000);
-  assert.equal(await scene.netReport(PHASES.playing), 204);
+  await scene.pageReports(PHASES.playing);
   const waitsBefore = calls.waits.length;
   scene.advance(1_000);
-  assert.equal(await scene.netReport({ playing: false, waiting: true }), 204);
+  await scene.pageReports({ playing: false, waiting: true });
   assert.equal(calls.waits.length, waitsBefore, "entering the waiting phase clears nothing");
   const stalled = await scene.ask();
   assert.equal(typeof stalled.playbackReadiness.snapshotAtProxyMs, "number", "the stall is computed");

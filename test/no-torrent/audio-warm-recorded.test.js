@@ -40,7 +40,6 @@ test("an accepted soundtrack waits for its produced bytes before confirming read
       }
     },
     serving: {
-      seekEpoch: () => 0,
       subscribeFileChange: () => ({ changed: new Promise(resolve => { changed = resolve; }), release() {} }),
       getFileStream: async () => ready ? { kind: "file", stream: { destroy: () => { closed = true; } } } : { kind: "warming-up" }
     }

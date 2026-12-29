@@ -30,10 +30,10 @@
  * present was a request for a segment — which needs the `init.mp4` that the
  * stopped encoder was going to make.
  *
- * So: **position is known from the moment a viewer arrives** — it is in the
- * request that created the output, as a time on the source, and it is either
- * zero or what the address bar carried. And **presence is a fact of the
- * connection**, not of the last file asked for.
+ * So: **position is known from the moment a viewer opens a file** — it is in the
+ * seek their page states, as a time on the source, and it is either zero or
+ * what the address bar carried. And **presence is a fact of the connection**,
+ * not of the last file asked for.
  *
  * **Nothing here knows about ffmpeg, the disk or the torrent.** A viewer states
  * what they want and where they are; what to make of that is the orchestrator's
@@ -55,29 +55,19 @@ function fragmentEventAges(value) {
     Number.isFinite(value?.[name]) && value[name] >= 0 ? value[name] : null]));
 }
 
-function browserCaptureOf(report, sessionId) {
-  const clockEpoch = report.captureClockEpoch;
-  const startedAt = report.captureStartedAtBrowser;
-  const completedAt = report.captureCompletedAtBrowser;
-  const valid = typeof report.captureEpoch === "string" && report.captureEpoch.length > 0 &&
-    Number.isFinite(report.captureEpochStartedAtBrowser) && Number.isFinite(report.captureRevision) &&
-    Number.isSafeInteger(report.captureRevision) && report.captureRevision > 0 &&
-    Number.isFinite(clockEpoch) && Number.isFinite(startedAt) && Number.isFinite(completedAt) &&
-    report.captureEpochStartedAtBrowser >= clockEpoch && startedAt >= report.captureEpochStartedAtBrowser &&
-    completedAt >= startedAt &&
-    Number.isSafeInteger(report.generation) && report.generation >= 0;
+/** The page's reading of its buffer that a report carries: when on the page's clock, of which output and which seek. */
+function browserCaptureOf({ captureClockEpoch: clockEpoch, captureStartedAtBrowser: startedAt,
+  captureCompletedAtBrowser: completedAt, sessionId, seekId }) {
+  const valid = Number.isFinite(clockEpoch) && Number.isFinite(startedAt) && Number.isFinite(completedAt) &&
+    startedAt >= clockEpoch && completedAt >= startedAt && typeof seekId === "string" && seekId.length > 0;
   return {
     owner: "browser",
     clock: "performance",
-    clockEpoch: Number.isFinite(clockEpoch) ? clockEpoch : null,
-    startedAt: Number.isFinite(startedAt) ? startedAt : null,
-    completedAt: Number.isFinite(completedAt) ? completedAt : null,
-    actionId: typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null,
-    generation: Number.isSafeInteger(report.generation) ? report.generation : null,
-    revision: Number.isSafeInteger(report.captureRevision) ? report.captureRevision : null,
-    epoch: typeof report.captureEpoch === "string" ? report.captureEpoch : null,
-    epochStartedAt: Number.isFinite(report.captureEpochStartedAtBrowser)
-      ? report.captureEpochStartedAtBrowser : null,
+    clockEpoch: clockEpoch ?? null,
+    startedAt: startedAt ?? null,
+    completedAt: completedAt ?? null,
+    actionId: sessionId ?? null,
+    seekId: seekId ?? null,
     validity: valid ? "valid" : "unknown",
     unknownReason: valid ? null : "missing-or-invalid-browser-capture"
   };
@@ -88,20 +78,21 @@ function browserCaptureOf(report, sessionId) {
  * when it ends, so a field reading joins the page's release of a request to the
  * proxy's own lines for the same path (torrent-tv/meta#259). The ids are
  * validated printable text ({@link requestDemandSnapshot}). The first used report
- * of an epoch says its `closed` records too: the requests that opened and ended
+ * of a page says its `closed` records too: the requests that opened and ended
  * before it (the session create, the playlists, the first link probes) are in no
  * other line.
  *
  * @param {import("../../utils/logger.js").ProxyLogger | undefined} logger
  * @param {string} sessionId
  * @param {string} consumerId
- * @param {{ epoch: string, open: Set<string>, closed: Set<string> } | null} before - The ids the
- *   last used report said, with its epoch; null when there is none.
- * @param {{ epoch: string, open: object[], closed: object[] }} current
- * @returns {{ epoch: string, open: Set<string>, closed: Set<string> }} What is said now: the next report's `before`.
+ * @param {{ page: string, open: Set<string>, closed: Set<string> } | null} before - The ids the
+ *   last used report said, with its page; null when there is none.
+ * @param {string} page - Which list of requests the ids are of: a page that begins one anew counts them from the start.
+ * @param {{ open: object[], closed: object[] }} current
+ * @returns {{ page: string, open: Set<string>, closed: Set<string> }} What is said now: the next report's `before`.
  */
-function sayRequestDemandEdges(logger, sessionId, consumerId, before, current) {
-  const earlier = before?.epoch === current.epoch ? before : null;
+function sayRequestDemandEdges(logger, sessionId, consumerId, before, page, current) {
+  const earlier = before?.page === page ? before : null;
   const wasOpen = earlier?.open ?? new Set();
   const wasClosed = earlier?.closed ?? new Set();
   const prefix = `request demand ${sessionId} consumer=${consumerId}:`;
@@ -111,7 +102,7 @@ function sayRequestDemandEdges(logger, sessionId, consumerId, before, current) {
   for (const { id, outcome, receivedBytes, closedAgeMs } of current.closed) {
     if (!wasClosed.has(id)) logger?.info(`${prefix} closed ${id} outcome=${outcome} bytes=${receivedBytes} closedAgeMs=${closedAgeMs}`);
   }
-  return { epoch: current.epoch, open: new Set(current.open.map(({ id }) => id)),
+  return { page, open: new Set(current.open.map(({ id }) => id)),
     closed: new Set(current.closed.map(({ id }) => id)) };
 }
 
@@ -194,43 +185,44 @@ function fragmentServiceSnapshot(value) {
   return snapshot;
 }
 
-function appendServiceIsMonotonic(next, previous) {
-  return APPEND_TRACKS.every(track => APPEND_KINDS.every(kind =>
-    next[track][kind].bytes >= previous[track][kind].bytes &&
-    next[track][kind].elapsedMs >= previous[track][kind].elapsedMs &&
-    next[track][kind].operations >= previous[track][kind].operations));
+/** Whether no total of a service is smaller than it was. */
+function serviceIsMonotonic(next, previous) {
+  return APPEND_TRACKS.every(track => APPEND_KINDS.every(kind => ["bytes", "elapsedMs", "operations"].every(total =>
+    next[track][kind][total] >= previous[track][kind][total])));
 }
 
-function fragmentServiceIsMonotonic(next, previous) {
-  return APPEND_TRACKS.every(track => APPEND_KINDS.every(kind =>
-    next[track][kind].bytes >= previous[track][kind].bytes &&
-    next[track][kind].elapsedMs >= previous[track][kind].elapsedMs &&
-    next[track][kind].operations >= previous[track][kind].operations));
+/** What is known of a link that no sample has measured. */
+const UNMEASURED_LINK = Object.freeze({
+  linkMbps: null, linkMeasuredAt: null, linkSampleMbps: null, linkSampleAt: null, linkSampleMeasuredAt: null,
+  linkCapture: Object.freeze({ owner: "browser", clock: "performance", clockEpoch: null, startedAt: null, completedAt: null,
+    validity: "unknown", unknownReason: "missing-link-sample-capture" })
+});
+
+/** The fields of a reading that the samples of the link write; a report leaves them. */
+function linkOf(reading) {
+  const { linkMbps, linkMeasuredAt, linkSampleMbps, linkSampleAt, linkSampleMeasuredAt, linkCapture } = reading ?? UNMEASURED_LINK;
+  return { linkMbps, linkMeasuredAt, linkSampleMbps, linkSampleAt, linkSampleMeasuredAt, linkCapture };
 }
 
-/**
- * How long a generation this viewer has left behind goes on accepting NEW
- * requests.
- *
- * A CHOSEN NUMBER, and it is named here rather than buried so that it reads as
- * one. It cannot be derived today: it should come from the player's own retry
- * policy, and this product overrides that policy on its own page while the
- * native path in Safari has none at all that can be read. Until the retries a
- * real player actually makes are measured, the value is given and the checks
- * are written against what is given.
- *
- * What it protects: a request made just before a seek, still in flight when the
- * seek lands, is answered by the output it was made against instead of being
- * decided again against a position the viewer has already left.
- */
-export const ACCEPT_WINDOW_MS = 30_000;
+/** The ranges of film a report says the browser holds, by track. */
+function heldRangesOf(bufferedRanges) {
+  if (!bufferedRanges) return null;
+  return Object.fromEntries(["video", "audio", "media"].filter(track => bufferedRanges[track]).map(track =>
+    [track, bufferedRanges[track].filter(({ start, end }) => end > start).map(({ start, end }) => ({ start, end }))]));
+}
+
+/** The seconds the player added to the times of each buffer, as far as it says them. */
+function offsetsOf(bufferedRanges) {
+  return Object.fromEntries(APPEND_TRACKS.map(track => [track, bufferedRanges?.timestampOffsets?.[track]])
+    .filter(([, seconds]) => Number.isFinite(seconds)));
+}
 
 export class Viewer {
   /** Where the viewer writes what it sees of the page's requests; passed in, as this layer imports nothing above itself. */
   #logger;
 
   /**
-   * The ids the last used report's request demand said and its epoch, apart from the stored report: clearing
+   * The ids the last used report's request demand said and their page, apart from the stored report: clearing
    * that report (a report with none, or a dropped one) does not make the next one say its records again.
    */
   #demandSaid = null;
@@ -238,7 +230,7 @@ export class Viewer {
   /** The media transfers on their link, kept from every report (torrent-tv/meta#263). */
   #linkTransfers = new LinkTransfers();
 
-  /** Why the last report's request demand was not used (`invalid`, `epoch-mismatch`), or null; for the edge line. */
+  /** Why the last report's request demand was not used (`invalid`), or null; for the edge line. */
   #droppedReason = null;
 
   /** Told when a report takes this viewer out of the waiting phase; passed in, as this layer imports nothing above itself. */
@@ -248,21 +240,22 @@ export class Viewer {
   #progressAnswerBytes = null;
 
   /**
-   * The last superseded progress refusal said of this viewer, as `<output id>/<stated>/<held>`; null before one. Kept on
-   * the record so it goes with the viewer (torrent-tv/meta#247, AC-30).
-   */
-  #refusalSaid = null;
-
-  /**
    * The segments this viewer's player waits for: each request held for them, the request object itself being the
-   * name. Kept from the start of the hold to the end of the request, and dropped by a seek, after which the request is
-   * judged again and kept again if it still stands (torrent-tv/meta#261).
-   * @type {Map<object, { outputId: string, segment: number, generation: number }>}
+   * name. Kept from the start of the hold to the end of the request, and dropped by a move to another place
+   * (torrent-tv/meta#261).
+   * @type {Map<object, { outputId: string, segment: number, seekId: string | null }>}
    */
   #waits = new Map();
 
   /** The held requests this viewer has been counted from, so each is said once. @type {WeakSet<object>} */
   #countedFrom = new WeakSet();
+
+  /**
+   * The adopted seek, with the key of the source they were on when it was written.
+   *
+   * @type {{ seek: { id: string, answeredAt: number }, sourceKey: string | null } | null}
+   */
+  #seek = null;
 
   /**
    * @param {string} id - The consumer id the browser sends with every request
@@ -316,11 +309,9 @@ export class Viewer {
     /**
      * Where their picture stood when they last said so, and when they said it.
      *
-     * ONE FACT WITH ONE WRITER: the viewer. It is set when they arrive — from
-     * the position their own create request named — and moved only by what they
-     * state afterwards, a seek or a report carrying their playhead. Never null
-     * for a viewer this process has met, because a viewer arrives by asking for
-     * a position.
+     * ONE FACT WITH ONE WRITER: the viewer. It is moved only by what their page
+     * states: a seek, or a report carrying their playhead. Null until the first
+     * of them, or until an output is opened for them.
      *
      * A REQUEST FOR A SEGMENT IS NOT A POSITION and never writes here. It says
      * how far their buffer has reached, which is a different quantity and one
@@ -414,7 +405,7 @@ export class Viewer {
      *
      * @type {Assignments}
      */
-    this.assignments = new Assignments({ acceptWindowMs: ACCEPT_WINDOW_MS });
+    this.assignments = new Assignments({ viewerId: id, logger });
     /**
      * On what the output this viewer was last given was judged: the verdict of
      * their own link against its whole load, and the figures. `estimated to
@@ -467,9 +458,9 @@ export class Viewer {
     // the instant they arrive, without the position ever being invented.
     this.playing = false;
     this.waiting = true;
-    // The viewing the report that last stated `playing` and `waiting` was made in. A viewer that has stated them
-    // in no viewing, or only in an earlier one, is taken as waiting (`forecastNeeded`).
-    this.phaseGeneration = null;
+    // The seek named by the report that last stated `playing` and `waiting`. A viewer that has stated them after no
+    // seek, or only after an earlier one, is taken as waiting (`forecastNeeded`).
+    this.phaseSeekId = null;
     /** When explicit paused state began; waiting for media is not a pause. */
     this.pausedAt = null;
     // Whether the page carrying this viewer is ON SCREEN, and whether the
@@ -514,6 +505,24 @@ export class Viewer {
   }
 
   /**
+   * The seek of theirs the proxy adopted last: its id, which the page made and
+   * which is compared for equality only, and when it was adopted, wall clock
+   * ms. A stream the page stopped for that seek is released by its answer
+   * (torrent-tv/meta#239). A seek is of the source it was made in: it reads as
+   * null while they are on another one, and counts again when they are back.
+   * Null until their page has stated one.
+   *
+   * @type {{ id: string, answeredAt: number } | null}
+   */
+  get seek() {
+    return this.#seek && this.#seek.sourceKey === (this.source?.sourceKey ?? null) ? this.#seek.seek : null;
+  }
+
+  set seek(seek) {
+    this.#seek = seek ? { seek, sourceKey: this.source?.sourceKey ?? null } : null;
+  }
+
+  /**
    * Where they are, in SECONDS of film, and nothing else.
    *
    * A segment number cannot live here: the picture and the soundtrack of one
@@ -530,8 +539,8 @@ export class Viewer {
       return;
     }
     this.#place(seconds, now);
-    // What was waited for was waited for at the place they left: each request
-    // still held is judged again against the new one.
+    // What was waited for was waited for at the place they left: a request
+    // still held from there says nothing of the new one.
     this.#waits.clear();
     if (this.pausedAt !== null) this.pausedAt = now;
     // The buffer's history belongs to the place they left.
@@ -593,258 +602,72 @@ export class Viewer {
   /**
    * Everything a viewer says about itself, in one statement.
    *
-   * The page sends four things together — how fast its link measured, how much
-   * film it holds, where the picture is, and whether the picture is moving —
-   * and all four are facts about this viewer. Taking them apart and assigning
-   * them one by one somewhere else is how they came to be spread over five
-   * places, two of them on a session shared with other people.
+   * It replaces the one before it whole: a field this one does not have is unknown, not what it was. What the samples of
+   * the link have measured is not of a report and stays ({@link Viewer#linkSample}). The caller hands on only a report
+   * of the adopted seek; the fact `report` of the message contract says what it holds.
    *
    * @param {object} report
-   * @param {number} [report.linkMbps] - What their link last measured. Absent
-   *   until something measurable has crossed it, and then the rest of the
-   *   report still stands: this is a statement about a viewer, not about a link.
-   * @param {number} [report.linkSampleAgeMs] - How old the newest raw link
-   *   sample was when this report was made.
-   * @param {string} [report.appendSessionId] - Which output the page measured appends for.
-   * @param {string} [report.appendEpoch] - Counter identity; a new page reporter starts a new epoch.
-   * @param {number} [report.appendEpochStartedAt] - Browser epoch start clock used to reject delayed reports from an older reporter.
-   * @param {object} [report.appendService] - Cumulative append totals and recent per-operation byte/time samples.
-   * @param {object} [report.fragmentService] - Cumulative fragment parse totals and recent per-fragment samples.
+   * @param {string} report.seekId - The page's last seek when it made the report.
+   * @param {number} report.positionSeconds
+   * @param {boolean} report.playing - Whether the picture is advancing.
+   * @param {boolean} report.waiting - Whether this viewer is blocked on material we owe them.
+   * @param {string} [report.sessionId] - The output the page plays; absent for a file played without one.
+   * @param {boolean} [report.onScreen] - Whether the page is visible, or the picture is in picture-in-picture. Absent
+   *   means on screen.
+   * @param {boolean} [report.inPictureInPicture] - Whether the picture has been pulled out of the page, which is
+   *   watching it with the tab hidden.
+   * @param {number} [report.bufferedAheadSec]
+   * @param {number} [report.bufferLimitSeconds] - The largest forward buffer this browser accepted for the current player.
+   * @param {object} [report.bufferedRanges] - By track, with the offsets the player gave the tracks (`timestampOffsets`).
+   * @param {number} [report.captureClockEpoch] - With the two times after it, when the page read its buffer. The buffer,
+   *   its limit and the requests count only with them.
+   * @param {number} [report.captureStartedAtBrowser]
+   * @param {number} [report.captureCompletedAtBrowser]
+   * @param {string} [report.appendEpoch] - Names the counters of the two services: another one starts them again.
+   * @param {number} [report.appendSnapshotAt]
+   * @param {object} [report.appendService] - Append totals and recent samples of bytes and time.
+   * @param {object} [report.fragmentService] - Fragment parse totals and recent samples.
    * @param {object} [report.requestDemand] - The page's open and recently closed requests and the state of its
-   *   streams ({@link requestDemandSnapshot}); kept like the buffered ranges, with the capture it came in.
-   * @param {number} report.bufferedAheadSec
-   * @param {number} [report.bufferLimitSeconds] - The largest forward buffer
-   *   this browser accepted for the current player.
-   * @param {number | null} [report.positionSeconds] - Null from a page that
-   *   does not say; then the position stands as it was.
-   * @param {boolean} [report.playing] - Whether the picture is advancing.
-   *   Absent means it was not stated, and nothing may be assumed about somebody
-   *   else's machine: the rate is then zero.
-   * @param {boolean} [report.waiting] - Whether this viewer is blocked on
-   *   material we owe them. Absent from a page one release behind; then it is
-   *   derived from the two facts that page does state.
-   * @param {boolean} [report.onScreen] - Whether the page is visible, or the
-   *   picture is in picture-in-picture. Absent means on screen.
-   * @param {boolean} [report.inPictureInPicture] - Whether the picture has been
-   *   pulled out of the page, which is watching it with the tab hidden.
-   * @param {number} [report.generation] - Which of this viewer's viewings the
-   *   page made the report in (`Assignments`). Absent from a page one release
-   *   behind; then the report is taken as current.
+   *   streams ({@link requestDemandSnapshot}).
    * @param {number} [now]
+   * @param {number | null} [receivedAt] - When the report arrived, wall clock ms; null when that says nothing of its age.
    */
-  report(
-    {
-      linkMbps,
-      linkSampleMbps = null,
-      linkSampleAt = null,
-      linkSampleAgeMs = null,
-      appendSessionId = null,
-      appendEpoch = null,
-      appendEpochStartedAt = null,
-      appendSnapshotAt = null,
-      captureClockEpoch = null,
-      captureEpoch = null,
-      captureEpochStartedAtBrowser = null,
-      captureRevision = null,
-      captureStartedAtBrowser = null,
-      captureCompletedAtBrowser = null,
-      linkSampleStartedAtBrowser = null,
-      linkSampleCompletedAtBrowser = null,
-      linkSampleActionId = null,
-      linkSampleGeneration = null,
-      linkSampleClockEpoch = null,
-      linkSampleRevision = null,
-      appendService: appendServiceReading = null,
-      fragmentService: fragmentServiceReading = null,
-      requestDemand: requestDemandReading = null,
-      bufferedAheadSec,
-      bufferedRanges,
-      timestampOffsets,
-      bufferLimitSeconds,
-      positionSeconds = null,
-      playing,
-      waiting,
-      onScreen,
-      inPictureInPicture,
-      qualityMode,
-      visiblePicture,
-      generation
-    },
-    now = Date.now()
-  ) {
-    this.noteVisiblePicture(visiblePicture);
-    // A REPORT MADE BEFORE THE VIEWER'S LAST SEEK says where they were, not
-    // where they are: sent just before the seek and answered after it, it
-    // would place them back in the viewing they left, and the deadlines worked
-    // out from their position would follow it (torrent-tv/meta#178 review).
-    // What it measured of the link is still a measurement of the link.
-    const stale = this.isOfAnEarlierViewing(generation);
-    // Whether the size on their screen was picked by hand or is the automatic
-    // choice. Kept only when stated: a page one release behind says nothing,
-    // and is taken as picking, which is what every page was before.
-    if (qualityMode === "auto" || qualityMode === "manual") {
-      this.qualityMode = qualityMode;
-    }
-    const held = Number.isFinite(bufferedAheadSec) && bufferedAheadSec > 0 ? bufferedAheadSec : 0;
-    // A LINK FIGURE IS ONE FIELD OF THIS REPORT AND NOT ITS TICKET. A page that
-    // has transferred nothing measurable has nothing to say about its link and
-    // everything to say about its viewer, and that is the cold open exactly —
-    // the moment the position matters most. Held as a precondition, in three
-    // places at once, it silenced every statement of the session of 2026-09-14.
-    const hasLinkMeasurement = Number.isFinite(linkMbps) && linkMbps > 0;
-    const lastLinkMbps = hasLinkMeasurement ? linkMbps : this.netReport?.linkMbps ?? null;
-    const linkMeasuredAt = hasLinkMeasurement ? now : this.netReport?.linkMeasuredAt ?? null;
-    const sampleMbps = Number(linkSampleMbps);
-    const sampleAt = Number(linkSampleAt);
-    const previous = this.netReport;
-    const browserCapture = browserCaptureOf({ captureClockEpoch, captureEpoch, captureEpochStartedAtBrowser,
-      captureRevision, captureStartedAtBrowser, captureCompletedAtBrowser, generation }, appendSessionId);
-    const previousCapture = previous?.bufferCapture ?? null;
-    const captureOrderKnown = browserCapture.clockEpoch !== null && browserCapture.epoch !== null &&
-      browserCapture.epochStartedAt !== null && browserCapture.revision !== null && browserCapture.revision > 0;
-    const sameCaptureClock = captureOrderKnown && browserCapture.clockEpoch === previousCapture?.clockEpoch;
-    const sameCaptureEpoch = sameCaptureClock && browserCapture.epoch === previousCapture?.epoch;
-    const newerCapture = captureOrderKnown && (!previousCapture || !previousCapture.clockEpoch ||
-      !sameCaptureClock && browserCapture.epochStartedAt > (previousCapture.epochStartedAt ?? 0) ||
-      sameCaptureClock && (sameCaptureEpoch && browserCapture.revision > previousCapture.revision ||
-        !sameCaptureEpoch && browserCapture.epochStartedAt > (previousCapture.epochStartedAt ?? 0)));
-    const staleCapture = captureOrderKnown && previousCapture && !newerCapture;
-    const incomingAppendService = typeof appendEpoch === "string" && appendEpoch.length > 0
-      ? appendServiceSnapshot(appendServiceReading) : null;
-    const incomingFragmentService = typeof appendEpoch === "string" && appendEpoch.length > 0
-      ? fragmentServiceSnapshot(fragmentServiceReading) : null;
-    const sameAppendEpoch = appendSessionId === previous?.appendSessionId && appendEpoch === previous?.appendEpoch;
-    const validAppendEpochTime = Number.isFinite(appendEpochStartedAt) && appendEpochStartedAt > 0;
-    const validAppendSnapshotTime = Number.isFinite(appendSnapshotAt) && appendSnapshotAt >= appendEpochStartedAt;
-    const useBrowserService = !stale && typeof appendSessionId === "string" && appendSessionId.length > 0 &&
-      incomingAppendService && incomingFragmentService &&
-      validAppendEpochTime && validAppendSnapshotTime && (sameAppendEpoch
-        ? appendEpochStartedAt === previous?.appendEpochStartedAt && appendSnapshotAt > (previous?.appendSnapshotAt ?? 0) &&
-          (!previous?.appendService || appendServiceIsMonotonic(incomingAppendService, previous.appendService)) &&
-          (!previous?.fragmentService || fragmentServiceIsMonotonic(incomingFragmentService, previous.fragmentService))
-        : appendEpochStartedAt > (previous?.appendEpochStartedAt ?? 0));
-    const preserveBrowserService = sameAppendEpoch && incomingAppendService && incomingFragmentService;
-    const hasPlaybackSample = Number.isFinite(sampleMbps) && sampleMbps > 0 &&
-      Number.isFinite(sampleAt) && sampleAt > 0 && Number.isFinite(captureClockEpoch) &&
-      Number.isFinite(linkSampleClockEpoch) && linkSampleClockEpoch === captureClockEpoch &&
-      Number.isSafeInteger(linkSampleRevision) && linkSampleRevision > 0 &&
-      Number.isFinite(linkSampleStartedAtBrowser) && Number.isFinite(linkSampleCompletedAtBrowser) &&
-      linkSampleStartedAtBrowser >= captureClockEpoch && linkSampleCompletedAtBrowser === sampleAt &&
-      linkSampleStartedAtBrowser <= linkSampleCompletedAtBrowser &&
-      Number.isFinite(captureCompletedAtBrowser) && sampleAt <= captureCompletedAtBrowser &&
-      Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0;
-    const oldLinkEpoch = this.netReport?.linkCapture?.epoch !== String(linkSampleClockEpoch) &&
-      Number.isFinite(this.netReport?.linkCapture?.epochStartedAt) &&
-      Number.isFinite(linkSampleClockEpoch) &&
-      linkSampleClockEpoch <= this.netReport.linkCapture.epochStartedAt;
-    const newerPlaybackSample = hasPlaybackSample && !oldLinkEpoch &&
-      (linkSampleClockEpoch !== this.netReport?.linkCapture?.clockEpoch ||
-        linkSampleRevision > (this.netReport?.linkCapture?.revision ?? 0));
-    const linkClockEpochChanged = Number.isFinite(captureClockEpoch) &&
-      Number.isFinite(this.netReport?.linkCapture?.clockEpoch) &&
-      captureClockEpoch !== this.netReport.linkCapture.clockEpoch;
-    const newerInvalidPlaybackSample = !stale && newerCapture && !hasPlaybackSample &&
-      (Number.isSafeInteger(linkSampleRevision) || linkSampleAt !== null && linkSampleAt !== undefined ||
-        linkClockEpochChanged);
-    const preserveCapture = stale || staleCapture;
-    const linkCapture = newerPlaybackSample ? {
-      owner: "browser", clock: "performance", clockEpoch: linkSampleClockEpoch,
-      startedAt: linkSampleStartedAtBrowser, completedAt: linkSampleCompletedAtBrowser,
-      actionId: typeof linkSampleActionId === "string" ? linkSampleActionId : null,
-      generation: Number.isSafeInteger(linkSampleGeneration) ? linkSampleGeneration : null,
-      epoch: String(linkSampleClockEpoch), epochStartedAt: linkSampleClockEpoch,
-      revision: linkSampleRevision, validity: "valid", unknownReason: null
-    } : newerInvalidPlaybackSample ? {
-      owner: "browser", clock: "performance", clockEpoch: Number.isFinite(captureClockEpoch) ? captureClockEpoch : null,
-      startedAt: null, completedAt: null, actionId: appendSessionId,
-      generation: Number.isSafeInteger(generation) ? generation : null,
-      epoch: Number.isFinite(captureClockEpoch) ? String(captureClockEpoch) : null,
-      epochStartedAt: captureClockEpoch,
-      revision: linkSampleRevision, validity: "invalid", unknownReason: "invalid-link-sample-capture"
-    } : this.netReport?.linkCapture ?? {
-      owner: "browser", clock: "performance", clockEpoch: null, startedAt: null, completedAt: null,
-      actionId: appendSessionId, generation: Number.isSafeInteger(generation) ? generation : null,
-      epoch: null, epochStartedAt: null, revision: null, validity: "unknown",
-      unknownReason: "missing-link-sample-capture"
-    };
-    const useCapture = !stale && !staleCapture && newerCapture && browserCapture.validity === "valid";
-    // The page's ages and counts mean something only with the capture they came with: the same epoch.
-    const incomingRequestDemand = requestDemandReading === null ? null : requestDemandSnapshot(requestDemandReading);
-    const epochMismatch = incomingRequestDemand?.available === true && incomingRequestDemand.epoch !== browserCapture.epoch;
-    const requestDemand = epochMismatch ? null : incomingRequestDemand;
-    const droppedReason = requestDemandReading === null ? null
-      : incomingRequestDemand === null ? "invalid" : epochMismatch ? "epoch-mismatch" : null;
+  report(report, now = Date.now(), receivedAt = now) {
+    const { seekId, positionSeconds, bufferedAheadSec, bufferLimitSeconds } = report;
+    const held = bufferedAheadSec > 0 ? bufferedAheadSec : 0;
+    const bufferCapture = browserCaptureOf(report);
+    const hasCapture = bufferCapture.validity === "valid";
+    const requestDemand = hasCapture && report.requestDemand ? requestDemandSnapshot(report.requestDemand) : null;
+    const fragmentServiceBefore = this.netReport?.fragmentService ?? null;
+    const services = this.#servicesOf(report, receivedAt ?? now);
     this.netReport = {
-      linkMbps: lastLinkMbps,
-      linkMeasuredAt,
-      linkSampleAt: newerPlaybackSample ? sampleAt : newerInvalidPlaybackSample ? null : this.netReport?.linkSampleAt ?? null,
-      linkSampleMbps: newerPlaybackSample ? sampleMbps : newerInvalidPlaybackSample ? null : this.netReport?.linkSampleMbps ?? null,
-      linkSampleMeasuredAt: newerPlaybackSample ? now : newerInvalidPlaybackSample ? null : this.netReport?.linkSampleMeasuredAt ?? null,
-      linkCapture,
-      bufferCapture: preserveCapture ? previousCapture ?? browserCapture : useCapture ? browserCapture : {
-        ...browserCapture,
-        validity: "unknown",
-        unknownReason: browserCapture.unknownReason ?? "missing-or-invalid-browser-capture"
-      },
-      // When the capture above was received: with the page's time of the capture, one cut of both clocks
-      // (torrent-tv/meta#263).
-      bufferCaptureReceivedAt: preserveCapture && previousCapture ? previous.bufferCaptureReceivedAt ?? null : now,
-      appendSessionId: useBrowserService ? appendSessionId : previous?.appendSessionId ?? null,
-      appendEpoch: useBrowserService ? appendEpoch : preserveBrowserService ? previous?.appendEpoch ?? null
-        : useCapture ? null : previous?.appendEpoch ?? null,
-      appendEpochStartedAt: useBrowserService ? appendEpochStartedAt : previous?.appendEpochStartedAt ?? null,
-      appendSnapshotAt: useBrowserService ? appendSnapshotAt : previous?.appendSnapshotAt ?? null,
-      appendService: useBrowserService ? incomingAppendService : preserveBrowserService ? previous?.appendService ?? null
-        : useCapture ? null : previous?.appendService ?? null,
-      fragmentService: useBrowserService ? incomingFragmentService : preserveBrowserService ? previous?.fragmentService ?? null
-        : useCapture ? null : previous?.fragmentService ?? null,
-      appendServiceReceivedAt: useBrowserService ? now : preserveBrowserService ? previous?.appendServiceReceivedAt ?? null
-        : useCapture ? null : previous?.appendServiceReceivedAt ?? null,
-      bufferedAheadSec: preserveCapture ? previous?.bufferedAheadSec ?? 0 : useCapture ? held : 0,
-      timestampOffsets: Object.fromEntries(["video", "audio"].filter((key) =>
-        Number.isFinite(timestampOffsets?.[key])).map((key) => [key, timestampOffsets[key]])),
-      bufferedRanges: preserveCapture ? previous?.bufferedRanges ?? null : useCapture && bufferedRanges && typeof bufferedRanges === "object" ?
-        Object.fromEntries(["video", "audio", "media"].filter((key) => Array.isArray(bufferedRanges[key]))
-          .map((key) => [key, bufferedRanges[key].slice(0, 256).filter((range) =>
-            Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.start >= 0 && range.end > range.start)
-            .map(({ start, end }) => ({ start, end }))])) : null,
-      requestDemand: preserveCapture ? previous?.requestDemand ?? null : useCapture ? requestDemand : null,
-      requestDemandReceivedAt: preserveCapture ? previous?.requestDemandReceivedAt ?? null
-        : useCapture && requestDemand ? now : null,
-      bufferLimitSeconds: preserveCapture ? previous?.bufferLimitSeconds ?? null : useCapture && Number.isFinite(bufferLimitSeconds) && bufferLimitSeconds > 0
-        ? bufferLimitSeconds
-        : useCapture ? null : this.netReport?.bufferLimitSeconds ?? null,
-      positionSeconds:
-        Number.isFinite(positionSeconds) && positionSeconds >= 0 ? positionSeconds : null,
+      ...linkOf(this.netReport),
+      bufferCapture,
+      // With the page's time of the capture, one cut of both clocks (torrent-tv/meta#263).
+      bufferCaptureReceivedAt: receivedAt,
+      ...services,
+      bufferedAheadSec: hasCapture ? held : 0,
+      timestampOffsets: offsetsOf(report.bufferedRanges),
+      bufferedRanges: hasCapture ? heldRangesOf(report.bufferedRanges) : null,
+      requestDemand,
+      requestDemandReceivedAt: requestDemand ? receivedAt ?? now : null,
+      bufferLimitSeconds: hasCapture && bufferLimitSeconds > 0 ? bufferLimitSeconds : null,
+      positionSeconds,
       at: now
     };
-    if (useBrowserService) {
-      this.#linkTransfers.noteFragments({ clockEpoch: browserCapture.clockEpoch, epoch: appendEpoch,
-        snapshotAt: appendSnapshotAt, service: incomingFragmentService });
+    // Services kept from the report before bring no transfer of this one.
+    if (services.fragmentService !== null && services.fragmentService !== fragmentServiceBefore) {
+      this.#linkTransfers.noteFragments({ clockEpoch: bufferCapture.clockEpoch, epoch: services.appendEpoch,
+        snapshotAt: services.appendSnapshotAt, service: services.fragmentService });
     }
-    if (useCapture && requestDemand?.available === true) {
-      this.#demandSaid = sayRequestDemandEdges(this.#logger, appendSessionId, this.id, this.#demandSaid, requestDemand);
-      this.#linkTransfers.noteRequests({ clockEpoch: browserCapture.clockEpoch, epoch: requestDemand.epoch,
+    if (requestDemand?.available === true) {
+      this.#linkTransfers.noteRequests({ clockEpoch: bufferCapture.clockEpoch, epoch: report.appendEpoch ?? null,
         snapshotAt: requestDemand.snapshotAt, open: requestDemand.open, closed: requestDemand.closed });
     }
-    // A report the proxy does not use is said once when it turns from used to dropped or its reason changes,
-    // so a forecast without demand is not left to read as a page that sent none.
-    if (useCapture && droppedReason !== this.#droppedReason) {
-      this.#droppedReason = droppedReason;
-      if (droppedReason !== null) this.#logger?.info(`request demand ${appendSessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
-    }
+    if (hasCapture) this.#sayRequestDemand(report, requestDemand);
     // Where the picture is now. A report states a place the viewer has played
     // to, not a place they moved to: their buffer's history stands.
-    if (stale) {
-      this.netReport = { ...this.netReport, positionSeconds: previous?.positionSeconds ?? null,
-        bufferedAheadSec: previous?.bufferedAheadSec ?? 0, bufferedRanges: previous?.bufferedRanges ?? null,
-        timestampOffsets: previous?.timestampOffsets ?? {}, at: previous?.at ?? now };
-      this.seen(now);
-      return;
-    }
-    if (Number.isFinite(positionSeconds) && positionSeconds >= 0) {
-      this.#place(/** @type {number} */ (positionSeconds), now);
-    }
+    this.#place(positionSeconds, now);
     this.bufferedSeconds = held;
     this.bufferReadings.push({ at: now, seconds: held });
     // Kept only as far back as the last trend asked needs: its run only moves
@@ -855,65 +678,102 @@ export class Viewer {
         this.bufferReadings = this.bufferReadings.slice(start);
       }
     }
-    const neededBefore = this.forecastNeeded(this.assignments.generation);
-    this.playing = playing === true;
-    this.phaseGeneration = Number.isInteger(generation) ? generation : this.assignments.generation;
-    // A page that states `playing` and not `waiting` is one release behind this
-    // proxy, which is the ordinary state of a rolling pool — the proxy ships
-    // first by rule. It says `false` for both a viewer who stopped the picture
-    // and a viewer starved of material, so the two are told apart by the one
-    // quantity it does state: a stopped viewer holding film chose to stop, a
-    // stopped viewer holding nothing is waiting on us. It errs toward making
-    // material, which is the direction that costs an encoder rather than a
-    // viewer.
-    this.waiting = waiting === undefined ? this.playing === false && held === 0 : waiting === true;
+    const neededBefore = this.forecastNeeded(seekId);
+    this.playing = report.playing === true;
+    this.waiting = report.waiting === true;
+    this.phaseSeekId = seekId;
     if (!this.playing && !this.waiting) {
       if (this.pausedAt === null) this.pausedAt = now;
     } else {
       this.pausedAt = null;
     }
-    this.inPictureInPicture = inPictureInPicture === undefined ? false : Boolean(inPictureInPicture);
-    this.onScreen = onScreen === undefined ? true : Boolean(onScreen);
+    this.inPictureInPicture = report.inPictureInPicture === true;
+    this.onScreen = report.onScreen !== false;
     this.seen(now);
-    if (neededBefore && !this.forecastNeeded(this.assignments.generation)) this.#onLeftWaiting(this);
+    if (neededBefore && !this.forecastNeeded(seekId)) this.#onLeftWaiting(this);
+  }
+
+  /**
+   * The browser's append and fragment services of a report, or none of them. Totals only grow while `appendEpoch` and the
+   * output are the same: a report whose totals are smaller measured something else, and the ones before it stay.
+   */
+  #servicesOf({ sessionId = null, appendEpoch = null, appendSnapshotAt, ...report }, receivedAt) {
+    const appendService = appendServiceSnapshot(report.appendService);
+    const fragmentService = fragmentServiceSnapshot(report.fragmentService);
+    if (!appendEpoch || !Number.isFinite(appendSnapshotAt) || !appendService || !fragmentService) {
+      return { appendSessionId: sessionId, appendEpoch: null, appendSnapshotAt: null, appendService: null,
+        fragmentService: null, appendServiceReceivedAt: null };
+    }
+    const before = this.netReport;
+    if (before?.appendService && before.appendEpoch === appendEpoch && before.appendSessionId === sessionId &&
+        !(serviceIsMonotonic(appendService, before.appendService) && serviceIsMonotonic(fragmentService, before.fragmentService))) {
+      return { appendSessionId: sessionId, appendEpoch, appendSnapshotAt: before.appendSnapshotAt,
+        appendService: before.appendService, fragmentService: before.fragmentService,
+        appendServiceReceivedAt: before.appendServiceReceivedAt };
+    }
+    return { appendSessionId: sessionId, appendEpoch, appendSnapshotAt, appendService, fragmentService,
+      appendServiceReceivedAt: receivedAt };
+  }
+
+  /**
+   * Log what is new in the page's requests, and once when they turn from used to dropped, so a forecast without demand
+   * is not left to read as a page that sent none.
+   *
+   * @param {object} report - One whose capture is valid.
+   * @param {object | null} requestDemand - What was kept of its requests.
+   */
+  #sayRequestDemand({ sessionId = null, captureClockEpoch, appendEpoch = null, requestDemand: stated }, requestDemand) {
+    if (requestDemand?.available === true) {
+      const page = JSON.stringify([captureClockEpoch, appendEpoch]);
+      this.#demandSaid = sayRequestDemandEdges(this.#logger, sessionId, this.id, this.#demandSaid, page, requestDemand);
+    }
+    const droppedReason = stated && requestDemand === null ? "invalid" : null;
+    if (droppedReason === this.#droppedReason) return;
+    this.#droppedReason = droppedReason;
+    if (droppedReason !== null) this.#logger?.info(`request demand ${sessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
+  }
+
+  /**
+   * One transfer the page has measured: from now on the reading of this viewer's link, whatever the one before it said.
+   * It says nothing of the viewer's place, buffer or presence.
+   *
+   * @param {{ mbps: number, medianMbps: number | null, startedAt: number, completedAt: number, clockEpoch: number }} sample -
+   *   The times are on the page's clock, which starts at `clockEpoch`. `medianMbps` is null before the page has enough
+   *   samples for one. A sample whose times cannot be, or of a transfer that carried nothing, is no measurement.
+   * @param {number} [now] - When it arrived.
+   * @returns {void}
+   */
+  linkSample({ mbps, medianMbps, startedAt, completedAt, clockEpoch }, now = Date.now()) {
+    if (!(mbps > 0) || completedAt < startedAt || startedAt < clockEpoch) return;
+    const report = this.netReport ?? {
+      bufferCapture: browserCaptureOf({}), bufferCaptureReceivedAt: null, ...this.#servicesOf({}, now),
+      bufferedAheadSec: 0, timestampOffsets: {}, bufferedRanges: null, requestDemand: null, requestDemandReceivedAt: null,
+      bufferLimitSeconds: null, positionSeconds: null, at: now
+    };
+    this.netReport = {
+      ...report,
+      linkMbps: medianMbps > 0 ? medianMbps : mbps,
+      linkMeasuredAt: now,
+      linkSampleMbps: mbps,
+      linkSampleAt: completedAt,
+      linkSampleMeasuredAt: now,
+      linkCapture: { owner: "browser", clock: "performance", clockEpoch, startedAt, completedAt, validity: "valid", unknownReason: null }
+    };
   }
 
   /**
    * Whether the start forecast is needed for this viewer: it is while they wait
    * (the start, a seek landing, a stall) and while they have not stated their
-   * phase in the viewing `generation`, which is the case before their first
-   * report and after a seek until the first report of the new viewing. While
+   * phase after the seek `seekId`, which is the case before their first
+   * report and after a seek until the first report that names it. While
    * they play or have paused nothing reads the forecast. The phase is the
    * viewer's own statement and can be one report old.
    *
-   * @param {number | null} generation - The viewing the request is made in.
+   * @param {string | null} seekId - The adopted seek when the request came.
    * @returns {boolean}
    */
-  forecastNeeded(generation) {
-    return this.waiting === true || this.phaseGeneration !== generation;
-  }
-
-  /**
-   * Whether something the page stated in viewing `generation` was stated
-   * before this viewer's last seek. A page that names no viewing is taken as
-   * current, as every page was before it could name one.
-   *
-   * @param {number | undefined} generation
-   * @returns {boolean}
-   */
-  isOfAnEarlierViewing(generation) {
-    return Number.isInteger(generation) && generation < this.assignments.generation;
-  }
-
-  /**
-   * Whether a request made in viewing `generation` is of the viewing now
-   * current. One that names no viewing is.
-   *
-   * @param {number | undefined} generation
-   * @returns {boolean}
-   */
-  isOfThisViewing(generation) {
-    return !Number.isInteger(generation) || generation === this.assignments.generation;
+  forecastNeeded(seekId) {
+    return this.waiting === true || this.phaseSeekId !== seekId;
   }
 
   /**
@@ -926,8 +786,8 @@ export class Viewer {
    * (`PriorityOrchestrator`).
    *
    * @param {object} request - The held request itself, the same object until it ends.
-   * @param {{ outputId: string, segment: number, generation: number }} wait -
-   *   `generation` is the viewing the request was made in, NaN when it names none.
+   * @param {{ outputId: string, segment: number, seekId: string | null }} wait -
+   *   `seekId` is the seek the viewer had when the request came, null without one.
    * @returns {boolean} Whether this is new: false for a request already kept.
    */
   startsWaiting(request, wait) {
@@ -946,15 +806,15 @@ export class Viewer {
     return this.#waits.delete(request) && this.#countedFrom.has(request);
   }
 
-  /** The held requests of the current viewing for one segment of one output. @returns {object[]} */
+  /** The held requests made since the adopted seek for one segment of one output. @returns {object[]} */
   #waitsFor(outputId, segment) {
     return [...this.#waits].filter(([, wait]) => wait.outputId === outputId && wait.segment === segment &&
-      this.isOfThisViewing(wait.generation)).map(([request]) => request);
+      wait.seekId === (this.seek?.id ?? null)).map(([request]) => request);
   }
 
   /**
-   * Whether their player waits for this segment of this output in the viewing
-   * now current.
+   * Whether their player waits for this segment of this output since the
+   * adopted seek.
    *
    * @param {string} outputId
    * @param {number} segment
@@ -1044,19 +904,6 @@ export class Viewer {
    */
   noteProgressAnswer(bytes) {
     if (Number.isSafeInteger(bytes) && bytes >= 0) this.#progressAnswerBytes = bytes;
-  }
-
-  /**
-   * A superseded progress refusal of this viewer is about to be said: whether it differs from the last one said, which
-   * it then becomes. A page polls every few hundred milliseconds, so the line is said once per change of the pair.
-   *
-   * @param {string} refusal - `<output id>/<stated>/<held>`.
-   * @returns {boolean} True when the refusal is to be said.
-   */
-  saysRefusal(refusal) {
-    if (this.#refusalSaid === refusal) return false;
-    this.#refusalSaid = refusal;
-    return true;
   }
 
   /**

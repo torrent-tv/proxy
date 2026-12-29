@@ -1,5 +1,5 @@
 /**
- * @file A held segment request must not outlive the position it was made for.
+ * @file A segment that is made while its request is held is served.
  *
  * hls.js keeps ONE fragment load outstanding. So a request being held for a
  * segment blocks the request for wherever the viewer has just moved to, and our
@@ -7,16 +7,9 @@
  * downloaded data waited 57 s for a held request for `#609` to run out its
  * timer, and the segment the viewer actually wanted was then served in 15 ms.
  *
- * `research/hls-seek-prior-art-2026-08-02.md` prescribed this guard from
- * `hls-media-server` — one outstanding wait per session — and it was never
- * built.
- *
  * WHAT IS LEFT HERE IS THE ROUTE'S OWN BEHAVIOUR: a segment that arrives while
- * a request is held must still be served. The release itself moved to
- * `test/seek-frees-the-viewers-requests.test.js`, and the check that stood here
- * is why: it replaced `waitForSegment` with a function returning true and moved
- * the epoch by hand, so it described the route against a stand-in and passed
- * for months while no seek moved that epoch at all.
+ * a request is held must still be served. What ends a request of a place the
+ * viewer has left is its cancellation (`viewer-left-requests.test.js`).
  */
 
 import test from "node:test";
@@ -49,16 +42,14 @@ function recordingReply() {
 
 /**
  * What the file route asks of the viewer operations besides the hold itself:
- * whether the request's generation is still taken, the record of what answered
- * it, and the hold a response keeps. Everything is taken and recorded nowhere,
- * because these checks are about the hold.
+ * the record of what answered the request, and the hold a response keeps.
+ * Nothing is recorded, because these checks are about the hold.
  *
  * @param {object} serving
  * @returns {object}
  */
 const routeViewerRequests = (serving) => ({
   ...serving,
-  acceptsRequest: () => true,
   noteAnsweredDirectly: () => {},
   holdResponse: () => () => {}
 });
@@ -68,10 +59,9 @@ const request = (fileName) => ({
   raw: { on() {}, off() {} }
 });
 
-test("without a seek the request is still held until the segment appears", async () => {
+test("the request is still held until the segment appears", async () => {
   let polls = 0;
   const serving = {
-    seekEpoch: () => 7,
     subscribeFileChange: () => ({ changed: Promise.resolve(), release() {} }),
     async getFileStream() {
       polls += 1;

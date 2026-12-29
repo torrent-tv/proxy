@@ -1,0 +1,192 @@
+/**
+ * @file A page and a proxy with everything between them real: the data channel handler, `ViewerStores`, `ViewerRequests`,
+ * `Assignments`, the file and progress routes on the proxy's own server at 127.0.0.1 (torrent-tv/meta#574, AC 3.2). Fakes: the
+ * data channels, the encoders (none is planned or started) and the source. No torrent, no worker, no sleep.
+ *
+ * What `server.js` and `bin/cli.js` join is joined here in the same way, as neither can run in a check.
+ */
+
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+
+import Fastify from "fastify";
+
+import { createReader, createWriter } from "../../../contract/replica.js";
+import { handleApiTranscodeSessionsProgressGet } from "../../../routes/api/transcode-sessions/progress/get.js";
+import { handleTranscodeAudioFileGet } from "../../../routes/transcode/audio-file/get.js";
+import { handleTranscodeSessionFileGet } from "../../../routes/transcode/session-file/get.js";
+import { handleTranscodeVariantFileGet } from "../../../routes/transcode/variant-file/get.js";
+import { fmp4Format } from "../../../services/encode/segment-formats/fmp4.js";
+import { requestIdOf } from "../../../services/server/transcode-session-files.js";
+import { createDataChannelHandler } from "../../../services/transport/data-channel-handler.js";
+import { logger } from "../../../utils/logger.js";
+import { roomFor } from "../helpers/body-room.js";
+import { eventOf } from "../helpers/contract-events.js";
+import { managerWithOwnStore } from "../helpers/manager.js";
+import { outputOn } from "../helpers/output.js";
+import { untilWatchIsLive } from "../helpers/store-watch.js";
+import { settle, until } from "../helpers/wait.js";
+import { createWire, FakeDataChannel, openPage } from "./viewer-page.js";
+
+export const PICTURE_ID = "2222222233334444";
+export const FILE = { sourceKey: "torrent:abc", fileIndex: 0 };
+/** Segments of 100 s, so that a place names its segment: 900 s is in #9. */
+export const SEGMENT_SECONDS = 100;
+const SEGMENTS = 40;
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {{ planned?: () => void, routes?: Record<string, (req: object, reply: object) => Promise<unknown>> }} [options] - `planned`:
+ *   called each time a plan of the encoders is asked for. `routes`: more routes of the proxy's server, by address.
+ */
+export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) {
+  // Loaded in the check itself, so that a check fails for a missing part and the file does not.
+  const { createViewerStores } = await import("../../../services/viewer/ViewerStores.js");
+  const { createViewerIntents } = await import("../../../services/server/viewer-intents.js");
+  const { SourceFile } = await import("../../../services/media/SourceFile.js");
+  const { Timeline } = await import("../../../services/encode/output/Timeline.js");
+  const lines = [];
+  for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(String(line)); });
+  const wire = createWire();
+  let handler;
+  const { manager, cleanup } = managerWithOwnStore({ planless: true, isRequestOpen: (id) => handler.isRequestOpen(id) });
+  for (const plan of ["planEncodersNow", "planEncodersSoon"]) manager.encodeRuns[plan] = () => { planned(); };
+  const app = Fastify();
+  const { serving, viewerRequests, renditions } = manager;
+  /** The requests whose requester has hung up, and those that their route is done with; the progress is not among them. */
+  const hungUp = new Set(), over = new Set();
+  const watched = (route) => async (req, reply) => {
+    reply.raw.once("close", () => { if (!reply.raw.writableEnded) hungUp.add(requestIdOf(req)); });
+    try {
+      return await route(req, reply, { renditions, serving, viewerRequests });
+    } finally {
+      over.add(requestIdOf(req));
+    }
+  };
+  app.get("/transcode/:sessionId/:fileName", watched(handleTranscodeSessionFileGet));
+  app.get("/transcode/:sessionId/v/:height/:fileName", watched(handleTranscodeVariantFileGet));
+  app.get("/transcode/:sessionId/a/:trackIndex/:fileName", watched(handleTranscodeAudioFileGet));
+  app.get("/api/transcode-sessions/:sessionId/progress", (req, reply) => handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests }));
+  for (const [address, route] of Object.entries(routes)) app.all(address, watched(route));
+  await app.listen({ port: 0, host: "127.0.0.1" });
+
+  const intents = createViewerIntents({
+    outputs: manager.outputs, viewers: manager.viewers, renditions, quality: manager.quality, viewerRequests,
+    planSoon: () => manager.encodeRuns.planEncodersSoon(),
+    segmentAt: (_output, seconds) => Math.floor(seconds / SEGMENT_SECONDS)
+  });
+  const stores = createViewerStores({ createReader, createWriter, log: (line) => { lines.push(line); }, now: () => Date.now(), intents });
+  /** The channels of each peer connection. */
+  const peers = new Map();
+  /** Who was named on a connection, and who was let go of. */
+  const present = [], gone = [];
+  handler = createDataChannelHandler({
+    proxyPort: app.server.address().port,
+    proxyId: "p1",
+    logger,
+    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
+    bodyRoom: roomFor(),
+    onViewerPresent: (viewerId) => {
+      present.push(viewerId);
+      viewerRequests.viewerNamed(manager.viewers.present(viewerId));
+    },
+    onViewerGone: (viewerId, because) => {
+      gone.push(viewerId);
+      stores.viewerHasGone(viewerId);
+      void manager.lifecycle.viewerHasGone(viewerId, because);
+    },
+    onStoreEvent: (connection, event) => stores.receive(connection, event),
+    onStoreClosed: (connection) => stores.disconnected(connection),
+    onRequestCancelled: (viewerId, requestId) => manager.viewers.get(viewerId)?.assignments.requestCancelled(requestId),
+    onLinkSample: (viewerId, sample) => intents.linkSample(viewerId, sample),
+    closeConnection: (sessionId) => { for (const channel of peers.get(sessionId) ?? []) channel.close(); }
+  });
+
+  /** A channel of a peer connection of its own, or of the one named. */
+  function open(label = "proxy", peer = randomUUID()) {
+    const channel = new FakeDataChannel(label);
+    peers.set(peer, [...(peers.get(peer) ?? []), channel]);
+    handler.handleChannel(peer, channel);
+    return channel;
+  }
+
+  /** The page reaches the proxy over a channel: its store and the proxy's meet there. Ended by closing the channel. */
+  function join(page, channel = open()) {
+    const line = page.connect((text) => wire.carry(() => { if (channel.isOpen()) channel.message(text); }));
+    channel.heardBy((text) => wire.carry(() => line.take(text)));
+    const { closed } = channel;
+    channel.closed = () => { line.end(); closed(); };
+    return channel;
+  }
+
+  t.after(async () => {
+    for (const channel of [...peers.values()].flat()) channel.close();
+    await wire.quiet();
+    app.server.closeAllConnections();
+    await app.close();
+    await manager.lifecycle.disposeAll();
+    cleanup();
+  });
+
+  const film = new SourceFile({ ...FILE, name: "video.mkv" }).learn({ durationSeconds: SEGMENTS * SEGMENT_SECONDS });
+  return {
+    manager, handler, stores, lines, present, gone, open, join,
+    /** Everything said has arrived and been answered. */
+    quiet: () => wire.quiet(),
+    page: (viewerId, options) => openPage(viewerId, options),
+    /** The lines that begin so. */
+    said: (start) => lines.filter((line) => line.startsWith(start)),
+
+    /** An output of the film, with the viewers named on it. */
+    output({ id = PICTURE_ID, viewers = [], ...overrides } = {}) {
+      const output = outputOn(manager, { id, key: `scene-${id}`, file: film, segmentCount: SEGMENTS,
+        timeline: new Timeline({ boundaries: Array.from({ length: SEGMENTS + 1 }, (_, index) => index * SEGMENT_SECONDS), cutGrid: "uniform" }),
+        ...overrides });
+      for (const viewerId of viewers) manager.viewers.of(output, viewerId);
+      return output;
+    },
+    /** The encoder of an output has closed a segment. */
+    async makes(output, segment) {
+      await untilWatchIsLive(manager.segmentStore, output.outputKey, output.dirPath);
+      writeFileSync(path.join(output.dirPath, fmp4Format.segmentFileName(segment)), Buffer.alloc(256, segment));
+      await until(() => manager.segmentStore.isClosed(output.outputKey, segment), `segment ${segment} to be closed`);
+    },
+
+    /** A transfer of the page has ended, and it says what the link carried. */
+    samples(page, channel, sample) { channel.message(JSON.stringify(eventOf("link.sample", page.source, sample))); },
+
+    /** The page asks for something; the answer is read from the channel. @returns {string} The request's id. */
+    asks(page, channel, requestPath, query = `consumer=${page.viewerId}`) {
+      const event = eventOf("http.request", page.source, { method: "GET", path: requestPath, query, headers: {}, bodyBytes: 0 });
+      channel.message(JSON.stringify(event));
+      return event.id;
+    },
+    /** The same with a body, which follows in one frame. @returns {string} The request's id. */
+    posts(page, channel, requestPath, said) {
+      const body = Buffer.from(JSON.stringify(said));
+      const event = eventOf("http.request", page.source, { method: "POST", path: requestPath, query: "",
+        headers: { "content-type": "application/json" }, bodyBytes: body.length });
+      channel.message(JSON.stringify(event));
+      channel.message(Buffer.concat([Buffer.from([1, event.id.length]), Buffer.from(event.id), body]));
+      return event.id;
+    },
+    asksSegment(page, channel, output, segment) {
+      return this.asks(page, channel, `/transcode/${output.id}/${fmp4Format.segmentFileName(segment)}`);
+    },
+    cancels(page, channel, requestId) {
+      channel.message(JSON.stringify(eventOf("http.cancel", page.source, {}, { causationid: requestId })));
+    },
+    answer: (channel, requestId) => until(() => channel.answerTo(requestId)?.ended, `the whole answer to ${requestId}`)
+      .then(() => channel.answerTo(requestId)),
+    /** The proxy's server knows that who asked is gone. */
+    hangsUp: (requestId) => until(() => hungUp.has(requestId), `the server to hear that ${requestId} is gone`),
+    /** The route is done with the request. */
+    isOver: (requestId) => over.has(requestId),
+    /** The request is held: the proxy has looked at it, found no file and waits. */
+    async held(channel, output, requestId, howMany = 1) {
+      await until(() => manager.segmentStore.waitingFor(output.outputKey) >= howMany, `the request ${requestId} to be held`);
+      await settle(3);
+    }
+  };
+}

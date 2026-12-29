@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleApiClientLogsPost } from "../../routes/api/client-logs/post.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 /**
  * Post one body and return the lines the route wrote.
@@ -33,18 +34,18 @@ test("a page that numbers nothing is written as before", async () => {
   ]);
 });
 
-test("a presented-frame measurement is tied to the viewer and viewing generation it names", async () => {
+test("a presented-frame measurement is tied to the viewer and the seek it names", async () => {
   let observation = null;
   const reply = { code: () => reply, send: () => reply };
   await handleApiClientLogsPost({ body: { lines: [{
     ...line,
-    msg: "[first-frame-observation] consumer=consumer-123 generation=2 waitId=source:4:2 wait=4 audioReady=true elapsedMs=12500.500 " +
+    msg: `[first-frame-observation] consumer=consumer-123 seek=${SEEK_A} waitId=source:4:${SEEK_A} wait=4 audioReady=true elapsedMs=12500.500 ` +
       "coldStartTotalMs=12000 transportMs=100 planMs=200 prepareMs=300 prebufferMs=11400 presentationMs=500.500"
   }] } }, reply, {
     clientLogs: null,
     viewerRequests: { noteFirstFrameObservation: value => { observation = value; } }
   });
-  assert.deepEqual(observation, { consumerId: "consumer-123", generation: 2, waitId: "source:4:2", wait: 4,
+  assert.deepEqual(observation, { consumerId: "consumer-123", seekId: SEEK_A, waitId: `source:4:${SEEK_A}`, wait: 4,
     elapsedMs: 12500.5, stages: { totalMs: 12000, transportMs: 100, planMs: 200, prepareMs: 300,
       prebufferMs: 11400, presentationMs: 500.5 } });
 });
@@ -54,7 +55,7 @@ test("a malformed presented-frame measurement is ignored", async () => {
   const reply = { code: () => reply, send: () => reply };
   await handleApiClientLogsPost({ body: { lines: [{
     ...line,
-    msg: "[first-frame-observation] consumer=consumer-123 generation=2 waitId=source:4:2 wait=4 audioReady=true elapsedMs=NaN"
+    msg: `[first-frame-observation] consumer=consumer-123 seek=${SEEK_A} waitId=source:4:${SEEK_A} wait=4 audioReady=true elapsedMs=NaN`
   }] } }, reply, {
     clientLogs: null,
     viewerRequests: { noteFirstFrameObservation: () => { called = true; } }
@@ -67,8 +68,34 @@ test("a video frame without its required audio is not learned as playback readin
   const reply = { code: () => reply, send: () => reply };
   await handleApiClientLogsPost({ body: { lines: [{
     ...line,
-    msg: "[first-frame-observation] consumer=consumer-123 generation=2 waitId=source:4:2 wait=4 audioReady=false elapsedMs=12500.500"
+    msg: `[first-frame-observation] consumer=consumer-123 seek=${SEEK_A} waitId=source:4:${SEEK_A} wait=4 audioReady=false elapsedMs=12500.500`
   }] } }, reply, {
+    clientLogs: null,
+    viewerRequests: { noteFirstFrameObservation: () => { called = true; } }
+  });
+  assert.equal(called, false);
+});
+
+test("a presented-frame line in the old form, with generation=, is not an observation", async () => {
+  let called = false;
+  const reply = { code: () => reply, send: () => reply };
+  await handleApiClientLogsPost({ body: { lines: [{
+    ...line,
+    msg: "[first-frame-observation] consumer=consumer-123 generation=2 waitId=source:4:2 wait=4 audioReady=true elapsedMs=12500.500"
+  }] } }, reply, {
+    clientLogs: null,
+    viewerRequests: { noteFirstFrameObservation: () => { called = true; } }
+  });
+  assert.equal(called, false);
+});
+
+test("a presented-frame line whose seek is not the id of one is not an observation (AC 3.2)", async () => {
+  let called = false;
+  const reply = { code: () => reply, send: () => reply };
+  await handleApiClientLogsPost({ body: { lines: ["2", `${SEEK_A}0`, SEEK_A.replaceAll("-", "")].map((seek) => ({
+    ...line,
+    msg: `[first-frame-observation] consumer=consumer-123 seek=${seek} waitId=source:4:${seek} wait=4 audioReady=true elapsedMs=12500.500`
+  })) } }, reply, {
     clientLogs: null,
     viewerRequests: { noteFirstFrameObservation: () => { called = true; } }
   });

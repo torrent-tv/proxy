@@ -108,9 +108,12 @@ A request body longer than one data-channel message (256 KiB) is taken only when
 | Browser → Proxy | `link.ping` | answered by a `link.echo` with the ping's id |
 | Proxy → Browser | `link.probe` | numbered, on every channel every 500 ms |
 | Browser → Proxy | `link.report` | the newest probe seen on each channel, and what the page received |
+| Browser → Proxy | `link.sample` | the rate of one transfer over the viewer's link, and the median of the last ones |
 | Browser → Proxy | `link.tunnel-unseen` | the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
+| both | `viewer.sync` | the store the page writes: the open file, the last seek, the pause, the picture on the screen, the subtitle choice, the report of the playback |
+| both | `viewing.sync` | the store the proxy writes for that viewer: the answer to the seek |
 
-Five kinds still have a form of their own: `viewer` from the browser, and `subtitle-cues`, `viewing-advice`, `session-gone` and `chapters-changed` from the proxy.
+The sender of the first valid event on a peer connection is its viewer. Four kinds still have a form of their own, all from the proxy: `subtitle-cues`, `viewing-advice`, `session-gone` and `chapters-changed`.
 
 ### HealthCollector
 
@@ -138,7 +141,7 @@ Before running ffprobe it calls `TorrentPool.prefetchFileEdges()` which opens We
 
 Creates and manages ffmpeg-based HLS transcode sessions. Sessions are keyed by `sourceKey:fileIndex:mode:startPosition` and shared across consumers.
 
-**Seek-to-position:** `createOrGetSession` accepts `startPositionSeconds` which allows restarting a transcode from an arbitrary point. ffmpeg is invoked with `-ss <N>` (fast keyframe seek before `-i`) and `-output_ts_offset <N>` (shifts output PTS) so that `video.currentTime` in the browser reflects the original timeline position rather than resetting to zero. Start positions are rounded to 10-second buckets for session reuse.
+**Seek-to-position:** a session is opened for the place of its viewer, which their last seek or report has set, so a transcode can start from an arbitrary point. ffmpeg is invoked with `-ss <N>` (fast keyframe seek before `-i`) and `-output_ts_offset <N>` (shifts output PTS) so that `video.currentTime` in the browser reflects the original timeline position rather than resetting to zero. Start positions are rounded to 10-second buckets for session reuse.
 
 ```mermaid
 sequenceDiagram
@@ -257,12 +260,11 @@ Content-Type: application/json
   "fileIndex": 0,
   "transcodeVideo": false,
   "consumerId": "uuid",
-  "fileName": "Episode01.mkv",
-  "startPositionSeconds": 300
+  "fileName": "Episode01.mkv"
 }
 ```
 
-`startPositionSeconds` is optional (default `0`). When set, ffmpeg fast-seeks to the specified position and shifts output timestamps accordingly, enabling seek-to-position playback.
+The request carries no position: the session is opened for the place the viewer's own store has given them (`viewer.sync`, [docs/browser-proxy-contract.md](docs/browser-proxy-contract.md)). A viewer who has no adopted seek in that file is answered `409` with `code: "REQUEST_OBSOLETE"`. For a place after the start ffmpeg fast-seeks to it and shifts the output timestamps accordingly.
 
 Response: `{ "sessionId": "…", "playlistPath": "/transcode/<id>/index.m3u8" }`
 
@@ -390,7 +392,7 @@ The messages between the page, the server and the proxy are described in `contra
 - The source registry is in-memory and bounded (old entries evicted).
 - The proxy reconnects to the server automatically on tunnel disconnect.
 - `prefetchFileEdges` downloads only the file's head and tail (≈ 2.3 MB total), not the full file, before codec detection runs.
-- When `startPositionSeconds > 0`, ffmpeg uses fast seek (`-ss` before `-i`) — it starts from the nearest keyframe at or before the requested position. The first few frames may be slightly before the exact seek time.
+- When a session starts after the beginning of the file, ffmpeg uses fast seek (`-ss` before `-i`) — it starts from the nearest keyframe at or before the requested position. The first few frames may be slightly before the exact seek time.
 
 ## License
 

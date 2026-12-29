@@ -3,7 +3,7 @@
  * (torrent-tv/meta#259).
  *
  * The page owns which requests it has released, when, and whether it cancelled
- * them (its `requestDemand` in the net report); the proxy owns sizes, the
+ * them (`requestDemand` of its report); the proxy owns sizes, the
  * init's alternative and the playlist's bytes. A release is a fact the page
  * reported or it is unknown: nothing here infers one from production being
  * ready, and a required job with no release or no size makes the demand
@@ -32,14 +32,14 @@ const PAGE_REASONS = new Set(["http-transport", "no-player"]);
 const STATES = new Set(["IDLE", "FRAG_LOADING", "PARSING", "PARSED", "WAITING_LEVEL", "WAITING_INIT_PTS", "WAITING_TRACK",
   "STOPPED", "ERROR", "ENDED", "OTHER"]);
 // Why the page stopped a stream, as it states it: from the `stopLoad()` of a seek to its `startLoad()`, while it waits for
-// the proxy's `/seek` answer (torrent-tv/meta#239). No other reason is stated, and none is accepted.
+// the proxy's answer to the seek (torrent-tv/meta#239). No other reason is stated, and none is accepted.
 const SEEK_RESTATEMENT = "seek-restatement";
 // The first picture stream is hls.js's `main`, the second the separate soundtrack.
 const STREAM_NAMES = ["video", "audio"];
 // A reported path is what `URL` gives: visible ASCII with no space or control character.
 const PATH_PATTERN = /^\/[\x21-\x7e]*$/;
 const METHOD_PATTERN = /^[A-Z]{1,16}$/;
-const CONTROL_ROUTES = new Set(["progress", "seek", "net-report", "release", "fragment-far"]);
+const CONTROL_ROUTES = new Set(["progress", "release", "fragment-far"]);
 const FMP4_INIT_FILE_NAME = "init.mp4";
 const SEGMENT_FILE_PATTERN = /^segment-(\d{5})\.(?:mp4|ts)$/;
 const UNMODELED_CONTROL = Object.freeze({ kind: "control-future", reason: "release-by-timer-not-reported" });
@@ -98,8 +98,8 @@ function requestsOf(list, closed) {
 }
 
 /**
- * The page's `requestDemand` of a net report, validated where it enters: types,
- * ranges, the caps on entries and path length, and an id that is its method,
+ * The page's `requestDemand` of a report. The contract has its form; this keeps the fields the forecast reads and
+ * refuses what the forecast cannot take: types, ranges, the caps on entries and path length, and an id that is its method,
  * path and attempt. An unknown stream state is `OTHER`. A stream's `stoppedFor` is kept only as
  * `seek-restatement` on a `STOPPED` stream; any other value, or the field on another state, is malformed.
  *
@@ -115,8 +115,7 @@ function requestsOf(list, closed) {
 export function requestDemandSnapshot(value) {
   if (!plain(value)) return null;
   if (value.available === false) return PAGE_REASONS.has(value.reason) ? { available: false, reason: value.reason } : null;
-  if (value.available !== true || typeof value.epoch !== "string" || value.epoch.length === 0 ||
-      value.epoch.length > MAX_ID_LENGTH || !Number.isFinite(value.snapshotAt) || cutOf(value.cut) === null ||
+  if (value.available !== true || !Number.isFinite(value.snapshotAt) || cutOf(value.cut) === null ||
       !(value.forwardLimitSeconds === null || Number.isFinite(value.forwardLimitSeconds) && value.forwardLimitSeconds > 0) ||
       !plain(value.streams)) return null;
   const video = streamOf(value.streams.video);
@@ -124,7 +123,7 @@ export function requestDemandSnapshot(value) {
   const open = requestsOf(value.open, false);
   const closed = requestsOf(value.closed, true);
   if (video === undefined || audio === undefined || !open || !closed) return null;
-  return { available: true, epoch: value.epoch, snapshotAt: value.snapshotAt,
+  return { available: true, snapshotAt: value.snapshotAt,
     forwardLimitSeconds: value.forwardLimitSeconds, streams: { video, audio }, open, closed, cut: cutOf(value.cut) };
 }
 
@@ -155,7 +154,7 @@ function integerParam(params, name) {
  *   order. A soundtrack's files are under its picture's session id and `a/<audioTrackIndex>/`; a
  *   quality variant's files stand for the picture.
  * @returns {{ kind: "media" | "init" | "playlist" | "probe" | "control" | "other",
- *   trackIndex: number | null, index: number | null, generation: number | null, bytes?: number | null } | null}
+ *   trackIndex: number | null, index: number | null, bytes?: number | null } | null}
  *   Null for a path that is not absolute.
  */
 export function demandOfPath(path, outputs = []) {
@@ -163,7 +162,7 @@ export function demandOfPath(path, outputs = []) {
   const at = path.indexOf("?");
   const parts = (at === -1 ? path : path.slice(0, at)).split("/").slice(1);
   const params = new URLSearchParams(at === -1 ? "" : path.slice(at + 1));
-  const other = { kind: "other", trackIndex: null, index: null, generation: null };
+  const other = { kind: "other", trackIndex: null, index: null };
   if (parts[0] === "api" && parts[1] === "link-probe" && parts.length === 2) {
     return { ...other, kind: "probe", bytes: integerParam(params, "bytes") };
   }
@@ -181,19 +180,17 @@ export function demandOfPath(path, outputs = []) {
       : output.audioTrackIndex === audio));
   const format = outputs[trackIndex]?.segmentFormat ?? DEFAULT_FORMAT;
   const known = trackIndex === -1 ? null : trackIndex;
-  const generation = integerParam(params, "generation");
   if (format.initFileName !== null && fileName === format.initFileName) return { ...other, kind: "init", trackIndex: known };
   if (format.isSegmentFileName(fileName)) {
-    return { kind: "media", trackIndex: known, index: format.segmentIndexFromName(fileName), generation };
+    return { kind: "media", trackIndex: known, index: format.segmentIndexFromName(fileName) };
   }
   if (fileName.endsWith(".m3u8")) return { ...other, kind: "playlist", trackIndex: known };
   return fileName === "warm" ? { ...other, kind: "control" } : other;
 }
 
-// Control routes whose answer the proxy writes with no body (204): `seek` (`routes/api/transcode-sessions/seek/post.js`),
-// `net-report` (`net-report/post.js`) and `fragment-far` (`fragment-far/post.js`). Their size is 0 bytes (RFC 9110,
-// 15.3.5), not a fact the page has to report. `release` answers `{ ok: true }` and is not in the set.
-const NO_CONTENT_ROUTES = new Set(["seek", "net-report", "fragment-far"]);
+// Control routes whose answer the proxy writes with no body (204): `fragment-far` (`fragment-far/post.js`). Its size is
+// 0 bytes (RFC 9110, 15.3.5), not a fact the page has to report. `release` answers `{ ok: true }` and is not in the set.
+const NO_CONTENT_ROUTES = new Set(["fragment-far"]);
 
 /**
  * The route name of a control request's path, `/api/transcode-sessions/<id>/<route>` (a query is ignored); null for
@@ -248,7 +245,7 @@ export function forecastReportOf(report, outputs = []) {
   const twins = new Set();
   for (const request of open) {
     const path = demandOfPath(request.path, outputs);
-    // The proxy sizes `seek`, `net-report`, `fragment-far` and `progress` itself (`demandJobsOf`): no twin is read.
+    // The proxy sizes `fragment-far` and `progress` itself (`demandJobsOf`): no twin is read.
     const route = path?.kind === "control" ? controlRouteOf(request.path) : null;
     const sizedByProxy = route !== null && (NO_CONTENT_ROUTES.has(route) || route === "progress");
     if (!sizedByProxy && (path?.kind === "control" || path?.kind === "media" && path.trackIndex === null)) {
@@ -282,16 +279,12 @@ function contiguousForward(ranges, position) {
 
 const held = (ranges, segment) => ranges.some(range => range.start <= segment.startSeconds && range.end >= segment.endSeconds);
 
-/** Whether a request of viewing `value` is of the current viewing: an earlier viewing's is competing demand. */
-const currentViewing = (value, generation) => value === null || !Number.isSafeInteger(generation) || value >= generation;
-
 /** The stream states in which the page's loader has a fragment (`sn`) it is loading or has received. */
 const LOADING_STATES = new Set(["FRAG_LOADING", "PARSING", "PARSED"]);
 
 /**
  * The fragment each track's stream loads next, and who says so (design, section 5, "Who owns k"). The page's
- * loader owns it whenever the page names a fragment: the index of the stream's open media request of the
- * current viewing, else the `sn` of a stream that is `FRAG_LOADING`, `PARSING` or `PARSED`. The forecast's held
+ * loader owns it whenever the page names a fragment: the index of the stream's open media request, else the `sn` of a stream that is `FRAG_LOADING`, `PARSING` or `PARSED`. The forecast's held
  * test (`heldTestIndex` of the track) names it only for a stream the page names none for. When the open request
  * and a `FRAG_LOADING` stream's `sn` name different fragments the page contradicts itself and neither is chosen.
  *
@@ -300,12 +293,11 @@ const LOADING_STATES = new Set(["FRAG_LOADING", "PARSING", "PARSED"]);
  *   one that is not available names nothing, so the held test's reading stands.
  * @param {Array<{ outputIndex?: number, sessionId: string, audioTrackIndex?: number | null, segmentFormat?: object,
  *   heldTestIndex?: number | null }>} input.tracks - The tracks as {@link demandJobsOf} reads them.
- * @param {number | null} [input.generation] - The viewer's current viewing.
  * @returns {Array<{ index: number | null, source: "page" | "held-test", state: string | null, sn: number | null,
  *   openIndex: number | null } | { unavailable: { detail: "loader-disagrees", pageSn: number, openIndex: number,
  *   state: string, sn: number } }>} One entry per track.
  */
-export function loaderFragmentOf({ report, tracks = [], generation = null } = {}) {
+export function loaderFragmentOf({ report, tracks = [] } = {}) {
   const usable = report?.available === true;
   const outputs = tracks.map(({ sessionId, audioTrackIndex, segmentFormat }) => ({ sessionId, audioTrackIndex, segmentFormat }));
   const paths = usable && Array.isArray(report.open) ? report.open.map(request => demandOfPath(request.path, outputs)) : [];
@@ -313,8 +305,7 @@ export function loaderFragmentOf({ report, tracks = [], generation = null } = {}
     const stream = usable ? report.streams?.[STREAM_NAMES[track.outputIndex ?? trackIndex] ?? "audio"] ?? null : null;
     const state = stream?.state ?? null;
     const sn = stream?.sn ?? null;
-    const asked = paths.find(path => path?.trackIndex === trackIndex && path.kind === "media" &&
-      currentViewing(path.generation, generation));
+    const asked = paths.find(path => path?.trackIndex === trackIndex && path.kind === "media");
     const openIndex = asked ? asked.index : null;
     const said = { state, sn, openIndex };
     if (openIndex !== null) {
@@ -392,7 +383,6 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  *
  * @param {object} input
  * @param {object | undefined} input.report - The viewer's `requestDemand` as {@link requestDemandSnapshot} kept it.
- * @param {{ epoch?: string }} [input.capture] - The buffer capture the report came with.
  * @param {Array<{ id: string, outputIndex?: number, sessionId: string, audioTrackIndex?: number | null,
  *   segmentFormat?: object, initFacts: { alternative: string, bytes: number | null, readyAtSeconds: number | null } | null,
  *   playlistBytes: number | null, segmentSizesBytes: Map<number, number> | object,
@@ -407,17 +397,16 @@ const knownBytes = value => Number.isFinite(value) && value >= 0 ? value : null;
  *   fragment and `forwardSeconds` are read from `clientRanges`. `outputIndex` 0 is the picture's stream, 1 the
  *   soundtrack's; absent, the track's position.
  * @param {number} input.positionSeconds
- * @param {number | null} [input.generation] - The viewer's current viewing.
  * @param {number} [input.receivedAtAgeMs] - How long ago the proxy received the report.
- * @param {number | null} [input.seekAnsweredAgeMs] - How long ago the proxy answered the `/seek` of the viewer's
- *   current generation; null when it answered none. A stream the page stopped for that seek is released then.
+ * @param {number | null} [input.seekAnsweredAgeMs] - How long ago the proxy answered the viewer's
+ *   adopted seek; null when there is none. A stream the page stopped for that seek is released then.
  * @param {{ progress?: number | null }} [input.controlAnswerBytes] - The size in bytes of the proxy's latest progress
  *   answer to the viewer, null before the first: an open progress request is sized by it.
  * @returns {{ jobs: object[], streams: object[], unmodeled: object[],
  *   unavailable: { reason: string } | null, summary: object }} A media job's `readyAt` is 0: when
  *   production completes is the caller's to say. `unavailable` names why no demand can be scheduled.
  */
-export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0, generation = null,
+export function demandJobsOf({ report, tracks = [], positionSeconds = 0,
   receivedAtAgeMs = 0, seekAnsweredAgeMs = null, controlAnswerBytes = {} } = {}) {
   const unmodeled = [UNMODELED_CONTROL];
   const summary = { futureDemand: [], unmodeled, init: [], jobs: jobCountsOf([], 0), report: null, overlap: [] };
@@ -431,7 +420,6 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
   // The page says what it left out per list. A cut of `open` may hide a live request; a cut of `closed` is history
   // trimmed, which can only remove a size (design, "What a cut means"). A repeated `id` is refused below.
   if (cut.open > 0) return unavailable("request-demand-invalid", { detail: "open-cut", entries: open.length, cut: cut.open });
-  if (capture?.epoch !== report.epoch) return unavailable("request-demand-invalid", { detail: "capture-epoch-mismatch" });
   const ids = new Set();
   for (const request of [...open, ...closed]) {
     if (ids.has(request.id)) return unavailable("request-demand-invalid", { detail: "duplicate-id", id: request.id });
@@ -497,7 +485,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
     // What the page and the held test said, beside a release that cannot be placed: the line says which stopped it.
     const releaseNamed = { ...named, sn: stream?.sn ?? null, openIndex: track.loader?.openIndex ?? null, ...heldTest };
     const mine = requests.filter(({ path }) => path?.trackIndex === trackIndex);
-    const media = mine.filter(({ path }) => path.kind === "media" && currentViewing(path.generation, generation));
+    const media = mine.filter(({ path }) => path.kind === "media");
     if (media.length > 1) {
       return unavailable("request-demand-invalid", { detail: "two-media-open-on-stream", track: track.id });
     }
@@ -534,7 +522,7 @@ export function demandJobsOf({ report, capture, tracks = [], positionSeconds = 0
         stream.sn < required.index) {
       release = { kind: "chained", at: 0 };
     } else if (stream.state === "STOPPED" && stream.stoppedFor === SEEK_RESTATEMENT) {
-      // The page stopped the stream for a seek and starts it again when the proxy's `/seek` answer arrives: it asks
+      // The page stopped the stream for a seek and starts it again when the proxy's answer to the seek arrives: it asks
       // then, not gated by the forward limit. The proxy owns when it answered; the page owns why it stopped.
       if (!Number.isFinite(seekAnsweredAgeMs)) {
         return unavailable("request-release-unavailable", { ...releaseNamed, detail: "seek-answer-unknown" });

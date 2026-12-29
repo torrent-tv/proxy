@@ -59,18 +59,19 @@ true of `Renditions` and could not be: which soundtrack to make is a fact about
 a person. What matters is that it is a NAME, so the viewer's record stays in
 one place with one writer.
 
-**What answered a request is the viewer's, per viewing** (roadmap item 97,
-step 9). The page stamps every request with the GENERATION of its viewing — a
-number it raises on the viewer's own seek, before it sends anything — and the
-proxy reads it rather than counting one, so a request made before a seek and
-delivered after it still says which viewing it belongs to. Three things follow,
-and each is asked through `choices.js`, by name:
+**What answered a request is the viewer's, until they seek** (roadmap item 97,
+step 9). A request carries no mark of the seek it was made under, and none is
+refused for it: the page cancels the requests of a place it leaves. What the
+viewer's record keeps is which output answered an address, with the ids of the
+requests it answered. An adopted seek drops every such entry; a cancellation
+drops its request from the entry, also after the whole answer was sent, and the
+entry goes with its last request. An entry keeps at most 64 request ids; with
+one more it keeps none and stands until the next adopted seek. Three things follow, and each is asked
+through `choices.js`, by name:
 
-1. every file route asks FIRST whether that viewer still takes requests of that
-   generation, before a step or a soundtrack is resolved — resolving can create
-   an output and registers the viewer on it, which a request of a viewing
-   already left must not do;
-2. a repeat of a request within one viewing is answered by the output that
+1. a request that is no longer open makes no entry: it may have been cancelled
+   while its output was being resolved;
+2. a repeat of a request is answered by the output that
    answered it: the step route records the height asked for and the segment
    (the init as −1), the picture's own route records under the height that
    output is named after. A soundtrack records nothing of this kind;
@@ -82,7 +83,7 @@ and each is asked through `choices.js`, by name:
 
 **Which output serves a viewer is one rule, asked by every path, and the
 choice is the viewer's own** (step 11). A request for a piece is answered, in
-order, by what already answered that address in this viewing (`given`), by the
+order, by what already answered that address (`given`), by the
 output chosen for this viewer at that height (`chosen`), and only then by the
 rule — and a repeat whose output has gone is served from its stored piece or by
 an output with a proven-compatible header, or answered `assignment-lost`. The
@@ -245,8 +246,8 @@ That distinction is answered where the two facts meet, and neither layer is
 handed the other:
 
 - **which step is on their screen** is a fact about a PERSON, read off the
-  viewer as one field. The page STATES it (`playingHeight` on the viewer's
-  report, sent the moment hls.js has switched), and `Renditions.viewerPlays`
+  viewer as one field. The page STATES it (`picture.height` of the
+  viewer's store, written the moment hls.js has switched), and `Renditions.viewerPlays`
   records it. It used to be inferred from the first segment requested of a
   rung, which is the player fetching rather than the picture having moved;
 - **which output a step supersedes** is a fact about the FILM'S SHAPE, answered
@@ -332,7 +333,7 @@ output this side answers it with.
    prepared output and nothing else changes for anybody.
 6. **Asked again on three events, never on a timer.** A segment closed on the
    prepared output (`SegmentStore.onPublished`); the viewer's own report
-   (`Renditions.noteViewerReported`, from the net-report route), which is what
+   (`Renditions.noteViewerReported`, from `services/server/viewer-intents.js`), which is what
    carries a change of their link; and encoding the prepared output failing for
    good (`Renditions.noteProductionFailed`, told by `EncodeRuns`). Without the
    last two, a move onto an output that closes nothing stood for ever, and the
@@ -409,7 +410,7 @@ The page has no quality control: the quality is always automatic. What moves a
 viewer is decided here, per viewer, and each part of it is a measurement.
 
 1. **Judged on the viewer's report, not on a timer.** `QualityController.noteViewerReported`
-   runs from the net-report route, for the step down, the picture they see and
+   runs for each report of the viewer's store that names an output (`services/server/viewer-intents.js`), for the step down, the picture they see and
    the step up alike. The chosen fifteen-second window of a slow link or a slow
    machine, the 0.95x threshold of slowness, the sixty-second window before a
    step back up, the ten-second buffer threshold, the thirty-second wait after

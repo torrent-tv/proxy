@@ -35,10 +35,10 @@ function trackOf(id, sessionId, over = {}) {
   };
 }
 
-async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation = 0, positionSeconds = 0,
+async function demandOf(report, { tracks = [trackOf("video", VIDEO)], positionSeconds = 0,
   controlAnswerBytes } = {}) {
   const { demandJobsOf } = await loadDemand();
-  return demandJobsOf({ report, capture: { ...CAPTURE, generation }, tracks, positionSeconds, generation,
+  return demandJobsOf({ report, capture: CAPTURE, tracks, positionSeconds,
     now: 0, receivedAtAgeMs: 0, ...(controlAnswerBytes === undefined ? {} : { controlAnswerBytes }) });
 }
 
@@ -47,14 +47,14 @@ async function demandOf(report, { tracks = [trackOf("video", VIDEO)], generation
  * (design 5, "Who owns k"), from the held test's reading of each track: `heldTestIndex` of the track, else the
  * first fragment its ranges do not hold. `loaders` are what that function returned, one per track.
  */
-async function demandWithLoader(report, { tracks = [trackOf("video", VIDEO)], generation = 0, positionSeconds = 0,
+async function demandWithLoader(report, { tracks = [trackOf("video", VIDEO)], positionSeconds = 0,
   forwardSeconds } = {}) {
   const { demandJobsOf, loaderFragmentOf } = await loadDemand();
   const read = tracks.map(track => ({ ...track, ...(forwardSeconds === undefined ? {} : { forwardSeconds }),
     heldTestIndex: track.heldTestIndex ?? nextRequiredIndex(track, positionSeconds, 0) }));
-  const loaders = loaderFragmentOf({ report, tracks: read, generation });
-  const demand = demandJobsOf({ report, capture: { ...CAPTURE, generation },
-    tracks: read.map((track, index) => ({ ...track, loader: loaders[index] })), positionSeconds, generation,
+  const loaders = loaderFragmentOf({ report, tracks: read });
+  const demand = demandJobsOf({ report, capture: CAPTURE,
+    tracks: read.map((track, index) => ({ ...track, loader: loaders[index] })), positionSeconds,
     now: 0, receivedAtAgeMs: 0 });
   return { loaders, demand };
 }
@@ -170,8 +170,8 @@ test("a report whose cut states no identity is read: the demand is not unavailab
     const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0 } }));
     assert.deepEqual(kept?.cut, { open: 0, closed: 0 });
-    const demand = demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
-      positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 });
+    const demand = demandJobsOf({ report: kept, capture: CAPTURE, tracks: [trackOf("video", VIDEO)],
+      positionSeconds: 0, now: 0, receivedAtAgeMs: 0 });
     assert.equal(demand.unavailable, null);
     assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } });
   });
@@ -183,8 +183,8 @@ test("an old page's identity field is read and ignored: no identity-cut refusal,
       const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
         open: [request(segmentPath(VIDEO, 0))], cut: { open: 0, closed: 0, identity } }));
       assert.deepEqual(kept?.cut, { open: 0, closed: 0 }, String(identity));
-      const demand = demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
-        positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 });
+      const demand = demandJobsOf({ report: kept, capture: CAPTURE, tracks: [trackOf("video", VIDEO)],
+        positionSeconds: 0, now: 0, receivedAtAgeMs: 0 });
       assert.equal(demand.unavailable, null, String(identity));
       assert.equal(demand.summary.report.cut.identity, undefined, String(identity));
     }
@@ -198,8 +198,8 @@ test("a repeated id still makes a report that states no identity invalid, and so
       const kept = requestDemandSnapshot(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
         cut: { open: 0, closed: 0 }, ...facts }));
       assert.notEqual(kept, null, "the report is kept");
-      return demandJobsOf({ report: kept, capture: { ...CAPTURE, generation: 0 }, tracks: [trackOf("video", VIDEO)],
-        positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 }).unavailable;
+      return demandJobsOf({ report: kept, capture: CAPTURE, tracks: [trackOf("video", VIDEO)],
+        positionSeconds: 0, now: 0, receivedAtAgeMs: 0 }).unavailable;
     };
     const twice = read({ open: [entry], closed: [{ ...entry, outcome: "cancelled", closedAgeMs: 10 }] });
     assert.equal(twice?.reason, "request-demand-invalid");
@@ -281,19 +281,6 @@ test("an open request that has received more bytes than the fragment is inconsis
   const demand = await demandOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
     open: [request(segmentPath(VIDEO, 0), { receivedBytes: 11 })] }));
   assert.equal(demand.unavailable.reason, "request-demand-inconsistent");
-});
-
-test("an open request of an earlier viewing is competing demand and never the required fragment", async () => {
-  const old = request(segmentPath(VIDEO, 0, "?generation=1"), { releasedAgeMs: 1000 });
-  const demand = await demandOf(demandReport({ streams: { video: stream("IDLE") }, open: [old] }), { generation: 2 });
-  assert.equal(demand.unavailable, null);
-  const competing = demand.jobs.find(item => item.id === old.id);
-  assert.equal(competing.competing, true);
-  assert.equal(competing.sizeBits, 80, "its bytes still travel");
-  assert.deepEqual(competing.release, { kind: "released", at: -1 });
-  const required = mediaJobs(demand).filter(item => item.competing !== true);
-  assert.equal(required.length, 1);
-  assert.equal(required[0].release.kind, "now", "the current viewing asks for its own fragment");
 });
 
 test("a retained init schedules no transfer and is named with its alternative", async () => {
@@ -526,18 +513,25 @@ test("the proxy's route grammar classifies a reported path: media, init, playlis
     const { demandOfPath } = await loadDemand();
     const outputs = [{ sessionId: VIDEO }, { sessionId: AUDIO }];
     assert.deepEqual(demandOfPath(segmentPath(VIDEO, 3), outputs),
-      { kind: "media", trackIndex: 0, index: 3, generation: null });
-    assert.deepEqual(demandOfPath(segmentPath(AUDIO, 12, "?generation=2&x=1"), outputs),
-      { kind: "media", trackIndex: 1, index: 12, generation: 2 });
+      { kind: "media", trackIndex: 0, index: 3 });
+    assert.deepEqual(demandOfPath(segmentPath(AUDIO, 12, "?x=1"), outputs),
+      { kind: "media", trackIndex: 1, index: 12 });
     const init = demandOfPath(initPath(AUDIO), outputs);
     assert.equal(init.kind, "init");
     assert.equal(init.trackIndex, 1);
     assert.equal(demandOfPath(playlistPath(VIDEO), outputs).kind, "playlist");
     assert.equal(demandOfPath("/api/link-probe?bytes=10", outputs).kind, "probe");
-    for (const route of ["progress", "seek", "net-report", "release", "fragment-far"]) {
+    for (const route of ["progress", "release", "fragment-far"]) {
       assert.equal(demandOfPath(`/api/transcode-sessions/${VIDEO}/${route}`, outputs).kind, "control", route);
     }
   });
+
+test("a seek and a report of the page are no requests: a path that names one is of no kind the forecast sizes (AC 3.2)", async () => {
+  const { demandOfPath } = await loadDemand();
+  for (const route of ["seek", "net-report"]) {
+    assert.equal(demandOfPath(`/api/transcode-sessions/${VIDEO}/${route}`, [{ sessionId: VIDEO }]).kind, "other", route);
+  }
+});
 
 test("a stopped loader with no open request makes the demand unavailable and names the track and state",
   async () => {
@@ -580,8 +574,7 @@ test("a report the page sent is kept: types, ranges and the entry caps decide, a
 test("a malformed report is null: not an object, a bad type, a negative size, a missing outcome", async () => {
     const { requestDemandSnapshot } = await loadDemand();
   const entry = request(segmentPath(VIDEO, 0));
-  for (const bad of [null, "report", [], { ...demandReport(), open: "none" }, { ...demandReport(), epoch: 7 },
-    { ...demandReport(), snapshotAt: Number.NaN },
+  for (const bad of [null, "report", [], { ...demandReport(), open: "none" }, { ...demandReport(), snapshotAt: Number.NaN },
     demandReport({ open: [{ ...entry, receivedBytes: -1 }] }),
     demandReport({ open: [{ ...entry, attempt: 0 }] }),
     demandReport({ open: [{ ...entry, link: "third" }] }),
@@ -649,7 +642,7 @@ test("a report is kept with its cut whatever the lists' cut: a count of 0 or mor
   });
 
 /** Three open progress polls of one path are the page's loops; the proxy's latest progress answer, 10 bytes, gives their size. */
-const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress?generation=1`;
+const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress`;
 const ANSWER_10_BYTES = { progress: 10 };
 
 test("two open requests of one control route are two competing jobs, each of the route's size less its own bytes, with its own release",
@@ -697,35 +690,30 @@ const withControl = (path, { method = "POST", closed = [], attempt = 1, received
     open: [control, request(segmentPath(VIDEO, 0))], closed }) };
 };
 const controlJob = (demand, control) => demand.jobs.find(item => item.id === control.id);
-const NO_BODY_ROUTES = ["seek", "net-report", "fragment-far"];
+const FRAGMENT_FAR = `/api/transcode-sessions/${VIDEO}/fragment-far`;
 
 test("an open control request of a route the proxy answers with no body is 0 bits with no closed request to size it from",
   async () => {
-    for (const route of NO_BODY_ROUTES) {
-      const { control, report } = withControl(`/api/transcode-sessions/${VIDEO}/${route}`);
-      const demand = await demandOf(report);
-      assert.equal(demand.unavailable, null, route);
-      assert.equal(controlJob(demand, control).sizeBits, 0, route);
-      assert.equal(controlJob(demand, control).competing, true, route);
-    }
+    const { control, report } = withControl(FRAGMENT_FAR);
+    const demand = await demandOf(report);
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, control).sizeBits, 0);
+    assert.equal(controlJob(demand, control).competing, true);
   });
 
 test("an open control request of a route the proxy answers with no body is 0 bits whatever completed request of its route the page reports",
   async () => {
-    for (const route of NO_BODY_ROUTES) {
-      const path = `/api/transcode-sessions/${VIDEO}/${route}`;
-      const twin = request(path, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 900,
-        closedAgeMs: 2000 });
-      const { control, report } = withControl(path, { attempt: 2, closed: [twin] });
-      const demand = await demandOf(report);
-      assert.equal(demand.unavailable, null, route);
-      assert.equal(controlJob(demand, control).sizeBits, 0, `${route}: not the twin's 900 bytes`);
-    }
+    const twin = request(FRAGMENT_FAR, { method: "POST", attempt: 1, link: "control", outcome: "completed", receivedBytes: 900,
+      closedAgeMs: 2000 });
+    const { control, report } = withControl(FRAGMENT_FAR, { attempt: 2, closed: [twin] });
+    const demand = await demandOf(report);
+    assert.equal(demand.unavailable, null);
+    assert.equal(controlJob(demand, control).sizeBits, 0, "not the twin's 900 bytes");
   });
 
 test("a request of a route with no body is 0 bits when it is open with the cut closed list the page reports, and names no closed cut",
   async () => {
-    const { control, report } = withControl(`/api/transcode-sessions/${VIDEO}/seek`);
+    const { control, report } = withControl(FRAGMENT_FAR);
     const demand = await demandOf({ ...report, cut: { open: 0, closed: 26 } });
     assert.equal(demand.unavailable, null);
     assert.equal(controlJob(demand, control).sizeBits, 0);
@@ -783,16 +771,16 @@ test("a control request sized by the proxy is no upper bound to check: bytes rec
     const demand = await demandOf(progress.report, { controlAnswerBytes: { progress: 100 } });
     assert.equal(demand.unavailable, null);
     assert.equal(controlJob(demand, progress.control).sizeBits, 0);
-    const seek = withControl(`/api/transcode-sessions/${VIDEO}/seek`, { receivedBytes: 5 });
-    const answered = await demandOf(seek.report);
+    const far = withControl(FRAGMENT_FAR, { receivedBytes: 5 });
+    const answered = await demandOf(far.report);
     assert.equal(answered.unavailable, null);
-    assert.equal(controlJob(answered, seek.control).sizeBits, 0);
+    assert.equal(controlJob(answered, far.control).sizeBits, 0);
   });
 
 test("a control path with no session id has no route",
   async () => {
     const { controlRouteOf } = await loadDemand();
-    assert.equal(controlRouteOf("/api/transcode-sessions//seek"), null);
+    assert.equal(controlRouteOf("/api/transcode-sessions//progress"), null);
     assert.equal(controlRouteOf("/api/transcode-sessions/x/"), null);
   });
 
@@ -823,10 +811,10 @@ test("a control request of the warm route is sized from the page's closed list a
 test("the route of a control request's path is the one after the session id; a query is ignored, any other shape is none",
   async () => {
     const { controlRouteOf } = await loadDemand();
-    for (const route of ["progress", "seek", "net-report", "release", "fragment-far"]) {
+    for (const route of ["progress", "release", "fragment-far"]) {
       assert.equal(controlRouteOf(`/api/transcode-sessions/${VIDEO}/${route}`), route, route);
     }
-    assert.equal(controlRouteOf(`/api/transcode-sessions/${VIDEO}/progress?generation=1&consumer=viewer`), "progress");
+    assert.equal(controlRouteOf(`/api/transcode-sessions/${VIDEO}/progress?consumer=viewer`), "progress");
     for (const other of [`/transcode/${VIDEO}/warm`, "/api/link-probe?bytes=5", "/api/client-logs", `/transcode/${VIDEO}/segment-00000.mp4`,
       `/api/transcode-sessions/${VIDEO}`, `/api/transcode-sessions/${VIDEO}/progress/extra`,
       `/api/other/${VIDEO}/progress`, `/transcode/transcode-sessions/${VIDEO}/progress`, ""]) {
@@ -970,15 +958,6 @@ test("each track has its own loader: one named by the page, the other by the hel
     [{ index: 3, source: "page" }, { index: 2, source: "held-test" }]);
 });
 
-test("an open media request of an earlier viewing names no fragment of the stream", async () => {
-  const track = trackOf("video", VIDEO, { heldTestIndex: 1 });
-  const { loaders } = await demandWithLoader(demandReport({ streams: { video: stream("IDLE") },
-    open: [request(segmentPath(VIDEO, 3, "?generation=1"), { releasedAgeMs: 500 })] }),
-  { tracks: [track], generation: 2 });
-  assert.equal(loaders[0].index, 1);
-  assert.equal(loaders[0].source, "held-test");
-});
-
 test("an open request for one fragment and an sn naming another is the page contradicting itself: neither is chosen",
   async () => {
     const { loaders, demand } = await demandWithLoader(demandReport({
@@ -1112,15 +1091,15 @@ test("jobs released at the same time keep the order they are given, and a job wi
   });
 
 // A stream the page stopped for a seek (torrent-tv/meta#239, field 2026-12-22): its page calls `stopLoad()`, awaits the
-// proxy's `/seek` answer and calls `startLoad()`, so its reports carry the new generation and `STOPPED` meanwhile. The
+// proxy's answer of the seek and calls `startLoad()`, so its reports name the new seek and carry `STOPPED` meanwhile. The
 // proxy released nothing for `STOPPED`; now the page states why, and the proxy states when it answered.
 const SEEK = "seek-restatement";
 const seekStopped = (over = {}) => ({ ...stream("STOPPED"), stoppedFor: SEEK, ...over });
 
-/** As `demandOf`, with the age of the proxy's answer to the viewer's latest `/seek` and of the report. */
+/** As `demandOf`, with the age of the proxy's answer to the viewer's latest seek and of the report. */
 async function demandAfterSeek(report, { seekAnsweredAgeMs, receivedAtAgeMs = 0, tracks = [trackOf("video", VIDEO)] } = {}) {
   const { demandJobsOf } = await loadDemand();
-  return demandJobsOf({ report, capture: { ...CAPTURE, generation: 0 }, tracks, positionSeconds: 0, generation: 0,
+  return demandJobsOf({ report, capture: CAPTURE, tracks, positionSeconds: 0,
     now: 0, receivedAtAgeMs, ...(seekAnsweredAgeMs === undefined ? {} : { seekAnsweredAgeMs }) });
 }
 
@@ -1225,4 +1204,13 @@ test("an age of the seek answer that is not a finite number is no answer: unavai
     assert.equal(demand.unavailable?.detail, "seek-answer-unknown", String(seekAnsweredAgeMs));
     assert.deepEqual(mediaJobs(demand), []);
   }
+});
+
+test("two media requests open on one stream are no demand: the page cancels those of the place it left (AC 3.2)", async () => {
+  const demand = await demandOf(demandReport({
+    streams: { video: stream("FRAG_LOADING", 0, 1000) },
+    open: [request(segmentPath(VIDEO, 0)), request(segmentPath(VIDEO, 3))]
+  }));
+  assert.equal(demand.unavailable?.reason, "request-demand-invalid");
+  assert.equal(demand.unavailable.detail, "two-media-open-on-stream");
 });

@@ -50,6 +50,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { mpegtsFormat } from "../../services/encode/segment-formats/mpegts.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { renditionsHost } from "./helpers/renditions.js";
+import { linkSampleOf } from "./helpers/viewer-reports.js";
 import { maxrateKbpsFor, nominalKbpsFor, softwareRateControlFor } from "../../services/encode/args.js";
 
 const BASE_ID = "1111111122223333";
@@ -100,6 +101,12 @@ function outputAt({ id, file, limit, preset = null, format = fmp4Format }) {
     segmentFormat: format,
     output: { encodeHeight: HEIGHT }
   };
+}
+
+/** The viewer's link carries `linkMbps`, and they play with `bufferedAheadSec` held. */
+function says(viewer, linkMbps, bufferedAheadSec) {
+  viewer.linkSample(linkSampleOf(linkMbps));
+  viewer.report({ bufferedAheadSec, positionSeconds: viewer.positionSeconds(), playing: true });
 }
 
 /**
@@ -229,7 +236,7 @@ function pictureAtNominal(how = {}) {
     // What production records when this viewer's player asked for 720p: the
     // picture answered it, by the rule.
     chooseOutput(viewers, consumerId, HEIGHT, base.outputKey);
-    viewer.report({ linkMbps: linkJustFor(NOMINAL) * 2, bufferedAheadSec: 20, positionSeconds: 40, playing: true });
+    says(viewer, linkJustFor(NOMINAL) * 2, 20);
     if (audioOutput) {
       viewers.of(audioOutput, consumerId);
     }
@@ -242,12 +249,11 @@ function pictureAtNominal(how = {}) {
    * @param {string} consumerId
    * @param {number} upTo
    * @param {object} [output]
-   * @param {{ openLast?: boolean }} [how]
+   * @param {{ openLast?: boolean, requestId?: string }} [how] - `requestId`: the request that all of them answered.
    */
-  const given = (consumerId, upTo, output = base, { openLast = false } = {}) => {
-    const generation = viewers.get(consumerId).assignments.generation;
+  const given = (consumerId, upTo, output = base, { openLast = false, requestId } = {}) => {
     for (let index = 0; index <= upTo; index += 1) {
-      noteGivenOutput(viewers, consumerId, generation, pictureKeyOf(base.spec), HEIGHT, index, output.outputKey);
+      noteGivenOutput(viewers, consumerId, pictureKeyOf(base.spec), HEIGHT, index, output.outputKey, requestId);
       if (!(openLast && index === upTo)) {
         closed.add(`${output.outputKey}#${index}`);
       }
@@ -255,7 +261,7 @@ function pictureAtNominal(how = {}) {
   };
   /** @param {string} consumerId @param {number} limit */
   const linkNow = (consumerId, limit) => {
-    viewers.get(consumerId).report({ linkMbps: linkJustFor(limit), bufferedAheadSec: 4, positionSeconds: viewers.get(consumerId).positionSeconds(), playing: true });
+    says(viewers.get(consumerId), linkJustFor(limit), 4);
   };
   /** A segment closed on an output, and the store telling of it. */
   const close = (output, index) => {
@@ -264,13 +270,13 @@ function pictureAtNominal(how = {}) {
   };
   /**
    * A report from this viewer reaching the proxy: recorded, and then told, as
-   * the net-report route does it.
+   * the intents of their store do it.
    *
    * @param {string} consumerId
    * @param {number} linkMbps
    */
   const report = (consumerId, linkMbps) => {
-    viewers.get(consumerId).report({ linkMbps, bufferedAheadSec: 4, positionSeconds: viewers.get(consumerId).positionSeconds(), playing: true });
+    says(viewers.get(consumerId), linkMbps, 4);
     renditions.noteViewerReported(BASE_ID, consumerId);
   };
   /** Encoding an output failing for good, and `EncodeRuns` telling of it. */
@@ -324,7 +330,7 @@ test("with nothing given yet in the viewing, the next segment is the one where t
   const { renditions, viewers, base, close, linkNow, outputs } = pictureAtNominal();
   // Straight after a seek: a new viewing, nothing given in it.
   viewers.get("viewer-a").moveTo(80);
-  viewers.get("viewer-a").assignments.statedGeneration(1);
+  viewers.get("viewer-a").assignments.forgetGiven();
   linkNow("viewer-a", LIMITS[1]);
   await renditions.prepareSameHeightSwitch(base, "viewer-a", "down", "thin");
   const prepared = outputs.get(sameHeightSwitchOf(viewers, "viewer-a").outputId);
@@ -342,7 +348,7 @@ test("an event that arrives after a seek is judged against where the viewer is n
   const prepared = outputs.get(sameHeightSwitchOf(viewers, "viewer-a").outputId);
   // They seek to 200 s before the closing of #11 is told.
   viewers.get("viewer-a").moveTo(200);
-  viewers.get("viewer-a").assignments.statedGeneration(1);
+  viewers.get("viewer-a").assignments.forgetGiven();
   close(prepared, 11);
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), base.outputKey, "#11 was the next segment of a viewing they left");
   close(prepared, 200 / SEGMENT_SECONDS);
@@ -452,7 +458,7 @@ test("one of two viewers giving up a move does not take the other off it", async
   const prepared = outputs.get(sameHeightSwitchOf(viewers, "viewer-a").outputId);
   assert.equal(sameHeightSwitchOf(viewers, "viewer-b").outputId, prepared.id, "one output of that limit, for both");
   // A's link recovers; the next event about the prepared output cancels A's move.
-  viewers.get("viewer-a").report({ linkMbps: linkJustFor(NOMINAL) * 2, bufferedAheadSec: 20, positionSeconds: 40, playing: true });
+  says(viewers.get("viewer-a"), linkJustFor(NOMINAL) * 2, 20);
   close(prepared, 3);
   assert.equal(sameHeightSwitchOf(viewers, "viewer-a"), null, "A's move is cancelled");
   assert.equal(viewers.forOutput(prepared).has("viewer-a"), false);
@@ -477,7 +483,7 @@ test("a move is refused where there is no limit to change", async () => {
   const { renditions, viewers, base, given, linkNow } = pictureAtNominal();
   given("viewer-a", 10);
   // No lower limit this link admits.
-  viewers.get("viewer-a").report({ linkMbps: 0.2, bufferedAheadSec: 4, positionSeconds: 40, playing: true });
+  says(viewers.get("viewer-a"), 0.2, 4);
   const refused = await renditions.prepareSameHeightSwitch(base, "viewer-a", "down", "thin");
   assert.equal(refused.started, false);
   assert.match(refused.reason, /no lower limit/);
@@ -599,13 +605,13 @@ test("a move UP is made once the viewer holds the cushion, on the report that sa
   noteStepOnScreen(viewers, base, "viewer-a", lowest.id);
   watches(viewers, lowest, "viewer-a");
   given("viewer-a", 10, lowest);
-  viewers.get("viewer-a").report({ linkMbps: linkJustFor(NOMINAL) * 2, bufferedAheadSec: 4, positionSeconds: 40, playing: true });
+  says(viewers.get("viewer-a"), linkJustFor(NOMINAL) * 2, 4);
   const up = await renditions.prepareSameHeightSwitch(base, "viewer-a", "up", "room");
   assert.equal(up.started, true, up.reason);
   const prepared = outputs.get(sameHeightSwitchOf(viewers, "viewer-a").outputId);
   close(prepared, 11);
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), lowest.outputKey, "ready, but 4 s held against 12 s needed");
-  viewers.get("viewer-a").report({ linkMbps: linkJustFor(NOMINAL) * 2, bufferedAheadSec: 14, positionSeconds: 40, playing: true });
+  says(viewers.get("viewer-a"), linkJustFor(NOMINAL) * 2, 14);
   renditions.noteViewerReported(BASE_ID, "viewer-a");
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), prepared.outputKey, "the cushion is held: the move is made");
 });
@@ -775,8 +781,7 @@ test("a move waits for the segment given from the output on screen and not close
   assert.equal(viewers.forOutput(base).has("viewer-a"), true, "they stay on it, so its encoder makes #10");
   close(base, 10);
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), prepared.outputKey, "moved on #10 closing there, with no report");
-  const generation = viewers.get("viewer-a").assignments.generation;
-  assert.equal(givenOutputOf(viewers, "viewer-a", generation, pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey, "the held request stays with the output it was given from");
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey, "the held request stays with the output it was given from");
 });
 
 test("a move to a faster setting waits for the segment given from the output on screen too", async () => {
@@ -805,12 +810,22 @@ test("a held segment the prepared output closes sooner is given from it, and the
   // Nothing to wait for: the move is made as it is prepared.
   const prepared = [...outputs.values()].find((output) => output.outputKey === chosenOutputOf(viewers, "viewer-a", HEIGHT));
   assert.notEqual(prepared, base);
-  const generation = viewers.get("viewer-a").assignments.generation;
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), prepared.outputKey, "moved without #11 closed there");
-  assert.equal(givenOutputOf(viewers, "viewer-a", generation, pictureKeyOf(base.spec), HEIGHT, 10), prepared.outputKey, "#10 is given from the prepared output");
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(base.spec), HEIGHT, 10), prepared.outputKey, "#10 is given from the prepared output");
   assert.ok(invalidated.includes(BASE_ID), "the request held on the output left is woken");
-  assert.equal(renditions.stillGivenTo(BASE_ID, HEIGHT, "segment-00010.mp4", "viewer-a", Number.NaN, BASE_ID), false);
-  assert.equal(renditions.stillGivenTo(BASE_ID, HEIGHT, "segment-00010.mp4", "viewer-a", Number.NaN, prepared.id), true);
+  assert.equal(renditions.stillGivenTo(BASE_ID, HEIGHT, "segment-00010.mp4", "viewer-a", BASE_ID), false);
+  assert.equal(renditions.stillGivenTo(BASE_ID, HEIGHT, "segment-00010.mp4", "viewer-a", prepared.id), true);
+});
+
+test("a held segment given to the prepared output still belongs to the request that waits for it (AC 3.2)", async () => {
+  const { renditions, viewers, base, given, linkNow } = pictureAtNominal({ closeIn: (output) => (output.id === BASE_ID ? 6 : 2) });
+  given("viewer-a", 10, base, { openLast: true, requestId: "r1" });
+  linkNow("viewer-a", LIMITS[1]);
+  await renditions.prepareSameHeightSwitch(base, "viewer-a", "down", "thin");
+  const answeredBy = () => givenOutputOf(viewers, "viewer-a", pictureKeyOf(base.spec), HEIGHT, 10);
+  assert.notEqual(answeredBy(), base.outputKey, "the fixture has moved it");
+  viewers.get("viewer-a").assignments.requestCancelled("r1");
+  assert.equal(answeredBy(), "", "its cancellation ends the entry");
 });
 
 test("a held segment the output on screen closes sooner stays given from it", async () => {
@@ -823,8 +838,7 @@ test("a held segment the output on screen closes sooner stays given from it", as
   const prepared = outputs.get(sameHeightSwitchOf(viewers, "viewer-a").outputId);
   report("viewer-a", linkJustFor(LIMITS[1]));
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), base.outputKey);
-  const generation = viewers.get("viewer-a").assignments.generation;
-  assert.equal(givenOutputOf(viewers, "viewer-a", generation, pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey);
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey);
   close(prepared, 11);
   close(base, 10);
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), prepared.outputKey, "moved from #11 once #10 closed there");
@@ -841,8 +855,7 @@ test("a header not proven to decode where the player's does keeps the held segme
   assert.ok(sameHeightSwitchOf(viewers, "viewer-a"), "the move is prepared");
   report("viewer-a", linkJustFor(LIMITS[1]));
   assert.equal(chosenOutputOf(viewers, "viewer-a", HEIGHT), base.outputKey);
-  const generation = viewers.get("viewer-a").assignments.generation;
-  assert.equal(givenOutputOf(viewers, "viewer-a", generation, pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey);
+  assert.equal(givenOutputOf(viewers, "viewer-a", pictureKeyOf(base.spec), HEIGHT, 10), base.outputKey);
 });
 
 test("an output on screen whose encoding failed for good is not waited for", async () => {

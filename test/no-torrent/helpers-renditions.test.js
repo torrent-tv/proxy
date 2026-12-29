@@ -28,7 +28,7 @@ const read = (...parts) => readFileSync(path.join(PROXY, ...parts), "latin1");
 const VIEWER_RELATIONS = [
   "viewerCountOn", "outputStillNeeded", "consumersOn", "presentOn", "qualityModeOf", "linkMbpsOf", "audioChoiceOf",
   "chooseAudioTrack", "stepOnScreenOf", "noteStepOnScreen", "stepBeingWarmedOf", "stepBeingWarmedSinceOf",
-  "noteStepBeingWarmed", "audioBeingWarmedOf", "noteAudioBeingWarmed", "watches", "placeOn", "generationOfRequest",
+  "noteStepBeingWarmed", "audioBeingWarmedOf", "noteAudioBeingWarmed", "watches", "placeOn",
   "givenOutputOf", "givenUnderOtherPictureOf", "noteGivenOutput", "chosenOutputOf", "chooseOutput", "noteServingVerdict", "heightsChosenAs",
   "highestGivenSegmentOf", "sameHeightSwitchOf", "noteSameHeightSwitch", "switchingOnto", "switchingFrom",
   "bufferedSecondsOf"
@@ -95,14 +95,12 @@ test("what a viewer was given and chose is the viewer's own record", () => {
   viewers.of(output, "viewer-1");
 
   relations.chooseOutput("viewer-1", 720, "k2");
-  relations.noteGivenOutput("viewer-1", 0, "picture-a", 720, 3, "k2");
+  relations.noteGivenOutput("viewer-1", "picture-a", 720, 3, "k2");
 
   assert.equal(relations.chosenOutputOf("viewer-1", 720), "k2");
   assert.deepEqual(relations.heightsChosenAs("viewer-1", "k2"), [720]);
-  assert.equal(relations.givenOutputOf("viewer-1", 0, "picture-a", 720, 3), "k2");
-  assert.equal(relations.givenOutputOf("viewer-1", 0, "picture-a", 720, 4), "");
-  assert.equal(relations.generationOfRequest("viewer-1", 4), 4);
-  assert.equal(relations.generationOfRequest("viewer-1", undefined), 0);
+  assert.equal(relations.givenOutputOf("viewer-1", "picture-a", 720, 3), "k2");
+  assert.equal(relations.givenOutputOf("viewer-1", "picture-a", 720, 4), "");
 });
 
 test("renditionsHost(viewers) carries every viewer relation, the three the copies lacked among them", () => {
@@ -150,7 +148,7 @@ test("parity: the Renditions host of wire-outputs.js and the helper take their v
   const production = read("services", "server", "wire-outputs.js");
   const helper = read("test", "no-torrent", "helpers", "renditions.js");
 
-  assert.match(production, /\.\.\.viewerRelationsFor\(parts\.viewers\)/, "wire-outputs.js builds its host from viewerRelationsFor");
+  assert.match(production, /\.\.\.viewerRelationsFor\(parts\.viewers[,)]/, "wire-outputs.js builds its host from viewerRelationsFor");
   assert.match(helper, /viewerRelationsFor\(/, "helpers/renditions.js builds its host from viewerRelationsFor");
   for (const [name, source] of [["wire-outputs.js", production], ["helpers/renditions.js", helper]]) {
     assert.match(source, /import\s*\{[^}]*\bviewerRelationsFor\b[^}]*\}\s*from\s*"[./]*(?:services\/)?viewer\/choices\.js"/, `${name} imports it from viewer/choices.js`);

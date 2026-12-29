@@ -91,8 +91,7 @@ request SHALL be its size less its `receivedBytes`.
 - **THEN** it is unavailable with reason `request-demand-inconsistent`
 
 #### Scenario: A request of an earlier viewing (AC-2)
-- **GIVEN** an open media request whose path carries a `generation` older than the
-  viewer's current one
+- **GIVEN** an open media request the page made before the viewer's last seek, for a fragment of the place they left
 - **THEN** it is competing demand: its remaining bytes occupy the link and it
   is never a required fragment of the current viewing
 
@@ -196,7 +195,7 @@ named as unmodeled future demand.
   `release-by-timer-not-reported`
 
 #### Scenario: A completed control answer without a body (AC-3)
-- **GIVEN** an open `POST .../net-report` and the newest completed request of
+- **GIVEN** an open `POST .../fragment-far` and the newest completed request of
   that route with 0 bytes received
 - **THEN** the open request is a competing job of 0 bytes, and the forecast is
   not unavailable for its size
@@ -382,7 +381,7 @@ invalid.
 
 #### Scenario: Two progress polls in flight (AC-7)
 - **GIVEN** a fragment ready at 0 s released at −1 s, and two open
-  `GET …/progress?generation=1` of 10 bytes each (the newest completed size of the
+  `GET …/progress` of 10 bytes each (the newest completed size of the
   route), `#1` released at −1.2 s and `#2` at −0.7 s
 - **THEN** the capture is valid; poll `#1` is delivered at 1 s, the fragment at 2 s
   and poll `#2` at 3 s; `demand.overlap` names the route with 2 open
@@ -393,21 +392,21 @@ invalid.
 
 ### Requirement: The first report's closed records are logged
 
-`Viewer` SHALL log each `closed` record of the first used report of an epoch once,
+`Viewer` SHALL log each `closed` record of the first used report of a page's `captureClockEpoch` and `appendEpoch` once,
 each line ending with `closedAgeMs`, from a memory of logged ids that clearing the
 stored report does not reset; later reports log only ids new to the memory.
 
-#### Scenario: First report of an epoch (AC-8)
-- **GIVEN** the first used report of an epoch with 3 closed records
+#### Scenario: First report of a page (AC-8)
+- **GIVEN** the first used report of a page with 3 closed records
 - **THEN** 3 `closed` lines, each with `outcome`, `bytes` and `closedAgeMs`; the next
   report that repeats them logs none
 
 #### Scenario: Dropped and resumed (AC-8)
-- **GIVEN** a report dropped as malformed between two used reports of one epoch
+- **GIVEN** a report dropped as malformed between two used reports of one page
 - **THEN** the second logs only the ids the first did not
 
-#### Scenario: A new epoch (AC-8)
-- **GIVEN** a report of a new epoch
+#### Scenario: Another epoch (AC-8)
+- **GIVEN** a report with another `captureClockEpoch` or `appendEpoch`
 - **THEN** its closed records are logged as a first report's
 
 ### Requirement: A source's arrivals are indexed in place, never rebuilt per piece

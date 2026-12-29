@@ -1,85 +1,74 @@
 /**
  * @file Which output answers THIS viewer, and for how long that stands.
  *
- * Until now the answer was one record per (file, asked height), shared by
- * everybody watching the file: `OutputCatalog.servedBy`. That is the very thing
- * roadmap item 97 forbids — a viewer on a thin link would have moved the output
- * of a viewer on a thick one, because both read the same entry. So the answer
- * belongs to the viewer, and this is where a viewer keeps it.
+ * Until roadmap item 97 the answer was one record per (file, asked height),
+ * shared by everybody watching the file: a viewer on a thin link moved the
+ * output of a viewer on a thick one, because both read the same entry. So the
+ * answer belongs to the viewer, and this is where a viewer keeps it.
  *
- * FIVE FACTS, and each is here because something reads it:
+ * FOUR FACTS, and each is here because something reads it:
  *
  * 1. **the chosen output** per asked height — what the suitability rule
  *    decided, and the only thing that may change it;
- * 2. the output being PREPARED — `Viewer.warmingVariantId`, which already
- *    exists and stays where it is;
- * 3. **this viewer's own generation**, raised when THIS viewer seeks. Not the
- *    output's `waitEpoch`: that one is shared, rises for reasons that are not a
- *    seek, and is moved by other people's seeks on a shared output. A request
- *    CARRIES the generation it was made in, because a request that arrives late
- *    would otherwise be read against the current one and answered as though it
- *    had just been made;
- * 4. **what was given**: which output answered segment N in generation G. This
- *    is what makes a repeat of a request get the same output rather than being
- *    decided again;
- * 5. **what was accepted**: the assignments whose response has already begun.
+ * 2. the output being PREPARED — `Viewer.warmingVariantId`, which stays where
+ *    it is;
+ * 3. **what was given**: which output answered an address, and the ids of the
+ *    requests it answered. This is what makes a repeat of a request get the
+ *    same output rather than being decided again;
+ * 4. **what was accepted**: the assignments whose response has already begun.
  *
- * TWO DEADLINES, NOT ONE. An earlier draft dropped an assignment the moment its
- * generation was left behind, which contradicts finishing a response that is
- * still being sent: the bytes would still be going out while the reason for
- * holding their output had gone.
+ * HOW LONG EACH STANDS, by events and by no clock:
  *
- * 1. a generation that has been left behind stops accepting NEW requests after
- *    `acceptWindowMs`. What that window should be is NOT derived here — the
- *    player's retry policy is overridden by the product's own page and the
- *    native path has none at all — so it is given explicitly and checked on
- *    what it is given;
- * 2. an ACCEPTED request keeps its assignment until its response finishes or is
- *    released, whatever generation it belongs to and however long that takes.
+ * 1. an entry of `given` lives with the requests it answered. A cancellation
+ *    takes its request away and the entry with its last one
+ *    (`requestCancelled`). An adopted seek takes every entry away
+ *    (`forgetGiven`): the page stops its loader and cancels what it asked for,
+ *    and what it asks for afterwards is decided anew;
+ * 2. a request that came without an id (plain HTTP on the host) can be named
+ *    by no cancellation: its entry stands until the next adopted seek. So does
+ *    an entry asked for by more than `MAX_ENTRY_REQUEST_IDS` ids, which keeps
+ *    none of them, so that a page repeating one address does not grow it;
+ * 3. an ACCEPTED request keeps its output until its response finishes or is
+ *    released, whatever seek came meanwhile and however long that takes;
+ * 4. the departure of the viewer ends all of it (`clear`).
  *
  * An output is kept while any assignment of it stands: `heldKeys()` is asked
  * before an output is let go, rather than the assignments being discovered
  * afterwards.
  *
  * AN ADDRESS NAMES THE PICTURE. A viewer outlives the picture: a page that
- * opens a second file keeps its consumer id and its generation. What `given`
- * holds for the first picture must never answer a request that names the
- * second, so the address of a given piece is the picture key
- * (`pictureKeyOf`, the material identity `isSameMaterial` compares: the same
- * for a base and every step of it), the height asked for and the segment. A
- * request names the picture (`/transcode/<base>/…`), and so does the address.
- * `chosen` is per height only and stays so: its reader, `servingOutputFor`,
- * already filters by `#interchangeableWith`, so a chosen output of another
- * picture is never served.
+ * opens a second file keeps its consumer id. What `given` holds for the first
+ * picture must never answer a request that names the second, so the address of
+ * a given piece is the picture key (`pictureKeyOf`, the material identity
+ * `isSameMaterial` compares: the same for a base and every step of it), the
+ * height asked for and the segment. A request names the picture
+ * (`/transcode/<base>/…`), and so does the address. `chosen` is per height only
+ * and stays so: its reader, `servingOutputFor`, already filters by
+ * `#interchangeableWith`, so a chosen output of another picture is never
+ * served.
  *
  * LIMIT, stated rather than left to be found: within one picture an assignment
  * is keyed by the HEIGHT asked for, so it speaks for the picture and its steps.
  * A soundtrack is not a height and records nothing in `given`; item 97 is about
- * the picture.
- * A soundtrack's response is still held by `accept` while it is being sent,
- * and a request for a soundtrack made in a viewing that was left is still
- * refused — neither of those is about heights.
+ * the picture. A soundtrack's response is still held by `accept` while it is
+ * being sent.
  *
  * WHERE EACH FACT IS READ AND WRITTEN (roadmap item 97, step 9):
  *
- * 1. the generation — told by the seek route (`ViewerRequests.requestSeek`)
- *    and by the start of a session (`ViewerRequests.createOrGetSession`),
- *    checked by every file route BEFORE anything else the route does
- *    (`routes/transcode/session-file/get.js`, `refusedAsStale`);
- * 2. `given` — written and read by the step route
+ * 1. `given` — written and read by the step route
  *    (`Renditions.resolveVariantFile`) under the height asked for and the
  *    segment, −1 for the init; written by the picture's own route under the
  *    height that output is named after (`ViewerRequests.noteAnsweredDirectly`);
- * 3. `accepted` — held from the start of a response to its `finish`, `close`
+ *    emptied by an adopted seek (`ViewerRequests.adoptSeek`);
+ * 2. `accepted` — held from the start of a response to its `finish`, `close`
  *    or `error` (`serveSessionFile`);
- * 4. `heldKeys` — asked before an output is disposed (`Viewers.stillNeeded`,
+ * 3. `heldKeys` — asked before an output is disposed (`Viewers.stillNeeded`,
  *    `Viewers.assignmentsHold`);
- * 5. `chosen` — written only by the suitability rule, for an output that suits
+ * 4. `chosen` — written only by the suitability rule, for an output that suits
  *    this viewer (`Renditions`, through `viewer/choices.js`), and read first
- *    for every NEW address after `given` (step 11). The shared
- *    `OutputCatalog.servedBy` record it replaced is gone: one viewer's answer is
- *    no longer every viewer's. An answer of "nothing suits" is never recorded
- *    here — it is answered to the request as `output-unavailable`.
+ *    for every NEW address after `given` (step 11). An answer of "nothing
+ *    suits" is never recorded here — it is answered to the request as
+ *    `output-unavailable`.
  *
  * ORDER OF ANSWERING, and why: `given` before `chosen` before the rule. A
  * repeat of an address must get what answered it, even after `chosen` has
@@ -88,6 +77,15 @@
  * decided again as if new: it is served from the stored piece, or by an output
  * whose header is proven compatible, or answered `assignment-lost`.
  */
+
+/**
+ * The most request ids one entry keeps. Chosen: as many as a report may list
+ * open requests (`contract/asyncapi.json`, `requestDemand.open`, `maxItems`).
+ */
+const MAX_ENTRY_REQUEST_IDS = 64;
+
+/** Text of others in a log line: it cannot begin a line of its own. */
+const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
 
 /**
  * The address of one thing asked for: a picture, a height of it and a segment.
@@ -115,129 +113,31 @@ function addressPrefix(pictureKey, askedHeight) {
 export class Assignments {
   /** Chosen output per asked height. @type {Map<number, string>} */
   #chosen = new Map();
-  /** Generation → (address → output key). @type {Map<number, Map<string, string>>} */
+  /**
+   * Address → what answered it, with the ids of the requests it answered; null
+   * among them stands for every request that came without one. No set at all
+   * once there were too many: the entry stands until the next seek.
+   *
+   * @type {Map<string, { outputKey: string, requestIds: Set<string | null> | null }>}
+   */
   #given = new Map();
-  /** Generation → when it stopped being the current one. @type {Map<number, number>} */
-  #leftAt = new Map();
   /** Accepted responses, by their own token. @type {Map<string, { outputKey: string }>} */
   #accepted = new Map();
-  #generation = 0;
-  /**
-   * When the proxy answered the viewer's latest `/seek` that stated an
-   * integer generation, wall clock ms, with that generation; null before one.
-   * A stream the page stopped for that seek is released then
-   * (torrent-tv/meta#239).
-   *
-   * @type {{ generation: number, at: number } | null}
-   */
-  #seekAnswer = null;
   #nextToken = 0;
-  #acceptWindowMs;
+  /** @type {string} */
+  #viewerId;
+  /** @type {{ info: (line: string) => void } | undefined} */
+  #logger;
 
   /**
-   * @param {{ acceptWindowMs: number }} limits - Explicitly given; see the
-   *   first deadline above for why it is not derived.
+   * @param {object} [params]
+   * @param {string} [params.viewerId] - Named in the log lines.
+   * @param {{ info: (line: string) => void }} [params.logger] - Without it
+   *   nothing is written.
    */
-  constructor({ acceptWindowMs }) {
-    if (!Number.isFinite(acceptWindowMs) || acceptWindowMs < 0) {
-      throw new TypeError("Assignments: acceptWindowMs must be a number of milliseconds");
-    }
-    this.#acceptWindowMs = acceptWindowMs;
-  }
-
-  /** The generation a request made now belongs to. @returns {number} */
-  get generation() {
-    return this.#generation;
-  }
-
-  /**
-   * The page states which viewing its requests now belong to.
-   *
-   * TOLD, NOT COUNTED. The page is where a seek begins and where every request
-   * is built, so it is the only place that can stamp a request with the viewing
-   * it belongs to; a number counted here would be a second owner of one fact
-   * and the two would disagree exactly when a request and a seek cross.
-   *
-   * Monotonic — a lower number is ignored, so a reordered or repeated message
-   * cannot take the viewer back. The generation being left is not dropped: it
-   * is marked with the moment it stopped being current, which is what its
-   * acceptance window is measured from.
-   *
-   * The page states it with its `/seek`, so when it is stated is when the
-   * proxy answered that seek: kept for every seek that states an integer
-   * generation not below the current one, the same one again included, and
-   * read by `seekAnsweredAt`. A seek that states none, or an older one, leaves
-   * the earlier record.
-   *
-   * @param {number} generation
-   * @param {number} [now]
-   * @returns {number} The generation now current.
-   */
-  statedGeneration(generation, now = Date.now()) {
-    if (Number.isInteger(generation) && generation >= this.#generation) this.#seekAnswer = { generation, at: now };
-    return this.joinedIn(generation, now);
-  }
-
-  /**
-   * The start of a session states which viewing the page is in, and the viewer
-   * is placed in it (torrent-tv/meta#247, item 10).
-   *
-   * The page raises its generation with every seek, whether or not a proxy
-   * session exists; a proxy that never heard those seeks (before the first
-   * session, after a restart, on another proxy of the pool) would otherwise
-   * hold 0 and refuse every progress request of the page as superseded.
-   *
-   * Monotonic and marking the generation left, as `statedGeneration` is. Not a
-   * seek: no seek answer is recorded, so `seekAnsweredAt` stays the `/seek`
-   * route's alone.
-   *
-   * @param {number} generation
-   * @param {number} [now]
-   * @returns {number} The generation now current.
-   */
-  joinedIn(generation, now = Date.now()) {
-    if (!Number.isInteger(generation) || generation <= this.#generation) {
-      return this.#generation;
-    }
-    this.#leftAt.set(this.#generation, now);
-    this.#generation = generation;
-    return this.#generation;
-  }
-
-  /**
-   * When the proxy answered the seek of `generation`, wall clock ms: only when
-   * it is the latest seek answered and the viewer's current generation, else
-   * null.
-   *
-   * @param {number} generation
-   * @returns {number | null}
-   */
-  seekAnsweredAt(generation) {
-    const answer = this.#seekAnswer;
-    return answer !== null && answer.generation === generation && generation === this.#generation ? answer.at : null;
-  }
-
-  /**
-   * Whether a request made in `generation` may still be answered.
-   *
-   * A generation AHEAD of the one stated is accepted, and that is not
-   * laxness: the page raises its own number before it sends anything, so a
-   * segment request can overtake the seek that announces the new viewing. The
-   * page is the owner, so being behind it means this side has not heard yet.
-   *
-   * A request that states nothing at all is accepted — a transport with no
-   * loader of ours builds no such parameter, and it has one viewing.
-   *
-   * @param {number} generation
-   * @param {number} [now]
-   * @returns {boolean}
-   */
-  accepts(generation, now = Date.now()) {
-    if (!Number.isInteger(generation) || generation >= this.#generation) {
-      return true;
-    }
-    const left = this.#leftAt.get(generation);
-    return left !== undefined && now - left <= this.#acceptWindowMs;
+  constructor({ viewerId = "", logger } = {}) {
+    this.#viewerId = viewerId;
+    this.#logger = logger;
   }
 
   /** The output chosen for this height, or an empty string. @returns {string} */
@@ -282,27 +182,22 @@ export class Assignments {
   }
 
   /**
-   * The highest segment given at this height in this generation, or −1 when
-   * nothing but perhaps the init was.
+   * The highest segment given at this height, or −1 when nothing but perhaps
+   * the init was.
    *
    * What the player asks for next is the segment after it: hls.js fetches a
-   * level's segments in order within one viewing. Nothing given yet is the
+   * level's segments in order between two seeks. Nothing given yet is the
    * state straight after a seek, and then the next is where the viewer stands,
    * which only the caller can turn into a number.
    *
-   * @param {number} generation
    * @param {string} pictureKey
    * @param {number} askedHeight
    * @returns {number}
    */
-  highestGiven(generation, pictureKey, askedHeight) {
-    const byAddress = this.#given.get(generation);
-    if (!byAddress) {
-      return -1;
-    }
+  highestGiven(pictureKey, askedHeight) {
     const prefix = addressPrefix(pictureKey, askedHeight);
     let highest = -1;
-    for (const address of byAddress.keys()) {
+    for (const address of this.#given.keys()) {
       if (!address.startsWith(prefix)) {
         continue;
       }
@@ -315,32 +210,30 @@ export class Assignments {
   }
 
   /**
-   * What answered this segment in this generation, or an empty string.
+   * What answered this segment, or an empty string.
    *
-   * @param {number} generation
    * @param {string} pictureKey
    * @param {number} askedHeight
    * @param {number} segmentIndex
    * @returns {string}
    */
-  givenFor(generation, pictureKey, askedHeight, segmentIndex) {
-    return this.#given.get(generation)?.get(addressOf(pictureKey, askedHeight, segmentIndex)) ?? "";
+  givenFor(pictureKey, askedHeight, segmentIndex) {
+    return this.#given.get(addressOf(pictureKey, askedHeight, segmentIndex))?.outputKey ?? "";
   }
 
   /**
-   * What answered this height and segment in this generation under ANOTHER
-   * picture, if anything did. Asked only to say so in the log when an address
-   * of this picture found no record while one of another picture exists.
+   * What answered this height and segment under ANOTHER picture, if anything
+   * did. Asked only to say so in the log when an address of this picture found
+   * no record while one of another picture exists.
    *
-   * @param {number} generation
    * @param {string} pictureKey - The picture asked about; its own records are skipped.
    * @param {number} askedHeight
    * @param {number} segmentIndex
    * @returns {{ pictureKey: string, outputKey: string } | null}
    */
-  givenUnderOtherPicture(generation, pictureKey, askedHeight, segmentIndex) {
+  givenUnderOtherPicture(pictureKey, askedHeight, segmentIndex) {
     const suffix = `#${askedHeight}:${segmentIndex}`;
-    for (const [address, outputKey] of this.#given.get(generation) ?? []) {
+    for (const [address, { outputKey }] of this.#given) {
       if (address.endsWith(suffix)) {
         const other = address.slice(0, -suffix.length);
         if (other !== pictureKey) {
@@ -353,27 +246,83 @@ export class Assignments {
 
   /**
    * Record what answered, so a repeat of the same request is answered the same
-   * way rather than decided again.
+   * way rather than decided again. An address answered again by another output
+   * stands for the later one, with the requests it had.
    *
-   * @param {number} generation
    * @param {string} pictureKey
    * @param {number} askedHeight
    * @param {number} segmentIndex
    * @param {string} outputKey
+   * @param {string} [requestId] - Absent or empty for a request that came
+   *   without one.
    * @returns {void}
    */
-  give(generation, pictureKey, askedHeight, segmentIndex, outputKey) {
+  give(pictureKey, askedHeight, segmentIndex, outputKey, requestId) {
     if (!outputKey || !pictureKey || !(askedHeight > 0) || !Number.isInteger(segmentIndex)) {
       return;
     }
-    const byAddress = this.#given.get(generation) ?? new Map();
-    byAddress.set(addressOf(pictureKey, askedHeight, segmentIndex), outputKey);
-    this.#given.set(generation, byAddress);
+    const address = addressOf(pictureKey, askedHeight, segmentIndex);
+    const entry = this.#given.get(address);
+    let requestIds = entry ? entry.requestIds : new Set();
+    const id = requestId || null;
+    if (requestIds && !requestIds.has(id) && requestIds.size >= MAX_ENTRY_REQUEST_IDS) {
+      requestIds = null;
+      this.#logger?.info(`[assignment] stands until the next seek viewer=${escaped(this.#viewerId)} ` +
+        `address=${escaped(address)} requests=${MAX_ENTRY_REQUEST_IDS}`);
+    }
+    requestIds?.add(id);
+    this.#given.set(address, { outputKey, requestIds });
+  }
+
+  /**
+   * Another output now answers an address, for the requests that wait for it.
+   * Nothing changes when it was not given to `fromKey`.
+   *
+   * @param {string} pictureKey
+   * @param {number} askedHeight
+   * @param {number} segmentIndex
+   * @param {string} fromKey
+   * @param {string} toKey
+   * @returns {void}
+   */
+  moveGiven(pictureKey, askedHeight, segmentIndex, fromKey, toKey) {
+    const entry = this.#given.get(addressOf(pictureKey, askedHeight, segmentIndex));
+    if (entry && toKey && entry.outputKey === fromKey) {
+      entry.outputKey = toKey;
+    }
+  }
+
+  /**
+   * The page has cancelled a request: it answers for no entry any more, and an
+   * entry goes with its last request.
+   *
+   * @param {string} requestId
+   * @returns {void}
+   */
+  requestCancelled(requestId) {
+    if (!requestId) {
+      return;
+    }
+    for (const [address, { requestIds }] of this.#given) {
+      if (requestIds?.delete(requestId) && requestIds.size === 0) {
+        this.#given.delete(address);
+      }
+    }
+  }
+
+  /**
+   * The viewer has seeked: what was given for the place they left answers
+   * nothing any more. The chosen outputs and the responses being sent stay.
+   *
+   * @returns {void}
+   */
+  forgetGiven() {
+    this.#given.clear();
   }
 
   /**
    * A response has begun. The token returned releases it, and until it is
-   * released this output is held whatever else happens to its generation.
+   * released this output is held whatever seek comes meanwhile.
    *
    * @param {string} outputKey
    * @returns {string} token
@@ -404,28 +353,18 @@ export class Assignments {
    * Every output this viewer's assignments hold, asked BEFORE one is let go.
    *
    * Three sources, and each is a reason on its own: a choice that stands, a
-   * response still being sent, and what was given inside a generation still
-   * within its acceptance window. Generations past that window are forgotten
-   * here — this is the one place that prunes, so the maps cannot grow with
-   * every seek of a long viewing.
+   * response still being sent, and what was given to a request that may be
+   * repeated.
    *
-   * @param {number} [now]
    * @returns {Set<string>}
    */
-  heldKeys(now = Date.now()) {
+  heldKeys() {
     const held = new Set(this.#chosen.values());
     for (const { outputKey } of this.#accepted.values()) {
       held.add(outputKey);
     }
-    for (const generation of [...this.#given.keys()]) {
-      if (this.accepts(generation, now)) {
-        for (const outputKey of this.#given.get(generation).values()) {
-          held.add(outputKey);
-        }
-      } else {
-        this.#given.delete(generation);
-        this.#leftAt.delete(generation);
-      }
+    for (const { outputKey } of this.#given.values()) {
+      held.add(outputKey);
     }
     return held;
   }
@@ -441,7 +380,6 @@ export class Assignments {
   clear() {
     this.#chosen.clear();
     this.#given.clear();
-    this.#leftAt.clear();
     this.#accepted.clear();
   }
 }

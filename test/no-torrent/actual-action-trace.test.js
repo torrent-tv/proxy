@@ -6,9 +6,10 @@ import * as channel from "../../services/torrent/worker/channel.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { handleApiClientLogsPost } from "../../routes/api/client-logs/post.js";
 import { actualTraceStream } from "./helpers/actual-trace-stream.js";
+import { SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
 
-const context = (page, generation = 1) => ({ page, action: "frame-1", revision: 1, consumer: page,
-  generation, request: "r1" });
+const context = (page, seekId = SEEK_A) => ({ page, action: "frame-1", revision: 1, consumer: page,
+  seekId, request: "r1" });
 
 function replay(rows) {
   assert.equal(typeof contract.reconstructActualTrace, "function", "the shared package exposes actual stream reconstruction");
@@ -83,20 +84,20 @@ async function startRequest(hooks, scope, operation) {
   return { req, raw };
 }
 
-test("proxy hooks bind reused request names to the originating generation without logging private addresses", async () => {
+test("proxy hooks bind reused request names to the originating seek without logging private addresses", async () => {
   const rows = [];
   const { trace, hooks } = requestHooks(row => rows.push(row));
-  for (const [page, generation] of [["page-a", 1], ["page-b", 1], ["page-a", 2]]) {
-    const scope = context(page, generation);
+  for (const [page, seekId] of [["page-a", SEEK_A], ["page-b", null], ["page-a", SEEK_B]]) {
+    const scope = context(page, seekId);
     const { req, raw } = await startRequest(hooks, scope, "b1");
     trace.associate(req, "source");
     raw.emit("finish");
   }
   assert.doesNotMatch(JSON.stringify(rows), /credential|private-secret/);
   const edges = rows.filter(row => row.version === 2 && row.event === "identity" && row.request === "r1");
-  for (const [page, generation] of [["page-a", 1], ["page-a", 2], ["page-b", 1]]) {
-    assert.ok(edges.some(row => row.page === page && row.action === "frame-1" && row.generation === generation &&
-      row.consumer === page && row.revision === 1), "explicit request relation for " + page + "/" + generation);
+  for (const [page, seekId] of [["page-a", SEEK_A], ["page-a", SEEK_B], ["page-b", null]]) {
+    assert.ok(edges.some(row => row.page === page && row.action === "frame-1" && row.seekId === seekId &&
+      row.consumer === page && row.revision === 1), "explicit request relation for " + page + "/" + seekId);
   }
   const lines = [];
   const actual = rows.filter(row => row.version === 2);
@@ -108,6 +109,16 @@ test("proxy hooks bind reused request names to the originating generation withou
   await handleApiClientLogsPost({ body: { lines: messages.map(msg => ({ msg })) } },
     { code() { return this; }, send() {} }, { clientLogs: { write(_session, saved) { lines.push(...saved); } } });
   assert.deepEqual(lines.map(line => JSON.parse(line.split("[wait-trace] ")[1])), browserRows);
+});
+
+test("a registration without an actual context has the record that its handler was reached", async () => {
+  const rows = [];
+  const { hooks } = requestHooks(row => rows.push(row));
+  const req = { method: "POST", id: "r1", url: "/api/sources", body: { sourceType: "magnet", source: "opaque-fixture" },
+    headers: { "x-ttv-wait-trace": "page-a", "x-ttv-wait-attempt": "1", "x-ttv-wait-operation": "b1" } };
+  await hooks.onRequest(req, { raw: new EventEmitter(), statusCode: 200 });
+  await hooks.preHandler(req);
+  assert.deepEqual(rows.filter(row => row.event === "http-handler").map(row => [row.wait, row.operation]), [["page-a", "b1"]]);
 });
 
 test("worker source acquisition joins late demand once, detaches one action and reports a retained hit", { timeout: 5000 }, async () => {
@@ -123,7 +134,7 @@ test("worker source acquisition joins late demand once, detaches one action and 
   owner.detach("source", context("page-a"));
   pending.resolve(result);
   assert.deepEqual(await Promise.all([first, second]), [result, result]);
-  assert.equal(await owner.add("source", context("page-b", 2)), result);
+  assert.equal(await owner.add("source", context("page-b", SEEK_B)), result);
   assert.equal(calls, 1);
   const starts = records.filter(row => row.event === "job" && row.process === "W1" && row.phase === "start");
   assert.equal(starts.length, 1);

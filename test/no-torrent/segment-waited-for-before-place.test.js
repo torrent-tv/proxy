@@ -10,15 +10,15 @@
  */
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { handleTranscodeSessionFileGet } from "../../routes/transcode/session-file/get.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
-import { waitForRequestedFile, waitForSessionFile } from "../../services/server/transcode-session-files.js";
+import { serveSessionFile, waitForRequestedFile } from "../../services/server/transcode-session-files.js";
 import { viewerStartsOn } from "../../services/viewer/PriorityMap.js";
 import { PriorityOrchestrator } from "../../services/viewer/PriorityOrchestrator.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
@@ -27,6 +27,7 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { untilWatchIsLive } from "./helpers/store-watch.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 import { settle, until, within } from "./helpers/wait.js";
 
 const PICTURE_ID = "2222222233334444", SOUND_ID = "4444444455556666";
@@ -62,6 +63,12 @@ function film(t, { viewers = [VIEWER], timeline = new Timeline({ boundaries: PIC
   const published = [];
   const { manager, cleanup } = managerWithOwnStore({ setPriorityMap: map => { published.push(map); } });
   manager.encodeOrchestrator.reconcile = () => {};
+  /** How many times a held request has looked for its file, to the end of the look. */
+  let looks = 0;
+  const look = manager.serving.getFileStream.bind(manager.serving);
+  manager.serving.getFileStream = async (...args) => {
+    try { return await look(...args); } finally { looks += 1; }
+  };
   const lines = [];
   for (const level of ["info", "warn", "error"]) {
     t.mock.method(logger, level, line => { lines.push(String(line)); });
@@ -87,8 +94,8 @@ function film(t, { viewers = [VIEWER], timeline = new Timeline({ boundaries: PIC
     for (const output of [picture, sound]) manager.viewers.of(output, viewer);
   }
 
-  async function seek(seconds, { viewer = VIEWER, generation } = {}) {
-    assert.equal(manager.viewerRequests.requestSeek(PICTURE_ID, seconds, viewer, generation), true);
+  async function seek(positionSeconds, { viewer = VIEWER } = {}) {
+    adoptSeek(manager, viewer, { id: randomUUID(), positionSeconds, sourceKey: "source-1", fileIndex: PICTURE_FILE });
     await settle();
   }
 
@@ -106,24 +113,20 @@ function film(t, { viewers = [VIEWER], timeline = new Timeline({ boundaries: PIC
     return request;
   }
 
-  /** A player's request for a segment of an output, or for the file named, held. */
-  function ask(segment, { viewer = VIEWER, output = picture, stillGiven = null, generation } = {}) {
+  /** A player's request for a segment of an output, or for the file named, held. Its answer says how it ended. */
+  function ask(segment, { viewer = VIEWER, output = picture, stillGiven = null } = {}) {
     const fileName = typeof segment === "string" ? segment : fmp4Format.segmentFileName(segment);
-    let cancel;
-    const gone = new Promise(resolve => { cancel = resolve; });
-    return held(fileName, waitForSessionFile(manager.serving, output.id, fileName,
-      { until: gone, consumerId: viewer, generation, stillGiven }), cancel);
-  }
-
-  /** The same through the route, which knows the viewing the page made the request in. */
-  function askInViewing(segment, generation) {
-    const fileName = fmp4Format.segmentFileName(segment);
     const raw = new EventEmitter();
-    const reply = { raw: new EventEmitter(), code: () => reply, header: () => reply, send: () => reply };
-    const answer = handleTranscodeSessionFileGet(
-      { params: { sessionId: PICTURE_ID, fileName }, query: { consumer: VIEWER, generation: String(generation) }, raw },
-      reply, { serving: manager.serving, viewerRequests: manager.viewerRequests });
-    return held(fileName, answer, () => raw.emit("aborted"));
+    let status = null, stream;
+    const reply = { raw: new EventEmitter(), code: (code) => { status = code; return reply; }, header: () => reply,
+      send: (body) => { status ??= 200; stream = body; return reply; } };
+    const serve = async () => {
+      const ended = await serveSessionFile({ id: "r", query: { consumer: viewer }, headers: {}, raw }, reply,
+        { serving: manager.serving, viewerRequests: manager.viewerRequests, sessionId: output.id, fileName, stillGiven });
+      if (ended === "reassigned") return { kind: ended };
+      return { kind: { 200: "file", 500: "failed" }[status] ?? (status === null ? "cancelled" : `status ${status}`), stream };
+    };
+    return held(fileName, serve(), () => raw.emit("aborted"));
   }
 
   /** The page's warm-up of an output, which is no request of the player's, held. */
@@ -134,20 +137,17 @@ function film(t, { viewers = [VIEWER], timeline = new Timeline({ boundaries: PIC
     return held(fileName, answer, () => raw.emit("aborted"));
   }
 
-  /** Waits until a held request woken by a seek has been looked at again: kept, or answered. */
-  async function lookedAtAgain(segment, request) {
-    const kept = `[hold] ${fmp4Format.segmentFileName(segment)} kept across a seek`;
-    await until(() => request.answered || lines.some(line => line.startsWith(kept)), "the request to be looked at again");
+  /** Wakes the held requests of the picture, and waits until this one has looked again and is still held. */
+  async function lookAgain(request) {
+    const before = looks;
+    manager.serving.invalidateWaits(picture);
+    await until(() => looks > before || request.answered, "the request to look again");
     await settle(2);
-  }
-
-  async function keptAcrossSeek(segment, request) {
-    await lookedAtAgain(segment, request);
     assert.equal(request.answered, false, "the request is still held");
   }
 
   return {
-    manager, picture, sound, lines, published, join, seek, ask, askInViewing, warmUp, lookedAtAgain, keptAcrossSeek,
+    manager, picture, sound, lines, published, join, seek, ask, warmUp, lookAgain,
     viewer: () => manager.viewers.get(VIEWER),
     rank: segment => manager.encodeOrchestrator.rankAt(picture.outputKey, segment),
     /** Where the viewers of an output are counted from, in seconds of film. */
@@ -219,33 +219,28 @@ test("a paused viewer is counted from the segment waited for too", async t => {
   assertPicture(one, [startOf(103)], "the start of #103");
 });
 
-test("a request for the segment before the place that comes before the seek is kept and ranked", async t => {
-  const one = film(t);
-  await one.seek(100);
-  const request = await one.ask(103);
-  assertPicture(one, [100], "the place, far before the segment asked for");
-  await one.seek(SEEK);
-  await one.keptAcrossSeek(103, request);
-  assertPicture(one, [startOf(103)], "the start of #103");
-});
-
-test("a request made in the viewing its seek has not announced yet is kept and ranked", async t => {
-  const one = film(t);
-  await one.seek(100, { generation: 1 });
-  const request = await one.askInViewing(103, 2);
-  await one.seek(SEEK, { generation: 2 });
-  await one.keptAcrossSeek(103, request);
-  assertPicture(one, [startOf(103)], "the start of #103");
-});
-
-test("a request for a segment two before the place is not kept across the seek", async t => {
-  const one = film(t);
-  await one.seek(100);
-  const request = await one.ask(102);
-  await one.seek(SEEK);
-  assert.equal((await within(request.answer, BACKSTOP_MS, "the request to be freed")).kind, "superseded");
-  assertPicture(one, [SEEK], "the place");
-});
+for (const { name, segment, options, wakes } of [
+  { name: "the segment just before the new place", segment: 103 },
+  { name: "the segment just before the new place, woken after the seek", segment: 103, wakes: true },
+  { name: "the segment two before the new place", segment: 102 },
+  { name: "the segment of the new place", segment: 104 },
+  { name: "a segment far behind the new place", segment: 13 },
+  { name: "the segment just before the new place, by nobody named", segment: 103, options: { viewer: "" } }
+]) {
+  test(`a request for ${name}, held since before the seek, stays held and ranks nothing (AC 3.2)`, async t => {
+    const one = film(t);
+    await one.seek(100);
+    const request = await one.ask(segment, options);
+    await one.seek(SEEK);
+    if (wakes) await one.lookAgain(request);
+    await settle(5);
+    assert.equal(request.answered, false, "a seek neither ends nor refuses it");
+    one.manager.encodeRuns.planEncodersNow();
+    assertPicture(one, [SEEK], "the place");
+    request.cancel();
+    assert.equal((await within(request.answer, BACKSTOP_MS, "the request to end")).kind, "cancelled");
+  });
+}
 
 for (const { name, end, kind } of [
   { name: "cancelled", kind: "cancelled", end: (one, request) => request.cancel() },
@@ -270,7 +265,7 @@ for (const { name, end, kind } of [
     await end(one, request, address);
     const answer = await within(request.answer, BACKSTOP_MS, "the request to end");
     assert.equal(answer.kind, kind);
-    answer.stream?.destroy();
+    answer.stream?.destroy?.();
     await settle(2);
     assertPicture(one, [SEEK], "the place, after the request");
   });
@@ -286,34 +281,30 @@ test("once the request ends with an error, the film is ranked by the place again
   assertPicture(one, [SEEK], "the place, after the request");
 });
 
-test("once the page closes the request, the film is ranked by the place again", async t => {
-  const one = film(t);
-  await one.seek(SEEK, { generation: 2 });
-  const request = await one.askInViewing(103, 2);
-  assertPicture(one, [startOf(103)], "the start of #103, while the request is held");
-  request.cancel();
-  await within(request.answer, BACKSTOP_MS, "the route to end");
-  await settle(2);
-  assertPicture(one, [SEEK], "the place, after the request");
-});
+for (const { name, place } of [{ name: "to another place", place: 1200 }, { name: "inside the same segment", place: 785 }]) {
+  test(`a seek ${name} leaves the wait to the viewing before it, which ranks nothing (AC 3.2)`, async t => {
+    const { one, request } = await waitingBeforePlace(t);
+    await one.seek(place);
+    assertPicture(one, [place], "the new place");
+    await one.lookAgain(request);
+    one.manager.encodeRuns.planEncodersNow();
+    assertPicture(one, [place], "the new place, after the request has looked again");
+  });
+}
 
-test("a seek to another place ends the wait, and the film is ranked by that place", async t => {
+test("a request made after a seek, beside one held since before it, is the one that ranks (AC 3.2)", async t => {
   const { one, request } = await waitingBeforePlace(t);
-  assertPicture(one, [startOf(103)], "the start of #103, while the request is held");
-  await one.seek(1200);
-  assert.equal((await within(request.answer, BACKSTOP_MS, "the request to be freed")).kind, "superseded");
+  await one.seek(785);
+  const repeated = await one.ask(103);
+  assertPicture(one, [startOf(103)], "the start of #103");
+  request.cancel();
+  await within(request.answer, BACKSTOP_MS, "the earlier request to end");
   await settle(2);
-  assertPicture(one, [1200], "the new place");
-});
-
-test("a seek inside the same segment leaves the request to an earlier viewing, which ranks nothing", async t => {
-  const one = film(t);
-  await one.seek(SEEK, { generation: 2 });
-  const request = await one.askInViewing(103, 2);
-  assertPicture(one, [startOf(103)], "the start of #103, while the request is of this viewing");
-  await one.seek(785, { generation: 3 });
-  await one.lookedAtAgain(103, request);
-  assertPicture(one, [785], "the new place");
+  assertPicture(one, [startOf(103)], "the start of #103, while the second is held");
+  repeated.cancel();
+  await within(repeated.answer, BACKSTOP_MS, "the second request to end");
+  await settle(2);
+  assertPicture(one, [785], "the place, after both");
 });
 
 test("a viewer who has played into the next segment is counted from their place", async t => {
@@ -388,8 +379,7 @@ test("the log says once per hold that the viewer is counted from the segment wai
   const { one, request } = await waitingBeforePlace(t);
   const said = () => one.lines.filter(line => line.includes(VIEWER) && /\b0*103\b/.test(line) && /\b0*104\b/.test(line));
   one.manager.encodeRuns.planEncodersNow();
-  one.manager.serving.invalidateWaits(one.picture);
-  await one.lookedAtAgain(103, request);
+  await one.lookAgain(request);
   one.manager.encodeRuns.planEncodersNow();
   assert.equal(said().length, 1, "one line, however often the plan is made and the request looked at");
   const [line] = said();
@@ -419,36 +409,11 @@ for (const { name, place, segments } of [
   });
 }
 
-test("a request of an earlier viewing for the segment before the place ranks nothing", async t => {
-  const one = film(t);
-  await one.seek(100, { generation: 1 });
-  await one.seek(SEEK, { generation: 2 });
-  await one.askInViewing(103, 1);
-  assertPicture(one, [SEEK], "the place");
-});
-
 test("a request that names no viewer ranks nothing", async t => {
   const one = film(t);
   await one.seek(SEEK);
   await one.ask(103, { viewer: "" });
   assertPicture(one, [SEEK], "the place");
-});
-
-test("a request of an earlier viewing for the segment just before the new place is superseded by the seek", async t => {
-  const one = film(t);
-  await one.seek(100, { generation: 1 });
-  const request = await one.ask(103, { generation: 1 });
-  await one.seek(SEEK, { generation: 2 });
-  assert.equal((await within(request.answer, BACKSTOP_MS, "the request to be freed")).kind, "superseded");
-  assertPicture(one, [SEEK], "the place");
-});
-
-test("a request that names no viewer is not kept across the seek for the segment just before the place", async t => {
-  const one = film(t);
-  await one.seek(100);
-  const request = await one.ask(103, { viewer: "" });
-  await one.seek(SEEK);
-  assert.equal((await within(request.answer, BACKSTOP_MS, "the request to be freed")).kind, "superseded");
 });
 
 test("a paused viewer whose film at the place is ready keeps the rank of one who waits, for the segment waited for", async t => {
@@ -473,7 +438,7 @@ test("a paused viewer whose film at the place is ready keeps the rank of one who
 });
 
 test("the opening demand follows the segment waited for, and is current while the wait lasts", async t => {
-  const opening = { generation: 0, waitId: "wait-1", openingId: "opening-1" };
+  const opening = { seekId: SEEK_A, waitId: "wait-1", openingId: "opening-1" };
   t.mock.method(ViewerPlaybackState.prototype, "openingFor", () => opening);
   const one = film(t);
   await one.seek(SEEK);
@@ -499,26 +464,10 @@ test("a warm-up of the segment just before the place ranks nothing", async t => 
   assertPicture(one, [SEEK], "the place");
 });
 
-test("a request of a viewing its seek has not announced yet ranks nothing until then", async t => {
-  const one = film(t);
-  await one.seek(SEEK, { generation: 1 });
-  await one.askInViewing(103, 2);
-  assertPicture(one, [SEEK], "the place");
-});
-
-test("a request that names no viewing is kept across a seek and ranked", async t => {
-  const one = film(t);
-  await one.seek(100, { generation: 1 });
-  const request = await one.ask(103);
-  await one.seek(SEEK, { generation: 2 });
-  await one.keptAcrossSeek(103, request);
-  assertPicture(one, [startOf(103)], "the start of #103");
-});
-
 test("a seek drops the wait at once, before the held request is looked at again", async t => {
   const { one } = await waitingBeforePlace(t);
   assert.equal(one.viewer().waitsForSegment(one.picture.id, 103), true, "#103 is waited for");
-  one.manager.viewerRequests.requestSeek(PICTURE_ID, 1200, VIEWER);
+  adoptSeek(one.manager, VIEWER, { id: SEEK_A, positionSeconds: 1200, sourceKey: "source-1", fileIndex: PICTURE_FILE });
   assert.equal(one.viewer().waitsForSegment(one.picture.id, 103), false, "and no longer once the seek is taken");
 });
 
@@ -713,7 +662,7 @@ test("an output of one segment is counted from its start once the place is past 
 });
 
 test("an opening on an output whose grid is not known names no first segment", async t => {
-  const opening = { generation: 0, waitId: "wait-1", openingId: "opening-1" };
+  const opening = { seekId: SEEK_A, waitId: "wait-1", openingId: "opening-1" };
   t.mock.method(ViewerPlaybackState.prototype, "openingFor", () => opening);
   const one = shortFilm(t, { timeline: uniform([]) });
   await one.seek(700);

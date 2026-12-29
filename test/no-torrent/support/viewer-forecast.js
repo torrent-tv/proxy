@@ -19,6 +19,8 @@ import { managerWithOwnStore } from "../helpers/manager.js";
 import { outputOn } from "../helpers/output.js";
 import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
 import { packetRunFacts } from "./run-facts.js";
+import { captureOf, linkSampleOf, reportOf } from "../helpers/viewer-reports.js";
+import { SEEK_A, withSeek } from "../helpers/viewer-seeks.js";
 
 /** The wall clock of every forecast made here, in milliseconds. */
 export const NOW = 1_800_000_000_000;
@@ -181,18 +183,13 @@ export async function pollForecast(t, { audioOnly = false, segments = 1, segment
   }
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
+  withSeek(viewer);
   const captureAt = performance.timeOrigin + performance.now();
-  viewer.report({ linkMbps: 1_000_000, linkSampleMbps: 1_000_000, linkSampleAt: captureAt,
-    linkSampleAgeMs: 0, linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
-    linkSampleActionId: session.id, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-    linkSampleRevision: 1, captureClockEpoch: performance.timeOrigin, captureEpoch: String(performance.timeOrigin),
-    captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
-    captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
-    appendSessionId: session.id, positionSeconds: position, bufferedAheadSec: 0, bufferLimitSeconds: 30,
-    waiting: true, playing: false,
+  viewer.linkSample(linkSampleOf(1_000_000, { startedAt: captureAt, completedAt: captureAt }));
+  viewer.report({ ...reportOf(SEEK_A, position), ...captureOf({ startedAt: captureAt }), sessionId: session.id,
+    bufferedAheadSec: 0, bufferLimitSeconds: 30,
     // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
-    appendEpoch: String(performance.timeOrigin),
-    requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
+    requestDemand: { available: true, snapshotAt: captureAt,
       forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: position, releasedAgeMs: 1000 },
         audio: audio ? { state: "FRAG_LOADING", sn: position, releasedAgeMs: 1000 } : null },
       open: [`/transcode/${session.id}/segment-${String(position).padStart(5, "0")}.mp4`,

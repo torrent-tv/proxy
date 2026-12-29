@@ -197,6 +197,10 @@ reports the forecast read, the start forecast's RUN
 advice last sent to the page. `stored-forecast.js` says which result is kept, which facts of the forecast's input are
 marks and whether a kept result is still true (pure;
 [`playback-start-forecast.md`](playback-start-forecast.md)).
+`ViewerStores` reads the store each viewer's page writes (`viewer.sync`: file, seek, pause, picture, subtitle choice, report), writes the
+proxy's store for it (`viewing.sync`: the answer to a seek), and says which seek is adopted, once. What each fact
+does is `server/viewer-intents.js`, handed in by `server.js`, as are the replicas of `contract/replica.js`: this layer imports nothing
+above itself. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 
@@ -228,8 +232,8 @@ The four may import each other and nothing else. Policies and lifetimes:
 
 ## `services/server/`
 
-`ViewerRequests` (open an output of a file and be placed on it, state a
-position, report progress), `frame-forecast.js` (pure scope validation and
+`ViewerRequests` (open an output of a file and be placed on it, seek,
+report progress), `frame-forecast.js` (pure scope validation and
 projection of the proxy's contribution to the page's first-frame endpoint), `SegmentServing` (answer a playlist, init or segment
 from the store, or hold it until the piece is whole, waiting for the store's
 publication event), `OutputLifecycle` (dispose an output nobody is on, all at

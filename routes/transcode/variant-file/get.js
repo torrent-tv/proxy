@@ -16,9 +16,8 @@
 import { replyAssignmentLost, replyOutputUnavailable } from "../../../services/server/http-responses.js";
 import {
   consumerOf,
-  refusedAsStale,
-  serveSessionFile,
-  statedGenerationOf
+  requestIdOf,
+  serveSessionFile
 } from "../../../services/server/transcode-session-files.js";
 
 /**
@@ -36,15 +35,12 @@ export async function handleTranscodeVariantFileGet(req, reply, { renditions, se
   // a segment request is what says which rung a viewer is watching — read as
   // the session's own, one of them would take the other off their step.
   const consumerId = consumerOf(req);
-  // Before resolving: resolving can make a step and registers this viewer on
-  // it, which a request for a viewing they have already left must not do.
-  if (refusedAsStale(req, reply, viewerRequests, fileName)) {
-    return reply;
-  }
+  // The seek they have now: another may be adopted while the output is being resolved.
+  const seekId = serving.seekIdOf?.(consumerId) ?? null;
   // A held segment can be given to another output while it waits (a move
   // between two outputs of this height); the request then resolves again.
   for (;;) {
-    const answered = await serveResolved(req, reply, { renditions, serving, viewerRequests, baseSessionId, height, fileName, consumerId });
+    const answered = await serveResolved(req, reply, { renditions, serving, viewerRequests, baseSessionId, height, fileName, consumerId, seekId });
     if (answered !== "reassigned") {
       return answered;
     }
@@ -56,15 +52,15 @@ export async function handleTranscodeVariantFileGet(req, reply, { renditions, se
  *
  * @returns {Promise<unknown>} "reassigned" when the held segment was given to another output meanwhile.
  */
-async function serveResolved(req, reply, { renditions, serving, viewerRequests, baseSessionId, height, fileName, consumerId }) {
+async function serveResolved(req, reply, { renditions, serving, viewerRequests, baseSessionId, height, fileName, consumerId, seekId }) {
   const resolved = await renditions.resolveVariantFile(
     baseSessionId,
     height,
     fileName,
     consumerId,
-    // Which viewing this request was made in: a repeat within it is answered
-    // by whatever answered it the first time.
-    statedGenerationOf(req)
+    // What answers this address stands with this request, until the page
+    // cancels it or seeks.
+    requestIdOf(req)
   );
   if (resolved.unavailable) {
     return replyOutputUnavailable(reply, resolved.unavailable);
@@ -107,6 +103,7 @@ async function serveResolved(req, reply, { renditions, serving, viewerRequests, 
     viewerRequests,
     sessionId: resolved.sessionId,
     fileName,
-    stillGiven: () => renditions.stillGivenTo(baseSessionId, height, fileName, consumerId, statedGenerationOf(req), resolved.sessionId)
+    seekId,
+    stillGiven: () => renditions.stillGivenTo(baseSessionId, height, fileName, consumerId, resolved.sessionId)
   });
 }

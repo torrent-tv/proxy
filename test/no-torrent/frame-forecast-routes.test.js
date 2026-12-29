@@ -10,6 +10,7 @@ import { logger } from "../../utils/logger.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { waitingViewerScene } from "./support/forecast-state-scene.js";
 
@@ -17,12 +18,13 @@ const SOURCE = "torrent:abc";
 const CONSUMER = "viewer";
 const endpoint = "first-advancing-audio-ready-frame";
 const fields = (request = "0", revision = "0", action = "frame-1") =>
-  ({ frameAction: action, frameRevision: revision, frameRequest: request, generation: "0" });
+  ({ frameAction: action, frameRevision: revision, frameRequest: request });
 
 /** A known source with two video files and a sidecar, all plain values. */
 function sourceScene(t, { selected = true } = {}) {
   const viewers = new Viewers();
   const viewer = selected ? viewers.selectsFile(CONSUMER, SOURCE, 1) : viewers.selectsSource(CONSUMER, SOURCE);
+  withSeek(viewer);
   const playbackState = new ViewerPlaybackState();
   const viewerRequests = new ViewerRequests({ viewers, viewerPlaybackState: playbackState });
   const torrent = { name: "Series", infoHash: "abc", files: [
@@ -54,14 +56,14 @@ function sourceScene(t, { selected = true } = {}) {
 }
 
 /** Check the public reference and no proxy-owned full-frame point. */
-function scoped(forecast, { phase, request = 0, revision = 0, action = "frame-1", fileIndex = 1, generation = 0, state }) {
+function scoped(forecast, { phase, request = 0, revision = 0, action = "frame-1", fileIndex = 1, seekId = SEEK_A, state }) {
   assert.ok(forecast, `AC-1: the scoped ${phase} reply must contain frameForecast`);
   assert.equal(forecast.endpoint, endpoint);
   assert.deepEqual(forecast.action, { id: action, revision });
   assert.equal(forecast.requestRevision, request);
   assert.equal(forecast.sourceKey, SOURCE);
   assert.equal(forecast.fileIndex, fileIndex);
-  assert.equal(forecast.generation, generation);
+  assert.equal(forecast.seekId, seekId);
   assert.equal(forecast.phase, phase);
   if (state !== undefined) assert.equal(forecast.state, state);
   assert.ok(["available", "unknown"].includes(forecast.state));
@@ -153,7 +155,7 @@ test("an invalid worker capture keeps its missing boundaries unknown even after 
 test("unscoped discovery does not select a video and malformed frame fields cannot make evidence available",
   { timeout: 5000 }, async t => {
     const scene = sourceScene(t, { selected: false });
-    const listing = await scene.files({ generation: "0" });
+    const listing = await scene.files({});
     assert.equal(scene.viewer.source.selectedFileIndex, null);
     assert.ok(listing.body.files.every(file => file.frameForecast?.state !== "available"));
     scene.viewers.selectsFile(CONSUMER, SOURCE, 1);
@@ -162,7 +164,7 @@ test("unscoped discovery does not select a video and malformed frame fields cann
     for (const patch of [
       { frameAction: "other-1" }, { frameAction: "frame-" }, { frameRevision: "-1" }, { frameRevision: "1.5" },
       { frameRevision: String(Number.MAX_SAFE_INTEGER + 1) }, { frameRequest: "1e2" }, { frameRequest: "" },
-      { frameRequest: String(Number.MAX_SAFE_INTEGER + 1) }, { generation: "-1" }
+      { frameRequest: String(Number.MAX_SAFE_INTEGER + 1) }
     ]) {
       const malformed = await scene.stats({ ...fields("3"), ...patch });
       assert.equal(malformed.body.frameForecast, undefined, JSON.stringify(patch));
@@ -263,7 +265,7 @@ test("retained progress states the time of its remaining delay without claiming 
     assert.equal(scene.viewer.progressAnswerBytes(), retained.bytes);
   });
 
-test("a seek during a scoped progress read refuses the old generation instead of answering for the new one",
+test("a seek during a scoped progress read: the answer names the seek it was asked under and has no frame reference",
   { timeout: 5000 }, async t => {
     const scene = waitingViewerScene(t, { fixedClock: true });
     const before = await activeRoute(scene);
@@ -273,11 +275,12 @@ test("a seek during a scoped progress read refuses the old generation instead of
     const pending = activeRoute(scene, "5");
     await scene.settle();
     assert.ok(scene.gate.pending.length > 0, "the next request is reading new statistics");
-    scene.viewer.assignments.statedGeneration(1, Date.now());
+    withSeek(scene.viewer, SEEK_B);
     scene.gate.release();
-    const refused = await pending;
-    assert.equal(refused.status, 409);
-    assert.equal(refused.body.frameForecast, undefined);
+    const left = await pending;
+    assert.equal(left.status, 200);
+    assert.equal(left.body.seekId, SEEK_A);
+    assert.equal(left.body.frameForecast, undefined);
   });
 
 test("a cancelled metadata request sends no scoped answer and removes its subscription",
@@ -361,37 +364,38 @@ test("failed output and unresolved required subtitles preclude a proxy contribut
 const sourceProjection = { sourceKey: SOURCE, fileIndex: 1, phase: "source", reason: "source-readiness-unavailable" };
 function forecastAccess(scene) {
   return {
-    capture: (generation = "0", request = "0") => scene.deps.viewerRequests.frameScopeOf(CONSUMER, { ...fields(request), generation }),
+    capture: (request = "0") => scene.deps.viewerRequests.frameScopeOf(CONSUMER, fields(request)),
     reply: (scope, projection = sourceProjection) => scene.deps.viewerRequests.frameForecastFor(scope, projection)
   };
 }
 
-test("source-phase scope follows source generation rather than output generation", { timeout: 5000 }, t => {
+test("a source-phase scope names the viewer's adopted seek, and none before the first", { timeout: 5000 }, t => {
   const scene = sourceScene(t);
   const access = forecastAccess(scene);
-  assert.equal(scene.viewers.reportSource(CONSUMER, SOURCE, 1, { generation: 2 }), true);
-  scoped(access.reply(access.capture("2")), { phase: "source", generation: 2, state: "unknown" });
-  assert.equal(access.reply(access.capture("0")), undefined);
+  withSeek(scene.viewer, SEEK_B);
+  scoped(access.reply(access.capture()), { phase: "source", seekId: SEEK_B, state: "unknown" });
+  scene.viewer.seek = null;
+  scoped(access.reply(access.capture()), { phase: "source", seekId: null, state: "unknown" });
 });
 
-test("scope captured against an already superseded generation cannot become current later", { timeout: 5000 }, t => {
+test("a scope captured before the first seek is not of that seek", { timeout: 5000 }, t => {
   const scene = sourceScene(t);
   const access = forecastAccess(scene);
-  const old = access.capture("1");
-  assert.equal(scene.viewers.reportSource(CONSUMER, SOURCE, 1, { generation: 1 }), true);
+  scene.viewer.seek = null;
+  const old = access.capture();
+  withSeek(scene.viewer, SEEK_A);
   assert.equal(access.reply(old), undefined);
-  scoped(access.reply(access.capture("1")), { phase: "source", generation: 1, state: "unknown" });
+  scoped(access.reply(access.capture()), { phase: "source", seekId: SEEK_A, state: "unknown" });
 });
 
-test("a later generation, file selection, source replacement or absent viewer invalidates a held scope", { timeout: 5000 }, t => {
+test("a later seek, file selection, source replacement or absent viewer invalidates a held scope", { timeout: 5000 }, t => {
   const scene = sourceScene(t);
   const access = forecastAccess(scene);
-  const oldGeneration = access.capture();
-  scene.viewers.reportSource(CONSUMER, SOURCE, 1, { generation: 1 });
-  assert.equal(access.reply(oldGeneration), undefined);
-  const oldFile = access.capture("1");
+  const oldSeek = access.capture();
+  withSeek(scene.viewer, SEEK_B);
+  assert.equal(access.reply(oldSeek), undefined);
+  const oldFile = access.capture();
   scene.viewers.selectsFile(CONSUMER, SOURCE, 0);
-  scene.viewers.reportSource(CONSUMER, SOURCE, 0, { generation: 1 });
   assert.equal(access.reply(oldFile), undefined);
   scene.viewers.selectsFile(CONSUMER, SOURCE, 1);
   const oldSource = access.capture();
@@ -412,13 +416,13 @@ test("the scope cannot refer to a different source or make another file availabl
   assert.equal(other.reason, "file-selection-unavailable");
 });
 
-test("the output generation governs active progress even if source generation remains older", { timeout: 5000 }, t => {
+test("an active reference names the adopted seek", { timeout: 5000 }, t => {
   const scene = waitingViewerScene(t, { fixedClock: true });
-  scene.viewer.assignments.statedGeneration(2, Date.now());
+  withSeek(scene.viewer, SEEK_B);
   const requests = scene.manager.viewerRequests;
-  const scope = requests.frameScopeOf(CONSUMER, { ...fields(), generation: "2" });
+  const scope = requests.frameScopeOf(CONSUMER, fields());
   scoped(requests.frameForecastFor(scope, { sourceKey: SOURCE, fileIndex: 0, phase: "active", reason: null }),
-    { phase: "active", fileIndex: 0, generation: 2, state: "available" });
+    { phase: "active", fileIndex: 0, seekId: SEEK_B, state: "available" });
 });
 
 test("reordered source answers and duplicates do not move the logged selected contribution backwards", { timeout: 5000 }, t => {
@@ -426,10 +430,10 @@ test("reordered source answers and duplicates do not move the logged selected co
   const access = forecastAccess(scene);
   const records = [];
   t.mock.method(logger, "info", message => records.push(message));
-  const late = access.capture("0", "1");
-  access.reply(access.capture("0", "3"), { ...sourceProjection, reason: "source-stats-pending" });
+  const late = access.capture("1");
+  access.reply(access.capture("3"), { ...sourceProjection, reason: "source-stats-pending" });
   access.reply(late);
-  access.reply(access.capture("0", "4"), { ...sourceProjection, reason: "source-stats-pending" });
+  access.reply(access.capture("4"), { ...sourceProjection, reason: "source-stats-pending" });
   assert.equal(records.filter(line => line.includes("[frame-forecast]")).length, 1);
 });
 
@@ -470,3 +474,22 @@ for (const track of ["picture", "soundtrack"]) {
       assert.match(reply.body.error, /one piece is larger than memory/);
     });
 }
+
+test("a source registered in place of another ends the seek of the one before: progress names no seek until one in the new source (AC 3.2)",
+  { timeout: 5000 }, async t => {
+    const scene = sourceScene(t);
+    withSeek(scene.viewers.selectsFile(CONSUMER, "torrent:before", 1));
+    scene.viewers.sourceRegistered(CONSUMER, SOURCE);
+    let reply = await scene.stats(fields("1"));
+    assert.equal(reply.body.frameForecast.seekId ?? null, null);
+    withSeek(scene.viewers.selectsFile(CONSUMER, SOURCE, 1), SEEK_B);
+    reply = await scene.stats(fields("2"));
+    assert.equal(reply.body.frameForecast.seekId, SEEK_B);
+  });
+
+test("a source registered again keeps the seek in it (AC 3.2)", { timeout: 5000 }, async t => {
+  const scene = sourceScene(t);
+  scene.viewers.sourceRegistered(CONSUMER, SOURCE);
+  const reply = await scene.stats(fields("1"));
+  assert.equal(reply.body.frameForecast.seekId, SEEK_A);
+});

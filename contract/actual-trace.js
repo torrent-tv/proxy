@@ -6,9 +6,9 @@ const MAX_CONTEXT_BYTES = 1024;
 const PROJECTION = new Set(["measured", "derived", "projected", "unavailable", "inapplicable"]);
 const OUTCOMES = new Set(["success", "failed", "cancelled", "superseded", "timeout", "no-frame"]);
 const PRODUCERS = new Set(["browser", "proxy", "worker"]);
-const RELATIONS = ["input", "source", "file", "output", "overlay", "overlaySequence", "wait", "attempt", "consumer", "generation", "request", "transport", "frameScope", "parent", "child"];
+const RELATIONS = ["input", "source", "file", "output", "overlay", "overlaySequence", "wait", "attempt", "consumer", "request", "transport", "frameScope", "parent", "child"];
 const BASE = ["version", "producer", "incarnation", "sequence", "at", "event", "observedAt"];
-const CONTEXT = ["page", "action", "revision", "consumer", "generation", "request"];
+const CONTEXT = ["page", "action", "revision", "consumer", "seekId", "request"];
 const encoder = new TextEncoder();
 const size = value => encoder.encode(JSON.stringify(value)).length;
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -16,6 +16,7 @@ const opaque = value => typeof value === "string" && value.length <= MAX_ID_LENG
   /^[A-Za-z0-9_-]+$/.test(value);
 const ordinal = value => Number.isSafeInteger(value) && value >= 0;
 const number = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const seekName = value => value === null || opaque(value);
 const epoch = value => opaque(value) || typeof value === "string" && /^\d{1,16}\.\d{1,6}$/.test(value);
 const REASONS = new Set(["overflow","pre-sink-overflow","evicted","expired","restart","worker-restart","invalid-context","invalid-request","missing-identity","unavailable","not-measured","not-observed","stale","stale-revision","reordered","clock-discontinuity","clock-epoch","missing-bracket","worker-bracket-unavailable","request-mismatch","revision-mismatch","invalid-interval","truncated","closed","capacity","late-attach"]);
 const boundedReason = value => REASONS.has(value);
@@ -36,7 +37,7 @@ export function readActualContext(raw) {
     }
   }
   if (!object(raw) || !only(raw, CONTEXT) || !opaque(raw.page) || !opaque(raw.action) ||
-      !ordinal(raw.revision) || !opaque(raw.consumer) || !reference(raw.generation) ||
+      !ordinal(raw.revision) || !opaque(raw.consumer) || !seekName(raw.seekId) ||
       !identity(raw.request)) return null;
   return Object.fromEntries(CONTEXT.map(key => [key, raw[key]]));
 }
@@ -78,8 +79,9 @@ function validateVariant(record) {
         (record.endedAt === undefined || number(record.endedAt) && record.endedAt >= record.originAt) &&
         (record.kind === undefined || oneOf(record.kind, ["open", "playlist", "seek", "switch", "retry", "reconnect"]));
     case "identity":
-      return only(record, [...BASE, "page", "action", "revision", "relation", "value", ...RELATIONS]) &&
+      return only(record, [...BASE, "page", "action", "revision", "seekId", "relation", "value", ...RELATIONS]) &&
         ownAction(record) && (record.revision === undefined || ordinal(record.revision)) &&
+        (record.seekId === undefined || seekName(record.seekId)) &&
         (record.relation === undefined || RELATIONS.includes(record.relation) && identity(record.value)) &&
         RELATIONS.every(key => record[key] === undefined || identity(record[key])) &&
         (record.relation !== undefined || RELATIONS.some(key => record[key] !== undefined));
@@ -110,9 +112,9 @@ function validateVariant(record) {
             record.reason === undefined);
     }
     case "clock":
-      return only(record, [...BASE, "page", "action", "request", "revision", "generation", "epoch", "owner", "receivedAt", "captureStart", "captureEnd", "preparedAt",
+      return only(record, [...BASE, "page", "action", "request", "revision", "seekId", "epoch", "owner", "receivedAt", "captureStart", "captureEnd", "preparedAt",
         "sentAt", "receiptAt", "ageMinMs", "ageMaxMs", "reason"]) &&
-        ownAction(record) && identity(record.request) && ordinal(record.revision) && reference(record.generation) && epoch(record.epoch) && opaque(record.owner) && validClock(record);
+        ownAction(record) && identity(record.request) && ordinal(record.revision) && seekName(record.seekId) && epoch(record.epoch) && opaque(record.owner) && validClock(record);
     case "loss":
     case "discontinuity":
       return only(record, [...BASE, "reason", "count", "owner"]) && boundedReason(record.reason) &&
@@ -318,7 +320,7 @@ export function reconstructActualTrace(records) {
     const input = record.input ?? (record.relation === "input" ? record.value : undefined);
     if (input !== undefined && !actions.has(key(record.page, input))) reasons.add("missing-identity");
     const request = record.request ?? (record.relation === "request" ? record.value : undefined);
-    if (request !== undefined) requestKeys.add(JSON.stringify([record.page, record.action, record.revision, record.generation, request]));
+    if (request !== undefined) requestKeys.add(JSON.stringify([record.page, record.action, record.revision, record.seekId, request]));
     for (const relation of ["parent","child"]) {
       const related = record[relation] ?? (record.relation === relation ? record.value : undefined);
       if (related !== undefined && !jobs.has(key(record.incarnation, related))) reasons.add("missing-identity");
@@ -365,7 +367,7 @@ export function reconstructActualTrace(records) {
   const latestClock = new Map();
   clocks.sort((a, b) => a.incarnation.localeCompare(b.incarnation) || a.sequence - b.sequence);
   for (const record of clocks) {
-    if (!requestKeys.has(JSON.stringify([record.page, record.action, record.revision, record.generation, record.request]))) reasons.add("missing-identity");
+    if (!requestKeys.has(JSON.stringify([record.page, record.action, record.revision, record.seekId, record.request]))) reasons.add("missing-identity");
     if (record.reason) {
       reasons.add(record.reason);
       continue;

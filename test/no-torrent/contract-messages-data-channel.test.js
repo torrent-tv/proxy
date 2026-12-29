@@ -29,7 +29,7 @@ const until = (check, what) => untilWithin(check, what, { limitMs: 3_000 });
 const VIEWER = `/viewers/${randomUUID()}`;
 /** `PARTIAL_REQUEST_TTL_MS` of the handler. */
 const BODY_WAIT_MS = 60_000;
-const INBOUND = ["link.ping", "link.report", "link.tunnel-unseen", "http.request", "http.cancel"];
+const INBOUND = ["link.ping", "link.report", "link.sample", "link.tunnel-unseen", "http.request", "http.cancel"];
 
 class FakeChannel {
   constructor(label) {
@@ -69,7 +69,7 @@ class FakeChannel {
 
 /** A handler, everything it told its callbacks and its log, and a way to open channels on it. */
 function startHandler(t, options = {}) {
-  const seen = { lines: [], present: [], hints: [] };
+  const seen = { lines: [], present: [], hints: [], stores: [], closed: [], cancelled: [], ended: [], samples: [] };
   const write = (level) => (line) => { seen.lines.push(line); if (line.startsWith("[contract]")) assert.equal(level, "warn", line); };
   const handler = createDataChannelHandler({
     proxyPort: 9,
@@ -79,6 +79,11 @@ function startHandler(t, options = {}) {
     onViewerPresent: (consumerId) => { seen.present.push(consumerId); },
     onTunnelUnseen: (tag) => { seen.hints.push(tag); },
     bodyRoom: roomFor(),
+    onStoreEvent: (connection, event) => { seen.stores.push({ connection, event }); },
+    onStoreClosed: (connection) => { seen.closed.push(connection); },
+    onRequestCancelled: (viewerId, requestId) => { seen.cancelled.push([viewerId, requestId]); },
+    onLinkSample: (viewerId, sample) => { seen.samples.push([viewerId, sample]); },
+    closeConnection: (sessionId) => { seen.ended.push(sessionId); },
     ...options
   });
   const open = (label = "proxy", sessionId = "abcdefgh-session") => {
@@ -89,6 +94,10 @@ function startHandler(t, options = {}) {
   };
   return { ...seen, handler, open };
 }
+
+const STORE_TYPES = ["viewer.sync", "viewing.sync"];
+/** An event of a store: the library's message, a question for the other side's clock. */
+const storeEvent = (type, source = VIEWER) => eventOf(type, source, ["question", 1, ""], { subject: randomUUID() });
 
 /** The proxy's own HTTP server as a stand-in, a handler forwarding to it and one channel. */
 async function startServed(t, respond, options = {}) {
@@ -128,7 +137,8 @@ for (const old of [
   { type: "request-cancel", requestId: "r" },
   { type: "ping", id: "1" },
   { type: "probe-echo", seen: { proxy: 1 }, report: { pending: 1 } },
-  { type: "tunnel-unseen" }
+  { type: "tunnel-unseen" },
+  { type: "viewer", consumerId: "viewer-1" }
 ]) {
   BAD_MESSAGES.push([`the old form of ${old.type}`, JSON.stringify(old), `${old.type} reason=type path=/type`]);
 }
@@ -151,11 +161,11 @@ for (const type of INBOUND) {
   test(`${type} with one wrong field is dropped with the field's path and does nothing, whichever field it is`, { timeout: BOUND }, (t) => {
     const fetches = t.mock.method(globalThis, "fetch", async () => new Response("ok"));
     for (const { what, path, event } of wrongFields(type)) {
-      const { lines, present, hints, open } = startHandler(t);
+      const { lines, present, hints, samples, open } = startHandler(t);
       const channel = open();
       channel.say(event);
       assert.deepEqual(droppedLines(lines), [`[contract] dropped type=${type} reason=schema path=${path.slice(0, 64)} from=abcdefgh`], what);
-      assert.deepEqual([channel.texts, channel.frames, present, hints], [[], [], [], []], what);
+      assert.deepEqual([channel.texts, channel.frames, present, hints, samples], [[], [], [], [], []], what);
       assert.equal(lines.some((line) => line.startsWith("[dc-far]")), false, what);
       assertAnswersPing(channel);
       channel.close();
@@ -163,16 +173,6 @@ for (const type of INBOUND) {
     assert.equal(fetches.mock.callCount(), 0);
   });
 }
-
-test("a viewer's name still comes in its old form, and one without a name names nobody", { timeout: BOUND }, (t) => {
-  const { lines, present, open } = startHandler(t);
-  const channel = open("proxy-control");
-  channel.say({ type: "viewer", consumerId: "viewer-1" });
-  channel.say({ type: "viewer" });
-  assert.deepEqual(present, ["viewer-1"]);
-  assert.deepEqual(droppedLines(lines), []);
-  assertAnswersPing(channel);
-});
 
 // Who sends.
 
@@ -192,6 +192,58 @@ test("the first valid event fixes the sender for every channel of the peer conne
   assert.equal(droppedLines(lines).length, 2);
 
   assertAnswersPing(open("proxy", "ijklmnop-session"), other);
+});
+
+for (const type of [...INBOUND, ...STORE_TYPES]) {
+  test(`${type} names the viewer of its connection when it is the first valid message, once (AC 3.2)`, { timeout: BOUND }, (t) => {
+    t.mock.method(globalThis, "fetch", async () => new Response("ok"));
+    const { present, open } = startHandler(t);
+    const source = "/viewers/a%20b";
+    const first = STORE_TYPES.includes(type) ? storeEvent(type, source) : sampleOf(type, source);
+    const channel = open("proxy-control");
+    channel.say({ ...first, data: "wrong" });
+    assert.deepEqual(present, [], "a message that is dropped names nobody");
+    channel.say(first);
+    assert.deepEqual(present, ["a b"]);
+    assertAnswersPing(channel, source);
+    assertAnswersPing(open("proxy"), source);
+    assert.deepEqual(present, ["a b"], "said once for the peer connection");
+  });
+}
+
+// The stores.
+
+test("a store's events are handed on with the connection of their channel, which answers there and is told closed once (AC 3.2)", { timeout: BOUND }, (t) => {
+  const { stores, closed, lines, open } = startHandler(t);
+  const [one, other] = [open("proxy"), open("proxy-control")];
+  const events = STORE_TYPES.map((type) => storeEvent(type));
+  for (const event of events) one.say(event);
+  other.say(events[0]);
+  assert.deepEqual(stores.map(({ event }) => [event.type, event.source, event.subject, event.data]),
+    [events[0], events[1], events[0]].map(({ type, source, subject, data }) => [type.slice(PREFIX.length), source, subject, data]));
+  const [first, second, third] = stores.map(({ connection }) => connection);
+  assert.equal(first, second, "one connection for a channel");
+  assert.notEqual(first, third);
+  const subject = randomUUID();
+  first.send({ type: "viewing.sync", subject, data: events[1].data });
+  assert.equal(one.events("viewing.sync").length, 1);
+  const [sent] = one.events("viewing.sync");
+  assert.deepEqual([sent.source, sent.subject, sent.data], ["/proxies/p1", subject, events[1].data]);
+  assert.deepEqual(other.texts, []);
+  one.close();
+  assert.deepEqual(closed, [first]);
+  other.close();
+  assert.deepEqual(closed, [first, third]);
+  assert.deepEqual(droppedLines(lines), []);
+});
+
+test("a store that ends its connection ends the whole peer connection of that viewer, and no other (AC 3.2)", { timeout: BOUND }, (t) => {
+  const { stores, ended, open } = startHandler(t);
+  open("proxy", "one-session").say(storeEvent("viewer.sync"));
+  open("proxy", "other-session").say(storeEvent("viewer.sync", `/viewers/${randomUUID()}`));
+  assert.deepEqual(ended, []);
+  stores[0].connection.close();
+  assert.deepEqual(ended, ["one-session"]);
 });
 
 test("a peer connection that has gone leaves no sender behind for the next of the same name", { timeout: BOUND }, (t) => {
@@ -298,6 +350,21 @@ test("a report's numbers are taken, a null keeps the last, and a report with one
     }
   }
   assert.deepEqual(numbers({ loopLagMs: 0, pending: 0, transportBytesReceived: 0 }), ["peerBytes=still", "peerLoopLag=0ms", "peerWaiting=0"], "zero is a number");
+});
+
+test("each link sample is told once with its sender, whatever channel it came on, and is answered by nothing (AC 3.2)", { timeout: BOUND }, (t) => {
+  const { samples, lines, open } = startHandler(t);
+  const media = open("proxy"), control = open("proxy-control");
+  const other = open("proxy", "ijklmnop-session");
+  const [first, second, third] = [20, 40, 60].map((mbps) => ({ mbps, medianMbps: null, startedAt: 1, completedAt: 2, clockEpoch: 0 }));
+  media.say(eventOf("link.sample", "/viewers/a%20b", first));
+  // The same facts again are a sample of their own.
+  control.say(eventOf("link.sample", "/viewers/a%20b", second));
+  control.say(eventOf("link.sample", "/viewers/a%20b", second));
+  other.say(eventOf("link.sample", VIEWER, third));
+  assert.deepEqual(samples, [["a b", first], ["a b", second], ["a b", second], [VIEWER.slice("/viewers/".length), third]]);
+  assert.deepEqual([media.texts, control.texts, other.texts], [[], [], []]);
+  assert.deepEqual(droppedLines(lines), []);
 });
 
 test("a report with a wrong number is one line with the path of the field", { timeout: BOUND }, (t) => {
@@ -560,6 +627,46 @@ test("a cancellation of a request nobody knows is ignored without a line", { tim
   assertAnswersPing(channel);
 });
 
+test("a request is open from its arrival until its answer, its cancellation or the end of its channel, and no unknown one is (AC 3.2)", { timeout: BOUND }, async (t) => {
+  const answers = [];
+  const { handler, channel } = await startServed(t, (_request, res) => { answers.push(() => res.end("done")); });
+  const arrives = async (event) => {
+    channel.say(event);
+    const count = answers.length + 1;
+    await until(() => answers.length === count, "the request at the local server");
+    assert.equal(handler.isRequestOpen(event.id), true);
+    return event.id;
+  };
+  assert.equal(handler.isRequestOpen(randomUUID()), false);
+  const finished = await arrives(requestOf());
+  answers[0]();
+  await answered(channel, finished);
+  await until(() => !handler.isRequestOpen(finished), "the answered request to be over");
+  const cancelled = await arrives(requestOf());
+  const left = await arrives(requestOf());
+  channel.say(cancelOf(cancelled));
+  assert.equal(handler.isRequestOpen(cancelled), false, "at once, before its answer has ended");
+  assert.equal(handler.isRequestOpen(left), true, "another request goes on");
+  channel.close();
+  assert.equal(handler.isRequestOpen(left), false);
+});
+
+test("every cancellation is told with its sender: of a running request, of one answered whole and of one nobody knows (AC 3.2)", { timeout: BOUND }, async (t) => {
+  let answer;
+  const { cancelled, channel } = await startServed(t, (_request, res) => { answer = () => res.end("done"); });
+  const [finished, running] = [requestOf(), requestOf()];
+  channel.say(finished);
+  await until(() => answer, "the request at the local server");
+  answer();
+  await answered(channel, finished.id);
+  assert.deepEqual(cancelled, [], "an answer is no cancellation");
+  channel.say(running);
+  const unknown = randomUUID();
+  for (const id of [finished.id, running.id, unknown]) channel.say(cancelOf(id));
+  const viewerId = VIEWER.slice("/viewers/".length);
+  assert.deepEqual(cancelled, [finished.id, running.id, unknown].map((id) => [viewerId, id]));
+});
+
 test("an answer that breaks off after its status ends in one cancellation with the error, and no last frame", { timeout: BOUND }, async (t) => {
   const { channel } = await startServed(t, cutOffAfter(1_000, 5_000));
   const request = requestOf({ path: "/stream" });
@@ -580,10 +687,10 @@ test("an answer that breaks off after its status ends in one cancellation with t
 
 // What the code sends (AC 2.1): the check of the document reads the same list.
 
-test("the proxy sends the link, identity and HTTP kinds through write and holds no old name of them", () => {
+test("the proxy sends the link, identity, HTTP and store kinds through write and holds no old name of them", () => {
   const files = [...jsFilesUnder("services"), ...jsFilesUnder("bin")].map((file) => sourceOf(file));
   const sent = new Set(files.flatMap((source) => eventsSentBy(source).types));
-  assert.deepEqual([...sent].sort(), ["http.cancel", "http.response", "identity.proof", "link.echo", "link.ping", "link.probe"]);
+  assert.deepEqual([...sent].sort(), ["http.cancel", "http.response", "identity.proof", "link.echo", "link.ping", "link.probe", "viewer.sync", "viewing.sync"]);
   const OLD = /\btype:\s*["'](?:pong|probe|ping|response-start|response-error|identity-proof|rtt-echo)["']/;
   assert.deepEqual(files.flatMap((source) => source.match(OLD) ?? []), []);
   assert.equal(PREFIX, "courses.webauth.");

@@ -82,6 +82,9 @@ export async function handleApiSubtitlesGet(req, reply, { sourceRegistry, torren
   const cancellation = new AbortController();
   const closed = () => cancellation.abort(new DOMException("Subtitle caller closed.", "AbortError"));
   reply.raw.once("close", closed);
+  // The text of a subtitle file is waited for, and its page may have left before this handler began to wait: the event
+  // does not come again.
+  if (reply.raw.destroyed) closed();
   let result;
   try { result = await controller.getSubtitle({
     sourceKey,

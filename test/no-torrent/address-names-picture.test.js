@@ -2,7 +2,7 @@
  * @file The address of "what was given" to a viewer names the picture.
  *
  * A viewer outlives the picture: a page that opens a second file keeps its
- * consumer id and its generation. What was given to it for the first picture
+ * consumer id. What was given to it for the first picture
  * must never answer a request that names the second one, while a repeat inside
  * the SAME picture is still answered by what answered it first.
  */
@@ -13,7 +13,7 @@ import { Renditions } from "../../services/encode/Renditions.js";
 import { OutputCatalog } from "../../services/encode/output/OutputCatalog.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
-import { generationOfRequest, noteGivenOutput } from "../../services/viewer/choices.js";
+import { noteGivenOutput } from "../../services/viewer/choices.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { outputSpec } from "./helpers/output-spec.js";
@@ -83,10 +83,10 @@ function twoPictures(how = {}) {
 
 test("a segment given for one picture does not answer the same address of another picture", async () => {
   const { renditions } = twoPictures({ storedPieceReady: true });
-  const first = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const first = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
   assert.equal(first.sessionId, A.step);
 
-  const second = await renditions.resolveVariantFile(B.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const second = await renditions.resolveVariantFile(B.base, 720, "segment-00005.mp4", VIEWER);
 
   assert.equal(second.sessionId, B.step, "the second picture is answered by its own output");
   assert.equal(second.recover, undefined, "no stored piece of the first picture is served for it");
@@ -94,9 +94,9 @@ test("a segment given for one picture does not answer the same address of anothe
 
 test("a segment given for one picture does not make the address of another picture lost", async () => {
   const { renditions } = twoPictures({ storedPieceReady: false });
-  await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
 
-  const second = await renditions.resolveVariantFile(B.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const second = await renditions.resolveVariantFile(B.base, 720, "segment-00005.mp4", VIEWER);
 
   assert.equal(second.lost, undefined, "the other picture's address is a new address, not a lost one");
   assert.equal(second.sessionId, B.step);
@@ -104,9 +104,9 @@ test("a segment given for one picture does not make the address of another pictu
 
 test("a repeat of an address of the same picture is answered by the output that answered first", async () => {
   const { renditions } = twoPictures();
-  const first = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const first = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
 
-  const repeat = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const repeat = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
 
   assert.equal(first.sessionId, A.step);
   assert.equal(repeat.sessionId, A.step);
@@ -114,11 +114,11 @@ test("a repeat of an address of the same picture is answered by the output that 
 
 test("a repeat of an address of the same picture whose output has gone is served from the stored piece", async () => {
   const { renditions, outputs } = twoPictures({ storedPieceReady: true });
-  await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
   const givenKey = outputs.get(A.step).outputKey;
   outputs.delete(A.step);
 
-  const repeat = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER, 0);
+  const repeat = await renditions.resolveVariantFile(A.base, 720, "segment-00005.mp4", VIEWER);
 
   assert.deepEqual(repeat, { sessionId: null, recover: { key: givenKey, likeId: A.base } });
 });
@@ -129,12 +129,11 @@ test("the picture's own route for one picture does not make a request for anothe
   outputs.set(A.step, stepOfA);
   const requests = new ViewerRequests({
     outputs: { get: (id) => outputs.get(id) ?? null, variantHeightOf: () => 720 },
-    generationOfRequest: (consumerId, stated) => generationOfRequest(viewers, consumerId, stated),
     noteGivenOutput: (...args) => noteGivenOutput(viewers, ...args)
   });
-  requests.noteAnsweredDirectly(A.step, VIEWER, 0, "segment-00007.mp4");
+  requests.noteAnsweredDirectly(A.step, VIEWER, "segment-00007.mp4");
 
-  const resolved = await renditions.resolveVariantFile(B.base, 720, "segment-00007.mp4", VIEWER, 0);
+  const resolved = await renditions.resolveVariantFile(B.base, 720, "segment-00007.mp4", VIEWER);
 
   assert.equal(resolved.sessionId, B.step, "answered by the second picture's own output");
   assert.equal(resolved.recover, undefined, "never by the first picture's stored piece");

@@ -372,96 +372,76 @@ export function dropAskOf(viewers, output, consumerId) {
 }
 
 /**
- * The generation a request belongs to: the one it states, or — when it states
- * none — the one this viewer is in now.
- *
- * A request that states nothing comes from a transport with no loader of ours
- * (the native player in Safari, a plain HTTP client). It has one viewing, so
- * the current generation is the true one for it; the late-request problem a
- * stated number solves cannot arise where nothing is stated.
+ * Which output answered this address for this viewer, or an empty string.
  *
  * @param {object} viewers
  * @param {string} consumerId
- * @param {number} stated - What the request carried; NaN when nothing.
- * @returns {number}
- */
-export function generationOfRequest(viewers, consumerId, stated) {
-  if (Number.isInteger(stated) && stated >= 0) {
-    return stated;
-  }
-  return (consumerId ? viewers.get(consumerId)?.assignments.generation : 0) ?? 0;
-}
-
-/**
- * Whether this viewer still takes requests made in `stated`.
- *
- * A viewer this proxy does not know takes everything: they have no generation
- * to be behind, and the request that follows is what registers them.
- *
- * @param {object} viewers
- * @param {string} consumerId
- * @param {number} stated - What the request carried; NaN when nothing.
- * @param {number} [now]
- * @returns {boolean}
- */
-export function acceptsGeneration(viewers, consumerId, stated, now = Date.now()) {
-  const viewer = consumerId ? viewers.get(consumerId) : null;
-  return viewer ? viewer.assignments.accepts(stated, now) : true;
-}
-
-/**
- * Which output answered this address for this viewer in this generation, or
- * an empty string.
- *
- * @param {object} viewers
- * @param {string} consumerId
- * @param {number} generation
+ * @param {string} pictureKey
  * @param {number} askedHeight
  * @param {number} segmentIndex - −1 for the init.
  * @returns {string}
  */
-export function givenOutputOf(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex) {
+export function givenOutputOf(viewers, consumerId, pictureKey, askedHeight, segmentIndex) {
   const viewer = consumerId ? viewers.get(consumerId) : null;
-  return viewer ? viewer.assignments.givenFor(generation, pictureKey, askedHeight, segmentIndex) : "";
+  return viewer ? viewer.assignments.givenFor(pictureKey, askedHeight, segmentIndex) : "";
 }
 
 /**
- * What answered this address in this generation under another picture, if
- * anything did: the record that must not answer it.
+ * What answered this address under another picture, if anything did: the record
+ * that must not answer it.
  *
  * @param {object} viewers
  * @param {string} consumerId
- * @param {number} generation
  * @param {string} pictureKey
  * @param {number} askedHeight
  * @param {number} segmentIndex
  * @returns {{ pictureKey: string, outputKey: string } | null}
  */
-function givenUnderOtherPictureOf(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex) {
+function givenUnderOtherPictureOf(viewers, consumerId, pictureKey, askedHeight, segmentIndex) {
   const viewer = consumerId ? viewers.get(consumerId) : null;
-  return viewer ? viewer.assignments.givenUnderOtherPicture(generation, pictureKey, askedHeight, segmentIndex) : null;
+  return viewer ? viewer.assignments.givenUnderOtherPicture(pictureKey, askedHeight, segmentIndex) : null;
 }
 
 /**
- * Record what answered, so a repeat of the same request in the same generation
- * is answered by the same output.
+ * Record what answered, so a repeat of the same request is answered by the same
+ * output.
  *
  * @param {object} viewers
  * @param {string} consumerId
- * @param {number} generation
+ * @param {string} pictureKey
  * @param {number} askedHeight
  * @param {number} segmentIndex - −1 for the init.
  * @param {string} outputKey
+ * @param {string} [requestId] - Absent or empty for a request that came without
+ *   one.
  * @returns {void}
  */
-export function noteGivenOutput(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex, outputKey) {
+export function noteGivenOutput(viewers, consumerId, pictureKey, askedHeight, segmentIndex, outputKey, requestId) {
   const viewer = consumerId ? viewers.get(consumerId) : null;
-  viewer?.assignments.give(generation, pictureKey, askedHeight, segmentIndex, outputKey);
+  viewer?.assignments.give(pictureKey, askedHeight, segmentIndex, outputKey, requestId);
+}
+
+/**
+ * The output being prepared for this viewer now answers an address the one on
+ * their screen was answering. The requests that wait for it stay the same.
+ *
+ * @param {object} viewers
+ * @param {string} consumerId
+ * @param {string} pictureKey
+ * @param {number} askedHeight
+ * @param {number} segmentIndex
+ * @param {string} fromKey
+ * @param {string} toKey
+ * @returns {void}
+ */
+function moveGivenOutput(viewers, consumerId, pictureKey, askedHeight, segmentIndex, fromKey, toKey) {
+  const viewer = consumerId ? viewers.get(consumerId) : null;
+  viewer?.assignments.moveGiven(pictureKey, askedHeight, segmentIndex, fromKey, toKey);
 }
 
 /**
  * A response from this output to this viewer has begun. Until the function
- * returned is called, the output is held whatever happens to the generation.
+ * returned is called, the output is held whatever seek comes meanwhile.
  *
  * The function may be called any number of times: a response ends with
  * `finish` and then `close`, or with `error` and then `close`, and each of them
@@ -533,12 +513,8 @@ export function heightsChosenAs(viewers, consumerId, outputKey) {
 }
 
 /**
- * The highest segment given to this viewer at this height in the viewing they
- * are in NOW, or −1 when none was.
- *
- * Read in the viewing current at the moment of asking, so a question asked for
- * an event that arrives late is answered about where the viewer is, not about
- * where they were when the event was caused.
+ * The highest segment given to this viewer at this height since their last
+ * adopted seek, or −1 when none was.
  *
  * @param {object} viewers
  * @param {string} consumerId
@@ -547,7 +523,7 @@ export function heightsChosenAs(viewers, consumerId, outputKey) {
  */
 export function highestGivenSegmentOf(viewers, consumerId, pictureKey, askedHeight) {
   const viewer = consumerId ? viewers.get(consumerId) : null;
-  return viewer ? viewer.assignments.highestGiven(viewer.assignments.generation, pictureKey, askedHeight) : -1;
+  return viewer ? viewer.assignments.highestGiven(pictureKey, askedHeight) : -1;
 }
 
 /**
@@ -699,9 +675,12 @@ export function bufferedSecondsOf(viewers, consumerId) {
  * (`test/no-torrent/helpers/renditions.js`), so the two cannot drift.
  *
  * @param {object} viewers - The `Viewers` registry the relations answer over.
+ * @param {object} [params]
+ * @param {(requestId: string) => boolean} [params.isRequestOpen] - Whether a request of the data channel still waits
+ *   for its answer. Without it every request is open.
  * @returns {Record<string, Function>}
  */
-export function viewerRelationsFor(viewers) {
+export function viewerRelationsFor(viewers, { isRequestOpen = () => true } = {}) {
   return {
     viewerCountOn: (output) => viewers.forOutput(output).size,
     // Whether anything still stands on it — somebody watching, or an
@@ -723,15 +702,20 @@ export function viewerRelationsFor(viewers) {
       noteAudioBeingWarmed(viewers, output, consumerId, renditionId),
     watches: (output, consumerId) => watches(viewers, output, consumerId),
     placeOn: (output, consumerId, seconds) => placeOn(viewers, output, consumerId, seconds),
-    // A viewer's own assignments: which output answered a height and segment in
-    // one generation of their viewing, so a repeat is answered the same way.
-    generationOfRequest: (consumerId, stated) => generationOfRequest(viewers, consumerId, stated),
-    givenOutputOf: (consumerId, generation, pictureKey, askedHeight, segmentIndex) =>
-      givenOutputOf(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex),
-    givenUnderOtherPictureOf: (consumerId, generation, pictureKey, askedHeight, segmentIndex) =>
-      givenUnderOtherPictureOf(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex),
-    noteGivenOutput: (consumerId, generation, pictureKey, askedHeight, segmentIndex, outputKey) =>
-      noteGivenOutput(viewers, consumerId, generation, pictureKey, askedHeight, segmentIndex, outputKey),
+    // A viewer's own assignments: which output answered a height and segment,
+    // so a repeat is answered the same way.
+    givenOutputOf: (consumerId, pictureKey, askedHeight, segmentIndex) =>
+      givenOutputOf(viewers, consumerId, pictureKey, askedHeight, segmentIndex),
+    givenUnderOtherPictureOf: (consumerId, pictureKey, askedHeight, segmentIndex) =>
+      givenUnderOtherPictureOf(viewers, consumerId, pictureKey, askedHeight, segmentIndex),
+    // A request cancelled while its output was being resolved records nothing:
+    // its cancellation has passed and would never take the entry away.
+    noteGivenOutput: (consumerId, pictureKey, askedHeight, segmentIndex, outputKey, requestId) => {
+      if (requestId && !isRequestOpen(requestId)) return;
+      noteGivenOutput(viewers, consumerId, pictureKey, askedHeight, segmentIndex, outputKey, requestId);
+    },
+    moveGivenOutput: (consumerId, pictureKey, askedHeight, segmentIndex, fromKey, toKey) =>
+      moveGivenOutput(viewers, consumerId, pictureKey, askedHeight, segmentIndex, fromKey, toKey),
     // The output this viewer was chosen at a height, and the rule's choice of
     // it — the viewer's own record, never one per file.
     chosenOutputOf: (consumerId, askedHeight) => chosenOutputOf(viewers, consumerId, askedHeight),

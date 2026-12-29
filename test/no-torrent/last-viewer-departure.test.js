@@ -7,6 +7,7 @@ import { recordViewerReport } from "../../services/viewer/report-intake.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { OutputLifecycle } from "../../services/server/OutputLifecycle.js";
 import { handleApiSourcesPost } from "../../routes/api/sources/post.js";
+import { withSeek } from "./helpers/viewer-seeks.js";
 import { chooseAudioTrack, noteStepOnScreen, noteStepBeingWarmed, noteAudioBeingWarmed,
   placeInitially, watches, placeOn } from "../../services/viewer/choices.js";
 
@@ -30,7 +31,7 @@ test("a report arriving after departure cannot restore the file's map", () => {
   assert.deepEqual(published.at(-1).zones, []);
 
   const recorded = recordViewerReport({ outputs: new Map([[base.id, base]]), viewers,
-    sessionId: base.id, report: { consumerId: "person", positionSeconds: 100, playing: true } });
+    sessionId: base.id, consumerId: "person", report: { positionSeconds: 100, playing: true } });
   publish();
   assert.equal(recorded, false);
   assert.equal(viewers.get("person"), null);
@@ -122,15 +123,16 @@ test("departure removes presence before asynchronous output disposal finishes", 
   const leaving = lifecycle.viewerHasGone("person");
   assert.equal(viewers.get("person"), null);
   assert.equal(recordViewerReport({ outputs: new Map([[base.id, base]]), viewers,
-    sessionId: base.id, report: { consumerId: "person", playing: true } }), false);
+    sessionId: base.id, consumerId: "person", report: { playing: true } }), false);
   complete(true);
   assert.equal(await leaving, 1);
 });
 
-for (const initiallyKnown of [true, false]) {
-  test(`an explicit opening cannot outlive its viewer (known=${initiallyKnown})`, async () => {
+for (const isOnTheOutput of [true, false]) {
+  test(`an explicit opening cannot outlive its viewer (on the output already: ${isOnTheOutput})`, async () => {
     const { base, viewers } = viewing();
-    if (!initiallyKnown) viewers.hasGone("person");
+    if (!isOnTheOutput) viewers.hasGone("person");
+    withSeek(viewers.selectsFile("person", "source", 0));
     let complete;
     const pending = new Promise(resolve => { complete = resolve; });
     const requests = new ViewerRequests({ viewers, planEncodersSoon() {},
@@ -139,7 +141,7 @@ for (const initiallyKnown of [true, false]) {
       chooseAudioTrack: (...args) => chooseAudioTrack(viewers, ...args),
       opening: { open: ({ claim }) => { claim(base); return pending; } }
     });
-    const opening = requests.createOrGetSession({ consumerId: "person" });
+    const opening = requests.createOrGetSession({ sourceKey: "source", fileIndex: 0, consumerId: "person" });
     viewers.hasGone("person");
     // A genuine reconnect creates a different viewing under the same name;
     // the old opening must not attach itself to that new presence either.

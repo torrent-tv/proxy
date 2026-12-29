@@ -32,6 +32,7 @@ import { softwareDescriptor, maxrateKbpsFor, nominalKbpsFor } from "../../servic
 import { softwareRateControlFor } from "../../services/encode/args.js";
 import { readVideoSampleSize } from "../../services/encode/segment-formats/mp4-boxes.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { linkSampleOf } from "./helpers/viewer-reports.js";
 
 const BASE_ID = "aaaaaaaabbbbcccc";
 const SEGMENT_SECONDS = 4;
@@ -139,8 +140,9 @@ async function managerWithSession({ transcodeVideo = true, cutGrid, softwarePres
  */
 function drainingReports(viewer, linkMbps) {
   const now = Date.now();
+  if (linkMbps !== null) viewer.linkSample(linkSampleOf(linkMbps), now - 8_000);
   for (const [ago, held] of [[8_000, 9], [4_000, 5], [0, 1.5]]) {
-    viewer.report({ linkMbps, bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
+    viewer.report({ bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
   }
 }
 
@@ -153,8 +155,9 @@ function drainingReports(viewer, linkMbps) {
  */
 function fillingReports(viewer, linkMbps) {
   const now = Date.now();
+  if (linkMbps !== null) viewer.linkSample(linkSampleOf(linkMbps), now - 8_000);
   for (const [ago, held] of [[8_000, 40], [4_000, 50], [0, 60]]) {
-    viewer.report({ linkMbps, bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
+    viewer.report({ bufferedAheadSec: held, positionSeconds: 40, playing: true }, now - ago);
   }
 }
 
@@ -488,15 +491,18 @@ test("a reading stops counting when the person leaves, not when it gets old", as
   // stopped because those two questions had one answer).
   const gone = manager.viewers.of(session, "gone");
   gone.qualityMode = "auto";
-  gone.report({ linkMbps: 1.0, bufferedAheadSec: 1.5, positionSeconds: 40, playing: true }, Date.now() - 120_000);
+  gone.linkSample(linkSampleOf(1.0), Date.now() - 120_000);
+  gone.report({ bufferedAheadSec: 1.5, positionSeconds: 40, playing: true }, Date.now() - 120_000);
   gone.gone = true;
   manager.viewers.present("here");
   recordViewerReport({
     outputs: manager.outputs,
     viewers: manager.viewers,
     sessionId: session.id,
-    report: { linkMbps: 80, bufferedAheadSec: 60, consumerId: "here", positionSeconds: 40 }
+    consumerId: "here",
+    report: { bufferedAheadSec: 60, positionSeconds: 40 }
   });
+  manager.viewers.get("here").linkSample(linkSampleOf(80));
   manager.viewers.get("here").qualityMode = "auto";
 
   await manager.quality.noteViewerReported(session.id, "here");

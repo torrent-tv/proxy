@@ -15,6 +15,8 @@ import test from "node:test";
 import { BAD_FACTS, GOOD } from "./helpers/contract-bad-facts.js";
 import { inLine } from "./helpers/contract-events.js";
 import { contractReplica, DAY_MS, link, quiet, rawReader, rawWriter } from "./helpers/contract-stores.js";
+import { fullReport, LARGEST_REPORT_BYTES, reportOf, reportOfBytes } from "./helpers/viewer-reports.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 /** A backstop only: a check that never gets its event ends here. */
 const BOUND = 60_000;
@@ -327,19 +329,8 @@ test("a cue of 8193 bytes is left out and logged, one of 8192 is written, and la
   assert.equal(writer.lines.length, 2);
 });
 
-test("each fact is written within its bounds and left out beyond them, with the reason", { timeout: BOUND }, async () => {
-  const id = randomUUID();
-  const long = "k".repeat(256);
-  const cases = [
-    ["viewer.sync", "file", [{ sourceKey: long, fileIndex: 0 }], { size: [{ sourceKey: `${long}k`, fileIndex: 0 }], schema: [{ sourceKey: "", fileIndex: 0 }, { sourceKey: "k", fileIndex: -1 }, { sourceKey: "k", fileIndex: 0.5 }, { sourceKey: "k" }, { fileIndex: 0 }] }],
-    ["viewer.sync", "seek", [{ id, positionSeconds: 0 }, { id, positionSeconds: 0.5 }], { schema: [{ id, positionSeconds: -1 }, { id, positionSeconds: Number.NaN }, { id, positionSeconds: Number.POSITIVE_INFINITY }, { id: "1", positionSeconds: 0 }, { id, positionSeconds: 0, by: 1 }, { id }, { positionSeconds: 0 }, {}, 7] }],
-    ["viewer.sync", "paused", [true, false], { schema: ["true", 1, {}] }],
-    ["viewer.sync", "report", [{ seekId: id, positionSeconds: 3 }], { schema: [{ seekId: 1, positionSeconds: 3 }, { positionSeconds: 3 }, { seekId: id }] }],
-    ["viewing.sync", "viewing", [id], { schema: ["x", id.toUpperCase().replace(/^./, "A"), 1] }],
-    ["viewing.sync", "seekAnswer", [{ id, adopted: true }, { id, adopted: false, reason: long }], { size: [{ id, adopted: false, reason: `${long}k` }], schema: [{ id }, { adopted: true }, { id, adopted: 1 }, { id, adopted: false, reason: "" }] }],
-    ["viewing.sync", "material", [{ tracks: {} }, { chapters: id, tracks: { 0: id, 12: id } }], { schema: [{ chapters: id }, { tracks: { 0: "x" } }, { tracks: { x: id } }, { chapters: 1, tracks: {} }] }],
-    ["material.sync", "track", [{ language: "en", clusters: 0, cut: true }], { size: [{ language: `${long}k`, clusters: 0, cut: true }], schema: [{ language: "", clusters: 0, cut: true }, { language: "en", clusters: -1, cut: true }, { language: "en", clusters: 0 }, { language: "en", cut: true }, { clusters: 0, cut: true }] }]
-  ];
+/** Each good value of a fact is written; each bad one is left out with its reason, and the store is as it was. */
+async function assertBounds(cases) {
   for (const [type, fact, good, bad] of cases) {
     const writer = await writerOf(type);
     for (const value of good) {
@@ -356,7 +347,106 @@ test("each fact is written within its bounds and left out beyond them, with the 
     }
     assert.deepEqual(contentOf(writer.store), before);
   }
+}
+
+test("each fact is written within its bounds and left out beyond them, with the reason", { timeout: BOUND }, async () => {
+  const id = randomUUID();
+  const long = "k".repeat(256);
+  const cases = [
+    ["viewer.sync", "file", [{ sourceKey: long, fileIndex: 0 }], { size: [{ sourceKey: `${long}k`, fileIndex: 0 }], schema: [{ sourceKey: "", fileIndex: 0 }, { sourceKey: "k", fileIndex: -1 }, { sourceKey: "k", fileIndex: 0.5 }, { sourceKey: "k" }, { fileIndex: 0 }] }],
+    ["viewer.sync", "seek", [{ id, positionSeconds: 0 }, { id, positionSeconds: 0.5 }], { schema: [{ id, positionSeconds: -1 }, { id, positionSeconds: Number.NaN }, { id, positionSeconds: Number.POSITIVE_INFINITY }, { id: "1", positionSeconds: 0 }, { id, positionSeconds: 0, by: 1 }, { id }, { positionSeconds: 0 }, {}, 7] }],
+    ["viewer.sync", "paused", [true, false], { schema: ["true", 1, {}] }],
+    ["viewing.sync", "viewing", [id], { schema: ["x", id.toUpperCase().replace(/^./, "A"), 1] }],
+    ["viewing.sync", "seekAnswer", [{ id, adopted: true }, { id, adopted: false, reason: "failed" }], { schema: [{ id, adopted: false, reason: "superseded" }, { id, adopted: false, reason: "Failed" }, { id }, { adopted: true }, { id, adopted: 1 }, { id, adopted: false, reason: "" }] }],
+    ["viewing.sync", "material", [{ tracks: {} }, { chapters: id, tracks: { 0: id, 12: id } }], { schema: [{ chapters: id }, { tracks: { 0: "x" } }, { tracks: { x: id } }, { chapters: 1, tracks: {} }] }],
+    ["material.sync", "track", [{ language: "en", clusters: 0, cut: true }], { size: [{ language: `${long}k`, clusters: 0, cut: true }], schema: [{ language: "", clusters: 0, cut: true }, { language: "en", clusters: -1, cut: true }, { language: "en", clusters: 0 }, { language: "en", cut: true }, { clusters: 0, cut: true }] }]
+  ];
+  await assertBounds(cases);
 });
+
+test("what a page says of itself is written within its bounds and left out beyond them, with the reason (AC 3.2)", { timeout: BOUND }, async () => {
+  const id = randomUUID();
+  const report = (over = {}) => reportOf(id, 3, over);
+  const without = (field) => { const { [field]: _left, ...rest } = report(); return rest; };
+  const long = "k".repeat(256);
+  await assertBounds([
+    ["viewer.sync", "picture", [{ mode: "auto" }, { mode: "manual", height: 1 }, { mode: "manual", height: 1080, visible: { width: 1, height: 1 } }], {
+      schema: [{}, { mode: "max" }, { mode: "auto", height: 0 }, { mode: "auto", height: 720.5 }, { mode: "auto", height: null },
+        { mode: "auto", visible: { width: 0, height: 1 } }, { mode: "auto", visible: { width: 1 } }, { mode: "auto", visible: { width: 1, height: 1.5 } },
+        { mode: "auto", visible: { width: 1, height: 1, by: 1 } }, { mode: "auto", by: 1 }]
+    }],
+    ["viewer.sync", "subtitles", [{ off: true }, { fileIndex: 0, trackIndex: 0 }, { fileIndex: 3, trackIndex: null }], {
+      schema: [{}, { off: false }, { off: true, fileIndex: 0, trackIndex: 0 }, { fileIndex: 0 }, { trackIndex: 0 }, { fileIndex: -1, trackIndex: 0 },
+        { fileIndex: 0, trackIndex: 0.5 }, { fileIndex: 0, trackIndex: -1 }, { fileIndex: 0, trackIndex: 0, language: "en" }]
+    }],
+    ["viewer.sync", "report", [report(), report({ playing: true, waiting: false, positionSeconds: 0 }), report({ sessionId: long }), fullReport(id),
+      report({ requestDemand: { available: false, reason: "no-player" } }), report({ requestDemand: { available: false, reason: "http-transport" } })], {
+      size: [report({ sessionId: `${long}k` })],
+      schema: [...["seekId", "positionSeconds", "playing", "waiting"].map(without), report({ seekId: "1" }), report({ positionSeconds: -1 }),
+        report({ positionSeconds: Number.NaN }), report({ playing: 1 }), report({ sessionId: "" }), report({ onScreen: "yes" }), report({ bufferedAheadSec: "12" }),
+        report({ bufferedRanges: { video: [{ start: 0 }] } }), report({ bufferedRanges: { subtitle: [] } }), report({ captureClockEpoch: null }),
+        report({ requestDemand: { available: false, reason: "made-up" } }), report({ requestDemand: { ...fullReport(id).requestDemand, epoch: "page" } })]
+    }]
+  ]);
+});
+
+test("the largest report we have seen fits beside every other fact, and a reader gets it whole (AC 3.2)", { timeout: BOUND }, async (t) => {
+  const writer = await writerOf("viewer.sync");
+  const { reader, refused } = await readerOf(t, "viewer.sync");
+  const line = linked(t, writer, reader);
+  const id = randomUUID();
+  const report = reportOfBytes(id, LARGEST_REPORT_BYTES);
+  const facts = { file: { sourceKey: "k".repeat(256), fileIndex: 7 }, seek: { id, positionSeconds: 3.5 }, paused: false,
+    picture: { mode: "manual", height: 1080, visible: { width: 3840, height: 2160 } }, subtitles: { fileIndex: 7, trackIndex: 3 }, report };
+  for (const [fact, value] of Object.entries(facts)) assert.equal(writer.set(fact, value), true, `${fact}: ${writer.lines}`);
+  await quiet(line);
+  assert.deepEqual({ ...reader.replica.getValues() }, facts);
+  // It is replaced on a connection that stays, as a page does each second.
+  const later = { ...report, positionSeconds: 4.5 };
+  assert.equal(writer.set("report", later), true);
+  await quiet(line);
+  assert.deepEqual(reader.replica.getValue("report"), later);
+  assert.deepEqual([writer.lines, refused], [[], []]);
+});
+
+const SAMPLES = 128, RANGES = 256, REQUESTS = 64;
+for (const [name, bound, listOf] of [
+  ...["appendService", "fragmentService"].flatMap((service) => ["video", "audio"].flatMap((track) => ["init", "media"].map((kind) =>
+    [`${service}.${track}.${kind}.samples`, SAMPLES, (report) => report[service][track][kind].samples]))),
+  ...["video", "audio", "media"].map((track) => [`bufferedRanges.${track}`, RANGES, (report) => report.bufferedRanges[track]]),
+  ...["open", "closed"].map((list) => [`requestDemand.${list}`, REQUESTS, (report) => report.requestDemand[list]])
+]) {
+  test(`a report with ${bound} entries in ${name} is written, one with ${bound + 1} is left out in one line, and the report before it stays (AC 3.2)`, { timeout: BOUND }, async (t) => {
+    const writer = await writerOf("viewer.sync");
+    const { reader, refused } = await readerOf(t, "viewer.sync");
+    const line = linked(t, writer, reader);
+    const withEntries = (count) => {
+      const report = fullReport(SEEK_A);
+      const list = listOf(report);
+      while (list.length < count) list.push(structuredClone(list[0]));
+      return report;
+    };
+    const most = withEntries(bound);
+    assert.equal(writer.set("report", most), true, writer.lines.join());
+    assert.equal(writer.set("report", withEntries(bound + 1)), false);
+    assert.deepEqual(writer.lines, ["[sync] left out type=viewer.sync fact=report reason=size"]);
+    await quiet(line);
+    assert.deepEqual(reader.replica.getValue("report"), most);
+    assert.deepEqual(refused, []);
+  });
+}
+
+for (const field of ["generation", "captureRevision", "captureEpoch", "captureEpochStartedAtBrowser", "appendEpochStartedAt", "consumerId", "qualityMode",
+  "playingHeight", "visiblePicture", "linkMbps", "linkSampleMbps", "linkSampleRevision"]) {
+  test(`a report with ${field}, a field of the old form, is not written (AC 3.1)`, { timeout: BOUND }, async () => {
+    const writer = await writerOf("viewer.sync");
+    const report = fullReport(SEEK_A);
+    assert.equal(writer.set("report", report), true, writer.lines.join());
+    assert.equal(writer.set("report", { ...report, [field]: 1 }), false);
+    assert.deepEqual(writer.lines, ["[sync] left out type=viewer.sync fact=report reason=schema"]);
+    assert.deepEqual(writer.store.getValue("report"), report);
+  });
+}
 
 test("a fact or a table that the store's type does not have is left out as foreign", { timeout: BOUND }, async () => {
   const cases = [
@@ -659,7 +749,7 @@ for (const order of [["seek", "report"], ["report", "seek"]]) {
     const { reader, changes } = await readerOf(t, "viewer.sync");
     const line = linked(t, writer, reader);
     await quiet(line);
-    const valueOf = { seek: (at) => ({ id: randomUUID(), positionSeconds: at }), report: (at) => ({ seekId: randomUUID(), positionSeconds: at }) };
+    const valueOf = { seek: (at) => ({ id: randomUUID(), positionSeconds: at }), report: (at) => reportOf(randomUUID(), at) };
     for (const fact of order) {
       writer.set(fact, valueOf[fact](1));
       await quiet(line);

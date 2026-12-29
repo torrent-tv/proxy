@@ -12,6 +12,8 @@
 import { randomUUID } from "node:crypto";
 
 import { DAY_MS } from "./contract-stores.js";
+import { fullReport, reportOf } from "./viewer-reports.js";
+import { SEEK_A } from "./viewer-seeks.js";
 
 const cue = (text = "line") => ({ start: 1, end: 2, text });
 
@@ -58,7 +60,7 @@ export const GOOD = {
 
 /**
  * @type {Array<{ what: string, type: string, reason: string, fact: string | RegExp,
- *   spoil: (writer: { store: any, clock: { offset: number } }) => void, tamper?: (data: any[]) => any[],
+ * spoil: (writer: { store: any, clock: { offset: number } }) => void, tamper?: (data: any[]) => any[],
  *   carried: (line: object) => boolean }>}
  */
 export const BAD_FACTS = [
@@ -78,6 +80,23 @@ export const BAD_FACTS = [
     spoil: ({ store }) => store.setValue("seek", { id: randomUUID(), positionSeconds: 1, by: "x" }), carried: crossed(/positionSeconds/) },
   { what: "a text longer than its bound", type: "viewer.sync", reason: "size", fact: "file",
     spoil: ({ store }) => store.setValue("file", { sourceKey: "k".repeat(257), fileIndex: 0 }), carried: crossed(/k{257}/) },
+  ...[
+    { what: "a report with a generation", fact: "report", value: reportOf(SEEK_A, 1, { generation: 7 }) },
+    { what: "a report with the number of its capture", fact: "report", value: reportOf(SEEK_A, 1, { captureRevision: 7 }) },
+    { what: "a report whose phase is no truth value", fact: "report", value: reportOf(SEEK_A, 1, { playing: "yes" }) },
+    { what: "a report without a phase", fact: "report", value: { seekId: SEEK_A, positionSeconds: 1 } },
+    { what: "a picture chosen in no way there is", fact: "picture", value: { mode: "max", height: 720 } },
+    { what: "a picture of no height", fact: "picture", value: { mode: "auto", height: 0 } },
+    { what: "a subtitle both off and chosen", fact: "subtitles", value: { off: true, fileIndex: 0, trackIndex: 1 } },
+    { what: "a subtitle of a file before the first", fact: "subtitles", value: { fileIndex: -1, trackIndex: 0 } }
+  ].map(({ what, fact, value }) => ({ what, type: "viewer.sync", reason: "schema", fact,
+    spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) })),
+  ...[
+    { what: "a report with 129 samples", value: () => ({ ...fullReport(SEEK_A), appendService: fullReport(SEEK_A, { samples: 129 }).appendService }) },
+    { what: "a report with 257 ranges", value: () => fullReport(SEEK_A, { ranges: 257 }) },
+    { what: "a report with 65 requests", value: () => fullReport(SEEK_A, { requests: 65 }) }
+  ].map(({ what, value }) => ({ what, type: "viewer.sync", reason: "size", fact: "report",
+    spoil: ({ store }) => store.setValue("report", value()), carried: crossed(/"report":/) })),
   { what: "a deletion", type: "viewer.sync", reason: "deleted", fact: "paused",
     spoil: ({ store }) => store.setValue("paused", true).delValue("paused"), carried: crossed(/"paused":\[null/) },
   { what: "a malformed change, its stamps no stamps", type: "viewer.sync", reason: "library", fact: MALFORMED,

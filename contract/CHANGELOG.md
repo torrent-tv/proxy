@@ -1,5 +1,12 @@
 # @torrent-tv/contract
 
+## 0.3.0
+
+### Minor Changes
+
+- The page can now state its playback report, its picture quality and its subtitle choice as facts of the viewer, and each measurement of the link as a message of its own.
+- The answer to a seek now names why the seek could not be taken from a fixed list of reasons. The trace of the first frame now names a seek by its id.
+
 ## 0.2.0
 
 ### Minor Changes

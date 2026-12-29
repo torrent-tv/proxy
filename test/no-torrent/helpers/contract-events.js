@@ -37,6 +37,7 @@ export const EVENTS = {
     data: { seen: { proxy: 1, "proxy-fast": 2, "proxy-control": 3 }, seenAt: { proxy: 10.5, "proxy-fast": 11, "proxy-control": 12 }, sentAt: 13, report: REPORT },
     optional: ["seen", "seenAt", "report/channels"].flatMap((at) => ["proxy", "proxy-fast", "proxy-control"].map((label) => `/data/${at}/${label}`))
   },
+  "link.sample": { from: ["viewers"], data: { mbps: 9.5, medianMbps: 8, startedAt: 10.5, completedAt: 20, clockEpoch: 1766588400000.5 } },
   "link.tunnel-unseen": { from: ["viewers"], data: {} },
   "identity.challenge": { from: ["servers"], data: { nonce: "n" } },
   "identity.proof": { from: ["proxies"], data: { publicKey: "k", signature: "s" }, answers: true },

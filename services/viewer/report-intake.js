@@ -26,15 +26,15 @@ import { activeOutputFor } from "./active-output.js";
  * @param {{ join: (session: object, consumerId: string) => import("./Viewer.js").Viewer | null }} params.viewers
  * @param {string} params.sessionId - The session the page addresses, which is
  *   always the picture's: the browser is not told which rung it is on.
+ * @param {string} params.consumerId - Whose report it is.
  * @param {object} params.report - What they said about themselves.
  * @param {number} [params.now]
+ * @param {number | null} [params.receivedAt] - When it arrived; null when that says nothing of its age.
  * @returns {boolean} False when the session or its viewer has gone.
  */
-export function recordViewerReport({ outputs, viewers, sessionId, report, now = Date.now() }) {
+export function recordViewerReport({ outputs, viewers, sessionId, consumerId, report, now = Date.now(), receivedAt = now }) {
   const named = outputs.get(sessionId);
-  const consumerId = typeof report?.consumerId === "string" ? report.consumerId : "";
-  // A report that names nobody is a reading of nobody's link.
-  if (!named || !consumerId) {
+  if (!named) {
     return false;
   }
   // The stream on screen is the reporter's own: with two viewers on two rungs,
@@ -42,6 +42,6 @@ export function recordViewerReport({ outputs, viewers, sessionId, report, now = 
   const session = activeOutputFor({ base: named, consumerId, outputs, viewers });
   const viewer = viewers.join(session, consumerId);
   if (!viewer) return false;
-  viewer.report(report, now);
+  viewer.report(report, now, receivedAt);
   return true;
 }

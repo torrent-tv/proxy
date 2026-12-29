@@ -3,6 +3,10 @@
  *
  * POST /api/transcode-sessions
  *
+ * Where the viewer is, is not in the request, nor what their link carries: the
+ * output is opened for the place their own store has given them, and judged by
+ * the last sample of their link.
+ *
  * @param {import("fastify").FastifyRequest} req
  * @param {import("fastify").FastifyReply} reply
  * @param {{ viewerRequests: object, renditions: object, quality: object, outputs: object, lookaheadSeconds: number, sourceRegistry: object, torrentPool: object }} deps
@@ -13,6 +17,7 @@ import { logger } from "../../../utils/logger.js";
 import { performance } from "node:perf_hooks";
 import { OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE } from "../../../services/encode/output/index.js";
 import { replyNoCapacity, replyOutputUnavailable } from "../../../services/server/http-responses.js";
+import { REQUEST_OBSOLETE } from "../../../services/server/ViewerRequests.js";
 import { waitForPlan } from "../../../services/media/await-plan.js";
 
 /**
@@ -59,13 +64,6 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
   // publishing renditions AND muxing the same audio would play it twice, while
   // a browser that does not know about them would get no sound at all.
   const audioRenditions = payload.audioRenditions === true;
-  const startPositionSeconds = Number(payload.startPositionSeconds);
-  const viewerLinkMbps = Number(payload.viewerLinkMbps);
-  const linkSampleMbps = Number(payload.linkSampleMbps);
-  const linkSampleAt = Number(payload.linkSampleAt);
-  const linkSampleAgeMs = Number(payload.linkSampleAgeMs);
-  const bufferedAheadSec = Number(payload.bufferedAheadSec);
-  const bufferLimitSeconds = Number(payload.bufferLimitSeconds);
   const audioTrackIndex = Number(payload.audioTrackIndex);
   // Which container to produce. The browser knows what its media stack will
   // accept for the tracks it asked to be copied; an absent or unknown value
@@ -79,14 +77,6 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
   // The output is opened FOR somebody, and a viewer always has a name.
   if (!consumerId) {
     return reply.code(400).send({ error: "consumerId is required." });
-  }
-  // The viewing the page is in: it raises its generation with every seek,
-  // sessions or not, and the viewer is placed in it. Without it a proxy that
-  // did not hear those seeks holds 0 and refuses every progress request of the
-  // page as superseded (torrent-tv/meta#247, item 10).
-  const generation = payload.generation;
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    return reply.code(400).send({ error: "generation must be a whole number of 0 or more." });
   }
 
   const cancellation = new AbortController();
@@ -109,24 +99,12 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
           transcodeVideo,
           transcodeAudio,
           consumerId,
-          generation,
           fileName,
           targetWidth: Number.isInteger(targetWidth) && targetWidth > 0 ? targetWidth : 0,
           targetHeight: Number.isInteger(targetHeight) && targetHeight > 0 ? targetHeight : 0,
           exactSize,
           visiblePicture,
           audioRenditions,
-          startPositionSeconds:
-            Number.isFinite(startPositionSeconds) && startPositionSeconds > 0
-              ? startPositionSeconds
-              : 0,
-          viewerLinkMbps: Number.isFinite(viewerLinkMbps) && viewerLinkMbps > 0 ? viewerLinkMbps : null,
-          linkSampleMbps: Number.isFinite(linkSampleMbps) && linkSampleMbps > 0 ? linkSampleMbps : null,
-          linkSampleAt: Number.isFinite(linkSampleAt) && linkSampleAt > 0 ? linkSampleAt : null,
-          linkSampleAgeMs: Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0 ? linkSampleAgeMs : null,
-          bufferedAheadSec: Number.isFinite(bufferedAheadSec) && bufferedAheadSec >= 0 ? bufferedAheadSec : 0,
-          bufferLimitSeconds:
-            Number.isFinite(bufferLimitSeconds) && bufferLimitSeconds > 0 ? bufferLimitSeconds : null,
           audioTrackIndex:
             Number.isInteger(audioTrackIndex) && audioTrackIndex > 0 ? audioTrackIndex : 0,
           segmentFormatId
@@ -206,6 +184,10 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     }
     if (error instanceof Error && error.code === "TRANSCODE_DISABLED") {
       return reply.code(409).send({ error: error.message });
+    }
+    // The viewer has no adopted seek in this file, so nothing says where to begin.
+    if (error?.code === REQUEST_OBSOLETE) {
+      return reply.code(409).send({ code: REQUEST_OBSOLETE, error: error.message, canRetry: false });
     }
     if (error?.code === OUTPUT_UNAVAILABLE) {
       return replyOutputUnavailable(reply, error.details);

@@ -19,12 +19,13 @@ import { chooseAudioTrack, placeInitially as placeViewerInitially } from "../../
 import { outputSpec } from "./helpers/output-spec.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
+import { SEEK_A, withSeek } from "./helpers/viewer-seeks.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 
 test("presence and position are two facts, and presence does not wait for a request", () => {
   const now = 1_000_000;
-  const viewer = new Viewer("someone", now);
+  const viewer = withSeek(new Viewer("someone", now));
 
   // The whole of the 2026-09-05 failure in one assertion: a viewer who has
   // arrived and asked for nothing yet IS watching. Answered from the position
@@ -50,14 +51,14 @@ test("presence and position are two facts, and presence does not wait for a requ
 });
 
 test("position is one fact with one writer, and a function of time", () => {
-  const viewer = new Viewer("someone");
+  const viewer = withSeek(new Viewer("someone"));
   assert.equal(viewer.positionSeconds(), null);
 
-  viewer.report({ bufferedAheadSec: 60, positionSeconds: 40, playing: false }, 1_000_000);
+  viewer.report({ seekId: SEEK_A, bufferedAheadSec: 60, positionSeconds: 40, playing: false }, 1_000_000);
   assert.equal(viewer.positionSeconds(1_000_000), 40);
   assert.equal(viewer.positionSeconds(1_060_000), 40, "a stopped picture covers no film");
 
-  viewer.report({ bufferedAheadSec: 60, positionSeconds: 40, playing: true }, 1_000_000);
+  viewer.report({ seekId: SEEK_A, bufferedAheadSec: 60, positionSeconds: 40, playing: true }, 1_000_000);
   assert.equal(viewer.positionSeconds(1_010_000), 50, "a playing one covers a second a second");
   assert.equal(
     viewer.positionSeconds(1_600_000),
@@ -78,7 +79,7 @@ test("position is one fact with one writer, and a function of time", () => {
 });
 
 test("initial placement is idempotent and does not run seek side effects", () => {
-  const viewer = new Viewer("someone");
+  const viewer = withSeek(new Viewer("someone"));
   viewer.bufferReadings = [{ at: 1_000, seconds: 12 }];
   viewer.bufferedSeconds = 18;
   viewer.pausedAt = 900;
@@ -97,13 +98,13 @@ test("initial placement is idempotent and does not run seek side effects", () =>
   assert.equal(viewer.bufferedSeconds, 0);
   assert.equal(viewer.pausedAt, 4_000);
 
-  const invalidRequest = new Viewer("invalid-request");
+  const invalidRequest = withSeek(new Viewer("invalid-request"));
   assert.equal(invalidRequest.placeInitially(Number.NaN, 5_000), true);
   assert.deepEqual(invalidRequest.position, { seconds: 0, at: 5_000 });
 });
 
 test("a viewer who has stated nothing has a position and does not drift from it", () => {
-  const viewer = new Viewer("someone");
+  const viewer = withSeek(new Viewer("someone"));
   viewer.moveTo(0, 1_000_000);
 
   // The whole of the fault of 2026-09-14: `playing` used to start true, and a
@@ -173,24 +174,4 @@ test("releasing a consumer forgets everything that was true of them alone", asyn
   assert.equal(manager.viewers.forOutput(session).has("leaving"), false, "one deletion, not six");
   assert.equal(manager.viewers.forOutput(session).has("staying"), true, "and it takes nobody else with it");
   assert.equal(manager.viewers.size, 1);
-});
-
-test("a report made before the viewer's last seek does not put them back where they were", () => {
-  // Sent just before a seek and answered after it, a report states where the
-  // viewer stood in the viewing they left; the deadlines worked out from
-  // their position must not follow it (torrent-tv/meta#178 review).
-  const viewer = new Viewer("someone");
-  viewer.report({ bufferedAheadSec: 30, positionSeconds: 100, playing: true, generation: 0 }, 1_000_000);
-  viewer.assignments.statedGeneration(1, 1_001_000);
-  viewer.report({ bufferedAheadSec: 0, positionSeconds: 6000, playing: false, waiting: true, generation: 1 }, 1_001_000);
-  viewer.report({ bufferedAheadSec: 31, positionSeconds: 101, playing: true, linkMbps: 42, generation: 0 }, 1_001_500);
-  assert.equal(viewer.positionSeconds(1_001_500), 6000, "the late report of the viewing left behind places nobody");
-  assert.equal(viewer.waiting, true, "nor says they play");
-  assert.equal(viewer.bufferedSeconds, 0, "nor what they hold");
-  assert.equal(viewer.linkReading().linkMbps, 42, "what it measured of the link still stands");
-  assert.equal(viewer.isOfAnEarlierViewing(0), true);
-  assert.equal(viewer.isOfAnEarlierViewing(1), false);
-  assert.equal(viewer.isOfAnEarlierViewing(undefined), false, "a page that names no viewing is current");
-  viewer.report({ bufferedAheadSec: 4, positionSeconds: 6001, playing: true, generation: 1 }, 1_002_000);
-  assert.equal(viewer.positionSeconds(1_002_000), 6001);
 });

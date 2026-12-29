@@ -162,7 +162,7 @@ with the earliest eligibility (the latest of its production readiness, the
 page's release of its request, the completion of the jobs it must follow and
 the completion of the previous job of its stream), and it does not idle while a
 job is eligible. A job is link work only once the page has released its request
-(`requestDemand` of the net report, `browser-proxy-contract.md`): the stream has
+(`requestDemand` of the viewer's report, `browser-proxy-contract.md`): the stream has
 at most one media request open and asks for the next only after the previous is
 buffered and only below the forward limit hls.js gates on. Production being
 ready is not a release, so a ready audio fragment is served before a video
@@ -172,7 +172,7 @@ whichever channel they left on: the stream's init (readable when the proxy
 keeps it, when the run opens or when its first piece is made, and shared with
 its fragment rather than before it), the playlist a stream waits for, an open
 link probe or control request (sized by its path; a control request by the proxy's own
-answer: 0 bytes for `seek`, `net-report` and `fragment-far`, the size of the latest progress answer for `progress`,
+answer: 0 bytes for `fragment-far`, the size of the latest progress answer for `progress`,
 the newest completed request of its route, 0 bytes included, for the other control routes). The page's own other requests (its log
 posts, and any path the proxy's grammar names no kind for) are no demand of the
 link of the viewing: the forecast does not read them. The tail up to
@@ -208,10 +208,10 @@ has: the piece's served ranges against the page's ranges read with the report's
 error and the seek tolerance (a track that reported no ranges holds what its
 buffered seconds cover). A `STOPPED` stream the page marks `stoppedFor:
 "seek-restatement"` (from the `stopLoad()` of a seek to its `startLoad()`, while
-the page waits for the proxy's `/seek` answer) asks for that fragment when the
-proxy answered the `/seek` of the viewer's current generation: its release is at
-that answer (`seekAnsweredAgeMs`, the age of the time `Assignments` kept for the
-seek), not gated by the forward limit; with no answer of the current generation
+the page waits for the proxy's answer to the seek) asks for that fragment when the
+proxy adopted the seek the request came with: its release is at
+that moment (`seekAnsweredAgeMs`, the age of the time the viewer's record keeps with the
+seek), not gated by the forward limit; without an adopted seek
 the forecast is unavailable (`request-release-unavailable`, detail
 `seek-answer-unknown`). A `STOPPED` stream without `stoppedFor` has no release
 fact. An audio stream in `WAITING_INIT_PTS` (its fragment's bytes arrived before the picture's first
@@ -238,7 +238,7 @@ completed twin (the same method, path without its query and kind) of each open `
 request of a route the proxy does not size itself (`release`, and `/transcode/<id>/warm`)
 and of each open `media` request of a session that is no output, the one twin
 `demandJobsOf` sizes from (`newestCompletedTwin`); the report the viewer stored is
-unchanged. The proxy owns the answers to `seek`, `net-report` and `fragment-far` (204, no body: 0 bytes) and to
+unchanged. The proxy owns the answers to `fragment-far` (204, no body: 0 bytes) and to
 `progress` (a JSON body whose size the progress route notes with `ViewerRequests.noteProgressAnswer`, kept by `Viewer`,
 read as `requestDemand.controlAnswerBytes.progress`; with no answer yet an open progress request is
 `competing-demand-size-unavailable`), so an open request of those routes is sized by the proxy, not by a closed twin. An open `other` request that reaches `demandJobsOf` uncut, or one whose kind
@@ -649,13 +649,13 @@ relative to `performance.now()`. A missing, malformed, superseded or cancelled
 input stays unknown or invalid; calculation time never stands in for its
 capture time.
 
-| Input family | Owner and units | Capture interval and epoch | Action, generation and revision | Validity and unknown reason |
+| Input family | Owner and units | Capture interval and epoch | Action, seek and revision | Validity and unknown reason |
 |---|---|---|---|---|
-| Source | Torrent worker; byte ranges, arrival times in milliseconds on the proxy host and the bytes still missing of planned pieces | `sourceCapture.startedAt..completedAt` bounds file stats; `downloadForecast.capture.startedAt..completedAt` separately bounds arrival-range calculation. Rate histories retain each reading or their aggregate capture interval. All use the worker thread's `performance.timeOrigin` | The proxy adds the active wait action and viewer generation; worker revision advances for each snapshot | Valid only when the owner returns complete ordered intervals and current source facts. No source handle, failed stats, unavailable arrival forecast, old epoch or malformed interval stays unknown with a reason. |
+| Source | Torrent worker; byte ranges, arrival times in milliseconds on the proxy host and the bytes still missing of planned pieces | `sourceCapture.startedAt..completedAt` bounds file stats; `downloadForecast.capture.startedAt..completedAt` separately bounds arrival-range calculation. Rate histories retain each reading or their aggregate capture interval. All use the worker thread's `performance.timeOrigin` | The proxy adds the active wait action and the id of the viewer's seek; worker revision advances for each snapshot | Valid only when the owner returns complete ordered intervals and current source facts. No source handle, failed stats, unavailable arrival forecast, old epoch or malformed interval stays unknown with a reason. |
 | Link, media transfers: the forecast's price of the link | Browser; bytes, first and last byte in milliseconds | Each finished transfer from its fragment sample, each open one between two reports, on the page's clock (`captureClockEpoch`) | Kept per viewer from every accepted report; a new page clock clears them, a new reporter epoch clears the open ones | Used when the first byte is known and earlier than the last. With none, the link sample below is the price. |
-| Link sample | Browser; raw delivery rate in Mbit/s, converted to byte/s; the forecast's price only until a media transfer is known | `linkSampleStartedAtBrowser..linkSampleCompletedAtBrowser` bounds the transfer that produced the rate; the browser's `performance.timeOrigin` is `clockEpoch` | Link sample action and generation are retained when the transfer belongs to an active session; its revision advances only for a new transfer. The report separately carries its own reporter epoch, generation and increasing revision | Valid only when rate, sample interval, age and clock epoch agree. No transfer remains unknown; a newer invalid marked sample clears the prior forecast sample. |
-| Encoder | Proxy encoder owner; media seconds per active second and processed media seconds | A measured speed reading carries its own monotonic capture interval; proxy process `performance.timeOrigin` is the epoch. Run progress carries its monotonic update point. A projected speed has no capture interval or epoch. | The proxy attaches `waitId`, viewer generation and the ordered measured-rate revision. A projection records its source (`stored-encode-prediction` or `current-cost-projection`) without inventing a revision. | Measured samples are valid only with complete ordered intervals in one epoch. A prediction may still seed the numeric rate trend, but its capture is `unknown` with reason `projected-encoder-speed-has-no-capture`; it contributes no age. Missing owner marks, reordered samples or mixed epochs remain unknown. |
-| Browser buffer | Browser; seconds and media-time ranges | `captureStartedAtBrowser..captureCompletedAtBrowser` bounds the report's viewer and buffer reads; the browser page's `performance.timeOrigin` is the epoch | Browser reporter epoch, session id, seek generation and increasing report revision accompany the snapshot | Valid only for the address the page asks by (the output the progress request named, which a quality move leaves on the picture) and the current generation. Missing/invalid capture, an older/duplicate report, a seek-replaced generation or a cancelled output cannot supply fresh ranges. |
+| Link sample | Browser; raw delivery rate in Mbit/s, converted to byte/s; the forecast's price only until a media transfer is known | `startedAt..completedAt` of `link.sample` bounds the transfer that produced the rate; the browser's `performance.timeOrigin` is `clockEpoch` | None: each transfer is one event, and a later one replaces the reading | The contract refuses a sample without a rate, an interval or an epoch, and one with no rate above zero or its times out of order changes nothing. No transfer remains unknown. |
+| Encoder | Proxy encoder owner; media seconds per active second and processed media seconds | A measured speed reading carries its own monotonic capture interval; proxy process `performance.timeOrigin` is the epoch. Run progress carries its monotonic update point. A projected speed has no capture interval or epoch. | The proxy attaches `waitId`, the id of the viewer's seek and the ordered measured-rate revision. A projection records its source (`stored-encode-prediction` or `current-cost-projection`) without inventing a revision. | Measured samples are valid only with complete ordered intervals in one epoch. A prediction may still seed the numeric rate trend, but its capture is `unknown` with reason `projected-encoder-speed-has-no-capture`; it contributes no age. Missing owner marks, reordered samples or mixed epochs remain unknown. |
+| Browser buffer | Browser; seconds and media-time ranges | `captureStartedAtBrowser..captureCompletedAtBrowser` bounds the report's viewer and buffer reads; the browser page's `performance.timeOrigin` is the epoch | The report's session id and seek id accompany the snapshot; a later report replaces it whole | Valid only for the address the page asks by (the output the progress request named, which a quality move leaves on the picture) and the seek of the request. A missing or invalid capture, a report of another seek or a cancelled output cannot supply fresh ranges. A report that came with the first synchronization of a store has no time of arrival (`bufferCaptureReceivedAt` is null): it may be older than the connection. |
 
 The progress response preserves each family's capture record and returns age
 bounds for browser-owned facts on the browser clock and proxy-owned facts

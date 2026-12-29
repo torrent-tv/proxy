@@ -16,6 +16,7 @@
         "link.echo": { "$ref": "#/components/messages/link.echo" },
         "link.report": { "$ref": "#/components/messages/link.report" },
         "link.tunnel-unseen": { "$ref": "#/components/messages/link.tunnel-unseen" },
+        "link.sample": { "$ref": "#/components/messages/link.sample" },
         "http.request": { "$ref": "#/components/messages/http.request" },
         "http.response": { "$ref": "#/components/messages/http.response" },
         "http.cancel": { "$ref": "#/components/messages/http.cancel" },
@@ -128,6 +129,25 @@
                 "subject": false,
                 "causationid": false,
                 "data": { "$ref": "#/components/schemas/link.tunnel-unseen" }
+              }
+            }
+          ]
+        }
+      },
+      "link.sample": {
+        "name": "courses.webauth.link.sample",
+        "summary": "One transfer the page has measured. Page to proxy.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.link.sample" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/link.sample" }
               }
             }
           ]
@@ -400,6 +420,18 @@
         }
       },
       "link.tunnel-unseen": { "type": "object", "additionalProperties": false, "properties": {} },
+      "link.sample": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mbps", "medianMbps", "startedAt", "completedAt", "clockEpoch"],
+        "properties": {
+          "mbps": { "$ref": "#/components/schemas/count" },
+          "medianMbps": { "type": ["number", "null"], "minimum": 0, "description": "Over the page's window of samples; null before it has enough of them." },
+          "startedAt": { "$ref": "#/components/schemas/count" },
+          "completedAt": { "$ref": "#/components/schemas/count" },
+          "clockEpoch": { "type": "number", "minimum": 0, "description": "Where the page's clock starts, which the two times are on." }
+        }
+      },
       "identity.challenge": {
         "type": "object",
         "additionalProperties": false,
@@ -448,12 +480,274 @@
             "properties": { "id": { "$ref": "#/components/schemas/uuid" }, "positionSeconds": { "$ref": "#/components/schemas/position" } }
           },
           "paused": { "type": "boolean" },
-          "report": {
+          "picture": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["seekId", "positionSeconds"],
-            "properties": { "seekId": { "$ref": "#/components/schemas/uuid" }, "positionSeconds": { "$ref": "#/components/schemas/position" } }
+            "required": ["mode"],
+            "properties": {
+              "mode": { "enum": ["auto", "manual"] },
+              "height": { "type": "integer", "minimum": 1, "description": "The step on the screen." },
+              "visible": {
+                "type": "object",
+                "description": "The picture on the screen, in physical pixels.",
+                "additionalProperties": false,
+                "required": ["width", "height"],
+                "properties": { "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }
+              }
+            }
+          },
+          "subtitles": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["off"],
+                "properties": { "off": { "const": true } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fileIndex", "trackIndex"],
+                "properties": {
+                  "fileIndex": { "$ref": "#/components/schemas/index" },
+                  "trackIndex": { "type": ["integer", "null"], "minimum": 0, "description": "Null for a file beside the video." }
+                }
+              }
+            ]
+          },
+          "report": { "$ref": "#/components/schemas/report" }
+        }
+      },
+      "report": {
+        "type": "object",
+        "description": "What the page says of its playback. The times are on the page's clock.",
+        "additionalProperties": false,
+        "required": ["seekId", "positionSeconds", "playing", "waiting"],
+        "properties": {
+          "seekId": { "$ref": "#/components/schemas/uuid" },
+          "positionSeconds": { "$ref": "#/components/schemas/position" },
+          "playing": { "type": "boolean" },
+          "waiting": { "type": "boolean", "description": "Whether the picture stands for want of material." },
+          "sessionId": { "type": "string", "minLength": 1, "maxLength": 256, "description": "The output that plays; absent for a file played without one. The bound is chosen." },
+          "onScreen": { "type": "boolean" },
+          "inPictureInPicture": { "type": "boolean" },
+          "bufferedAheadSec": { "$ref": "#/components/schemas/count" },
+          "bufferLimitSeconds": { "$ref": "#/components/schemas/count" },
+          "bufferedRanges": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "video": { "$ref": "#/components/schemas/ranges" },
+              "audio": { "$ref": "#/components/schemas/ranges" },
+              "media": { "$ref": "#/components/schemas/ranges" },
+              "timestampOffsets": {
+                "type": "object",
+                "description": "Seconds the browser adds to the times of a track.",
+                "additionalProperties": false,
+                "properties": { "video": { "type": "number" }, "audio": { "type": "number" } }
+              }
+            }
+          },
+          "captureClockEpoch": { "type": "number", "description": "Where the page's clock starts." },
+          "captureStartedAtBrowser": { "$ref": "#/components/schemas/time" },
+          "captureCompletedAtBrowser": { "$ref": "#/components/schemas/time" },
+          "appendEpoch": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Names the counters of the two services; another one starts them again. The bound is chosen." },
+          "appendSnapshotAt": { "$ref": "#/components/schemas/time" },
+          "appendService": { "$ref": "#/components/schemas/appendService" },
+          "fragmentService": { "$ref": "#/components/schemas/fragmentService" },
+          "requestDemand": { "$ref": "#/components/schemas/requestDemand" }
+        }
+      },
+      "ranges": {
+        "type": "array",
+        "description": "The bound is chosen.",
+        "maxItems": 256,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "end"],
+          "properties": { "start": { "$ref": "#/components/schemas/position" }, "end": { "$ref": "#/components/schemas/position" } }
+        }
+      },
+      "fragmentId": { "type": ["string", "null"], "maxLength": 128, "description": "The bound is chosen." },
+      "appendService": {
+        "type": "object",
+        "description": "What the browser has appended to its buffers since `appendEpoch` began, and its latest appends.",
+        "additionalProperties": false,
+        "required": ["video", "audio"],
+        "properties": { "video": { "$ref": "#/components/schemas/appendService.track" }, "audio": { "$ref": "#/components/schemas/appendService.track" } }
+      },
+      "appendService.track": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["init", "media"],
+        "properties": { "init": { "$ref": "#/components/schemas/appendService.kind" }, "media": { "$ref": "#/components/schemas/appendService.kind" } }
+      },
+      "appendService.kind": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bytes", "elapsedMs", "operations", "samples"],
+        "properties": {
+          "bytes": { "$ref": "#/components/schemas/index" },
+          "elapsedMs": { "$ref": "#/components/schemas/count" },
+          "operations": { "$ref": "#/components/schemas/index" },
+          "samples": {
+            "type": "array",
+            "description": "The bound is chosen.",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bytes", "elapsedMs", "ageMs", "fragmentId", "fragmentStartSeconds"],
+              "properties": {
+                "bytes": { "$ref": "#/components/schemas/index" },
+                "elapsedMs": { "$ref": "#/components/schemas/count" },
+                "ageMs": { "$ref": "#/components/schemas/count" },
+                "fragmentId": { "$ref": "#/components/schemas/fragmentId" },
+                "fragmentSequence": { "type": ["integer", "null"], "minimum": 0 },
+                "partIndex": { "type": ["integer", "null"], "minimum": 0 },
+                "fragmentStartSeconds": { "type": ["number", "null"] },
+                "executeMs": { "type": ["number", "null"], "minimum": 0 }
+              }
+            }
           }
+        }
+      },
+      "fragmentService": {
+        "type": "object",
+        "description": "What the player has parsed since `appendEpoch` began, and its latest fragments.",
+        "additionalProperties": false,
+        "required": ["video", "audio"],
+        "properties": { "video": { "$ref": "#/components/schemas/fragmentService.track" }, "audio": { "$ref": "#/components/schemas/fragmentService.track" } }
+      },
+      "fragmentService.track": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["init", "media"],
+        "properties": { "init": { "$ref": "#/components/schemas/fragmentService.kind" }, "media": { "$ref": "#/components/schemas/fragmentService.kind" } }
+      },
+      "fragmentService.kind": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bytes", "elapsedMs", "operations", "samples"],
+        "properties": {
+          "bytes": { "$ref": "#/components/schemas/index" },
+          "elapsedMs": { "$ref": "#/components/schemas/count" },
+          "operations": { "$ref": "#/components/schemas/index" },
+          "samples": {
+            "type": "array",
+            "description": "The bound is chosen.",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bytes", "elapsedMs", "ageMs", "fragmentId", "fragmentStartSeconds"],
+              "properties": {
+                "bytes": { "$ref": "#/components/schemas/index" },
+                "elapsedMs": { "$ref": "#/components/schemas/count" },
+                "ageMs": { "$ref": "#/components/schemas/count" },
+                "fragmentId": { "$ref": "#/components/schemas/fragmentId" },
+                "fragmentSequence": { "type": ["integer", "null"], "minimum": 0 },
+                "partIndex": { "type": ["integer", "null"], "minimum": 0 },
+                "fragmentStartSeconds": { "type": ["number", "null"] },
+                "parseElapsedMs": { "type": ["number", "null"], "minimum": 0 },
+                "bufferingElapsedMs": { "type": ["number", "null"], "minimum": 0 },
+                "bufferingAgeMs": { "type": ["number", "null"], "minimum": 0 },
+                "eventAgesMs": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "loadStart": { "type": ["number", "null"], "minimum": 0 },
+                    "loadFirstByte": { "type": ["number", "null"], "minimum": 0 },
+                    "loadEnd": { "type": ["number", "null"], "minimum": 0 },
+                    "parseStart": { "type": ["number", "null"], "minimum": 0 },
+                    "parseEnd": { "type": ["number", "null"], "minimum": 0 },
+                    "bufferingStart": { "type": ["number", "null"], "minimum": 0 },
+                    "bufferingEnd": { "type": ["number", "null"], "minimum": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "requestDemand": {
+        "description": "The page's requests and streams. The order of the two forms matters: the validator takes the first error of the first form, so with `available: true` first a list above its bound is refused for its size and not for its form.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["available", "snapshotAt", "forwardLimitSeconds", "streams", "open", "closed", "cut"],
+            "properties": {
+              "available": { "const": true },
+              "snapshotAt": { "$ref": "#/components/schemas/time" },
+              "forwardLimitSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "streams": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["video", "audio"],
+                "properties": { "video": { "$ref": "#/components/schemas/requestDemand.stream" }, "audio": { "$ref": "#/components/schemas/requestDemand.stream" } }
+              },
+              "open": { "type": "array", "maxItems": 64, "description": "The bound is chosen.", "items": { "$ref": "#/components/schemas/requestDemand.open" } },
+              "closed": { "type": "array", "maxItems": 64, "description": "The bound is chosen.", "items": { "$ref": "#/components/schemas/requestDemand.closed" } },
+              "cut": {
+                "type": "object",
+                "description": "How many entries each list has left out.",
+                "additionalProperties": false,
+                "required": ["open", "closed"],
+                "properties": { "open": { "$ref": "#/components/schemas/index" }, "closed": { "$ref": "#/components/schemas/index" } }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["available", "reason"],
+            "properties": { "available": { "const": false }, "reason": { "enum": ["http-transport", "no-player"] } }
+          }
+        ]
+      },
+      "requestDemand.stream": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["state", "sn", "releasedAgeMs"],
+        "properties": {
+          "state": { "type": "string", "maxLength": 256, "description": "The player's name of the state; one the proxy does not know is read as `OTHER`. The bound is chosen." },
+          "sn": { "type": ["integer", "null"], "minimum": 0 },
+          "releasedAgeMs": { "type": ["number", "null"], "minimum": 0 },
+          "stoppedFor": { "const": "seek-restatement" }
+        }
+      },
+      "requestDemand.open": {
+        "type": "object",
+        "description": "A request without an answer yet.",
+        "additionalProperties": false,
+        "required": ["id", "path", "method", "link", "attempt", "releasedAgeMs", "receivedBytes"],
+        "properties": {
+          "id": { "type": "string", "maxLength": 240, "description": "The method, the path and `#` with the attempt. The bound is chosen." },
+          "path": { "type": "string", "maxLength": 200, "pattern": "^/[!-~]*$", "description": "The bound is chosen." },
+          "method": { "type": "string", "pattern": "^[A-Z]{1,16}$" },
+          "link": { "enum": ["media", "control", null] },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "releasedAgeMs": { "$ref": "#/components/schemas/count" },
+          "receivedBytes": { "$ref": "#/components/schemas/index" }
+        }
+      },
+      "requestDemand.closed": {
+        "type": "object",
+        "description": "A request that has ended.",
+        "additionalProperties": false,
+        "required": ["id", "path", "method", "link", "attempt", "releasedAgeMs", "receivedBytes", "closedAgeMs", "outcome"],
+        "properties": {
+          "id": { "type": "string", "maxLength": 240, "description": "The method, the path and `#` with the attempt. The bound is chosen." },
+          "path": { "type": "string", "maxLength": 200, "pattern": "^/[!-~]*$", "description": "The bound is chosen." },
+          "method": { "type": "string", "pattern": "^[A-Z]{1,16}$" },
+          "link": { "enum": ["media", "control", null] },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "releasedAgeMs": { "$ref": "#/components/schemas/count" },
+          "receivedBytes": { "$ref": "#/components/schemas/index" },
+          "closedAgeMs": { "$ref": "#/components/schemas/count" },
+          "outcome": { "enum": ["completed", "cancelled", "failed", "replaced"] }
         }
       },
       "viewing.sync.values": {
@@ -468,7 +762,7 @@
             "properties": {
               "id": { "$ref": "#/components/schemas/uuid" },
               "adopted": { "type": "boolean" },
-              "reason": { "$ref": "#/components/schemas/name" }
+              "reason": { "enum": ["failed"] }
             }
           },
           "material": {

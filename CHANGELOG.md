@@ -1,5 +1,12 @@
 # @torrent-tv/proxy
 
+## 2.112.0
+
+### Minor Changes
+
+- After a reconnect or a restart of the proxy, the subtitles you chose stay on, without choosing them again.
+- After a reconnect or a restart of the proxy, playback goes on from the place you chose last, and requests for the place you left no longer get in the way.
+
 ## 2.111.32
 
 ### Patch Changes

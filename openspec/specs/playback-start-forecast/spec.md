@@ -6,7 +6,7 @@ TBD - created by archiving change forecast-state. Update Purpose after archive.
 Terms: a *run* is one computation of the start forecast for one viewer on one output, from the read of
 the viewer's report to the forecast's result (`ViewerRequests.#playbackReadinessFor`). A *request* is a
 progress request (`GET /api/transcode-sessions/:id/progress`) that names the viewer. An *action* is the
-viewer's generation (`generationOfRequest`), or none for a viewer with no assignments. The *input* is the
+viewer's adopted seek, named by its id; none before the first in the source they are on. The *input* is the
 object the forecast's `predict` is called with. A *mark* is a leaf of the input that
 `predictPlaybackReadiness` (and the code it calls) reads to compute `ready`, `delaySeconds` or `reason`, and whose value is a fact of the
 viewing, changed by an event; *noise* is a leaf it does not read, or reads only as a clock age of an identified event or as a progress or
@@ -122,7 +122,7 @@ kept result SHALL replace the old; a result that is not kept SHALL clear it.
 ### Requirement: A kept result is served while it is true
 
 A request that finds a kept result for its viewer, output and action SHALL build its input as every request does
-(read the statistics, add the report's link sample and the source rate readings) and SHALL NOT call the forecast
+(read the statistics, add the viewer's link sample and the source rate readings) and SHALL NOT call the forecast
 when all three hold: the marks of its input equal the marks of the kept result, the room the proxy has now still holds the stock the
 kept result stored (the next requirement), and the wait the kept result stated has not passed, measured from the time the run that made it
 began. It SHALL be answered with the kept result in
@@ -132,7 +132,7 @@ viewer's chosen subtitle now, `snapshotAtProxyMs`, `snapshotClockEpoch` and `inp
 `stored`.
 
 A leaf is a mark when the forecast reads it and its value is a fact of the viewing; every other leaf is noise, in one of four
-classes. Class "not read": the forecast never reads it (the report's `capture.revision`, `capture.startedAt`, `capture.completedAt`,
+classes. Class "not read": the forecast never reads it (the report's `capture.startedAt`, `capture.completedAt`,
 `report.snapshotAt`, the requests' `attempt`, `bufferLimitSeconds`, `requestDemand.report.cut.closed`, which only words the detail of an unavailable answer, never kept, and is echoed as evidence). Class "age": a clock age of an event that another mark identifies
 (`requestDemand.receivedAtAgeMs`, `releasedAgeMs`, `closedAgeMs`, the browser services' sample ages). Class "progress": a progress or rate
 the forecast extrapolates in time (`now`, the link and source rate readings and summaries, the arrival times of source pieces (whether a
@@ -144,9 +144,9 @@ is in no class SHALL be a mark. Every noise entry in `stored-forecast.js` SHALL 
 whose leaf, changed alone, changes the forecast's answer or is read, and for a "bound" entry whose leaf, changed to a value that leaves the
 comparison as it was, changes the forecast's answer.
 
-#### Scenario: A page report with a new revision does not end the kept result
+#### Scenario: A later page report does not end the kept result (AC 3.2)
 
-- **GIVEN** a kept result and a request whose report carries a new `captureRevision` and `snapshotAt`, aged `releasedAgeMs` and
+- **GIVEN** a kept result and a request whose report carries new capture times and a new `snapshotAt`, aged `releasedAgeMs` and
   `receivedBytes` of an open request, and the same position, buffer, loader fragment and pieces
 - **WHEN** the request is answered
 - **THEN** the kept result serves it and the forecast is not called
@@ -279,21 +279,31 @@ answer it did not obtain from a call of the forecast in that request's own run.
 
 ### Requirement: A new action replaces the run and the kept result of an older one
 
-A request for an action other than the action of the run in progress SHALL begin its own run, and the older
-run's end SHALL NOT remove the new run. A kept result of another action SHALL NOT be served.
+An action is the viewer's adopted seek, named by its id; none before the first in the source they are on. A seek SHALL count only while the viewer is on the source it was made in, and SHALL count again when they are back on it. A request for an action other than the action of the run in progress SHALL
+begin its own run, and the older run's end SHALL NOT remove the new run. A kept result of another action SHALL NOT be served.
 
-#### Scenario: A seek during a run
+#### Scenario: A second film before its first seek (AC 3.2)
+- **GIVEN** a viewer with an adopted seek in one source, who registers another source
+- **WHEN** progress of a file of the second source is asked for
+- **THEN** its `frameForecast` has no `seekId`, and after a seek there it has that one's
 
-- **GIVEN** a run for generation 0 waiting for the source statistics
-- **WHEN** the viewer's generation becomes 1 and a request for generation 1 is made
+#### Scenario: Another source registered during playback, and the first again (AC 3.2)
+- **GIVEN** a viewer who plays after an adopted seek and a report of it, so that no forecast is needed
+- **WHEN** another source is registered for them, then the first one again, and a report of that seek comes
+- **THEN** the seek is theirs as before, and no forecast is needed
+
+#### Scenario: A seek during a run (AC 3.2)
+
+- **GIVEN** a run for seek `a` waiting for the source statistics
+- **WHEN** seek `b` is adopted and a request is made
 - **THEN** that request begins a run and is not told to wait
 - **WHEN** the first run's statistics are released
-- **THEN** its request is answered as superseded, and the state still holds the run for generation 1
+- **THEN** its request is answered with `seekId` `a`, and the state still holds the run for `b`
 
-#### Scenario: A seek after a kept result
+#### Scenario: A seek after a kept result (AC 3.2)
 
-- **GIVEN** a kept result for generation 0
-- **WHEN** the generation becomes 1 and a request for generation 1 is made
+- **GIVEN** a kept result for seek `a`
+- **WHEN** seek `b` is adopted and a request is made
 - **THEN** it calls the forecast and is answered without `stored`
 
 ### Requirement: The state ends with its viewer or its output
@@ -354,8 +364,8 @@ the first leaf of the marks that differs, written as the noise table writes a le
 
 The phase of a viewing is the viewer's own statement: `playing`, `waiting` or neither (paused or ended), as its last
 report of the current viewing states them. The proxy SHALL treat the phase as `waiting` when the viewer has not stated
-it in the current viewing: before its first report, and after the viewer's generation has risen until a report made in
-the new generation arrives. A request whose viewer is not in the phase `waiting` SHALL NOT read the source
+it in the current viewing: before its first report, and after a seek was adopted until a report that names it
+arrives. A request whose viewer is not in the phase `waiting` SHALL NOT read the source
 statistics, SHALL NOT add a reading to the viewer's measurements, SHALL NOT call the forecast and SHALL NOT call
 `notePlaybackStorageDemand`, `noteForecast` or `noteViewerWaiting`. It SHALL be answered `200` with the progress the
 proxy states without the forecast, `outputMbps: null`, and `playbackReadiness` equal to `{ version: 1, ready: false,
@@ -366,7 +376,7 @@ preparedSegments: null, bufferedAtStartSeconds: null, subtitles }`. That answer 
 #### Scenario: A playing viewer asks for progress
 
 - **GIVEN** a viewer whose last report of the current viewing states `playing: true, waiting: false`
-- **WHEN** a progress request is made for its generation
+- **WHEN** a progress request is made
 - **THEN** `getSourceStats` and the forecast are not called, the answer has `reason: "viewer-not-waiting"`,
   `ready: false` and the cheap fields (`state`, `processedSeconds`, `inputBytes`, `requestedHeight`,
   `requestedUrgent`, `minimumBufferSeconds`, `servingVerdict`), and no `readiness parts` line is logged
@@ -383,12 +393,12 @@ preparedSegments: null, bufferedAtStartSeconds: null, subtitles }`. That answer 
 - **WHEN** a progress request is made
 - **THEN** the forecast is called
 
-#### Scenario: A seek puts the viewer back in the waiting phase
+#### Scenario: A seek puts the viewer back in the waiting phase (AC 3.2)
 
-- **GIVEN** a viewer that reported `playing: true` in generation 0
-- **WHEN** its generation becomes 1 and a request for generation 1 is made before any report of generation 1
+- **GIVEN** a viewer whose report names seek `a` and says `playing: true`
+- **WHEN** seek `b` is adopted and a request is made before any report that names `b`
 - **THEN** the forecast is called
-- **WHEN** the viewer reports `waiting: true` in generation 1, and again `playing: true` in generation 1
+- **WHEN** a report that names `b` says `waiting: true`, and a later one `playing: true`
 - **THEN** a request after the first is computed and a request after the second is answered `viewer-not-waiting`
 
 #### Scenario: A stall during playback
@@ -545,7 +555,7 @@ the cut.
 
 #### Scenario: Demand of the viewing stays
 
-- **WHEN** a report has an open `media`, `init`, `playlist`, `probe` or `control` request (a net report, a progress poll)
+- **WHEN** a report has an open `media`, `init`, `playlist`, `probe` or `control` request (a progress poll, a release)
 - **THEN** it is in the input, as a job of the schedule and as a mark: it appearing or leaving ends the kept result
 
 #### Scenario: A closed request that sizes an open control request stays
@@ -570,9 +580,9 @@ the cut.
 - **WHEN** an open request's kind cannot be told
 - **THEN** it stays in the input, its leaves are marks, and the forecast answers `request-demand-invalid` (`other-in-report`), which is not kept
 
-#### Scenario: A closed request of a route the proxy sizes is not in the input (AC-40)
+#### Scenario: A closed request of a route the proxy sizes is not in the input (AC-40, AC 3.2)
 
-- **GIVEN** an open `POST /api/transcode-sessions/<id>/seek` (or `net-report`, `fragment-far`, or a `progress` read) and a
+- **GIVEN** an open `POST /api/transcode-sessions/<id>/fragment-far` (or a `progress` read) and a
   completed closed request of the same route
 - **THEN** the input holds that open request and does not hold the closed one
 
@@ -748,13 +758,13 @@ it was last allowed. The proxy SHALL compose the source of the memory of encoder
 ### Requirement: A stream the page stopped for a seek is released at the proxy's seek answer
 
 A `STOPPED` stream of the page's request demand report that carries `stoppedFor: "seek-restatement"` SHALL be released,
-in the forecast, at the time the proxy answered the `/seek` of the viewer's current generation:
+in the forecast, at the time the proxy answered the viewer's adopted seek, when the report names that seek:
 `{ kind: "released", at: -(seekAnsweredAgeMs / 1000) }`, `seekAnsweredAgeMs` being how long ago the proxy answered.
 The track's entry in the `demand` of the `playback readiness` line SHALL carry `stoppedFor`.
 
-#### Scenario: A seek-stopped stream is released at the answer (AC-32)
-- **GIVEN** a request demand report whose video stream is `STOPPED` with `stoppedFor: "seek-restatement"`, the viewer's
-  current generation, and a seek of that generation answered 0.2 s before the forecast
+#### Scenario: A seek-stopped stream is released at the answer (AC-32, AC 3.2)
+- **GIVEN** a report that names the adopted seek, whose video stream is `STOPPED` with `stoppedFor: "seek-restatement"`, and
+  that seek answered 0.2 s before the forecast
 - **WHEN** `demandJobsOf` reads it
 - **THEN** the stream's release is `{ kind: "released", at: -0.2 }`, the demand is not unavailable, and the stream's
   fact carries `stoppedFor: "seek-restatement"`
@@ -762,7 +772,7 @@ The track's entry in the `demand` of the `playback readiness` line SHALL carry `
 ### Requirement: A stop without a stated reason stays unavailable
 
 A `STOPPED` stream without `stoppedFor` SHALL be answered `request-release-unavailable` as before, and a stream with
-`stoppedFor` and no seek answer of the current generation SHALL be answered `request-release-unavailable` with detail
+`stoppedFor` and no answered seek SHALL be answered `request-release-unavailable` with detail
 `seek-answer-unknown`.
 
 #### Scenario: A stop for another reason is still unavailable (AC-32)
@@ -770,8 +780,8 @@ A `STOPPED` stream without `stoppedFor` SHALL be answered `request-release-unava
 - **WHEN** `demandJobsOf` reads it
 - **THEN** the demand is unavailable with reason `request-release-unavailable`, and the stream is not released
 
-#### Scenario: A seek that was never answered at this generation (AC-32)
-- **GIVEN** the same report with `stoppedFor`, and no seek answer of the current generation
+#### Scenario: No seek was answered (AC-32, AC 3.2)
+- **GIVEN** the same report with `stoppedFor`, and a viewer without an answered seek
 - **WHEN** `demandJobsOf` reads it
 - **THEN** the demand is unavailable with reason `request-release-unavailable` and detail `seek-answer-unknown`
 
@@ -793,33 +803,26 @@ and only on a stream whose state is `STOPPED`; any other report SHALL be refused
 
 ### Requirement: The proxy keeps the time it answered each viewer's latest seek
 
-The proxy SHALL keep, for each viewer, the time of the latest `/seek` that stated an integer generation, as
-`{ generation, at }`, replace it at each such seek whose generation is not below the viewer's current one, leave it as it
-is at a seek of an older generation (a seek that arrives after a later one), and read it only when its generation is the
-viewer's current one. A session start that states a generation SHALL NOT make or replace that record: it answers no
-seek.
-`ViewerRequests` SHALL give the forecast `seekAnsweredAgeMs`, the age of that time at the forecast, and null when no
-record of the current generation exists.
+The proxy SHALL keep, for each viewer, the id of the adopted seek with the time it was answered, and replace both at each adoption. A
+session start SHALL NOT change them: it answers no seek. `ViewerRequests` SHALL give the forecast `seekAnsweredAgeMs`, the age of
+that time at the forecast, and null when no seek was adopted.
 
-#### Scenario: The proxy records its answer by generation (AC-32)
-- **GIVEN** a viewer, and `requestSeek` called with generation 4 and later with generation 5
-- **WHEN** the record of the seek answer is read for generation 4 and for generation 5
-- **THEN** generation 4 has no record and generation 5 has the time of its own call
-- **AND GIVEN** a seek that states no integer generation, no record is made
+#### Scenario: The later seek replaces the earlier (AC-32, AC 3.2)
+- **GIVEN** seek `a` and later seek `b` adopted
+- **WHEN** the record is read
+- **THEN** it has the id `b` and the time of its own answer
 
-#### Scenario: The forecast of a seeking viewer (AC-32)
-- **GIVEN** `ViewerRequests` with a fake clock, a viewer whose `requestSeek` for generation 3 ran at time T, and the
-  viewer's report of generation 3 with a `STOPPED` stream marked `seek-restatement`, forecast at T + 0.2 s
+#### Scenario: The forecast of a seeking viewer (AC-32, AC 3.2)
+- **GIVEN** `ViewerRequests` with a fake clock, a viewer whose seek `a` was answered at time T, and a report that names `a`
+  with a `STOPPED` stream marked `seek-restatement`, forecast at T + 0.2 s
 - **WHEN** the forecast runs
 - **THEN** the answer does not have reason `request-release-unavailable`, and the `playback readiness` line's stream fact
   carries `stoppedFor`
-- **AND GIVEN** the same report one seek later (generation 4 answered, the report still of generation 3), the report
-  does not count, as before
+- **AND GIVEN** seek `b` answered and the report still naming `a`, the report gives no demand
 
-#### Scenario: A start answers no seek (AC-29)
-- **GIVEN** a viewer that no seek has stated a generation for
-- **WHEN** a start places it in generation 3, and a later start in generation 4
-- **THEN** the record of the seek answer has nothing for generation 3 or for generation 4
+#### Scenario: A start answers no seek (AC-29, AC 3.2)
+- **WHEN** a session is started after seek `a`
+- **THEN** the record has the id and the time it had
 
 ### Requirement: The proxy keeps the audio stream's wait states by name
 
@@ -827,7 +830,7 @@ The proxy SHALL keep the stream states `WAITING_INIT_PTS` and `WAITING_TRACK` of
 stated, and SHALL keep any state it does not list as `OTHER`.
 
 #### Scenario: The names survive the intake (AC-36)
-- **GIVEN** a net report whose audio stream state is `WAITING_INIT_PTS`
+- **GIVEN** a viewer's report whose audio stream state is `WAITING_INIT_PTS`
 - **WHEN** `requestDemandSnapshot` validates it
 - **THEN** the kept stream's state is `WAITING_INIT_PTS`; a state name the proxy does not list is kept as `OTHER`
 
@@ -868,16 +871,16 @@ track of known size, else `playlist-release-unavailable`.
 
 ### Requirement: The proxy sizes the control answers that have no body
 
-An open `control` request of the route `seek`, `net-report` or `fragment-far` SHALL be sized 0 bytes, because the proxy
-answers each with 204, which has no body. The page's closed requests SHALL NOT be read to size it.
+An open `control` request of the route `fragment-far` SHALL be sized 0 bytes, because the proxy answers it with 204, which has
+no body. The page's closed requests SHALL NOT be read to size it. `seek` and `net-report` are no routes.
 
-#### Scenario: A first seek has no twin and is 0 bytes (AC-38)
-- **GIVEN** an open `POST /api/transcode-sessions/<id>/seek #1` and an empty `closed` list
+#### Scenario: A first request has no twin and is 0 bytes (AC-38, AC 3.2)
+- **GIVEN** an open `POST /api/transcode-sessions/<id>/fragment-far #1` and an empty `closed` list
 - **WHEN** `demandJobsOf` reads it
 - **THEN** its competing job has 0 bits, and the demand is not unavailable
 
-#### Scenario: The page's twin is not read for a route the proxy sizes (AC-38)
-- **GIVEN** an open `POST .../seek` and a completed closed `POST .../seek` that reports 900 received bytes
+#### Scenario: The page's twin is not read for a route the proxy sizes (AC-38, AC 3.2)
+- **GIVEN** an open `POST .../fragment-far` and a completed closed one that reports 900 received bytes
 - **WHEN** `demandJobsOf` reads it
 - **THEN** the competing job has 0 bits
 
@@ -889,7 +892,7 @@ consumer no progress, the demand SHALL be unavailable (`competing-demand-size-un
 SHALL NOT be read to size it.
 
 #### Scenario: A progress read is sized by the proxy's last progress answer (AC-38)
-- **GIVEN** an open `GET .../progress?generation=1 #1`, an empty `closed` list and `controlAnswerBytes.progress` 37309
+- **GIVEN** an open `GET .../progress #1`, an empty `closed` list and `controlAnswerBytes.progress` 37309
 - **WHEN** `demandJobsOf` reads it
 - **THEN** its competing job has 298472 bits
 
@@ -933,7 +936,7 @@ no `request-demand-invalid` with detail `identity-cut` exists. A repeated `id` a
 the forecast unavailable (`duplicate-id`), and a cut of `open` still does (`open-cut`).
 
 #### Scenario: A report without an identity field is read (AC-43)
-- **GIVEN** a net report whose `requestDemand.cut` is `{ open: 0, closed: 0 }`
+- **GIVEN** a viewer's report whose `requestDemand.cut` is `{ open: 0, closed: 0 }`
 - **WHEN** `requestDemandSnapshot` validates it and `demandJobsOf` reads it
 - **THEN** the snapshot is kept with `cut` `{ open: 0, closed: 0 }`, and the demand is not unavailable
 
@@ -1110,7 +1113,7 @@ viewer's screen (`activeOutputFor`): the buffer capture's `actionId`, the
 `appendSessionId` of the page's append and fragment samples, and the output
 id the page's request paths are read by (`demandOutputs[].sessionId`). A
 capture whose `actionId` is not the named address SHALL be invalid with
-`unknownReason` `viewer-session-replaced` (when its generation is current),
+`unknownReason` `viewer-session-replaced` (when the report names the adopted seek),
 and the page's report SHALL NOT be read. Producer facts (encoder runs, speed
 readings, segments, the storage key, the rate state) SHALL stay those of the
 output on screen. When the named output is not the output on screen, the
@@ -1151,81 +1154,6 @@ output on screen. When the named output is not the output on screen, the
   `address=<picture id>`
 - **WHEN** a run answers a viewer on the picture itself
 - **THEN** neither line carries `address=`
-
-### Requirement: A session start states the viewer's generation
-
-`POST /api/transcode-sessions` SHALL carry `generation`, the page's current generation of the viewing. A start whose
-`generation` is missing, or is not a JSON number that is a safe integer of 0 or more (a negative number, a fraction or a
-string), SHALL be answered 400 with `generation must be a whole number of 0 or more.` before any output is opened,
-and SHALL place no viewer.
-When the start admits the viewer to an output, whether it puts the viewer on it or finds the viewer already on it, the
-proxy SHALL take the stated generation as the viewer's own (`Assignments.joinedIn`): monotonic, as a seek's is, so a
-stated generation below the one held leaves the held one; the generation left is marked with the moment it stopped
-being current, so its acceptance window applies to it. A start SHALL NOT record a seek answer. On a start that puts the
-viewer on the output or raises its generation, the proxy SHALL log
-`viewer <consumer> placed on <output id> in generation <stated> (held <held before the start>)`; a start that does
-neither SHALL log no such line.
-
-#### Scenario: A viewer the proxy does not hold starts in a raised generation (AC-27)
-- **GIVEN** a proxy that does not hold the viewer, and a page whose generation is 3
-- **WHEN** the page starts a session with `generation: 3`
-- **THEN** the viewer is held in generation 3
-- **AND** a following progress request with `generation=3` is not answered 409
-
-#### Scenario: A start without a valid generation is refused (AC-28)
-- **GIVEN** a start whose `generation` is missing, -1, 1.5 or the string `"3"`
-- **WHEN** the route reads it
-- **THEN** it answers 400 with `generation must be a whole number of 0 or more.`, opens no output and holds no viewer
-
-#### Scenario: A start does not take the viewer back (AC-29)
-- **GIVEN** a viewer held in generation 5 by a seek
-- **WHEN** a start states generation 3
-- **THEN** the viewer stays in generation 5, and the seek's answer stays as it was
-
-#### Scenario: A start says where the viewer was placed (AC-31)
-- **GIVEN** a viewer the proxy holds in generation 1, not on the picture
-- **WHEN** a start with `generation: 4` places it on the picture
-- **THEN** the log has the line `viewer <consumer> placed on <picture id> in generation 4 (held 1)`
-
-#### Scenario: A start for a viewer already on the output raises its generation (AC-27, AC-31)
-- **GIVEN** a viewer a start put on the picture in generation 1
-- **WHEN** a start with `generation: 4` and then one with `generation: 2` find it on the picture
-- **THEN** the viewer is held in generation 4 after both, and the log has `placed on <picture id> in generation 4 (held 1)`
-  for the first and no placement line for the second
-
-### Requirement: A superseded progress request is logged once per pair
-
-When a progress request is answered as superseded (its stated generation is not the one the proxy holds for its
-consumer), the proxy SHALL log
-`progress refused <output id> consumer=<consumer>: superseded, stated generation=<stated> held=<held|none>`, `none` when
-the proxy holds no generation for that consumer. The line SHALL be written once for each change of the pair (stated,
-held) of a consumer, not once per request. What is remembered of the pairs said SHALL be bounded: a held viewer's last
-pair is kept on its viewer record and goes with it; for consumers the proxy does not hold, each output keeps at most the
-last (consumer, pair), so a stream of distinct consumer ids grows no memory.
-
-#### Scenario: Three requests with the same pair log one line, a changed pair logs again (AC-30)
-- **GIVEN** a viewer held in generation 0
-- **WHEN** three progress requests state generation 2, two state generation 3, and after a seek to generation 1 one
-  more states generation 3
-- **THEN** each is answered 409, and the log has exactly three refusal lines: `stated generation=2 held=0`,
-  `stated generation=3 held=0` and `stated generation=3 held=1`
-
-#### Scenario: A consumer the proxy does not hold (AC-30)
-- **GIVEN** a consumer the proxy does not hold
-- **WHEN** three progress requests state generation 2
-- **THEN** each is answered 409 and the log has one line ending `stated generation=2 held=none`
-
-#### Scenario: Unheld consumers are remembered one at a time per output (AC-30)
-- **GIVEN** a held viewer and an output
-- **WHEN** a consumer the proxy does not hold is refused, then other unheld consumers, then the first one again with the
-  same pair; and the held viewer is refused before and after them with the same pair
-- **THEN** the first unheld consumer's line is written again, and the held viewer's line is written once; a viewer that
-  has gone and comes back is a new record, and its line is written again
-
-#### Scenario: A request in the held generation logs no refusal
-- **GIVEN** a viewer held in generation 0
-- **WHEN** a progress request states generation 0
-- **THEN** it is answered 200 and no refusal line is written
 
 ### Requirement: Missing source bytes require a delivering peer
 
@@ -1586,14 +1514,16 @@ page SHALL NOT carry it.
 The proxy SHALL keep, for each viewer and from every page report it accepts, the
 media transfers on the viewer's link: when the first and the last byte came, on
 the page's clock, and the bytes. A finished transfer SHALL be read from the
-page's fragment samples, once however many reports repeat it. A media request
+page's fragment samples, once however many reports repeat it. The largest `operations` of a track seen in one
+`appendEpoch` SHALL be the count the next report is compared with, so a report without its lists, or with smaller
+totals, SHALL NOT bring a transfer a second time. A media request
 the page has open SHALL be kept from the first report that shows bytes of it to the
 newest, with the bytes received between the two. When such a request completes,
 its fragment's sample SHALL stand in its place; when a report states that it ended in
 any other way, what was seen of it SHALL be kept. What was seen of a request that a
 report no longer lists, or whose received bytes went down, SHALL go. Init segments, playlists, probes and control
 requests SHALL NOT be kept. What was seen of the open requests SHALL go when a report is of
-another reporter (`requestDemand.epoch`), which counts its attempts from 1 again. The proxy SHALL keep the 256 finished transfers that
+another reporter (the report's `appendEpoch`), which counts its attempts from 1 again. The proxy SHALL keep the 256 finished transfers that
 ended last, and SHALL let all go when the page's clock is another one. The page's
 clock SHALL NOT be compared with the proxy's.
 
@@ -1604,6 +1534,11 @@ clock SHALL NOT be compared with the proxy's.
   sample and two more (5,000 to 6,000, 200 bytes; 7,000 to 9,000, 300 bytes) with
   `operations` 3
 - **THEN** three transfers are kept, each once
+
+#### Scenario: The totals shrink (AC 3.2)
+- **GIVEN** a report with two samples and `operations` 2, and after it one without its lists
+- **WHEN** a report of the same `appendEpoch` has the first sample alone and `operations` 1, and the next has both again
+- **THEN** two transfers are kept, each once
 
 #### Scenario: A transfer is still open
 - **GIVEN** an open request for a media fragment with 0 bytes in the report at
@@ -1623,7 +1558,7 @@ clock SHALL NOT be compared with the proxy's.
 
 #### Scenario: The page's reporter starts again
 - **GIVEN** an open request with 100 bytes in the report at 1,000 ms and 400 at 2,500,
-  both of one `requestDemand.epoch`
+  both of one `appendEpoch`
 - **WHEN** reports of another epoch on the same page clock have the same request id with
   900 bytes at 62,500 ms and 1,500 at 64,000
 - **THEN** one transfer is open, from 62,500 to 64,000 ms, with 600 bytes, and none is kept

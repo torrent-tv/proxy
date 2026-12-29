@@ -21,6 +21,7 @@ import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { demandReport, request, segmentPath, stream } from "./support/request-demand.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
+import { SEEK_A, withSeek } from "./helpers/viewer-seeks.js";
 
 const OUTPUT = "surface:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
 const FRAGMENT = "main:0:0:1:4:";
@@ -77,9 +78,7 @@ function wired(t, id) {
 function viewerReading(session, { appendSessionId = session.id, bufferValidity = "valid" } = {}) {
   const at = performance.timeOrigin + performance.now();
   const capture = { owner: "browser", clock: "performance", clockEpoch: performance.timeOrigin,
-    startedAt: at, completedAt: at, actionId: session.id, generation: null, revision: 1,
-    epoch: "readiness-browser-processing", epochStartedAt: performance.timeOrigin, validity: "valid",
-    unknownReason: null };
+    startedAt: at, completedAt: at, actionId: session.id, seekId: SEEK_A, validity: "valid", unknownReason: null };
   const append = executeMs => ({ bytes: 1000, elapsedMs: executeMs + 5, ageMs: 0, fragmentId: FRAGMENT,
     fragmentSequence: 1, partIndex: null, fragmentStartSeconds: 4, executeMs });
   return {
@@ -87,10 +86,10 @@ function viewerReading(session, { appendSessionId = session.id, bufferValidity =
     bufferedAheadSec: 0, linkCapture: capture,
     bufferCapture: bufferValidity === "valid" ? capture
       : { ...capture, validity: bufferValidity, unknownReason: "missing-or-invalid-browser-capture" },
-    appendSessionId, appendEpoch: "page-one", appendEpochStartedAt: 1, appendSnapshotAt: 2,
+    appendSessionId, appendEpoch: "page-one", appendSnapshotAt: 2,
     appendServiceReceivedAt: Date.now(),
     // The page reports its request demand: the request for fragment 0 is open.
-    requestDemand: { ...demandReport({ epoch: capture.epoch, snapshotAt: at,
+    requestDemand: { ...demandReport({ snapshotAt: at,
       streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [request(segmentPath(session.id, 0))] }) },
     requestDemandReceivedAt: Date.now(),
@@ -111,7 +110,7 @@ function viewerReading(session, { appendSessionId = session.id, bufferValidity =
 
 async function readinessFor(t, id, options) {
   const { parts, session } = wired(t, id);
-  const viewer = { linkReading: () => viewerReading(session, options), linkTransfers: () => [], progressAnswerBytes: () => null };
+  const viewer = withSeek({ linkReading: () => viewerReading(session, options), linkTransfers: () => [], progressAnswerBytes: () => null });
   parts.viewers.get = () => viewer;
   return (await parts.viewerRequests.getSessionProgress(session.id, "viewer-one")).playbackReadiness;
 }

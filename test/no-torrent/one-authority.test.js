@@ -158,7 +158,7 @@ test("a seek moves the viewer and nothing else", () => {
   // follows from a viewer moving is the map's business, and the orchestrators
   // read the map.
   const manager = source("services/server/ViewerRequests.js");
-  const at = manager.indexOf("requestSeek(sessionId, positionSeconds");
+  const at = manager.search(/^ {2}adoptSeek\(/m);
   assert.notEqual(at, -1, "the seek is where this reads it");
   const seek = manager.slice(at, at + 2000);
   const body = seek.slice(0, seek.indexOf("\n  }\n"));

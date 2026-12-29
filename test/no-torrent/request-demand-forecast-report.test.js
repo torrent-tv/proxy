@@ -20,12 +20,10 @@ const OUTPUTS = Object.freeze([{ sessionId: VIDEO, audioTrackIndex: null }, { se
 /** A session that is none of the forecast's outputs: its files are `media` with no track of the forecast. */
 const FOREIGN = "ffffeeeedddd0000";
 
-const NET_REPORT = `/api/transcode-sessions/${VIDEO}/net-report`;
-const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress?generation=1`;
+const PROGRESS = `/api/transcode-sessions/${VIDEO}/progress`;
 /** The control routes the proxy does not size itself: `release` answers `{ ok: true }`, and the warm route is no session route. */
 const RELEASE = `/api/transcode-sessions/${VIDEO}/release`;
 const WARM = `/transcode/${VIDEO}/warm`;
-const SEEK = `/api/transcode-sessions/${VIDEO}/seek`;
 const FRAGMENT_FAR = `/api/transcode-sessions/${VIDEO}/fragment-far`;
 
 /** A closed request, completed unless said otherwise. */
@@ -60,8 +58,6 @@ const KEPT_KINDS = [
   ["playlist", `/transcode/${VIDEO}/index.m3u8`],
   ["probe", "/api/link-probe?bytes=5"],
   ["control: progress", PROGRESS],
-  ["control: seek", `/api/transcode-sessions/${VIDEO}/seek`],
-  ["control: net-report", NET_REPORT],
   ["control: release", `/api/transcode-sessions/${VIDEO}/release`],
   ["control: fragment-far", `/api/transcode-sessions/${VIDEO}/fragment-far`],
   ["control: warm", `/transcode/${VIDEO}/warm`]
@@ -79,6 +75,8 @@ const CUT_KINDS = [
   ["client-logs", "/api/client-logs", "POST"],
   ["an unknown /api path", "/api/x", "GET"],
   ["an unknown route under a session's control paths", `/api/transcode-sessions/${VIDEO}/unknown-route`, "POST"],
+  ["a seek, which is no request (AC 3.2)", `/api/transcode-sessions/${VIDEO}/seek`, "POST"],
+  ["a report of the page, which is no request (AC 3.2)", `/api/transcode-sessions/${VIDEO}/net-report`, "POST"],
   ["a file of an output that no file grammar names", `/transcode/${VIDEO}/notes.txt`, "GET"],
   ["a link probe path with a further part", "/api/link-probe/extra", "GET"]
 ];
@@ -91,17 +89,17 @@ for (const [name, path, method] of CUT_KINDS) {
   });
 }
 
-test("a report of the field run keeps the film's own requests, the net reports and the probe and loses the log posts, in the page's order", async () => {
+test("a report of the field run keeps the film's own requests, the word that a fragment is far and the probe and loses the log posts, in the page's order", async () => {
     const entries = [
       request("/api/client-logs", { method: "POST", attempt: 1, link: "control" }),
-      request(NET_REPORT, { method: "POST", attempt: 1, link: "control" }),
+      request(FRAGMENT_FAR, { method: "POST", attempt: 1, link: "control" }),
       request(segmentPath(VIDEO, 1)),
       request("/api/client-logs", { method: "POST", attempt: 2, link: "control" }),
-      request(NET_REPORT, { method: "POST", attempt: 2, link: "control" }),
+      request(FRAGMENT_FAR, { method: "POST", attempt: 2, link: "control" }),
       request("/api/link-probe?bytes=5"),
       request("/api/x", { method: "POST", attempt: 1 })];
     const report = await cutOf(demandReport({ open: entries }));
-    assert.deepEqual(openPaths(report), [NET_REPORT, segmentPath(VIDEO, 1), NET_REPORT, "/api/link-probe?bytes=5"]);
+    assert.deepEqual(openPaths(report), [FRAGMENT_FAR, segmentPath(VIDEO, 1), FRAGMENT_FAR, "/api/link-probe?bytes=5"]);
     assert.deepEqual(report.open, [entries[1], entries[2], entries[4], entries[5]], "each kept entry is the page's own, unchanged");
   });
 
@@ -111,7 +109,7 @@ test("a report of the field run keeps the film's own requests, the net reports a
 
 test("a closed request that no open request is sized from is not in the forecast's report, of whichever kind and outcome", async () => {
     const closed = [done(segmentPath(VIDEO, 0), { attempt: 1 }), done(`/transcode/${VIDEO}/init.mp4`),
-      done(`/transcode/${VIDEO}/index.m3u8`), done("/api/link-probe?bytes=5"), done(NET_REPORT, { method: "POST" }),
+      done(`/transcode/${VIDEO}/index.m3u8`), done("/api/link-probe?bytes=5"), done(FRAGMENT_FAR, { method: "POST" }),
       done("/api/client-logs", { method: "POST" }), done(PROGRESS, { outcome: "cancelled" }),
       done(segmentPath(FOREIGN, 4), { outcome: "failed" })];
     const report = await cutOf(demandReport({ open: [request(segmentPath(VIDEO, 2))], closed }));
@@ -119,7 +117,7 @@ test("a closed request that no open request is sized from is not in the forecast
   });
 
 test("a report with nothing open has no closed request in the forecast's report", async () => {
-  const report = await cutOf(demandReport({ closed: [done(NET_REPORT, { method: "POST" }), done(segmentPath(FOREIGN, 1))] }));
+  const report = await cutOf(demandReport({ closed: [done(FRAGMENT_FAR, { method: "POST" }), done(segmentPath(FOREIGN, 1))] }));
   assert.deepEqual(report.closed, []);
   assert.deepEqual(report.open, []);
 });
@@ -161,7 +159,7 @@ test("a control route with three completed twins keeps the newest, and a cancell
 test("the twin of a control route is the one of its method and path, a query aside, of kind control", async () => {
     const same = done(`${RELEASE}?x=1`, { method: "POST", attempt: 1, closedAgeMs: 500 });
     const otherMethod = done(RELEASE, { method: "GET", attempt: 2, closedAgeMs: 100 });
-    const otherRoute = done(SEEK, { method: "POST", attempt: 3, closedAgeMs: 50 });
+    const otherRoute = done(FRAGMENT_FAR, { method: "POST", attempt: 3, closedAgeMs: 50 });
     const report = await cutOf(demandReport({ open: [request(RELEASE, { method: "POST", attempt: 9, link: "control" })],
       closed: [same, otherMethod, otherRoute] }));
     assert.deepEqual(closedIds(report), [same.id]);
@@ -178,10 +176,9 @@ test("each open control request of a route the proxy does not size and each unsi
   assert.deepEqual(closedIds(report), [release.id, warm.id, media.id], "in the page's order");
 });
 
-test("a closed request of a route the proxy sizes itself is not in the forecast's report, whatever open request of that route stands: seek, net report, fragment-far and progress",
+test("a closed request of a route the proxy sizes itself is not in the forecast's report, whatever open request of that route stands: fragment-far and progress",
   async () => {
-    const routes = [["seek", SEEK, "POST"], ["net-report", NET_REPORT, "POST"], ["fragment-far", FRAGMENT_FAR, "POST"],
-      ["progress", PROGRESS, "GET"]];
+    const routes = [["fragment-far", FRAGMENT_FAR, "POST"], ["progress", PROGRESS, "GET"]];
     for (const [name, path, method] of routes) {
       const open = request(path, { method, attempt: 2, link: "control" });
       const report = await cutOf(demandReport({ open: [open, request(segmentPath(VIDEO, 0))],
@@ -191,16 +188,14 @@ test("a closed request of a route the proxy sizes itself is not in the forecast'
     }
   });
 
-test("all four routes the proxy sizes itself open at once keep no closed request, and a release and a warm request open beside them keep theirs",
+test("both routes the proxy sizes itself, open at once, keep no closed request, and a release and a warm request open beside them keep theirs",
   async () => {
     const release = done(RELEASE, { method: "POST", attempt: 1 });
     const warm = done(WARM, { attempt: 1 });
     const report = await cutOf(demandReport({
-      open: [request(SEEK, { method: "POST", attempt: 2, link: "control" }),
-        request(NET_REPORT, { method: "POST", attempt: 2, link: "control" }),
-        request(FRAGMENT_FAR, { method: "POST", attempt: 2, link: "control" }), request(PROGRESS, { attempt: 2, link: "control" }),
+      open: [request(FRAGMENT_FAR, { method: "POST", attempt: 2, link: "control" }), request(PROGRESS, { attempt: 2, link: "control" }),
         request(RELEASE, { method: "POST", attempt: 2, link: "control" }), request(WARM, { attempt: 2, link: "control" })],
-      closed: [done(SEEK, { method: "POST" }), done(NET_REPORT, { method: "POST" }), done(FRAGMENT_FAR, { method: "POST" }),
+      closed: [done(FRAGMENT_FAR, { method: "POST" }),
         done(PROGRESS), release, warm] }));
     assert.deepEqual(closedIds(report), [release.id, warm.id]);
   });
@@ -216,8 +211,8 @@ test("the twin the report keeps is the one the forecast's sizing takes: the job'
         done("/api/client-logs", { method: "POST", receivedBytes: 99 })] });
     const track = { id: "video", outputIndex: 0, sessionId: VIDEO, initFacts: { alternative: "retained", bytes: 100, readyAtSeconds: 0 },
       playlistBytes: 0, segmentSizesBytes: new Map([[0, 10]]), segments: [{ index: 0, startSeconds: 0, endSeconds: 10 }], clientRanges: [] };
-    const jobsOf = report => demandJobsOf({ report, capture: { ...CAPTURE, generation: 0 }, tracks: [track], positionSeconds: 0,
-      generation: 0, now: 0, receivedAtAgeMs: 0 });
+    const jobsOf = report => demandJobsOf({ report, capture: CAPTURE, tracks: [track], positionSeconds: 0,
+      now: 0, receivedAtAgeMs: 0 });
     const sizeOf = demand => demand.jobs.find(item => item.id === control.id).sizeBits;
     const cut = jobsOf(await cutOf(raw));
     assert.equal(cut.unavailable, null);
@@ -244,7 +239,7 @@ test("the forecast answers a request whose kind cannot be told as request-demand
     const report = await cutOf(demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
       open: [blind, request(segmentPath(VIDEO, 0))] }));
     assert.equal(report.open.length, 2, "it stays in the input");
-    const demand = demandJobsOf({ report, capture: CAPTURE, tracks: [], positionSeconds: 0, generation: 0, now: 0, receivedAtAgeMs: 0 });
+    const demand = demandJobsOf({ report, capture: CAPTURE, tracks: [], positionSeconds: 0, now: 0, receivedAtAgeMs: 0 });
     assert.equal(demand.unavailable.reason, "request-demand-invalid");
     assert.equal(demand.unavailable.detail, "other-in-report");
     assert.equal(demand.unavailable.id, blind.id);
@@ -261,13 +256,13 @@ test("a report that is not available is returned as it is", async () => {
   }
 });
 
-test("the epoch, the forward limit, the streams, the cut and the snapshot time are the page's own", async () => {
-  const raw = demandReport({ epoch: "page-two", snapshotAt: 1_234_567.5, forwardLimitSeconds: 25,
+test("the forward limit, the streams, the cut and the snapshot time are the page's own", async () => {
+  const raw = demandReport({ snapshotAt: 1_234_567.5, forwardLimitSeconds: 25,
     streams: { video: stream("FRAG_LOADING", 4, 700), audio: stream("IDLE", null, null) },
     open: [request("/api/client-logs", { method: "POST" }), request(segmentPath(VIDEO, 4))],
-    closed: [done(NET_REPORT, { method: "POST" })], cut: { open: 0, closed: 26 } });
+    closed: [done(FRAGMENT_FAR, { method: "POST" })], cut: { open: 0, closed: 26 } });
   const report = await cutOf(raw);
-  for (const name of ["available", "epoch", "snapshotAt", "forwardLimitSeconds", "streams", "cut"]) {
+  for (const name of ["available", "snapshotAt", "forwardLimitSeconds", "streams", "cut"]) {
     assert.deepEqual(report[name], raw[name], name);
   }
   assert.deepEqual(Object.keys(report).sort(), Object.keys(raw).sort(), "no field is added or lost");
@@ -275,8 +270,8 @@ test("the epoch, the forward limit, the streams, the cut and the snapshot time a
 
 test("the report the page stored is not changed: it is deep-equal and frozen before and after, and the answer is a new report", async () => {
     const raw = demandReport({ open: [request("/api/client-logs", { method: "POST", link: "control" }), request(segmentPath(VIDEO, 0)),
-      request(NET_REPORT, { method: "POST", attempt: 2, link: "control" })],
-    closed: [done("/api/client-logs", { method: "POST" }), done(NET_REPORT, { method: "POST" })] });
+      request(FRAGMENT_FAR, { method: "POST", attempt: 2, link: "control" })],
+    closed: [done("/api/client-logs", { method: "POST" }), done(FRAGMENT_FAR, { method: "POST" })] });
     const before = structuredClone(raw);
     deepFrozen(raw);
     const { forecastReportOf } = await loadDemand();
@@ -316,8 +311,8 @@ async function demandAfterCut(report) {
   const { demandJobsOf } = await loadDemand();
   const track = { id: "video", outputIndex: 0, sessionId: VIDEO, initFacts: { alternative: "retained", bytes: 100, readyAtSeconds: 0 },
     playlistBytes: 0, segmentSizesBytes: new Map([[0, 10]]), segments: [{ index: 0, startSeconds: 0, endSeconds: 10 }], clientRanges: [] };
-  return demandJobsOf({ report: await cutOf(report), capture: { ...CAPTURE, generation: 0 }, tracks: [track], positionSeconds: 0,
-    generation: 0, now: 0, receivedAtAgeMs: 0 });
+  return demandJobsOf({ report: await cutOf(report), capture: CAPTURE, tracks: [track], positionSeconds: 0,
+    now: 0, receivedAtAgeMs: 0 });
 }
 
 const FRAGMENT = { streams: { video: stream("FRAG_LOADING", 0, 1000) } };
@@ -350,16 +345,12 @@ test("a repeated id between entries the forecast reads is still an invalid deman
   assert.equal(demand.unavailable.id, probe.id);
 });
 
-test("the page's cut of its open list, and another epoch, still make the demand invalid", async () => {
+test("the page's cut of its open list still makes the demand invalid", async () => {
   const log = request("/api/client-logs", { method: "POST", link: "control" });
   const open = [log, request(segmentPath(VIDEO, 0))];
-  const cases = [["open-cut", { ...FRAGMENT, open, cut: { open: 1, closed: 0 } }],
-    ["capture-epoch-mismatch", { ...FRAGMENT, open, epoch: "another-epoch" }]];
-  for (const [detail, facts] of cases) {
-    const demand = await demandAfterCut(demandReport(facts));
-    assert.equal(demand.unavailable?.reason, "request-demand-invalid", detail);
-    assert.equal(demand.unavailable.detail, detail);
-  }
+  const demand = await demandAfterCut(demandReport({ ...FRAGMENT, open, cut: { open: 1, closed: 0 } }));
+  assert.equal(demand.unavailable?.reason, "request-demand-invalid");
+  assert.equal(demand.unavailable.detail, "open-cut");
 });
 
 test("a cut of the closed list alone is no invalidity and is stated as the page stated it", async () => {
@@ -368,16 +359,6 @@ test("a cut of the closed list alone is no invalidity and is stated as the page 
   assert.equal(demand.unavailable, null);
   assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 26 } });
 });
-
-test("a page's identity field is no invalidity: an old page's cut with identity true or false is read and states only what it cut",
-  async () => {
-    for (const identity of [true, false]) {
-      const demand = await demandAfterCut(demandReport({ ...FRAGMENT, open: [request(segmentPath(VIDEO, 0))],
-        cut: { open: 0, closed: 0, identity } }));
-      assert.equal(demand.unavailable, null, String(identity));
-      assert.deepEqual(demand.summary.report, { open: 1, closed: 0, cut: { open: 0, closed: 0 } }, String(identity));
-    }
-  });
 
 test("a repeated id still makes the demand invalid beside a cut that states no identity", async () => {
   const media = request(segmentPath(VIDEO, 0));

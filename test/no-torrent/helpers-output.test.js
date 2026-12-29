@@ -56,7 +56,7 @@ test("outputOn fills every field of the output a session serves, with these defa
   const fields = [
     "id", "spec", "outputKey", "dirPath", "timeline", "state", "file", "inputFile", "audioFile", "lastAloneSpeed",
     "startedAt", "lastAccessedAt", "runs", "lastError", "consumers", "viewers", "segmentCount", "segmentFormat",
-    "useSyntheticPlaylist", "playlistText", "output", "keyframes", "audioOnly", "waitEpoch"
+    "useSyntheticPlaylist", "playlistText", "output", "keyframes", "audioOnly"
   ];
   assert.deepEqual(fields.filter((name) => !(name in session)), [], "the 24 fields of the hand-written object");
   assert.equal(session.state, "ready");
@@ -66,7 +66,6 @@ test("outputOn fills every field of the output a session serves, with these defa
   assert.equal(session.useSyntheticPlaylist, true);
   assert.equal(session.playlistText, "#EXTM3U\n");
   assert.equal(session.audioOnly, false);
-  assert.equal(session.waitEpoch, 0);
   assert.equal(Number.isFinite(session.startedAt), true);
   assert.equal(Number.isFinite(session.lastAccessedAt), true);
   assert.ok(session.runs instanceof Set && session.runs.size === 0);

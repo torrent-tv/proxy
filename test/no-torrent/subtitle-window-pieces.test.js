@@ -12,19 +12,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { movedForThePlan } from "../../routes/api/transcode-sessions/net-report/post.js";
 import { computeCutGrid } from "../../services/encode/output/cut-grid.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { OutputTimes } from "../../services/encode/OutputTimes.js";
 import { MAX_SEGMENTS } from "../../services/encode/segment-formats/segment-names.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
+import { movedForThePlan } from "../../services/server/viewer-intents.js";
 import * as positions from "../../services/viewer/positions.js";
 import { recordViewerReport } from "../../services/viewer/report-intake.js";
 import { SourcePreparation, preparationInterval } from "../../services/viewer/SourcePreparation.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 const SEGMENT_SECONDS = 4;
 /** How often a page reports (`REPORT_INTERVAL_MS` of the server's `public/domain/net-report.js`). */
@@ -113,8 +114,8 @@ function openFilm({ startSeconds = 0, index = null } = {}) {
     /** What the page's report does: it is recorded, and the film is prepared again when it moved the viewer for the plan. */
     async reports(viewer, output, seconds, bufferedAheadSec = 0) {
       const was = { seconds: viewer.position?.seconds ?? null, playing: viewer.playing, waiting: viewer.waiting };
-      recordViewerReport({ outputs, viewers, sessionId: output.id,
-        report: { consumerId: viewer.id, positionSeconds: seconds, playing: true, waiting: false, bufferedAheadSec } });
+      recordViewerReport({ outputs, viewers, sessionId: output.id, consumerId: viewer.id,
+        report: { seekId: SEEK_A, positionSeconds: seconds, playing: true, waiting: false, bufferedAheadSec } });
       if (movedForThePlan(was, viewer, output, (one, at) => outputTimes.segmentIndexForTime(one, at))) await this.prepares();
     },
     async prepares() {

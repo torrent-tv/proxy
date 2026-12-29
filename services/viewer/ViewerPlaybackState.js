@@ -82,7 +82,7 @@ export class ViewerPlaybackState {
 
   /**
    * Begin the start forecast of `viewer` on `output` for the action
-   * `generation`, or find that one is running for it.
+   * `seekId`, or find that one is running for it.
    *
    * A viewer that is not an object (no consumer, or none the proxy holds) keeps
    * no state: it gets a run that is not stored and computes as before. A run
@@ -91,19 +91,19 @@ export class ViewerPlaybackState {
    *
    * @param {object | null | undefined} viewer
    * @param {object} output
-   * @param {number | null} generation - The viewer's action, null for a viewer with no assignments.
-   * @returns {{ run: { generation: number | null, beganAt: number, told: number },
+   * @param {string | null} seekId - The viewer's action: the seek they had when the request came, null without one.
+   * @returns {{ run: { seekId: string | null, beganAt: number, told: number },
    *   kept: object | undefined, replaced: { told: number, durationMs: number } | null } | { running: object }}
    *   `running` when a run for this action is in progress: its `told` was incremented and the caller computes
    *   nothing. `replaced` is the run of another action this one replaced, when it had told a request to wait: the
    *   caller says its end, which nothing else will.
    */
-  beginForecast(viewer, output, generation) {
+  beginForecast(viewer, output, seekId) {
     const owner = this.#stateFor(viewer, true);
-    const run = { generation, beganAt: performance.now(), told: 0 };
+    const run = { seekId, beganAt: performance.now(), told: 0 };
     if (!owner) return { run };
     let record = owner.forecasts.get(output);
-    if (record?.run?.generation === generation) {
+    if (record && record.run?.seekId === seekId) {
       record.run.told += 1;
       return { running: record.run };
     }
@@ -130,18 +130,18 @@ export class ViewerPlaybackState {
    *
    * @param {object | null | undefined} viewer
    * @param {object} output
-   * @param {{ generation: number | null }} run - The request's run.
+   * @param {{ seekId: string | null }} run - The request's run.
    * @param {Record<string, unknown>} marks - `forecastMarks` of the request's input.
    * @param {number} nowMs - `performance.now()`.
    * @param {unknown} [room] - The request's `input.sourceStorageBytes`: compared with the stock the result stored.
    * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number }
-   *   | { ended: "generation" | "marks" | "wait", mark?: string, served: number, lifeMs: number, said: boolean }
+   *   | { ended: "seek" | "marks" | "wait", mark?: string, served: number, lifeMs: number, said: boolean }
    *   | null} Null when nothing is kept.
    */
   keptStillTrue(viewer, output, run, marks, nowMs, room) {
     const kept = this.#stateFor(viewer)?.forecasts.get(output)?.kept;
     if (!kept) return null;
-    const verdict = kept.generation !== run.generation ? { ok: false, cause: "generation" }
+    const verdict = kept.seekId !== run.seekId ? { ok: false, cause: "seek" }
       : stillTrue(kept, marks, nowMs, room);
     if (!verdict.ok) {
       const { served, said } = kept;
@@ -172,7 +172,7 @@ export class ViewerPlaybackState {
     if (!ended) return null;
     const record = this.#stateFor(viewer).forecasts.get(output);
     if (keepable(predicted)) {
-      record.kept = { generation: run.generation, beganAt: run.beganAt, finishedAt: performance.now(), marks,
+      record.kept = { seekId: run.seekId, beganAt: run.beganAt, finishedAt: performance.now(), marks,
         predicted, stockBytes: Number.isFinite(stockBytes) ? stockBytes : null, served: 0 };
     } else {
       delete record.kept;
@@ -358,19 +358,23 @@ export class ViewerPlaybackState {
     return this.#stateFor(viewer)?.waits.has(waitId) ?? false;
   }
 
-  openingFor(viewer, { sourceKey, fileIndex }, generation = viewer?.assignments?.generation) {
-    if (!viewer?.isPresent() || !Number.isSafeInteger(generation) || viewer.assignments.generation !== generation ||
+  openingFor(viewer, { sourceKey, fileIndex }, seekId = viewer?.seek?.id) {
+    if (!viewer?.isPresent() || !seekId || viewer.seek?.id !== seekId ||
         viewer.source?.sourceKey !== sourceKey || viewer.source.selectedFileIndex !== fileIndex ||
-        viewer.forecastNeeded?.(generation) === false) return null;
-    const wait = this.getWait(viewer, `${sourceKey}:${fileIndex}:${generation}`);
+        viewer.forecastNeeded?.(seekId) === false) return null;
+    const wait = this.getWait(viewer, `${sourceKey}:${fileIndex}:${seekId}`);
     return wait?.openingId && wait.observedWaits.size === 0 ? wait : null;
   }
 
-  recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId, features, opening = false }) {
+  /**
+   * Record what is known of a wait. `seekId` is null for what is known of a file before the viewer has a seek in it;
+   * their first seek there takes it over ({@link takeOverWait}).
+   */
+  recordWaitSnapshot({ viewer, consumerId, seekId, sourceKey, fileIndex, waitId, features, opening = false }) {
     const owner = this.#stateFor(viewer, true);
     const current = owner.waits.get(waitId);
     const context = current?.waitId === waitId ? current : {
-      consumerId, generation, sourceKey, fileIndex, waitId,
+      consumerId, seekId, sourceKey, fileIndex, waitId,
       openingId: opening ? JSON.stringify([consumerId, waitId, ++this.#nextOpening]) : null,
       snapshots: [], observedWaits: new Set()
     };
@@ -378,7 +382,7 @@ export class ViewerPlaybackState {
     const ageElapsedMs = Number.isFinite(context.featuresMeasuredAt)
       ? Math.max(0, measuredAt - context.featuresMeasuredAt) : 0;
     const mergedFeatures = mergeWaitFeatures(context.features, features, ageElapsedMs);
-    Object.assign(context, { consumerId, generation, sourceKey, fileIndex, waitId, features: mergedFeatures,
+    Object.assign(context, { consumerId, seekId, sourceKey, fileIndex, waitId, features: mergedFeatures,
       featuresMeasuredAt: measuredAt, updatedAt: Date.now() });
     const previous = context.snapshots.at(-1);
     if (!previous || JSON.stringify(previous) !== JSON.stringify(mergedFeatures)) {
@@ -391,9 +395,38 @@ export class ViewerPlaybackState {
     return context;
   }
 
-  noteFirstFrame({ viewer, generation, waitId, wait, elapsedMs, stages, record }) {
+  /**
+   * The viewer has a seek in this file: what was known of the file before it is of the wait of that seek, under the
+   * same opening. What was known of other files goes: the measurements in it are of before the seek.
+   *
+   * @param {object} viewer
+   * @param {{ sourceKey: string, fileIndex: number, seekId: string, waitId: string }} wait - The wait of that seek.
+   * @returns {boolean} Whether something was known of the file.
+   */
+  takeOverWait(viewer, { sourceKey, fileIndex, seekId, waitId }) {
+    const owner = this.#stateFor(viewer);
+    if (!owner) return false;
+    const before = [...owner.waits.values()].filter(context => context.seekId === null);
+    const taken = before.find(context => context.sourceKey === sourceKey && context.fileIndex === fileIndex);
+    for (const context of before) {
+      owner.waits.delete(context.waitId);
+      if (context !== taken) this.#waitOrder.delete(context);
+    }
+    if (taken) {
+      const last = owner.waits.get(waitId);
+      if (last) this.#waitOrder.delete(last);
+      Object.assign(taken, { seekId, waitId, updatedAt: Date.now() });
+      owner.waits.set(waitId, taken);
+      this.#waitOrder.set(taken, { viewer, waitId });
+    } else {
+      this.#deleteIfEmpty(viewer, owner);
+    }
+    return taken !== undefined;
+  }
+
+  noteFirstFrame({ viewer, seekId, waitId, wait, elapsedMs, stages, record }) {
     const observation = this.getWait(viewer, waitId);
-    if (!observation || observation.generation !== generation || !Number.isSafeInteger(wait) || wait < 0 ||
+    if (!observation || observation.seekId !== seekId || !Number.isSafeInteger(wait) || wait < 0 ||
         observation.observedWaits.has(wait) || !Number.isFinite(elapsedMs) || elapsedMs < 0) return false;
     const initialFeatures = observation.snapshots[0];
     if (initialFeatures) record({ seconds: elapsedMs / 1000, features: initialFeatures,

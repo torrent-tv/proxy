@@ -19,6 +19,8 @@ import { outputSpec } from "../helpers/output-spec.js";
 import { NOW, OUTPUT_KEY, SESSION_ID, admission, priceByProjection } from "./viewer-forecast.js";
 import { fastifyReply } from "./fastify-reply.js";
 import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
+import { captureOf, linkSampleOf, reportOf } from "../helpers/viewer-reports.js";
+import { SEEK_A, withSeek } from "../helpers/viewer-seeks.js";
 
 /** The pieces of the film, 60 s each: the near window is two of them, the other ten are the tail the start holds. */
 export const PIECES = 12;
@@ -78,25 +80,19 @@ export function waitingViewer(t, { pieceBytes }) {
   store.keepInit(session.outputKey, Buffer.alloc(100, 1));
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
+  withSeek(viewer);
   const captureAt = performance.timeOrigin + performance.now();
-  let captureRevision = 0;
-  /** What the page says: waiting at the start; `fields` overrides, and each report is a new capture of the buffer. */
-  const report = (fields = {}) => viewer.report({ linkMbps: 1_000_000, linkSampleMbps: 1_000_000, linkSampleAt: captureAt,
-    linkSampleAgeMs: 0, linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
-    linkSampleActionId: session.id, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-    linkSampleRevision: captureRevision + 1, captureClockEpoch: performance.timeOrigin, captureEpoch: String(performance.timeOrigin),
-    captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: ++captureRevision,
-    captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt, generation: 0,
-    appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
-    waiting: true, playing: false,
+  /** What the page says: waiting at the start; `fields` overrides, each report with the same capture of the buffer. */
+  const report = (fields = {}) => viewer.report({ ...reportOf(SEEK_A, 0), ...captureOf({ startedAt: captureAt }), sessionId: session.id,
+    bufferedAheadSec: 0, bufferLimitSeconds: 30,
     // The page's request demand: the request for fragment 0 is open, released 1 s before the snapshot.
-    appendEpoch: String(performance.timeOrigin),
-    requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: captureAt,
+    requestDemand: { available: true, snapshotAt: captureAt,
       forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
       open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`, path: `/transcode/${session.id}/segment-00000.mp4`,
         method: "GET", link: "media", attempt: 1, releasedAgeMs: 1000, receivedBytes: 0 }],
       closed: [], cut: { open: 0, closed: 0 } },
     ...fields });
+  viewer.linkSample(linkSampleOf(1_000_000, { startedAt: captureAt, completedAt: captureAt }));
   report();
   manager.lookaheadSeconds = 120;
   manager.segmentDurationSec = 60;

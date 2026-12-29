@@ -99,6 +99,11 @@ has today and the replay of audit §6 (11 s) unchanged.
 
 ## 3. Wire contract: page → proxy, field `requestDemand` of the net report
 
+Amended for torrent-tv/meta#574: the field stands in the `report` of the viewer's store
+(`docs/browser-proxy-contract.md`, "The report"), not in a request `net-report`. It has no `epoch`, a path has no
+`generation`, and a later report replaces the earlier one with no revision compared. The sections below
+describe the form at the time of this change.
+
 Owner of each fact: the page owns what it asked, when, and whether it cancelled;
 the proxy owns sizes, init alternative and playlist bytes. The page sends no
 size it does not know and the proxy keeps no copy of what the page owns beyond

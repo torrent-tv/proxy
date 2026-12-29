@@ -47,7 +47,7 @@ export class Renditions {
   #presetSpeedWaitSaid = new Set();
 
   /**
-   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `generationOfRequest`, `givenOutputOf`, `noteGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `audioChoiceOf`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
+   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `givenOutputOf`, `noteGivenOutput`, `moveGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `audioChoiceOf`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
    */
   constructor(host) {
     this.#host = host;
@@ -944,18 +944,17 @@ export class Renditions {
     if (!current?.outputKey || segment < 0) {
       return null;
     }
-    const generation = this.#host.generationOfRequest(consumerId, Number.NaN);
     const given = askedHeights.some((height) =>
-      this.#host.givenOutputOf(consumerId, generation, pictureKeyOf(current.spec), height, segment) === current.outputKey);
+      this.#host.givenOutputOf(consumerId, pictureKeyOf(current.spec), height, segment) === current.outputKey);
     return given && !this.#host.segmentClosed(current.outputKey, segment) ? segment : null;
   }
 
   /**
    * The segment this viewer will ask for next at these heights.
    *
-   * Their player fetches one level's segments in order within one viewing, so
-   * the next is one past the highest they were given in the viewing they are in
-   * NOW. Given nothing yet in it — straight after a seek — the next is the one
+   * Their player fetches one level's segments in order between two seeks, so
+   * the next is one past the highest they were given since their last adopted
+   * seek. Given nothing yet — straight after a seek — the next is the one
    * where they stand. Read at the moment of asking, so a decision taken on an
    * event that arrived late is taken about where they are.
    *
@@ -1093,12 +1092,8 @@ export class Renditions {
     if (from !== next) {
       // The held request follows the address: it is woken, finds the segment
       // given to the prepared output, and is answered from there.
-      const generation = this.#host.generationOfRequest(consumerId, Number.NaN);
       for (const height of move.askedHeights) {
-        const picture = pictureKeyOf(current.spec);
-        if (this.#host.givenOutputOf(consumerId, generation, picture, height, from) === current.outputKey) {
-          this.#host.noteGivenOutput(consumerId, generation, picture, height, from, prepared.outputKey ?? "");
-        }
+        this.#host.moveGivenOutput(consumerId, pictureKeyOf(current.spec), height, from, current.outputKey, prepared.outputKey ?? "");
       }
     }
     this.#completeSameHeightSwitch(base, consumerId, move, prepared, current, from);
@@ -1313,8 +1308,8 @@ export class Renditions {
   }
 
   /**
-   * The output that answered this address for this viewer earlier in the same
-   * generation, if it is still here and still interchangeable with the picture.
+   * The output that answered this address for this viewer since their last
+   * adopted seek, if it is still here and still interchangeable with the picture.
    *
    * An answer whose output has gone — disposed on a hardware encoder's failure,
    * the one disposal that does not ask the assignments — is no answer, and the
@@ -1322,16 +1317,15 @@ export class Renditions {
    *
    * @param {HlsSession} base
    * @param {string} consumerId
-   * @param {number} generation
    * @param {number} height
    * @param {number} segmentIndex - −1 for the init.
    * @returns {{ state: "none" } | { state: "live", output: HlsSession } | { state: "gone", key: string }}
    */
-  #givenBefore(base, consumerId, generation, height, segmentIndex) {
+  #givenBefore(base, consumerId, height, segmentIndex) {
     const picture = pictureKeyOf(base.spec);
-    const key = this.#host.givenOutputOf(consumerId, generation, picture, height, segmentIndex);
+    const key = this.#host.givenOutputOf(consumerId, picture, height, segmentIndex);
     if (!key) {
-      const other = this.#host.givenUnderOtherPictureOf(consumerId, generation, picture, height, segmentIndex);
+      const other = this.#host.givenUnderOtherPictureOf(consumerId, picture, height, segmentIndex);
       if (other) {
         this.#host.logger.info(
           `given: ${base.id} #${segmentIndex} not answered by ${other.pictureKey}'s record`
@@ -1365,11 +1359,11 @@ export class Renditions {
    * @param {string} fileName
    * @param {number} segmentIndex
    * @param {string} consumerId
-   * @param {number} generation
+   * @param {string} requestId
    * @param {string} goneKey
    * @returns {Promise<{ sessionId: string | null, recover?: { key: string, likeId: string }, lost?: object, unavailable?: object, error?: string }>}
    */
-  async #answerForLostAddress(base, height, fileName, segmentIndex, consumerId, generation, goneKey) {
+  async #answerForLostAddress(base, height, fileName, segmentIndex, consumerId, requestId, goneKey) {
     if (this.#host.storedPieceReady(goneKey, fileName)) {
       return { sessionId: null, recover: { key: goneKey, likeId: base.id } };
     }
@@ -1385,7 +1379,7 @@ export class Renditions {
     const verdict = current ? this.#host.headersCompatible(goneKey, current.outputKey ?? "") : null;
     if (current && verdict?.compatible) {
       this.#host.placeViewerOn(current, consumerId, this.#host.viewerPositionOf(base.id, consumerId));
-      this.#host.noteGivenOutput(consumerId, generation, pictureKeyOf(base.spec), height, segmentIndex, current.outputKey ?? "");
+      this.#host.noteGivenOutput(consumerId, pictureKeyOf(base.spec), height, segmentIndex, current.outputKey ?? "", requestId);
       this.#host.logger.info(
         `transcode ${base.id} ${fileName} for ${consumerId}: ${goneKey} has gone; served by ` +
         `${current.outputKey}, whose header is compatible with it`
@@ -1396,7 +1390,7 @@ export class Renditions {
       ? `the output that answered it has gone, and the one that would answer now has a header not proven compatible (${(verdict?.differences ?? []).join("; ") || "no header yet"})`
       : "the output that answered it has gone, and nothing that could answer now suits this viewer";
     this.#host.logger.info(`transcode ${base.id} ${fileName} for ${consumerId}: assignment lost — ${reason}`);
-    return { sessionId: null, lost: { reason, goneKey, height, segmentIndex, generation } };
+    return { sessionId: null, lost: { reason, goneKey, height, segmentIndex } };
   }
 
   async #adoptIfAlreadyProduced(base, askedHeight, candidate, consumerId) {
@@ -1451,8 +1445,8 @@ export class Renditions {
    * @param {string} fileName
    * @param {string} [consumerId] - Which viewer is asking. One picture is shared
    *   by everyone watching it, and the quality each of them chose is their own.
-   * @param {number} [statedGeneration] - Which viewing of theirs the request was
-   *   made in, as the page stamped it; NaN when it states none.
+   * @param {string} [requestId] - The request's id on the data channel; empty
+   *   for one that came without it.
    * @returns {Promise<{ sessionId: string | null, error?: string }>} The session
    *   to serve the file from; a null id means there is no such variant.
    */
@@ -1466,23 +1460,21 @@ export class Renditions {
    * @param {number} height
    * @param {string} fileName
    * @param {string} consumerId
-   * @param {number} statedGeneration
    * @param {string} sessionId - The output the request waits on.
    * @returns {boolean}
    */
-  stillGivenTo(baseSessionId, height, fileName, consumerId, statedGeneration, sessionId) {
+  stillGivenTo(baseSessionId, height, fileName, consumerId, sessionId) {
     const base = isOutputName(baseSessionId) ? this.#host.outputs.get(baseSessionId) : null;
     const waitedOn = this.#host.outputs.get(sessionId);
     const index = base?.segmentFormat?.segmentIndexFromName?.(fileName);
     if (!base || !waitedOn || !consumerId || !Number.isInteger(index) || index < 0) {
       return true;
     }
-    const generation = this.#host.generationOfRequest(consumerId, statedGeneration);
-    const key = this.#host.givenOutputOf(consumerId, generation, pictureKeyOf(base.spec), height, index);
+    const key = this.#host.givenOutputOf(consumerId, pictureKeyOf(base.spec), height, index);
     return !key || key === waitedOn.outputKey;
   }
 
-  async resolveVariantFile(baseSessionId, height, fileName, consumerId = "", statedGeneration = Number.NaN) {
+  async resolveVariantFile(baseSessionId, height, fileName, consumerId = "", requestId = "") {
     if (!isOutputName(baseSessionId)) {
       return { sessionId: null };
     }
@@ -1513,8 +1505,8 @@ export class Renditions {
       return { sessionId: base.id };
     }
     // THE ADDRESS OF THIS ANSWER: the height asked for and the segment, the
-    // init being segment −1. Within one generation of this viewer's viewing a
-    // repeat of the same address is answered by what answered it first — not
+    // init being segment −1. Between two seeks of this viewer a repeat of the
+    // same address is answered by what answered it first — not
     // decided again, which could now name another output than the one whose
     // bytes the player already holds for it.
     // A step is asked for BY somebody; see resolveVariantSession.
@@ -1522,15 +1514,16 @@ export class Renditions {
       return { sessionId: null };
     }
     const segmentIndex = isSegment ? base.segmentFormat.segmentIndexFromName(fileName) : -1;
-    const generation = this.#host.generationOfRequest(consumerId, statedGeneration);
-    const given = this.#givenBefore(base, consumerId, generation, height, segmentIndex);
+    const given = this.#givenBefore(base, consumerId, height, segmentIndex);
     if (given.state === "live") {
       this.#host.outputs.touch(given.output);
       this.#host.placeViewerOn(given.output, consumerId, this.#host.viewerPositionOf(baseSessionId, consumerId));
+      // The repeat stands on the entry as the first request does.
+      this.#host.noteGivenOutput(consumerId, pictureKeyOf(base.spec), height, segmentIndex, given.output.outputKey, requestId);
       return { sessionId: given.output.id };
     }
     if (given.state === "gone") {
-      return this.#answerForLostAddress(base, height, fileName, segmentIndex, consumerId, generation, given.key);
+      return this.#answerForLostAddress(base, height, fileName, segmentIndex, consumerId, requestId, given.key);
     }
     let variant;
     try {
@@ -1568,7 +1561,7 @@ export class Renditions {
       this.#host.placeViewerOn(variant, consumerId, this.#host.viewerPositionOf(baseSessionId, consumerId));
       // Recorded AFTER placing them: a viewer this request is the first sign of
       // exists only from that moment, and a record kept for nobody is lost.
-      this.#host.noteGivenOutput(consumerId, generation, pictureKeyOf(base.spec), height, segmentIndex, variant.outputKey ?? "");
+      this.#host.noteGivenOutput(consumerId, pictureKeyOf(base.spec), height, segmentIndex, variant.outputKey ?? "", requestId);
     }
     // WHICH RUNG IS ON THE SCREEN IS NOT READ OFF THIS REQUEST. The page says
     // so itself (`viewerPlays`), the moment the player has switched: a request

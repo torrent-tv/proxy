@@ -2,7 +2,7 @@
  * What a viewer asks of this proxy, one request at a time.
  *
  * Open an output of a file — the one that already exists when its parameters
- * agree — and be placed on it; state a new position; ask how far the material
+ * agree — and be placed on it; seek; ask how far the material
  * in front of them has got. Each request states a fact about the viewer and
  * returns; where encoders go follows from those facts and is the plan's.
  */
@@ -19,6 +19,9 @@ import { activeFrameReason, frameRequestScope, projectFrameForecast } from "./fr
  * measured (torrent-tv/meta#263, design section 10).
  */
 const WINDOWS_GROWTH_OF_NEXT_SUPPORT = 2;
+
+/** The code of the refusal of a start whose viewer has no adopted seek in its file. */
+export const REQUEST_OBSOLETE = "REQUEST_OBSOLETE";
 
 /** @param {{ spec: { sourceFileIndexes: number[] }, file: { fileIndex: number } }} output */
 export function sourceFileIndexesForOutput(output) {
@@ -86,7 +89,7 @@ function browserServiceFingerprint(tracks) {
  */
 function requestDemandFingerprint({ report, outputs }, said) {
   if (report?.available !== true) return JSON.stringify([report?.available ?? null, report?.reason ?? null]);
-  return JSON.stringify([report.epoch, report.forwardLimitSeconds, report.cut,
+  return JSON.stringify([report.forwardLimitSeconds, report.cut,
     [report.streams.video, report.streams.audio].map(stream => stream && [stream.state, stream.sn]),
     report.open.map(({ id }) => id), report.closed.map(({ id, outcome }) => [id, outcome]),
     outputs.map(({ initFacts, playlistBytes }) => [initFacts?.alternative ?? null, initFacts?.bytes ?? null, playlistBytes]),
@@ -115,33 +118,55 @@ function forecastInputIdentity(state) {
   return state && JSON.stringify([state.sourceId, state.trackId, state.segmentIndex, state.phase]);
 }
 
-/** The identity of what a viewer asked of a file: its open or its latest seek. Null when no generation is held. */
-function actionIdOf(file, generation) {
-  return Number.isSafeInteger(generation) ? `${file.sourceKey}:${file.fileIndex}:${generation}` : null;
+/**
+ * The answer to a start for a viewer who has no adopted seek in the file it names: nothing says where to begin, and
+ * the page asks again after its seek.
+ *
+ * @returns {Error & { code: string }}
+ */
+function obsoleteStart() {
+  return Object.assign(new Error("The viewer has no adopted seek in this file."), { code: REQUEST_OBSOLETE });
 }
 
-function unknownCapture(owner, actionId, generation, reason) {
+/** Seconds of film as a log line says them. */
+const secondsText = seconds => String(Number(seconds.toFixed(3)));
+
+/** The adopted seek of a viewer when it is in this file, else null. @returns {string | null} */
+function seekIdIn(viewer, { sourceKey, fileIndex }) {
+  const isElsewhere = viewer.source && (viewer.source.sourceKey !== sourceKey || viewer.source.selectedFileIndex !== fileIndex);
+  return isElsewhere ? null : viewer.seek?.id ?? null;
+}
+
+/**
+ * The identity of what a viewer asked of a file: their adopted seek there. Null without one. The wait for its first
+ * frame is kept under the same text.
+ */
+function actionIdOf(file, seekId) {
+  return seekId ? `${file.sourceKey}:${file.fileIndex}:${seekId}` : null;
+}
+
+function unknownCapture(owner, actionId, seekId, reason) {
   return { owner, clock: "performance", clockEpoch: null, startedAt: null, completedAt: null,
-    actionId: actionId ?? null, generation: Number.isSafeInteger(generation) ? generation : null,
+    actionId: actionId ?? null, seekId: seekId ?? null,
     revision: null, validity: "unknown", unknownReason: reason };
 }
 
-function sourceCaptureOf(stats, actionId, generation) {
+function sourceCaptureOf(stats, actionId, seekId) {
   const source = stats?.sourceCapture;
   if (!source || source.owner !== "torrent-worker" || source.clock !== "performance" ||
       source.validity !== "valid" || !Number.isFinite(source.clockEpoch) ||
       source.clockEpoch !== performance.timeOrigin ||
       !Number.isFinite(source.startedAt) || !Number.isFinite(source.completedAt) ||
       source.completedAt < source.startedAt || !Number.isSafeInteger(source.revision)) {
-    return { ...unknownCapture("torrent-worker", actionId, generation,
+    return { ...unknownCapture("torrent-worker", actionId, seekId,
       source?.unknownReason ?? "source-capture-unavailable"),
       ...(Number.isFinite(source?.clockEpoch) ? { clockEpoch: source.clockEpoch } : {}),
       ...(Number.isSafeInteger(source?.revision) ? { revision: source.revision } : {}) };
   }
-  return { ...source, actionId: actionId ?? null, generation: Number.isSafeInteger(generation) ? generation : null };
+  return { ...source, actionId: actionId ?? null, seekId: seekId ?? null };
 }
 
-export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation) {
+export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, seekId) {
   const runCaptures = (liveRuns ?? []).map(run => ({ owner: "proxy-encoder", clock: "performance",
     clockEpoch: run.progress?.clockEpoch, startedAt: run.progress?.updatedAtMonotonic,
     completedAt: run.progress?.updatedAtMonotonic, revision: run.progress?.updatedAtMonotonic,
@@ -159,7 +184,7 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
     Number.isFinite(capture.revision));
   if (!valid) {
     const projected = captures.find(capture => capture.provenance === "projected");
-    return { ...unknownCapture("proxy-encoder", actionId, generation,
+    return { ...unknownCapture("proxy-encoder", actionId, seekId,
       projected?.unknownReason ?? "encoder-capture-unavailable"),
     samples: captures, ...(projected ? { provenance: projected.provenance, projectionSource: projected.source } : {}) };
   }
@@ -167,7 +192,7 @@ export function encoderCaptureOf(sampleCaptures, liveRuns, actionId, generation)
     startedAt: captures.reduce((least, capture) => Math.min(least, capture.startedAt), Infinity),
     completedAt: captures.reduce((most, capture) => Math.max(most, capture.completedAt), -Infinity),
     actionId: actionId ?? null,
-    generation: Number.isSafeInteger(generation) ? generation : null, provenance: "measured",
+    seekId: seekId ?? null, provenance: "measured",
     revision: captures.at(-1).revision ?? null, samples: captures, validity: "valid", unknownReason: null };
 }
 
@@ -286,12 +311,6 @@ export class ViewerRequests {
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
   /**
-   * The last superseded refusal said, per output, of a consumer the proxy does not hold: one entry, as `?consumer=` is
-   * the page's input and a stream of distinct names must grow nothing. A held viewer's is kept on its record.
-   * @type {WeakMap<object, { consumerId: string, pair: string }>}
-   */
-  #unheldRefusalSaid = new WeakMap();
-  /**
    * The wait for a chosen subtitle that was said last, per viewer: which choice and action it is of, when a request
    * first found it, what was said and the first finish stated.
    * @type {WeakMap<object, { of: string, foundAt: number, said: string, firstFinish: number | null }>}
@@ -300,7 +319,7 @@ export class ViewerRequests {
   /** Last frame contribution transition logged for each held viewer. */
   #frameSaid = new WeakMap();
   /**
-   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `acceptsGeneration`, `generationOfRequest`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`
+   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`, `onSeekAdopted`
    */
   constructor(host) {
     this.#host = host;
@@ -338,14 +357,9 @@ export class ViewerRequests {
     const registration = request.method === "POST" && request.url.split("?")[0] === "/api/sources";
     if (registration && (statedConsumer !== context.consumer || !registrationViewer || viewer !== registrationViewer)) return null;
     if (!viewer?.isPresent()) return null;
+    // A request of another seek than the adopted one names nothing to compare with the viewer's selection.
+    if (viewer.seek && context.seekId !== viewer.seek.id) return { viewer, sourceKey, fileIndex: null, outputId: null };
     const scalar = value => typeof value === "number" || typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
-    const generation = scalar(context.generation);
-    const statedGeneration = request.body?.generation ?? request.query?.generation;
-    if (!Number.isSafeInteger(generation) || generation < 0 ||
-        statedGeneration !== undefined && scalar(statedGeneration) !== generation) return null;
-    // The page owns a new generation and its requests can overtake the seek
-    // adopting it. Use the same acceptance rule as existing outputs.
-    if (viewer.assignments?.accepts && !viewer.assignments.accepts(generation)) return null;
     const outputId = request.params?.sessionId;
     const output = outputId && this.#host.outputs.get(outputId);
     const selected = viewer.source;
@@ -365,26 +379,21 @@ export class ViewerRequests {
     return Boolean(this.traceOwnershipOf(context, request, sourceKey, registrationViewer));
   }
 
-  /** Capture the viewer and selection before any deferred read. */
+  /** Capture the viewer, their seek and their selection before any deferred read. */
   frameScopeOf(consumerId, query) {
     const request = frameRequestScope(query);
     const viewer = this.viewerTokenOf(consumerId);
     if (!request || !viewer) return null;
-    const scope = { ...request, consumerId, viewer, source: viewer.source,
-      selectedFileIndex: viewer.source?.selectedFileIndex ?? null, originalGeneration: this.#frameGenerationOf(viewer) };
-    return scope;
+    return { ...request, consumerId, viewer, source: viewer.source,
+      selectedFileIndex: viewer.source?.selectedFileIndex ?? null, seekId: viewer.seek?.id ?? null };
   }
 
-  #frameGenerationOf(viewer) {
-    return viewer.outputs.size > 0 ? viewer.assignments.generation :
-      viewer.source?.generation ?? viewer.assignments.generation;
-  }
-
+  /** Whether the viewer still has the seek and the selection the scope was captured with. */
   frameScopeIsCurrent(scope) {
-    if (!scope || this.viewerTokenOf(scope.consumerId) !== scope.viewer || !scope.viewer.isPresent() ||
-        scope.viewer.source !== scope.source || scope.originalGeneration !== scope.generation ||
-        (scope.viewer.source?.selectedFileIndex ?? null) !== scope.selectedFileIndex) return false;
-    return this.#frameGenerationOf(scope.viewer) === scope.generation;
+    return Boolean(scope) && this.viewerTokenOf(scope.consumerId) === scope.viewer && scope.viewer.isPresent() &&
+      scope.viewer.source === scope.source &&
+      (scope.viewer.source?.selectedFileIndex ?? null) === scope.selectedFileIndex &&
+      (scope.viewer.seek?.id ?? null) === scope.seekId;
   }
 
   frameForecastFor(scope, { sourceKey, fileIndex, phase, reason }) {
@@ -397,14 +406,14 @@ export class ViewerRequests {
     // contribution's change, not one transition for every row or request.
     if (selected) {
       const previous = this.#frameSaid.get(scope.viewer);
-      const signature = JSON.stringify([forecast.action, sourceKey, fileIndex, forecast.generation,
+      const signature = JSON.stringify([forecast.action, sourceKey, fileIndex, forecast.seekId,
         phase, forecast.state, forecast.reason]);
       const sameAttempt = previous?.id === scope.action.id && previous.revision === scope.action.revision &&
-        previous.generation === scope.generation;
+        previous.seekId === scope.seekId;
       if (!sameAttempt || scope.requestRevision >= previous.requestRevision) {
         if (previous?.signature !== signature) logger.info(`[frame-forecast] consumer=${JSON.stringify(scope.consumerId)} ${JSON.stringify(forecast)}`);
         this.#frameSaid.set(scope.viewer, { signature, id: scope.action.id, revision: scope.action.revision,
-          generation: scope.generation, requestRevision: scope.requestRevision });
+          seekId: scope.seekId, requestRevision: scope.requestRevision });
       }
     }
     return forecast;
@@ -439,16 +448,17 @@ export class ViewerRequests {
     this.#host.outputForecastGeometry.forget(output);
   }
 
-  /** Record the facts known while listing a source, without producing an ETA. */
-  noteWaitFileSnapshot({ consumerId, generation, sourceKey, fileIndex, fileName, fileLength, linkMbps, linkSampleAgeMs,
-    viewerToken }) {
-    if (!consumerId || !Number.isSafeInteger(generation) || typeof sourceKey !== "string" ||
-        !Number.isSafeInteger(fileIndex) || fileIndex < 0) return;
-    const waitId = `${sourceKey}:${fileIndex}:${generation}`;
+  /**
+   * Record the facts known while listing a source, without producing an ETA. The page lists files before and after it
+   * chooses one, so the request names no seek: the facts are of the viewer's adopted seek when it is in that file, and
+   * otherwise wait for their first seek there.
+   */
+  noteWaitFileSnapshot({ consumerId, sourceKey, fileIndex, fileName, fileLength, viewerToken }) {
+    if (!consumerId || typeof sourceKey !== "string" || !Number.isSafeInteger(fileIndex) || fileIndex < 0) return;
     const viewer = this.#currentViewerToken(consumerId, viewerToken);
     if (!viewer) return;
     const extension = typeof fileName === "string" ? fileName.split(".").at(-1)?.toLowerCase() ?? "" : "";
-    const link = linkMeasurementOf(this.#host.viewers.get(consumerId), linkMbps, linkSampleAgeMs);
+    const link = linkMeasurementOf(viewer);
     const features = {
       extension,
       fileLength,
@@ -460,9 +470,7 @@ export class ViewerRequests {
       headerRemaining: null,
       peers: null
     };
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId,
-      features, opening: true });
-    this.#host.viewerPlaybackState.pruneWaits();
+    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features);
   }
 
   /**
@@ -470,17 +478,16 @@ export class ViewerRequests {
    * partial inputs do not determine the first presented frame, so this method
    * does not produce a wait estimate.
    *
-   * @param {{ consumerId: string, generation: number, sourceKey: string, fileIndex: number | null, fileName?: string, fileLength?: number | null, stats?: object }} params
+   * @param {{ consumerId: string, sourceKey: string, fileIndex: number | null, fileName?: string, fileLength?: number | null, stats?: object }} params
    * @returns {object | null}
    */
-  noteWaitSourceSnapshot({ consumerId, generation, sourceKey, fileIndex, fileName = "", fileLength = null,
-    stats = {}, linkMbps, linkSampleAgeMs, processing = {}, viewerToken }) {
-    if (!consumerId || !Number.isSafeInteger(generation) || typeof sourceKey !== "string") return;
-    const waitId = `${sourceKey}:${fileIndex ?? "all"}:${generation}`;
+  noteWaitSourceSnapshot({ consumerId, sourceKey, fileIndex, fileName = "", fileLength = null,
+    stats = {}, processing = {}, viewerToken }) {
+    if (!consumerId || typeof sourceKey !== "string") return;
     const viewer = this.#currentViewerToken(consumerId, viewerToken);
     if (!viewer) return;
     const extension = typeof fileName === "string" ? fileName.split(".").at(-1)?.toLowerCase() ?? "" : "";
-    const link = linkMeasurementOf(this.#host.viewers.get(consumerId), linkMbps, linkSampleAgeMs);
+    const link = linkMeasurementOf(viewer);
     const features = {
       extension,
       fileLength: Number.isFinite(stats?.fileLength) && stats.fileLength > 0
@@ -499,25 +506,32 @@ export class ViewerRequests {
       videoSpeedX: processing.videoSpeedX ?? null,
       audioSpeedX: processing.audioSpeedX ?? null
     };
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey, fileIndex, waitId,
+    this.#recordWait(viewer, consumerId, { sourceKey, fileIndex }, features);
+  }
+
+  /** What is known of a wait in this file, under the viewer's adopted seek there or, before one, under none. */
+  #recordWait(viewer, consumerId, { sourceKey, fileIndex }, features) {
+    const seekId = seekIdIn(viewer, { sourceKey, fileIndex });
+    const waitId = actionIdOf({ sourceKey, fileIndex }, seekId) ?? `${sourceKey}:${fileIndex ?? "all"}`;
+    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, seekId, sourceKey, fileIndex, waitId,
       features, opening: true });
     this.#host.viewerPlaybackState.pruneWaits();
   }
 
   /**
-   * Learn from the browser's presented-frame measurement for the current
-   * viewing. The saved source and link readings are the ones available at
+   * Learn from the browser's presented-frame measurement for a seek
+   * of theirs. The saved source and link readings are the ones available at
    * selection time, before the full track plan existed.
    *
-   * @param {{ consumerId: string, generation: number, waitId: string, wait: number, elapsedMs: number,
+   * @param {{ consumerId: string, seekId: string, waitId: string, wait: number, elapsedMs: number,
    *   stages?: { totalMs: number, transportMs: number, planMs: number, prepareMs: number,
    *     prebufferMs: number, presentationMs: number } | null }} params
    * @returns {void}
    */
-  noteFirstFrameObservation({ consumerId, generation, waitId, wait, elapsedMs, stages = null }) {
+  noteFirstFrameObservation({ consumerId, seekId, waitId, wait, elapsedMs, stages = null }) {
     const viewer = this.#host.viewers.get(consumerId);
     if (!viewer) return;
-    this.#host.viewerPlaybackState.noteFirstFrame({ viewer, generation, waitId, wait, elapsedMs, stages,
+    this.#host.viewerPlaybackState.noteFirstFrame({ viewer, seekId, waitId, wait, elapsedMs, stages,
       record: observation => this.#host.noteFirstFrame?.({ ...observation, stages }) });
   }
 
@@ -558,11 +572,15 @@ export class ViewerRequests {
    * Which output answers is the encoding component's decision
    * (`encode/OutputOpening.js`), made without knowing who asked. What is this
    * operation's is the requester: they are registered on the output with the
-   * sound they chose and placed where their request says they are, and the
-   * answer waits for the output to be ready to play.
+   * sound they chose, where their own record says they are.
+   *
+   * A START PLACES NOBODY. The place is the viewer's adopted seek or the report
+   * after it, read when this begins, to open the output for it, and again when
+   * the output is taken for them: a seek adopted meanwhile is so followed.
    *
    * Throws with `error.code === "TRANSCODE_DISABLED"` when transcoding is
-   * disabled on this proxy instance.
+   * disabled on this proxy instance, and with `REQUEST_OBSOLETE` when the viewer
+   * has no adopted seek in the file, before any output is opened.
    *
    * @param {object} request - What `OutputOpening.open` takes, plus the viewer.
    * @param {string} [request.consumerId] - Who asks. Empty for an output a
@@ -570,36 +588,37 @@ export class ViewerRequests {
    *   places nobody on it.
    * @returns {Promise<import("../encode/output/EncodedOutput.js").EncodedOutput>}
    */
-  async createOrGetSession({ consumerId = "", generation = Number.NaN, ...request }) {
+  async createOrGetSession({ consumerId = "", ...request }) {
     request.signal?.throwIfAborted();
-    const requestStartedAt = Date.now();
-    // What this viewer's link last measured, where the request does not say:
-    // a viewer who comes back to open another film has a link this proxy has
-    // already measured, and the output they are given is judged by it.
     let known = consumerId ? this.#host.viewers.get(consumerId) : null;
+    const requireSeek = () => {
+      if (consumerId && !(known && seekIdIn(known, request))) throw obsoleteStart();
+    };
+    requireSeek();
     const requireViewing = () => {
       request.signal?.throwIfAborted();
       if (known && this.#host.viewers.get(consumerId) !== known) {
         throw new DOMException("The viewer left while the output was opening.", "AbortError");
       }
     };
-    const viewerLinkMbps = request.viewerLinkMbps ?? known?.linkReading()?.linkMbps ?? null;
-    const startPositionSeconds = request.startPositionSeconds ?? 0;
+    // The output is judged by what this viewer's link last measured. One that a picture opens on its own behalf is for
+    // no viewer here, and says whose link it is judged by.
+    const viewerLinkMbps = (known ? known.linkReading()?.linkMbps : request.viewerLinkMbps) ?? null;
+    const startPositionSeconds = consumerId ? known.positionSeconds() ?? 0 : request.startPositionSeconds ?? 0;
     // Whether they were already on the output this request lands on, read at
     // the moment they are put on it.
     let alreadyOn = false;
-    let placedHere = false;
     let admitted = false;
     // THE PLACE ON THIS MACHINE, AND THE VIEWER IN IT, in one synchronous call
     // the opening makes the moment it has the output (roadmap item 97, step 14).
     // Asked and placed together, so the next viewer to open anything is asked
     // with this one counted: two openings cannot both be told there is room
-    // for one. Placed now for the second reason it always was — a viewer who
-    // has not been placed states no want, and an output all of whose viewers
-    // state nothing has every encoder on it stopped.
+    // for one. On the output now for the second reason it always was: an output
+    // nobody is on has every encoder on it stopped.
     const claim = consumerId
       ? (candidate) => {
           requireViewing();
+          requireSeek();
           alreadyOn = this.#host.viewers.forOutput(candidate).has(consumerId);
           const answer = alreadyOn
             ? { admitted: true, reason: "already watching it", speedX: null }
@@ -607,14 +626,14 @@ export class ViewerRequests {
           if (answer.admitted) {
             admitted = true;
             known = this.#host.viewers.of(candidate, consumerId);
-            placedHere = this.placeViewerOn(candidate, consumerId, startPositionSeconds) === true;
-            this.#joinViewing(known, candidate, generation, !alreadyOn);
+            if (!alreadyOn) this.#sayPlaced(known, candidate);
           }
           return answer;
         }
       : null;
     const { output, existed, audio, verdict } = await this.#host.opening.open({
       ...request,
+      startPositionSeconds,
       viewerLinkMbps,
       claim
     });
@@ -628,34 +647,14 @@ export class ViewerRequests {
       const viewer = this.#host.viewers.of(output, consumerId);
       this.#host.chooseAudioTrack(output, consumerId, audio);
       if (admitted) {
-        this.#openSoundtrackWith(output, consumerId, startPositionSeconds);
+        this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
       }
-      // The picture as their page sees it, which bounds the height made for
-      // them from here on (roadmap item 98).
-      viewer.noteVisiblePicture(request.visiblePicture);
-      if (!alreadyOn) {
-        const measuredAge = Number(request.linkSampleAgeMs);
-        viewer.report({
-          linkMbps: viewerLinkMbps,
-          linkSampleMbps: request.linkSampleMbps,
-          linkSampleAt: request.linkSampleAt,
-          linkSampleAgeMs: Number.isFinite(measuredAge) && measuredAge >= 0
-            ? measuredAge + Date.now() - requestStartedAt
-            : null,
-          bufferedAheadSec: request.bufferedAheadSec,
-          bufferLimitSeconds: request.bufferLimitSeconds,
-          ...(placedHere ? { positionSeconds: startPositionSeconds } : {}),
-          waiting: true,
-          playing: false,
-          visiblePicture: request.visiblePicture
-        });
-      }
+      // The picture as their page sees it bounds the height made for them (roadmap
+      // item 98). A size their page has stated in its store is the newer one.
+      if (!viewer.visiblePicture) viewer.noteVisiblePicture(request.visiblePicture);
       // On what their output was judged. Recorded where the output is opened
       // for them; a step opened on their behalf is recorded by `Renditions`.
       this.#host.noteServingVerdict(consumerId, verdict ? { ...verdict, outputKey: output.outputKey } : null);
-      // WHERE they are was stated when they were put on it, by `claim` above:
-      // a viewer joining an output already playing at 40:00 may be opening the
-      // film from a link that carries 05:00.
       // Reuse said nothing at all once, so an output serving two viewers looked
       // exactly like one serving a single viewer — and the whole question its
       // key exists to answer is which of the two happened.
@@ -681,26 +680,10 @@ export class ViewerRequests {
     return output;
   }
 
-  /**
-   * The viewer a start admits is in the viewing the page stated: a proxy that did not hear the page's seeks (before
-   * the first session, after a restart, on another proxy of the pool, or a `/seek` that did not arrive) would otherwise
-   * hold an older generation and refuse every progress request of the page as superseded (torrent-tv/meta#247,
-   * item 10). Taken whether the start puts the viewer on the output or finds it already there. Monotonic, and no seek
-   * answer. Said on a placement or a raise; a start that does neither says nothing.
-   *
-   * @param {{ id: string, assignments: import("../viewer/Assignments.js").Assignments }} viewer
-   * @param {{ id: string }} output
-   * @param {number} generation - What the start stated.
-   * @param {boolean} placed - Whether the start put the viewer on the output (it was not on it).
-   */
-  #joinViewing(viewer, output, generation, placed) {
-    // An output opened on the viewer's behalf (a quality step, a soundtrack) states no generation.
-    if (!Number.isSafeInteger(generation)) return;
-    const held = viewer.assignments.generation;
-    const now = viewer.assignments.joinedIn(generation);
-    if (!placed && now === held) return;
+  /** A start has put the viewer on the output, where their own record says they are. */
+  #sayPlaced(viewer, output) {
     const consumer = JSON.stringify(viewer.id).slice(1, -1);
-    logger.info(`viewer ${consumer} placed on ${output.id} in generation ${generation} (held ${held})`);
+    logger.info(`viewer ${consumer} placed on ${output.id} at ${secondsText(viewer.positionSeconds() ?? 0)}s`);
   }
 
   /**
@@ -753,101 +736,55 @@ export class ViewerRequests {
   }
 
   /**
-   * The viewer seeked. Called from POST /api/transcode-sessions/:id/seek with
-   * the position the browser read off its own player once the scrub ended.
+   * The viewer's page has seeked, as its store says it: the viewer is on that file, at the place of the seek or, when
+   * the report beside it names the seek, where that report says the picture has got to since.
    *
-   * This is the ONLY thing that repositions the encoder. It replaces inferring
-   * the target from segment requests, which cannot work: a single seek leaves
-   * ~25 concurrent requests outstanding across a wide span (measured), so no
-   * rule over them can recover which one the viewer meant.
+   * A SEEK DOES ONE THING: it puts the viewer where they now are. What follows from the move happens by itself: the
+   * priority map is built from where the viewers are, and the orchestrators read the map. No held request is ended or
+   * woken: the page cancels its own.
    *
-   * The existing settle/cooldown/first-segment guards still apply — they
-   * protect against restarting too eagerly, which is orthogonal to knowing
-   * WHERE to restart.
+   * The source need not be registered yet, and the viewer need not have an output. Synchronous, so nothing of the page
+   * is read between the move and the answer. It throws only before the viewer has the new seek.
    *
-   * @param {string} sessionId
-   * @param {number} positionSeconds - Absolute position on the source timeline.
-   * @param {string} [consumerId] - Who moved.
-   * @param {number} [generation] - Which viewing their requests now belong to,
-   *   as the page states it. Not a number this side counts: see below.
-   * @returns {boolean} False when the session is unknown or disposed.
+   * @param {string} viewerId
+   * @param {object} change - Facts of the viewer's store, checked against the contract where they came in.
+   * @param {{ sourceKey: string, fileIndex: number }} change.file
+   * @param {{ id: string, positionSeconds: number }} change.seek
+   * @param {boolean} [change.paused] - Undefined when the page has not said it.
+   * @param {{ seekId: string, positionSeconds: number }} [change.report]
+   * @param {number} [arrivedAt] - When the message that brought the seek arrived, wall clock ms.
+   * @returns {{ adopted: true }}
    */
-  requestSeek(sessionId, positionSeconds, consumerId = "", generation = Number.NaN) {
-    const named = this.#host.outputs.get(sessionId);
-    if (!named || !consumerId) {
-      return false;
-    }
-    // A SEEK DOES ONE THING: it puts the viewer where they now are.
-    //
-    // It used to do eleven, and wrote that position into five places: two
-    // fields on this session, two more on the soundtrack's, and the viewer. It
-    // also asked whether the jump would drag another viewer back, started an
-    // encoder itself, cancelled outstanding requests, backed off a segment to
-    // the preceding keyframe, and set a timer to restart ffmpeg. So it was a
-    // third authority over the encoders beside the plan and the start path, and
-    // not one of its branches ever asked what had already been made — a viewer
-    // jumping into a stretch that was finished and on disk got a fresh encoder
-    // for it.
-    //
-    // What follows from the move happens by itself: the priority map is built
-    // from where the viewers are, and both orchestrators read the map.
-    // A seek that names nobody moves nobody: the route refuses it before it
-    // gets here.
-    const viewer = this.#host.viewers.join(named, consumerId);
-    if (!viewer) return false;
-    viewer.moveTo(positionSeconds);
-    // WHICH VIEWING THEIR REQUESTS NOW BELONG TO, as the page states it.
-    //
-    // Not counted here: the page raises its own number before it sends this,
-    // and stamps every request with it, so counting a second one on this side
-    // would make two owners of one fact — and they would disagree exactly when
-    // a request and a seek cross, which is the case the number exists for. A
-    // page that states nothing leaves the generation where it is, which is the
-    // behaviour every transport without a loader of ours has.
-    //
-    // The generation being left is not dropped: a request already in flight is
-    // still answered by the output it was made against — see the two deadlines
-    // in `Assignments.js`.
-    //
-    // Its time is when this seek was answered: the release of a stream the page
-    // stopped for it (torrent-tv/meta#239).
-    viewer.assignments.statedGeneration(generation);
-    this.#beginSeekWait(named, consumerId, generation);
-    this.#host.outputs.touch(named);
-    // EVERY REQUEST THIS VIEWER HAS OUTSTANDING WAS MADE FOR WHERE THEY WERE,
-    // and hls.js keeps one fragment load outstanding per track: a request held
-    // for a segment behind them blocks the one they need now. Measured
-    // 2026-08-04: 57 s of a 58 s backward seek was that wait, and the segment
-    // they wanted was served in 15 ms once it was asked for.
-    //
-    // WAKING IS NOT CANCELLING. It moves the epoch, and each held request then
-    // asks whether it is still wanted — for the viewer who made it, at that
-    // viewer's own position. So a request of somebody else's on an output
-    // shared with them is kept, and so is this viewer's own request for the
-    // segment they have just landed on, which races this notification.
-    //
-    // EVERY OUTPUT THEY WATCH, not the one the browser addressed: their picture,
-    // the quality step on their screen and their soundtrack are three outputs
-    // with three sets of held requests, and a seek leaves all three behind.
-    for (const outputId of viewer.outputs) {
-      const watched = this.#host.outputs.get(outputId);
-      if (watched) {
-        this.#host.invalidateWaits(watched);
-      }
-    }
+  adoptSeek(viewerId, { file, seek, paused, report }, arrivedAt = Date.now()) {
+    const { outputs, viewerPlaybackState, viewers } = this.#host;
+    const { sourceKey, fileIndex } = file;
+    const isReported = report?.seekId === seek.id;
+    const positionSeconds = isReported ? report.positionSeconds : seek.positionSeconds;
+    // The pause is of the time before the first report of this seek, which says the phase itself. A page that has not
+    // said it leaves the phase as it is: a viewer new here waits.
+    const phase = isReported || paused === undefined ? {} : { wantsToPlay: !paused };
+    viewers.present(viewerId);
+    const viewer = viewers.selectsFile(viewerId, sourceKey, fileIndex, Date.now(), { positionSeconds, ...phase });
+    viewer.seek = { id: seek.id, answeredAt: Date.now() };
+    this.#host.onSeekAdopted?.();
+    viewer.assignments.forgetGiven();
+    const watched = [...viewer.outputs].map(id => outputs.get(id)).filter(Boolean);
+    for (const output of watched) outputs.touch(output);
+    const waitId = actionIdOf(file, seek.id);
+    const isWaitKnown = viewerPlaybackState.takeOverWait(viewer, { sourceKey, fileIndex, seekId: seek.id, waitId });
+    const shown = watched.find(output => output.file?.sourceKey === sourceKey && output.file.fileIndex === fileIndex);
+    if (shown && !isWaitKnown) this.#beginSeekWait(shown.file, viewer, seek.id, waitId);
     this.#host.planEncodersSoon();
-    return true;
+    logger.info(`[viewing] seek adopted id=${seek.id} position=${secondsText(positionSeconds)} ` +
+      `from=${isReported ? "report" : "seek"} viewer=${JSON.stringify(viewerId).slice(1, -1)} ` +
+      `outputs=${viewer.outputs.size} ms=${Math.max(0, Math.round(Date.now() - arrivedAt))}`);
+    return { adopted: true };
   }
 
-  #beginSeekWait(output, consumerId, generation) {
-    const file = output?.file;
-    if (!Number.isSafeInteger(generation) || !file || typeof file.sourceKey !== "string" ||
-        !Number.isSafeInteger(file.fileIndex) || file.fileIndex < 0) return;
-    const waitId = `${file.sourceKey}:${file.fileIndex}:${generation}`;
+  /** The wait for the first frame after a seek of a viewer who has an output of the file, with what is known now. */
+  #beginSeekWait(file, viewer, seekId, waitId) {
     const fileName = file.relativePath ?? file.name ?? "";
     const extension = typeof fileName === "string" ? fileName.split(".").at(-1)?.toLowerCase() ?? "" : "";
-    const viewer = this.#host.viewers.get(consumerId);
-    if (!viewer) return;
     const link = linkMeasurementOf(viewer);
     const features = {
       extension,
@@ -864,28 +801,11 @@ export class ViewerRequests {
       videoSpeedX: null,
       audioSpeedX: null
     };
-    // A seek is a new observation group even when a caller repeats the same
-    // generation; its source facts must not join observations from the prior wait.
+    // A seek is a new observation group even when the page has used its id
+    // before; its source facts must not join observations from the prior wait.
     this.#host.viewerPlaybackState.deleteWait(viewer, waitId);
-    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId, generation, sourceKey: file.sourceKey,
+    this.#host.viewerPlaybackState.recordWaitSnapshot({ viewer, consumerId: viewer.id, seekId, sourceKey: file.sourceKey,
       fileIndex: file.fileIndex, waitId, features });
-  }
-
-  /**
-   * Whether this viewer still takes a request made in the generation it states.
-   *
-   * ASKED BEFORE ANYTHING THE REQUEST WOULD CAUSE. Resolving a step or a
-   * soundtrack can create an output and registers the viewer on it; a request
-   * made for a viewing the viewer has already left would do both and only then
-   * be refused. So every route asks this first.
-   *
-   * @param {string} consumerId
-   * @param {number} statedGeneration - What the request carried; NaN when
-   *   nothing, which is always taken.
-   * @returns {boolean}
-   */
-  acceptsRequest(consumerId, statedGeneration) {
-    return this.#host.acceptsGeneration(consumerId, statedGeneration);
   }
 
   /**
@@ -897,16 +817,15 @@ export class ViewerRequests {
    * step route answers with the picture itself, so the two addresses of one
    * height lead to one output and one record. An init is recorded as segment
    * −1. A soundtrack is not a height and records nothing: its repeat is not
-   * kept, while the check of the generation and the hold of a response still
-   * apply to it.
+   * kept, while the hold of a response still applies to it.
    *
    * @param {string} sessionId
    * @param {string} consumerId
-   * @param {number} statedGeneration
    * @param {string} fileName
+   * @param {string} [requestId] - The request's id on the data channel; empty for one that came without it.
    * @returns {void}
    */
-  noteAnsweredDirectly(sessionId, consumerId, statedGeneration, fileName) {
+  noteAnsweredDirectly(sessionId, consumerId, fileName, requestId = "") {
     const output = isOutputName(sessionId) ? this.#host.outputs.get(sessionId) : null;
     if (!output || !consumerId || !output.spec?.video) {
       return;
@@ -916,14 +835,13 @@ export class ViewerRequests {
       return;
     }
     const height = this.#host.outputs.variantHeightOf(output);
-    const generation = this.#host.generationOfRequest(consumerId, statedGeneration);
-    this.#host.noteGivenOutput(consumerId, generation, pictureKeyOf(output.spec), height, segmentIndex, output.outputKey ?? "");
+    this.#host.noteGivenOutput(consumerId, pictureKeyOf(output.spec), height, segmentIndex, output.outputKey ?? "", requestId);
   }
 
   /**
    * A response from this output to this viewer has begun: the output is held
-   * until the function returned is called, whatever happens to the generation
-   * meanwhile. Safe to call more than once.
+   * until the function returned is called, whatever seek comes meanwhile.
+   * Safe to call more than once.
    *
    * @param {string} sessionId
    * @param {string} consumerId
@@ -949,14 +867,12 @@ export class ViewerRequests {
   /**
    * Where the viewer of this session is, in seconds.
    *
-   * Exists so a refusal can name it. A log line that says only "superseded"
-   * cannot be read afterwards: it does not say what was refused or against what
-   * position, which is exactly what the 2026-08-18 investigation lacked.
+   * Exists so a refusal can name it. A line without the position cannot be
+   * read afterwards: it does not say against what the request was refused,
+   * which is exactly what the 2026-08-18 investigation lacked.
    *
-   * Named per viewer, because that is what the refusal is about: a request is
-   * refused for being behind where THAT viewer is, and a line naming the
-   * furthest viewer of a shared session would explain a refusal by somebody
-   * else's position.
+   * Named per viewer: a line naming the furthest viewer of a shared session
+   * would explain a refusal by somebody else's position.
    *
    * @param {string} sessionId
    * @param {string} [consumerId]
@@ -971,41 +887,16 @@ export class ViewerRequests {
   }
 
   /**
-   * A progress request is answered as superseded: its stated generation is not the one held for its consumer. Said
-   * once for each change of the pair (stated, held) of a consumer on the output, not once per request: a page polls
-   * every few hundred milliseconds, and AC-10 run 3 had 308 such answers and not one line naming a generation
-   * (torrent-tv/meta#247, item 10). Bounded: a held viewer's last pair is on its record and goes with it; for a consumer
-   * the proxy does not hold, each output keeps only the last (consumer, pair).
+   * How far the material in front of this viewer has got.
    *
-   * @param {{ id: string }} session - The output the progress is about.
-   * @param {string} consumerId
-   * @param {number} stated
-   * @returns {{ superseded: true }}
+   * The answer names the seek the viewer had when the request came: it was calculated for that place, and the page
+   * drops it when it has seeked since.
+   *
+   * @param {string} sessionId
+   * @param {string} [consumerId]
+   * @returns {Promise<object | null>}
    */
-  #refusedAsSuperseded(session, consumerId, stated) {
-    const viewer = consumerId ? this.#host.viewers.get(consumerId) : null;
-    const generation = viewer?.assignments?.generation;
-    const held = Number.isSafeInteger(generation) ? String(generation) : "none";
-    const pair = `${stated}/${held}`;
-    let says;
-    if (viewer) {
-      says = viewer.saysRefusal(`${session.id}/${pair}`);
-    } else {
-      // A consumer the proxy does not hold: `?consumer=` is the page's input, so the output keeps only the last one.
-      const last = this.#unheldRefusalSaid.get(session);
-      says = last?.consumerId !== consumerId || last.pair !== pair;
-      this.#unheldRefusalSaid.set(session, { consumerId, pair });
-    }
-    if (says) {
-      const consumer = JSON.stringify(String(consumerId)).slice(1, -1);
-      logger.info(
-        `progress refused ${session.id} consumer=${consumer}: superseded, stated generation=${stated} held=${held}`
-      );
-    }
-    return { superseded: true };
-  }
-
-  async getSessionProgress(sessionId, consumerId = "", statedGeneration = Number.NaN, frameQuery = null) {
+  async getSessionProgress(sessionId, consumerId = "", frameQuery = null) {
     if (!isOutputName(sessionId)) {
       return null;
     }
@@ -1021,35 +912,22 @@ export class ViewerRequests {
     const session = this.#host.activeOutputFor({ base: named, consumerId, outputs: this.#host.outputs });
     this.#host.outputs.touch(session);
     const viewer = consumerId ? this.#host.viewers.get(consumerId) : null;
-    const requestGeneration = consumerId && viewer?.assignments
-      ? this.#host.generationOfRequest(consumerId) : null;
-    const requestGenerationIsStated = Number.isSafeInteger(statedGeneration);
-    if (requestGenerationIsStated && requestGeneration !== statedGeneration) {
-      return this.#refusedAsSuperseded(session, consumerId, statedGeneration);
-    }
+    const seekId = viewer?.seek?.id ?? null;
     const frameScope = this.frameScopeOf(consumerId, frameQuery);
-    const requestGenerationIsCurrent = () => !Number.isSafeInteger(requestGeneration) ||
-      this.#host.generationOfRequest(consumerId) === requestGeneration;
     const stillOwnsProgress = () => this.#stillOwnsProgress(named, session, consumerId, viewer);
     // THE FORECAST IS READ ONLY WHILE THE VIEWER WAITS. One who plays, or has paused, is answered with the
     // cheap fields of this progress and no stream rate: nothing of theirs reads the forecast then, and what it
     // costs is the main thread's (torrent-tv/meta#539). A viewer the proxy does not hold has no phase.
-    const waits = !viewer || viewer.forecastNeeded?.(requestGeneration) !== false;
+    const waits = !viewer || viewer.forecastNeeded?.(seekId) !== false;
     // Observed output bitrate (Mbit/s) from recently completed segments. The
     // proxy uses it for the viewer-link budget and the readiness forecast.
     const outputMbps = waits ? await this.#host.quality.observedStreamMbps(session) : null;
-    if (!requestGenerationIsCurrent()) {
-      return requestGenerationIsStated ? this.#refusedAsSuperseded(session, consumerId, statedGeneration) : null;
-    }
     if (!stillOwnsProgress()) return null;
     const progress = this.#host.encodeRuns.progressOf(session);
     const playbackReadiness = waits
       ? await this.#forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress,
-        requestGeneration)
+        seekId)
       : viewerNotWaiting(this.#subtitleStateOf(session, viewer).term);
-    if (!requestGenerationIsCurrent()) {
-      return requestGenerationIsStated ? this.#refusedAsSuperseded(session, consumerId, statedGeneration) : null;
-    }
     if (!stillOwnsProgress()) return null;
     // A wait whose start stock does not fit the room is refused, not answered: the page moves the viewer to
     // another proxy. The proxy does not let the viewer go: the page may find no other proxy and keep waiting
@@ -1087,6 +965,7 @@ export class ViewerRequests {
       // The id the caller asked about, not the variant it was answered from —
       // the browser tracks its sessions by the id it was given.
       sessionId: named.id,
+      seekId,
       state: failed ? "failed" : pictureState,
       // The smallest buffer at which no interruption reaches the viewer, from
       // THIS file's own recent interruptions: one whole segment — the one being
@@ -1301,9 +1180,9 @@ export class ViewerRequests {
    * named: the address the page asks by, which a quality move leaves on the picture (`Renditions.js`, "THE ADDRESS
    * DOES NOT CHANGE").
    */
-  async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, generation) {
+  async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, seekId) {
     const state = this.#host.viewerPlaybackState;
-    const begun = state.beginForecast(viewer, session, generation);
+    const begun = state.beginForecast(viewer, session, seekId);
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
     if (begun.running) {
       if (begun.running.told === 1) {
@@ -1373,11 +1252,10 @@ export class ViewerRequests {
     const viewerReading = viewer?.linkReading() ?? null;
     // Read here with the rest the reports gave, so a report that arrives during the run is the next run's.
     const linkTransfers = viewer?.linkTransfers() ?? [];
-    const generation = consumerId && viewer?.assignments
-      ? this.#host.generationOfRequest(consumerId) : null;
-    const actionIsCurrent = () => !Number.isSafeInteger(generation) ||
-      this.#host.generationOfRequest(consumerId) === generation;
-    const actionId = actionIdOf(session.file, generation);
+    // The action is the seek the request came with; an id is compared for equality only.
+    const { seekId } = run;
+    const actionIsCurrent = () => seekId === null || this.#host.viewers.get(consumerId)?.seek?.id === seekId;
+    const actionId = actionIdOf(session.file, seekId);
     const measurement = viewer
       ? this.#host.viewerPlaybackState.rateState(viewer, session, this.#host.playbackReadiness, this.#host.lookaheadSeconds)
       : { link: new this.#host.playbackReadiness.RateTrend(this.#host.lookaheadSeconds), sources: new Map(), cuts: [] };
@@ -1393,10 +1271,10 @@ export class ViewerRequests {
       this.#host.viewerPlaybackState.addLinkReading(measurement, linkAt, viewerReading.linkSampleMbps,
         viewerReading.linkCapture);
     }
-    const rawBufferCapture = viewerReading?.bufferCapture ?? unknownCapture("browser", actionId, generation,
+    const rawBufferCapture = viewerReading?.bufferCapture ?? unknownCapture("browser", actionId, seekId,
       "browser-buffer-capture-unavailable");
     const bufferCaptureValid = rawBufferCapture.validity === "valid" && rawBufferCapture.actionId === address &&
-      rawBufferCapture.generation === generation;
+      rawBufferCapture.seekId === seekId;
     // The report this forecast reads is a cut of the page's history and the proxy's (torrent-tv/meta#263).
     if (bufferCaptureValid) {
       this.#host.viewerPlaybackState.noteReport(measurement, { clockEpoch: rawBufferCapture.clockEpoch,
@@ -1461,10 +1339,10 @@ export class ViewerRequests {
         if (output === session && fileIndex === session.file.fileIndex) primarySourceStats = stats;
         parts.statsMs += performance.now() - statsAt;
         parts.workerForecastMs += Number(stats?.forecastMs) || 0;
-        const sourceCapture = sourceCaptureOf(stats, actionId, generation);
+        const sourceCapture = sourceCaptureOf(stats, actionId, seekId);
         if (!sourceForecasts.has(output.file.sourceKey)) sourceForecasts.set(output.file.sourceKey, stats?.downloadForecast ?? { ranges: [] });
         const sharedForecast = sourceForecasts.get(output.file.sourceKey);
-        const capturedForecast = sourceCaptureOf({ sourceCapture: sharedForecast?.capture }, actionId, generation);
+        const capturedForecast = sourceCaptureOf({ sourceCapture: sharedForecast?.capture }, actionId, seekId);
         const forecastCapture = sharedForecast?.global === true && !Array.isArray(sharedForecast.ranges)
           ? { ...capturedForecast, validity: "unknown", unknownReason: "source-arrival-ranges-unavailable" }
           : capturedForecast;
@@ -1531,7 +1409,7 @@ export class ViewerRequests {
       if (!stillOwnsProgress() || !actionIsCurrent() || this.#host.outputs.get(output.id) !== output) return null;
       parts.qualityMs += performance.now() - qualityAt;
       const liveRuns = this.#host.encodeRuns.liveRunsOf?.(output) ?? [];
-      const encoderCapture = encoderCaptureOf(trackRate?.captures, liveRuns, actionId, generation);
+      const encoderCapture = encoderCaptureOf(trackRate?.captures, liveRuns, actionId, seekId);
       const encoderCaptureValid = encoderCapture.validity === "valid";
       const projectedRateCanSeedForecast = trackRate?.captures?.length > 0 &&
         trackRate.captures.every(capture => capture.provenance === "projected");
@@ -1547,13 +1425,11 @@ export class ViewerRequests {
         // (`browserAppends`): a muxed fragment appends to both buffers, so
         // this track's buffer alone does not hold all its appends.
         appendService: bufferCaptureValid && viewerReading?.appendSessionId === address && viewerReading?.appendService?.[trackName]
-          ? { ...viewerReading.appendService[trackName], epoch: viewerReading.appendEpoch,
-            epochStartedAt: viewerReading.appendEpochStartedAt, snapshotAt: viewerReading.appendSnapshotAt,
+          ? { ...viewerReading.appendService[trackName], epoch: viewerReading.appendEpoch, snapshotAt: viewerReading.appendSnapshotAt,
             receivedAt: viewerReading.appendServiceReceivedAt }
           : null,
         fragmentService: bufferCaptureValid && viewerReading?.appendSessionId === address && viewerReading?.fragmentService?.[trackName]
-          ? { ...viewerReading.fragmentService[trackName], epoch: viewerReading.appendEpoch,
-            epochStartedAt: viewerReading.appendEpochStartedAt, snapshotAt: viewerReading.appendSnapshotAt,
+          ? { ...viewerReading.fragmentService[trackName], epoch: viewerReading.appendEpoch, snapshotAt: viewerReading.appendSnapshotAt,
             receivedAt: viewerReading.appendServiceReceivedAt }
           : null,
         browserAppends: bufferCaptureValid && viewerReading?.appendSessionId === address &&
@@ -1624,7 +1500,7 @@ export class ViewerRequests {
       audioTrackIndex: output === session ? null : this.#host.renditions.soundtrackOf(session, consumerId).trackIndex,
       segmentFormat: output.segmentFormat
     }));
-    const seekAnsweredAt = viewer?.assignments?.seekAnsweredAt(generation) ?? null;
+    const seekAnsweredAt = seekId !== null && viewer?.seek?.id === seekId ? viewer.seek.answeredAt : null;
     const input = {
       now,
       positionSeconds,
@@ -1647,8 +1523,8 @@ export class ViewerRequests {
             : { available: false, reason: "no-report" }, demandOutputs),
         receivedAtAgeMs: Number.isFinite(viewerReading?.requestDemandReceivedAt)
           ? Math.max(0, now - viewerReading.requestDemandReceivedAt) : 0,
-        // How long ago this proxy answered the `/seek` of the viewer's current generation: the release of a stream
-        // the page stopped for it (torrent-tv/meta#239). Null when it answered none of this generation.
+        // How long ago this proxy answered the seek the request came with: the release of a stream the page stopped
+        // for it (torrent-tv/meta#239). Null without a seek.
         seekAnsweredAgeMs: seekAnsweredAt === null ? null : Math.max(0, now - seekAnsweredAt),
         // The size of the latest progress answer this proxy wrote to the viewer: an open progress request is that large.
         controlAnswerBytes: { progress: viewer?.progressAnswerBytes() ?? null },
@@ -1684,7 +1560,7 @@ export class ViewerRequests {
     }
     const served = kept?.answer ?? null;
     const predicted = served ?? this.#host.playbackReadiness.predict(input);
-    const openingWork = this.#openingWorkOf(session, viewer, generation, predicted, outputs, tracks);
+    const openingWork = this.#openingWorkOf(session, viewer, seekId, predicted, outputs, tracks);
     const startupWork = this.#host.playbackReadiness.forecastOpeningWork(openingWork);
     let predictMs = 0;
     if (served) {
@@ -1724,12 +1600,12 @@ export class ViewerRequests {
       forecast.snapshotClockEpoch = performance.timeOrigin;
       forecast.inputCaptures = {
         source: [...sourceMeasurements].map(([id, source]) => ({ id, capture: source.capture })),
-        link: { ...(viewerReading?.linkCapture ?? unknownCapture("browser", actionId, generation,
+        link: { ...(viewerReading?.linkCapture ?? unknownCapture("browser", actionId, seekId,
           "link-capture-unavailable")), rateReadings: measurement.link.captureSnapshot() },
         encoder: tracks.map(track => ({ id: track.id, capture: track.capture })),
         buffer: bufferCaptureValid || rawBufferCapture.validity === "unknown" ? rawBufferCapture : {
           ...rawBufferCapture, validity: "invalid",
-          unknownReason: rawBufferCapture.generation !== generation ? "seek-generation-replaced" :
+          unknownReason: rawBufferCapture.seekId !== seekId ? "seek-replaced" :
             rawBufferCapture.actionId !== address ? "viewer-session-replaced" : "viewer-output-cancelled"
         }
       };
@@ -1750,17 +1626,13 @@ export class ViewerRequests {
           outputCodec: output.spec.audio.transcode ? "aac" : null }] : [])
       ];
     });
-    if (actionId && this.#host.viewerPlaybackState.hasWait(viewer, actionId) && primarySourceStats) {
-      const linkMeasuredAt = Number(viewerReading?.linkMeasuredAt);
+    if (actionId && actionIsCurrent() && this.#host.viewerPlaybackState.hasWait(viewer, actionId) && primarySourceStats) {
       const videoOperation = forecast.operations.find(operation => operation.track === "video");
       const audioOperation = forecast.operations.find(operation => operation.track === "audio");
-      this.noteWaitSourceSnapshot({ consumerId, generation,
-        sourceKey: session.file.sourceKey, fileIndex: session.file.fileIndex,
+      this.noteWaitSourceSnapshot({ consumerId, sourceKey: session.file.sourceKey, fileIndex: session.file.fileIndex,
         fileName: session.file.relativePath ?? session.file.name ?? "",
         fileLength: primarySourceStats.fileLength, stats: primarySourceStats,
         viewerToken: viewer,
-        linkMbps: viewerReading?.linkMbps,
-        linkSampleAgeMs: Number.isFinite(linkMeasuredAt) ? Math.max(0, Date.now() - linkMeasuredAt) : undefined,
         processing: {
           videoOperation: videoOperation?.operation,
           audioOperation: audioOperation?.operation,
@@ -1959,9 +1831,9 @@ export class ViewerRequests {
   }
 
   /** Read live work for the first required pieces identified by the continuity calculation. */
-  #openingWorkOf(session, viewer, generation, predicted, outputs, tracks) {
+  #openingWorkOf(session, viewer, seekId, predicted, outputs, tracks) {
     if (predicted.ready || !predicted.openingRangeInputs?.length) return [];
-    const opening = this.#host.viewerPlaybackState.openingFor(viewer, session.file, generation);
+    const opening = this.#host.viewerPlaybackState.openingFor(viewer, session.file, seekId);
     if (!opening) return [];
     const { consumerId, waitId, openingId: actionId } = opening;
     const records = [];
@@ -1973,7 +1845,7 @@ export class ViewerRequests {
       const fileIndex = output ? sourceFileIndexesForOutput(output).find(index => `${sourceKey}:${index}` === sourceId) : undefined;
       const outputKey = output?.outputKey ?? null;
       const work = this.#host.startupWorkOf?.({
-        consumerId, generation, waitId, actionId, sourceKey, fileIndex: fileIndex ?? null,
+        consumerId, seekId, waitId, actionId, sourceKey, fileIndex: fileIndex ?? null,
         outputKey, segmentIndex, trackIndex, includeUnknown: true
       });
       const observed = work?.find(record => record.actionId === actionId);
@@ -2185,23 +2057,14 @@ export class ViewerRequests {
 }
 
 /**
- * Read the separately measured viewer-to-proxy link and retain the age of the
- * sample when an older page does not send it with its source request.
+ * What this viewer's link last measured, and how long ago.
  *
- * @param {object | null | undefined} viewer
- * @param {number | null | undefined} reportedMbps
- * @param {number | null | undefined} reportedAgeMs
+ * @param {object} viewer
  * @returns {{ mbps: number | null, ageMs: number | null }}
  */
-function linkMeasurementOf(viewer, reportedMbps, reportedAgeMs) {
-  const reading = viewer?.linkReading?.() ?? null;
-  const mbps = Number.isFinite(reportedMbps) && reportedMbps > 0
-    ? reportedMbps
-    : Number.isFinite(reading?.linkMbps) && reading.linkMbps > 0 ? reading.linkMbps : null;
-  const ageMs = Number.isFinite(reportedAgeMs) && reportedAgeMs >= 0
-    ? reportedAgeMs
-    : Number.isFinite(reading?.linkMeasuredAt) ? Math.max(0, Date.now() - reading.linkMeasuredAt) : null;
-  return { mbps, ageMs };
+function linkMeasurementOf(viewer) {
+  const { linkMbps = null, linkMeasuredAt = null } = viewer.linkReading() ?? {};
+  return { mbps: linkMbps, ageMs: linkMeasuredAt === null ? null : Math.max(0, Date.now() - linkMeasuredAt) };
 }
 
 /**

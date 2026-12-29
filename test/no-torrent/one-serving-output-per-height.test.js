@@ -251,18 +251,18 @@ test("a request for a file says whose it is, so the viewer's mode decides", asyn
   assert.equal(asked[0].servingMode, "auto", "the viewer is in AUTO and their request must say so");
 });
 
-test("a repeat in the same viewing is answered by what answered it, after two transitions", async () => {
-  // Roadmap item 97, step 9. The shared record of which output answers 720p
-  // moves on — another interchangeable 720p step now answers the file — and
-  // the viewer seeks twice. A request made in the FIRST viewing and repeated
-  // must still be answered by the output that answered it: its bytes for that
-  // segment are what the player already holds or half holds.
+test("a repeat between two seeks is answered by what answered it, and after a seek by the chosen output (AC 3.2)", async () => {
+  // Roadmap item 97, step 9. The choice for 720p moves on: another
+  // interchangeable 720p step now answers it. A repeated request must still be
+  // answered by the output that answered it: its bytes for that segment are
+  // what the player already holds or half holds. A seek empties the player,
+  // so what was given goes and the choice stays.
   const { renditions, outputs, file, viewers } = pictureWithSteps({
     hands: (source) => outputOf({ id: MADE_ID, file: source, height: 720 })
   });
 
-  const firstSegment = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 0);
-  const firstInit = await renditions.resolveVariantFile(BASE_ID, 720, "init.mp4", "viewer-a", 0);
+  const firstSegment = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a");
+  const firstInit = await renditions.resolveVariantFile(BASE_ID, 720, "init.mp4", "viewer-a");
   assert.equal(firstSegment.sessionId, MADE_ID, "the fixture must reach the made step");
   assert.equal(firstInit.sessionId, MADE_ID);
 
@@ -274,16 +274,32 @@ test("a repeat in the same viewing is answered by what answered it, after two tr
   chooseOutput(viewers, "viewer-a", 720, other.outputKey);
   assert.notEqual(other.outputKey, outputs.get(MADE_ID).outputKey, "the fixture needs two outputs, not one");
 
-  viewers.get("viewer-a").assignments.statedGeneration(1);
-  viewers.get("viewer-a").assignments.statedGeneration(2);
-
-  const repeatedSegment = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 0);
-  const repeatedInit = await renditions.resolveVariantFile(BASE_ID, 720, "init.mp4", "viewer-a", 0);
-  assert.equal(repeatedSegment.sessionId, MADE_ID, "a repeat of the first viewing's segment gets what answered it");
+  const repeatedSegment = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a");
+  const repeatedInit = await renditions.resolveVariantFile(BASE_ID, 720, "init.mp4", "viewer-a");
+  assert.equal(repeatedSegment.sessionId, MADE_ID, "a repeat of the segment gets what answered it");
   assert.equal(repeatedInit.sessionId, MADE_ID, "and so does its init, recorded as segment -1");
 
-  const fresh = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 2);
-  assert.equal(fresh.sessionId, FOREIGN_ID, "the same address in the new viewing is decided again");
+  viewers.get("viewer-a").assignments.forgetGiven();
+  const fresh = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a");
+  assert.equal(fresh.sessionId, FOREIGN_ID, "the same address after the seek goes to the chosen output");
+});
+
+test("a step's address answered twice stays given until both requests are cancelled (AC 3.2)", async () => {
+  const { renditions, base, viewers } = pictureWithSteps({
+    hands: (source) => outputOf({ id: MADE_ID, file: source, height: 720 })
+  });
+  const { assignments } = viewers.get("viewer-a");
+  const given = () => assignments.givenFor(pictureKeyOf(base.spec), 720, 5);
+  for (const requestId of ["r1", "r2"]) {
+    const answer = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", requestId);
+    assert.equal(answer.sessionId, MADE_ID);
+  }
+  const key = given();
+  assert.notEqual(key, "");
+  assignments.requestCancelled("r1");
+  assert.equal(given(), key, "the second request got the same output, and stands on the entry");
+  assignments.requestCancelled("r2");
+  assert.equal(given(), "");
 });
 
 // ---------------------------------------------------------------------------
@@ -361,7 +377,7 @@ test("nothing suiting the viewer is answered as unavailable, and is not recorded
   const details = { reason: "no limit of the size picked is admitted by this viewer's link", figures: { verdict: "does not fit" } };
   const { renditions, viewers } = pictureWithSteps({ unavailable: details });
 
-  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00000.mp4", "viewer-a", 0);
+  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00000.mp4", "viewer-a");
 
   assert.deepEqual(resolved, { sessionId: null, unavailable: details });
   assert.equal(chosenOutputOf(viewers, "viewer-a", 720), "", "an answer of nothing suits is not a choice");
@@ -369,9 +385,9 @@ test("nothing suiting the viewer is answered as unavailable, and is not recorded
 
 test("an address given by an output that has gone is served from its stored piece", async () => {
   const { renditions, viewers, base } = pictureWithSteps({ storedPieceReady: true });
-  noteGivenOutput(viewers, "viewer-a", 0, pictureKeyOf(base.spec), 720, 5, "gone-output-key");
+  noteGivenOutput(viewers, "viewer-a", pictureKeyOf(base.spec), 720, 5, "gone-output-key");
 
-  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 0);
+  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a");
 
   assert.deepEqual(resolved, { sessionId: null, recover: { key: "gone-output-key", likeId: BASE_ID } });
 });
@@ -380,9 +396,9 @@ test("an address given by an output that has gone is lost when nothing proven co
   const { renditions, viewers, base } = pictureWithSteps({
     hands: (source) => outputOf({ id: MADE_ID, file: source, height: 720 })
   });
-  noteGivenOutput(viewers, "viewer-a", 0, pictureKeyOf(base.spec), 720, 5, "gone-output-key");
+  noteGivenOutput(viewers, "viewer-a", pictureKeyOf(base.spec), 720, 5, "gone-output-key");
 
-  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 0);
+  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a");
 
   assert.equal(resolved.sessionId, null, "never a piece of another output under a header it may not match");
   assert.ok(resolved.lost, "the page is told, and starts a new viewing");
@@ -393,11 +409,29 @@ test("an address given by an output that has gone is served by one whose header 
     hands: (source) => outputOf({ id: MADE_ID, file: source, height: 720 }),
     headersCompatible: { compatible: true, differences: [] }
   });
-  noteGivenOutput(viewers, "viewer-a", 0, pictureKeyOf(base.spec), 720, 5, "gone-output-key");
+  noteGivenOutput(viewers, "viewer-a", pictureKeyOf(base.spec), 720, 5, "gone-output-key");
 
-  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", 0);
+  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", "r1");
 
   assert.equal(resolved.sessionId, MADE_ID);
+  const given = () => viewers.get("viewer-a").assignments.givenFor(pictureKeyOf(base.spec), 720, 5);
+  assert.notEqual(given(), "gone-output-key", "the address now stands for the output that answered");
+  assert.notEqual(given(), "");
+});
+
+test("a held request whose address a seek took away still waits on its output, and one whose address was moved does not (AC 3.2)", async () => {
+  const { renditions, viewers, base } = pictureWithSteps({ hands: (source) => outputOf({ id: MADE_ID, file: source, height: 720 }) });
+  const resolved = await renditions.resolveVariantFile(BASE_ID, 720, "segment-00005.mp4", "viewer-a", "r1");
+  assert.equal(resolved.sessionId, MADE_ID);
+  const { assignments } = viewers.get("viewer-a");
+  const stillGiven = () => renditions.stillGivenTo(BASE_ID, 720, "segment-00005.mp4", "viewer-a", MADE_ID);
+  assert.equal(stillGiven(), true);
+  const picture = pictureKeyOf(base.spec);
+  const given = assignments.givenFor(picture, 720, 5);
+  assignments.moveGiven(picture, 720, 5, given, "another-output-key");
+  assert.equal(stillGiven(), false);
+  assignments.forgetGiven();
+  assert.equal(stillGiven(), true);
 });
 
 test("the soundtrack a viewer's link carries is the one they chose, at that track's own rate", () => {

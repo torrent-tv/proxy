@@ -28,7 +28,7 @@ import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { heldFileBytes } from "./held-file-bytes.js";
 import { pieceSpanInFile, pieceStart, pieceEnd, bytesOfPiece } from "../demand/pieces.js";
-import { createSendStream } from "./channel.js";
+import { createSendStream, createSourceAddJobs } from "./channel.js";
 import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
 import { heldRangesOf, ownsItsMemory, readHeldBytes, readHeldRanges } from "./held-bytes.js";
@@ -112,6 +112,14 @@ function emitWaitTrace(sourceKey, process, phase, fields = {}) {
   parentPort.postMessage({ type: Event.WAIT_TRACE, version: 1, clock: "torrent-worker", sourceKey,
     process, phase, at: performance.now(), ...fields });
 }
+
+const sourceAddJobs = createSourceAddJobs({
+  pending: torrentsByKey,
+  emit: record => parentPort.postMessage({ type: Event.WAIT_TRACE, record }),
+  acquire: (sourceKey, params) => pool.getTorrent(params.sourceType, params.source, {
+    sourceKey, trace: params.trace === true, emitWaitTrace
+  })
+});
 
 /** In-flight reads, so a cancel can stop one mid-body. */
 const readsById = new Map();
@@ -338,6 +346,7 @@ async function runCommand(command, params, id) {
       if (params.trace === true) waitTraceSources.add(params.sourceKey);
       const retained = wholeSources.describe(params.sourceKey);
       if (retained) {
+        sourceAddJobs.cache(params.sourceKey, params.actualContexts);
         announceWholeFiles(params.sourceKey, retained);
         return retained;
       }
@@ -345,24 +354,9 @@ async function runCommand(command, params, id) {
       // is being added waits for it instead of being told it does not exist.
       // Reusing the same promise for a repeated add also collapses two callers
       // racing to open the same torrent into one.
-      let pending = torrentsByKey.get(params.sourceKey);
-      let addStartedAt = null;
-      if (!pending) {
-        addStartedAt = performance.now();
-        emitWaitTrace(params.sourceKey, "W1", "begin", { startedAt: addStartedAt, moment: "add-request" });
-        pending = pool.getTorrent(params.sourceType, params.source, {
-          sourceKey: params.sourceKey, trace: params.trace === true, emitWaitTrace
-        });
-        torrentsByKey.set(params.sourceKey, pending);
-        // A failed add must not be remembered, or every later attempt at this
-        // source replays the same failure. The handler also marks the rejection
-        // as observed, so it cannot surface as an unhandled one.
-        pending.catch(() => {
-          if (torrentsByKey.get(params.sourceKey) === pending) {
-            torrentsByKey.delete(params.sourceKey);
-          }
-        });
-      }
+      const addStartedAt = torrentsByKey.has(params.sourceKey) ? null : performance.now();
+      if (addStartedAt !== null) emitWaitTrace(params.sourceKey, "W1", "begin", { startedAt: addStartedAt, moment: "add-request" });
+      const pending = sourceAddJobs.add(params.sourceKey, params.actualContexts, params);
       // A torrent removed because it was downloaded whole is answered for by
       // what was written down when it went: a destroyed torrent keeps its object
       // and empties its `files`, so it would hand a viewer opening the film an
@@ -413,6 +407,14 @@ async function runCommand(command, params, id) {
           offset: file.offset
         }))
       };
+    }
+
+    case Command.TRACE_DEMAND: {
+      for (const context of params.contexts ?? []) {
+        if (params.detach) sourceAddJobs.detach(params.sourceKey, context);
+        else sourceAddJobs.attach(params.sourceKey, context);
+      }
+      return true;
     }
 
     case Command.LIST_FILES: {
@@ -712,6 +714,7 @@ async function runCommand(command, params, id) {
     }
 
     case Command.DESTROY_ALL: {
+      sourceAddJobs.close();
       torrentsByKey.clear();
       resolvedTorrents.clear();
       await pool.destroyAll();
@@ -1053,7 +1056,7 @@ function ensureArrivalsWired(sourceKey, torrent) {
   torrent.once("close", () => {
     if (resolvedTorrents.get(sourceKey) !== torrent) return;
     resolvedTorrents.delete(sourceKey);
-    torrentsByKey.delete(sourceKey);
+    sourceAddJobs.forget(sourceKey);
     if (wholeSources.isWhole(sourceKey)) {
       const retained = wholeSources.describe(sourceKey);
       announceWholeFiles(sourceKey, retained);

@@ -330,6 +330,41 @@ export class ViewerRequests {
     return consumerId ? this.#host.viewers.get(consumerId) : null;
   }
 
+  /** Observe the viewer/file/output that the existing route is allowed to use. */
+  traceOwnershipOf(context, request, sourceKey, registrationViewer = undefined) {
+    const statedConsumer = request.body?.consumerId ?? request.query?.consumerId ?? request.query?.consumer;
+    if (statedConsumer !== undefined && statedConsumer !== context.consumer) return null;
+    const viewer = this.viewerTokenOf(context.consumer);
+    const registration = request.method === "POST" && request.url.split("?")[0] === "/api/sources";
+    if (registration && (statedConsumer !== context.consumer || !registrationViewer || viewer !== registrationViewer)) return null;
+    if (!viewer?.isPresent()) return null;
+    const scalar = value => typeof value === "number" || typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+    const generation = scalar(context.generation);
+    const statedGeneration = request.body?.generation ?? request.query?.generation;
+    if (!Number.isSafeInteger(generation) || generation < 0 ||
+        statedGeneration !== undefined && scalar(statedGeneration) !== generation) return null;
+    // The page owns a new generation and its requests can overtake the seek
+    // adopting it. Use the same acceptance rule as existing outputs.
+    if (viewer.assignments?.accepts && !viewer.assignments.accepts(generation)) return null;
+    const outputId = request.params?.sessionId;
+    const output = outputId && this.#host.outputs.get(outputId);
+    const selected = viewer.source;
+    const selectedFile = selected?.selectedFileIndex ?? null;
+    if (sourceKey && selected?.sourceKey !== sourceKey) return null;
+    if (outputId && (!output || (selected?.sourceKey !== output.file.sourceKey &&
+        !this.#host.viewers.getForOutput(output, context.consumer)))) return null;
+    const file = output?.file?.fileIndex ?? selectedFile;
+    const statedFile = request.body?.fileIndex ?? request.params?.fileIndex ?? request.query?.fileIndex;
+    if (statedFile !== undefined && file !== null && scalar(statedFile) !== file) return null;
+    if (output && selectedFile !== null && file !== selectedFile) return null;
+    return { viewer, sourceKey: output?.file?.sourceKey ?? sourceKey ?? selected?.sourceKey,
+      fileIndex: file, outputId: output?.id ?? null };
+  }
+
+  ownsTraceContext(context, request, sourceKey, registrationViewer) {
+    return Boolean(this.traceOwnershipOf(context, request, sourceKey, registrationViewer));
+  }
+
   /** Capture the viewer and selection before any deferred read. */
   frameScopeOf(consumerId, query) {
     const request = frameRequestScope(query);

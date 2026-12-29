@@ -33,6 +33,8 @@ export class WorkerTorrentPool {
   #pending = new Map();
   #observed;
   #isWaitTraced;
+  #actualContexts;
+  #onActualCache;
 
   /**
    * @param {ConstructorParameters<typeof TorrentWorkerClient>[0] & {
@@ -43,10 +45,22 @@ export class WorkerTorrentPool {
   constructor(options = {}, client = null) {
     this.#observed = options.onObserved;
     this.#isWaitTraced = options.isWaitTraced ?? (() => false);
+    this.#actualContexts = options.actualContexts ?? (() => []);
+    this.#onActualCache = options.onActualCache;
     this.#client = client ?? new TorrentWorkerClient({ ...options, onSourceForgotten: event => {
       this.forget(event.sourceKey);
       options.onSourceForgotten?.(event);
     } });
+  }
+
+  #contextsOf(sourceKey) {
+    try { return this.#actualContexts(sourceKey) ?? []; } catch { return []; }
+  }
+
+  #observeDemand(sourceKey, contexts, detach = false) {
+    try {
+      this.#client.traceDemand?.(sourceKey, contexts, detach)?.catch(() => {});
+    } catch { /* Diagnostics cannot alter the acquisition. */ }
   }
 
   /**
@@ -62,13 +76,22 @@ export class WorkerTorrentPool {
     const observed = outcome => this.#observed?.({ sourceKey, startedAt, endedAt: performance.now(), outcome });
     const existing = this.#torrents.get(sourceKey);
     if (existing) {
+      const contexts = this.#contextsOf(sourceKey);
+      if (contexts.length) {
+        try { this.#onActualCache?.(sourceKey, contexts); } catch { /* Observation-only. */ }
+      }
       observed("cached");
       return existing;
     }
     const joined = this.#pending.get(sourceKey);
-    if (joined) return joined.finally(() => observed("joined"));
+    if (joined) {
+      const contexts = this.#contextsOf(sourceKey);
+      if (contexts.length) this.#observeDemand(sourceKey, contexts);
+      return joined.finally(() => observed("joined"));
+    }
+    const actualContexts = this.#contextsOf(sourceKey);
     const pending = this.#client.getTorrent({ sourceKey, sourceType, source,
-      trace: options.trace === true || this.#isWaitTraced(sourceKey) }).then(torrent => {
+      trace: options.trace === true || this.#isWaitTraced(sourceKey), ...(actualContexts.length ? { actualContexts } : {}) }).then(torrent => {
       if (this.#pending.get(sourceKey) !== pending) {
         const error = new Error("Source was forgotten while its metadata was being read.");
         error.code = "SOURCE_FORGOTTEN";
@@ -82,6 +105,10 @@ export class WorkerTorrentPool {
     });
     this.#pending.set(sourceKey, pending);
     return pending;
+  }
+
+  detachTrace(sourceKey, context) {
+    this.#observeDemand(sourceKey, [context], true);
   }
 
   forget(sourceKey) {

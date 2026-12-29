@@ -683,3 +683,50 @@ unknown or known) is said once at each edge, never for a state that continues:
 - [`ha-addon/docs/host-update.md`](https://github.com/torrent-tv/ha-addon/blob/main/docs/host-update.md) — updating the add-on on a host through `hassio_cli`, and which encoder it chose.
 - `docs/container-architecture.md` — what container/track classes log and where.
 - `routes/api/client-logs/post.js` and `server/routes/api/client-logs/post.js` — the two receivers; both sanitize the same way (control chars → space, `MAX_LINES`, `MAX_MSG_LEN`).
+
+### Actual first-frame action evidence (wait-trace version 2)
+
+The opt-in `[wait-trace]` JSON record format extends the existing version 1
+diagnostic. `contract/actual-trace.js` is shared with the browser; no playback
+decision reads these records. Every record has `version: 2`, `producer`
+(browser, proxy or worker), opaque producer `incarnation`, positive safe
+integer `sequence` and monotonic `at` (milliseconds in that producer).
+The sequence is local evidence identity, not an application state revision.
+A delayed terminal observation or owner-captured job start includes `observedAt` (the later same-clock
+receipt); the stream's chronological checks use that receipt when present.
+Forwarded worker records retain their original incarnation and sequence.
+
+| Event | Fields and owner |
+| --- | --- |
+| stream | Exactly one `phase=begin` at sequence 1; exactly one `end` includes `highWater`, its inclusive last sequence. No record before first opt-in observation. |
+| input | Browser `page` (equal to producer incarnation), opaque `input`, `kind` (open, playlist, seek, switch), `originAt` on browser clock, begin/end and terminal outcome. |
+| action | Browser `page` (equal to producer incarnation), `action`, frame `revision`, original `originAt` in ms, begin/revise/end, terminal outcome for end (success, failed, cancelled, superseded, timeout, no-frame). A terminal outcome closes its revision. Only a strictly higher revision with `kind: retry` can reopen the same action and original origin after failed, timeout or no-frame. Every prior outcome remains part of the evidence; success, cancelled and superseded are final for the action. An old or duplicate terminal is invalid. Optional `endedAt` is actual end. If confirmation arrives later, `at` is the captured end and `observedAt` is the later emitter capture; both are on the same clock. |
+| identity | Owning producer `page`, `action`, optional revision, a typed reference to input, source, file, output, wait, attempt, overlay, overlaySequence, consumer, generation, request, transport, frameScope, parent or child. Either named fields or `relation` and `value` identify a relation; input and parent/child references must resolve. References are opaque strings or nonnegative safe integers. Text handles use only letters, digits, underscores and hyphens: address and filename separators are not admitted. |
+| job | Owning process `job`, `resource`, `process` (audit process code), `phase` (demand, queue, eligible, start (begin alias), suspend, resume, end, cache); end has a terminal outcome. Optional blocker, predecessor, jobOwner, competing are identities, not free-form descriptions. |
+| dependency | Observing producer `jobOwner` incarnation, `job`, `page`, `action`, phase attach/detach/satisfy, optional revision, relation (demand/predecessor/envelope) and child. The job owner emits edges; every attachment is resolved. It neither starts nor cancels a job. |
+| cache | Observing proxy or worker `page`, `action`, `resource`, `cache`; a retained source result creates no new job. |
+| quantity | Job owner `job` (must resolve), `unit` from the finite vocabulary (bytes, pieces, segments, frames, items, requests, seconds, ms, packets, operations, count, samples, files), total/done/remaining, `activeMs`, `sampleStart`/ `sampleEnd` on owner's clock; `provenance` measured/derived/projected. Unavailable uses reason, inapplicable uses no invented values. |
+| clock | `page`, `action`, `revision`, `generation`, `request`, `epoch`, `owner`; receivedAt, captureStart, captureEnd, preparedAt are monotonic ms on capture owner; sentAt and receiptAt are monotonic ms on requesting owner. These determine ageMinMs and ageMaxMs. Request joins match all five scope keys. Age minimum/maximum in ms are same-clock interval arithmetic, or both are absent with an explicit reason. |
+| loss/discontinuity | Producer names a bounded reason and optional count or affected owner. Missing begin, end or intermediate sequence and conflicting duplicate observations make replay incomplete. |
+
+The browser's `x-ttv-actual-context` header carries exactly page, action,
+revision, consumer, generation and request. The proxy checks consumer ownership
+at the existing viewer boundary and transports only verified claims. No raw
+media URLs, names, arbitrary error strings or query values are fields of a
+version 2 record. A source or encoder resource is represented by an opaque
+handle. The worker receives validated context across its RPC boundary and
+records one W1 job per acquisition, independently of the number of requests
+joined to the pending promise. Joining after instrumentation was initially
+disabled reports lost initial evidence. Both main-thread and retained-worker
+cache hits are observations, not acquisitions. Encode jobs use their actual
+output's identity and the viewer owner's exact file/output membership; a
+failed or stopped job does not satisfy the dependency.
+
+The header is capped at 1024 bytes and identities at 128 characters; JSON is
+capped at 1900 bytes (below the browser log receiver's 2000-character cap).
+Invalid or oversized version 2 log lines are represented by loss instead of
+truncated JSON. Source subscriptions retain at most 64 sources, 64 demands per
+source, and 128 tracked jobs per source; subscriptions expire after 30 minutes.
+These bounds affect evidence only; overflow/expiry is reported as loss. The
+reader uses the recorded identities and owner-local sequence, never nearest
+timestamps. An unfinished or repeated stream endpoint, unresolved action/job/cache/quantity/request reference, or attachment without detach/satisfy cannot establish complete evidence. Loss/expiry detaches evidence, not the underlying operation. A worker resource alias stays stable until release; capacity refuses further aliases with explicit loss. A late-traced acquisition uses the original owner-captured start and reports missing earlier evidence.

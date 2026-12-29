@@ -48,6 +48,7 @@
 export const Command = {
   /** Add (or join) a torrent; resolves when metadata is ready. */
   ADD_SOURCE: "add-source",
+  TRACE_DEMAND: "trace-demand",
   /** File list and metadata for a source. */
   LIST_FILES: "list-files",
   /** Live download figures for the progress display. */

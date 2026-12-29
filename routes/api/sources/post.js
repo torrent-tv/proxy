@@ -45,7 +45,9 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
     logger.warn(`source refused: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
   }
-  associateWaitTrace?.(req, sourceKey);
   if (viewer && viewers.get(consumerId) === viewer) viewers.selectsSource(consumerId, sourceKey);
+  // Deliver the original viewer even after replacement: the observation
+  // owner explicitly refuses the stale association and records evidence loss.
+  associateWaitTrace?.(req, sourceKey, viewer);
   return reply.send({ sourceKey, playbackMapVersion: 1 });
 }

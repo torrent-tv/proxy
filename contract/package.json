@@ -16,14 +16,16 @@
     "./asyncapi.json": "./asyncapi.json",
     "./envelope.js": "./envelope.js",
     "./replica.js": "./replica.js",
-    "./validators.js": "./validators.js"
+    "./validators.js": "./validators.js",
+    "./actual-trace.js": "./actual-trace.js"
   },
   "files": [
     "LICENSE",
     "asyncapi.json",
     "envelope.js",
     "replica.js",
-    "validators.js"
+    "validators.js",
+    "actual-trace.js"
   ],
   "dependencies": {
     "tinybase": "10.1.0"

@@ -308,14 +308,14 @@ export class EncodeRuns {
     if (!run || run.firstWaitTraceInputAt !== undefined) return;
     const endedAt = performance.now();
     run.firstWaitTraceInputAt = endedAt;
-    const { sourceKey, process } = run.waitTraceInput ?? {};
+    const { sourceKey, process, outputId, output } = run.waitTraceInput ?? {};
     const startedAt = run.waitTraceInput?.startedAt;
-    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, fileIndex, bytes,
+    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, outputId, output, fileIndex, bytes, outcome: "success",
       startedAt, endedAt, durationMs: Number.isFinite(startedAt) ? endedAt - startedAt : null });
     const f2Process = process === "F1.a" ? "F2.a" : "F2.v";
     run.waitTraceInput.f2Process = f2Process;
     run.waitTraceInput.f2StartedAt = endedAt;
-    this.#host.observeWait?.(sourceKey, "process", { process: f2Process, phase: "begin", runToken,
+    this.#host.observeWait?.(sourceKey, "process", { process: f2Process, phase: "begin", runToken, outputId, output,
       fileIndex, bytes, startedAt: endedAt });
   }
 
@@ -1327,7 +1327,7 @@ export class EncodeRuns {
           const endedAt = performance.now();
           run.waitTraceInput.f2EndedAt = endedAt;
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-            phase: "end", runToken: inputToken, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
             endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
         }
         let bytes = null;
@@ -1421,11 +1421,17 @@ export class EncodeRuns {
       // codec and operation, measured apart from any run.
       audioOpenSeconds: () => (session.spec.carries === "audio-only" ? this.#host.audioOpenSecondsOf?.(session) ?? null : null),
       onEnded: (ended) => {
+        if (run.waitTraceInput?.startedAt !== undefined && run.firstWaitTraceInputAt === undefined) {
+          const endedAt = performance.now();
+          this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.process,
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
+            startedAt: run.waitTraceInput.startedAt, endedAt, outcome: ended.ending ?? "ended" });
+        }
         if (run.waitTraceInput?.f2StartedAt && !run.waitTraceInput.f2EndedAt) {
           const endedAt = performance.now();
           run.waitTraceInput.f2EndedAt = endedAt;
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-            phase: "end", runToken: inputToken, segment: safeIndex, startedAt: run.waitTraceInput.f2StartedAt,
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: safeIndex, startedAt: run.waitTraceInput.f2StartedAt,
             endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: ended.ending ?? "ended" });
         }
         this.#runsByInputToken.delete(inputToken);
@@ -1453,9 +1459,9 @@ export class EncodeRuns {
     run.scopeAtLastReading = runningAtStart ? [...runningAtStart, run.address] : null;
     const f1Process = session.spec.carries === "audio-only" ? "F1.a" : "F1.v";
     const f1StartedAt = performance.now();
-    run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt };
+    run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey };
     this.#host.observeWait?.(session.file.sourceKey, "process", { process: f1Process,
-      phase: "begin", runToken: inputToken, startedAt: f1StartedAt, output: session.outputKey,
+      phase: "begin", runToken: inputToken, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
       from: run.from, to: run.to });
     if (admittedInput.original) {
       run.originalInput = admittedInput;

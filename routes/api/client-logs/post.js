@@ -15,6 +15,8 @@
  * are the moments that matter most.
  */
 
+import { validateActualTrace } from "../../../contract/envelope.js";
+
 const MAX_LINES = 50;
 const MAX_MSG_LEN = 2000;
 const MAX_TAG_LEN = 40;
@@ -47,6 +49,26 @@ function sanitizeLine(value) {
     out += code < 0x20 || code === 0x7f ? " " : character;
   }
   return out;
+}
+
+/** A v2 record is kept whole; an invalid or oversized row is not echoed. */
+function traceMessage(value) {
+  const prefix = "[wait-trace] ";
+  const marker = "[wait-trace]";
+  if (typeof value !== "string" || !value.includes(marker)) return safeString(value, MAX_MSG_LEN);
+  // Do not let later control-character replacement turn a malformed marker
+  // into an apparent valid trace row (e.g. tab in place of its space).
+  if (!value.startsWith(prefix)) return "[wait-trace-loss] reason=invalid-record";
+  if (value.length > MAX_MSG_LEN) return "[wait-trace-loss] reason=size";
+  try {
+    const record = JSON.parse(value.slice(prefix.length));
+    if (record?.version === 1) return safeString(value, MAX_MSG_LEN);
+    return validateActualTrace(record) || record.producer !== "browser" ||
+      record.page !== undefined && record.page !== record.incarnation
+      ? "[wait-trace-loss] reason=invalid-record" : prefix + JSON.stringify(record);
+  } catch {
+    return "[wait-trace-loss] reason=invalid-json";
+  }
 }
 
 /**
@@ -82,7 +104,7 @@ export async function handleApiClientLogsPost(req, reply, { clientLogs, viewerRe
     const entry = row && typeof row === "object" ? row : {};
     const level = safeString(entry.level, 8) || "log";
     const at = sanitizeLine(safeString(entry.ts, 16));
-    const message = sanitizeLine(safeString(entry.msg, MAX_MSG_LEN));
+    const message = sanitizeLine(traceMessage(entry.msg));
     return `[${tag}${batch}] ${at} ${level}: ${message}`;
   });
 

@@ -23,6 +23,7 @@
     "bin/",
     "contract/LICENSE",
     "contract/asyncapi.json",
+    "contract/actual-trace.js",
     "contract/envelope.js",
     "contract/replica.js",
     "contract/validators.js",

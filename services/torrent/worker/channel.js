@@ -285,3 +285,5 @@ export function createSendStream({ port, requestId }) {
     }
   };
 }
+
+export { createSourceAddJobs } from "./source-add-jobs.js";

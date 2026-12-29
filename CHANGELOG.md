@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.30
+
+### Patch Changes
+
+- When a viewer's connection is lost, the proxy frees the memory of their unfinished requests at once.
+
 ## 2.111.29
 
 ### Patch Changes

@@ -31,6 +31,9 @@ const NEED = 39_550_403;
 const BODY = Buffer.alloc(JUDGED_BYTES, 97);
 
 class FakeChannel {
+  /** What the channel has not sent yet, in bytes. */
+  queued = 0;
+
   constructor() {
     /** @type {any[]} */
     this.messages = [];
@@ -42,7 +45,9 @@ class FakeChannel {
   onMessage(callback) { this.message = callback; }
   onClosed(callback) { this.closed = callback; }
   onError() {}
-  bufferedAmount() { return 0; }
+  bufferedAmount() { return this.queued; }
+  setBufferedAmountLowThreshold() {}
+  onBufferedAmountLow(callback) { this.drained = callback; }
   sendMessage(text) { this.messages.push(JSON.parse(text)); }
   sendMessageBinary(frame) { this.frames.push(Buffer.from(frame)); }
   close() { this.closed?.(); this.closed = null; }
@@ -65,18 +70,23 @@ const requestOf = (data = {}) =>
   eventOf("http.request", VIEWER, { method: "POST", path: "/api/sources", query: "", headers: {}, bodyBytes: JUDGED_BYTES, ...data });
 const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id });
 
-/** A handler over a room, forwarding to a stand-in server that answers by `respond`; `open` makes a channel. */
-async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond } = {}) {
+const ALIVE = { bytesSent: 0, bytesReceived: 0 };
+
+/**
+ * A handler over a room, forwarding to a stand-in server that answers by `respond`; `open` makes a channel of a
+ * connection, and `snapshotOf` is what the transport knows of one.
+ */
+async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond, snapshotOf = () => ALIVE } = {}) {
   const server = await startLoopbackServer(respond);
   t.after(() => server.close());
   const lines = [];
   const handler = createDataChannelHandler({
     proxyPort: server.port, proxyId: "p1", logger: recordingLogger((line) => { lines.push(line); }), bodyRoom,
-    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 })
+    getTransportSnapshot: snapshotOf
   });
-  const open = () => {
+  const open = (session = "abcdefgh-session") => {
     const channel = new FakeChannel();
-    handler.handleChannel("abcdefgh-session", channel);
+    handler.handleChannel(session, channel);
     t.after(() => channel.close());
     return channel;
   };
@@ -303,6 +313,129 @@ test("a request that ended by the rest of its body does not end again when its t
     t.mock.timers.tick(BODY_WAIT_MS);
     assert.equal(takesAnother(open), false, "the request still runs");
     assert.deepEqual(channel.answerTo(request.id).statuses, []);
+  });
+
+test("a channel that closes ends its own requests and not those of another channel of its connection",
+  { timeout: BOUND }, async (t) => {
+    const { respond, answers } = keptAnswers();
+    const { server, bodyRoom, open } = await startHandler(t, { bodyRoom: roomFor(), respond });
+    const [closing, staying] = [open(), open()];
+    const [first, second] = [requestOf(), requestOf()];
+    closing.say(first);
+    sendBody(closing, first.id);
+    await until(() => server.requests.length === 1, "the first request at the local server");
+    staying.say(second);
+    sendBody(staying, second.id);
+    await until(() => server.requests.length === 2, "the second request at the local server");
+    closing.close();
+    await until(() => bodyRoom.held() < 2, "the promise of the closed channel given back");
+    answers[1](stored);
+    await until(() => staying.answerTo(second.id).ended, "the answer on the other channel");
+    assert.equal(staying.answerTo(second.id).text, "stored");
+    assert.deepEqual(closing.answerTo(first.id).statuses, []);
+  });
+
+// A connection that is gone without a close event of its channels.
+
+/** `TRANSPORT_HEARTBEAT_MS`, and how many of them in a row may find no transport: `TRANSPORT_UNKNOWN_HEARTBEATS`. */
+const HEARTBEAT_MS = 5_000;
+const UNKNOWN_HEARTBEATS = 3;
+const LOST = "abcdefgh-lost";
+const KEPT = "ijklmnop-kept";
+
+/**
+ * A handler whose clock is held and whose local server sends the first bytes of each answer. `answering` brings a
+ * request to where its answer waits for a channel that sends nothing; `lose` makes the transport forget `LOST`; `pass`
+ * lets time pass.
+ */
+async function startLosing(t) {
+  const known = new Set([LOST, KEPT]);
+  const finishes = new Map();
+  const { bodyRoom, open } = await startHandler(t, {
+    bodyRoom: roomFor(),
+    respond: ({ url }, res) => { res.write("first"); finishes.set(url, () => res.end("last")); },
+    snapshotOf: (session) => (known.has(session) ? ALIVE : null)
+  });
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const answering = async (channel, path = "/api/sources") => {
+    channel.queued = 1;
+    const request = requestOf({ path });
+    channel.say(request);
+    sendBody(channel, request.id);
+    await turnsUntil(() => channel.answerTo(request.id).text === "first", "the first bytes of the answer");
+    return request.id;
+  };
+  /** One second at a time: a clock moved at once gives every reading of that stretch the same moment. */
+  const pass = (ms) => {
+    for (let left = ms; left > 0; left -= 1_000) t.mock.timers.tick(Math.min(left, 1_000));
+  };
+  return { bodyRoom, open, answering, finishes, pass, lose: () => { known.delete(LOST); } };
+}
+
+for (const [what, channels, viewers] of [
+  ["one channel and no viewer named", 1, []],
+  ["one channel and a viewer named", 1, ["viewer-1"]],
+  ["two channels and no viewer named", 2, []],
+  ["two channels and a viewer named", 2, ["viewer-1"]]
+]) {
+  test(`a connection of ${what} that the transport no longer knows gives the room of its requests back, not before`,
+    { timeout: BOUND }, async (t) => {
+      const { bodyRoom, open, answering, lose, pass } = await startLosing(t);
+      const opened = Array.from({ length: channels }, () => open(LOST));
+      for (const consumerId of viewers) opened[0].say({ type: "viewer", consumerId });
+      for (const channel of opened) await answering(channel);
+      pass(HEARTBEAT_MS);
+      lose();
+      pass(UNKNOWN_HEARTBEATS * HEARTBEAT_MS - 1);
+      await settle(20);
+      assert.equal(bodyRoom.held(), channels, "a reading less is a gap");
+      pass(1);
+      await turnsUntil(() => bodyRoom.held() === 0, "the promises given back");
+      assert.equal(bodyRoom.givenBack(), channels);
+    });
+}
+
+test("a body that was arriving on a connection that is gone is dropped, and its time brings no answer",
+  { timeout: BOUND }, async (t) => {
+    const { bodyRoom, open, lose, pass } = await startLosing(t);
+    const channel = open(LOST);
+    lose();
+    pass((UNKNOWN_HEARTBEATS - 1) * HEARTBEAT_MS);
+    const request = requestOf();
+    channel.say(request);
+    part({ channel, id: request.id });
+    pass(HEARTBEAT_MS + BODY_WAIT_MS);
+    channel.message(frameOf(request.id, BODY.subarray(1_000), 1));
+    assert.deepEqual([channel.answerTo(request.id).statuses, bodyRoom.bodies], [[], []]);
+  });
+
+test("a connection that is gone ends no request of another connection", { timeout: BOUND },
+  async (t) => {
+    const { bodyRoom, open, answering, finishes, lose, pass } = await startLosing(t);
+    const [lost, kept] = [open(LOST), open(KEPT)];
+    await answering(lost, "/api/lost");
+    const id = await answering(kept, "/api/kept");
+    lose();
+    pass(UNKNOWN_HEARTBEATS * HEARTBEAT_MS);
+    await turnsUntil(() => bodyRoom.held() < 2, "the promise of the lost connection given back");
+    kept.queued = 0;
+    kept.drained();
+    finishes.get("/api/kept")();
+    await turnsUntil(() => kept.answerTo(id).ended, "the answer of the other connection");
+    assert.equal(kept.answerTo(id).text, "firstlast");
+  });
+
+test("a close event that comes after its connection was found gone gives nothing back twice",
+  { timeout: BOUND }, async (t) => {
+    const { bodyRoom, open, answering, lose, pass } = await startLosing(t);
+    const channel = open(LOST);
+    await answering(channel);
+    lose();
+    pass(UNKNOWN_HEARTBEATS * HEARTBEAT_MS);
+    await turnsUntil(() => bodyRoom.held() === 0, "the promise given back before the close event");
+    channel.close();
+    await settle(20);
+    assert.equal(bodyRoom.givenBack(), 1);
   });
 
 // What asks.

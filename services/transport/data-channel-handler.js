@@ -752,9 +752,10 @@ export function createDataChannelHandler({
   /**
    * What each peer connection's incoming messages are judged by, one for all
    * its channels: who sends on it, any viewer until its first valid event says
-   * which, and the bounded log of what was dropped.
+   * which, and the bounded log of what was dropped. `endings` holds, for each
+   * of its open channels, what ends the requests of that channel.
    *
-   * @type {Map<string, { sender: string, drops: ReturnType<typeof createDropLog> }>}
+   * @type {Map<string, { sender: string, drops: ReturnType<typeof createDropLog>, endings: Set<() => void> }>}
    */
   const peers = new Map();
 
@@ -891,7 +892,11 @@ export function createDataChannelHandler({
    */
   function connectionGone(sessionId, because) {
     deliveryProbe.forget(sessionId);
-    peers.get(sessionId)?.drops.close();
+    const peer = peers.get(sessionId);
+    // No close event may ever come for its channels, and a request that waits
+    // for one of them to drain would keep the memory promised to its body.
+    for (const endRequests of peer?.endings ?? []) endRequests();
+    peer?.drops.close();
     peers.delete(sessionId);
     const viewers = viewersOnConnection.get(sessionId);
     viewersOnConnection.delete(sessionId);
@@ -1035,7 +1040,11 @@ export function createDataChannelHandler({
     deliveryProbe.attach(sessionId, tag, label, channel);
     let peer = peers.get(sessionId);
     if (!peer) {
-      peer = { sender: "/viewers/", drops: createDropLog({ from: escapeLogLine(tag), warn: (line) => logger?.warn(line) }) };
+      peer = {
+        sender: "/viewers/",
+        drops: createDropLog({ from: escapeLogLine(tag), warn: (line) => logger?.warn(line) }),
+        endings: new Set()
+      };
       peers.set(sessionId, peer);
     }
 
@@ -1056,6 +1065,14 @@ export function createDataChannelHandler({
 
     const sendNoMemory = (requestId) =>
       sendProblem(channel, requestId, 409, "This proxy has no memory for this request now.", NO_MEMORY);
+
+    /** End every request of this channel, its body here or not. A second call finds none. */
+    const endRequests = () => {
+      for (const requestId of partials.keys()) dropPartial(requestId);
+      for (const controller of requests.values()) controller.abort();
+      requests.clear();
+    };
+    peer.endings.add(endRequests);
 
     /**
      * Run a request whose body, if it has one, is here.
@@ -1225,9 +1242,8 @@ export function createDataChannelHandler({
     channel.onClosed(() => {
       stopWatchdog("the connection closed");
       deliveryProbe.detach(sessionId, channel);
-      for (const requestId of partials.keys()) dropPartial(requestId);
-      for (const controller of requests.values()) controller.abort();
-      requests.clear();
+      endRequests();
+      peer.endings.delete(endRequests);
       forgetChannel(channel);
       logger?.info(`[dc] Session ${tag}: channel closed`);
       // One closed data channel does not mean the peer connection is gone:

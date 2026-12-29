@@ -13,8 +13,8 @@ starts a torrent.
 
 ## 2. Second commit: a connection that is gone
 
-- [ ] 2.1 `connectionGone` ends the requests of its channels (section 4; tests 10 and 11).
-- [ ] 2.2 A patch changeset; this change archived.
+- [x] 2.1 `connectionGone` ends the requests of its channels (section 4; tests 10 and 11).
+- [x] 2.2 A patch changeset; this change archived.
 
 ## 3. After the release, on Home Assistant
 

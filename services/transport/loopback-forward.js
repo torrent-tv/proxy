@@ -13,7 +13,7 @@ import diagnosticsChannel from "node:diagnostics_channel";
 
 import { Agent } from "undici";
 
-/** Max size of a forwarded request body, in bytes (32 MiB). */
+/** Max size of a request body, in bytes (32 MiB), both over a data channel and to the HTTP server. */
 export const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 
 /**

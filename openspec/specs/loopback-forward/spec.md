@@ -41,3 +41,20 @@ browser route set, whatever the text of the path begins with.
 #### Scenario: An encoded dot inside a name
 - **WHEN** a relayed request asks for `/transcode/s/a%2eb.mp4`
 - **THEN** it is forwarded
+
+### Requirement: Both ways in take a body of one size
+
+The proxy's HTTP server SHALL refuse a request whose body is larger than a relayed request may carry, 32 MiB, before the route
+of the request runs.
+
+#### Scenario: A larger body with its length stated
+- **WHEN** a request to the HTTP server states a body of more than 32 MiB
+- **THEN** it is answered 413 and its route does not run
+
+#### Scenario: A larger body without a stated length
+- **WHEN** a request sends more than 32 MiB in chunks
+- **THEN** it is answered 413 and its route does not run
+
+#### Scenario: A body of the largest size
+- **WHEN** a request carries 32 MiB
+- **THEN** its route runs

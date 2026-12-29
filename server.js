@@ -28,6 +28,7 @@ import { PreparationReads } from "./services/server/PreparationReads.js";
 import { MediaReadParams } from "./services/server/MediaReadParams.js";
 import { torrentPoolPorts } from "./services/server/torrent-pool-ports.js";
 import { installForwardedResponseLog } from "./services/server/forwarded-response-log.js";
+import { MAX_REQUEST_BODY_BYTES } from "./services/transport/loopback-forward.js";
 import { handleHealthzGet } from "./routes/healthz/get.js";
 import { handleApiDeliverySinkGet } from "./routes/api/delivery-sink/get.js";
 import { handleApiLinkProbeGet } from "./routes/api/link-probe/get.js";
@@ -159,9 +160,9 @@ export async function startProxyServer({
   onStateChanged = () => undefined
 }) {
   const app = Fastify({
-    // No practical body-size limit — the proxy server is localhost-only and
-    // receives torrent source payloads that may be arbitrarily large.
-    bodyLimit: 256 * 1024 * 1024 // 256 MB
+    // The same limit as a request over a data channel: the server may listen
+    // on other addresses than this machine's (`--host`).
+    bodyLimit: MAX_REQUEST_BODY_BYTES
   });
   installFatalHttpClose(app, getHealthReason);
   const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });

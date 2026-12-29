@@ -16,6 +16,7 @@
 
 import parseTorrent from "parse-torrent";
 
+import { statedMagnet } from "./stated-magnet.js";
 import { statedPiecesDisagreement } from "./stated-pieces.js";
 
 /**
@@ -25,12 +26,16 @@ import { statedPiecesDisagreement } from "./stated-pieces.js";
  *   and a `.torrent` file describing the same content.
  * @throws {Error} When the source cannot be read, or is a `.torrent` file whose
  *   lengths and piece hashes disagree (`stated-pieces.js`). A magnet or a bare
- *   infohash states neither; its metadata is asked when it arrives.
+ *   infohash states neither; its metadata is asked when it arrives. Only the
+ *   used parameters of a magnet are parsed (`stated-magnet.js`).
  */
 export async function deriveSourceKey(sourceType, source) {
-  const torrentId = sourceType === "torrent" ? Buffer.from(source, "base64") : source;
+  const torrentId = sourceType === "torrent" ? Buffer.from(source, "base64") : statedMagnet(source).link;
   let parsed;
   try {
+    // WebTorrent encodes the parsed link anew, and half of a surrogate pair makes
+    // that throw inside a microtask, where nobody waiting for the torrent is told.
+    if (typeof torrentId === "string" && !torrentId.isWellFormed()) throw new URIError("URI malformed");
     parsed = await parseTorrent(torrentId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

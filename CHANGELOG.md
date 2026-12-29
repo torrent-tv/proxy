@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.17
+
+### Patch Changes
+
+- A magnet link is now read only for the details needed to find and play the video; anything else in the link is ignored.
+
 ## 2.111.16
 
 ### Patch Changes

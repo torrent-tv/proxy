@@ -1294,21 +1294,58 @@ const TEXT_FORMATS = new Set(["tx3g", "text", "wvtt"]);
 
 
 
+function classicMovieScale(moov, header) {
+  const movie = childOf(moov, header, moov.length, "mvhd");
+  if (!movie) return 0;
+  const at = movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12);
+  return at + 4 <= movie.end ? moov.readUInt32BE(at) : 0;
+}
+
 /**
- * Sample durations, expanded from the run-length table.
- *
- * @param {Buffer} moov
- * @param {{ dataOffset: number, end: number }} stts
- * @param {number} total - How many samples the size table declares.
- * @returns {number[]} Ticks each sample lasts.
+ * ISO/IEC 14496-12 §8.6.6.3: subtract media_time in track ticks before
+ * converting to seconds, then add the empty edits in movie time. Keep this
+ * order identical for sync samples and packets: copy cuts compare exactly.
  */
+function classicTrackClock(moov, trak, scale, movieScale, { allowMissingClock = false } = {}) {
+  let emptyShiftSeconds = 0;
+  let mediaShiftTicks = 0;
+  const edts = childOf(moov, trak.dataOffset, trak.end, "edts");
+  const edits = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
+  if (edits) {
+    const version = moov[edits.dataOffset], wide = version === 1;
+    if (version > 1) throw new Error("MP4 edit list version is invalid.");
+    if (edits.dataOffset + 8 > edits.end) throw new Error("MP4 edit list is truncated.");
+    const entries = moov.readUInt32BE(edits.dataOffset + 4);
+    const width = wide ? 20 : 12;
+    if (edits.dataOffset + 8 + entries * width > edits.end) throw new Error("MP4 edit list is truncated.");
+    let emptySeconds = 0, mediaEdit = false;
+    for (let entry = 0; entry < entries; entry++) {
+      const at = edits.dataOffset + 8 + entry * width;
+      const duration = wide ? Number(moov.readBigUInt64BE(at)) : moov.readUInt32BE(at);
+      const mediaTime = wide ? Number(moov.readBigInt64BE(at + 8)) : moov.readInt32BE(at + 4);
+      const rateAt = at + (wide ? 16 : 8);
+      if (moov.readInt16BE(rateAt) !== 1 || moov.readInt16BE(rateAt + 2) !== 0) throw new Error("MP4 non-unit edit rate requires a presentation mapping.");
+      if (mediaTime === -1 && !mediaEdit) {
+        if (movieScale > 0) emptySeconds += duration / movieScale;
+        else if (!allowMissingClock) throw new Error("MP4 empty edit requires a movie timescale.");
+      } else if (mediaTime >= 0 && !mediaEdit) {
+        emptyShiftSeconds = emptySeconds;
+        mediaShiftTicks = mediaTime;
+        mediaEdit = true;
+      } else throw new Error("MP4 repeated edits require a presentation mapping.");
+    }
+  }
+  return {
+    emptyShiftSeconds,
+    secondsAt: ticks => (ticks - mediaShiftTicks) / scale + emptyShiftSeconds
+  };
+}
+
 function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, declaredTracks, packetMemory) {
   const index = new PacketIndex({ packetMemory });
   const declared = tracksByNumber(declaredTracks);
   try {
-  const movie = childOf(moov, header, moov.length, "mvhd");
-  const movieScaleAt = movie ? movie.dataOffset + (moov[movie.dataOffset] === 1 ? 20 : 12) : 0;
-  const movieScale = movie ? moov.readUInt32BE(movieScaleAt) : 0;
+  const movieScale = classicMovieScale(moov, header);
   for (const trak of childrenOf(moov, header, moov.length, "trak")) {
     const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
@@ -1386,26 +1423,7 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
         previous = sample;
       }
     }
-    let emptyShiftSeconds = 0;
-    let mediaShiftTicks = 0;
-    const edts = childOf(moov, trak.dataOffset, trak.end, "edts");
-    const edits = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
-    if (edits) {
-      const version = moov[edits.dataOffset], wide = version === 1;
-      if (version > 1) throw new Error("MP4 edit list version is invalid.");
-      const entries = validateRuns(edits, wide ? 20 : 12);
-      let emptySeconds = 0, mediaEdit = false;
-      for (let entry = 0; entry < entries; entry++) {
-        const at = edits.dataOffset + 8 + entry * (wide ? 20 : 12);
-        const duration = wide ? Number(moov.readBigUInt64BE(at)) : moov.readUInt32BE(at);
-        const mediaTime = wide ? Number(moov.readBigInt64BE(at + 8)) : moov.readInt32BE(at + 4);
-        const rateAt = at + (wide ? 16 : 8);
-        if (moov.readInt16BE(rateAt) !== 1 || moov.readInt16BE(rateAt + 2) !== 0) throw new Error("MP4 non-unit edit rate requires a presentation mapping.");
-        if (mediaTime === -1 && !mediaEdit && movieScale > 0) emptySeconds += duration / movieScale;
-        else if (mediaTime >= 0 && !mediaEdit) { emptyShiftSeconds = emptySeconds; mediaShiftTicks = mediaTime; mediaEdit = true; }
-        else throw new Error("MP4 repeated edits require a presentation mapping.");
-      }
-    }
+    const { secondsAt, emptyShiftSeconds } = classicTrackClock(moov, trak, scale, movieScale);
     const audioPreroll = track.seekPrerollSeconds || (track.codecId === "Opus" ? 0.08 : 0);
     index.declareTrack(id, { type: track.type, codecId: track.codecId,
       codecRanges: track.type === "subtitle" ? [] : [[moovOffset + stsd.dataOffset, moovOffset + stsd.end - 1]],
@@ -1414,8 +1432,8 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
     let decodeTicks = 0, syncAt = 0;
     for (let sample = 0; sample < count; sample++) {
       const duration = nextDuration();
-      const pts = (decodeTicks + nextComposition() - mediaShiftTicks) / scale + emptyShiftSeconds;
-      const dts = (decodeTicks - mediaShiftTicks) / scale + emptyShiftSeconds;
+      const pts = secondsAt(decodeTicks + nextComposition());
+      const dts = secondsAt(decodeTicks);
       decodeTicks += duration;
       const size = sizeAt(sample), start = nextAddress(size);
       const keyframe = !stss || (syncAt < syncEntries && moov.readUInt32BE(stss.dataOffset + 8 + syncAt * 4) === sample + 1);
@@ -1929,11 +1947,11 @@ function findAllBoxes(buffer, start, end, type) {
  *
  * @param {Buffer} buffer
  * @param {{ dataOffset: number, end: number }} stts
- * @param {number} timescale - Ticks per second.
+ * @param {(ticks: number) => number} secondsAt - Track ticks to movie seconds.
  * @param {Set<number>} wanted - Sample numbers (1-based).
  * @returns {number[]} Seconds, ascending.
  */
-function resolveSampleTimes(buffer, stts, timescale, wanted, offsets = null, editShift = 0) {
+function resolveSampleTimes(buffer, stts, secondsAt, wanted, offsets) {
   const entryCount = buffer.readUInt32BE(stts.dataOffset + 4);
   const times = [];
   let sampleNumber = 1;
@@ -1947,7 +1965,7 @@ function resolveSampleTimes(buffer, stts, timescale, wanted, offsets = null, edi
         // `CT(n) = DT(n) + CTTS(n)` — ISO/IEC 14496-12 §8.6.1.3. The offset is
         // what turns decode order into the order frames are shown in, and it is
         // the timeline ffmpeg cuts on.
-        times.push((ticks + (offsets?.get(sampleNumber) ?? 0) - editShift) / timescale);
+        times.push(secondsAt(ticks + (offsets?.get(sampleNumber) ?? 0)));
       }
       ticks += delta;
       sampleNumber += 1;
@@ -1987,44 +2005,6 @@ function readCompositionOffsets(buffer, ctts, wanted) {
     cursor += 8;
   }
   return offsets;
-}
-
-/**
- * How far the edit list shifts this track's composition timeline, in media
- * ticks.
- *
- * ISO/IEC 14496-12 §8.6.6.3: `media_time` is the start of the edit within the
- * media, in the MEDIA timescale and in composition time, while
- * `segment_duration` is in the MOVIE timescale — two different units in one
- * structure, which is why only the first is read here. `media_time = -1` is an
- * empty edit: it inserts blank presentation time and starts no media, so the
- * first real edit is the one that matters.
- *
- * Measured 2026-08-19: every LostFilm MP4 that carries a composition offset
- * also carries an edit list cancelling it exactly, which is why decode times
- * have been right on those files. `Firefly.S01E03` has the offset and NO edit
- * list, and its times were 62.1 ms early on all 34 keyframes checked.
- *
- * @param {Buffer} buffer
- * @param {{ dataOffset: number, end: number }} elst
- * @returns {number} Ticks to subtract; zero when nothing is shifted.
- */
-function readEditShift(buffer, elst) {
-  const version = buffer[elst.dataOffset];
-  const entryCount = buffer.readUInt32BE(elst.dataOffset + 4);
-  const wide = version === 1;
-  const entryBytes = wide ? 20 : 12;
-  let cursor = elst.dataOffset + 8;
-  for (let entry = 0; entry < entryCount && cursor + entryBytes <= elst.end; entry += 1) {
-    const mediaTime = wide
-      ? Number(buffer.readBigInt64BE(cursor + 8))
-      : buffer.readInt32BE(cursor + 4);
-    if (mediaTime >= 0) {
-      return mediaTime;
-    }
-    cursor += entryBytes;
-  }
-  return 0;
 }
 
 /**
@@ -2119,19 +2099,13 @@ function keyframeTimesFromMoov(moov, headerBytes) {
       continue;
     }
 
-    // The two terms that turn decode times into the timeline ffmpeg cuts on.
-    // Both are optional: a file without them is one whose decode and
-    // composition orders already agree, and then nothing is added or taken.
     const ctts = findBox(moov, stbl.dataOffset, stbl.end, "ctts");
     const offsets = ctts ? readCompositionOffsets(moov, ctts, wanted) : null;
-    const edts = findBox(moov, trak.dataOffset, trak.end, "edts");
-    const elst = edts && findBox(moov, edts.dataOffset, edts.end, "elst");
-    const editShift = elst ? readEditShift(moov, elst) : 0;
-
-    const times = resolveSampleTimes(moov, stts, timescale, wanted, offsets, editShift);
+    // A standalone sync table may lack mvhd. It still states media_time in track ticks.
+    const { secondsAt } = classicTrackClock(moov, trak, timescale, classicMovieScale(moov, headerBytes),
+      { allowMissingClock: true });
+    const times = resolveSampleTimes(moov, stts, secondsAt, wanted, offsets);
     if (times.length > 0) {
-      // A shift applied after the division would be in the wrong units: the
-      // edit's `media_time` is in MEDIA ticks, like everything else here.
       // A negative time is not a position in the file. It happens when an edit
       // starts later than a keyframe the table lists, and those frames are not
       // presented at all.

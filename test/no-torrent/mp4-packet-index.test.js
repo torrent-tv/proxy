@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { computeCutGrid } from "../../services/encode/output/cut-grid.js";
+import { Timeline } from "../../services/encode/output/Timeline.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { isUnavailable } from "../../services/media/container/unavailable.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { box, fullBox, u32 } from "./helpers/mp4-file.js";
+import { movieFile } from "./helpers/mp4-movie.js";
 import { assertProportional } from "./helpers/packet-growth.js";
 
 test("a declared MP4 table requests its complete memory instead of reparsing one block at a time", async () => {
@@ -106,6 +109,38 @@ function movieOfTraks(traks, defaults = null) {
 }
 
 const containerOf = bytes => new Mp4Container({ readRange: async (a, b) => bytes.subarray(a, b + 1), fileSize: bytes.length });
+
+test("a leading empty edit keeps the first MP4 copy segment on exact packet keyframes", async () => {
+  // Two groups of 120 frames at 3003 video ticks per frame give two 4.004 s segments.
+  const container = containerOf(movieFile({ movieTimescale: 1000, movieDuration: 8041, tracks: [
+    { id: 1, kind: "video", timescale: 90000, durations: [[240, 3003]], sync: [1, 121],
+      offsets: { version: 0, runs: [[240, 2970]] }, edits: [[33, -1], [8008, 2970]] }
+  ] }));
+  const { startTimeSeconds: startTime, durationSeconds } = await container.readMediaInfo();
+  const { times } = await container.parseKeyframeIndex();
+  const index = await container.readPacketIndex();
+  const grid = computeCutGrid({ useKeyframeGrid: true, durationSeconds, segDur: 4, keyframeTimes: times, startTime });
+  const timeline = new Timeline({ boundaries: grid.boundaries, sourceTimes: grid.sourceTimes, cutGrid: "keyframe" });
+  const interval = timeline.sourceInterval(0, 0, startTime);
+  const copy = index.inputFor({ trackId: 1, mode: "copy", ...interval });
+  assert.equal(copy.kind, "result", [copy.reason, copy.message].join(" "));
+  assert.deepEqual(times, [0.033, 4.037]);
+  assert.deepEqual(times, index.keyframesOf(1));
+  assert.deepEqual(interval, { from: 0.033, to: 4.037 });
+  const early = index.inputFor({ trackId: 1, mode: "copy", from: interval.from, to: 4.004 });
+  assert.equal(early.reason, "video-copy-cut-is-not-a-keyframe");
+});
+
+test("unequal leading empty edits preserve sub-millisecond MP4 keyframes exactly", async () => {
+  const container = containerOf(movieFile({ movieVersion: 1, movieTimescale: 1000, movieDuration: 621, tracks: [
+    { id: 1, kind: "video", timescale: 90000, durations: [[2, 3003]], sync: [1, 2],
+      offsets: { version: 0, runs: [[2, 48015]] }, edits: [[10, -1], [23, -1], [588, 1111]] }
+  ] }));
+  const { times } = await container.parseKeyframeIndex();
+  const index = await container.readPacketIndex();
+  assert.deepEqual(times, [0.5541555555555556, 0.5875222222222223]);
+  assert.deepEqual(times, index.keyframesOf(1));
+});
 
 const oneToN = n => Array.from({ length: n }, (_, place) => place + 1);
 

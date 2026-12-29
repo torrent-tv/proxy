@@ -72,6 +72,13 @@ gives no entry). MPEG-TS, ASF and MPEG-PS with H.264 or HEVC state no table: the
 video's own first packet. The cut grid begins at that start,
 so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
 
+For classic MP4, `classicTrackClock` in `Mp4Container.js` maps both sync samples
+and packets to movie time. It subtracts the media start from composition ticks,
+divides by the track timescale and adds the leading empty duration in movie seconds.
+This keeps each interior copy cut exactly on its packet's presentation time.
+Without a movie timescale the sync reader can apply only the media start. The
+packet index rejects an empty edit in that case.
+
 Every container states its length from the start of its own timeline, because
 the plan publishes each cut as its file time less that start. MPEG-TS, MPEG-PS
 and ASF measure it so from their packets or header. MP4 subtracts the start of

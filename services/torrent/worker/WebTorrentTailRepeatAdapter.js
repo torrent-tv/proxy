@@ -1,7 +1,8 @@
 /**
  * @file The boundary for private WebTorrent 2.8.5 state and wire queues.
  * Keep library-private assumptions here and check them when the pinned
- * WebTorrent, torrent-piece or bittorrent-protocol version changes.
+ * WebTorrent, torrent-piece, bittorrent-protocol or ut_metadata (4.0.3) version
+ * changes.
  */
 
 import parseTorrent from "parse-torrent";
@@ -182,6 +183,41 @@ export function wrapOnMetadata(torrent) {
     }
     return onMetadata.call(this, parsed);
   });
+}
+
+/** Point a wire that holds the complete description at the torrent's own bytes. */
+function referToDescription(torrent, wire) {
+  const held = wire.ut_metadata;
+  const description = torrent.infoBuffer;
+  if (!held?._metadataComplete || !description || held.metadata === description) return;
+  // Bytes that differ stay: a peer is answered with what it was answered with before.
+  if (Buffer.compare(held.metadata, description) === 0) held.metadata = description;
+}
+
+/**
+ * Keep one description of a torrent for all its peers. `ut_metadata` otherwise
+ * makes a copy for each wire. To be called before any peer is added.
+ */
+export function shareDescription(torrent) {
+  torrent.on("wire", (wire) => {
+    referToDescription(torrent, wire);
+    wire.ut_metadata?.on("metadata", () => referToDescription(torrent, wire));
+  });
+  torrent.on("metadata", () => {
+    for (const wire of torrent.wires) referToDescription(torrent, wire);
+  });
+}
+
+/** The wires that hold a complete description, and how many of them hold a copy of their own. */
+export function countDescriptionHolders(torrent) {
+  let held = 0;
+  let copies = 0;
+  for (const wire of torrent.wires ?? []) {
+    if (!wire.ut_metadata?._metadataComplete) continue;
+    held += 1;
+    if (wire.ut_metadata.metadata !== torrent.infoBuffer) copies += 1;
+  }
+  return { held, copies };
 }
 
 export function wrapVerifyPieces(torrent, wrap) {

@@ -38,7 +38,7 @@ import { Command, Event } from "./protocol.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
-import { collectOwnedConnections, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
+import { collectOwnedConnections, describeDescriptions, describeDials, describeHeldObjects, describePeerCensus, describeUnownedUtp, readUtpOpenCount, trackDialledUtp } from "./held-objects.js";
 import { acceptedUtpConnections, torrentOfFile } from "./WebTorrentTailRepeatAdapter.js";
 import { describeQueueDials, describeQueueReAdds, reportDialQueue } from "../dial-queue.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
@@ -800,6 +800,7 @@ startMemoryReport({
           dialledForDestroyed: connectionsDialledForDestroyedPeer
         })
       }),
+      describeDescriptions(pool.client?.torrents ?? []),
       describeDials(pool.client?.torrents ?? []),
       describeQueueDials(pool.client?.torrents ?? []),
       describeQueueReAdds(pool.client?.torrents ?? [])

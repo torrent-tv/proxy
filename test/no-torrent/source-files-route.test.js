@@ -147,7 +147,7 @@ test("late file listing cannot attach old facts to a reused viewer id", async ()
   assert.equal(playbackState.viewerCount(), 0);
 });
 
-test("each picture is named with what belongs to it, by index", () => {
+test("each picture is named by its index, with its episode", () => {
   const { req, reply, sent, deps } = harness([
     { path: "Drifters/ep 1.mkv", length: 9 },
     { path: "Drifters/Rus Sound/ep 1.mka", length: 2 },
@@ -165,15 +165,32 @@ test("each picture is named with what belongs to it, by index", () => {
       titleHint: ""
     });
     assert.deepEqual(sent.body.items, [
-      { fileIndex: 0, audio: [1], subtitles: [2], images: [], episode: episode(1) },
-      { fileIndex: 3, audio: [], subtitles: [], images: [], episode: episode(2) }
+      { fileIndex: 0, episode: episode(1) },
+      { fileIndex: 3, episode: episode(2) }
     ]);
     // Two numbered pictures of one show: the release is a series.
     assert.equal(sent.body.shape, "series");
-    // The files themselves are in the list above; saying them twice is how two
-    // copies of one fact start.
-    assert.ok(sent.body.items.every((item) => item.audio.every((one) => Number.isInteger(one))));
   });
+});
+
+test("the answer names each video once, whatever belongs to it", async () => {
+  const itemsWith = async (subtitleFiles) => {
+    const { req, reply, sent, deps } = harness([
+      { path: "Drifters/1/Film.mkv", length: 9 },
+      { path: "Drifters/2/Film.mkv", length: 9 },
+      ...Array.from({ length: subtitleFiles }, (_, at) => ({ path: `Drifters/Sub/${at}/Film.srt`, length: 1 }))
+    ]);
+    await handleApiSourceFilesGet(req, reply, deps);
+    return sent.body.items;
+  };
+  const one = await itemsWith(1);
+  const many = await itemsWith(20);
+
+  assert.equal(one.length, 2);
+  for (const item of [...one, ...many]) {
+    assert.deepEqual(Object.keys(item).sort(), ["episode", "fileIndex"]);
+  }
+  assert.equal(JSON.stringify(many).length, JSON.stringify(one).length);
 });
 
 test("a torrent whose metadata has not arrived says so and lists nothing", () => {

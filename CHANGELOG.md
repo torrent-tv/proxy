@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.32
+
+### Patch Changes
+
+- The proxy takes less memory for a torrent with many videos and subtitle or sound files.
+
 ## 2.111.31
 
 ### Patch Changes

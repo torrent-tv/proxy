@@ -272,10 +272,11 @@ export function createPlaybackPlanner({
    * The files beside this picture that belong to it, in three groups.
    *
    * HANDED IN, because what a torrent contains is the torrent layer's to say
-   * and this is the media layer. It works the grouping out once and keeps it;
-   * it used to be worked out here on every call, and again on the warm-up's own
-   * path over the same list, so one opened film paired the same files several
-   * times and neither side could be sure of the other's answer.
+   * and this is the media layer. It finds them when asked and keeps the
+   * answers it is asked for again. It used to be worked out here on every call,
+   * and again on the warm-up's own path over the same list, so one opened film
+   * paired the same files several times and neither side could be sure of the
+   * other's answer.
    *
    * Absent, a file has no companions — which is what a proxy with no torrent
    * behind it should answer, rather than failing.

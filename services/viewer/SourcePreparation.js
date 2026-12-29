@@ -67,7 +67,9 @@ export class SourcePreparation {
   #candidateAbort = new AbortController();
 
   /**
-   * @param {object} ports - Those of a chosen embedded subtitle have no default:
+   * @param {object} ports - `relatedFilesFor(sourceKey, ownerFileIndex, selected)`
+   *   names the files beside a chosen video, `selected` being every chosen
+   *   video of the source, each once. Those of a chosen embedded subtitle have no default:
    *   `segmentSeconds`, and `pieceEndFor(viewer, fileIndex, seconds)`, the end of
    *   the piece of that file the viewer is in, null without one.
    */
@@ -340,8 +342,9 @@ export class SourcePreparation {
         const selected = people.map(viewer => viewer.source.selectedFileIndex).filter(index => index !== null);
         const listed = new Set([...candidates, ...selected]);
         const files = [...listed];
-        const related = [...new Set(selected)].flatMap(ownerFileIndex =>
-          this.#related(sourceKey, ownerFileIndex).map(file => ({ ...file, ownerFileIndex })));
+        const chosen = [...new Set(selected)];
+        const related = chosen.flatMap(ownerFileIndex =>
+          this.#related(sourceKey, ownerFileIndex, chosen).map(file => ({ ...file, ownerFileIndex })));
         for (const viewer of people) {
           if (viewer.subtitle?.trackIndex !== null && viewer.subtitle?.trackIndex !== undefined &&
             viewer.subtitle.fileIndex === viewer.source.selectedFileIndex) {

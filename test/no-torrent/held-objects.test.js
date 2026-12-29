@@ -7,11 +7,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { sourceOf } from "./helpers/source-text.js";
 import * as heldObjects from "../../services/torrent/worker/held-objects.js";
 
 const { describeHeldObjects } = heldObjects;
 // Read at call time, so a missing export fails each census test, not the whole file.
 const describePeerCensus = (...args) => heldObjects.describePeerCensus(...args);
+const describeDescriptions = (...args) => heldObjects.describeDescriptions(...args);
 import { destroyedTorrents, noteTorrentDestroyed } from "../../services/torrent/destroyed-torrents.js";
 
 test("the clause names live torrents, destroyed ones not yet collected, and uTP", () => {
@@ -138,4 +140,38 @@ test("the census holds no peer alive once the torrent lets it go", async (t) => 
     globalThis.gc();
   }
   assert.equal(ref.deref(), undefined);
+});
+
+// The descriptions clause: a torrent holds `infoBuffer`, and each wire's metadata exchange holds bytes of its own
+// or the torrent's. Plain fake objects.
+const infoBuffer = new Uint8Array([100, 101]);
+const holding = (metadata) => ({ ut_metadata: { _metadataComplete: true, metadata } });
+const fetching = () => ({ ut_metadata: { _metadataComplete: false, metadata: new Uint8Array(2) } });
+const descriptions = (held, copies) => `descriptions: held by ${held} wire(s), ${copies} with a copy of their own`;
+
+test("the clause counts the wires that hold the torrent's description, not one still fetching it", () => {
+  const torrent = { infoBuffer, wires: [holding(infoBuffer), holding(infoBuffer), holding(infoBuffer), fetching()] };
+  assert.equal(describeDescriptions([torrent]), descriptions(3, 0));
+});
+
+test("equal bytes that are not the torrent's own are counted as a copy, over every torrent", () => {
+  const first = { infoBuffer, wires: [holding(infoBuffer), holding(infoBuffer.slice())] };
+  const second = { infoBuffer: infoBuffer.slice(), wires: [holding(infoBuffer)] };
+  assert.equal(describeDescriptions([first]), descriptions(2, 1));
+  assert.equal(describeDescriptions([first, second]), descriptions(3, 2));
+});
+
+test("with no torrent, one without wires, or a wire without the extension, the clause counts none", () => {
+  assert.equal(describeDescriptions([{ infoBuffer }]), descriptions(0, 0));
+  assert.equal(describeDescriptions([]), descriptions(0, 0));
+  assert.equal(describeDescriptions([{ infoBuffer, wires: [{}] }]), descriptions(0, 0));
+});
+
+test("the worker's memory line carries the descriptions clause of every torrent", () => {
+  const source = sourceOf(["services/torrent/worker", ["worker", "js"].join(".")].join("/"));
+  assert.match(source, /import \{[^}]*\bdescribeDescriptions\b[^}]*\} from "\.\/held-objects\.js"/);
+  const start = source.indexOf("readExtra:");
+  assert.notEqual(start, -1);
+  const body = source.slice(start, source.indexOf("scope:", start));
+  assert.match(body, /describeDescriptions\(pool\.client\?\.torrents \?\? \[\]\)/);
 });

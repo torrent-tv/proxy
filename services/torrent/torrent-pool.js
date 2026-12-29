@@ -33,7 +33,7 @@ import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
-  installWireRequestTiming, readPeerCounts, removeQueuedPeer, selectionItems, torrentPeers, wireRequestCount,
+  installWireRequestTiming, readPeerCounts, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
   wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
@@ -2270,6 +2270,7 @@ export class TorrentPool {
                   this.#attachSwarmDiagnostics(replacement, waitTrace);
                   resolve(replacement);
                 });
+                shareDescription(addedReplacement);
                 limitDialsToConnectionLimit(addedReplacement);
                 dropRemovedPeersFromQueue(addedReplacement);
                 measureDialQueue(addedReplacement, { logger, viewerWaits: () => anyUnmetDemand() });
@@ -2352,6 +2353,7 @@ export class TorrentPool {
       added.on("error", onEndedEarly);
       wrapOnMetadata(added);
       // Before any peer is added: the peers come with discovery, after this line.
+      shareDescription(added);
       limitDialsToConnectionLimit(added);
       dropRemovedPeersFromQueue(added);
       // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).

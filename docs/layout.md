@@ -120,7 +120,9 @@ The request and response fields the page relies on:
   where a range is not whole). `WebTorrentTailRepeatAdapter` owns access to
   private WebTorrent state and wire request queues, including block arrival
   and reservations for the late-tail exception, and compares received metadata
-  with its piece hashes before WebTorrent builds from it.
+  with its piece hashes before WebTorrent builds from it. It also points every
+  wire whose complete description equals the torrent's at the torrent's own
+  bytes; a wire whose bytes differ keeps its own.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played
   file, handed to `viewer/DownloadMaps` as `resolvePlayback`; reads
   `segment-reading.js` and `SegmentSourceRanges.js` through ports.

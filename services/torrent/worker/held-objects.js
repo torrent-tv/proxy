@@ -16,7 +16,7 @@
 import { createRequire } from "node:module";
 import { connectionLimitOf, countDialsInProgress } from "../dials.js";
 
-import { connectedPeerCount, dialQueue, pendingConnections, torrentPeers, utpConnectionHasEnded, utpConnectionIsConnected } from "./WebTorrentTailRepeatAdapter.js";
+import { connectedPeerCount, countDescriptionHolders, dialQueue, pendingConnections, torrentPeers, utpConnectionHasEnded, utpConnectionIsConnected } from "./WebTorrentTailRepeatAdapter.js";
 
 const require = createRequire(import.meta.url);
 
@@ -162,6 +162,24 @@ export function describeDials(torrents) {
   }
   if (!busiest) return "dialling 0";
   return `dialling ${total} in all; busiest torrent connected ${busiest.connected} + dialling ${busiest.dialling} of limit ${busiest.limit}`;
+}
+
+/**
+ * A clause saying whether the peers share their torrent's description
+ * (torrent-tv/meta#588), summed over the live torrents.
+ *
+ * @param {object[]} torrents - The client's live torrents.
+ * @returns {string}
+ */
+export function describeDescriptions(torrents) {
+  let held = 0;
+  let copies = 0;
+  for (const torrent of torrents) {
+    const count = countDescriptionHolders(torrent);
+    held += count.held;
+    copies += count.copies;
+  }
+  return `descriptions: held by ${held} wire(s), ${copies} with a copy of their own`;
 }
 
 /** Connections each wrapped uTP module has dialled and not yet closed, so a second wrap returns the first set. */

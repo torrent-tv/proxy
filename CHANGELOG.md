@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.24
+
+### Patch Changes
+
+- A film with many peers now takes less memory, because the proxy keeps one copy of the torrent's description for all of them.
+
 ## 2.111.23
 
 ### Patch Changes

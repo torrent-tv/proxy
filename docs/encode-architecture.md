@@ -866,15 +866,58 @@ the protection against two encoders writing one name into a mill for processes.
 
 ## What proves a segment is finished
 
-Its NAME, and there is nothing else. A piece being written is called
-`making-<from>-00042.mp4` — the tag is the first number of the stretch its run
-was given — and it takes `segment-00042.mp4` when the encoder says it has closed
-it, which it does on a channel of its own (`-segment_list pipe:3`). Making it
-servable is therefore one rename inside one directory, performed by the store
-because the store owns the disk. A name the encoder reports after it was told
-to stop, or after its input ended early, is the piece it had open being flushed
-and is never published; every published piece is also shown, from its own
-media, to reach its cut (`encode/piece-completeness.js`).
+Its served name records closure, not by itself availability. A piece being
+written is called `making-<from>-00042.mp4` — the tag is the first number of
+the stretch its run was given — and it takes `segment-00042.mp4` when the
+encoder says it has closed it, which it does on a channel of its own
+(`-segment_list pipe:3`). The store performs that rename inside one directory
+because it owns the disk. Its available-path index also requires matching
+valid boundary evidence wherever proof is required or present. The file
+flushed by our request to stop is never published. At a successful early end of input a closed piece can be
+published if it holds its whole admitted interval; no unadmitted interval is
+published. Every published piece is also shown, from its own media, to reach
+its cut (`encode/piece-completeness.js`).
+
+A copied packet-index video piece can own a decoded sample presented outside
+its nominal cut (torrent-tv/meta#604). In that case the source slice is known
+before the encoder closes the output. `EncodeRuns` takes ordered sample
+digests, clock stamps, durations and sync flags for that particular admitted
+piece, using the Matroska writer's own framing and microsecond timestamps.
+It checks the exceptional slice even if omitting the sample would produce
+ordinary interval geometry. `copy-boundary-proof.js` compares the actual
+ordered samples read by the fMP4 format's strict payload walk, without
+retaining source bytes. Strict admission checks real sample descriptions,
+affine edits and nonoverlapping per-track output decode clocks. Before
+materializing sample or range arrays, it checks complete run declarations,
+aggregate sample counts and sizes, disjoint mdat payload intervals and,
+for the final proved piece, the admitted picture count. Rewrites of
+proof-bearing inputs also preflight their raw runs. The sample clock and rounded output offset determine
+placement, with only the declared microsecond edit-position error. FFmpeg
+reconstructs DTS from Matroska PTS and rounded BlockDuration,
+then repairs equal or nonmonotone DTS: the test-only muxer trace measures
+interior steps of 1, 33365, 33367 and 66733 microseconds in the synthetic
+fixtures. Source-authorized excursion durations use the measured floor/ceiling
+clock conversion; the final sample duration must equal the rounded
+BlockDuration. Other reconstructed interior durations may differ but
+must fit within the source-supported guarded components. Every sample's judge-only extent is
+limited to its nominal source ceiling, and its actual extent must fit within
+the same guarded continuity component, where adjacent extents are joined
+only within one source-derived frame. Actual and guarded extrema must
+agree. The guard does not change the actual media ranges or production frame.
+
+In the synthetic field-shaped 11988 Hz fixture, the copied preceding piece
+ends at tick 10143560 on the 1000000 Hz output clock, 33450 ticks past the
+cut, retaining a distinct 83-tick sample. The usual frame is 33367 ticks.
+A second variant has a leading picture, and a reconstructed DTS step of
+66733 ticks, but its source-derived continuity cap is still 33367.
+The piece judge uses guarded ranges and the smaller of the actual and
+trusted frame for its start, gaps and end. The shift and neighbor judges
+likewise cap the actual frame on a proved side. The neighbor judge explains
+only the proved overlap at the shared cut and validates both current grid
+cuts of each proof. This works whichever piece closes first, including a
+preceding piece adopted from disk with valid evidence. Positive gaps have
+no such exception. Missing required proof or invalid present proof cannot
+unlock the ordinary leading-picture exception.
 
 A grid has no more pieces than a segment name can number (`maxSegments` of the
 segment format, from the digits in `encode/segment-formats/segment-names.js`).

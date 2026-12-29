@@ -53,6 +53,15 @@ import { mpegtsFormat } from "./mpegts.js";
  * @property {(bytes: Buffer, context?: Partial<PrepareSegmentContext>) =>
  *   MediaCoverage | undefined} [readMediaRanges] - What a piece's samples say
  *   it holds, or undefined until its header is available.
+ * @property {(bytes: Buffer, options?: { expectedCount?: number, withRanges?: boolean }) => object | null} [readCopySamples] - Strict
+ *   decode-order video samples with complete payloads on their declared clock; optionally include their track ranges.
+ * @property {number} [copyProofEnvelopeLength] - The fixed storage-only identity length.
+ * @property {(bytes: Buffer) => { checksum: string | null, bytes: Buffer } | null} [copyProofEnvelope]
+ *   - Recognize and unwrap the private durable proof identity.
+ * @property {(bytes: Buffer, checksum: string) => Buffer} [sealCopyProof]
+ *   - Prefix the private durable proof identity; unwrapping restores original media offsets.
+ * @property {(proof: object, bytes: Buffer, binding: { address: string, index: number, run?: string, withRanges?: boolean }) => boolean | MediaCoverage} [validateCopyBoundaryProof]
+ *   - Whether the durable exceptional copy record matches this piece's actual bytes and declared clock; optionally returns the validated ranges.
  * @property {(coverage: MediaCoverage) => number | null} [producedThroughSeconds]
  *   - How far a closed piece holds media on every track, in seconds of its own
  *   timeline, or null when a track holds none.

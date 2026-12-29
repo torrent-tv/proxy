@@ -179,8 +179,11 @@ function storeHoldingNumbers(t, numbers, unproven) {
   store.directoryFor(SEGMENT_STORE_KEY);
   const held = store.refresh(SEGMENT_STORE_KEY);
   for (const index of numbers) {
-    held.byNumber.set(index, path.join(root, `not-on-the-disk-${index}`));
+    const file = path.join(root, `not-on-the-disk-${index}`);
+    held.byNumber.set(index, file);
+    held.physical.set(index, { file, size: 16, media: null, proof: null, required: false });
     held.sizes.set(index, 16);
+    held.bytes += 16;
   }
   held.unproven = unproven;
   return { store, held };

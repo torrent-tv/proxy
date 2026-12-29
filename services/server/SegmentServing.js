@@ -288,7 +288,8 @@ export class SegmentServing {
 
     // Which run's copy answers, when several have written this name. Chosen by
     // what the copies CARRY, not by which run is newest — see #chooseProducedCopy.
-    const filePath = this.#host.segmentStore.pathOfName(session.outputKey ?? "", fileName) ??
+    const mediaIndex = session.segmentFormat.segmentIndexFromName(fileName);
+    const filePath = mediaIndex >= 0 ? this.#host.segmentStore.pathOfName(session.outputKey ?? "", fileName) :
       path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), fileName);
     const isPlaylist = fileName === PLAYLIST_FILE_NAME;
     if (!isPlaylist) {
@@ -316,6 +317,7 @@ export class SegmentServing {
     const look = createReadParts();
     try {
       const beforeLook = this.#threadTime.read();
+      if (!filePath) return this.#holdForProduction(session, fileName, isPlaylist, options);
       await access(filePath);
       look.add(beforeLook, this.#threadTime.read());
     } catch {
@@ -347,24 +349,11 @@ export class SegmentServing {
         }
       }
 
-      // Cold-start: the time from the create request to a playable first
-      // segment, measured once per output.
-      const coldStartMs = isPlaylist ? null : this.#host.coldStarts.noteSegmentServed(session);
-      if (coldStartMs !== null) {
-        // Data is flowing again, so the next loss starts its backoff afresh
-        // rather than inheriting the delay of the last one.
-        this.#host.encodeRuns.resetInputRetry(session);
-        logger.info(`cold-start ${sessionId.slice(0, 8)}: first-segment ready +${coldStartMs}ms`);
-      }
       // Formats whose segments need correcting before they are valid against
       // the session's cached init are read whole and passed through the format
       // module; the rest stream straight off disk.
       if (!isPlaylist && session.segmentFormat.needsSegmentRewrite) {
         const index = session.segmentFormat.segmentIndexFromName(fileName);
-        const read = createReadParts();
-        const beforeRead = this.#threadTime.read();
-        const raw = await readFile(filePath);
-        read.add(beforeRead, this.#threadTime.read());
         // Players may fetch the init and first media segment concurrently.
         // Both responses must use the same retained init before rewriting.
         let derivedInit = null;
@@ -378,6 +367,11 @@ export class SegmentServing {
             return this.#failedOrWarming(session, "no published piece carries the header yet");
           }
         }
+        const read = createReadParts();
+        const beforeRead = this.#threadTime.read();
+        const raw = await this.#host.segmentStore.readSegmentBytes(session.outputKey ?? "", index, filePath);
+        if (!raw) return this.#holdForProduction(session, fileName, isPlaylist, options);
+        read.add(beforeRead, this.#threadTime.read());
         // Self-contained pieces carry the init header; a media segment must not.
         const bytes = cutsAtGivenTimes(session) && session.segmentFormat.stripInit
           ? session.segmentFormat.stripInit(raw)
@@ -487,6 +481,7 @@ export class SegmentServing {
           rawBytes: raw,
           initBytes
         });
+        this.#noteSegmentServed(session);
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
         logger.info(
           `[fragment-file] transcode ${session.id} ${fileName} bytes=${prepared.length} ` +
@@ -501,6 +496,9 @@ export class SegmentServing {
         };
       }
       if (!isPlaylist) {
+        if (this.#host.segmentStore.pathOfName(session.outputKey ?? "", fileName) !== filePath)
+          return this.#holdForProduction(session, fileName, isPlaylist, options);
+        this.#noteSegmentServed(session);
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
       }
       return {
@@ -531,6 +529,18 @@ export class SegmentServing {
         kind: "failed",
         message: `Could not serve ${fileName}: ${error?.message ?? String(error)}`
       };
+    }
+  }
+
+  #noteSegmentServed(session) {
+    // Cold-start: the time from the create request to a playable first
+    // segment, measured once per output.
+    const coldStartMs = this.#host.coldStarts.noteSegmentServed(session);
+    if (coldStartMs !== null) {
+      // Data is flowing again, so the next loss starts its backoff afresh
+      // rather than inheriting the delay of the last one.
+      this.#host.encodeRuns.resetInputRetry(session);
+      logger.info(`cold-start ${session.id.slice(0, 8)}: first-segment ready +${coldStartMs}ms`);
     }
   }
 
@@ -603,7 +613,8 @@ export class SegmentServing {
     const index = format.segmentIndexFromName(fileName);
     let raw;
     try {
-      raw = await readFile(this.#host.segmentStore.pathOfName(goneKey, fileName));
+      raw = await this.#host.segmentStore.readSegmentBytes(goneKey, index);
+      if (!raw) return null;
     } catch {
       return null;
     }
@@ -953,7 +964,8 @@ export class SegmentServing {
         if (!found) {
           continue;
         }
-        const bytes = await readFile(found);
+        const bytes = await this.#host.segmentStore.readSegmentBytes(key, index, found);
+        if (!bytes) continue;
         if (typeof session.segmentFormat.countSegmentTracks === "function") {
           expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
         }
@@ -1033,7 +1045,8 @@ export class SegmentServing {
     if (!found) {
       return;
     }
-    const bytes = await readFile(found);
+    const bytes = await this.#host.segmentStore.readSegmentBytes(key, index, found);
+    if (!bytes) return;
     const derived = this.initFromPiece(session, bytes);
     if (!derived) {
       return;

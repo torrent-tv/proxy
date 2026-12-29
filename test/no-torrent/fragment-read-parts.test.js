@@ -17,7 +17,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import diagnosticsChannel from "node:diagnostics_channel";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -486,7 +487,7 @@ async function directoryWith(t, files) {
 }
 
 /** A serving of one output whose files are in `directory`, over a host of fakes. */
-function servingOf(directory, { format = REWRITING_FORMAT, closed = true, threadTime } = {}) {
+function servingOf(directory, { format = REWRITING_FORMAT, closed = true, available = closed, onRead = () => {}, threadTime } = {}) {
   const output = {
     id: OUTPUT_ID,
     outputKey: "fragment-file",
@@ -498,7 +499,14 @@ function servingOf(directory, { format = REWRITING_FORMAT, closed = true, thread
     threadTime,
     outputs: { get: (id) => (id === OUTPUT_ID ? output : null), touch() {} },
     segmentStore: {
-      pathOfName: () => null,
+      pathOfName: (_key, name) => {
+        const candidate = path.join(directory, name);
+        return available && existsSync(candidate) ? candidate : null;
+      },
+      readSegmentBytes: (_key, _index, filePath) => {
+        onRead();
+        return available ? readFile(filePath) : null;
+      },
       pathFor: () => directory,
       isClosed: () => closed,
       initOf: () => Buffer.from("init"),
@@ -778,3 +786,14 @@ for (const [what, open, text] of [
       assert.ok(reads <= 1, `the file was read ${reads} times`);
     });
 }
+
+test("a media file on disk without a store-authorized path never reaches whole-read preparation", { timeout: BOUND }, async t => {
+  const directory = await directoryWith(t, { "segment-00001.mp4": FRAGMENT });
+  let reads = 0;
+  const serving = servingOf(directory, { available: false, onRead() { reads++; } });
+  const lines = fragmentLines(t);
+  const answer = await serving.getFileStream(OUTPUT_ID, "segment-00001.mp4");
+  assert.equal(answer.kind, "warming-up");
+  assert.deepEqual(lines(), []);
+  assert.equal(reads, 0);
+});

@@ -19,14 +19,16 @@
  * killed, work out what it is looking at — without it, everything on disk after
  * a kill is unidentifiable and can only be thrown away.
  *
- * **What proves a segment is closed: its NAME.** A piece being written is called
+ * **What records closure: the served NAME.** A piece being written is called
  * something else — `making-40-00057.mp4`, tagged with the run writing it — and
  * takes its served name only when the
  * encoder has said it is closed, which it does on a channel of its own
  * (`-segment_list pipe:3`). The `hls` branch needs nothing extra: its muxer
  * writes through a temporary name of its own, so its files appear under their
  * final name whole. One rule for both, and true whether or not this process is
- * alive: **a file under its served name is complete.**
+ * alive. A required copy-boundary proof additionally has to match the durable
+ * media identity and actual original bytes before the store makes it available.
+ * A present proof on unmarked media also prevents availability.
  *
  * It was "a segment is closed when the NEXT number exists". That is true of one
  * writer walking forward and false the moment two runs share an output, because
@@ -40,8 +42,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../../../utils/atomic-json.js";
@@ -52,6 +55,53 @@ const DEFAULT_STORE_ROOT = path.join(os.tmpdir(), "torrent-tv-hls");
 
 /** The file inside each directory that says which output it holds. */
 const KEY_FILE = "key.txt";
+
+/** Exceptional proof is written before the piece's atomic rename. For an
+ * ordinary replacement the old proof is retired only after that rename.
+ * Validation binds the proof to the bytes and address. */
+const PROOF_SUFFIX = ".copy-proof.json";
+function proofPieceName(name) {
+  const match = /^(.*)\.copy-proof\.json(?:\.\d+\.\d+\.tmp)?$/.exec(name);
+  return match?.[1] ?? null;
+}
+
+function fileSize(file) {
+  try {
+    const stat = statSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() ? stat.size : 0;
+  } catch {
+    return null; // Unreadable does not establish that the file went away.
+  }
+}
+
+function fileIdentity(file) {
+  try {
+    const stat = statSync(file, { throwIfNoEntry: false, bigint: true });
+    return { size: stat?.isFile() ? Number(stat.size) : 0,
+      stamp: stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null };
+  } catch {
+    return { size: null, stamp: undefined };
+  }
+}
+
+function fileStamp(file) {
+  return fileIdentity(file).stamp;
+}
+
+/** Recognize only the format's fixed-size storage prefix without reading an
+ * ordinary media body into memory, including a truncated private identity. */
+function storedEnvelope(format, file, size) {
+  const length = Math.min(format.copyProofEnvelopeLength ?? 0, size);
+  if (!(length > 0)) return null;
+  const fd = openSync(file, "r");
+  try {
+    const prefix = Buffer.alloc(length);
+    if (readSync(fd, prefix, 0, length, 0) !== length) throw new Error("Incomplete stored prefix.");
+    return format.copyProofEnvelope(prefix);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
  * The directory name for an output key.
@@ -87,8 +137,11 @@ function largestOf(sizes) {
  *
  * @typedef {object} HeldContents
  * @property {number} readAt - The directory's modification time when it was read.
- * @property {Map<number, string>} byNumber - Segment number to full path.
- * @property {number} bytes - What those files weigh.
+ * @property {Map<number, string>} byNumber - Sole available segment paths.
+ * @property {Map<number, object>} physical - Actual media holdings and their file/proof stamps.
+ * @property {Map<number, number>} sizes - Available original media sizes.
+ * @property {Map<number, Map<string, number>>} metadata - Proof and temporary files by piece.
+ * @property {number} bytes - Media and metadata bytes held on disk.
  * @property {number} unproven - The highest number, whose closure nothing
  *   proves, or -1 when the directory holds no segments.
  * @property {boolean} followed - Whether every change since the reading has
@@ -112,7 +165,8 @@ export class SegmentStore {
    * `publish` and leaves through this store's removals. Only an output whose
    * muxer renames its own pieces into place (the `hls` branch, taken where
    * there is no grid of cuts) can hold a piece the record has not been told
-   * of yet, and only there does `pathOf` look at the disk.
+   * of yet, and only there does `pathOf` look for an unknown piece. Known
+   * proof-capable pieces and retained metadata can still be reconciled.
    *
    * @type {Set<string>}
    */
@@ -277,8 +331,13 @@ export class SegmentStore {
    * @returns {HeldContents}
    */
   refresh(key) {
+    return this.#refresh(key);
+  }
+
+  // An explicit publication notifies for its own number once its ranges are installed.
+  #refresh(key, publishingIndex = null) {
     const format = this.#formats.get(key);
-    const empty = { readAt: 0, byNumber: new Map(), bytes: 0, unproven: -1, largest: { index: -1, size: 0 }, followed: false };
+    const empty = { readAt: 0, byNumber: new Map(), physical: new Map(), sizes: new Map(), metadata: new Map(), bytes: 0, unproven: -1, largest: { index: -1, size: 0 }, followed: false };
     if (!format) {
       return this.#held.get(key) ?? empty;
     }
@@ -300,58 +359,108 @@ export class SegmentStore {
     if (known && known.readAt === mtime) {
       return known;
     }
-    const byNumber = new Map();
-    const sizes = new Map();
-    let bytes = 0;
-    let highest = -1;
-    // The biggest piece and which number it is. What reads it is the figure the
-    // master playlist declares: `BANDWIDTH` is the PEAK a link must carry, and
-    // the peak of a variable-bitrate source is nothing like its average — the
-    // field file of 2026-09-08 ran at 17.1 Mbit/s with a piece at 73. Which
-    // number it is matters because pieces are not all the same length, and only
-    // whoever holds the cut table can turn bytes into bits per second.
-    let largest = { index: -1, size: 0 };
+    const contents = { readAt: mtime, byNumber: new Map(), physical: new Map(), sizes: new Map(),
+      metadata: new Map(), bytes: 0, unproven: -1, largest: { index: -1, size: 0 }, followed: watched,
+      revision: ++this.#revisions };
+    this.#held.set(key, contents);
+    const arrived = [];
     try {
-      for (const name of readdirSync(dir)) {
-        if (!format.isSegmentFileName(name)) {
-          continue;
-        }
-        const index = format.segmentIndexFromName(name);
-        if (!Number.isInteger(index) || index < 0) {
-          continue;
-        }
+      const names = readdirSync(dir);
+      for (const name of names) {
+        const piece = proofPieceName(name);
+        if (!piece || !format.isSegmentFileName(piece)) continue;
         const full = path.join(dir, name);
-        let size = 0;
-        try {
-          size = statSync(full).size;
-        } catch {
-          continue;
+        // Initial reading also retires orphan or interrupted metadata.
+        if (name !== piece + PROOF_SUFFIX || !existsSync(path.join(dir, piece))) {
+          try { rmSync(full, { force: true }); } catch { /* Count what remains. */ }
         }
-        // A file of no bytes is not a segment, whatever its name says. It is
-        // what a run killed the instant after opening its next piece leaves,
-        // and taking it for a segment once convinced the look-ahead that a
-        // number had been produced and kept the encoder stopped for it.
-        if (size <= 0) {
-          continue;
+        const index = format.segmentIndexFromName(piece);
+        const previous = known?.metadata.get(index)?.get(name) ?? 0;
+        if (previous > 0) {
+          const files = contents.metadata.get(index) ?? new Map();
+          files.set(name, previous);
+          contents.metadata.set(index, files);
+          contents.bytes += previous;
         }
-        byNumber.set(index, full);
-        sizes.set(index, size);
-        bytes += size;
-        if (index > highest) {
-          highest = index;
-        }
-        if (size > largest.size) {
-          largest = { index, size };
+        this.#metadataChanged(key, name);
+      }
+      for (const name of names) {
+        if (format.isSegmentFileName(name)) {
+          const index = format.segmentIndexFromName(name);
+          if (this.#heldArrived(key, index, path.join(dir, name), known?.physical.get(index)?.size ?? 0) &&
+              index !== publishingIndex && !known?.byNumber.has(index) && (known || watched)) arrived.push(index);
         }
       }
     } catch {
       this.#held.delete(key);
       return empty;
     }
-    const contents = { readAt: mtime, byNumber, sizes, bytes, unproven: highest, largest, followed: watched,
-      revision: ++this.#revisions };
-    this.#held.set(key, contents);
-    return contents;
+    // A listener may ask about another piece. Notify only when the entire
+    // reading is installed, comparing against the previous available paths.
+    for (const index of arrived) this.#announceArrival(key, index);
+    return this.#held.get(key) ?? empty;
+  }
+
+  /** Update just the named proof or temporary metadata, not media sizes. */
+  #metadataChanged(key, name) {
+    const held = this.#held.get(key);
+    if (!held) return;
+    const index = this.#formats.get(key)?.segmentIndexFromName(proofPieceName(name)) ?? -1;
+    if (index < 0) return;
+    const size = fileSize(path.join(this.pathFor(key), name));
+    if (size === null) return;
+    const files = held.metadata.get(index) ?? new Map();
+    const previous = files.get(name) ?? 0;
+    held.bytes += size - previous;
+    if (size > 0) files.set(name, size);
+    else files.delete(name);
+    if (files.size) held.metadata.set(index, files);
+    else held.metadata.delete(index);
+  }
+
+  #keepRanges(key, index, ranges) {
+    const byIndex = this.#mediaRanges.get(key) ?? new Map();
+    byIndex.set(index, { ranges });
+    this.#mediaRanges.set(key, byIndex);
+  }
+
+  /** Current physical identity and strict proof validation, owned by the
+   * same reading that decides availability. No proof-body walk on unchanged
+   * stamps or ordinary media. */
+  #storedMedia(key, index, file, size, media, proofStamp) {
+    const format = this.#formats.get(key);
+    if (media === undefined || proofStamp === undefined) return null;
+    try {
+      const envelope = storedEnvelope(format, file, size);
+      if (!envelope && proofStamp === null) return { size, required: false };
+      if (!envelope?.checksum || proofStamp === null) return null;
+      const proof = JSON.parse(readFileSync(file + PROOF_SUFFIX, "utf8"));
+      if (proof.checksum !== envelope.checksum) return null;
+      const actual = format.copyProofEnvelope(readFileSync(file));
+      if (actual?.checksum !== envelope.checksum) return null;
+      const ranges = format.validateCopyBoundaryProof(proof, actual.bytes, { address: key, index, withRanges: true });
+      if (!ranges || media !== fileStamp(file) || proofStamp !== fileStamp(file + PROOF_SUFFIX)) return null;
+      return { size: actual.bytes.length, required: true, ranges };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Reconcile known proof-capable pieces before reporting availability.
+   * Ordinary media needs only its proof stamp unless the association changes.
+   * Retained metadata can also name a piece whose media had disappeared. */
+  #refreshProofStamps(key, contents) {
+    if (!this.#formats.get(key)?.copyProofEnvelopeLength) return contents;
+    const arrived = [];
+    for (const [index, physical] of contents.physical) {
+      if ((physical.proof !== null || physical.required ||
+          fileStamp(physical.file + PROOF_SUFFIX) !== null) && this.#heldArrived(key, index)) arrived.push(index);
+    }
+    for (const index of contents.metadata.keys()) {
+      if (!contents.physical.has(index) && this.#heldArrived(key, index)) arrived.push(index);
+    }
+    for (const index of arrived) this.#announceArrival(key, index);
+    return arrived.length ? (this.#held.get(key) ?? this.refresh(key)) : contents;
   }
 
   /**
@@ -361,29 +470,42 @@ export class SegmentStore {
    *
    * @param {string} key
    * @param {number} index
-   * @returns {void}
+   * @returns {boolean} Whether this piece became available in the reading.
    */
-  #heldArrived(key, index) {
+  #heldArrived(key, index, file = null, lastSize = 0) {
     const contents = this.#held.get(key);
     const format = this.#formats.get(key);
-    if (!contents || !format?.segmentFileName) {
-      return;
-    }
-    const full = path.join(this.#root, directoryNameFor(key), format.segmentFileName(index));
-    const size = statSync(full, { throwIfNoEntry: false })?.size ?? 0;
-    // Under the rule `refresh` applies to a listing: a file of no bytes is not
-    // a segment, whatever its name says.
-    if (!(size > 0)) {
+    if (!contents || !format || !Number.isInteger(index) || index < 0) return false;
+    const wasAvailable = contents.byNumber.has(index);
+    const previous = contents.physical.get(index);
+    const full = file ?? previous?.file ?? (format.segmentFileName ? path.join(this.pathFor(key), format.segmentFileName(index)) : null);
+    if (!full) return false;
+    const { size, stamp: media } = fileIdentity(full);
+    const proof = fileStamp(full + PROOF_SUFFIX);
+    if (previous && previous.media === media && previous.proof === proof && previous.size === size && media !== undefined && proof !== undefined) return false;
+    this.#metadataChanged(key, path.basename(full) + PROOF_SUFFIX);
+    if (size === 0) {
       this.#heldGone(key, index);
-      return;
+      return false;
     }
-    contents.bytes += size - (contents.sizes.get(index) ?? 0);
+    const actualSize = size ?? previous?.size ?? lastSize;
+    contents.bytes += actualSize - (previous?.size ?? 0);
     contents.revision = ++this.#revisions;
-    contents.byNumber.set(index, full);
-    contents.sizes.set(index, size);
+    this.#mediaRanges.get(key)?.delete(index);
+    const valid = size > 0 ? this.#storedMedia(key, index, full, size, media, proof) : null;
+    contents.physical.set(index, { file: full, size: actualSize, media, proof, required: !valid || valid.required });
+    if (valid) {
+      contents.byNumber.set(index, full);
+      contents.sizes.set(index, valid.size);
+      if (valid.ranges) this.#keepRanges(key, index, valid.ranges);
+    } else {
+      contents.byNumber.delete(index);
+      contents.sizes.delete(index);
+    }
     if (index > contents.unproven) contents.unproven = index;
-    if (size > contents.largest.size) contents.largest = { index, size };
+    if (valid && valid.size > contents.largest.size) contents.largest = { index, size: valid.size };
     else if (contents.largest.index === index) contents.largest = largestOf(contents.sizes);
+    return !wasAvailable && contents.byNumber.has(index);
   }
 
   /**
@@ -394,31 +516,34 @@ export class SegmentStore {
    * @returns {void}
    */
   #heldGone(key, index) {
+    this.#mediaRanges.get(key)?.delete(index);
     const contents = this.#held.get(key);
-    if (!contents?.byNumber.has(index)) {
+    if (!contents?.physical.has(index)) {
       return;
     }
-    contents.bytes -= contents.sizes.get(index) ?? 0;
+    contents.bytes -= contents.physical.get(index)?.size ?? 0;
+    contents.physical.delete(index);
     contents.revision = ++this.#revisions;
     contents.byNumber.delete(index);
     contents.sizes.delete(index);
     if (contents.unproven === index) {
       // A loop, not a spread of the keys into one call: an output holds as many numbers as it has segments.
       let highest = -1;
-      for (const number of contents.byNumber.keys()) highest = Math.max(highest, number);
+      for (const number of contents.physical.keys()) highest = Math.max(highest, number);
       contents.unproven = highest;
     }
     if (contents.largest.index === index) contents.largest = largestOf(contents.sizes);
   }
 
   /**
-   * The segment numbers this output holds that are finished.
+   * The segment numbers this output holds that are available.
    *
-   * ONE PROOF, AND IT IS THE PIECE'S OWN NAME. A piece being written is called
+   * CLOSURE IS RECORDED BY THE PIECE'S OWN NAME. A piece being written is called
    * `making-40-00042.mp4`; it is renamed to `segment-00042.mp4` when its writer
    * says it has closed it, and on the `hls` branch — which has no such channel —
    * the muxer's own `+temp_file` does the same rename for the same reason. So a
-   * file under the served name is complete, whoever made it and whenever.
+   * file under the served name is closed; availability additionally requires
+   * valid matching proof where required or present.
    *
    * WHAT THIS REPLACED, because the difference is what a viewer felt. Closure
    * used to be inferred from the NEXT number existing, which is sound for one
@@ -433,7 +558,7 @@ export class SegmentStore {
    * @returns {number[]}
    */
   provenNumbers(key) {
-    return [...this.refresh(key).byNumber.keys()].sort((left, right) => left - right);
+    return [...this.#refreshProofStamps(key, this.refresh(key)).byNumber.keys()].sort((left, right) => left - right);
   }
 
   /**
@@ -447,7 +572,7 @@ export class SegmentStore {
    * @returns {number}
    */
   filesHeld(key) {
-    return this.refresh(key).byNumber.size;
+    return this.#refreshProofStamps(key, this.refresh(key)).physical.size;
   }
 
   /**
@@ -461,7 +586,7 @@ export class SegmentStore {
    * @returns {Map<number, number>}
    */
   sizesOf(key) {
-    return new Map(this.refresh(key).sizes ?? []);
+    return new Map(this.#refreshProofStamps(key, this.refresh(key)).sizes);
   }
 
   /**
@@ -475,7 +600,7 @@ export class SegmentStore {
    * @returns {number}
    */
   revisionOf(key) {
-    return this.refresh(key).revision ?? 0;
+    return this.#refreshProofStamps(key, this.refresh(key)).revision ?? 0;
   }
 
   /**
@@ -490,7 +615,7 @@ export class SegmentStore {
    *   has been made, which is a statement and not a zero.
    */
   largestPiece(key) {
-    return this.refresh(key).largest ?? { index: -1, size: 0 };
+    return this.#refreshProofStamps(key, this.refresh(key)).largest ?? { index: -1, size: 0 };
   }
 
 
@@ -507,18 +632,20 @@ export class SegmentStore {
   /**
    * Whether this piece is finished, and may therefore be served.
    *
-   * Its NAME is the proof, and there is no second one: a piece being written is
+   * Its NAME records closure: a piece being written is
    * called something else until whoever writes it says it is closed. That holds
    * for a piece a live run is rewriting — the file standing there was closed by
    * somebody, and it is replaced whole or not at all — and for a piece left by an
    * earlier life of this process, which the startup sweep answers the same way.
+   * Availability also requires matching valid evidence wherever boundary
+   * proof is required or present.
    *
    * @param {string} key
    * @param {number} index
    * @returns {boolean}
    */
   isClosed(key, index) {
-    return this.refresh(key).byNumber.has(index);
+    return this.#availablePath(key, index) !== null;
   }
 
   /**
@@ -634,8 +761,8 @@ export class SegmentStore {
    *
    * One rename inside the output's own directory — one filesystem operation, and
    * atomic there. Before it the file is not a segment and no request can reach
-   * it; after it, its existence IS the proof that it is whole, and that is one
-   * rule for every branch whether or not our own process is alive.
+   * it; after it, its served name records closure. Required or present boundary
+   * evidence must match the new file before the store makes its path available.
    *
    * It replaced a rule that served half a segment: a piece was taken as finished
    * when the NEXT file existed. That is true of one writer walking forward and
@@ -659,7 +786,7 @@ export class SegmentStore {
    * @param {{ servedNameOf?: (name: string) => string | null, segmentIndexFromName?: (name: string) => number }} format
    * @param {{ mediaRanges?: object | null, bytes?: Buffer | null }} [read] - The piece's media
    *   intervals as its format read them from the closed file, kept with it.
-   * @returns {string | null} The served name, or null where nothing was renamed.
+   * @returns {string | null} The served name, or null on publication failure.
    */
   publish(key, makingName, format, { mediaRanges = null, bytes = null } = {}) {
     const served = format?.servedNameOf?.(makingName) ?? null;
@@ -668,13 +795,43 @@ export class SegmentStore {
     }
     const dir = path.join(this.#root, directoryNameFor(key));
     const index = format?.segmentIndexFromName?.(served) ?? -1;
+    this.useFormat(key, format);
+    this.#publishing.add(key);
+    const proofName = served + PROOF_SUFFIX;
+    const proofPath = path.join(dir, proofName);
+    const hasProof = mediaRanges && Object.hasOwn(mediaRanges, "copyBoundaryProof");
+    let temporary = null;
+    let renamed = false;
+    let failed = false;
     try {
       if (bytes !== null) {
         if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new TypeError("Published segment bytes must be complete and nonempty.");
         writeFileSync(path.join(dir, makingName), bytes);
       }
+      if (mediaRanges?.copyBoundaryProofInvalid) throw new Error("Invalid copy boundary proof.");
+      if (hasProof) {
+        const actual = bytes ?? readFileSync(path.join(dir, makingName));
+        if (!format.validateCopyBoundaryProof?.(mediaRanges.copyBoundaryProof, actual,
+          { address: key, index, run: format.makingTagOf(makingName) })) throw new Error("Invalid copy boundary proof.");
+        writeFileSync(path.join(dir, makingName), format.sealCopyProof(actual, mediaRanges.copyBoundaryProof.checksum));
+        writeFileAtomic(proofPath, JSON.stringify(mediaRanges.copyBoundaryProof), { fs: {
+          writeFileSync(file, data, options) {
+            temporary = path.basename(file);
+            writeFileSync(file, data, options);
+          }
+        } });
+      }
+      if (!hasProof && format.copyProofEnvelopeLength &&
+        storedEnvelope(format, path.join(dir, makingName), fileSize(path.join(dir, makingName))))
+        throw new Error("An ordinary publication cannot carry a proof envelope.");
       renameSync(path.join(dir, makingName), path.join(dir, served));
+      renamed = true;
+      // Until the media rename succeeds the old exceptional bytes still
+      // need their proof. After it, a surviving mismatched proof is invalid
+      // rather than absent, including if this process stops here.
+      if (!hasProof) rmSync(proofPath, { force: true });
     } catch (error) {
+      failed = true;
       // The file may already be gone — a process killed between closing the
       // piece and this line. Said rather than swallowed: a piece the encoder
       // reported and the disk does not have is worth knowing about.
@@ -683,23 +840,24 @@ export class SegmentStore {
         `${error instanceof Error ? error.message : String(error)}`
       );
       return null;
+    } finally {
+      if (index >= 0) {
+        this.#refresh(key, index);
+        this.#metadataChanged(key, proofName);
+        if (temporary) this.#metadataChanged(key, temporary);
+        this.#heldArrived(key, index);
+      } else if (renamed) this.#held.delete(key);
+      if (failed && (renamed || hasProof)) this.#changed(key);
     }
-    // Publication registers the material even after the previous directory was dropped.
-    this.useFormat(key, format);
-    this.#publishing.add(key);
-    // What the directory holds has changed by this one piece.
-    if (index >= 0) this.#heldArrived(key, index);
-    else this.#held.delete(key);
     if (index >= 0) {
+      this.#touched.set(key, this.#now());
+      if (!this.#availablePath(key, index, index)) return null;
       if (mediaRanges) {
-        const byIndex = this.#mediaRanges.get(key) ?? new Map();
-        byIndex.set(index, mediaRanges);
-        this.#mediaRanges.set(key, byIndex);
+        const strict = hasProof ? this.#mediaRanges.get(key)?.get(index)?.ranges : null;
+        if (hasProof && !strict) return null;
+        this.#keepRanges(key, index, strict ? { ...mediaRanges, ...strict } : mediaRanges);
       }
-      this.announce(key, index);
-      for (const listener of this.#publishedListeners) {
-        listener(key, index);
-      }
+      this.#announceArrival(key, index);
     }
     return served;
   }
@@ -743,12 +901,13 @@ export class SegmentStore {
    * @returns {object | undefined}
    */
   mediaRangesOf(key, index, { startSeconds = 0 } = {}) {
-    const known = this.#mediaRanges.get(key)?.get(index);
     const format = this.#formats.get(key);
     if (!format?.readMediaRanges) return undefined;
-    if (known) return known;
+    this.#watch(key);
     const filePath = this.pathOf(key, index);
     if (!filePath) return undefined;
+    const known = this.#mediaRanges.get(key)?.get(index);
+    if (known) return known.ranges;
     try {
       let initBytes = this.initOf(key);
       if (!initBytes && format.initFileName) {
@@ -758,15 +917,32 @@ export class SegmentStore {
           // A header not yet produced is not an empty media interval.
         }
       }
-      const ranges = format.readMediaRanges(readFileSync(filePath), { initBytes, startSeconds });
+      const identity = this.#held.get(key)?.physical.get(index);
+      const bytes = readFileSync(filePath);
+      if (format.copyProofEnvelope?.(bytes) || this.pathOf(key, index) !== filePath ||
+        this.#held.get(key)?.physical.get(index) !== identity) return undefined;
+      const ranges = format.readMediaRanges(bytes, { initBytes, startSeconds });
       if (!ranges) return undefined;
-      const byIndex = this.#mediaRanges.get(key) ?? new Map();
-      byIndex.set(index, ranges);
-      this.#mediaRanges.set(key, byIndex);
+      this.#keepRanges(key, index, ranges);
       return ranges;
     } catch {
       return [];
     }
+  }
+
+  /** Whole-file serving reads from the current available path, then checks
+   * that neither physical member changed while the asynchronous read ran.
+   * Only original media bytes leave the store. */
+  async readSegmentBytes(key, index, expectedPath = null) {
+    const full = this.pathOf(key, index);
+    if (!full || (expectedPath && expectedPath !== full)) return null;
+    const identity = this.#held.get(key)?.physical.get(index);
+    const bytes = await readFile(full);
+    if (this.pathOf(key, index) !== full || this.#held.get(key)?.physical.get(index) !== identity) return null;
+    const envelope = this.#formats.get(key)?.copyProofEnvelope?.(bytes);
+    if (identity?.required ? !envelope?.checksum : envelope !== null && envelope !== undefined) return null;
+    if (envelope && envelope.checksum !== this.#mediaRanges.get(key)?.get(index)?.ranges?.copyBoundaryProof?.checksum) return null;
+    return envelope ? envelope.bytes : bytes;
   }
 
   /**
@@ -796,8 +972,9 @@ export class SegmentStore {
   }
 
   /**
-   * Be told of every segment published: what the store holds has grown, which
-   * is when whether it still fits its share is worth asking.
+   * Be told of every successful explicit publication or newly available piece:
+   * what the store can serve has grown, which is when whether it still fits
+   * its share is worth asking. A query may see the arrival before the watch.
    *
    * @param {(key: string, index: number) => void} listener
    * @returns {() => void} Stop being told.
@@ -868,12 +1045,11 @@ export class SegmentStore {
         // the directory is asked about only where it can have gone.
         if (event === "rename" && !existsSync(dir)) {
           this.#held.delete(key);
+          this.#mediaRanges.delete(key);
           this.#changed(key);
           end();
           return;
         }
-        // Nothing can be inferred from a change the platform did not name.
-        if (typeof name !== "string") this.#held.delete(key);
         this.#noticed(key, typeof name === "string" ? name : null);
         this.#changed(key);
       });
@@ -928,59 +1104,42 @@ export class SegmentStore {
    * @returns {void}
    */
   #noticed(key, name) {
-    // A reading taken before the watch began is checked against the
-    // directory's modification time, which is stated in milliseconds: a file
-    // written in the same millisecond as that reading leaves it unmoved, and
-    // the piece would be reported absent although it is there. Such a reading
-    // is dropped, and the next question reads the directory once, while it is
-    // watched. A reading kept up piece by piece is told of this one piece below
-    // — not read again, which is a listing of a directory that grows with every
-    // file for every file written (71 s in fifteen minutes on Home Assistant,
-    // r22, torrent-tv/meta#178).
-    if (!this.#held.get(key)?.followed) this.#held.delete(key);
+    // A pre-watch or unnamed change needs another reading, even if the
+    // directory's millisecond modification time has not moved. Keep the old
+    // available paths for comparison, rather than forgetting the transitions.
+    const held = this.#held.get(key);
+    if (name === null) this.#mediaRanges.delete(key);
+    if (held && (!held.followed || name === null)) {
+      held.followed = false;
+      held.readAt = -1;
+    }
     const format = this.#formats.get(key);
-    const dir = path.join(this.#root, directoryNameFor(key));
-    const index = name && format?.isSegmentFileName?.(name)
-      ? (format.segmentIndexFromName?.(name) ?? -1)
-      : -1;
-    if (index >= 0) {
-      // A REMOVAL MOVES THE DIRECTORY TOO, so the one file is asked about
-      // before anything is announced — otherwise clearing up after a dead run
-      // would read as that run's pieces arriving.
-      if (!existsSync(path.join(dir, name))) {
-        this.#heldGone(key, index);
-        return;
-      }
-      this.#heldArrived(key, index);
-      this.#announceArrival(key, index);
+    const piece = name && proofPieceName(name);
+    const media = name && format?.isSegmentFileName?.(name);
+    const proof = piece && format?.isSegmentFileName?.(piece);
+    if (!held?.followed) {
+      // Do not list the directory on an irrelevant or unobserved event. The
+      // first reading while watched will establish its complete snapshot.
+      if ((media || (proof && name === piece + PROOF_SUFFIX) || name === null) &&
+          (this.#waiters.has(key) || this.#changeListeners.has(key) || (name !== null && this.#publishedListeners.size))) this.refresh(key);
       return;
     }
-    if (name) {
-      return;
-    }
-    // The platform named nothing. Then whoever is waiting asks about their own
-    // piece, which is the same question with the same answer and no guessing.
-    const byIndex = this.#waiters.get(key);
-    if (!byIndex || !format?.segmentFileName) {
-      return;
-    }
-    for (const waiting of [...byIndex.keys()]) {
-      if (existsSync(path.join(dir, format.segmentFileName(waiting)))) {
-        this.#heldArrived(key, waiting);
-        this.#announceArrival(key, waiting);
+    if (media) {
+      const index = format.segmentIndexFromName(name);
+      if (this.#heldArrived(key, index, path.join(this.pathFor(key), name))) this.#announceArrival(key, index);
+    } else if (proof) {
+      this.#metadataChanged(key, name);
+      if (name === piece + PROOF_SUFFIX) {
+        const index = format.segmentIndexFromName(piece);
+        if (this.#heldArrived(key, index, path.join(this.pathFor(key), piece))) this.#announceArrival(key, index);
       }
     }
   }
 
-  /**
-   * One statement that a number is now present here.
-   *
-   * @param {string} key
-   * @param {number} index
-   * @returns {void}
-   */
+  /** Notify only after the reconciled reading makes this number available. */
   #announceArrival(key, index) {
-    this.announce(key, index);
+    if (!this.#held.get(key)?.byNumber.has(index)) return;
+    this.announce(key, index, true);
     for (const listener of this.#publishedListeners) {
       listener(key, index);
     }
@@ -988,19 +1147,20 @@ export class SegmentStore {
 
   /**
    * Announce that a segment is now present. This stores no readiness state;
-   * the file under its served name remains the only fact.
+   * availability is the store's reading of the current served file and proof.
    *
    * @param {string} key
    * @param {number} index
+   * @param {boolean} [reconciled] - The store has just reconciled availability.
    */
-  announce(key, index) {
+  announce(key, index, reconciled = false) {
     this.#changed(key);
     const byIndex = this.#waiters.get(key);
     const waiting = byIndex?.get(index);
     if (!waiting) return;
     // An event only wakes readers. The store's current bytes decide readiness,
     // including when a publication was followed by removal before this wake.
-    if (!this.pathOf(key, index)) return;
+    if (!(reconciled ? this.#held.get(key)?.byNumber.has(index) : this.pathOf(key, index))) return;
     for (const resolve of [...waiting]) resolve(true);
   }
 
@@ -1142,6 +1302,7 @@ export class SegmentStore {
    */
   forget(key) {
     this.#held.delete(key);
+    this.#mediaRanges.delete(key);
   }
 
   /**
@@ -1153,19 +1314,27 @@ export class SegmentStore {
    */
   pathOf(key, index) {
     this.#touched.set(key, this.#now());
-    const contents = this.refresh(key);
-    const found = contents.byNumber.get(index);
-    // An output this store publishes answers from its record alone. Looking
+    return this.#availablePath(key, index);
+  }
+
+  #availablePath(key, index, publishingIndex = null) {
+    const contents = this.#refresh(key, publishingIndex);
+    // An output this store publishes does not look for unknown numbers. Looking
     // at the disk for every piece not made, as it did for every output, cost
     // the main thread 12.6 s of 300 s at a cold start on Home Assistant, the
     // forecast asking about each piece of the film on every poll (r61,
     // torrent-tv/meta#178).
-    if (found || !contents.followed || this.#publishing.has(key)) return found ?? null;
-    // A reading kept up piece by piece answers from what it was told, and a
-    // piece a muxer renamed into place may not have been told of yet. The one
-    // file asked about is looked at — a `stat`, not a listing.
-    this.#heldArrived(key, index);
-    return contents.byNumber.get(index) ?? null;
+    // Known proof-capable pieces need their current file and proof stamps.
+    // Other known available paths answer from the event-maintained reading.
+    // A self-named arrival may not have been told of yet: look at just that
+    // number, not a directory listing.
+    const known = contents.physical.has(index) || contents.metadata.has(index);
+    const proofCapable = this.#formats.get(key)?.copyProofEnvelopeLength;
+    if ((proofCapable && known) ||
+        (!contents.byNumber.has(index) && contents.followed && !this.#publishing.has(key))) {
+      if (this.#heldArrived(key, index) && index !== publishingIndex) this.#announceArrival(key, index);
+    }
+    return this.#held.get(key)?.byNumber.get(index) ?? null;
   }
 
   /**
@@ -1176,7 +1345,7 @@ export class SegmentStore {
   stats() {
     let bytes = 0;
     for (const key of this.#formats.keys()) {
-      bytes += this.refresh(key).bytes;
+      bytes += this.#refreshProofStamps(key, this.refresh(key)).bytes;
     }
     return { outputs: this.#formats.size, bytes };
   }
@@ -1196,6 +1365,7 @@ export class SegmentStore {
       rmSync(dir, { recursive: true, force: true });
     } catch (error) {
       this.#held.delete(key);
+      this.#mediaRanges.delete(key);
       this.#watch(key);
       this.#logger?.warn(`segment-store could not drop ${directoryNameFor(key)}: ${error.message}`);
       this.#changed(key);
@@ -1280,8 +1450,13 @@ export class SegmentStore {
   /** Storage facts only; the output lifecycle decides what may be removed. */
   inventory() {
     return this.addresses().map(key => {
-      const contents = this.refresh(key);
-      return { key, bytes: contents.bytes, segments: [...(contents.sizes ?? [])].map(([index, size]) => ({ index, size })) };
+      const contents = this.#refreshProofStamps(key, this.refresh(key));
+      const indexes = new Set([...contents.physical.keys(), ...contents.metadata.keys()]);
+      return { key, bytes: contents.bytes, segments: [...indexes].map(index => {
+        let size = contents.physical.get(index)?.size ?? 0;
+        for (const held of contents.metadata.get(index)?.values() ?? []) size += held;
+        return { index, size };
+      }) };
     });
   }
 
@@ -1308,10 +1483,11 @@ export class SegmentStore {
    * @returns {number} What it weighed.
    */
   #removeSegment(key, index) {
-    const full = this.refresh(key).byNumber.get(index);
-    if (!full) {
-      return 0;
-    }
+    const contents = this.refresh(key);
+    if (!contents.physical.has(index) && !contents.metadata.has(index)) return 0;
+    const pieceName = this.#formats.get(key).segmentFileName?.(index) ??
+      proofPieceName(contents.metadata.get(index)?.keys().next().value);
+    const full = contents.physical.get(index)?.file ?? path.join(this.pathFor(key), pieceName);
     let size = 0;
     try {
       size = statSync(full, { throwIfNoEntry: false })?.size ?? 0;
@@ -1321,8 +1497,23 @@ export class SegmentStore {
       this.#logger?.warn(`segment store: could not remove segment ${index}: ${error.message}`);
       return 0;
     }
+    const piece = path.basename(full);
+    const names = new Set([piece + PROOF_SUFFIX, ...(contents.metadata.get(index)?.keys() ?? [])]);
+    for (const name of names) {
+      if (proofPieceName(name) !== piece) continue;
+      const metadata = path.join(this.pathFor(key), name);
+      try {
+        const held = fileSize(metadata);
+        rmSync(metadata, { force: true });
+        // A stat refusal is not evidence of bytes reclaimed.
+        size += held ?? 0;
+      } catch {
+        // The media has gone. Still-held metadata grants no authority and
+        // must not be reported reclaimed.
+      }
+      this.#metadataChanged(key, name);
+    }
     this.#heldGone(key, index);
-    this.#mediaRanges.get(key)?.delete(index);
     this.#changed(key);
     return size;
   }
@@ -1372,7 +1563,7 @@ export class SegmentStore {
           }
           try {
             bytes += statSync(path.join(dir, entry)).size;
-            segments += 1;
+            if (!proofPieceName(entry)) segments += 1;
           } catch {
             // Vanished between the listing and the question.
           }
@@ -1447,11 +1638,8 @@ export class SegmentStore {
         continue;
       }
       this.#formats.set(entry.key, format);
-      // A SEGMENT GIVEN ITS SERVED NAME BY US IS COMPLETE, because we give it
-      // only once the encoder has said it is closed and its media reaches its
-      // cut. So there is nothing to prove here and nothing to un-prove: what
-      // the directory holds under those names is what a killed process
-      // finished.
+      // A served name records closure; the held reading below also validates
+      // the durable relation of any required proof and its current media.
       //
       // What it may also hold is pieces it was in the middle of, under their
       // working names, and those are swept — the file a run was writing when the
@@ -1462,6 +1650,10 @@ export class SegmentStore {
       // says any of them reaches its cut; an earlier version cut every
       // re-encode on the even grid that way. The muxer's own list names them.
       unprovenRemoved += this.#sweepSelfNamed(entry.key, entry.dir, format, selfNamedListFileName);
+      // Refresh scans and retires only orphan/interrupted metadata, keeping
+      // retained proof bytes in the same held reading.
+      this.#held.delete(entry.key);
+      this.#mediaRanges.delete(entry.key);
       adopted += 1;
       this.#logger?.info(
         `segment-store adopted ${path.basename(entry.dir)}: ${this.provenNumbers(entry.key).length} ` +

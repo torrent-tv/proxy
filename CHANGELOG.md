@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.27
+
+### Patch Changes
+
+- Keep copied video playing across reordered keyframe cuts by checking the exact admitted pictures and their measured presentation overlap.
+
 ## 2.111.26
 
 ### Patch Changes

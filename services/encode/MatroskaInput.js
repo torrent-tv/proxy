@@ -39,27 +39,15 @@ export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, in
     identities.add(identity);
     currentSeen.set(selected, identities);
     if (seen.get(selected)?.has(identity)) continue;
-    const stamp = Math.round((packet.pts + (input.track.codecDelaySeconds ?? 0) - originSeconds) * 1e6);
-    if (!Number.isSafeInteger(stamp) || stamp < 0) throw new Error("Admitted packet precedes its Matroska timeline origin.");
-    const payload = await readPacket(input, packet);
-    let slices = Array.isArray(payload) ? payload : [payload];
-    let payloadBytes = slices.reduce((sum, slice) => sum + (Buffer.isBuffer(slice) ? slice.length : 0), 0);
-    const expected = packet.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
-    if (!slices.length || slices.some(slice => !Buffer.isBuffer(slice)) || payloadBytes !== expected) throw new Error("Admitted packet bytes are incomplete.");
-    if (packet.bitOffset !== undefined) {
-      slices = bitPayloadSlices(slices, packet.bitOffset, packet.bitLength);
-      payloadBytes = packet.bitLength / 8;
-    }
-    if (input.track.packetFraming === "annex-b") {
-      slices = avcPacketSlices(slices);
-      payloadBytes = slices.reduce((sum, slice) => sum + slice.length, 0);
-    }
+    const stamp = packetStamp(input, packet, originSeconds);
+    const slices = packetPayload(input, packet, await readPacket(input, packet));
+    const payloadBytes = slices.reduce((sum, slice) => sum + slice.length, 0);
     // EVERY PACKET'S CLUSTER IS WRITTEN INTO ONE BUFFER, its sizes worked out
     // first: an element at a time, each id parsed from hex, each number split
     // into bytes through BigInt and every part joined again, this writer was
     // 6 % of the main thread over a two-hour AVI on Home Assistant (r30,
     // torrent-tv/meta#178). The bytes are the same.
-    const duration = Math.round(packet.duration * 1e6);
+    const duration = packetDuration(packet);
     const padding = packet.discardPaddingSeconds ? Math.round(packet.discardPaddingSeconds * 1e9) : null;
     if (duration > 0 && !Number.isSafeInteger(duration)) throw new TypeError("EBML unsigned integer is invalid.");
     if (padding !== null && !Number.isSafeInteger(padding)) throw new TypeError("EBML signed integer is outside its exact range.");
@@ -105,6 +93,27 @@ export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, in
       yield after;
     }
   }
+}
+
+/** The exact microsecond clock and framing used by the packet writer. */
+export function packetStamp(input, packet, originSeconds) {
+  const stamp = Math.round((packet.pts + (input.track.codecDelaySeconds ?? 0) - originSeconds) * 1e6);
+  if (!Number.isSafeInteger(stamp) || stamp < 0) throw new Error("Admitted packet precedes its Matroska timeline origin.");
+  return stamp;
+}
+
+export function packetDuration(packet) {
+  return Math.round(packet.duration * 1e6);
+}
+
+export function packetPayload(input, packet, payload) {
+  let slices = Array.isArray(payload) ? payload : [payload];
+  const expected = packet.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
+  if (!slices.length || slices.some(slice => !Buffer.isBuffer(slice)) ||
+    slices.reduce((sum, slice) => sum + slice.length, 0) !== expected) throw new Error("Admitted packet bytes are incomplete.");
+  if (packet.bitOffset !== undefined) slices = bitPayloadSlices(slices, packet.bitOffset, packet.bitLength);
+  if (input.track.packetFraming === "annex-b") slices = avcPacketSlices(slices);
+  return slices;
 }
 
 function trackElement(track, number, matroskaIdOf) {

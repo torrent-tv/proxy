@@ -82,7 +82,7 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
     }
     retained = true;
     return {
-      kind: "result", matroskaIdOf, bytes, fingerprint: hash.digest("hex"), originSeconds, tracks, readPacket,
+      kind: "result", matroskaIdOf, bytes, fingerprint: hash.digest("hex"), originSeconds, tracks, readPacket, readPacketSlices: packetSlices,
       // The hold of the reservation it was made under, which names its memory in the memory ledger.
       hold: release.hold ?? null,
       stream: options => matroskaInput({ tracks, matroskaIdOf,

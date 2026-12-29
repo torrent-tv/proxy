@@ -148,7 +148,8 @@ The request and response fields the page relies on:
   ([`encode-architecture.md`](encode-architecture.md)).
 - `OutputOpening` (which output answers a request, made if absent, without
   knowing who asked), `EncodeRuns` (build a run where the plan places it,
-  follow it, account for its end and its input), `EncoderSelection` (encoder in
+  follow it, account for its end and its input), `copy-boundary-proof.js`
+  (compare an exceptional copied video slice to its admitted samples), `EncoderSelection` (encoder in
   use and the move to software), `Renditions` (picture steps, soundtracks,
   master playlist, which rung a page plays), `OutputTimes` (where each segment
   begins and how the cut table is corrected), `CushionReport` (film ready in
@@ -161,7 +162,8 @@ The request and response fields the page relies on:
 - `encode/quality/` — quality control, encode cost, `ColdStarts`.
 - `encode/segment-formats/` — fMP4 and MPEG-TS behind one interface, including
   the `tfdt` rewrite of fMP4 fragments; `segment-names.js` holds the digits of a
-  segment name and so how many an output can have.
+  segment name and so how many an output can have; `copy-boundary-record.js` validates
+  the durable exceptional copy record against the actual format clock and bytes.
 - `encode/hwaccel.js` — hardware encoder detection (NVENC, QSV, VAAPI,
   V4L2M2M) with the strict startup test.
 
@@ -207,7 +209,8 @@ and thread:
   order they leave in (`shared-piece-store.js`, `piece-lru.js`,
   `piece-disk-store.js`). Torrent worker thread.
 - `storage/segment-store/SegmentStore.js` — segments an encoder produced,
-  addressed by the output key. Main thread. It keeps bytes and executes
+  addressed by the output key. Main thread. It holds media and copy-proof
+  metadata bytes and executes
   publication and deletion but owns no idle or eviction policy: that is
   `encode/output/OutputRetention`, applied by `server/OutputLifecycle` after it
   coordinates viewer demand, writers and reads. Whether a piece is whole is

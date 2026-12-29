@@ -22,6 +22,8 @@ import {
   stampSegmentStartTime,
   walkBoxes
 } from "./mp4-boxes.js";
+import { validateCopyBoundaryProof } from "./copy-boundary-record.js";
+import { readPictureSamples } from "./presentation-segment.js";
 import { MAX_SEGMENTS, SEGMENT_DIGITS } from "./segment-names.js";
 
 /**
@@ -51,10 +53,7 @@ function countFragmentTracks(bytes) {
  * Where the fragments begin and where the trailing index starts, as offsets of
  * whole boxes at the TOP level.
  *
- * Deliberately not `walkBoxes`: that reports the start of a box's *body* and
- * descends into containers, so it cannot say where a box begins — and cutting a
- * file at the wrong offset by eight bytes produces something that parses as
- * garbage rather than failing outright.
+ * The common walk supplies the actual header start and descends nowhere.
  *
  * @param {Buffer} bytes
  * @returns {{ firstFragment: number, trailingIndex: number }} Offsets, or -1.
@@ -62,30 +61,27 @@ function countFragmentTracks(bytes) {
 function findFragmentBounds(bytes) {
   let firstFragment = -1;
   let trailingIndex = -1;
-  let offset = 0;
-  while (offset + 8 <= bytes.length) {
-    let size = bytes.readUInt32BE(offset);
-    const type = bytes.toString("latin1", offset + 4, offset + 8);
-    if (size === 1) {
-      if (offset + 16 > bytes.length) {
-        break;
-      }
-      size = Number(bytes.readBigUInt64BE(offset + 8));
-    } else if (size === 0) {
-      size = bytes.length - offset;
-    }
-    if (size < 8) {
-      break;
-    }
-    if (firstFragment === -1 && (type === "moof" || type === "sidx")) {
-      firstFragment = offset;
-    }
-    if (type === "mfra") {
-      trailingIndex = offset;
-    }
-    offset += size;
-  }
+  walkBoxes(bytes, (type, _start, _end, offset) => {
+    if (firstFragment === -1 && (type === "moof" || type === "sidx")) firstFragment = offset;
+    if (type === "mfra") trailingIndex = offset;
+  }, 0, bytes.length, () => false);
   return { firstFragment, trailingIndex };
+}
+
+// A store-private prefix, never a BMFF box: size 2 is impossible for a
+// raw first-box header. The reserved size identifies even an incomplete or
+// malformed envelope; the versioned header and checksum bind the record.
+const COPY_PROOF_PREFIX = Buffer.from([0, 0, 0, 2]);
+const COPY_PROOF_HEADER = Buffer.concat([COPY_PROOF_PREFIX, Buffer.from("ttv1"), Buffer.from("f9300785a7bd4f9b9ba0d34c7de0683a", "hex")]);
+const COPY_PROOF_LENGTH = COPY_PROOF_HEADER.length + 32;
+
+function copyProofEnvelope(bytes) {
+  const prefixLength = Math.min(bytes.length, COPY_PROOF_PREFIX.length);
+  if (prefixLength === 0 || !bytes.subarray(0, prefixLength).equals(COPY_PROOF_PREFIX.subarray(0, prefixLength))) return null;
+  const valid = bytes.length >= COPY_PROOF_LENGTH &&
+    bytes.subarray(0, COPY_PROOF_HEADER.length).equals(COPY_PROOF_HEADER);
+  return { checksum: valid ? bytes.toString("hex", COPY_PROOF_HEADER.length, COPY_PROOF_LENGTH) : null,
+    bytes: bytes.subarray(COPY_PROOF_LENGTH) };
 }
 
 const INIT_FILE_NAME = "init.mp4";
@@ -170,8 +166,8 @@ export const fmp4Format = {
    * 4 510 940, and the browser refused the whole one for the rest of the session.
    *
    * With a working name, the served name appears only when the encoder has said
-   * the piece is closed, and existence under it IS the proof — one rule, the
-   * same for every branch, and true whether or not our own process is alive.
+   * the piece is closed. Required copy-boundary proof additionally binds the
+   * stored media to its record before the store makes it available.
    *
    * @returns {string}
    */
@@ -298,6 +294,16 @@ export const fmp4Format = {
     const served = this.prepareSegmentBytes(raw, { initBytes, startSeconds, rawBytes: raw });
     return readPresentationRanges(Buffer.concat([initBytes, served]));
   },
+  readCopySamples: readPictureSamples,
+  copyProofEnvelopeLength: COPY_PROOF_LENGTH,
+  copyProofEnvelope,
+  sealCopyProof(bytes, checksum) {
+    if (copyProofEnvelope(bytes)) throw new Error("Copy proof envelope already present.");
+    return Buffer.concat([COPY_PROOF_HEADER, Buffer.from(checksum, "hex"), bytes]);
+  },
+  validateCopyBoundaryProof(proof, bytes, binding) {
+    return validateCopyBoundaryProof(this, proof, bytes, binding);
+  },
   /**
    * The same object is returned while the coverage is the same one, so a reader
    * can keep what it derives from a piece instead of deriving it on every
@@ -373,7 +379,7 @@ export const fmp4Format = {
    * carries one in its fragments, so what fired in the field was not the piece.
    * Until a reading names what it was, the verdict carries every count it made.
    *
-   * @param {Buffer} raw - The piece as it is on disk, header and all.
+   * @param {Buffer} raw - Original media bytes, header and all.
    * @param {Buffer} bytes - Its media part, the header already removed.
    * @param {Buffer | null} sessionHeader - What the session serves as its init.
    * @returns {{ whole: boolean, serve: boolean, fragmentTracks: number,

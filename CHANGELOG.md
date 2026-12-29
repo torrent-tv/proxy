@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.21
+
+### Patch Changes
+
+- A film whose soundtrack name holds an unusual line break now offers that soundtrack with its whole name, and it can be chosen.
+
 ## 2.111.20
 
 ### Patch Changes

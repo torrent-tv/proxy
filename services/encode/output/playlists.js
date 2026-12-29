@@ -50,16 +50,23 @@ function languageTag(language) {
 /**
  * Quote a value for an HLS attribute list.
  *
- * The quote would end the attribute early; a line break, U+2028 and U+2029
- * included, would end the LINE, splitting one `#EXT-X-MEDIA` into two and
- * corrupting the master. All come
- * from the file's own metadata, which is not ours to trust.
+ * The quote would end the attribute early; a control character (U+0080 to
+ * U+009F included), U+2028 and U+2029 would end the LINE or corrupt it,
+ * splitting one `#EXT-X-MEDIA` into two; and `{$` opens a variable reference to
+ * a player, so it is written `{ $`; and `#EXT`, in either case, begins a tag,
+ * which a player finds in the middle of a line too, so it is written `# EXT`.
+ * All come from the file's own metadata, which is not ours to trust.
  *
  * @param {string} value
  * @returns {string}
  */
 function escapeAttribute(value) {
-  return String(value ?? "").replace(/"/g, "'").replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ").trim();
+  return String(value ?? "")
+    .replace(/"/g, "'")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .replace(/\{\$/g, "{ $")
+    .replace(/#(?=EXT)/gi, "# ")
+    .trim();
 }
 
 // The smallest rate the HLS specification tolerates in a `BANDWIDTH` attribute.

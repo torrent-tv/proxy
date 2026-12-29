@@ -6,11 +6,12 @@ import { handleApiClientLogsPost } from "../../routes/api/client-logs/post.js";
 import * as channel from "../../services/torrent/worker/channel.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { actualTraceStream } from "./helpers/actual-trace-stream.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 const rows = actualTraceStream();
 const action = rows.find(row => row.event === "action" && row.phase === "end");
 const job = rows.find(row => row.event === "job" && row.phase === "end");
-const context = page => ({ page, action: "frame-1", revision: 1, consumer: page, generation: 1, request: "r1" });
+const context = page => ({ page, action: "frame-1", revision: 1, consumer: page, seekId: SEEK_A, request: "r1" });
 
 function validate(record) {
   assert.equal(typeof contract.validateActualTrace, "function", "AC-4 requires a shared actual-record reader");
@@ -36,7 +37,7 @@ test("actual record identity and aggregate serialization have independent limits
   const id = "a".repeat(128);
   const record = { version: 2, producer: "browser", incarnation: id, sequence: 2, at: 3,
     event: "identity", page: id, action: id, input: id, source: id, file: id, output: id, overlay: id,
-    overlaySequence: id, wait: id, attempt: id, consumer: id, generation: id, request: id, transport: id,
+    overlaySequence: id, wait: id, attempt: id, consumer: id, seekId: id, request: id, transport: id,
     frameScope: id, parent: id, child: id };
   assert.ok(new TextEncoder().encode(JSON.stringify(record)).length > 2000);
   assert.equal(validate(record)?.reason, "size");
@@ -56,7 +57,7 @@ test("external waits have no fabricated service quantity and age needs ordered b
     sampleStart: 3, sampleEnd: 8, provenance: "inapplicable" };
   assert.ok(validate(quantity)?.reason);
   const clock = { version: 2, producer: "browser", incarnation: "page-a", sequence: 3, at: 15,
-    event: "clock", page: "page-a", action: "frame-1", request: "r1", revision: 1, generation: 1, owner: "proxy-a", epoch: "proxy-epoch",
+    event: "clock", page: "page-a", action: "frame-1", request: "r1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch",
     receivedAt: 100, captureStart: 102, captureEnd: 105, preparedAt: 109, sentAt: 5, receiptAt: 15,
     ageMinMs: 4, ageMaxMs: 8 };
   assert.equal(validate(clock), null);

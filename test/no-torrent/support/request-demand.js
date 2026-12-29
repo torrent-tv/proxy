@@ -1,6 +1,6 @@
 /**
  * @file Builders for the browser's request demand (torrent-tv/meta#259): the
- * `requestDemand` of a net report, the `requestDemand` input of the forecast,
+ * `requestDemand` of a report, the `requestDemand` input of the forecast,
  * and a wrapper that gives the forecast fixtures written before that input
  * existed an all-released demand, so their results do not change.
  *
@@ -10,9 +10,10 @@
 import { forecastRate, predictPlaybackReadiness } from "../../../services/viewer/playback-readiness.js";
 import { fixtureClaimOf, unboundedMemory } from "./memory-facts.js";
 import { COPY_RESOURCE } from "./run-facts.js";
+import { SEEK_A } from "../helpers/viewer-seeks.js";
 
-/** The page's capture of the report: valid, one epoch, the current viewing. */
-export const CAPTURE = Object.freeze({ validity: "valid", epoch: "page-one", generation: 0, revision: 1 });
+/** The page's capture of the report: valid, of the current seek. */
+export const CAPTURE = Object.freeze({ validity: "valid", clockEpoch: 1, seekId: SEEK_A });
 
 /** The link of the stated scenarios: 80 bit/s, so 10 bytes take 1 s alone. */
 export const LINK_80_BPS = Object.freeze({ finish: (bits, startAt) => startAt + bits / 80 });
@@ -38,8 +39,8 @@ export const NO_CUT = Object.freeze({ open: 0, closed: 0 });
 
 /** A page's `requestDemand`; every field a scenario does not name is the idle default (nothing cut). */
 export function demandReport({ open = [], closed = [], streams = {}, forwardLimitSeconds = 30,
-  cut = NO_CUT, epoch = "page-one", snapshotAt = 1_000_000 } = {}) {
-  return { available: true, epoch, snapshotAt, forwardLimitSeconds,
+  cut = NO_CUT, snapshotAt = 1_000_000 } = {}) {
+  return { available: true, snapshotAt, forwardLimitSeconds,
     streams: { video: null, audio: null, ...streams }, open, closed, cut: { ...cut } };
 }
 

@@ -36,11 +36,17 @@ const SUBTITLE_STATEMENTS = Object.freeze(["tracks", "media-info", "packets", "s
 /** One key for two parts: a source and its file, or a sidecar file and the film it belongs to. */
 const pairKey = (first, second) => JSON.stringify([first, second]);
 
+/** The videos these viewers have chosen, each once. */
+function chosenVideosOf(people) {
+  return [...new Set(people.map(viewer => viewer.source.selectedFileIndex).filter(index => index !== null))];
+}
+
 /** Source preparation is derived from viewers before any output exists. */
 export class SourcePreparation {
   #viewers;
   #candidates;
   #related;
+  #subtitleTracksFor;
   #priorityFor;
   #inspect;
   #withdraw;
@@ -67,18 +73,22 @@ export class SourcePreparation {
   #candidateAbort = new AbortController();
 
   /**
-   * @param {object} ports - `relatedFilesFor(sourceKey, ownerFileIndex, selected)`
-   *   names the files beside a chosen video, `selected` being every chosen
-   *   video of the source, each once. Those of a chosen embedded subtitle have no default:
-   *   `segmentSeconds`, and `pieceEndFor(viewer, fileIndex, seconds)`, the end of
-   *   the piece of that file the viewer is in, null without one.
+   * @param {object} ports - The reads and the orchestrators, as functions, and among them:
+   * @param {(sourceKey: string, ownerFileIndex: number, selected: number[]) => object[]} [ports.relatedFilesFor] - The
+   *   files beside a chosen video, `selected` being every chosen video of the source, each once.
+   * @param {(sourceKey: string, fileIndex: number) => object[] | null} [ports.subtitleTracksFor] - The subtitle tracks
+   *   inside a file, null before its track table is read.
+   * @param {number} ports.segmentSeconds - With `pieceEndFor`, for a chosen embedded subtitle; neither has a default.
+   * @param {(viewer: object, fileIndex: number, seconds: number) => number | null} ports.pieceEndFor - The end of the
+   *   piece of that file the viewer is in, null without one.
    */
-  constructor({ viewers, candidatesFor, relatedFilesFor = () => [], priorityFor = (_viewer, priority) => priority,
+  constructor({ viewers, candidatesFor, relatedFilesFor = () => [], subtitleTracksFor = () => null, priorityFor = (_viewer, priority) => priority,
     inputReady = async () => false, readyChanged = () => {}, playbackAppliedFor = () => true,
     sourceRestNeededFor = () => true, segmentSeconds, pieceEndFor, inspect, withdraw, reprice = () => {}, failed }) {
     this.#viewers = viewers;
     this.#candidates = candidatesFor;
     this.#related = relatedFilesFor;
+    this.#subtitleTracksFor = subtitleTracksFor;
     this.#priorityFor = priorityFor;
     this.#inspect = inspect;
     this.#withdraw = withdraw;
@@ -170,10 +180,14 @@ export class SourcePreparation {
    * index, then the cues — and a refusal at an earlier step means the later
    * ones are never asked. Counting only the cues' own answer left a track the
    * proxy cannot read waiting for ever.
+   *
+   * A choice is kept as the page states it, so it can name what the film does
+   * not have. That is known once the film's track table is read, and is a
+   * refusal too.
    */
   subtitleReadyFor(viewer) {
     const selection = viewer.subtitle;
-    if (!selection) return true;
+    if (!selection || this.#isRefusedSubtitle(viewer)) return true;
     const positions = () => this.#subtitlePlaceOf(selection.sourceKey, selection.fileIndex, viewer.id).positions;
     return [...this.#worksOf(selection.sourceKey, selection.fileIndex)].some(work =>
       ["result", "terminal"].includes(work.result) &&
@@ -181,6 +195,18 @@ export class SourcePreparation {
         : work.role === "subtitle-embedded" && work.ownerId === viewer.id && work.trackIndex === selection.trackIndex &&
           (work.positions === undefined || work.positions === positions()) &&
           (work.statement === "subtitle-cues" || work.result === "terminal")));
+  }
+
+  /** Whether the chosen subtitle is neither a text track of the played film nor a file beside it, as far as is known. */
+  #isRefusedSubtitle({ source, subtitle: { sourceKey, fileIndex, trackIndex } }) {
+    const played = source?.selectedFileIndex;
+    const tracks = this.#subtitleTracksFor(sourceKey, played);
+    if (tracks === null) return false;
+    if (trackIndex === null) {
+      const chosen = chosenVideosOf(this.#viewers.forSource(sourceKey));
+      return !this.#related(sourceKey, played, chosen).some(file => file.role === "subtitle" && file.fileIndex === fileIndex);
+    }
+    return fileIndex !== played || !tracks.some(track => track.declaredIndex === trackIndex && track.isTextBased?.() === true);
   }
 
   /**
@@ -339,10 +365,9 @@ export class SourcePreparation {
         } finally { this.#awaitingCandidates = false; }
         if (revision !== this.#revision) break;
         const people = this.#viewers.forSource(sourceKey);
-        const selected = people.map(viewer => viewer.source.selectedFileIndex).filter(index => index !== null);
-        const listed = new Set([...candidates, ...selected]);
+        const chosen = chosenVideosOf(people);
+        const listed = new Set([...candidates, ...chosen]);
         const files = [...listed];
-        const chosen = [...new Set(selected)];
         const related = chosen.flatMap(ownerFileIndex =>
           this.#related(sourceKey, ownerFileIndex, chosen).map(file => ({ ...file, ownerFileIndex })));
         for (const viewer of people) {
@@ -446,7 +471,8 @@ export class SourcePreparation {
   async #read(work) {
     if (work.result !== null || !this.demandFor(work)) return;
     const result = await this.#inspect(work);
-    if (this.#work.get(work.key) === work && this.demandFor(work)) work.result = result.kind;
+    // A source that is not here yet is no result: the pass its registration starts asks again.
+    if (this.#work.get(work.key) === work && this.demandFor(work) && result.kind !== "needs-source") work.result = result.kind;
     if (work.selected && work.inputRanges) await this.bytesChanged(work.sourceKey, work.fileIndex);
   }
 }

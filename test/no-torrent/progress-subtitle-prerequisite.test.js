@@ -11,6 +11,7 @@ import test from "node:test";
 import { SourcePreparation } from "../../services/viewer/SourcePreparation.js";
 import { waitingViewerScene } from "./support/forecast-state-scene.js";
 import { filmWithSubtitles } from "./support/subtitle-prerequisite.js";
+import { SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const SOURCE = "torrent:abc";
 const PIECE = 1_000_000;
@@ -50,7 +51,7 @@ async function subtitleScene(t, { measured = true, mediaReady = false, at = "sub
   manager.subtitleReadOf = person => preparation.subtitleReadOf(person);
   manager.subtitleCueWorkOf = (read, actionId) => film.cueWorkOf(read, actionId);
   if (measured) await film.readCues(1, MEASURED);
-  scene.report(mediaReady ? { capture: { revision: 2, at: scene.capturedAt }, bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } } : {});
+  scene.report(mediaReady ? { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } } : {});
   assert.ok(manager.viewers.selectsSubtitle("viewer", SOURCE, 0, 1));
   await preparation.refresh();
   return Object.assign(scene, { film, preparation,
@@ -104,6 +105,37 @@ test("statistics that could not be read leave the subtitle's source unmeasured",
   assert.deepEqual((await scene.ask()).playbackReadiness.subtitles, pending(null, "subtitle-source-measurement-unavailable"));
 });
 
+for (const [what, trackIndex, isRefused] of [["turns out to be of pictures", 3, true], ["is not in the table", 4, true], ["is a text", 1, false]]) {
+  test(`a track chosen before the track table is read is named as not ready, and once the table says it ${what} it ${isRefused ? "is named as ready and holds nothing" : "is still waited for"} (AC 3.2)`, async t => {
+    const scene = waitingViewerScene(t, { fixedClock: true, speed: 100 });
+    const { manager, viewer } = scene;
+    let table = null;
+    const works = [];
+    const preparation = new SourcePreparation({ viewers: manager.viewers, candidatesFor: async () => [0], withdraw: () => {},
+      subtitleTracksFor: () => table,
+      inspect: async work => {
+        works.push(work);
+        return { kind: work.role === "subtitle-embedded" || (work.statement === "tracks" && !table) ? "needs-ranges" : "result" };
+      } });
+    manager.subtitleReadyFor = person => preparation.subtitleReadyFor(person);
+    manager.subtitleReadOf = person => preparation.subtitleReadOf(person);
+    scene.report({ bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
+    manager.viewers.selectsSubtitle("viewer", SOURCE, 0, trackIndex);
+    await preparation.refresh();
+    const answer = async () => {
+      const { ready, subtitles } = (await scene.ask()).playbackReadiness;
+      return { ready, subtitles: subtitles && { fileIndex: subtitles.fileIndex, trackIndex: subtitles.trackIndex, ready: subtitles.ready } };
+    };
+    assert.deepEqual(await answer(), { ready: false, subtitles: { fileIndex: 0, trackIndex, ready: false } });
+
+    table = [{ declaredIndex: 1, isTextBased: () => true }, { declaredIndex: 3, isTextBased: () => false }];
+    for (const work of works.filter(({ statement }) => statement === "tracks")) preparation.result(work, { kind: "result" });
+    await preparation.refresh();
+    assert.deepEqual(await answer(), { ready: isRefused, subtitles: { fileIndex: 0, trackIndex, ready: isRefused } });
+    assert.equal(viewer.subtitle.trackIndex, trackIndex);
+  });
+}
+
 test("a subtitle file beside the video does not hold the start", async t => {
   const scene = await subtitleScene(t, { mediaReady: true });
   assert.ok(scene.manager.viewers.selectsSubtitle("viewer", SOURCE, 5));
@@ -145,7 +177,7 @@ test("an answer without a forecast says the arrival of the subtitle's bytes was 
     ["forecast-running", null, pending(null, "subtitle-arrival-not-read")]);
   scene.gate.release();
   await first;
-  assert.equal(await scene.netReport({ playing: false, waiting: false }), 204);
+  await scene.pageReports({ playing: false, waiting: false });
   const paused = (await scene.ask()).playbackReadiness;
   assert.deepEqual([paused.reason, paused.delaySeconds, paused.subtitles],
     ["viewer-not-waiting", null, pending(null, "subtitle-arrival-not-read")]);
@@ -275,7 +307,7 @@ test("an answer without a forecast states no moment of a delay", async t => {
   assert.equal(running.snapshotTransport.delayStatedAtProxyMs, null);
   scene.gate.release();
   await first;
-  assert.equal(await scene.netReport({ playing: true, waiting: false }), 204);
+  await scene.pageReports({ playing: true, waiting: false });
   const { body } = await scene.route();
   assert.equal(body.playbackReadiness.reason, "viewer-not-waiting");
   assert.equal(body.snapshotTransport.delayStatedAtProxyMs, null);
@@ -412,8 +444,8 @@ test("a seek starts another wait for the same track", async t => {
   scene.comesIn(3);
   await scene.ask();
   scene.advance(1_000);
-  scene.viewer.assignments.statedGeneration(1, Date.now());
-  scene.report({ generation: 1, linkSampleGeneration: 1 });
+  withSeek(scene.viewer, SEEK_B);
+  scene.report({ seekId: SEEK_B });
   await scene.preparation.refresh();
   scene.comesIn(3);
   await scene.ask();
@@ -445,8 +477,8 @@ test("a subtitle turned off and chosen again is another wait", async t => {
 test("a viewer who left the waiting phase has no wait that ends", async t => {
   const scene = await subtitleScene(t);
   await scene.ask();
-  assert.equal(await scene.netReport({ playing: true, waiting: false }), 204);
-  assert.equal(await scene.netReport({ playing: false, waiting: true }), 204);
+  await scene.pageReports({ playing: true, waiting: false });
+  await scene.pageReports({ playing: false, waiting: true });
   await scene.readEnds();
   await scene.ask();
   assert.equal(waitsSaid(scene).length, 1, "only the wait itself was said");
@@ -462,7 +494,7 @@ test("an answer without a forecast says nothing of the wait", async t => {
   scene.gate.release();
   await first;
   assert.equal(waitsSaid(scene).length, 1);
-  assert.equal(await scene.netReport({ playing: true, waiting: false }), 204);
+  await scene.pageReports({ playing: true, waiting: false });
   assert.equal((await scene.ask()).playbackReadiness.reason, "viewer-not-waiting");
   assert.equal(waitsSaid(scene).length, 1);
 });

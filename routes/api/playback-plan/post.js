@@ -4,6 +4,9 @@
  *
  * POST /api/playback-plan
  *
+ * A question about a file: it changes nothing of who asks. Which file a viewer
+ * is on, and where, their own store says.
+ *
  * @param {import("fastify").FastifyRequest} req
  * @param {import("fastify").FastifyReply} reply
  * @param {{ playbackPlanner: ReturnType<import("../../../services/media/playback-planner.js").createPlaybackPlanner> }} deps
@@ -24,7 +27,7 @@ function getPayload(body) {
   return {};
 }
 
-export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, viewers, observeWait, associateWaitTrace }) {
+export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, observeWait }) {
   const payload = getPayload(req.body);
   const sourceKey = typeof payload.sourceKey === "string" ? payload.sourceKey.trim() : "";
   const fileIndex = Number(payload.fileIndex);
@@ -33,12 +36,6 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   if (!sourceKey || !Number.isSafeInteger(fileIndex) || fileIndex < 0) {
     return reply.code(400).send({ error: "sourceKey and valid fileIndex are required." });
   }
-  const consumerId = typeof payload.consumerId === "string" ? payload.consumerId.trim() : "";
-  const selection = {};
-  if (typeof payload.positionSeconds === "number" && Number.isFinite(payload.positionSeconds) && payload.positionSeconds >= 0) selection.positionSeconds = payload.positionSeconds;
-  if (typeof payload.wantsToPlay === "boolean") selection.wantsToPlay = payload.wantsToPlay;
-  const viewer = consumerId ? viewers?.selectsFile(consumerId, sourceKey, fileIndex, Date.now(), selection) : null;
-  associateWaitTrace?.(req, sourceKey, viewer);
   const startedAt = performance.now();
 
   // Interface delegates to PlaybackController (orchestrator + domain). Keeps route thin.
@@ -51,7 +48,8 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   const closed = () => { if (!reply.raw?.writableEnded) aborted(); };
   req.raw?.once?.("aborted", aborted);
   reply.raw?.once?.("close", closed);
-  if (req.raw?.aborted) aborted();
+  // The page may have gone during the import above. A request whose body was read is not `aborted` then, only its response is.
+  if (req.raw?.aborted || reply.raw?.destroyed) aborted();
   try {
     const params = { sourceKey, fileIndex, userAgent };
     const plan = payload.waitForReady === true

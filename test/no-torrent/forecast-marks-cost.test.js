@@ -57,10 +57,6 @@ function withoutPlannedBytes(input) {
   }) };
 }
 
-/** A report of the page with a new capture of its buffer, as the page sends it on every request. */
-let captureRevision = 700;
-const bufferReport = (scene, fields = {}) => scene.report({ capture: { revision: captureRevision++, at: scene.capturedAt }, ...fields });
-
 /** A waiting viewer asked three times while the encoder makes pieces, the source delivers one and the page reports. */
 async function askWhileEncoding(scene) {
   scene.gate.ranges = [{ start: 0, end: 10_000_000, availableAt: Date.now() + 3_000 },
@@ -68,11 +64,11 @@ async function askWhileEncoding(scene) {
   scene.made(2);
   await scene.ask();
   scene.advance(1_000);
-  bufferReport(scene, { positionSeconds: 8 });
+  scene.report({ positionSeconds: 8 });
   scene.made(3);
   await scene.ask();
   scene.advance(1_000);
-  bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
+  scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
   scene.made(4);
   await scene.ask();
 }
@@ -85,7 +81,7 @@ const SCENES = [
     await scene.ask();
     scene.advance(1_000);
     scene.made(1_000);
-    bufferReport(scene, { positionSeconds: 8 });
+    scene.report({ positionSeconds: 8 });
     await scene.ask();
   }]
 ];

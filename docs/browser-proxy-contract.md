@@ -10,11 +10,10 @@ requires that declaration before using event-driven preparation.
 
 | Request | Required input | Successful answer |
 |---|---|---|
-| `POST /api/sources` | `{ sourceType, source, consumerId }`; older pages may omit `consumerId` | `{ sourceKey, playbackMapVersion: 1 }` identifies the source and declares source viewer reports and event-driven preparation. The page reports an update requirement if the declaration is missing. Of a magnet `source` only the parameters `xt`, `dn`, `tr`, `ws`, `xs`, `as` and `x.pe` are read; any other is left out and does not refuse it. A source that cannot be read, or a `.torrent` whose lengths and piece hashes disagree, answers `500` with the reason in `message` and is not registered. When the free memory does not hold the request body, or the lists of the files a `.torrent` has, the answer is `409` with `outcome: "no-capacity"`, `reason: "memory"`, `figures: null`, and nothing is registered. |
-| `GET /api/sources/:sourceKey/files?consumerId=ID&generation=N&linkMbps=M&linkSampleAgeMs=MS` | Registered `sourceKey`; viewer/action identity and separately measured client link and age | Waits for metadata, terminal failure or cancellation without an elapsed deadline. Success returns `{ name, infoHash, files, items, shape }`. Eligible videos carry a scoped `frameForecast` when the request names an action (see below); none carries a numeric first-frame estimate. `items` omits samples and release-group promos, names each video by its index and carries filename-derived `episode` metadata; what belongs to a video is in its playback plan. The visible indices are recorded for the viewer. |
-| `GET /api/sources/:sourceKey/stats?fileIndex=N&consumer=ID&generation=N&fileName=NAME&fileLength=BYTES&linkMbps=M&linkSampleAgeMs=MS` | Registered source; viewer/action identity, selected file facts when locally known and separately measured client link and age | Current peer, transfer, header and file progress readings, plus proxy-clock request, worker-read and response timing marks. A reading may not contain every measurement; absent or `null` measurements are unknown. A scoped answer carries `frameForecast`, including when the source or worker statistics are pending; no numeric first-frame estimate is attached. |
+| `POST /api/sources` | `{ sourceType, source, consumerId }`; older pages may omit `consumerId` | `{ sourceKey, playbackMapVersion: 1 }` identifies the source and declares event-driven preparation. The page reports an update requirement if the declaration is missing. Of a magnet `source` only the parameters `xt`, `dn`, `tr`, `ws`, `xs`, `as` and `x.pe` are read; any other is left out and does not refuse it. A source that cannot be read, or a `.torrent` whose lengths and piece hashes disagree, answers `500` with the reason in `message` and is not registered. When the free memory does not hold the request body, or the lists of the files a `.torrent` has, the answer is `409` with `outcome: "no-capacity"`, `reason: "memory"`, `figures: null`, and nothing is registered. |
+| `GET /api/sources/:sourceKey/files?consumerId=ID` | Registered `sourceKey`; viewer identity | Waits for metadata, terminal failure or cancellation without an elapsed deadline. Success returns `{ name, infoHash, files, items, shape }`. Eligible videos carry a scoped `frameForecast` when the request names an action (see below); none carries a numeric first-frame estimate. `items` omits samples and release-group promos, names each video by its index and carries filename-derived `episode` metadata; what belongs to a video is in its playback plan. The visible indices are recorded for the viewer. |
+| `GET /api/sources/:sourceKey/stats?fileIndex=N&consumer=ID&fileName=NAME&fileLength=BYTES` | Registered source; viewer identity and selected file facts when locally known | Current peer, transfer, header and file progress readings, plus proxy-clock request, worker-read and response timing marks. A reading may not contain every measurement; absent or `null` measurements are unknown. A scoped answer carries `frameForecast`, including when the source or worker statistics are pending; no numeric first-frame estimate is attached. |
 | `POST /api/sources/:sourceKey/warm` | Registered source | Compatibility acknowledgement `{ started, swarm, edges: false, fill: false }`. This does not create a download order; present viewers determine preparation. |
-| `POST /api/sources/:sourceKey/files/:fileIndex/viewer` | `{ consumerId, positionSeconds, generation, playing, waiting }` and optional seek, buffer and visibility readings | `{ received: true }` records direct playback. An obsolete selection returns `409`, `code: REQUEST_OBSOLETE`, `canRetry: false`. Older generations cannot restore a previous position. |
 | `GET /api/sources/:sourceKey/files/:fileIndex/container-metadata` | Registered source; file index | `200` with what the file states about the work: `{ title, otherTitles, segmentTitle, seriesTitle, season, episode, episodeId, episodeTitle, year, itemYear, genres, description, externalIds, trackTitles, chapterTitles, cover, outsideEdges }` (`services/media/container/work-tags.js`). `202 { status: "pending" }` while the first or last piece of the file has not arrived; `404` where the format states nothing this proxy reads. Read only from the edges of the file, which opening it fetches anyway, and from bytes already held; `outsideEdges` says something lay elsewhere and was left out. |
 | `GET /api/sources/:sourceKey/files/:fileIndex/cover` | Registered source; file index | `200` with the cover image the file carries (Matroska attachment `cover.*`, MP4 `covr` or QuickTime artwork), typed by its bytes, at most 4 MiB. `202` while it has not arrived; `404` where there is none. Nothing keeps it but the file; the page shows it through a `blob:` address. |
 | `GET /api/link-probe?bytes=N` | Positive byte count | A no-store binary body of zero bytes, capped at 2 MiB. The browser measures completed transfer time; an unavailable route leaves link speed unknown. |
@@ -22,25 +21,28 @@ requires that declaration before using event-driven preparation.
 ### First-frame reference across file, source and active replies
 
 The file-list, statistics and progress GETs accept `frameAction=frame-N`,
-`frameRevision=N` and `frameRequest=N` alongside their existing consumer and
-`generation` parameters. Each `N` is a non-negative, decimal safe integer.
+`frameRevision=N` and `frameRequest=N` alongside their existing consumer
+parameter. Each `N` is a non-negative, decimal safe integer.
 The page names the original action, its attempt and request order before
-dispatch. The proxy uses its held viewer, the selection and generation held
-when the request entered and the actual file read (for progress, the active
-output's source file). It checks that viewer and selection again after deferred
+dispatch. The request names no seek: the proxy uses its held viewer, the
+selection and the adopted seek they had when the request entered and the actual file read (for progress, the active
+output's source file). It checks that viewer, selection and seek again after deferred
 work. A file-list response never selects a video on the viewer's behalf.
 Malformed or unscoped requests and responses that lost their original viewer
-cannot supply a frame reference.
+or seek cannot supply a frame reference.
 
 Each eligible video in `files[]`, and the top level of statistics and progress,
 carry this shape for a scoped response:
 
 ```js
 { endpoint: "first-advancing-audio-ready-frame",
-  action: { id, revision }, requestRevision, sourceKey, fileIndex, generation,
+  action: { id, revision }, requestRevision, sourceKey, fileIndex, seekId,
   phase: "file" | "source" | "active", state: "unknown" | "available",
   reason, pointMs: null }
 ```
+
+`seekId` is that seek, or null before the first one; the page drops a reference
+that names another seek than its own.
 
 `available` means that the active proxy gate has a ready verdict or a finite
 stated delay with known subtitle readiness/finish. It does not mean that the
@@ -150,8 +152,9 @@ one ten-millionth of a second.
 
 ## Playback plan and transcode session
 
-`POST /api/playback-plan` takes `{ sourceKey, fileIndex, userAgent, consumerId,
-positionSeconds, wantsToPlay, waitForReady }`. With `waitForReady: true`, it
+`POST /api/playback-plan` takes `{ sourceKey, fileIndex, userAgent,
+waitForReady }`. It changes neither the file, the place nor the phase of a
+viewer: those come from the viewer's store ("The viewer's store"). With `waitForReady: true`, it
 subscribes before checking and waits for facts, a terminal refusal or caller
 cancellation; it has no production deadline. Its answer
 contains `mode`, `directUrl`, codec and container names, duration and source
@@ -195,15 +198,16 @@ become empty arrays. `null` means no offer was supplied, while empty lists
 explicitly offer no heights for their respective playback branch. Only
 `pending: true` asks the browser to poll again.
 
-`POST /api/transcode-sessions` requires `sourceKey`, `fileIndex`, `consumerId`
-and `generation`, the page's current generation of the viewing: a JSON number
-that is a safe integer of 0 or more. A start without a valid `generation` is
-answered `400` with `generation must be a whole number of 0 or more.` before
-any output is opened and places no viewer. The viewer a start admits to an
-output, placed there or already on it, is held in that generation, never
-lowered by it, and no seek answer is recorded for it. The browser also sends the requested audio/video transcode flags,
+`POST /api/transcode-sessions` requires `sourceKey`, `fileIndex` and
+`consumerId`. It carries no position. The output is opened for the place the
+viewer's record has, and the viewer is taken onto it at the place the record
+has then, so a seek adopted while the output is being allocated is followed. A
+start for a viewer who has no adopted seek in that file is answered `409`
+`{ code: "REQUEST_OBSOLETE", error, canRetry: false }` before any output is
+opened. The browser also sends the requested audio/video transcode flags,
 the visible picture size, whether audio is requested as separate renditions,
-the start position, selected audio track, and segment format when known. The
+the selected audio track, and segment format when known. That size judges the
+opening; it is written into the viewer's record only when the record has none. The
 answer contains `sessionId`, `playlistPath`, `offeredHeights`, declared `tracks`,
 `soundtrack`, and `lookaheadSeconds`. `masterPath` and `variantHeight` are
 present only when the session has quality variants.
@@ -255,10 +259,12 @@ The [delivery probe report specification](../openspec/specs/delivery-probe-repor
 defines which browser measurements the proxy accepts from a `link.report`.
 
 Once the last connection carrying a viewer closes, their presence ends before
-output disposal waits for child processes. Late reports, seeks, media requests
-and completed preparations cannot register that viewer again. Reports and seeks
-for an absent viewer return `404`; arrival or an explicit source/output opening can
-establish a new viewing. An opening already in progress cannot attach to a
+output disposal waits for child processes. Late media requests
+and completed preparations cannot register that viewer again, and a fact or a
+link sample of an absent viewer does nothing; arrival or an explicit source/output opening can
+establish a new viewing. The two stores of the viewer end with their presence;
+a page that returns with the same store is met as after a restart of the proxy:
+its last seek is adopted again. An opening already in progress cannot attach to a
 different viewing created by a reconnect under the same viewer identifier.
 
 Initial connection preparation waits for both required channels. Established
@@ -267,22 +273,126 @@ control connection preparation. Sent actions are never replayed automatically.
 Old proxies that omit the capability keep control on the media peer; old pages
 continue to work without sending `connectionId`.
 
+## The viewer's store
+
+The page is the only writer of the store `viewer.sync`, and the proxy the only
+writer of `viewing.sync`; each side reads the other's. Both cross every data
+channel the page uses for them as events of `contract/asyncapi.json`
+(`contract/replica.js`), and a fact the contract does not allow ends the peer
+connections of that viewer. The viewer is the sender of the first valid event on a
+peer connection, `/viewers/<consumerId>`; there is no message that names one.
+
+| Fact | Meaning |
+|---|---|
+| `file` | `{ sourceKey, fileIndex }`: the file the page has open. Its source need not be registered yet. |
+| `seek` | `{ id, positionSeconds }`: the last seek, the opening of the file included. `id` is a UUID, compared for equality only. |
+| `paused` | Whether the viewer had paused, before the first report of this seek. |
+| `picture` | `{ mode, height, visible }`: whether the step is chosen automatically or by the viewer (`auto`, `manual`), the step on the screen, and the picture's size there in physical pixels. `height` and `visible` may be absent and then change nothing. |
+| `subtitles` | `{ off: true }`, or `{ fileIndex, trackIndex }`: the subtitle the viewer chose. `trackIndex` is `null` for a file beside the video. |
+| `report` | What the page says of its playback ("The report" below). |
+| `viewing` | Written by the proxy: the id of the page's store it answers. |
+| `seekAnswer` | Written by the proxy: `{ id, adopted: true }`, or `{ id, adopted: false, reason: "failed" }` when the adoption threw. |
+
+A `seek` whose id is not the last one acted on is adopted once, as soon as the
+store has it and a `file`, with outputs or without. The viewer is placed at the
+position of a `report` that names that seek, else at the seek's own. A `report`
+is read only when it names the adopted seek: once when it changes, or when that
+seek is adopted, if it came before. A refused seek is
+not tried again. A new store of the page, one for another `file` or after a
+reload, gets a new store of the proxy, without the answers of the last one.
+
+The facts of one change are read in the order seek, picture, report, subtitles.
+`picture` is read when it changes, and again with every report that is read, so a
+step stated before its output exists is taken once the output is there.
+Each does its own work: one whose work throws is logged (`[viewing] fact
+failed`), is not tried again until it changes (the picture: also with the next
+report that is read), and stops none of the others. A
+subtitle choice is kept as stated. One that names a track the file's track table
+does not have, or has as no text, counts as refused once the table is read, and
+playback does not wait for it.
+
+A seek ends no request: the page cancels its own with `http.cancel`. The proxy
+notes which output answered an address with the ids of the requests it answered,
+drops all of a viewer's notes at an adoption, and the note of a request at its
+cancellation, also when that comes after the whole answer. A note keeps at most
+64 ids; with one more it keeps none, stands until the next adoption, and the
+proxy logs `[assignment] stands until the next seek`.
+
+### The report
+
+`report` holds `seekId`, `positionSeconds`, `playing` and `waiting`, and
+optionally the rest; a later report replaces the earlier one whole. Its times
+are on the page's own clock.
+
+| Field | Meaning |
+|---|---|
+| `seekId`, `positionSeconds` | Under which seek the page plays, and where the picture is. |
+| `playing`, `waiting` | Whether it plays, and whether it stands for want of material. Neither: the viewer has paused. |
+| `sessionId` | The output that plays; absent for a file played without one. With it the encoders are planned again when the viewer entered another segment or began or ceased to play or wait, and the steps of the picture and the quality budget judge the report. |
+| `onScreen`, `inPictureInPicture` | `true` and `false` when absent. |
+| `bufferedAheadSec`, `bufferLimitSeconds`, `bufferedRanges` | What the player holds ahead, the most it will hold, and the ranges of each track with the seconds the browser adds to a track's times (`timestampOffsets`). |
+| `captureClockEpoch`, `captureStartedAtBrowser`, `captureCompletedAtBrowser` | Where the page's clock starts and when the buffer was read. Without a valid interval the buffer is unknown to the forecast, not fresh at receipt. |
+| `appendEpoch`, `appendSnapshotAt`, `appendService`, `fragmentService` | The measured work of the page on its fragments. Another `appendEpoch` starts the totals again. |
+| `requestDemand` | The page's own record of the requests it has released. |
+
+`requestDemand` is `{ available: true, snapshotAt, forwardLimitSeconds, streams:
+{ video, audio }, open, closed, cut: { open, closed } }`, or `{ available: false,
+reason: "http-transport" | "no-player" }`.
+
+1. `streams` holds each hls.js stream's `state`, `sn` and `releasedAgeMs`. The
+   state names the proxy keeps are `IDLE`, `FRAG_LOADING`, `PARSING`, `PARSED`,
+   `WAITING_LEVEL`, `WAITING_INIT_PTS`, `WAITING_TRACK`, `STOPPED`, `ERROR` and
+   `ENDED`; any other is `OTHER`. `stoppedFor: "seek-restatement"` stands on a
+   `STOPPED` stream the page stopped for a seek, from its `stopLoad()` to its
+   `startLoad()` after the proxy's answer to the seek; the forecast releases such
+   a stream at the time the proxy adopted the seek.
+2. `open` and `closed` hold at most 64 requests each: `{ id, path, method, link,
+   attempt, releasedAgeMs, receivedBytes }`, and in `closed` also `closedAgeMs`
+   and `outcome` (`completed`, `cancelled`, `failed` or `replaced`). `id` is
+   `<method> <path> #<attempt>`; `path` is at most 200 characters of visible
+   ASCII, without `consumer`.
+3. `cut` counts the entries the page left out of each list for want of room.
+4. One whose `id` is not its method, path and attempt, or with `stoppedFor` on
+   another state, is dropped, and the rest of the report is used. One with
+   `cut.open` above 0, a repeated id or two open media, init or playlist requests
+   of one method and path is kept but makes the forecast unavailable
+   (`request-demand-invalid`); a cut of `closed` is trimmed history and does not.
+   Two open requests of one method and path of a control or probe route are two
+   requests.
+5. The forecast does not read the page's own requests of any other kind (its log
+   posts), and reads only the closed requests an open one is sized from.
+
+The phase rule: a viewer is in the waiting phase while their last report states
+`waiting`, and also between a seek and the first report that names it. While the viewer is not waiting, a progress request
+is answered `viewer-not-waiting`: the proxy computes no forecast and reads no
+statistics for it, and answers the cheap fields of the progress (`outputMbps` is
+`null`).
+
+### The samples of the link
+
+`link.sample` is an event of its own, sent once for each transfer the page has
+measured: `{ mbps, medianMbps, startedAt, completedAt, clockEpoch }`. `mbps` is
+that transfer's rate, which the forecast reads; `medianMbps` is the median over
+the page's window, which the quality budget reads; while it is `null`, before
+the page has enough samples, `mbps` stands for it. Each sample with a rate above
+zero and its times in order replaces the viewer's reading, also when it says the
+same; any other changes nothing. A sample makes no viewer present and plans nothing by itself, and no
+request or report states the link.
+
 ## Session control and media files
 
 | Request | Meaning |
 |---|---|
-| `POST /api/transcode-sessions/:id/seek` | `{ positionSeconds, consumerId, generation }` reports the viewer's seek. A successful answer is `204`; the proxy handles the seek server side. |
-| `GET /api/transcode-sessions/:id/progress?consumer=:id&generation=:n` | Reads current session progress and also keeps the viewer's session alive. Scoped answers carry `frameForecast` (see First-frame reference above). The stated generation binds an in-flight forecast to the seek that requested it; a superseded request receives `409`, and the browser discards a reply if a seek happens while it is in transit. `playbackReadiness` is the proxy's versioned forecast used to release the startup wait; missing or unsupported versions do not authorize playback. Its `inputCaptures` record source, link, encoder and browser-buffer owners, intervals, epochs, actions, generations, revisions and validity. Encoder capture may also carry `provenance: "projected"` and `projectionSource: "stored-encode-prediction"` or `"current-cost-projection"`; such a value may seed the numeric forecast rate, but has `validity: "unknown"`, null capture marks and reason `projected-encoder-speed-has-no-capture`. `inputCaptureAgesMs` contains only age bounds reconciled through the same request or the owner's same-clock timestamps; a projected encoder value has no age. An unreadable or failed answer does not imply that playback has ended. The proxy keeps one forecast run per viewer and output, and `playbackReadiness` is one of four answers: the forecast of a fresh run; the last run's `ready: false` result with the wait that remains and `stored: { ageMs }` (how long ago that run began), while the facts that result took as given are the request's own and the wait it stated has not passed; `reason: "forecast-running"` while that viewer's run for the same action is still computing; and `reason: "viewer-not-waiting"` while the viewer plays or has paused (per the phase rule below). The last two carry `ready: false`, `delaySeconds: null` and the `subtitles` term only, no `inputCaptures` and no snapshot marks; only a fresh run's answer can be `ready: true`, so none of the other three releases the wait. When the forecast finds that the stock the start must hold is larger than the room the proxy has for it, the request is not answered with a forecast: the answer is `409` `{ error, outcome: "no-capacity", reason, figures: null }` (the refusal of the opening of an output, `no-capacity`), with no `playbackReadiness`; `reason` says only that the film downloads slower than it plays. Every wait of a viewer the proxy holds and has a link reading for receives it (the start, the seek hold, the stall wait of a viewer that was playing and reports `waiting`), and it is given again on every request that meets the same finding, none being kept. A request that names no viewer, or one the proxy does not hold, has no link reading of a viewer: its forecast ends at `link-rate-unavailable` before the stock, so it is answered `200` with that reason and is not refused. A viewer that is not waiting is never refused (it gets `viewer-not-waiting`). The proxy does not release the viewer at the refusal: its output, its reserve of the room and its run state stay until the page releases the session or closes the connection, so a page that finds no other proxy goes on asking here. No answer or message of the proxy carries a figure of its room. |
-| `POST /api/transcode-sessions/:id/net-report` | `{ consumerId, bufferedAheadSec, ... }` reports the viewer's buffer and optional state/link measurements. `consumerId` and non-negative `bufferedAheadSec` are required. `linkMbps` is the smoothed estimate used by the quality budget; `linkSampleMbps` is the newest raw delivery measurement, with `linkSampleStartedAtBrowser`, `linkSampleCompletedAtBrowser`, `linkSampleClockEpoch`, `linkSampleRevision`, and, when available, its producing action and generation. `captureClockEpoch`, `captureEpoch`, `captureEpochStartedAtBrowser`, `captureRevision`, `captureStartedAtBrowser` and `captureCompletedAtBrowser` identify the owner clock, report revision and buffer capture interval; `generation` and the request path identify the report's action. A missing or invalid capture is unknown, not fresh at receipt. A newer invalid sample clears the prior forecast sample, while duplicate or reordered reports cannot replace a newer capture. `requestDemand` is the page's own record of the requests it has released: `{ available: true, epoch, snapshotAt, forwardLimitSeconds, streams: { video, audio }, open, closed, cut: { open, closed } }`, or `{ available: false, reason: "http-transport" | "no-player" }`. `epoch` equals the report's `captureEpoch` (the page sends its `appendEpoch` as both; any other value drops the field); `streams` holds each hls.js stream's `state`, `sn` and `releasedAgeMs` (the state names the proxy keeps are `IDLE`, `FRAG_LOADING`, `PARSING`, `PARSED`, `WAITING_LEVEL`, `WAITING_INIT_PTS`, `WAITING_TRACK`, `STOPPED`, `ERROR` and `ENDED`; any other state name is `OTHER`), and `stoppedFor: "seek-restatement"` on a `STOPPED` stream the page stopped for a seek, from its `stopLoad()` to its `startLoad()` after the `/seek` answer (any other value, or the field on another state, makes the `requestDemand` malformed and it is dropped); the forecast releases such a stream at the time the proxy answered the `/seek` of the viewer's current generation; `open` and `closed` hold at most 64 requests each, a request being `{ id, path, method, link, attempt, releasedAgeMs, receivedBytes }` (`closed` adds `closedAgeMs` and `outcome`: `completed`, `cancelled`, `failed` or `replaced`), its `id` being `<method> <path> #<attempt>` and its `path` at most 200 characters of visible ASCII, without `consumer`. `cut` says what the page left out for want of room: `open` and `closed` count the entries dropped from each list (a field `identity`, which an earlier page also stated, is ignored). A report over a cap, with a wrong type, with a mismatching id or without `cut` (the earlier `truncated` flag alone is not accepted) is dropped. One with `cut.open` above 0, a repeated id or two open media, init or playlist requests of one method and path is kept but makes the forecast unavailable (`request-demand-invalid`); a cut of `closed` is trimmed history and does not, and two open requests of one method and path of a control or probe route are two requests. The forecast does not read the page's own requests of any other kind (its log posts): it reads the report without them and with only the closed requests an open request is sized from, so a repeated id confined to those entries does not make it unavailable; the page still reports every request. It is kept and cleared with the buffered ranges: a newer valid capture replaces it, a stale one leaves it. Missing `playing` becomes `false`; missing `waiting` is derived from the playback and buffer state. The phase rule: a viewer is in the waiting phase while its last report states `waiting`, and also before it has reported in the viewing (a request that states a generation no report of the viewer has stated) and between a seek and the first report of the new viewing. While the viewer is not waiting, a progress request is answered `viewer-not-waiting`: the proxy computes no forecast and reads no statistics for it, and answers the cheap fields of the progress (`outputMbps` is `null`). Missing `positionSeconds` leaves the position unchanged, missing `qualityMode` leaves the prior mode, `onScreen` defaults to `true`, and `inPictureInPicture` defaults to `false`. Success is `204`. |
+| `GET /api/transcode-sessions/:id/progress?consumer=:id` | Reads current session progress and also keeps the viewer's session alive. Scoped answers carry `frameForecast` (see First-frame reference above). `seekId` in the answer is the adopted seek the viewer had when the request came, or `null`: the answer was calculated for it, and the page drops one that names another seek than its last. `playbackReadiness` is the proxy's versioned forecast used to release the startup wait; missing or unsupported versions do not authorize playback. Its `inputCaptures` record source, link, encoder and browser-buffer owners, intervals, epochs, actions, seek ids, revisions and validity. Encoder capture may also carry `provenance: "projected"` and `projectionSource: "stored-encode-prediction"` or `"current-cost-projection"`; such a value may seed the numeric forecast rate, but has `validity: "unknown"`, null capture marks and reason `projected-encoder-speed-has-no-capture`. `inputCaptureAgesMs` contains only age bounds reconciled through the same request or the owner's same-clock timestamps; a projected encoder value has no age. An unreadable or failed answer does not imply that playback has ended. The proxy keeps one forecast run per viewer and output, and `playbackReadiness` is one of four answers: the forecast of a fresh run; the last run's `ready: false` result with the wait that remains and `stored: { ageMs }` (how long ago that run began), while the facts that result took as given are the request's own and the wait it stated has not passed; `reason: "forecast-running"` while that viewer's run for the same action is still computing; and `reason: "viewer-not-waiting"` while the viewer plays or has paused (the phase rule of "The report"). The last two carry `ready: false`, `delaySeconds: null` and the `subtitles` term only, no `inputCaptures` and no snapshot marks; only a fresh run's answer can be `ready: true`, so none of the other three releases the wait. When the forecast finds that the stock the start must hold is larger than the room the proxy has for it, the request is not answered with a forecast: the answer is `409` `{ error, outcome: "no-capacity", reason, figures: null }` (the refusal of the opening of an output, `no-capacity`), with no `playbackReadiness`; `reason` says only that the film downloads slower than it plays. Every wait of a viewer the proxy holds and has a link reading for receives it (the start, the seek hold, the stall wait of a viewer that was playing and reports `waiting`), and it is given again on every request that meets the same finding, none being kept. A request that names no viewer, or one the proxy does not hold, has no link reading of a viewer: its forecast ends at `link-rate-unavailable` before the stock, so it is answered `200` with that reason and is not refused. A viewer that is not waiting is never refused (it gets `viewer-not-waiting`). The proxy does not release the viewer at the refusal: its output, its reserve of the room and its run state stay until the page releases the session or closes the connection, so a page that finds no other proxy goes on asking here. No answer or message of the proxy carries a figure of its room. |
 | `POST /api/transcode-sessions/:id/fragment-far` | Diagnostic fragment and buffer positions; does not change encoding. Best effort, success `204`. |
 | `POST /api/transcode-sessions/:id/release` | `{ consumerId, reason }` releases this viewer's session assignment. |
-| `GET /transcode/:id/:fileName` | HLS playlist, init, or media segment. A file that is still being produced is held, with no deadline, and never answered `202`: the answer is the file, `409` `request-obsolete` once nobody waits for it any more (a seek has left it behind), `500` when its production failed, or `404` for an output that is gone. |
+| `GET /transcode/:id/:fileName` | HLS playlist, init, or media segment. A file that is still being produced is held, with no deadline, and never answered `202`: the answer is the file, `409` `request-obsolete` for a segment that is in nobody's zone of the priority map, `500` when its production failed, or `404` for an output that is gone. |
 | `GET /transcode/:id/v/:height/warm` and `/transcode/:id/a/:track/warm` | Prepare the requested video height or audio track at a position. The request is held until the segment at that position can be served, with no deadline: `204` means ready, `500` that it could not be prepared or made, `404` that the session has no such height or track or that the output is no longer wanted. A quality step the viewer's link does not suit is refused at once. Audio warm-up takes an optional `transcode=0\|1`: whether the browser cannot play THAT track's codec as it is. The proxy decides the track's mode by the rule used when a file is opened; without the parameter it assumes the browser needs what it needed for its current track. |
 | `GET /stream?sourceKey=…&fileIndex=N` | Direct file bytes with HTTP range support. |
 
 ### Viewing advice and session end
 
-The proxy tells the page two things on the control data channel, in addition to the progress answer, which still carries the advice and still answers `404` for a session that has gone, so a page that keeps asking is served as before. Both are JSON messages from the proxy, sent to the channel the viewer named itself on, and neither answers a request:
+The proxy tells the page two things on the control data channel, in addition to the progress answer, which still carries the advice and still answers `404` for a session that has gone, so a page that keeps asking is served as before. Both are JSON messages from the proxy, sent to the channel whose event named the viewer, or after its end to the one the viewer's next event comes on, and neither answers a request:
 
 | Message | Meaning |
 |---|---|
@@ -368,7 +478,7 @@ remaining-work estimates and share the measured download rate of their torrent.
 The browser reports buffer state and delivery measurements, but does not
 calculate or override readiness.
 
-The subtitle the viewer chose (`POST /api/subtitles`) is the last input the
+The subtitle the viewer chose (`subtitles` of the viewer's store) is the last input the
 forecast waits for: two segments of that track from the viewer's position, or up
 to one segment past the end of the piece the viewer is in when that is later,
 read at the picture's urgency. The wait ends with its cues or with the proxy's refusal
@@ -444,7 +554,10 @@ missed cues.
 For opt-in wait tracing the page includes `x-ttv-actual-context` alongside the
 existing diagnostic request headers. The shared contract validates the bounded
 JSON context: page incarnation, current action (provisional input until bound),
-frame revision, consumer, generation and request. The acting consumer and
-source ownership are checked at the viewer boundary. A rejected diagnostic
+frame revision, consumer, `seekId` (the id of the seek present in the page when
+the request is made, or null) and request. The acting consumer and source
+ownership are checked at the viewer boundary. The `seekId` is compared with the
+viewer's adopted seek for equality only; a request of another seek is observed
+and is no demand of a job. A rejected diagnostic
 context does not reject or change the playback request. The version 2 event
 dictionary, bounds and loss semantics are in [logs.md](logs.md#actual-first-frame-action-evidence-wait-trace-version-2).

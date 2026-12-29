@@ -12,7 +12,7 @@
  * instead of it: both encoders run, one for the rung and one for the audio.
  */
 
-import { consumerOf, refusedAsStale, serveSessionFile } from "../../../services/server/transcode-session-files.js";
+import { consumerOf, serveSessionFile } from "../../../services/server/transcode-session-files.js";
 
 /**
  * @param {import("fastify").FastifyRequest} req
@@ -30,14 +30,11 @@ export async function handleTranscodeAudioFileGet(req, reply, { renditions, serv
   // from one viewer would be read as everybody moving to that track, and the
   // other viewer's encoder would be stopped once per segment.
   const consumerId = consumerOf(req);
-  // Before resolving, for the same reason as a step's: resolving can make the
-  // soundtrack and registers this viewer on it. A soundtrack keeps no record of
-  // what answered a repeat — it is not a height — but a request for a viewing
-  // that has been left is refused here like any other, and the response that
-  // does go out holds its output while it is being sent (`serveSessionFile`).
-  if (refusedAsStale(req, reply, viewerRequests, fileName)) {
-    return reply;
-  }
+  // The seek they have now: another may be adopted while the output is being resolved.
+  const seekId = serving.seekIdOf?.(consumerId) ?? null;
+  // A soundtrack keeps no record of what answered a repeat — it is not a
+  // height — but the response that goes out holds its output while it is being
+  // sent (`serveSessionFile`).
   const resolved = await renditions.resolveAudioRenditionFile(
     baseSessionId,
     trackIndex,
@@ -59,6 +56,7 @@ export async function handleTranscodeAudioFileGet(req, reply, { renditions, serv
     serving,
     viewerRequests,
     sessionId: resolved.sessionId,
-    fileName
+    fileName,
+    seekId
   });
 }

@@ -184,7 +184,7 @@ export class PlaybackResolution {
     return live ? [live] : unknownRangeMergeWork(request);
   }
 
-  #liveStartupWorkOf({ consumerId, generation, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
+  #liveStartupWorkOf({ consumerId, seekId, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
     if (typeof sourceKey !== "string" || !Number.isSafeInteger(fileIndex) ||
       typeof outputKey !== "string" || !Number.isSafeInteger(segmentIndex)) return null;
     const fileKey = `${sourceKey}:${fileIndex}`;
@@ -197,9 +197,9 @@ export class PlaybackResolution {
     const reader = queue.readers.get(outputKey);
     if (!interval || !reader) return null;
     const demand = pass.map.openingDemands.find(one => one.outputKey === outputKey &&
-      one.from < interval.to && interval.from < one.to && one.consumerId === consumerId && one.generation === generation &&
+      one.from < interval.to && interval.from < one.to && one.consumerId === consumerId && one.seekId === seekId &&
       one.waitId === waitId && one.isCurrent() &&
-      (one.actionId === actionId || (one.actionId === undefined && actionId === JSON.stringify([consumerId, generation, waitId]))));
+      (one.actionId === actionId || (one.actionId === undefined && actionId === JSON.stringify([consumerId, seekId, waitId]))));
     if (!demand) return null;
     const active = queue.active?.outputKey === outputKey && queue.active.index === segmentIndex ? queue.active : null;
     const record = active?.record ??
@@ -211,7 +211,7 @@ export class PlaybackResolution {
     const { pieceLength } = queue;
     if (known ? known.ranges.length === 0 || (record.ranges === known.ranges && record.pieceLength === pieceLength)
       : queue.waiting.has(outputKey)) return null;
-    const openingId = demand.actionId ?? JSON.stringify([consumerId, generation, waitId]);
+    const openingId = demand.actionId ?? JSON.stringify([consumerId, seekId, waitId]);
     const capture = known && pass.lifetime.samples.get(known.ranges)?.get(pieceLength);
     const ageMs = capture ? this.#clock() - capture.completedAt : null;
     const work = rangeMergeWork({ sourceKey, fileIndex, outputKey, segmentIndex, actionId: openingId },
@@ -474,9 +474,9 @@ export class PlaybackResolution {
               for (const opening of openings) {
                 if (opening.firstSegmentIndex !== zone.index || !opening.isCurrent() ||
                   opening.firstSegmentIsCurrent?.() === false) continue;
-                const actionId = opening.actionId ?? JSON.stringify([opening.consumerId, opening.generation, opening.waitId]);
+                const actionId = opening.actionId ?? JSON.stringify([opening.consumerId, opening.seekId, opening.waitId]);
                 if (actions.has(actionId)) continue;
-                const records = this.startupWorkOf({ consumerId: opening.consumerId, generation: opening.generation,
+                const records = this.startupWorkOf({ consumerId: opening.consumerId, seekId: opening.seekId,
                   waitId: opening.waitId, actionId, sourceKey: map.sourceKey, fileIndex: map.fileIndex,
                   outputKey: zone.outputKey, segmentIndex: zone.index });
                 if (records.length === 0) continue;
@@ -493,7 +493,7 @@ export class PlaybackResolution {
               Number.isFinite(rate) && rate > 0 && map.isCurrent() &&
               this.#mergeCaptures.get(fileKey) === pass.lifetime) {
               const actionIds = [...new Set(openings.filter(opening => opening.isCurrent()).map(opening =>
-                opening.actionId ?? JSON.stringify([opening.consumerId, opening.generation, opening.waitId])))];
+                opening.actionId ?? JSON.stringify([opening.consumerId, opening.seekId, opening.waitId])))];
               let byPieceLength = pass.lifetime.samples.get(ranges);
               if (!byPieceLength) pass.lifetime.samples.set(ranges, byPieceLength = new Map());
               const operation = { clockEpoch: performance.timeOrigin, sourceKey: map.sourceKey, fileIndex: map.fileIndex,

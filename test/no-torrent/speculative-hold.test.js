@@ -50,12 +50,11 @@ const SHORT = { address: "picture", speed: { middle: 1.0, scatter: 0.1 }, second
 function viewerReading(actionId, positionSeconds, requestedSegment = 0) {
   const at = performance.timeOrigin + performance.now();
   const capture = { owner: "browser", clock: "performance", clockEpoch: performance.timeOrigin,
-    startedAt: at, completedAt: at, actionId, generation: null, revision: 1,
-    epoch: "speculative-hold", epochStartedAt: performance.timeOrigin, validity: "valid", unknownReason: null };
+    startedAt: at, completedAt: at, actionId, seekId: null, validity: "valid", unknownReason: null };
   return { linkMbps: 100, linkSampleMbps: 100, linkSampleMeasuredAt: Date.now(), positionSeconds,
     bufferedAheadSec: 0, linkCapture: capture, bufferCapture: capture,
     // The page reports its request demand: the request for the next fragment is open.
-    requestDemand: demandReport({ epoch: capture.epoch, snapshotAt: at,
+    requestDemand: demandReport({ snapshotAt: at,
       streams: { video: stream("FRAG_LOADING", requestedSegment, 1000) },
       open: [request(segmentPath(actionId, requestedSegment))] }),
     requestDemandReceivedAt: Date.now() };

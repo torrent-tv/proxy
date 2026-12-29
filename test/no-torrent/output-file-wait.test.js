@@ -7,9 +7,7 @@ import { bandOf, WaitLedger } from "../../services/encode/OutputWaitLedger.js";
 function servingState() {
   const listeners = new Set();
   return {
-    result: { kind: "warming-up" }, reads: 0, epoch: 0, wanted: true,
-    seekEpoch() { return this.epoch; },
-    requestStillWanted() { return this.wanted; },
+    result: { kind: "warming-up" }, reads: 0,
     subscribeFileChange() {
       let wake;
       const changed = new Promise((resolve) => { wake = resolve; });
@@ -50,6 +48,37 @@ test("publication during the first read is observed instead of being lost", asyn
   assert.equal((await waitForSessionFile(serving, "output", "init.mp4")).kind, "file");
   assert.equal(serving.reads, 2);
   assert.equal(serving.waiting, 0);
+});
+
+test("a wake that brings nothing new leaves the request held, whoever asks and whatever it is for (AC 3.2)", async () => {
+  for (const consumerId of ["", "viewer"]) {
+    const serving = Object.assign(servingState(), { noteHeld() {}, noteReleased() {} });
+    let ended = false;
+    const pending = waitForSessionFile(serving, "output", "segment-00001.mp4", { consumerId });
+    pending.then(() => { ended = true; }, () => { ended = true; });
+    for (let wakes = 1; wakes <= 3; wakes += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(serving.reads, wakes, "it looks at its output again");
+      serving.change();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ended, false);
+    serving.change({ kind: "file" });
+    assert.equal((await pending).kind, "file");
+  }
+});
+
+test("a request for what is in nobody's zone is refused as obsolete, not held (AC 3.2)", async () => {
+  const serving = { ...servingState(), subscribeFileChange: () => ({ changed: new Promise(() => {}), release() {} }),
+    getFileStream: async () => ({ kind: "superseded", ranked: null }) };
+  const sent = { code: 200, body: undefined };
+  const reply = { raw: new EventEmitter(), code(status) { sent.code = status; return reply; }, header: () => reply,
+    send(body) { sent.body = body; return reply; } };
+  await serveSessionFile({ id: "r", query: {}, headers: {}, raw: new EventEmitter() }, reply,
+    { serving, viewerRequests: { viewerPositionOf: () => 0 }, sessionId: "output", fileName: "segment-00001.mp4" });
+  assert.equal(sent.code, 409);
+  assert.equal(sent.body.reason, "request-obsolete");
+  assert.equal(sent.body.canRetry, false);
 });
 
 test("cancellation releases the subscription and cannot report warming or success", async () => {
@@ -126,7 +155,6 @@ test("a held response from a disposed output cannot record into its reopened lif
     noteWait: (ranked, waitedMs, identity) => ledger.note(
       ranked.address, waitedMs, ranked.rank, ranked.topRank, identity
     ),
-    seekEpoch: () => 0,
     subscribeFileChange() {
       let wake;
       const changed = new Promise(resolve => { wake = resolve; });

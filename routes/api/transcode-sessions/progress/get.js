@@ -21,12 +21,7 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   // quality change the stream on screen is another session — a different one
   // for each viewer who changed.
   const consumerId = typeof req.query?.consumer === "string" ? req.query.consumer : "";
-  const stated = Number(req.query?.generation);
-  const generation = Number.isSafeInteger(stated) && stated >= 0 ? stated : Number.NaN;
-  const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, generation, req.query);
-  if (progress?.superseded === true) {
-    return reply.code(409).send({ error: "Viewer action was superseded." });
-  }
+  const progress = await viewerRequests.getSessionProgress(sessionId, consumerId, req.query);
   if (progress?.noCapacity) {
     return replyNoCapacity(reply, { reason: progress.noCapacity.reason, figures: null });
   }
@@ -38,7 +33,6 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   progress.snapshotTransport = {
     clockEpoch: performance.timeOrigin,
     snapshotClockEpoch: progress.playbackReadiness?.snapshotClockEpoch ?? null,
-    generation: Number.isSafeInteger(generation) ? generation : null,
     requestReceivedAtProxyMs,
     snapshotAtProxyMs: progress.playbackReadiness?.snapshotAtProxyMs ?? null,
     // The moment `delaySeconds` and `subtitles.finishSeconds` count from; null for an answer without a forecast.

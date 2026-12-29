@@ -699,7 +699,7 @@ test("an open control request whose size the cut closed list lost is unavailable
 
 test("two progress polls in flight are two competing jobs started by release time: poll 1 s, video fragment 2 s, poll 3 s, then the audio fragment released after them at 4 s",
   () => {
-    const path = "/api/transcode-sessions/sv/progress?generation=1";
+    const path = "/api/transcode-sessions/sv/progress";
     const forecast = predictPlaybackReadiness(input(
       [trackOf("video", { speed: 1, ready: [0] }), trackOf("audio", { speed: 10, ready: [0] })],
       demandOf(demandReport({
@@ -724,20 +724,20 @@ function controlForecast(control, { controlAnswerBytes, cut } = {}) {
     [outputFacts("sv")], controlAnswerBytes)));
 }
 
-test("a first seek of a session, open with no closed seek in the page's report, is no unavailable demand: it is a request of no bytes",
+test("a first word of a session that a fragment is far, open with no closed one in the page's report, is no unavailable demand: it is a request of no bytes",
   () => {
-    const seek = request("/api/transcode-sessions/sv/seek", { method: "POST", link: "control" });
+    const far = request("/api/transcode-sessions/sv/fragment-far", { method: "POST", link: "control" });
     for (const cut of [undefined, { open: 0, closed: 26 }]) {
-      const forecast = controlForecast(seek, { cut });
+      const forecast = controlForecast(far, { cut });
       assert.notEqual(forecast.reason, "competing-demand-size-unavailable", JSON.stringify(cut));
       assert.equal(forecast.demand.jobs.open, 2, JSON.stringify(cut));
-      assert.deepEqual(deliveries(forecast), [["video", 1]], "the seek's 0 bits delay nothing");
+      assert.deepEqual(deliveries(forecast), [["video", 1]], "its 0 bits delay nothing");
     }
   });
 
 test("an open progress read is unavailable until the proxy's progress answer is sized, then it is sized by it",
   () => {
-    const poll = request("/api/transcode-sessions/sv/progress?generation=1", { link: "control", releasedAgeMs: 1000 });
+    const poll = request("/api/transcode-sessions/sv/progress", { link: "control", releasedAgeMs: 1000 });
     for (const controlAnswerBytes of [undefined, { progress: null }]) {
       const forecast = controlForecast(poll, { controlAnswerBytes });
       assert.equal(forecast.reason, "competing-demand-size-unavailable", JSON.stringify(controlAnswerBytes));

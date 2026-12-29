@@ -13,9 +13,8 @@ export function frameRequestScope(query) {
   if (typeof actionId !== "string" || !actionId.startsWith("frame-") || decimalOf(actionId.slice(6)) === null) return null;
   const revision = decimalOf(query.frameRevision);
   const requestRevision = decimalOf(query.frameRequest);
-  const generation = decimalOf(query.generation);
-  if (revision === null || requestRevision === null || generation === null) return null;
-  return { action: { id: actionId, revision }, requestRevision, generation };
+  if (revision === null || requestRevision === null) return null;
+  return { action: { id: actionId, revision }, requestRevision };
 }
 
 /** A continuity forecast prices the proxy's gate only, never presentation. */
@@ -32,9 +31,13 @@ export function activeFrameReason(readiness, failed) {
   return null;
 }
 
-/** The reply refers to the actual selected source or output and no full-frame point. */
+/**
+ * The reply refers to the actual selected source or output and no full-frame
+ * point. `seekId` is the seek the viewer had when the request came, null before
+ * their first one; the page drops an answer that names another than its own.
+ */
 export function projectFrameForecast({ scope, sourceKey, fileIndex, phase, reason }) {
   return { endpoint: "first-advancing-audio-ready-frame", action: scope.action,
-    requestRevision: scope.requestRevision, sourceKey, fileIndex, generation: scope.generation,
+    requestRevision: scope.requestRevision, sourceKey, fileIndex, seekId: scope.seekId,
     phase, state: reason === null ? "available" : "unknown", reason, pointMs: null };
 }

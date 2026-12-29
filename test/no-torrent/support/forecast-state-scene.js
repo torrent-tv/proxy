@@ -15,12 +15,13 @@ import { fmp4Format } from "../../../services/encode/segment-formats/fmp4.js";
 import { Output } from "../../../services/encode/output/Output.js";
 import { logger } from "../../../utils/logger.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../../routes/api/transcode-sessions/progress/get.js";
-import { handleApiTranscodeSessionNetReportPost } from "../../../routes/api/transcode-sessions/net-report/post.js";
 import { outputSpec } from "../helpers/output-spec.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "../helpers/manager.js";
 import { outputOn } from "../helpers/output.js";
 import { fastifyReply } from "./fastify-reply.js";
 import { priceByProjection } from "./viewer-forecast.js";
+import { captureOf, linkSampleOf, reportOf } from "../helpers/viewer-reports.js";
+import { SEEK_A, withSeek } from "../helpers/viewer-seeks.js";
 
 export const SESSION_ID = "aaaaaaaabbbbcccc";
 export const NOW = 1_800_000_000_000;
@@ -108,6 +109,7 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
   }
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
+  withSeek(viewer);
   const speeds = { current: speed };
   manager.encodeCost.projectedSpeedOf = () => speeds.current;
   priceByProjection(manager);
@@ -149,38 +151,36 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
   manager.forecastDiagnostics.note = (...args) => { forecasts.push(args); return note(...args); };
 
   const captureAt = () => performance.timeOrigin + performance.now();
-  let revision = 0;
-  /** What the page says in a report: `fields.capture` is the buffer's capture (a new revision is a new capture). */
-  const reportBody = (fields = {}, { link = 100 } = {}) => {
-    revision += 1;
+  /** What the page says in a report; its reading of the buffer began at `capturedAt`. */
+  const reportBody = (fields = {}) => {
     const at = captureAt();
-    const capture = fields.capture ?? { revision: 1, at: scene.capturedAt };
-    const { capture: _capture, ...rest } = fields;
-    return ({ linkMbps: link, linkSampleMbps: link, linkSampleAt: at - 1,
-      linkSampleAgeMs: 0, linkSampleStartedAtBrowser: at - 2, linkSampleCompletedAtBrowser: at - 1,
-      linkSampleActionId: session.id, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-      linkSampleRevision: revision, captureClockEpoch: performance.timeOrigin,
-      captureEpoch: String(performance.timeOrigin), captureEpochStartedAtBrowser: performance.timeOrigin,
-      captureRevision: capture.revision, captureStartedAtBrowser: capture.at, captureCompletedAtBrowser: at,
-      generation: 0, appendSessionId: session.id, positionSeconds: 0, bufferedAheadSec: 0, bufferLimitSeconds: 30,
-      waiting: true, playing: false, appendEpoch: String(performance.timeOrigin),
-      appendEpochStartedAt: performance.timeOrigin, appendSnapshotAt: at, ...browserServices(),
-      requestDemand: { available: true, epoch: String(performance.timeOrigin), snapshotAt: at,
+    return { ...reportOf(SEEK_A, 0), ...captureOf({ startedAt: scene.capturedAt, completedAt: at }), sessionId: session.id,
+      bufferedAheadSec: 0, bufferLimitSeconds: 30, appendEpoch: String(performance.timeOrigin), appendSnapshotAt: at, ...browserServices(),
+      requestDemand: { available: true, snapshotAt: at,
         forwardLimitSeconds: 30, streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
         open: [{ id: `GET /transcode/${session.id}/segment-00000.mp4 #1`,
           path: `/transcode/${session.id}/segment-00000.mp4`, method: "GET", link: "media", attempt: 1,
           releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0 } },
-      ...rest });
+      ...fields };
   };
-  /** A report of the viewer, given to the viewer itself, as the page makes it. */
-  const report = (fields = {}, options = {}) => viewer.report(reportBody(fields, options), options.now ?? Date.now());
+  /** One more transfer has measured the viewer's link; returns when it ended, on the page's clock. */
+  const linkSample = (mbps = 100, now = Date.now()) => {
+    const sample = linkSampleOf(mbps);
+    viewer.linkSample(sample, now);
+    return sample.completedAt;
+  };
+  /** A new link sample and then a report, given to the viewer itself, as the page makes them. */
+  const report = (fields = {}, { link = 100, now = Date.now(), receivedAt = now } = {}) => {
+    linkSample(link, now);
+    viewer.report(reportBody(fields), now, receivedAt);
+  };
   /** Whether the viewer's chosen subtitle has been read; the check changes it. */
   const subtitle = { ready: true };
   manager.subtitleReadyFor = () => subtitle.ready;
   t.after(() => gate.release());
   const scene = {
     subtitle,
-    manager, session, viewer, gate, lines, forecasts, clock, store, report,
+    manager, session, viewer, gate, lines, forecasts, clock, store, report, reportBody, linkSample,
     /** The encoder's projected speed from now on; the forecast reads it on each run. */
     setSpeed(value) { speeds.current = value; },
     /** The first `count` pieces are made and in the store. */
@@ -196,26 +196,21 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
     /** Time passes, on the wall clock and on the monotonic one. */
     advance(ms) { clock.offsetMs += ms; },
     /** One progress request, through the manager. */
-    ask(consumerId = "viewer", generation = undefined) {
-      return manager.viewerRequests.getSessionProgress(session.id, consumerId,
-        generation === undefined ? Number.NaN : generation);
+    ask(consumerId = "viewer") {
+      return manager.viewerRequests.getSessionProgress(session.id, consumerId);
     },
     /** One progress request, through the route; resolves to what the route sent, its status and the length of its body in bytes. */
-    async route(consumerId = "viewer", generation = undefined) {
+    async route(consumerId = "viewer") {
       const reply = fastifyReply();
       await handleApiTranscodeSessionsProgressGet({ params: { sessionId: session.id },
-        query: { consumer: consumerId, ...(generation === undefined ? {} : { generation }) } }, reply, manager);
+        query: { consumer: consumerId } }, reply, manager);
       return { status: reply.status, body: reply.body, bytes: reply.bytes };
     },
-    /** A report through the route the page posts it to, as the proxy takes it in; resolves to the status. */
-    async netReport(fields = {}) {
-      let status;
-      await handleApiTranscodeSessionNetReportPost({ params: { sessionId: session.id },
-        body: { consumerId: "viewer", ...reportBody(fields) } },
-      // The dependencies server.js gives the route; the transition out of waiting must be wired below them.
-      { code(value) { status = value; return this; }, send() { return this; } },
-      { outputs: manager.outputs, viewers: manager.viewers, renditions: manager.renditions, quality: manager.quality });
-      return status;
+    /** A report as the proxy takes it from the store of a viewer, with all that follows from it. */
+    async pageReports(fields = {}, viewerId = "viewer") {
+      const { createViewerIntents } = await import("../../../services/server/viewer-intents.js");
+      const { outputs, viewers, renditions, quality, viewerRequests } = manager;
+      createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests }).report(viewerId, reportBody(fields), Date.now());
     },
     linesMatching: pattern => lines.filter(line => pattern.test(line)),
     /** Lets every promise that can settle without a timer settle. */

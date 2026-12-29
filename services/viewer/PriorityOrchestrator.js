@@ -407,7 +407,7 @@ export class PriorityOrchestrator {
           const firstSegmentIndex = opening ? count.segment : null;
           if (opening) demand.push(opening.openingId, firstSegmentIndex);
           const openingDemand = opening ? {
-            consumerId: viewer.id, generation: opening.generation, waitId: opening.waitId, actionId: opening.openingId,
+            consumerId: viewer.id, seekId: opening.seekId, waitId: opening.waitId, actionId: opening.openingId,
             outputKey: session.outputKey, from: Math.floor(stated.atSeconds), to: durationSeconds, firstSegmentIndex,
             isCurrent: () => viewer.pausedAt == null && viewer.wantsFilmNow() &&
               this.#viewers.forOutput(session).get(viewer.id) === viewer &&

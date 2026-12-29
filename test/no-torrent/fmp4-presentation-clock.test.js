@@ -150,8 +150,8 @@ test("a piece's placed media is derived once, whatever init the reader states", 
 
 test("a viewer retains only finite per-track player clock offsets", () => {
   const viewer = new Viewer("clock-reading", 1);
-  viewer.report({ timestampOffsets: { video: -0.083, audio: 0, media: 400 } }, 2);
+  viewer.report({ bufferedRanges: { timestampOffsets: { video: -0.083, audio: 0, media: 400 } } }, 2);
   assert.deepEqual(viewer.linkReading().timestampOffsets, { video: -0.083, audio: 0 });
-  viewer.report({ timestampOffsets: { video: Number.POSITIVE_INFINITY } }, 3);
+  viewer.report({ bufferedRanges: { timestampOffsets: { video: Number.POSITIVE_INFINITY } } }, 3);
   assert.deepEqual(viewer.linkReading().timestampOffsets, {});
 });

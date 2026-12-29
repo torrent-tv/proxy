@@ -42,6 +42,7 @@ import { Output } from "../../services/encode/output/Output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROXY = path.join(HERE, "..", "..");
@@ -219,7 +220,7 @@ test("a session that is not there is answered, not invented", async () => {
 test("what a viewer states about themselves is kept and answered", () => {
   const manager = bareManager();
   fakeSession(manager);
-  manager.viewers.present("viewer-one");
+  manager.viewers.of(manager.outputs.get(SESSION_ID), "viewer-one");
 
   // Nine public members had no test of any kind before the dismantling began,
   // and six of them are the viewer's own facts — the ones that move into
@@ -228,14 +229,8 @@ test("what a viewer states about themselves is kept and answered", () => {
   // A SEEK DOES ONE THING: it puts the viewer where they now are. Recorded
   // here because it used to do eleven, and because the one remaining effect is
   // what every reading of a viewer's position now rests on.
-  assert.equal(manager.viewerRequests.requestSeek(SESSION_ID, 120, "viewer-one"), true);
+  assert.deepEqual(adoptSeek(manager, "viewer-one", { id: SEEK_A, positionSeconds: 120 }), { adopted: true });
   assert.equal(manager.viewerRequests.viewerPositionOf(SESSION_ID, "viewer-one"), 120);
-  assert.equal(manager.viewerRequests.requestSeek("no-such-session", 120, "viewer-one"), false);
-
-  // A seek wakes requests held on each output this viewer watches so each one
-  // can check whether it is still the segment this viewer needs.
-  assert.equal(manager.serving.seekEpoch(SESSION_ID), 1, "a seek invalidates waits on the watched output");
-  assert.equal(manager.serving.seekEpoch("no-such-session"), 0);
 
   manager.encodeRuns.noteInputBytes(SESSION_ID, 4096);
   manager.encodeRuns.noteInputBytes(SESSION_ID, 1024);

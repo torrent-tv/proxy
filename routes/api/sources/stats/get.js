@@ -36,21 +36,13 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   const consumerId = typeof req.query.consumer === "string" ? req.query.consumer : "";
   const viewerToken = viewerRequests?.viewerTokenOf?.(consumerId) ?? null;
   const frameScope = viewerRequests?.frameScopeOf?.(consumerId, req.query);
-  const generationRaw = typeof req.query.generation === "string" ? req.query.generation : "";
-  const generation = generationRaw !== "" && /^\d+$/.test(generationRaw) ? Number(generationRaw) : null;
   const requestedFileName = typeof req.query.fileName === "string" ? req.query.fileName : "";
   const requestedFileLength = typeof req.query.fileLength === "string" && /^\d+$/.test(req.query.fileLength)
     ? Number(req.query.fileLength) : null;
-  const linkMbps = Number(req.query.linkMbps);
-  const linkSampleAgeMs = Number(req.query.linkSampleAgeMs);
-  const earlyLink = Number.isFinite(linkMbps) && linkMbps > 0
-    ? { linkMbps, linkSampleAgeMs: Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0 ? linkSampleAgeMs : null }
-    : {};
   const noteInitialSnapshot = () => {
-    if (consumerId && Number.isSafeInteger(generation) && Number.isSafeInteger(fileIndex) &&
-        (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
-      viewerRequests?.noteWaitFileSnapshot?.({ consumerId, generation, sourceKey, fileIndex,
-        fileName: requestedFileName, fileLength: requestedFileLength, ...earlyLink,
+    if (consumerId && Number.isSafeInteger(fileIndex) && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
+      viewerRequests?.noteWaitFileSnapshot?.({ consumerId, sourceKey, fileIndex,
+        fileName: requestedFileName, fileLength: requestedFileLength,
         ...(viewerToken ? { viewerToken } : {}) });
     }
   };
@@ -170,10 +162,10 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
     `file=${filePct} header=${header}${detail}`
   );
 
-  if (consumerId && Number.isSafeInteger(generation) && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
-    viewerRequests?.noteWaitSourceSnapshot?.({ consumerId, generation, sourceKey, fileIndex,
+  if (consumerId && (!frameScope || viewerRequests.frameScopeIsCurrent(frameScope))) {
+    viewerRequests?.noteWaitSourceSnapshot?.({ consumerId, sourceKey, fileIndex,
       fileName: torrent.files?.[fileIndex]?.name ?? requestedFileName, fileLength: requestedFileLength,
-      stats, ...earlyLink, ...(viewerToken ? { viewerToken } : {}) });
+      stats, ...(viewerToken ? { viewerToken } : {}) });
   }
   // Statistics alone do not price the remaining opening or the active gate.
   // Even a valid source capture therefore remains only a component fact.

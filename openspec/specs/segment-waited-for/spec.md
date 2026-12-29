@@ -29,8 +29,8 @@ place SHALL not be changed by it.
 
 ### Requirement: No other request ranks a segment
 
-A held request for a segment further back than the one before the viewer's place, or for one at the place or after it, or of an earlier
-viewing, SHALL rank nothing.
+A held request for a segment further back than the one before the viewer's place, or for one at the place or after it, or made
+before the adopted seek, SHALL rank nothing.
 
 #### Scenario: A request far behind the place (AC10)
 - **GIVEN** a viewer in segment #354

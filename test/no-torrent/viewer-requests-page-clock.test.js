@@ -20,6 +20,8 @@ import { logger } from "../../utils/logger.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { captureOf, linkSampleOf, reportOf } from "./helpers/viewer-reports.js";
+import { SEEK_A, withSeek } from "./helpers/viewer-seeks.js";
 import { CUTS, FILM_SECONDS, PAGE_HOLDS, PAGE_HOLDS_SOUND, PICTURE_PIECE_BYTES, pieceBytes, SEGMENT_COUNT, sharedInitOf,
   SOUND_PIECE_BYTES, soundOf } from "./support/page-clock-scene.js";
 import { demandReport, stream } from "./support/request-demand.js";
@@ -54,17 +56,11 @@ function madeOutput({ manager, store }, { id, key, file, audioOnly = false, audi
 
 /** What the page states of itself: its position, and the ranges and offsets it reports, each absent when null. */
 function pageReport({ positionSeconds, bufferedRanges, timestampOffsets, withSound, appendSessionId }) {
-  const at = performance.timeOrigin + performance.now();
-  const epoch = String(performance.timeOrigin);
-  return { linkMbps: 20, linkSampleMbps: 20, linkSampleAt: at, linkSampleAgeMs: 0, linkSampleStartedAtBrowser: at,
-    linkSampleCompletedAtBrowser: at, linkSampleActionId: PICTURE_ID, linkSampleGeneration: 0,
-    linkSampleClockEpoch: performance.timeOrigin, linkSampleRevision: 1, captureClockEpoch: performance.timeOrigin,
-    captureEpoch: epoch, captureEpochStartedAtBrowser: performance.timeOrigin, captureRevision: 1,
-    captureStartedAtBrowser: at, captureCompletedAtBrowser: at, generation: 0, appendSessionId,
-    positionSeconds, bufferedAheadSec: 0, bufferLimitSeconds: 30, waiting: true, playing: false,
-    ...(bufferedRanges ? { bufferedRanges } : {}), ...(timestampOffsets ? { timestampOffsets } : {}),
-    requestDemand: demandReport({ epoch,
-      streams: { video: stream("IDLE"), audio: withSound ? stream("IDLE") : null } }) };
+  return { ...reportOf(SEEK_A, positionSeconds), ...captureOf(), sessionId: appendSessionId,
+    bufferedAheadSec: 0, bufferLimitSeconds: 30,
+    ...(bufferedRanges || timestampOffsets
+      ? { bufferedRanges: { ...bufferedRanges, ...(timestampOffsets ? { timestampOffsets } : {}) } } : {}),
+    requestDemand: demandReport({ streams: { video: stream("IDLE"), audio: withSound ? stream("IDLE") : null } }) };
 }
 
 /**
@@ -110,6 +106,7 @@ async function pollOf(t, { positionSeconds = 5000, bufferedRanges = { video: PAG
   };
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(picture, "viewer");
+  withSeek(viewer).linkSample(linkSampleOf(20));
   viewer.report(pageReport({ positionSeconds, bufferedRanges, timestampOffsets, withSound, appendSessionId }));
   const { playbackReadiness: answer } = await manager.viewerRequests.getSessionProgress(picture.id, "viewer");
   const line = lines.find(text => text.startsWith(`playback readiness ${PICTURE_ID} `));

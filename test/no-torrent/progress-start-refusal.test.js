@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { logger } from "../../utils/logger.js";
 import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, waitingViewer } from "./support/room-scene.js";
+import { SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const AC = {};
 
@@ -67,14 +68,13 @@ test("a stock that fits is not refused: the answer is the forecast's (holds toda
   assert.equal(typeof body.playbackReadiness.snapshotAtProxyMs, "number");
 });
 
-test("every wait that asks is refused: the request that states the generation, and the request after a seek", AC, async t => {
+test("every wait that asks is refused: the request before a seek, and the request after it", AC, async t => {
   const { viewer, report, ask } = waitingViewer(t, DOES_NOT_FIT);
-  const current = viewer.assignments.statedGeneration(0);
-  assertRefusal(await ask({ consumer: "viewer", generation: current }), "the stated generation");
-  viewer.assignments.statedGeneration(current + 1, Date.now());
-  // The page reports in the new viewing (its link sample too) before it waits on it.
-  report({ generation: current + 1, linkSampleGeneration: current + 1 });
-  assertRefusal(await ask({ consumer: "viewer", generation: current + 1 }), "the seek's generation");
+  assertRefusal(await ask({ consumer: "viewer" }), "the first seek");
+  withSeek(viewer, SEEK_B);
+  // The page's report names the new seek before it waits on it.
+  report({ seekId: SEEK_B });
+  assertRefusal(await ask({ consumer: "viewer" }), "the new seek");
   assertRefusal(await ask({ consumer: "viewer", start: "1" }), "a request with a field the proxy does not read");
 });
 

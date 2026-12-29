@@ -18,13 +18,16 @@ import { performance } from "node:perf_hooks";
 import timersPromises from "node:timers/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { copyOf } from "./support/captured-input.js";
+import { linkSampleOf } from "./helpers/viewer-reports.js";
+import { adoptSeek, SEEK_A, SEEK_B, SEEK_C, withSeek } from "./helpers/viewer-seeks.js";
 
 const { waitingViewerScene } = await import("./support/forecast-state-scene.js");
 const { packetRunFacts } = await import("./support/run-facts.js");
 const { unboundedMemory } = await import("./support/memory-facts.js");
 const { trackRateReadings } = await import("../../services/server/ViewerRequests.js");
-const { rateSummaryOf, RateTrend } = await import("../../services/viewer/playback-readiness.js");
+const { rateSummaryOf, RateTrend, SessionRate } = await import("../../services/viewer/playback-readiness.js");
 const { logger } = await import("../../utils/logger.js");
+const READINESS = { RateTrend, SessionRate };
 
 const EVENT = "first-required-fragments-processed";
 
@@ -57,7 +60,7 @@ function soundtrackDemand(sessionId, at) {
     .map(path => ({ id: `GET ${path} #1`, path, method: "GET", link: "media", attempt: 1, releasedAgeMs: 1000,
       receivedBytes: 0 }));
   const loading = { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 };
-  return { available: true, epoch: String(performance.timeOrigin), snapshotAt: at, forwardLimitSeconds: 30,
+  return { available: true, snapshotAt: at, forwardLimitSeconds: 30,
     streams: { video: loading, audio: loading }, open, closed: [], cut: { open: 0, closed: 0 } };
 }
 
@@ -111,17 +114,15 @@ function measuredScene(t, facts = {}) {
   const pageNow = () => performance.timeOrigin + performance.now();
   const sent = [];
   const fragments = [];
-  let revision = 1;
   let services = null;
   const scope = [...manager.outputs.values()].map(output => output.outputKey);
   const reading = (at, speed) => ({ speed, at, scopeOutputs: [...scope], workSeconds: 4,
     workingSeconds: 4 / speed, captureOwner: "proxy-encoder", captureClock: "performance",
     captureClockEpoch: performance.timeOrigin, captureStartedAtMonotonic: 1, captureCompletedAtMonotonic: 2 });
-  let generation = 0;
+  const seeks = [SEEK_B, SEEK_C];
+  let seekId = SEEK_A;
   const measured = {
     scene, calls, hooks, turns, sent, readings, reading,
-    /** The revision of the page's next report: they only grow. */
-    nextRevision: () => ++revision,
     /** The playback readiness lines as the objects they state. */
     stated: () => scene.linesMatching(/^playback readiness /).map(line => JSON.parse(line.slice(line.indexOf("{")))),
     /** The `completion support` lines: the count of scenarios each says and the answer it carries. */
@@ -137,15 +138,14 @@ function measuredScene(t, facts = {}) {
       services = pageServices(at, fragments,
         facts.soundtrack ? fragments.map(({ id, bufferedAt }) => ({ id: `audio-${id}`, bufferedAt: bufferedAt - 100 })) : []);
       sent.push(at);
-      revision += 1;
-      scene.report({ capture: { revision, at: scene.capturedAt }, ...services,
+      scene.report({ ...services,
         ...(facts.soundtrack ? { requestDemand: soundtrackDemand(session.id, at) } : {}),
-        ...(generation > 0 ? { generation, linkSampleGeneration: generation } : {}) }, { link: 100, now: Date.now() });
+        seekId }, { link: 100, now: Date.now() });
     },
-    /** The viewer seeks: a new action, whose reports name its generation. */
+    /** The viewer seeks: a new action, whose reports name it. */
     seek(seconds) {
-      generation += 1;
-      assert.equal(manager.viewerRequests.requestSeek(session.id, seconds, "viewer", generation), true);
+      seekId = seeks.shift();
+      assert.deepEqual(adoptSeek(manager, "viewer", { id: seekId, positionSeconds: seconds }), { adopted: true });
     },
     request({ speed = 1, encoder = true } = {}) {
       measured.report();
@@ -383,11 +383,28 @@ test("the first support of a new action runs its scenarios although its windows 
     assert.equal(measured.supports().at(-1).scenarios, 3);
   });
 
+test("two seeks to one place are two actions: each has a support of its own, and the windows of the last one count for its own seek alone (AC 3.2)",
+  { timeout: 10_000 }, async t => {
+    const measured = await twoReports(t);
+    await measured.step({ speed: 1 });
+    const lines = measured.supports().length;
+    const ran = [];
+
+    for (let seek = 0; seek < 2; seek += 1) {
+      measured.seek(0);
+      ran.push(await scenariosOfNext(measured));
+    }
+    ran.push(await scenariosOfNext(measured));
+
+    assert.deepEqual(ran, [3, 4, 0], "each seek's first support runs, and five windows are fewer than twice the second seek's four");
+    assert.deepEqual(measured.supports().slice(lines).map(({ scenarios }) => scenarios), [3, 4]);
+  });
+
 test("one viewer's support being made does not stop another viewer's", { timeout: 10_000 }, async t => {
   const measured = await twoReports(t);
   const { manager, session } = measured.scene;
   manager.viewers.selectsFile("second", "torrent:abc", 0);
-  manager.viewers.of(session, "second");
+  const second = withSeek(manager.viewers.of(session, "second"));
   measured.turns.held = true;
   await measured.scene.outcome(measured.request({ speed: 1 }));
   assert.equal(measured.turns.waiting.length, 1, "the first viewer's support");
@@ -398,8 +415,8 @@ test("one viewer's support being made does not stop another viewer's", { timeout
   for (let report = 0; report < 2; report += 1) {
     measured.scene.advance(1500);
     fragments.push({ id: `second-${report}`, bufferedAt: performance.timeOrigin + performance.now() - 500 });
-    await measured.scene.netReport({ consumerId: "second", capture: { revision: report + 1, at: measured.scene.capturedAt },
-      ...pageServices(performance.timeOrigin + performance.now(), fragments) });
+    second.linkSample(linkSampleOf(100));
+    await measured.scene.pageReports(pageServices(performance.timeOrigin + performance.now(), fragments), "second");
     measured.readings.push(measured.reading(Date.now() - 500, 1));
     measured.calls.length = 0;
     const answer = await measured.scene.outcome(measured.scene.ask("second"));
@@ -472,7 +489,7 @@ test("fragments the page holds are a support of 0 in the line with no scenario",
     await measured.step({ speed: 1 });
     measured.scene.advance(1500);
     const at = performance.timeOrigin + performance.now();
-    measured.scene.report({ capture: { revision: 50, at: measured.scene.capturedAt }, bufferedAheadSec: 4,
+    measured.scene.report({ bufferedAheadSec: 4,
       bufferedRanges: { video: [{ start: 0, end: 4 }] }, ...pageServices(at, [{ id: "held", bufferedAt: at - 500 }]) },
     { now: Date.now() });
     const asked = measured.turns.asked;
@@ -658,12 +675,11 @@ test("a support that ran no scenario writes no line when the action and the serv
 
 /** A report that says what the page holds of the picture, in seconds from the start of the film. */
 async function reportHeld(measured, seconds) {
-  const revision = measured.nextRevision();
   measured.scene.advance(1500);
   const at = performance.timeOrigin + performance.now();
-  measured.scene.report({ capture: { revision, at: measured.scene.capturedAt }, bufferedAheadSec: seconds,
+  measured.scene.report({ bufferedAheadSec: seconds,
     bufferedRanges: { video: seconds > 0 ? [{ start: 0, end: seconds }] : [] },
-    ...pageServices(at, [{ id: `held-${revision}`, bufferedAt: at - 500 }]) }, { now: Date.now() });
+    ...pageServices(at, [{ id: `held-${at}`, bufferedAt: at - 500 }]) }, { now: Date.now() });
 }
 
 /** A report that says the page holds the first fragments, and the request after it: a support with no scenario. */
@@ -749,8 +765,7 @@ test("a report whose capture is of another action cuts no window", { timeout: 10
   const measured = await twoReports(t);
   const { scene, readings, reading } = measured;
   scene.advance(1500);
-  scene.report({ appendSessionId: "another-session", capture: { revision: 3, at: scene.capturedAt } },
-    { now: Date.now() });
+  scene.report({ sessionId: "another-session" }, { now: Date.now() });
   readings.push(reading(Date.now() - 500, 1));
   await scene.ask();
   await scene.settle();
@@ -759,6 +774,22 @@ test("a report whose capture is of another action cuts no window", { timeout: 10
 
   assert.equal(measured.supports().at(-1)?.answer.supportCount, 2, JSON.stringify(measured.supports().at(-1)));
 });
+
+test("a report that names the seek before the adopted one cuts no window, and the next one of the adopted seek does (AC 3.2)",
+  { timeout: 10_000 }, async t => {
+    const measured = await twoReports(t);
+    const { scene, readings, reading } = measured;
+    measured.seek(0);
+    scene.advance(1500);
+    scene.report({ seekId: SEEK_A }, { now: Date.now() });
+    readings.push(reading(Date.now() - 500, 1));
+    await scene.ask();
+    await scene.settle();
+
+    await measured.step({ speed: 1 });
+
+    assert.equal(measured.supports().at(-1)?.answer.supportCount, 2, JSON.stringify(measured.supports().at(-1)));
+  });
 
 test("an observation that finished after the report was received is in no window of that report",
   { timeout: 10_000 }, async t => {
@@ -826,19 +857,42 @@ test("a request of a consumer the output has no viewer for is answered", { timeo
   assert.ok(answer?.playbackReadiness, JSON.stringify(answer));
 });
 
-test("the viewer keeps when the capture it uses was received, and a report it does not use leaves it",
+test("the viewer keeps when each capture was received, and that one of a first synchronization came at no known time (AC 3.2)",
   { timeout: 10_000 }, t => {
     const scene = waitingViewerScene(t, { fixedClock: true });
+    const receivedAt = () => scene.viewer.linkReading().bufferCaptureReceivedAt;
     scene.advance(1000);
-    const used = Date.now();
-    scene.report({ capture: { revision: 7, at: scene.capturedAt } }, { now: used });
-    assert.equal(scene.viewer.linkReading().bufferCaptureReceivedAt, used);
+    scene.report();
+    assert.equal(receivedAt(), Date.now());
 
     scene.advance(1000);
-    scene.report({ capture: { revision: 3, at: scene.capturedAt } }, { now: Date.now() });
+    scene.report({}, { receivedAt: null });
+    assert.equal(receivedAt(), null);
 
-    assert.equal(scene.viewer.linkReading().bufferCapture.revision, 7, "the older capture is not used");
-    assert.equal(scene.viewer.linkReading().bufferCaptureReceivedAt, used);
+    scene.advance(1000);
+    scene.report();
+    assert.equal(receivedAt(), Date.now());
+  });
+
+test("a report of a first synchronization, written long before it came, is no pair of the two clocks; the next report is (AC 3.2)",
+  { timeout: 10_000 }, async t => {
+    const scene = waitingViewerScene(t, { fixedClock: true });
+    const cuts = () => scene.manager.viewerPlaybackState
+      .rateState(scene.viewer, scene.session, READINESS, scene.manager.lookaheadSeconds).cuts.map(({ sentAt, receivedAt }) => receivedAt - sentAt);
+    await scene.ask();
+    const [together] = cuts();
+    scene.advance(60_000);
+    const written = scene.reportBody();
+    scene.advance(40_000);
+    scene.viewer.report(written, Date.now(), null);
+    await scene.ask();
+    assert.deepEqual(cuts().filter(apart => Math.abs(apart - together) > 1), [], "a pair 40 s apart would shift every service of the page");
+    scene.advance(1_000);
+    scene.report();
+    await scene.ask();
+    const last = cuts().at(-1);
+    assert.ok(Math.abs(last - together) <= 1, String(last - together));
+    assert.equal(cuts().length, 2);
   });
 
 test("the encoder's readings the track's rate summarizes are handed on, and none with a projected seed",

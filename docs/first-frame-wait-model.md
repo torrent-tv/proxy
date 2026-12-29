@@ -169,7 +169,7 @@ measurement gap instead of being presented as an atomic duration.
 | A11 | Source statistics poll, every 2 s while A12 runs | A10 | A12 ends | start without waiting |
 | A12 | Playback plan (`POST /api/playback-plan`, `waitForReady: true`); answered after P3 | A10 | plan received (`t2`) | blocking |
 | A13 | Fingerprint, container metadata, sidecar soundtrack metadata requests | A12 | answers | start without waiting |
-| A14 | Report the opening subtitle track (`#startSubtitlesForVideo`) | A12 | report sent | start without waiting; read by C3. The proxy's reads of the track begin with it: until they are there, P14 states `subtitle-read-not-started` |
+| A14 | Write the opening subtitle track into the page's store (`subtitles` of `viewer.sync`) | A12 | choice written | start without waiting; read by C3. The proxy's reads of the track begin with it: until they are there, P14 states `subtitle-read-not-started` |
 | A15 | Codec support (`#predictCodecSupport`, MediaCapabilities) | A12 | verdict | blocking |
 | A16 | Branch: `cannotServe` → `POST /can-serve` → `#playVideoFile` again from A9 on the proxies that answered; plan and output start from nothing there | A15 | — | blocking |
 | A17 | Branch: HTTP transport → direct-play probe (`#tryPlayDirectUrl`); success leaves this model. The WebRTC transport skips it | A15 | probe result | blocking |
@@ -179,9 +179,9 @@ measurement gap instead of being presented as an atomic duration.
 | ID | Process | Starts after | Ends when | Edge to caller |
 |---|---|---|---|---|
 | B1 | Open the picture output (`POST /api/transcode-sessions`): answered after P6.v; the route itself waits and opens again on the next storage change when the open reports missing bytes (`MEDIA_BYTES_UNAVAILABLE`, `waitForPlan`), as it does when the plan is not cached yet: the open reads the media through the plan before it decides the output (torrent-tv/meta#247). Repeated after a "warming up" 500 with `min(3000, 500 + 250·n)` ms; 409 `no-capacity` → the A16 path | A15 | session answer | blocking |
-| B2 | Net reporter (every 1.5 s, at once on `reportNow`) and session keep-alive started | B1 | session released | start without waiting |
+| B2 | Reporter (`report` of `viewer.sync`) and session keep-alive started | B1 | session released | start without waiting |
 | B3 | Media playlist wait (`waitForHlsPlaylist`); a synthetic VOD playlist answers at once, otherwise retry with `min(3000, 500 + 250·n)` ms | B1 | playlist with `#EXTINF` | blocking |
-| B4 | Restate a position changed during allocation (`reportSeek` loop) | B3 | position acknowledged | blocking (normally no iteration) |
+| B4 | None since torrent-tv/meta#574: a seek made during allocation is adopted from the page's store and the allocated output is taken at its place. Before, the page restated a position changed during allocation (`reportSeek` loop) | B3 | B3 | none |
 | B5 | hls.js: request and read the master or direct media playlist, parse it, then select the level and start loading. The request, parse, and optional selected-level playlist now have separate measured spans | B4 | `startLoad` called | blocking |
 | B5.level | When B5 loads a master playlist, request and process the selected media playlist | B5 | `LEVEL_LOADED` | blocking only for a master playlist; a direct media playlist skips this request |
 | B6.v | Main stream init request (fMP4 only: `#EXT-X-MAP`); held by the proxy until P13.v, then P12.v. An MPEG-TS output has no init file (`mpegtsFormat.initFileName` is null, no `#EXT-X-MAP`), so this request does not exist | B5 | init bytes received | per stream |
@@ -211,7 +211,7 @@ with `--segment-format mpegts`.
 | ID | Process | Starts after | Ends when | Edge to caller |
 |---|---|---|---|---|
 | C1 | Prebuffer-gate envelope (`#waitForPrebuffer`); group duration only, not an atomic stage. Its repeated actions are C1.1–C1.6 below | B11 | release | contains parallel waits and repeated actions |
-| C2 | Net report delivered over the control connection: buffered ranges per track, position, link samples | B2, `reportNow` | proxy records the reading | gate input to P14 |
+| C2 | Report delivered over the control connection: buffered ranges per track and position; each link sample is an event of its own (`link.sample`) | B2 | proxy records the reading | gate input to P14 |
 | C3 | Subtitle hold (`subtitleStartHold`): a ready answer requested before the proxy knew the chosen embedded subtitle track is not taken; a separate span starts at the first pending gate check and ends when a later answer releases it. While the track is not read, the proxy's answer states when the read finishes (`subtitles.finishSeconds`) or the first fact that is missing (`subtitles.unknown`), and its work record is `C3/[source, file, track]`, in cue packets (torrent-tv/meta#261) | A14 | proxy states the track read or refused | part of C1; separate C3 span is nested in the C1 gate |
 | C4 | Application state on `PLAYBACK_READY`: `ADVANCING`, or `PAUSED` when the viewer had stopped (outcome 3) | C1 | state published | blocking |
 | C5 | `video.play()` and playback permission; observes `playing` separately. Branch: autoplay refused → waits for a viewer gesture (outcome 4) | C4 (`ADVANCING`) | permission granted | permission is required where playback is not already moving; the `playing` event is not a frame prerequisite |
@@ -234,8 +234,8 @@ measured child actions are stages.
 | S1.3 | Reset the browser readiness model for the new position | after S1.2 | `#waitingModel.reset()` returns | synchronous browser work |
 | S1.4 | Acquire the seek hold while playback is live | before changing the HLS position | `#holds.beginSeek()` returns; absent if playback is not live | gate ownership |
 | S1.5 | Stop HLS loading | `SeekPosition.move` calls `stopLoad` | `#hlsPlayer.stopLoad()` returns | precedes B4 and S1.6 |
-| B4 | Send the target position to the proxy | after S1.5 | seek request response or error | separately timed HTTP operation |
-| S1.6 | Restart HLS loading at the target | successful B4 response | `#hlsPlayer.seekTo()` returns | only for the current seek revision |
+| B4 | Write the seek into the page's store (`viewer.sync`) and read the proxy's answer (`seekAnswer`) | after S1.5 | the answer with the seek's id | no HTTP request; the proxy's part is `ms` of `[viewing] seek adopted` |
+| S1.6 | Restart HLS loading at the target | B4 answered `adopted: true` | `#hlsPlayer.seekTo()` returns | only for the current seek revision |
 | S2.1 | Read proxy readiness | each `#holdSeekUntilReady` poll begins | progress response, error or cancellation | repeated request; overlaps proxy work |
 | S2.2 | Evaluate whether that response can release this seek | after S2.1 | `seekHoldAnswer()` returns | immediate decision; a stale answer starts another poll |
 | S2.3 | Read the current browser buffer and calculate the displayed wait estimate | after a usable S2.1 response | buffer and estimate values are available | synchronous browser work |
@@ -309,7 +309,7 @@ orchestration. The torrent runs in one worker thread
 | R3 | Processor cores | F2 of every run, X1, R2, the worker | Measured per-piece speeds include the sharing at the time they were taken | the split between runs at a future moment |
 | R4 | Encoder slots and the memory budget (`MachineBudget`, `EncodeInputs`) | P6 admission, P8 admission, P2/P5 index memory (`needs-memory`) | A wait for memory delays the read or the run | — |
 | R5.m | Media connection (one `RTCPeerConnection`) | segments, init, playlists, `/stream`, `/media`, link probe, subtitles, covers (`isBulkPath`) | The proxy forwards each request on its own (`forwardRequest` per `requestId`) and sends chunks with backpressure; responses can be in flight together | that transfers are serial; the forecast's single link queue (`transferFinish` in `predictPlaybackReadiness`) is an assumption of the calculation |
-| R5.c | Control connection (a second `RTCPeerConnection` when `separateControl: 2`) | plan, sources, progress, seek, net reports, client logs | It does not carry segments | its effect on R5.m's rate; whether the two directions limit each other |
+| R5.c | Control connection (a second `RTCPeerConnection` when `separateControl: 2`) | plan, sources, progress, the viewer's store, link samples, client logs | It does not carry segments | its effect on R5.m's rate; whether the two directions limit each other |
 | R5.n | The network path between viewer and proxy | R5.m and R5.c | — | its capacity; the link probe measures only R5.m |
 | R6 | Browser main thread | hls.js remux and append, page code, frame callbacks | browser `PerformanceObserver` long-task entry | point event with task start and duration; shorter work is not measured |
 | R7 | Proxy disk | piece spill, segment files, original-input copies | — | not measured as a service |
@@ -356,7 +356,7 @@ orchestration. The torrent runs in one worker thread
 | `transport = t1 − t0` | A0.1, A0.2, A1, A2 (when not finished early), A3/A3r, A4, A6 (waits for P1: W1–W6), A9/A9r, A10 transport acquisition | A9/A9r, A10 transport acquisition |
 | `plan = t2 − t1` | A10 source registration after `t1` (no request on a cache hit), then A12: P2 (R8 queue, X1 when not sniffed, `needs-ranges` → P4 → W7–W9 → read again), P3 | same |
 | `prepare = t3 − t2` | A13–A15, B1 (P6.v, P5 for a copy), B2–B5, then per required stream: P6.a (soundtrack, opened with the session, or by its first init or segment request where that failed), P7, P8, F1, F2, P11, P13 and the init transfer (fMP4), P12, the first-fragment transfer on R5.m, B8, B9, B10 | same |
-| `prebuffer = t4 − t3` | gate C1: the continuity forecast to the end of the film (P14, needing P4 inputs for every remaining segment of an incomplete source), further production and delivery, poll and net-report latency, C3 | same |
+| `prebuffer = t4 − t3` | gate C1: the continuity forecast to the end of the film (P14, needing P4 inputs for every remaining segment of an incomplete source), further production and delivery, poll and report latency, C3 | same |
 | `presentation = tFrame − t4` | C4, C5, C6 | same |
 
 1. The name `transport` covers the file list and the torrent's metadata for a
@@ -536,8 +536,8 @@ logged at the process boundary; "derived" is computed from other values;
 | X1 | P | source key, request id | `process=X1 phase=begin` | `process=X1 phase=end` | R8 | probe request and result | direct, operation elapsed on proxy clock |
 | P5 | P | source key, file index, request id | `process=P5 phase=begin` | `process=P5 phase=end` | R8 | index bytes and read result | direct, operation elapsed on proxy clock |
 | B1 / P6.v | B / P | wait, attempt, request id | browser output-session request / proxy open | browser response / proxy handler return | R4 | open calls and plan wait | separate clocked request spans; proxy logs inner open durations |
-| B2 | B | wait, attempt, request id | each net-report request | response or close | control connection R5.c | buffered ranges, position and link sample | direct request span on browser clock |
-| B4 | B | wait, attempt, request id | position-restatement request | response or close | control connection R5.c | position seconds | direct request span on browser clock |
+| B2 | B | wait, attempt, request id | each report written into the page's store, an HTTP request before torrent-tv/meta#574 only | the message handed to the channel; it has no answer | control connection R5.c | buffered ranges and position | direct span on browser clock |
+| B4 | B | wait, attempt, request id | position-restatement request, before torrent-tv/meta#574 only | response or close | control connection R5.c | position seconds | direct request span on browser clock |
 | P6.a | P | base session, track index, consumer | direct `process=P6.a phase=begin` around first alternate-output creation | matching `phase=end` with duration and outcome; endpoint `http-end` is the wider request envelope | memory / encoder admission | output mode and track | direct proxy-monotonic process span; repeated requests for an existing output are not counted as opens |
 | P7 | P | source key, output key | `process=P7.v/a phase=begin` | `process=P7.v/a phase=end` | R2 event loop | outputs and active sessions | direct, proxy monotonic clock |
 | P8 | P | source key, output key, run range, input request | `process=P8.v/a phase=begin` | paired end at input admitted or terminal; attempt/wait events for retries | R8, W9, R4 detailed in adjacent input/read records | bytes, queue/read/copy times | direct, proxy monotonic clock |
@@ -572,7 +572,7 @@ logged at the process boundary; "derived" is computed from other values;
 | S1.3 | B | wait, attempt, target | readiness reset begins | `#waitingModel.reset()` returns | — | — | direct operation span |
 | S1.4 | B | wait, attempt, target | seek-hold acquisition begins | `#holds.beginSeek()` returns | — | target seconds | direct operation span; absent if playback is not live |
 | S1.5 | B | wait, attempt, target | HLS stop-load begins | `#hlsPlayer.stopLoad()` returns | — | target seconds | direct operation span |
-| B4 | B / P | wait, attempt, request id, target | seek HTTP request | browser response or error; proxy logs its handler separately | R5.c and proxy event loop | target seconds | direct browser request span; clocks remain separate |
+| B4 | B / P | wait, attempt, seek id, target | seek written into the page's store | `seekAnswer` with that id; the proxy logs `[viewing] seek adopted` separately | R5.c and proxy event loop | target seconds | direct browser span; clocks remain separate |
 | S1.6 | B | wait, attempt, target | HLS restart begins after successful B4 | `#hlsPlayer.seekTo()` returns | — | target seconds | direct operation span; superseded seek revision skips it |
 | S2 parent envelope | B | wait, attempt, target | `#holdSeekUntilReady` entry | seek hold release | contains repeated S2.1–S2.6 and terminal S2.7; envelope is not an atomic stage |
 | S2.1 | B | wait, attempt, request id | each progress request begins | response, error or cancellation | R5.c | readiness response | direct browser request span |
@@ -907,7 +907,7 @@ accurate.
 | `transport` (`t1−t0`) | Browser input, proxy selection/connection, source registration and file-list wait | Historical median of the whole browser interval; no causal per-action ETA | Alien Romulus 341.7 ms; Frankenstein 1,293.4 ms; Below the Surface 749.1 ms | Not logged per stage | Stage time is measured in the three runs; stage accuracy is unverified. Replace the whole-interval fallback with measured action work and waits. |
 | `plan` (`t2−t1`) | Source registration after `t1`, container reads, plan construction and torrent-piece waits | Historical median of the whole interval; `predictPlaybackReadiness` does not forecast this plan phase | 51.1 ms; 5,694.2 ms; 3,682.1 ms | Not logged per stage | Stage time is measured; no stage forecast exists to compare. Add causal inputs/forecast output before claiming accuracy. |
 | `prepare` (`t3−t2`) | Output open, HLS requests, per-track run/input/production/publication and first-piece delivery | Historical median of the whole interval. The segment scheduler separately predicts source, per-track production, link delivery and the page's measured processing for selected segments; it does not produce a prediction for the whole `prepare` interval | 1,435.6 ms; 13,433.0 ms; 9,007.4 ms | No `prepare` prediction logged. Field28's first-required segment forecast: 3.675 s remaining at +0.911 s; actual remaining to audio segment arrival was 7.248 s, absolute error 3.573 s, relative error 49.3% | The first-required segment estimate is materially early in field28. Per-track output scheduling and shared proxy load need measurement and model correction. |
-| `prebuffer` (`t4−t3`) | Continuity gate, additional production/delivery, polling, net reports and subtitle gate | Historical median of the whole interval. The segment scheduler computes a continuity constraint, but its `delaySeconds` is not a first-frame ETA | 549.2 ms; 1,053.6 ms; 4,059.5 ms | No `prebuffer` prediction logged | Actual stage varies by 3.51 s across these runs; there is no same-run stage prediction. Do not mark stable. |
+| `prebuffer` (`t4−t3`) | Continuity gate, additional production/delivery, polling, reports and subtitle gate | Historical median of the whole interval. The segment scheduler computes a continuity constraint, but its `delaySeconds` is not a first-frame ETA | 549.2 ms; 1,053.6 ms; 4,059.5 ms | No `prebuffer` prediction logged | Actual stage varies by 3.51 s across these runs; there is no same-run stage prediction. Do not mark stable. |
 | `presentation` (`tFrame−t4`) | Readiness release through first presented frame callback | Historical median of the whole interval; no browser decode/presentation work formula | 1,326.0 ms; 103.1 ms; 101.2 ms | Not logged per stage | The first run differs from the other two by over 1.2 s. No stage formula or repeated matched forecast establishes stability. |
 | `first moving frame with audio` | Acceptance endpoint: advancing frame with required audio available | No current end-to-end causal formula; current segment value ends at first required segment completion and omits remaining browser/readiness work | Independent elapsed: 3,703.0 ms; 21,568.0 ms; 17,597.9 ms. Client phase sum differs by 0.6, 9.3 and 1.4 ms respectively | No complete same-run forecast snapshot available in 8.4 | Measurement boundary reconciles within the recorded 43.6 ms trace tolerance for these three runs. End-to-end forecast accuracy remains unproved. |
 | Source-piece service | Missing source ranges needed by a segment | `rate.finish(bytes, availableAt)` on one modeled source service, using explicit piece arrivals before a measured rate | Field28: GET for audio segment 115 waited 7,598 ms; send took 21 ms | The forecast's relevant segment arrival was included in the 3.675 s first-required value, but no per-piece completion snapshot was logged | The observable end-to-end source/output wait is measured; source piece arrival and input readiness are not separately joined to this segment. |
@@ -1251,7 +1251,7 @@ flowchart TB
     DIRECT(["A17 direct play: outside this model"])
     B1["B1 open picture output request"]
     QB1{"409 no-capacity?"}
-    B2["B2 net reporter"]
+    B2["B2 reporter"]
     B3["B3 media playlist wait"]
     B4["B4 restate a moved position"]
     B5req["B5 manifest request, body complete"]
@@ -1273,7 +1273,7 @@ flowchart TB
     T3(["B11 t3 HAVE_METADATA"])
     B12v["B12.v main fragment append"]
     B12a["B12.a soundtrack fragment append"]
-    C2["C2 net report"]
+    C2["C2 report"]
     C3["C3 subtitle hold"]
     C1{{"C1 prebuffer envelope; atomic actions in 10.2"}}
     T4(["t4 release"])
@@ -1735,7 +1735,7 @@ flowchart LR
   U4["P6 admission, P8 admission, index memory"] -.- R4[("R4 encoder slots, memory budget")]
   U8["P2, P5, P8 resolution, P4 fallback reads of one file"] -.- R8[("R8 read queue of one file")]
   U5m["segments, init, playlists, /stream, /media, link probe"] -.- R5m[("R5.m media connection")]
-  U5c["plan, sources, progress, seek, net reports, client logs"] -.- R5c[("R5.c control connection")]
+  U5c["plan, sources, progress, the viewer's store, link samples, client logs"] -.- R5c[("R5.c control connection")]
   R5m -.- R5n[("R5.n network path, capacity not measured")]
   R5c -.- R5n
   U6["B8-B12 remux and append, page code, frame callbacks"] -.- R6[("R6 browser main thread")]

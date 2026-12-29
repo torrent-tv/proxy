@@ -6,14 +6,19 @@ import { handleApiClientLogsPost } from "../../routes/api/client-logs/post.js";
 import { handleApiPlaybackPlanPost } from "../../routes/api/playback-plan/post.js";
 import { handleApiSourcesPost } from "../../routes/api/sources/post.js";
 import { handleTranscodeVariantFileGet } from "../../routes/transcode/variant-file/get.js";
-import { handleApiTranscodeSessionSeekPost } from "../../routes/api/transcode-sessions/seek/post.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
+import { createViewerStores } from "../../services/viewer/ViewerStores.js";
+import { createReader, createWriter } from "../../contract/replica.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
-import { acceptsGeneration } from "../../services/viewer/choices.js";
 import * as channel from "../../services/torrent/worker/channel.js";
 import { WorkerTorrentPool } from "../../services/torrent/worker/pool-adapter.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
+import { read, write } from "../../contract/envelope.js";
+import { adoptSeek, SEEK_A, SEEK_B, SEEK_C } from "./helpers/viewer-seeks.js";
+import { createWire, openPage } from "./support/viewer-page.js";
+import { managerWithOwnStore } from "./helpers/manager.js";
+import { codeOf, sourceOf } from "./helpers/source-text.js";
 
 function reading(records) {
   assert.equal(typeof contract.reconstructActualTrace, "function", "AC-3 requires actual lifecycle reconstruction");
@@ -59,7 +64,7 @@ test("lifecycle reconstruction rejects regressing revisions and contradictory te
 test("measured clock evidence needs same-clock brackets and correct derived age bounds", () => {
   assert.equal(typeof contract.validateActualTrace, "function", "AC-3 requires actual clock record validation");
   const clock = row(3, { producer: "browser", incarnation: "page-a", event: "clock",
-    page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1, owner: "proxy-a", epoch: "proxy-epoch",
+    page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch",
     receivedAt: 100, captureStart: 105, captureEnd: 110, preparedAt: 115,
     sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 });
   assert.equal(contract.validateActualTrace(clock), null, "independent clock origins are valid");
@@ -84,14 +89,14 @@ test("the actual log sink refuses raw private addresses and filename-like identi
   assert.deepEqual(JSON.parse(logs[2].split("[wait-trace] ")[1]), base);
 });
 
-function context(page, consumer, generation, request = "request-1") {
-  return { page, action: "frame-a", revision: 1, consumer, generation, request };
+function context(page, consumer, seekId, request = "request-1") {
+  return { page, action: "frame-a", revision: 1, consumer, seekId, request };
 }
 
-function recorder({ viewers, outputs }) {
+function recorder({ viewers, outputs, planned = () => {} }) {
+  let adopted = () => {};
   const viewerRequests = new ViewerRequests({ viewers, outputs, viewerPlaybackState: new ViewerPlaybackState(),
-    acceptsGeneration: (consumer, generation) => acceptsGeneration(viewers, consumer, generation),
-    invalidateWaits() {}, planEncodersSoon() {} });
+    invalidateWaits() {}, planEncodersSoon: () => planned(), onSeekAdopted: () => adopted() });
   const records = [];
   const hooks = {};
   const trace = new SourceWaitTrace({ now: () => 40, emit: value => records.push(value),
@@ -100,6 +105,7 @@ function recorder({ viewers, outputs }) {
   trace.outputOf = id => outputs.get(id);
   trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
   trace.install({ addHook: (name, hook) => { hooks[name] = hook; } });
+  adopted = () => trace.pruneViewers(viewers);
   return { viewerRequests, trace, records, hooks };
 }
 
@@ -130,40 +136,43 @@ async function after(hooks, req, res) {
   await hooks.onSend(req, res, res.value);
 }
 
-test("the real seek route adopts a raised generation with the same behavior with and without tracing", async () => {
+test("the real adoption of a seek answers the same with and without tracing, and only the request after it is a demand", async () => {
   const play = async enabled => {
     const viewers = new Viewers();
     const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
     const outputs = { get: id => id === picture.id ? picture : null, touch() {} };
     putViewer(viewers, picture, "viewer-a");
-    const { viewerRequests, records, hooks } = recorder({ viewers, outputs });
-    assert.equal(viewerRequests.acceptsRequest("viewer-a", 2), true, "the request can cross the seek");
-    const crossed = request("/transcode/picture-a/v/720/segment-00005.mp4", undefined,
-      enabled ? context("page-a", "viewer-a", 2, "crossed") : null, { params: { sessionId: picture.id, height: "720", fileName: "segment-00005.mp4" },
-        query: { consumer: "viewer-a", generation: "2" } });
-    crossed.method = "GET";
-    const crossedReply = reply();
+    const { viewerRequests, trace, records, hooks } = recorder({ viewers, outputs });
+    adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_A, positionSeconds: 10, sourceKey: "source" });
     let resolutions = 0;
-    await before(hooks, crossed, crossedReply);
-    await handleTranscodeVariantFileGet(crossed, crossedReply, { viewerRequests, serving: {},
-      renditions: { resolveVariantFile: async () => { resolutions++; return { sessionId: null }; } } });
-    await after(hooks, crossed, crossedReply);
-    const req = request("/api/transcode-sessions/picture-a/seek", { positionSeconds: 120, consumerId: "viewer-a", generation: 2 },
-      enabled ? context("page-a", "viewer-a", 2) : null, { params: { sessionId: picture.id } });
-    const res = reply();
-    await before(hooks, req, res);
-    await handleApiTranscodeSessionSeekPost(req, res, { viewerRequests });
-    await after(hooks, req, res);
+    const segment = async name => {
+      const req = request("/transcode/picture-a/v/720/segment-00005.mp4", undefined,
+        enabled ? context("page-a", "viewer-a", SEEK_B, name) : null,
+        { params: { sessionId: picture.id, height: "720", fileName: "segment-00005.mp4" }, query: { consumer: "viewer-a" } });
+      req.method = "GET";
+      const res = reply();
+      await before(hooks, req, res);
+      await handleTranscodeVariantFileGet(req, res, { viewerRequests, serving: {},
+        renditions: { resolveVariantFile: async () => { resolutions++; return { sessionId: null }; } } });
+      await after(hooks, req, res);
+      return res.statusCode;
+    };
+    const crossed = await segment("crossed");
+    const crossedDemands = trace.contexts("source").map(value => value.request);
+    const answer = adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_B, positionSeconds: 120, sourceKey: "source" });
+    const current = await segment("request-1");
     const viewer = viewers.get("viewer-a");
-    return { result: { status: res.statusCode, generation: viewer.assignments.generation, position: viewer.position?.seconds, resolutions, crossedStatus: crossedReply.statusCode }, records };
+    return { result: { answer, seek: viewer.seek?.id, position: viewer.position?.seconds, resolutions, statuses: [crossed, current] },
+      crossedDemands, demands: trace.contexts("source").map(value => value.request), records };
   };
   const off = await play(false);
   const on = await play(true);
   assert.deepEqual(on.result, off.result);
-  assert.deepEqual(on.result, { status: 204, generation: 2, position: 120, resolutions: 1, crossedStatus: 404 });
+  assert.deepEqual(on.result, { answer: { adopted: true }, seek: SEEK_B, position: 120, resolutions: 2, statuses: [404, 404] });
   assert.equal(off.records.length, 0);
-  assert.ok(on.records.some(value => value.event === "identity" && value.generation === 2 && value.request === "request-1"));
-  assert.ok(on.records.some(value => value.event === "identity" && value.generation === 2 && value.request === "crossed"));
+  assert.deepEqual(on.records.filter(value => value.event === "identity" && value.request !== undefined)
+    .map(value => [value.request, value.seekId]), [["crossed", SEEK_B], ["request-1", SEEK_B]]);
+  assert.deepEqual([on.crossedDemands, on.demands], [[], ["request-1"]]);
 });
 
 test("deferred source registration after viewer replacement cannot bind its action to the new viewer", { timeout: 5000 }, async () => {
@@ -173,7 +182,7 @@ test("deferred source registration after viewer replacement cannot bind its acti
     const { trace, records, hooks } = recorder({ viewers, outputs: { get: () => null } });
     const pending = Promise.withResolvers();
     const req = request("/api/sources", { sourceType: "magnet", source: "opaque-fixture", consumerId: "viewer-a" },
-      context("page-a", "viewer-a", 0));
+      context("page-a", "viewer-a", null));
     const res = reply();
     await before(hooks, req, res);
     const read = handleApiSourcesPost(req, res, { viewers, sourceRegistry: { upsert: () => pending.promise },
@@ -207,8 +216,8 @@ test("same-source output runs attach only their actual viewer and a failed run d
     const consumer = "viewer-" + index;
     putViewer(viewers, output, consumer);
     const req = request("/api/sources/stats?sourceKey=source", undefined,
-      context("page-" + index, consumer, 0, "request-" + index),
-      { query: { sourceKey: "source", fileIndex: index, consumer, generation: 0 } });
+      context("page-" + index, consumer, null, "request-" + index),
+      { query: { sourceKey: "source", fileIndex: index, consumer } });
     const res = reply();
     await before(hooks, req, res);
     trace.associate(req, "source");
@@ -242,7 +251,7 @@ test("a traced demand joining an already-running untraced worker acquisition doe
     acquire: () => { acquisitions++; return pending.promise; } });
   const untraced = owner.add("source", null);
   now = 100;
-  const traced = owner.add("source", context("page-a", "viewer-a", 0));
+  const traced = owner.add("source", context("page-a", "viewer-a", null));
   now = 150;
   pending.resolve({ files: [] });
   const values = await Promise.all([untraced, traced]);
@@ -254,23 +263,24 @@ test("a traced demand joining an already-running untraced worker acquisition doe
   owner.close();
 });
 
-test("an actual seek cannot attribute evidence to another present consumer", async () => {
+test("a request cannot attribute evidence to another present consumer", async () => {
   const viewers = new Viewers();
   const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
   const outputs = { get: id => id === picture.id ? picture : null, touch() {} };
   for (const name of ["viewer-a", "viewer-b"]) putViewer(viewers, picture, name);
   const { viewerRequests, records, hooks } = recorder({ viewers, outputs });
-  for (const [consumer, page, generation] of [["viewer-b", "forged", 1], ["viewer-a", "authentic", 2]]) {
-    const req = request("/api/transcode-sessions/picture-a/seek", { positionSeconds: 120, consumerId: "viewer-a", generation },
-      context(page, consumer, generation), { params: { sessionId: picture.id } });
+  adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_A, sourceKey: "source" });
+  adoptSeek({ viewerRequests }, "viewer-b", { id: SEEK_B, sourceKey: "source" });
+  for (const [consumer, page, seekId] of [["viewer-b", "forged", SEEK_B], ["viewer-a", "authentic", SEEK_A]]) {
+    const req = request("/api/playback-plan", { sourceKey: "source", fileIndex: 0, consumerId: "viewer-a" },
+      context(page, consumer, seekId));
     const res = reply();
     await before(hooks, req, res);
-    await handleApiTranscodeSessionSeekPost(req, res, { viewerRequests });
+    await handleApiPlaybackPlanPost(req, res, { viewers, playbackPlanner: { getPlan: async () => ({ mode: "direct" }) } });
     await after(hooks, req, res);
-    assert.equal(res.statusCode, 204, "the observation cannot reject the real request");
+    assert.equal(res.statusCode, 200, "the observation cannot reject the real request");
   }
-  assert.equal(viewers.get("viewer-a").assignments.generation, 2);
-  assert.equal(viewers.get("viewer-b").assignments.generation, 0);
+  assert.deepEqual([viewers.get("viewer-a").seek.id, viewers.get("viewer-b").seek.id], [SEEK_A, SEEK_B]);
   const evidence = records.filter(value => value.event === "identity" && value.request === "request-1");
   assert.deepEqual(evidence.map(value => value.page), ["authentic"]);
 });
@@ -292,7 +302,7 @@ test("the real worker pool sends late context to pending work and observes a ret
     onActualCache: (key, contexts) => cached.push({ key, contexts }) }, fakeClient);
   const first = pool.getTorrent("magnet", magnet);
   await firstCalled.promise;
-  active = [context("page-a", "viewer-a", 1)];
+  active = [context("page-a", "viewer-a", SEEK_A)];
   const second = pool.getTorrent("magnet", magnet);
   // The source key is derived by a local parse and promise continuation, not
   // a network or timer. Drain that turn before resolving the fake acquisition.
@@ -301,11 +311,11 @@ test("the real worker pool sends late context to pending work and observes a ret
   pending.resolve(retained);
   assert.equal(await first, retained);
   assert.equal(await second, retained);
-  active = [context("page-b", "viewer-b", 2)];
+  active = [context("page-b", "viewer-b", SEEK_B)];
   assert.equal(await pool.getTorrent("magnet", magnet), retained);
   assert.equal(calls.length, 1, "late and cached viewers do not create another acquisition");
-  assert.deepEqual(demands.map(value => [value.key, value.contexts]), [[sourceKey, [context("page-a", "viewer-a", 1)]]]);
-  assert.deepEqual(cached, [{ key: sourceKey, contexts: [context("page-b", "viewer-b", 2)] }]);
+  assert.deepEqual(demands.map(value => [value.key, value.contexts]), [[sourceKey, [context("page-a", "viewer-a", SEEK_A)]]]);
+  assert.deepEqual(cached, [{ key: sourceKey, contexts: [context("page-b", "viewer-b", SEEK_B)] }]);
 });
 
 test("the worker acquisition owner records a retained whole source without inventing a job", () => {
@@ -315,7 +325,7 @@ test("the worker acquisition owner records a retained whole source without inven
   const owner = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => 60,
     emit: value => records.push(value), acquire: () => { acquisitions++; } });
   assert.equal(typeof owner.cache, "function", "the actual retained-source branch reaches the cache owner");
-  owner.cache("source", [context("page-a", "viewer-a", 1)]);
+  owner.cache("source", [context("page-a", "viewer-a", SEEK_A)]);
   assert.equal(acquisitions, 0);
   assert.equal(records.some(value => value.event === "job" && value.phase === "start"), false);
   assert.ok(records.some(value => value.event === "cache" && value.cache === "hit" && value.page === "page-a"));
@@ -333,7 +343,7 @@ test("input terminal evidence has a real outcome and never predates its origin",
 test("invalid but arithmetically consistent age and unknown clock epochs cannot become measured evidence", () => {
   assert.equal(typeof contract.validateActualTrace, "function", "AC-3 requires the common clock reader");
   const clock = row(3, { producer: "browser", incarnation: "page-a", event: "clock",
-    page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1, owner: "proxy-a", epoch: "proxy-epoch",
+    page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch",
     receivedAt: 100, captureStart: 105, captureEnd: 110, preparedAt: 115,
     sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 });
   assert.equal(contract.validateActualTrace(clock), null);
@@ -373,7 +383,7 @@ test("dependent work has one ordering owner and no dangling or invalid relations
   ];
   for (const events of bad) assertIncomplete([...completedAction, ...stream(events)]);
   assertIncomplete([...completedAction, ...stream([started, ended]), ...stream([dependent], "proxy", "proxy-a")]);
-  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1 };
+  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A };
   assertIncomplete([...completedAction, ...stream([{ ...identity, action: "missing-action" }], "proxy", "proxy-a")]);
   assertIncomplete([...completedAction, ...stream([{ ...identity, input: "missing-input" }], "proxy", "proxy-a")]);
   assert.equal(reading([...completedAction, ...stream([started, dependent, ended,
@@ -383,11 +393,12 @@ test("dependent work has one ordering owner and no dangling or invalid relations
 test("clock replay joins explicit request identities and rejects stale observations in the same epoch", () => {
   const start = { ...action, phase: "begin" };
   const end = { ...action, phase: "end", outcome: "success" };
-  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1 };
-  const clock = { event: "clock", page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1, owner: "proxy-a", epoch: "proxy-epoch",
+  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A };
+  const clock = { event: "clock", page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch",
     receivedAt: 100, captureStart: 105, captureEnd: 110, preparedAt: 115, sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 };
   const make = events => stream(events, "browser", "page-a");
   assert.equal(reading(make([start, identity, clock, end])).complete, true);
+  assertIncomplete(make([start, identity, { ...clock, seekId: SEEK_B }, end]));
   assertIncomplete(make([start, clock, end]));
   assertIncomplete(make([start, identity, clock, { ...clock, receivedAt: 90, captureStart: 95, captureEnd: 100, preparedAt: 105 }, end]));
   assertIncomplete(make([start, identity, clock, { ...clock, sentAt: 2990, receiptAt: 3020 }, end]));
@@ -408,31 +419,46 @@ test("browser trace sink refuses forged emitter/page and malformed trace markers
   assert.deepEqual(JSON.parse(lines[4].split("[wait-trace] ")[1]), canonical);
 });
 
-test("real viewer ownership rejects contradictory route identity, expired generation and selected file claims", () => {
+test("real viewer ownership rejects what contradicts the adopted seek's selection and owns a left seek without file or output", async () => {
   const viewers = new Viewers();
   const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
   const otherPicture = { id: "picture-b", outputKey: "output-b", file: { sourceKey: "source", fileIndex: 1 } };
   putViewer(viewers, picture, "viewer-a");
-  const outputs = { get: id => [picture, otherPicture].find(value => value.id === id) };
-  const { viewerRequests } = recorder({ viewers, outputs });
+  const outputs = { get: id => [picture, otherPicture].find(value => value.id === id), touch() {} };
+  const { viewerRequests, trace, hooks } = recorder({ viewers, outputs });
   assert.equal(typeof viewerRequests.traceOwnershipOf, "function", "AC-2 requires trusted viewer ownership");
-  viewers.get("viewer-a").assignments.statedGeneration(3, 0);
-  const scope = context("page-a", "viewer-a", 3);
+  adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_A, sourceKey: "source" });
+  const scope = context("page-a", "viewer-a", SEEK_A);
   const valid = request("/api/sources/stats?sourceKey=source", undefined, scope,
-    { query: { consumer: "viewer-a", generation: "3", fileIndex: 0, sourceKey: "source" } });
+    { query: { consumer: "viewer-a", fileIndex: 0, sourceKey: "source" } });
+  const otherFile = { ...valid, query: { ...valid.query, fileIndex: 1 } };
+  const otherOutput = { ...valid, params: { sessionId: otherPicture.id }, query: { consumer: "viewer-a" } };
   assert.ok(viewerRequests.traceOwnershipOf(scope, valid, "source"));
   assert.equal(viewerRequests.traceOwnershipOf(scope, valid, "other-source"), null);
-  assert.equal(viewerRequests.traceOwnershipOf(scope, { ...valid, query: { ...valid.query, generation: "4" } }, "source"), null);
-  assert.equal(viewerRequests.traceOwnershipOf(scope, { ...valid, query: { ...valid.query, fileIndex: 1 } }, "source"), null);
-  assert.equal(viewerRequests.traceOwnershipOf({ ...scope, generation: 0 }, { ...valid, query: { ...valid.query, generation: "0" } }, "source"), null);
-  assert.equal(viewerRequests.traceOwnershipOf(scope, { ...valid, params: { sessionId: otherPicture.id }, query: { consumer: "viewer-a", generation: "3" } }, "source"), null);
+  assert.equal(viewerRequests.traceOwnershipOf(scope, otherFile, "source"), null);
+  assert.equal(viewerRequests.traceOwnershipOf(scope, otherOutput, "source"), null);
+  const owned = { viewer: viewers.get("viewer-a"), sourceKey: "source", fileIndex: null, outputId: null };
+  for (const seekId of [SEEK_B, null]) {
+    for (const req of [valid, otherFile, otherOutput]) {
+      assert.deepEqual(viewerRequests.traceOwnershipOf({ ...scope, seekId }, req, "source"), owned, String(seekId));
+    }
+  }
+  const left = { ...scope, seekId: SEEK_B };
+  assert.equal(viewerRequests.traceOwnershipOf(left, { ...valid, query: { ...valid.query, consumer: "viewer-b" } }, "source"), null);
+  const res = reply();
+  const late = request("/api/sources/stats?sourceKey=source", undefined, left, { query: valid.query });
+  await before(hooks, late, res);
+  await after(hooks, late, res);
+  assert.deepEqual(trace.contexts("source"), []);
+  viewers.hasGone("viewer-a");
+  assert.equal(viewerRequests.traceOwnershipOf(left, valid, "source"), null);
 });
 
 test("equal source identity cannot excuse replacement of the registration viewer", () => {
   const viewers = new Viewers();
   const { viewerRequests } = recorder({ viewers, outputs: { get: () => null } });
   assert.equal(typeof viewerRequests.traceOwnershipOf, "function", "AC-2 requires actual owner capture");
-  const scope = context("page-a", "viewer-a", 0);
+  const scope = context("page-a", "viewer-a", null);
   const req = request("/api/sources", { sourceType: "magnet", source: "opaque-fixture", consumerId: "viewer-a" }, scope);
   const original = viewers.selectsSource("viewer-a", "source");
   assert.ok(viewerRequests.traceOwnershipOf(scope, req, "source", original));
@@ -450,9 +476,9 @@ test("same-file different-output runs, wrong selected file and repeated completi
   for (const [i, output] of pictures.entries()) {
     const consumer = "viewer-" + i;
     putViewer(viewers, output, consumer);
-    const scope = context("page-" + i, consumer, 0, "request-" + i);
+    const scope = context("page-" + i, consumer, null, "request-" + i);
     const req = request("/api/sources/stats?sourceKey=source", undefined, scope,
-      { query: { sourceKey: "source", fileIndex: 0, consumer, generation: 0 } });
+      { query: { sourceKey: "source", fileIndex: 0, consumer } });
     const res = reply();
     await before(hooks, req, res);
     trace.associate(req, "source");
@@ -478,20 +504,21 @@ test("same-file different-output runs, wrong selected file and repeated completi
 test("a crossed retired request cannot replace current action demand", async () => {
   const viewers = new Viewers();
   const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
-  const outputs = { get: id => id === picture.id ? picture : null };
-  const { trace, hooks } = recorder({ viewers, outputs });
+  const outputs = { get: id => id === picture.id ? picture : null, touch() {} };
+  const { viewerRequests, trace, hooks } = recorder({ viewers, outputs });
   putViewer(viewers, picture, "viewer-a");
-  for (const generation of [2, 1]) {
-    const scope = { ...context("page-a", "viewer-a", generation, "request-" + generation), action: "frame-" + generation };
+  adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_B, sourceKey: "source" });
+  for (const [name, seekId] of [["frame-b", SEEK_B], ["frame-a", SEEK_A], ["frame-none", null]]) {
+    const scope = { ...context("page-a", "viewer-a", seekId, "request-" + name), action: name };
     const req = request("/api/sources/stats?sourceKey=source", undefined, scope,
-      { query: { sourceKey: "source", fileIndex: 0, consumer: "viewer-a", generation } });
+      { query: { sourceKey: "source", fileIndex: 0, consumer: "viewer-a" } });
     const res = reply();
     await before(hooks, req, res);
     trace.associate(req, "source");
     await after(hooks, req, res);
   }
   assert.equal(typeof trace.contexts, "function", "AC-2 exposes actual active demands");
-  assert.deepEqual(trace.contexts("source").map(value => value.action), ["frame-2"]);
+  assert.deepEqual(trace.contexts("source").map(value => value.action), ["frame-b"]);
 });
 
 test("retained worker metadata and later encode work survive departure of another action", { timeout: 5000 }, async () => {
@@ -500,7 +527,7 @@ test("retained worker metadata and later encode work survive departure of anothe
   const pending = Promise.withResolvers();
   const worker = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => 10, emit: value => events.push(value),
     acquire: () => pending.promise });
-  const acquired = worker.add("source", context("page-a", "viewer-a", 0));
+  const acquired = worker.add("source", context("page-a", "viewer-a", null));
   worker.forget("source");
   pending.resolve({ files: [] });
   await acquired;
@@ -510,11 +537,11 @@ test("retained worker metadata and later encode work survive departure of anothe
   const viewers = new Viewers();
   const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
   const { trace, hooks, records } = recorder({ viewers, outputs: { get: id => id === picture.id ? picture : null } });
-  const contexts = ["a", "b"].map(id => context("page-" + id, "viewer-" + id, 0));
+  const contexts = ["a", "b"].map(id => context("page-" + id, "viewer-" + id, null));
   for (const scope of contexts) {
     putViewer(viewers, picture, scope.consumer);
     const req = request("/api/sources/stats?sourceKey=source", undefined, scope,
-      { query: { sourceKey: "source", fileIndex: 0, consumer: scope.consumer, generation: 0 } });
+      { query: { sourceKey: "source", fileIndex: 0, consumer: scope.consumer } });
     const res = reply();
     await before(hooks, req, res);
     trace.associate(req, "source");
@@ -530,7 +557,7 @@ test("retained worker metadata and later encode work survive departure of anothe
 test("initial traced pool acquisition and failed diagnostic callbacks preserve the actual handle", { timeout: 5000 }, async () => {
   const hash = "0123456789012345678901234567890123456789";
   const magnet = `magnet:?xt=urn:btih:${hash}`;
-  const traced = context("page-a", "viewer-a", 0);
+  const traced = context("page-a", "viewer-a", null);
   const retained = { infoHash: hash, files: [] };
   const pending = Promise.withResolvers();
   const firstCalled = Promise.withResolvers();
@@ -586,16 +613,16 @@ test("ordinary log text cannot carry an embedded forged trace marker", async () 
   assert.doesNotMatch(logs.join("\n"), /\[wait-trace\] \{/);
 });
 
-test("same-source playback plan chooses a different file with identical traced and untraced outcomes", async () => {
+test("a playback plan for the adopted seek's file is read as any request, with identical traced and untraced outcomes", async () => {
   const go = async traced => {
     const viewers = new Viewers(); viewers.selectsFile("viewer-a", "source", 0);
-    const { trace, records, hooks } = recorder({ viewers, outputs: { get: () => null } });
-    const scope = traced ? context("page-a", "viewer-a", 0) : null;
+    const { viewerRequests, records, hooks } = recorder({ viewers, outputs: { get: () => null } });
+    adoptSeek({ viewerRequests }, "viewer-a", { id: SEEK_A, sourceKey: "source", fileIndex: 1 });
+    const scope = traced ? context("page-a", "viewer-a", SEEK_A) : null;
     const req = request("/api/playback-plan", { sourceKey: "source", fileIndex: 1, consumerId: "viewer-a" }, scope);
     const res = reply();
     await before(hooks, req, res);
-    await handleApiPlaybackPlanPost(req, res, { viewers, playbackPlanner: { getPlan: async params => ({ ...params, mode: "direct" }) },
-      associateWaitTrace: (...args) => trace.associate(...args) });
+    await handleApiPlaybackPlanPost(req, res, { viewers, playbackPlanner: { getPlan: async params => ({ ...params, mode: "direct" }) } });
     await after(hooks, req, res);
     return { result: { status: res.statusCode, value: res.value, selected: viewers.get("viewer-a").source.selectedFileIndex }, records };
   };
@@ -609,10 +636,11 @@ test("same-source playback plan chooses a different file with identical traced a
 test("malformed diagnostic fields cannot turn successful source registration into a failed response", async () => {
   const go = async traced => {
     const viewers = new Viewers();
+    viewers.selectsFile("viewer-a", "source", 0);
     const { trace, records, hooks } = recorder({ viewers, outputs: { get: () => null } });
     const bad = { valueOf: null, toString: null };
-    const req = request("/api/sources", { sourceType: "magnet", source: "opaque-fixture", consumerId: "viewer-a", generation: bad, fileIndex: bad },
-      traced ? context("page-a", "viewer-a", 0) : null);
+    const req = request("/api/sources", { sourceType: "magnet", source: "opaque-fixture", consumerId: "viewer-a", fileIndex: bad },
+      traced ? context("page-a", "viewer-a", null) : null);
     const res = reply();
     await before(hooks, req, res);
     await handleApiSourcesPost(req, res, { viewers, sourceRegistry: { upsert: async () => "source" }, associateWaitTrace: (...args) => trace.associate(...args) });
@@ -631,7 +659,7 @@ test("late worker trace attachment reports missing origin without manufacturing 
   const owner = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => now, emit: value => events.push(value), acquire: () => pending.promise });
   const first = owner.add("source", null);
   now = 100;
-  const second = owner.add("source", context("page-a", "viewer-a", 0));
+  const second = owner.add("source", context("page-a", "viewer-a", null));
   pending.resolve({ files: [] }); await Promise.all([first, second]);
   assert.ok(events.some(value => value.event === "loss" && value.reason === "late-attach"));
   assert.equal(events.some(value => value.event === "job" && value.phase === "start" && value.at !== 10), false);
@@ -641,7 +669,7 @@ test("retained cache resource eviction produces explicit evidence loss before id
   assert.equal(typeof channel.createSourceAddJobs, "function", "AC-2 requires actual source-add owner");
   const events = [];
   const owner = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => 10, emit: value => events.push(value), acquire: () => { throw Error("cache hit"); } });
-  const scope = context("page-a", "viewer-a", 0);
+  const scope = context("page-a", "viewer-a", null);
   for (let i = 0; i < 201; i++) owner.cache("source-" + i, [scope]);
   owner.cache("source-0", [scope]);
   const first = events.find(value => value.event === "cache");
@@ -657,7 +685,7 @@ test("trace expiry retires demand through the worker port without inventing enco
     ownsContext: () => ({ viewer: { id: "viewer-a" }, sourceKey: "source", fileIndex: 0, outputId: "picture-a" }) });
   trace.onDetach = (source, scope) => detached.push([source, scope.action]);
   trace.install({ addHook: (name, hook) => { hooks[name] = hook; } });
-  const req = request("/api/sources/stats", undefined, context("page-a", "viewer-a", 0), { query: { sourceKey: "source", fileIndex: 0 } });
+  const req = request("/api/sources/stats", undefined, context("page-a", "viewer-a", null), { query: { sourceKey: "source", fileIndex: 0 } });
   const res = reply(); await before(hooks, req, res); trace.associate(req, "source"); await after(hooks, req, res);
   trace.source("source", "process", { process: "F2.v", phase: "begin", runToken: 1, fileIndex: 0, outputId: "picture-a" });
   assert.ok(events.some(value => value.event === "job" && value.phase === "start"));
@@ -668,16 +696,17 @@ test("trace expiry retires demand through the worker port without inventing enco
   assert.equal(events.some(value => value.event === "job" && value.phase === "end"), false);
 });
 
-test("reused request names cannot join clock evidence to a different generation and frame revision", () => {
-  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1 };
+test("reused request names cannot join clock evidence to a different seek and frame revision", () => {
+  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A };
   const start = { ...action, phase: "begin" };
   const revised = { ...action, phase: "revise", revision: 2 };
   const end = { ...action, phase: "end", revision: 2, outcome: "success" };
-  const clock = { event: "clock", page: "page-a", action: "frame-a", request: "request-1", revision: 1, generation: 1, owner: "proxy-a", epoch: "proxy-epoch",
+  const clock = { event: "clock", page: "page-a", action: "frame-a", request: "request-1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch",
     receivedAt: 100, captureStart: 105, captureEnd: 110, preparedAt: 115, sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 };
   const make = events => stream(events, "browser", "page-a");
-  const second = { ...clock, revision: 2, generation: 2, receivedAt: 120, captureStart: 125, captureEnd: 130, preparedAt: 135, sentAt: 3020, receiptAt: 3050 };
-  assert.equal(reading(make([start, identity, clock, revised, { ...identity, revision: 2, generation: 2 }, second, end])).complete, true);
+  const second = { ...clock, revision: 2, seekId: SEEK_B, receivedAt: 120, captureStart: 125, captureEnd: 130, preparedAt: 135, sentAt: 3020, receiptAt: 3050 };
+  assert.equal(reading(make([start, identity, clock, revised, { ...identity, revision: 2, seekId: SEEK_B }, second, end])).complete, true);
+  assertIncomplete(make([start, identity, clock, revised, { ...identity, revision: 2, seekId: SEEK_B }, { ...second, seekId: null }, end]));
   assertIncomplete(make([start, identity, clock, revised, second, end]));
 });
 
@@ -688,7 +717,7 @@ test("bounded source demand eviction notifies worker and explicitly records lost
   trace.onDetach = (_source, scope) => dropped.push(scope.consumer);
   trace.install({ addHook: (name, hook) => { hooks[name] = hook; } });
   for (let i = 0; i < 65; i++) {
-    const scope = context("page-" + i, "viewer-" + i, 0);
+    const scope = context("page-" + i, "viewer-" + i, null);
     const req = request("/api/sources/stats", undefined, scope, { query: { sourceKey: "source", fileIndex: 0 } });
     const res = reply(); await before(hooks, req, res); trace.associate(req, "source"); await after(hooks, req, res);
   }
@@ -717,12 +746,12 @@ test("semantic values, scoped clocks and nested job references reject absent or 
 
 test("malformed ownership scalars and thrown observation callbacks are independently isolated", async () => {
   const viewers = new Viewers();
-  viewers.selectsSource("viewer-a", "source");
+  viewers.selectsFile("viewer-a", "source", 0);
   const { viewerRequests } = recorder({ viewers, outputs: { get: () => null } });
   assert.equal(typeof viewerRequests.traceOwnershipOf, "function", "trusted owner port is required");
-  const scope = context("page-a", "viewer-a", 0);
+  const scope = context("page-a", "viewer-a", null);
   const bad = { valueOf: null, toString: null };
-  const req = request("/api/sources/stats", { consumerId: "viewer-a", generation: bad }, scope, { query: { sourceKey: "source" } });
+  const req = request("/api/sources/stats", { consumerId: "viewer-a", fileIndex: bad }, scope, { query: { sourceKey: "source" } });
   assert.equal(viewerRequests.traceOwnershipOf(scope, req, "source"), null);
   const records = []; const hooks = {};
   const trace = new SourceWaitTrace({ now: () => 10, emit: value => records.push(value), ownsContext: () => { throw Error("observer failed"); } });
@@ -768,4 +797,363 @@ test("explicit retry preserves the same action origin and previous failed revisi
   assertIncomplete(make([first, terminal("timeout"), retry, terminal("failed")]));
   assertIncomplete(make([first, terminal("timeout"), terminal("timeout"), retry, successful]));
   assertIncomplete(make([first, terminal("timeout"), { ...retry, originAt: first.originAt + 1 }, successful]));
+});
+
+// The seek of a trace: specs/first-frame-action-trace/spec.md of the change viewer-intents.
+
+/** The records of the trace itself, without the stream's own. */
+const traced = records => records.filter(value => value.version === 2 && value.event !== "stream");
+const pagesOf = (records, phase) => records.filter(value => value.event === "dependency" && value.phase === phase).map(value => value.page);
+
+/** A request of the page for the stats of the source, through the trace's hooks. */
+async function ask(hooks, scope, { fileIndex = 0 } = {}) {
+  const req = request("/api/sources/stats?sourceKey=source", undefined, scope,
+    { query: { sourceKey: "source", fileIndex, consumer: scope.consumer } });
+  const res = reply();
+  await before(hooks, req, res);
+  await after(hooks, req, res);
+}
+
+/** A request for the plan of a file, answered by the real route. */
+async function plan(viewers, hooks, scope, fileIndex) {
+  const req = request("/api/playback-plan", { sourceKey: "source", fileIndex, consumerId: "viewer-a" }, scope);
+  const res = reply();
+  await before(hooks, req, res);
+  await handleApiPlaybackPlanPost(req, res, { viewers, playbackPlanner: { getPlan: async params => ({ ...params, mode: "direct" }) } });
+  await after(hooks, req, res);
+  return [res.statusCode, res.value];
+}
+
+/** One picture of the file, with the viewers named on it. */
+function scene(names, options = {}) {
+  const viewers = new Viewers();
+  const picture = { id: "picture-a", outputKey: "output-a", file: { sourceKey: "source", fileIndex: 0 } };
+  const outputs = { get: id => id === picture.id ? picture : null, touch() {} };
+  for (const name of names) putViewer(viewers, picture, name);
+  return { viewers, picture, ...recorder({ viewers, outputs, ...options }) };
+}
+
+/** The page of viewer-a and the proxy's stores of it, adopting by `viewerRequests`, after what the page first says. */
+async function openSeeks(t, viewerRequests, facts) {
+  const wire = createWire();
+  const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, intents: {
+    adoptSeek: (viewerId, change) => viewerRequests.adoptSeek(viewerId, change), picture() {}, report() {}, subtitles() {} } });
+  const page = openPage("viewer-a");
+  let isOpen = true;
+  let pageEnd = null;
+  const connection = {
+    send: ({ type, subject, data }) => {
+      const { text } = write(type, "/proxies/p1", data, { subject });
+      wire.carry(() => { if (isOpen) pageEnd.take(text); });
+    },
+    close: () => {}
+  };
+  t.after(() => { isOpen = false; pageEnd?.end(); stores.disconnected(connection); });
+  page.say(facts);
+  pageEnd = page.connect(text => wire.carry(() => {
+    const { event } = read(text, { source: "/viewers/", types: ["viewer.sync", "viewing.sync"] });
+    if (isOpen && event) stores.receive(connection, event);
+  }));
+  await wire.quiet();
+  return { page, wire };
+}
+
+const seek = ({ viewerRequests }, consumer, id, fileIndex = 0) =>
+  adoptSeek({ viewerRequests }, consumer, { id, sourceKey: "source", fileIndex });
+const run = picture => ({ process: "F2.v", runToken: 1, outputId: picture.id, fileIndex: 0 });
+
+test("a context with generation, without a seek or with a number for one is refused once and the request is answered as without it", async () => {
+  const go = async scope => {
+    const viewers = new Viewers();
+    viewers.selectsSource("viewer-a", "source");
+    const { records, hooks } = recorder({ viewers, outputs: { get: () => null } });
+    return { answer: await plan(viewers, hooks, scope, 0), records: traced(records) };
+  };
+  const whole = context("page-a", "viewer-a", SEEK_A);
+  const { seekId, ...without } = whole;
+  const without_it = await go(null);
+  for (const [what, scope] of [["a generation", { ...without, generation: 1 }], ["a generation beside the seek", { ...whole, generation: 1 }],
+    ["no seek", without], ["a number", { ...whole, seekId: 1 }]]) {
+    const got = await go(scope);
+    assert.deepEqual(got.records.map(value => [value.event, value.reason]), [["loss", "invalid-context"]], what);
+    assert.deepEqual(got.answer, without_it.answer, what);
+  }
+  for (const id of [SEEK_A, null]) {
+    const got = await go({ ...whole, seekId: id });
+    assert.equal(got.records.some(value => value.event === "loss"), false);
+    assert.deepEqual(got.records.filter(value => value.request !== undefined).map(value => value.seekId), [id]);
+  }
+});
+
+test("a record names a seek by its id or by null, never by a generation or a number", () => {
+  const identity = row(2, { event: "identity", page: "page-a", action: "frame-a", request: "request-1" });
+  const clock = row(2, { producer: "browser", incarnation: "page-a", event: "clock", page: "page-a", action: "frame-a",
+    request: "request-1", revision: 1, seekId: SEEK_A, owner: "proxy-a", epoch: "proxy-epoch", receivedAt: 100, captureStart: 105,
+    captureEnd: 110, preparedAt: 115, sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 });
+  for (const value of [identity, { ...identity, seekId: SEEK_A }, { ...identity, seekId: null }, clock, { ...clock, seekId: null }]) {
+    assert.equal(contract.validateActualTrace(value), null, JSON.stringify(value));
+  }
+  const { seekId, ...unnamed } = clock;
+  const { request: _request, ...bare } = identity;
+  for (const value of [{ ...identity, generation: 1 }, { ...identity, seekId: 1 }, { ...bare, seekId: SEEK_A },
+    { ...bare, relation: "seekId", value: SEEK_A }, { ...bare, relation: "generation", value: 1 }, unnamed,
+    { ...clock, generation: 1 }, { ...clock, seekId: 1 }]) {
+    assert.ok(contract.validateActualTrace(value)?.reason, JSON.stringify(value));
+  }
+});
+
+test("a request of the adopted seek states it and attaches its action to the running job of the viewer's output", async () => {
+  const world = scene(["viewer-a", "viewer-b"]);
+  const { picture, trace, records, hooks } = world;
+  seek(world, "viewer-a", SEEK_A);
+  await ask(hooks, context("page-b", "viewer-b", null, "other"));
+  trace.source("source", "process", { ...run(picture), phase: "begin" });
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "current"));
+  assert.deepEqual(records.filter(value => value.event === "identity" && value.request === "current").map(value => value.seekId), [SEEK_A]);
+  const job = records.find(value => value.event === "job" && value.phase === "start");
+  assert.deepEqual(records.filter(value => value.event === "dependency" && value.job === job.job && value.phase === "attach")
+    .map(value => value.page), ["page-b", "page-a"]);
+});
+
+test("an action asked under the adopted seek takes over from the one the same page made before it, and not from another page's", async () => {
+  const world = scene(["viewer-a"]);
+  const { trace, hooks } = world;
+  const dropped = [];
+  trace.onDetach = (_source, value) => dropped.push(value.action);
+  await ask(hooks, { ...context("page-a", "viewer-a", null, "first"), action: "frame-before" });
+  await ask(hooks, { ...context("page-n", "viewer-a", null, "elsewhere"), action: "frame-elsewhere" });
+  seek(world, "viewer-a", SEEK_A);
+  assert.deepEqual(trace.contexts("source").map(value => value.action), ["frame-before", "frame-elsewhere"]);
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "current"));
+  assert.deepEqual(trace.contexts("source").map(value => value.action), ["frame-elsewhere", "frame-a"]);
+  assert.deepEqual(dropped, ["frame-before"]);
+});
+
+test("a request of a left seek, or of none, has its identity alone and leaves the demand of the adopted seek", async () => {
+  const world = scene(["viewer-a"]);
+  const { viewers, picture, trace, records, hooks } = world;
+  seek(world, "viewer-a", SEEK_A);
+  seek(world, "viewer-a", SEEK_B);
+  await ask(hooks, { ...context("page-a", "viewer-a", SEEK_B, "current"), action: "frame-b" });
+  trace.source("source", "process", { ...run(picture), phase: "begin" });
+  assert.deepEqual(trace.contexts("source").map(value => [value.action, value.seekId]), [["frame-b", SEEK_B]]);
+  const from = records.length;
+  await ask(hooks, { ...context("page-a", "viewer-a", SEEK_A, "old"), action: "frame-old" });
+  await ask(hooks, { ...context("page-a", "viewer-a", null, "none"), action: "frame-none" });
+  await ask(hooks, { ...context("page-a", "viewer-a", SEEK_A, "again"), action: "frame-b" });
+  const req = request("/api/sources", { sourceType: "magnet", source: "opaque-fixture", consumerId: "viewer-a" },
+    context("page-a", "viewer-a", SEEK_A, "registration"));
+  const res = reply();
+  await before(hooks, req, res);
+  await handleApiSourcesPost(req, res, { viewers, sourceRegistry: { upsert: async () => "source" },
+    associateWaitTrace: (...args) => trace.associate(...args) });
+  await after(hooks, req, res);
+  assert.deepEqual(traced(records.slice(from)).map(value => [value.event, value.request, value.seekId]),
+    [["identity", "old", SEEK_A], ["identity", "none", null], ["identity", "again", SEEK_A], ["identity", "registration", SEEK_A]]);
+  assert.deepEqual(trace.contexts("source").map(value => [value.action, value.seekId]), [["frame-b", SEEK_B]]);
+});
+
+test("a request that overtakes the adoption of its seek has its identity alone, and the next one is a demand", async () => {
+  const go = async enabled => {
+    const viewers = new Viewers();
+    viewers.present("viewer-a");
+    viewers.selectsSource("viewer-a", "source");
+    const { viewerRequests, trace, records, hooks } = recorder({ viewers, outputs: { get: () => null } });
+    seek({ viewerRequests }, "viewer-a", SEEK_A);
+    const early = await plan(viewers, hooks, enabled ? context("page-a", "viewer-a", SEEK_B, "early") : null, 1);
+    const atFirst = { records: traced(records).map(value => [value.event, value.request, value.seekId]), demands: trace.contexts("source") };
+    seek({ viewerRequests }, "viewer-a", SEEK_B, 1);
+    const late = await plan(viewers, hooks, enabled ? context("page-a", "viewer-a", SEEK_B, "late") : null, 1);
+    const viewer = viewers.get("viewer-a");
+    return { result: { early, late, file: viewer.source.selectedFileIndex, seek: viewer.seek.id }, atFirst, trace, records };
+  };
+  const off = await go(false);
+  const on = await go(true);
+  assert.deepEqual(on.result, off.result);
+  assert.deepEqual(on.atFirst, { records: [["identity", "early", SEEK_B]], demands: [] });
+  assert.deepEqual(on.trace.contexts("source").map(value => [value.request, value.seekId]), [["late", SEEK_B]]);
+  assert.ok(on.records.some(value => value.event === "identity" && value.action === "frame-a" && value.file === 1));
+});
+
+test("an adopted seek detaches the action of the left one before the encoders are planned, from the proxy's job and the worker's acquisition", { timeout: 5000 }, async () => {
+  const workerRecords = [];
+  const pending = Promise.withResolvers();
+  const worker = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => 10, emit: value => workerRecords.push(value),
+    acquire: () => pending.promise });
+  let atPlanning = null;
+  let records = [];
+  const world = scene(["viewer-a", "viewer-b"], {
+    planned: () => { atPlanning = [pagesOf(records, "detach"), pagesOf(workerRecords, "detach")]; }
+  });
+  const { picture, trace, hooks } = world;
+  records = world.records;
+  trace.onDetach = (source, value) => worker.detach(source, value);
+  seek(world, "viewer-a", SEEK_A);
+  seek(world, "viewer-b", SEEK_C);
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "a"));
+  await ask(hooks, context("page-b", "viewer-b", SEEK_C, "b"));
+  const acquired = worker.add("source", trace.contexts("source"));
+  trace.source("source", "process", { ...run(picture), phase: "begin" });
+  atPlanning = null;
+  seek(world, "viewer-a", SEEK_B);
+  assert.deepEqual(atPlanning, [["page-a"], ["page-a"]]);
+  pending.resolve({ files: [] });
+  await acquired;
+  trace.source("source", "process", { ...run(picture), phase: "end", outcome: "ready" });
+  for (const observed of [records, workerRecords]) {
+    assert.deepEqual(observed.filter(value => value.event === "job" && value.phase === "end").map(value => value.outcome), ["success"]);
+    assert.deepEqual(pagesOf(observed, "satisfy"), ["page-b"]);
+  }
+  worker.close();
+});
+
+test("a seek is answered as adopted when the trace of the one that was left fails, and the loss is recorded", { timeout: 5000 }, async t => {
+  const world = scene(["viewer-a"]);
+  const { viewers, trace, records, hooks, viewerRequests } = world;
+  trace.onDetach = () => { throw Error("the worker port failed"); };
+  const { page, wire } = await openSeeks(t, viewerRequests, { file: { sourceKey: "source", fileIndex: 0 }, seek: { id: SEEK_A, positionSeconds: 1 } });
+  assert.deepEqual(page.read.seekAnswer, { id: SEEK_A, adopted: true });
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A));
+  assert.equal(trace.contexts("source").length, 1);
+  page.say({ seek: { id: SEEK_B, positionSeconds: 2 } });
+  await wire.quiet();
+  assert.deepEqual(page.read.seekAnswer, { id: SEEK_B, adopted: true });
+  assert.equal(viewers.get("viewer-a").seek.id, SEEK_B);
+  assert.ok(records.some(value => value.event === "loss" && value.reason === "unavailable"));
+});
+
+for (const [adopted, which, remaining] of [[SEEK_A, "the same seek", ["page-n", "page-a"]], [SEEK_B, "another seek", ["page-n"]]]) {
+  test(`before the first seek both a request without one and a request with one are demands, and the adoption of ${which} leaves ${remaining.join(" and ")}`, { timeout: 5000 }, async () => {
+    const viewers = new Viewers();
+    viewers.present("viewer-a");
+    viewers.selectsSource("viewer-a", "source");
+    const { viewerRequests, trace, hooks } = recorder({ viewers, outputs: { get: () => null } });
+    const workerRecords = [];
+    const pending = Promise.withResolvers();
+    const worker = channel.createSourceAddJobs({ incarnation: "worker-a", now: () => 10, emit: value => workerRecords.push(value),
+      acquire: () => pending.promise });
+    trace.onDetach = (source, value) => worker.detach(source, value);
+    await ask(hooks, context("page-n", "viewer-a", null, "n"));
+    await ask(hooks, context("page-a", "viewer-a", SEEK_A, "a"));
+    assert.deepEqual(trace.contexts("source").map(value => value.page), ["page-n", "page-a"]);
+    const acquired = worker.add("source", trace.contexts("source"));
+    seek({ viewerRequests }, "viewer-a", adopted);
+    assert.deepEqual(trace.contexts("source").map(value => value.page), remaining);
+    pending.resolve({ files: [] });
+    await acquired;
+    assert.deepEqual(pagesOf(workerRecords, "satisfy"), remaining);
+    worker.close();
+  });
+}
+
+const demandsOf = trace => trace.contexts("source").map(value => value.action);
+/** The names of the actions the trace detaches from now on. */
+function detachedBy(trace) {
+  const dropped = [];
+  trace.onDetach = (_source, value) => dropped.push(value.action);
+  return dropped;
+}
+
+test("before the first seek a demand of a seek stays when the viewers change", async () => {
+  const { viewers, trace, hooks } = scene(["viewer-a"]);
+  const dropped = detachedBy(trace);
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A));
+  trace.pruneViewers(viewers);
+  assert.deepEqual([demandsOf(trace), dropped], [["frame-a"], []]);
+});
+
+test("before the first seek a later action of a page detaches no earlier one", async () => {
+  const { trace, hooks } = scene(["viewer-a"]);
+  const dropped = detachedBy(trace);
+  await ask(hooks, { ...context("page-a", "viewer-a", null, "first"), action: "frame-before" });
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "second"));
+  assert.deepEqual([demandsOf(trace), dropped], [["frame-before", "frame-a"], []]);
+});
+
+test("an action of the adopted seek does not take over from another viewer's action under the same page name", async () => {
+  const world = scene(["viewer-a", "viewer-b"]);
+  const { trace, hooks } = world;
+  const dropped = detachedBy(trace);
+  seek(world, "viewer-a", SEEK_A);
+  await ask(hooks, { ...context("page-a", "viewer-b", null, "other"), action: "frame-b" });
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "current"));
+  assert.deepEqual([demandsOf(trace), dropped], [["frame-b", "frame-a"], []]);
+});
+
+test("two actions of a page under the adopted seek are both demands", async () => {
+  const world = scene(["viewer-a"]);
+  const { trace, hooks } = world;
+  const dropped = detachedBy(trace);
+  seek(world, "viewer-a", SEEK_A);
+  await ask(hooks, { ...context("page-a", "viewer-a", SEEK_A, "first"), action: "frame-before" });
+  await ask(hooks, context("page-a", "viewer-a", SEEK_A, "second"));
+  assert.deepEqual([demandsOf(trace), dropped], [["frame-before", "frame-a"], []]);
+});
+
+test("an action asked before the first seek and again under it is not detached by its own request", async () => {
+  const world = scene(["viewer-a"]);
+  const { picture, trace, records, hooks } = world;
+  const dropped = detachedBy(trace);
+  await ask(hooks, context("page-a", "viewer-a", null, "first"));
+  trace.source("source", "process", { ...run(picture), phase: "begin" });
+  seek(world, "viewer-a", SEEK_A);
+  await ask(hooks, { ...context("page-a", "viewer-a", SEEK_A, "second"), revision: 2 });
+  assert.deepEqual([demandsOf(trace), dropped, pagesOf(records, "detach")], [["frame-a"], [], []]);
+});
+
+for (const [what, change] of [
+  ["has gone", viewers => viewers.hasGone("viewer-a")],
+  ["is on another source", viewers => viewers.selectsSource("viewer-a", "replacement")],
+  ["was replaced by another of the same name", viewers => { viewers.hasGone("viewer-a"); viewers.selectsSource("viewer-a", "source"); }],
+  ["chose another file", viewers => viewers.selectsFile("viewer-a", "source", 1)]
+]) {
+  test(`the demand of a viewer who ${what} is detached, with no loss of evidence`, async () => {
+    const { viewers, trace, records, hooks } = scene(["viewer-a"]);
+    const dropped = detachedBy(trace);
+    await ask(hooks, context("page-a", "viewer-a", null));
+    assert.deepEqual(demandsOf(trace), ["frame-a"]);
+    change(viewers);
+    trace.pruneViewers(viewers);
+    assert.deepEqual([demandsOf(trace), dropped], [[], ["frame-a"]]);
+    assert.equal(records.some(value => value.event === "loss"), false);
+  });
+}
+
+test("a clock joins the request of its name only under the same seek, null counted as one", () => {
+  const identity = { event: "identity", page: "page-a", action: "frame-a", request: "request-1", revision: 1 };
+  const clock = { event: "clock", page: "page-a", action: "frame-a", request: "request-1", revision: 1, owner: "proxy-a", epoch: "proxy-epoch",
+    receivedAt: 100, captureStart: 105, captureEnd: 110, preparedAt: 115, sentAt: 3000, receiptAt: 3030, ageMinMs: 5, ageMaxMs: 25 };
+  for (const [stated, clocked, reasons] of [[SEEK_A, SEEK_A, []], [null, null, []], [undefined, null, []],
+    [SEEK_A, SEEK_B, ["missing-identity"]], [SEEK_A, null, ["missing-identity"]], [null, SEEK_A, ["missing-identity"]],
+    [undefined, SEEK_A, ["missing-identity"]]]) {
+    const named = stated === undefined ? identity : { ...identity, seekId: stated };
+    const result = reading(stream([{ ...action, phase: "begin" }, named, { ...clock, seekId: clocked },
+      { ...action, phase: "end", outcome: "success" }], "browser", "page-a"));
+    assert.deepEqual(result.reasons, reasons, `${stated} and ${clocked}`);
+  }
+});
+
+test("the composed proxy tells of each seek it adopts from the store once, with the viewer already at it", { timeout: 5000 }, async t => {
+  const told = [];
+  let manager;
+  const own = managerWithOwnStore({ planless: true,
+    onSeekAdopted: () => told.push(manager.viewers.get("viewer-a")?.seek?.id ?? null) });
+  manager = own.manager;
+  t.after(async () => {
+    await manager.lifecycle.disposeAll();
+    own.cleanup();
+  });
+  const file = { sourceKey: "source", fileIndex: 0 };
+  const { page, wire } = await openSeeks(t, manager.viewerRequests, { file, seek: { id: SEEK_A, positionSeconds: 1 } });
+  assert.deepEqual(page.read.seekAnswer, { id: SEEK_A, adopted: true });
+  page.say({ paused: true });
+  await wire.quiet();
+  page.say({ seek: { id: SEEK_B, positionSeconds: 2 } });
+  await wire.quiet();
+  assert.deepEqual(page.read.seekAnswer, { id: SEEK_B, adopted: true });
+  assert.deepEqual(told, [SEEK_A, SEEK_B]);
+});
+
+test("the proxy's server hands the trace's pruning to the adoption of a seek", () => {
+  assert.match(codeOf(sourceOf("server.js")), /\bonSeekAdopted\s*:[^,\n]*\bwaitTrace\.pruneViewers\(viewers\)/);
 });

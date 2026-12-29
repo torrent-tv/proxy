@@ -20,8 +20,11 @@
  * link.ping
  * link.report           which probes the page has seen, and what it received
  * link.tunnel-unseen
- * { type: "viewer", consumerId }                            (its own form)
+ * link.sample           one transfer the page has measured
+ * viewer.sync           a message of the store the page writes, or about it
+ * viewing.sync          what the page asks about the proxy's store for it
  * ```
+ * The sender of the first valid event is the viewer of the peer connection.
  *
  * Proxy → Browser
  * ```
@@ -29,6 +32,8 @@
  * http.cancel           an answer that broke off after its status, with the reason
  * link.echo             `causationid` is the ping's id
  * link.probe
+ * viewer.sync           what the proxy asks about the page's store
+ * viewing.sync          a message of the store the proxy writes for the viewer
  * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor }  (its own form)
  * { type: "viewing-advice", sessionId, requestedHeight, requestedUrgent,
  *                           minimumBufferSeconds, servingVerdict }           (its own form)
@@ -37,7 +42,7 @@
  * The last three are unsolicited. `subtitle-cues` is sent the moment new cues
  * are read from a file's already-downloaded pieces, to whichever channel last
  * asked for that file's subtitles over `/api/subtitles`. `viewing-advice` is
- * sent to the channel a viewer is named on when the quality advice for a
+ * sent to the channel that named the viewer when the quality advice for a
  * session changes, and once when the viewer is named; `session-gone`, when the
  * session ends (torrent-tv/meta#539). None is a response to any `requestId`.
  *
@@ -113,6 +118,9 @@ const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
  * @typedef {Object} DataChannelHandler
  * @property {(sessionId: string, channel: DataChannel) => void} handleChannel
  *   Wire message handlers onto a freshly opened data channel.
+ * @property {(requestId: string) => boolean} isRequestOpen
+ *   Whether a request has arrived and has neither been answered whole, nor
+ *   cancelled, nor lost its channel. One whose body is arriving is open.
  */
 
 /**
@@ -740,6 +748,17 @@ export function createDataChannelHandler({
   // is handed on with the session tag alone, to whoever owns the tunnel, which
   // checks it by pinging the server.
   onTunnelUnseen = () => {},
+  // An event of a viewer's store or of the proxy's store for them, with the
+  // connection the stores send on: one object per channel. Then the end of it.
+  onStoreEvent = () => {},
+  onStoreClosed = () => {},
+  // The page has cancelled a request. Told for every one, also when the answer
+  // has been sent whole: what was noted for it is somebody else's.
+  onRequestCancelled = () => {},
+  // What a transfer has carried, as the viewer's page measured it.
+  onLinkSample = () => {},
+  // End a whole peer connection: a store on it was refused.
+  closeConnection = () => {},
   // The size of one data-channel message carrying body bytes. Zero keeps
   // whatever the body read hands over, which in the field is 65 382 bytes —
   // 10 657 210 over 163 chunks, measured 2026-09-12. It is settable because
@@ -752,20 +771,21 @@ export function createDataChannelHandler({
   /**
    * What each peer connection's incoming messages are judged by, one for all
    * its channels: who sends on it, any viewer until its first valid event says
-   * which, and the bounded log of what was dropped. `endings` holds, for each
-   * of its open channels, what ends the requests of that channel.
+   * which, and the bounded log of what was dropped; by channel, the
+   * connections made for the stores; and `endings`, which holds, for each of
+   * its open channels, what ends the requests of that channel.
    *
-   * @type {Map<string, { sender: string, drops: ReturnType<typeof createDropLog>, endings: Set<() => void> }>}
+   * @type {Map<string, { sender: string, drops: ReturnType<typeof createDropLog>, stores: Map<DataChannel, object>,
+   *   endings: Set<() => void> }>}
    */
   const peers = new Map();
 
   /**
-   * Who is on each connection, by WebRTC session id, and the channel each of
-   * them named themselves on — null once that channel has closed.
+   * Who is on each connection, by WebRTC session id, and the channel they can
+   * be reached on: the one whose event named them and, after it has closed, the
+   * one their next event comes on; null in between.
    *
-   * One connection carries one page, and a page holds one name per film it has
-   * open — so this is normally one id, and more than one only where a page has
-   * opened more than one.
+   * One connection has one sender, so this is one id.
    *
    * ONE PERSON MAY BE ON TWO CONNECTIONS AT ONCE, and this is the only record of
    * it. The page raises a second connection before it lets go of the first
@@ -855,8 +875,8 @@ export function createDataChannelHandler({
   }
 
   /**
-   * The channel a viewer can be reached on right now: the one they named
-   * themselves on, on the newest connection that still carries them with that
+   * The channel a viewer can be reached on right now: the one that is theirs on
+   * the newest connection that still carries them with that
    * channel open.
    *
    * The transport knows a NAME and nothing else about a viewer: what it means,
@@ -896,6 +916,7 @@ export function createDataChannelHandler({
     // No close event may ever come for its channels, and a request that waits
     // for one of them to drain would keep the memory promised to its body.
     for (const endRequests of peer?.endings ?? []) endRequests();
+    for (const channel of [...(peer?.stores.keys() ?? [])]) endStores(peer, channel);
     peer?.drops.close();
     peers.delete(sessionId);
     const viewers = viewersOnConnection.get(sessionId);
@@ -920,6 +941,61 @@ export function createDataChannelHandler({
         // A viewer failing to be let go must not stop the others being let go.
       }
     }
+  }
+
+  /**
+   * Record who is on a connection, at their first valid event there, and the
+   * channel they can be reached on when they have none.
+   *
+   * It is what lets a closed connection say that a PERSON has gone rather than
+   * that one output lost a request. The name is the page's, not the
+   * connection's: it is made once per page and stays when the page connects
+   * again under a running player. A name made here would make one person two the
+   * first time that happened, each with their own position.
+   *
+   * @param {string} sessionId
+   * @param {DataChannel} channel - The one the event came on.
+   * @param {string} viewerId
+   * @returns {void}
+   */
+  function noteViewer(sessionId, channel, viewerId) {
+    const viewers = viewersOnConnection.get(sessionId);
+    if (viewers) {
+      if (viewers.get(viewerId) === null) viewers.set(viewerId, channel);
+      return;
+    }
+    viewersOnConnection.set(sessionId, new Map([[viewerId, channel]]));
+    logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${escapeLogLine(viewerId)} is on this connection`);
+    onViewerPresent(viewerId);
+  }
+
+  /**
+   * The connection the stores send on over this channel, made at its first
+   * event of a store.
+   *
+   * @param {string} sessionId
+   * @param {{ stores: Map<DataChannel, object> }} peer
+   * @param {DataChannel} channel
+   * @returns {{ send: (event: { type: string, subject: string, data: unknown[] }) => void, close: () => void }}
+   */
+  function storesOn(sessionId, peer, channel) {
+    let connection = peer.stores.get(channel);
+    if (!connection) {
+      connection = {
+        send: ({ type, subject, data }) => sendEvent(channel, type === "viewer.sync"
+          ? write("viewer.sync", source, data, { subject })
+          : write("viewing.sync", source, data, { subject })),
+        close: () => closeConnection(sessionId)
+      };
+      peer.stores.set(channel, connection);
+    }
+    return connection;
+  }
+
+  /** The stores can send nothing more over this channel. */
+  function endStores(peer, channel) {
+    const connection = peer.stores.get(channel);
+    if (peer.stores.delete(channel)) onStoreClosed(connection);
   }
 
   /**
@@ -994,6 +1070,8 @@ export function createDataChannelHandler({
   const requestIdCache = new Map();
   /** Channel-scoped requests cannot be cancelled by a different connection. */
   const activeRequests = new WeakMap();
+  /** The ids of every request that is open, on any channel; see `isRequestOpen`. */
+  const openRequests = new Set();
 
   // Transport delivery observations used to report link quality.
   const { watchSendQueue, readDelivery, noteBrowserReport } = makeSendQueueWatcher({
@@ -1041,8 +1119,9 @@ export function createDataChannelHandler({
     let peer = peers.get(sessionId);
     if (!peer) {
       peer = {
-        sender: "/viewers/",
+        sender: KIND,
         drops: createDropLog({ from: escapeLogLine(tag), warn: (line) => logger?.warn(line) }),
+        stores: new Map(),
         endings: new Set()
       };
       peers.set(sessionId, peer);
@@ -1068,8 +1147,14 @@ export function createDataChannelHandler({
 
     /** End every request of this channel, its body here or not. A second call finds none. */
     const endRequests = () => {
-      for (const requestId of partials.keys()) dropPartial(requestId);
-      for (const controller of requests.values()) controller.abort();
+      for (const requestId of partials.keys()) {
+        dropPartial(requestId);
+        openRequests.delete(requestId);
+      }
+      for (const [requestId, controller] of requests) {
+        openRequests.delete(requestId);
+        controller.abort();
+      }
       requests.clear();
     };
     peer.endings.add(endRequests);
@@ -1082,6 +1167,7 @@ export function createDataChannelHandler({
      * @param {(() => void) | null} giveBack - Gives back what was promised for the body.
      */
     const run = (request, chunks, giveBack) => {
+      openRequests.add(request.requestId);
       void handleRequest(channel, request, chunks, giveBack).catch((error) => {
         logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
       });
@@ -1117,10 +1203,12 @@ export function createDataChannelHandler({
       const timer = setTimeout(() => {
         const entry = partials.get(requestId);
         dropPartial(requestId);
+        openRequests.delete(requestId);
         logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
         sendProblem(channel, requestId, 408, "Request body not received.");
       }, PARTIAL_REQUEST_TTL_MS);
       partials.set(requestId, { request, chunks: [], receivedBytes: 0, arrival, timer });
+      openRequests.add(requestId);
     };
 
     /**
@@ -1149,6 +1237,7 @@ export function createDataChannelHandler({
       const { bodyBytes } = entry.request;
       if (entry.receivedBytes > bodyBytes || (isLast && entry.receivedBytes < bodyBytes)) {
         dropPartial(requestId);
+        openRequests.delete(requestId);
         sendProblem(channel, requestId, 400, "Request body size mismatch.");
         return;
       }
@@ -1156,9 +1245,13 @@ export function createDataChannelHandler({
         dropPartial(requestId);
         const giveBack = entry.arrival.whole();
         if (giveBack) run(entry.request, entry.chunks, giveBack);
-        else sendNoMemory(requestId);
+        else {
+          openRequests.delete(requestId);
+          sendNoMemory(requestId);
+        }
       } else if (!entry.arrival.add(payload.length)) {
         dropPartial(requestId);
+        openRequests.delete(requestId);
         sendNoMemory(requestId);
       }
     };
@@ -1168,37 +1261,16 @@ export function createDataChannelHandler({
         handleBodyFrame(Buffer.isBuffer(raw) ? raw : Buffer.from(raw));
         return;
       }
-      const message = read(raw, { source: peer.sender, types: INBOUND_TYPES, legacy: ["viewer"] });
+      const message = read(raw, { source: peer.sender, types: INBOUND_TYPES });
       if (message.reason) {
         peer.drops.dropped(message);
         return;
       }
 
-      // WHO is on this connection. Sent once when the page opens its control
-      // channel, and it is what lets a closed connection say that a PERSON has
-      // gone rather than that one output lost a request.
-      //
-      // The name is the page's, not this connection's: it is minted once per
-      // film opened in the tab and survives the reconnect ladder swapping the
-      // transport underneath a running player. A name minted here would make
-      // one person two the first time that happened, each with their own
-      // position.
-      if (message.legacy) {
-        const { consumerId } = message.legacy;
-        if (typeof consumerId !== "string" || !consumerId) return;
-        const known = viewersOnConnection.get(sessionId) ?? new Map();
-        const isNew = !known.has(consumerId);
-        known.set(consumerId, channel);
-        viewersOnConnection.set(sessionId, known);
-        if (isNew) {
-          logger?.info(`[dc] Session ${tag}: viewer ${escapeLogLine(consumerId)} is on this connection`);
-        }
-        onViewerPresent(consumerId);
-        return;
-      }
-
       const { type, id, causationid, data } = message.event;
       peer.sender = message.event.source;
+      const viewerId = decodeURIComponent(peer.sender.slice(KIND.length));
+      noteViewer(sessionId, channel, viewerId);
       switch (type) {
         case "http.request": {
           const headers = data.headers;
@@ -1218,8 +1290,15 @@ export function createDataChannelHandler({
         }
 
         case "http.cancel":
+          if (partials.has(causationid) || requests.has(causationid)) openRequests.delete(causationid);
           dropPartial(causationid);
           requests.get(causationid)?.abort();
+          onRequestCancelled(viewerId, causationid);
+          return;
+
+        case "viewer.sync":
+        case "viewing.sync":
+          onStoreEvent(storesOn(sessionId, peer, channel), message.event);
           return;
 
         case "link.ping":
@@ -1230,6 +1309,10 @@ export function createDataChannelHandler({
         // for it, per channel or per session, and no field of it is read.
         case "link.tunnel-unseen":
           onTunnelUnseen(tag);
+          return;
+
+        case "link.sample":
+          onLinkSample(viewerId, data);
           return;
 
         // The far end's answer to the numbered probes, plus what it can see of
@@ -1255,6 +1338,7 @@ export function createDataChannelHandler({
     channel.onClosed(() => {
       stopWatchdog("the connection closed");
       deliveryProbe.detach(sessionId, channel);
+      endStores(peer, channel);
       endRequests();
       peer.endings.delete(endRequests);
       forgetChannel(channel);
@@ -1293,7 +1377,10 @@ export function createDataChannelHandler({
       const body = chunks && Buffer.concat(chunks.splice(0));
       await forwardRequest(channel, request, body, controller.signal);
     } finally {
-      if (requests.get(request.requestId) === controller) requests.delete(request.requestId);
+      if (requests.get(request.requestId) === controller) {
+        requests.delete(request.requestId);
+        openRequests.delete(request.requestId);
+      }
       giveBack?.();
     }
   }
@@ -1655,6 +1742,7 @@ export function createDataChannelHandler({
 
   return {
     handleChannel,
+    isRequestOpen: (requestId) => openRequests.has(requestId),
     publishSubtitleCues,
     publishChaptersChanged,
     publishViewingAdvice,
@@ -1662,8 +1750,11 @@ export function createDataChannelHandler({
   };
 }
 
-/** The types a page may send; `viewer` still comes in its own form. */
-const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "http.request", "http.cancel"];
+/** The types a page may send. */
+const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "link.sample", "http.request", "http.cancel", "viewer.sync", "viewing.sync"];
+
+/** What the sender of a page's event begins with; the viewer's id follows, escaped. */
+const KIND = "/viewers/";
 
 /** Pause sending body chunks once the channel buffer exceeds this many bytes. */
 // How often the send queue is sampled, and how long it must fail to fall

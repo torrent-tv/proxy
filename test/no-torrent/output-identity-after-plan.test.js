@@ -22,6 +22,7 @@ import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { within } from "./helpers/wait.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 
 const TORRENT = "torrent:11f0929918e2b5aa2e5b71ecdbe5c0f1a4bbf7d1";
 /** BACKSTOP: only a regression that never answers reaches it. */
@@ -117,6 +118,7 @@ function openingScene(t, { cached, tracks, unavailable = false }) {
   };
   /** One start through the route; with no plan cached, the source's bytes arrive once the opening asks for it. */
   const start = async (body) => {
+    adoptSeek(manager, body.consumerId, { id: SEEK_A, sourceKey: TORRENT });
     const reply = fastifyReply();
     reply.raw = new EventEmitter();
     const answered = handleApiTranscodeSessionsPost({ body, headers: {} }, reply, deps);
@@ -164,7 +166,6 @@ const startBody = (fields) => ({
   fileIndex: 0,
   fileName: "film.mkv",
   consumerId: "viewer-one",
-  generation: 0,
   transcodeVideo: false,
   transcodeAudio: false,
   segmentFormat: "fmp4",

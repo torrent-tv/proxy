@@ -104,25 +104,36 @@ export class SourceWaitTrace {
     for (const [sourceKey, entry] of this.sources) {
       for (const context of entry.demands.values()) {
         if (!context.actual) continue;
-        const viewer = viewers.get(context.actual.consumer);
-        if (!viewer?.isPresent() || viewer.source?.sourceKey !== sourceKey || context.scope?.viewer && context.scope.viewer !== viewer) {
-          this.detach(sourceKey, context);
-          this.onDetach?.(sourceKey, context.actual);
-          continue;
-        }
-        // The owner changed selection or attached an output after request
-        // capture. It can establish a file relation only for this live viewer.
-        const selected = viewer.source?.selectedFileIndex ?? context.scope?.fileIndex;
-        if (context.scope?.fileIndex !== null && context.scope?.fileIndex !== undefined && context.scope.fileIndex !== selected) {
-          this.detach(sourceKey, context);
-          this.onDetach?.(sourceKey, context.actual);
-          continue;
-        }
-        context.scope = { ...context.scope, viewer, fileIndex: selected };
-        for (const job of entry.jobs.values()) {
-          this.#edge(job, context, this.#matchesJob(job, context) ? "attach" : "detach");
+        // An adopted seek is told from here: a failure of the trace must not fail the adoption.
+        try {
+          this.#prune(sourceKey, entry, context, viewers);
+        } catch {
+          this.actual.write("loss", { reason: "unavailable" });
         }
       }
+    }
+  }
+
+  #prune(sourceKey, entry, context, viewers) {
+    const viewer = viewers.get(context.actual.consumer);
+    const isLeftSeek = context.actual.seekId !== null && viewer?.seek && context.actual.seekId !== viewer.seek.id;
+    if (!viewer?.isPresent() || viewer.source?.sourceKey !== sourceKey || context.scope?.viewer && context.scope.viewer !== viewer ||
+        isLeftSeek) {
+      this.detach(sourceKey, context);
+      this.onDetach?.(sourceKey, context.actual);
+      return;
+    }
+    // The owner changed selection or attached an output after request
+    // capture. It can establish a file relation only for this live viewer.
+    const selected = viewer.source?.selectedFileIndex ?? context.scope?.fileIndex;
+    if (context.scope?.fileIndex !== null && context.scope?.fileIndex !== undefined && context.scope.fileIndex !== selected) {
+      this.detach(sourceKey, context);
+      this.onDetach?.(sourceKey, context.actual);
+      return;
+    }
+    context.scope = { ...context.scope, viewer, fileIndex: selected };
+    for (const job of entry.jobs.values()) {
+      this.#edge(job, context, this.#matchesJob(job, context) ? "attach" : "detach");
     }
   }
 
@@ -188,14 +199,17 @@ export class SourceWaitTrace {
   identify(context) {
     if (!context.actual || context.identified) return;
     context.identified = true;
-    const { page, action, revision, consumer, generation, request } = context.actual;
+    const { page, action, revision, consumer, seekId, request } = context.actual;
     const transport = context.transport;
-    this.actual.write("identity", { page, action, revision, wait: context.wait, attempt: context.attempt, consumer, generation, request,
+    this.actual.write("identity", { page, action, revision, wait: context.wait, attempt: context.attempt, consumer, seekId, request,
       ...(transport ? { transport } : {}) });
   }
 
   remember(sourceKey, context) {
     if (typeof sourceKey !== "string" || !sourceKey) return;
+    // A request of another seek than the adopted one keeps its identity record and is no demand.
+    const adopted = context.scope?.viewer?.seek?.id;
+    if (context.actual && adopted && context.actual.seekId !== adopted) return;
     for (const key of this.sources.keys()) this.current(key);
     let entry = this.sources.get(sourceKey);
     if (!entry) {
@@ -205,22 +219,11 @@ export class SourceWaitTrace {
     }
     entry.seen = this.now();
     const key = this.#actionKey(context);
-    if (context.actual) {
-      for (const previous of entry.demands.values()) {
-        if (previous.actual?.page === context.actual.page && previous.actual.consumer === context.actual.consumer &&
-            Number(context.actual.generation) < Number(previous.actual.generation)) {
-          // A crossed request from a retired generation retains its request
-          // edge but never becomes demand for the replacement action.
-          return;
-        }
-      }
+    if (context.actual && adopted) {
       for (const [previousKey, previous] of entry.demands) {
-        // A newer generation is observational only, never changes playback.
-        // It may retire the old action for this same page/consumer, but does
-        // not touch another viewer's demand.
+        // Only this page and consumer: another viewer's demand is not touched.
         if (previousKey !== key && previous.actual?.page === context.actual.page &&
-            previous.actual.consumer === context.actual.consumer &&
-            Number(context.actual.generation) > Number(previous.actual.generation)) {
+            previous.actual.consumer === context.actual.consumer && previous.actual.seekId !== adopted) {
           this.detach(sourceKey, previous);
           this.onDetach?.(sourceKey, previous.actual);
         }
@@ -362,7 +365,7 @@ export class SourceWaitTrace {
       }
       const sourceKey = req.body?.sourceKey ?? req.query?.sourceKey ?? pathSource;
       const registration = req.method === "POST" && req.url.split("?")[0] === "/api/sources";
-      if (context.actual && (registration || req.method === "POST" && req.url.split("?")[0] === "/api/playback-plan")) return; // route establishes the viewer before deferred upsert
+      if (context.actual && registration) return; // route establishes the viewer before deferred upsert
       if (context.actual && !this.acceptScope(req, context, sourceKey)) return;
       this.identify(context);
       if (context.actual && req.query?.frameAction === context.actual.action &&

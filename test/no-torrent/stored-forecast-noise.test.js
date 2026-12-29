@@ -60,7 +60,7 @@ function classOf(rules, notation) {
  * and a log post open, and finished requests of each of them, so that every leaf of the demand exists, the entries of the page's own
  * `other` requests and of the closed requests nothing is sized from included (the forecast's input holds none of those).
  */
-function reportWithClosedRequest(scene, revision, { fragmentBytes = 1_000 } = {}) {
+function reportWithClosedRequest(scene, { fragmentBytes = 1_000 } = {}) {
   const path = id => `/transcode/${scene.session.id}/segment-0000${id}.mp4`;
   const entry = (id, extra) => ({ id: `GET ${path(id)} #1`, path: path(id), method: "GET", link: "media", attempt: 1,
     releasedAgeMs: 900, receivedBytes: id === 0 ? fragmentBytes : 2_000, ...extra });
@@ -68,7 +68,7 @@ function reportWithClosedRequest(scene, revision, { fragmentBytes = 1_000 } = {}
     releasedAgeMs: 400, receivedBytes: 0, ...extra });
   // A release is a control request the proxy does not size itself, so its closed twin is in the forecast's input.
   const release = `/api/transcode-sessions/${scene.session.id}/release`;
-  scene.report({ capture: { revision, at: scene.capturedAt }, requestDemand: { available: true, epoch: String(performance.timeOrigin),
+  scene.report({ requestDemand: { available: true,
     snapshotAt: performance.timeOrigin + performance.now(), forwardLimitSeconds: 30,
     streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 900 }, audio: null },
     open: [entry(0), post(release, 2), post("/api/client-logs", 2)],
@@ -82,11 +82,11 @@ async function realRuns(t) {
   const { scene, calls, predict } = capturedScene(t);
   scene.gate.ranges = [{ start: 0, end: 10_000_000, availableAt: Date.now() + 3_000 },
     { start: 10_000_000, end: 20_000_000, availableAt: null }];
-  reportWithClosedRequest(scene, 100);
+  reportWithClosedRequest(scene);
   scene.made(2);
   await scene.ask();
   scene.advance(1_000);
-  reportWithClosedRequest(scene, 101);
+  reportWithClosedRequest(scene);
   scene.made(3);
   await scene.ask();
   scene.advance(1_000);
@@ -117,7 +117,7 @@ const DESIGN = [
   ["requestDemand.capture.startedAt", "not-read"],
   ["requestDemand.capture.completedAt", "not-read"],
   ["requestDemand.capture.epoch", "mark"],
-  ["requestDemand.capture.generation", "mark"],
+  ["requestDemand.capture.seekId", "mark"],
   ["requestDemand.capture", "any"],
   ["requestDemand.controlAnswerBytes", "progress"],
   ["requestDemand.report.snapshotAt", "not-read"],
@@ -148,15 +148,13 @@ const DESIGN = [
   ["sources[].downloadForecast.capture", "not-read"],
   ["sources[].downloadForecast.ranges[].availableAt", "progress"],
   ["sources[]", "mark"],
-  // The browser services of a track, in the shape a report gives them: `{ media: { samples: [...] }, epoch, epochStartedAt, snapshotAt,
+  // The browser services of a track, in the shape a report gives them: `{ media: { samples: [...] }, epoch, snapshotAt,
   // receivedAt }` (one name for the kind, `media`; `browserAppends` is the page's whole report, `video.media.samples`, one more).
   // The report's own times change with every accepted report and predict never reads them; the ages of a sample grow with the clock.
   ["tracks[].appendService.snapshotAt", "not-read"],
   ["tracks[].appendService.receivedAt", "not-read"],
-  ["tracks[].appendService.epochStartedAt", "not-read"],
   ["tracks[].fragmentService.snapshotAt", "not-read"],
   ["tracks[].fragmentService.receivedAt", "not-read"],
-  ["tracks[].fragmentService.epochStartedAt", "not-read"],
   ["tracks[].appendService.*.samples[].ageMs", "age"],
   ["tracks[].fragmentService.*.samples[].ageMs", "age"],
   ["tracks[].fragmentService.*.samples[].bufferingAgeMs", "age"],
@@ -237,12 +235,12 @@ test("the table holds the entries of the design: each leaf of the real input is 
   // A rule that matches no leaf of the real input is dead: its pattern is of the wrong depth or names a leaf that is not there.
   const dead = NOISE_RULES.filter(rule => !coverage.some(leaf => covers(rule, leaf.notation))).map(rule => rule.leaf);
   assert.deepEqual(dead, [], "rules that match no leaf of the real input (a wrong depth, a wrong name)");
-  const required = ["requestDemand.capture.revision", "requestDemand.capture.startedAt", "requestDemand.capture.completedAt",
+  const required = ["requestDemand.capture.startedAt", "requestDemand.capture.completedAt",
     "requestDemand.report.snapshotAt", "requestDemand.report.open[].attempt", "requestDemand.report.closed[].attempt",
     "requestDemand.report.closed[].link", "requestDemand.report.closed[].releasedAgeMs", "requestDemand.report.cut.closed", "bufferLimitSeconds",
     "sources[].capture", "sources[].downloadForecast.capture", "sources[].downloadRateSummaries",
-    "tracks[].capture", "tracks[].appendService.snapshotAt", "tracks[].appendService.receivedAt", "tracks[].appendService.epochStartedAt",
-    "tracks[].fragmentService.snapshotAt", "tracks[].fragmentService.receivedAt", "tracks[].fragmentService.epochStartedAt"];
+    "tracks[].capture", "tracks[].appendService.snapshotAt", "tracks[].appendService.receivedAt",
+    "tracks[].fragmentService.snapshotAt", "tracks[].fragmentService.receivedAt"];
   for (const leaf of required) {
     assert.equal(classOf(NOISE_RULES, leaf), "not-read", `${leaf} is a not-read entry of the table`);
   }
@@ -324,7 +322,7 @@ test("requestDemand.report.cut.closed is a not-read entry, changed alone it ends
     assert.match(rule.anchor, /[\w-]+\.js:\d+/);
     // A report whose fragment request has received less than the fragment holds, so that the demand is available and has its echo.
     const { scene, calls, predict } = capturedScene(t);
-    reportWithClosedRequest(scene, 100, { fragmentBytes: 50 });
+    reportWithClosedRequest(scene, { fragmentBytes: 50 });
     await scene.ask();
     const input = calls[0];
     const kept = { beganAt: 0, marks: forecastMarks(input), predicted: { delaySeconds: 1_000 } };

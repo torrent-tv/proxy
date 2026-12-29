@@ -13,6 +13,7 @@ import { EVENTS, eventOf, PREFIX, sampleOf, SYNC_TYPES, UUID, wrongFields } from
 
 const envelope = () => import("../../contract/envelope.js");
 const TYPES = Object.keys(EVENTS);
+/** The type that is not there yet. */
 const VIEWER = `/viewers/${randomUUID()}`;
 const MAX_TEXT = 262_144;
 
@@ -164,6 +165,21 @@ test("the values at each bound of a field are taken and those beyond are refused
     for (const value of good) assert.ok((await withValue(value)).event, `${type} ${field}=${value} was refused`);
     for (const value of bad) refused(await withValue(value), "schema", `/data/${field}`);
   }
+});
+
+test("a link sample has numbers from 0, its median null before the page has one, and no number that orders it (AC 3.2)", async () => {
+  const withValue = (field, value) => {
+    const event = sampleOf("link.sample");
+    event.data[field] = value;
+    return readEvent(event);
+  };
+  for (const field of Object.keys(EVENTS["link.sample"].data)) {
+    for (const value of [0, 0.5, 2 ** 53]) assert.ok((await withValue(field, value)).event, `${field}=${value} was refused`);
+    for (const value of [-0.5, true, [1]]) refused(await withValue(field, value), "schema", `/data/${field}`);
+  }
+  assert.ok((await withValue("medianMbps", null)).event);
+  for (const field of ["mbps", "startedAt", "completedAt", "clockEpoch"]) refused(await withValue(field, null), "schema", `/data/${field}`);
+  for (const field of ["seq", "revision", "generation"]) refused(await withValue(field, 1), "schema", `/data/${field}`);
 });
 
 test("a report takes only the visibilities, counts, times and channels of the design", async () => {

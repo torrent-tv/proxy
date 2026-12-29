@@ -53,27 +53,40 @@ function outputWithNothingMade(t) {
 
   // Each time the held request asks the serving for its file, and the moment
   // that ask has been answered and the request has gone back to waiting: every
-  // continuation of a settled fake runs before the next turn of the loop.
+  // continuation of a settled fake runs before the next turn of the loop. The
+  // asks are not counted by a check: the store watches the output's directory,
+  // and the system may tell it late that the directory was made, which wakes
+  // the request once more.
+  let begun = 0;
   let answered = 0;
   const watchers = new Set();
   const getFileStream = manager.serving.getFileStream.bind(manager.serving);
   manager.serving.getFileStream = async (...args) => {
+    const ask = begun += 1;
     try {
       return await getFileStream(...args);
     } finally {
-      answered += 1;
-      setImmediate(() => { for (const watcher of [...watchers]) watcher(); });
+      setImmediate(() => {
+        answered = ask;
+        for (const watcher of [...watchers]) watcher();
+      });
     }
   };
-  /** Resolves once the request has asked this many times and is waiting again. */
-  const untilWaiting = (count) => new Promise((resolve) => {
+  /** Resolves once an ask later than this one has been answered and the request is waiting again. */
+  const untilWaiting = (after = 0) => new Promise((resolve) => {
     const check = () => {
-      if (answered >= count) { watchers.delete(check); resolve(); }
+      if (answered > after) { watchers.delete(check); resolve(); }
     };
     watchers.add(check);
-    if (answered >= count) check();
+    check();
   });
-  return { manager, session, lines, reasons, untilWaiting };
+  /** Wakes the held request, and resolves once it has asked again since and is waiting. */
+  const wake = () => {
+    const before = begun;
+    manager.serving.invalidateWaits(session);
+    return untilWaiting(before);
+  };
+  return { manager, session, lines, reasons, untilWaiting, wake };
 }
 
 /** Holds a request for segment #3 until `leave` is called. */
@@ -88,7 +101,7 @@ test("a request for a segment nobody is making logs one line naming that state w
   const { manager, reasons, untilWaiting } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
 
-  await untilWaiting(1);
+  await untilWaiting();
 
   assert.equal(reasons().length, 1);
   leave();
@@ -96,16 +109,14 @@ test("a request for a segment nobody is making logs one line naming that state w
 });
 
 test("a held request woken again with the same state logs nothing more", { timeout: 10_000 }, async (t) => {
-  const { manager, session, reasons, untilWaiting } = outputWithNothingMade(t);
+  const { manager, reasons, untilWaiting, wake } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
-  await untilWaiting(1);
+  await untilWaiting();
   assert.equal(reasons().length, 1, "the state is said when the wait begins");
 
   // Two wake-ups that change nothing; each makes the request ask again.
-  manager.serving.invalidateWaits(session);
-  await untilWaiting(2);
-  manager.serving.invalidateWaits(session);
-  await untilWaiting(3);
+  await wake();
+  await wake();
 
   assert.equal(reasons().length, 1, "the state is said once");
   leave();
@@ -113,21 +124,19 @@ test("a held request woken again with the same state logs nothing more", { timeo
 });
 
 test("a held request logs a new line when the reason it waits changes, and not again while that reason stands", { timeout: 10_000 }, async (t) => {
-  const { manager, session, reasons, untilWaiting } = outputWithNothingMade(t);
+  const { manager, session, reasons, untilWaiting, wake } = outputWithNothingMade(t);
   const { held, leave } = holdSegment(manager);
-  await untilWaiting(1);
+  await untilWaiting();
   assert.equal(reasons().length, 1);
 
   // An encoder now covers the segment, which is a different state to wait in.
   const encoder = fakeProcess();
   manager.encodeOrchestrator.adopt(KEY, startRunOn(session, { from: 3, to: 4, process: encoder }));
-  manager.serving.invalidateWaits(session);
-  await untilWaiting(2);
+  await wake();
 
   assert.equal(reasons().length, 2);
   assert.notEqual(reasons()[1], reasons()[0], "the second line names the new state");
-  manager.serving.invalidateWaits(session);
-  await untilWaiting(3);
+  await wake();
   assert.equal(reasons().length, 2, "and nothing more while that state stands");
   leave();
   await held;
@@ -141,7 +150,7 @@ test("a consumer id with a line break is written escaped in the waits line", { t
   const until = new Promise((resolve) => { leave = resolve; });
   const held = waitForSessionFile(manager.serving, SESSION_ID, "segment-00003.mp4", { until, consumerId });
 
-  await untilWaiting(1);
+  await untilWaiting();
 
   const said = lines.filter((line) => line.includes("waits:"));
   assert.equal(said.length, 1, "the log keeps one line for the event");

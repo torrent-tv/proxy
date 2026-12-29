@@ -30,6 +30,7 @@ import { startRunOn } from "./helpers/encode-run.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
+import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
 
 const SEGMENT_SECONDS = 4;
 const RUN_STARTS_AT = 373;
@@ -86,7 +87,7 @@ test("a request behind where the viewer said they are does not move the encoder"
 
   // The viewer stated their position: 2083.4 s, which is segment #520 here.
   manager.viewers.present("viewer-1");
-  manager.viewerRequests.requestSeek(SESSION_ID, 2083.4, "viewer-1");
+  adoptSeek(manager, "viewer-1", { id: SEEK_A, positionSeconds: 2083.4, sourceKey: "source-1" });
 
   await manager.serving.getFileStream(
     SESSION_ID,
@@ -135,7 +136,7 @@ test("a request cannot move the viewer's position backwards", async (t) => {
   });
 
   manager.viewers.present("viewer-1");
-  manager.viewerRequests.requestSeek(SESSION_ID, 2083.4, "viewer-1");
+  adoptSeek(manager, "viewer-1", { id: SEEK_A, positionSeconds: 2083.4, sourceKey: "source-1" });
   await manager.serving.getFileStream(SESSION_ID, fmp4Format.segmentFileName(BEHIND_INDEX));
 
   assert.ok(

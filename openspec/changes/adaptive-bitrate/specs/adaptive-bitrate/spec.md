@@ -14,15 +14,14 @@ ACTUAL encode height after budget or manual selection.
 - **THEN** the produced segments stay bounded by the cap instead of reaching
   multi-megabyte sizes that a thin viewer link cannot download in time
 
-### Requirement: The proxy accepts viewer link reports
+### Requirement: The proxy reads the viewer's link and buffer
 
-A data-channel route SHALL accept periodic reports
-`{ linkMbps, bufferedAheadSec }` for an active transcode session and store
-the latest report with its arrival time. Invalid bodies are rejected;
-unknown sessions get 404; missing reports are not an error condition.
+The proxy SHALL take the viewer's link from `link.sample` and their buffer from
+the `report` of their store (`viewer.sync`), both checked by the message contract
+where they enter. A viewer without either is not an error condition.
 
-#### Scenario: Old client
-- **WHEN** a browser never sends net reports
+#### Scenario: A viewer who has sent neither
+- **WHEN** no sample and no report has arrived
 - **THEN** the session behaves exactly as before this change (plus caps)
 
 ### Requirement: The budget loop downshifts on a sustained link deficit

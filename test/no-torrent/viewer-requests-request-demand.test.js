@@ -28,6 +28,8 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { fastifyReply } from "./support/fastify-reply.js";
 import { demandReport, playlistPath, request, segmentPath, stream } from "./support/request-demand.js";
 import { priceByProjection } from "./support/viewer-forecast.js";
+import { captureOf, linkSampleOf, reportOf } from "./helpers/viewer-reports.js";
+import { adoptSeek, SEEK_A, SEEK_B, SEEK_C, withSeek } from "./helpers/viewer-seeks.js";
 
 const SESSION_ID = "aaaaaaaabbbbcccc";
 const OUTPUT_KEY = "demand:fmt=fmp4:grid=kf@0:video-only:v=0/copy";
@@ -49,19 +51,10 @@ function fakeSession(manager) {
   });
 }
 
-/** The viewer's report; `revision` orders captures, `demand` is the page's `requestDemand` when it sends one. */
-function viewerReport(revision, demand, linkMbps = 100, bufferedAheadSec = 0) {
-  const captureAt = performance.timeOrigin + performance.now();
-  return { linkMbps, linkSampleMbps: linkMbps, linkSampleAt: captureAt, linkSampleAgeMs: 0,
-    linkSampleStartedAtBrowser: captureAt, linkSampleCompletedAtBrowser: captureAt,
-    linkSampleActionId: SESSION_ID, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-    linkSampleRevision: revision, captureClockEpoch: performance.timeOrigin,
-    captureEpoch: String(performance.timeOrigin), captureEpochStartedAtBrowser: performance.timeOrigin,
-    captureRevision: revision, captureStartedAtBrowser: captureAt, captureCompletedAtBrowser: captureAt,
-    generation: 0, appendSessionId: SESSION_ID, appendEpoch: String(performance.timeOrigin),
-    appendEpochStartedAt: performance.timeOrigin, appendSnapshotAt: performance.timeOrigin,
-    positionSeconds: 0, bufferedAheadSec, bufferLimitSeconds: 30, waiting: true, playing: false,
-    ...(demand === undefined ? {} : { requestDemand: { ...demand, epoch: String(performance.timeOrigin) } }) };
+/** The viewer's report; `demand` is the page's `requestDemand` when it sends one. */
+function viewerReport(demand, bufferedAheadSec = 0) {
+  return { ...reportOf(SEEK_A, 0), ...captureOf(), sessionId: SESSION_ID, bufferedAheadSec, bufferLimitSeconds: 30,
+    ...(demand === undefined ? {} : { requestDemand: demand }) };
 }
 
 const released = (attempt = 1) => demandReport({
@@ -86,7 +79,9 @@ function scenario(t, { demand, init = RETAINED_INIT, playlistText, synthetic = t
   if (playlistText !== undefined) { session.playlistText = playlistText; session.useSyntheticPlaylist = synthetic; }
   const viewer = manager.viewers.selectsFile("viewer", "torrent:abc", 0);
   manager.viewers.of(session, "viewer");
-  viewer.report(viewerReport(1, demand, linkMbps));
+  withSeek(viewer, SEEK_A);
+  viewer.linkSample(linkSampleOf(linkMbps));
+  viewer.report(viewerReport(demand));
   manager.encodeCost.projectedSpeedOf = () => 0.5;
   priceByProjection(manager);
   manager.sourceInputsFor = (_output, index) => [{ sourceId: "torrent:abc:0",
@@ -168,7 +163,7 @@ test("the readiness line carries the demand, and is written again when the deman
     await poll();
     assert.equal(readinessLines().length, 1, "the same demand, the same reason: no new line");
 
-    viewer.report(viewerReport(2, released(2)));
+    viewer.report(viewerReport(released(2)));
     await poll();
     assert.equal(readinessLines().length, 2, "a repeated request is a changed demand");
     assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
@@ -189,7 +184,7 @@ test("the readiness line is written again when the page's cut changes though not
   const { poll, viewer, readinessLines } = scenario(t, { demand: released() });
   await poll();
   assert.equal(readinessLines().length, 1);
-  viewer.report(viewerReport(2, { ...released(), cut: { open: 1, closed: 0 } }));
+  viewer.report(viewerReport({ ...released(), cut: { open: 1, closed: 0 } }));
   await poll();
   assert.equal(readinessLines().length, 2, "a cut of the open list is a changed demand");
   assert.equal(readinessLines()[1].reason, "request-demand-invalid", "the page's cut of its open list makes the demand unavailable");
@@ -204,7 +199,7 @@ test("the readiness line is written again when the held test's fragment of an id
     await poll();
     assert.equal(readinessLines()[0].demand.required[0].source, "held-test");
     const before = readinessLines()[0].demand.required[0].index;
-    viewer.report(viewerReport(2, idle(), 100, 4));
+    viewer.report(viewerReport(idle(), 4));
     await poll();
     assert.equal(readinessLines().length, 2, "the fragment taken moved");
     assert.equal(readinessLines()[1].reason, readinessLines()[0].reason);
@@ -246,9 +241,9 @@ test("the readiness line is not written again when only the page's log posts and
   const { poll, viewer, readinessLines } = scenario(t, { demand: withLogs(1, 2) });
   await poll();
   assert.equal(readinessLines().length, 1);
-  viewer.report(viewerReport(2, withLogs(3, 9)));
+  viewer.report(viewerReport(withLogs(3, 9)));
   await poll();
-  viewer.report(viewerReport(3, withLogs(0, 20)));
+  viewer.report(viewerReport(withLogs(0, 20)));
   await poll();
   assert.equal(readinessLines().length, 1, "the forecast read the same report");
 });
@@ -273,12 +268,12 @@ test("the readiness parts line carries the cost of the start forecast in whole m
     assert.match(parts[0], /start forecast 1235ms, marks 2469ms, in all \d+ms$/);
   });
 
-// A seek of the page (torrent-tv/meta#239, field 2026-12-22): it raises its viewing generation, sends `/seek`, and until the
-// proxy has answered, its reports carry the new generation with its streams `STOPPED` for the seek. The proxy releases such
-// a stream at the time it answered the `/seek` of that generation; a report of another generation does not count.
+// A seek of the page (torrent-tv/meta#239, field 2026-12-22): the proxy adopts it, and the page's reports name it with their
+// streams `STOPPED` for the seek. The proxy releases such a stream at the time it answered that seek; a report that names
+// another seek does not count.
 const SEEK_RESTATEMENT = "seek-restatement";
 const seekStoppedDemand = () => demandReport({ streams: { video: { ...stream("STOPPED"), stoppedFor: SEEK_RESTATEMENT } } });
-const reportOfGeneration = (revision, demand, generation) => ({ ...viewerReport(revision, demand), generation, linkSampleGeneration: generation });
+const reportNaming = (demand, seekId) => ({ ...viewerReport(demand), seekId });
 /** Every fact of the readiness line's demand that states what a stream was stopped for, with the track it is of. */
 const stoppedFactsOf = demand => {
   const facts = [];
@@ -292,20 +287,20 @@ const stoppedFactsOf = demand => {
   return facts;
 };
 
-/** The scenario with a clock the test moves, and the viewer's seek of `generation` answered at its start. */
+/** The scenario with a clock the test moves, and `seek` for the viewer's next seek, answered when it is adopted. */
 function seekingViewer(t, options = {}) {
   const seen = scenario(t, { planless: true, ...options });
   const clock = { now: 1_800_000_000_000 };
   Date.now = () => clock.now;
-  const seek = generation => seen.manager.viewerRequests.requestSeek(SESSION_ID, 10, "viewer", generation);
+  const seek = id => adoptSeek(seen.manager, "viewer", { id, positionSeconds: 10, sourceKey: "torrent:abc", fileIndex: 0 }).adopted;
   return { ...seen, clock, seek };
 }
 
 test("a stream the page stopped for a seek is released at the proxy's answer of that seek: the forecast is not unavailable", async t => {
   const { poll, viewer, clock, seek } = seekingViewer(t);
-  assert.equal(seek(3), true);
+  assert.equal(seek(SEEK_B), true);
   clock.now += 100;
-  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  viewer.report(reportNaming(seekStoppedDemand(), SEEK_B));
   clock.now += 100;
   const readiness = await poll();
   assert.notEqual(readiness.reason, "request-release-unavailable");
@@ -314,41 +309,31 @@ test("a stream the page stopped for a seek is released at the proxy's answer of 
 
 test("the readiness line's fact of a stream stopped for a seek carries what it was stopped for", async t => {
   const { poll, viewer, clock, seek, readinessLines } = seekingViewer(t);
-  seek(3);
+  seek(SEEK_B);
   clock.now += 100;
-  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  viewer.report(reportNaming(seekStoppedDemand(), SEEK_B));
   clock.now += 100;
   await poll();
   const [line] = readinessLines();
   assert.deepEqual(stoppedFactsOf(line.demand).map(fact => [fact.track, fact.stoppedFor]), [[OUTPUT_KEY, SEEK_RESTATEMENT]]);
 });
 
-test("a stream stopped for a seek is unavailable, naming the seek answer, when the seek stated no generation", async t => {
+test("a report that names another seek than the adopted one gives no demand: the page's request demand is unavailable", async t => {
   const { poll, viewer, clock, seek } = seekingViewer(t);
-  seek(Number.NaN);
-  clock.now += 100;
-  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 0));
-  const readiness = await poll();
-  assert.equal(readiness.reason, "request-release-unavailable");
-  assert.equal(readiness.unavailableDemand.detail, "seek-answer-unknown");
-});
-
-test("a report of a generation the proxy has left is not counted, as before: the page's request demand is unavailable", async t => {
-  const { poll, viewer, clock, seek } = seekingViewer(t);
-  seek(3);
+  seek(SEEK_B);
   clock.now += 50;
-  seek(4);
+  seek(SEEK_C);
   clock.now += 50;
-  viewer.report(reportOfGeneration(2, seekStoppedDemand(), 3));
+  viewer.report(reportNaming(seekStoppedDemand(), SEEK_B));
   const readiness = await poll();
   assert.equal(readiness.reason, "request-demand-unavailable");
 });
 
 test("a stream stopped for no stated reason is unavailable after a seek, as before", async t => {
   const { poll, viewer, clock, seek } = seekingViewer(t);
-  seek(3);
+  seek(SEEK_B);
   clock.now += 100;
-  viewer.report(reportOfGeneration(2, demandReport({ streams: { video: stream("STOPPED") } }), 3));
+  viewer.report(reportNaming(demandReport({ streams: { video: stream("STOPPED") } }), SEEK_B));
   const readiness = await poll();
   assert.equal(readiness.reason, "request-release-unavailable");
   assert.equal(readiness.unavailableDemand.detail, undefined);
@@ -364,10 +349,10 @@ async function deliveryOfFirstFragment(t, { seekedMs, playlistReleasedAgeMs = nu
   for (let index = 0; index < 10; index++) {
     manager.segmentStore.publish(OUTPUT_KEY, `making-0-${String(index).padStart(5, "0")}.mp4`, fmp4Format, { bytes: Buffer.alloc(125_000, 1) });
   }
-  seek(3);
+  seek(SEEK_B);
   clock.now += seekedMs - backMs;
   const open = playlistReleasedAgeMs === null ? [] : [request(playlistPath(SESSION_ID), { releasedAgeMs: playlistReleasedAgeMs })];
-  viewer.report(reportOfGeneration(2, demandReport({ streams: { video: { ...stream("STOPPED"), stoppedFor: SEEK_RESTATEMENT } }, open }), 3));
+  viewer.report(reportNaming(demandReport({ streams: { video: { ...stream("STOPPED"), stoppedFor: SEEK_RESTATEMENT } }, open }), SEEK_B));
   await poll();
   return readinessLines()[0].firstRequiredStages[0].deliveryCompleteSeconds;
 }
@@ -384,7 +369,7 @@ test("a seek answered after the clock stepped back is answered now, not in the f
   assert.equal(stepped, now);
 });
 
-const PROGRESS_PATH = `/api/transcode-sessions/${SESSION_ID}/progress?generation=1`;
+const PROGRESS_PATH = `/api/transcode-sessions/${SESSION_ID}/progress`;
 
 /** The fragment's request and an open progress poll the proxy has not yet answered, no closed request in the report. */
 const withProgressPoll = attempt => demandReport({ streams: { video: stream("FRAG_LOADING", 0, 1000) },
@@ -419,7 +404,7 @@ test("an open progress poll the proxy has not answered yet is unavailable, and s
     const before = await poll();
     assert.equal(before.reason, "competing-demand-size-unavailable");
     assert.equal(before.unavailableDemand.kind, "control");
-    viewer.report(viewerReport(2, withProgressPoll(2)));
+    viewer.report(viewerReport(withProgressPoll(2)));
     const after = await poll();
     assert.notEqual(after.reason, "competing-demand-size-unavailable", "the first answer's size is known");
     assert.equal(readinessLines().length, 2);

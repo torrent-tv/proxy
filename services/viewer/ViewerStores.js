@@ -1,0 +1,176 @@
+/**
+ * @file What each viewer's page says of its viewing, read from the page's store, and what the proxy answers, written
+ * to a store of its own.
+ *
+ * The page is the only writer of `viewer.sync`: the file, the last seek, the pause, the picture on screen, the chosen
+ * subtitle and the last report. The proxy is the only writer of `viewing.sync`: which store of the page it answers, and
+ * the answer to the last seek. A viewer is the sender of the events, and may be here on several connections at once:
+ * they all carry the same two stores.
+ *
+ * A SEEK IS KNOWN BY ITS ID, compared with the last one acted on and for equality only: ids have no order. What a
+ * seek or another fact does is not decided here; whoever makes the stores hands that in as `intents`.
+ *
+ * Every fact read here has been checked against the contract by the replica (`contract/replica.js`).
+ */
+
+const KIND = "/viewers/";
+
+/** Text of others in a log line: it cannot begin a line of its own. */
+const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
+
+/**
+ * @param {{
+ *   createReader: typeof import("../../contract/replica.js").createReader,
+ *   createWriter: typeof import("../../contract/replica.js").createWriter,
+ *   log: (line: string) => void,
+ *   now: () => number,
+ *   intents: {
+ *     adoptSeek: (viewerId: string, change: { file: object, seek: object, paused?: boolean, report?: object }, arrivedAt: number) => { adopted: boolean },
+ *     picture: (viewerId: string, picture: object) => void,
+ *     report: (viewerId: string, report: object, receivedAt: number | null) => void,
+ *     subtitles: (viewerId: string, choice: object) => void
+ *   }
+ * }} parts
+ */
+export function createViewerStores({ createReader, createWriter, log, now, intents }) {
+  /**
+   * @typedef {object} Entry
+   * @property {string} id - The viewer's.
+   * @property {object} reader - The replica of the page's store.
+   * @property {Set<object>} connections
+   * @property {{ store: string, writer: object } | null} answers - The proxy's store, with the page's store it answers.
+   * @property {string | null} actedOn - The last seek acted on, adopted or not.
+   * @property {string | null} adopted - The last seek adopted.
+   * @property {{ sourceKey: string, fileIndex: number } | null} file - The file of that seek.
+   * @property {number} arrivedAt - When the last message of the page's store arrived.
+   * @property {number | null} reportedAt - When the present report arrived; null for one of a first synchronization,
+   *   which may have been written long before.
+   */
+  /** @type {Map<string, Entry>} */
+  const viewers = new Map();
+
+  function begin(viewerId) {
+    /** @type {Entry} */
+    const viewer = { id: viewerId, connections: new Set(), answers: null, actedOn: null, adopted: null, file: null, arrivedAt: now(),
+      reportedAt: null,
+      reader: createReader({ type: "viewer.sync", log, now, onChange: (facts) => { changed(viewer, facts); } }) };
+    viewers.set(viewerId, viewer);
+    return viewer;
+  }
+
+  /**
+   * The proxy's store for the page's current one. Another store of the page is another opening of it, which has no
+   * answer yet: it gets another store.
+   */
+  function answersOf(viewer) {
+    const store = viewer.reader.subject;
+    if (store === null || viewer.answers?.store === store) return viewer.answers?.writer ?? null;
+    detachAll(viewer);
+    const writer = createWriter({ type: "viewing.sync", log, now });
+    writer.set("viewing", store);
+    Object.assign(viewer, { answers: { store, writer }, actedOn: null, adopted: null, file: null });
+    for (const connection of viewer.connections) writer.attach(connection);
+    return writer;
+  }
+
+  function detachAll({ answers, connections }) {
+    for (const connection of connections) answers?.writer.detach(connection);
+  }
+
+  /**
+   * The page has written. What stands in its store is acted on in one order, whatever it wrote first: a new seek, the
+   * picture, the report, the subtitle; the seek is answered last, when all that came with it has been acted on.
+   */
+  function changed(viewer, facts) {
+    const answers = answersOf(viewer);
+    const { file, seek, paused, picture, report, subtitles } = viewer.reader.replica.getValues();
+    const { reader, file: before } = viewer;
+    if (facts.includes("report")) viewer.reportedAt = reader.synchronized ? viewer.arrivedAt : null;
+    let answer = null;
+    if (file && seek && seek.id !== viewer.actedOn) {
+      viewer.actedOn = seek.id;
+      answer = { id: seek.id, ...adopt(viewer, { file, seek, paused, report }) };
+    }
+    const isAdopted = answer?.adopted === true;
+    // The report is the page's of one seek: of another than the adopted one it says nothing of where the viewer is now.
+    const isReportActed = report?.seekId === viewer.adopted && (isAdopted || facts.includes("report"));
+    // A step stated before its output exists has no effect then, and its value does not change afterwards: so each
+    // report that is acted on states it again, before the report is read.
+    if (picture && (facts.includes("picture") || isReportActed)) act(viewer, "picture", picture);
+    if (isReportActed) act(viewer, "report", report, viewer.reportedAt);
+    // The viewer's choice was of the file they left.
+    const isInAnotherFile = isAdopted && !(before?.sourceKey === file.sourceKey && before.fileIndex === file.fileIndex);
+    if (subtitles && (isInAnotherFile || facts.includes("subtitles"))) act(viewer, "subtitles", subtitles);
+    if (answer) answers.set("seekAnswer", answer);
+  }
+
+  /**
+   * One fact does what it does. One that fails stops nothing after it, and is not tried again until it changes; the
+   * picture is also tried again with each report that is acted on.
+   */
+  function act(viewer, fact, ...said) {
+    try {
+      intents[fact](viewer.id, ...said);
+    } catch (error) {
+      log(`[viewing] fact failed fact=${fact} viewer=${escaped(viewer.id)} error=${escaped(error?.message ?? error)}`);
+    }
+  }
+
+  /** @returns {{ adopted: boolean, reason?: "failed" }} */
+  function adopt(viewer, change) {
+    try {
+      intents.adoptSeek(viewer.id, change, viewer.arrivedAt);
+    } catch (error) {
+      log(`[viewing] seek failed id=${change.seek.id} reason=failed viewer=${escaped(viewer.id)} ` +
+        `error=${escaped(error?.message ?? error)}`);
+      return { adopted: false, reason: "failed" };
+    }
+    Object.assign(viewer, { adopted: change.seek.id, file: change.file });
+    return { adopted: true };
+  }
+
+  return {
+    /**
+     * An event of either store has arrived.
+     *
+     * @param {{ send: (event: object) => void, close: () => void }} connection - One object per channel.
+     * @param {{ source: string, type: string, subject: string, data: unknown[] }} event - Checked by the contract.
+     */
+    receive(connection, event) {
+      const viewerId = decodeURIComponent(event.source.slice(KIND.length));
+      const viewer = viewers.get(viewerId) ?? begin(viewerId);
+      if (!viewer.connections.has(connection)) {
+        viewer.connections.add(connection);
+        viewer.reader.connected(connection);
+        viewer.answers?.writer.attach(connection);
+      }
+      if (event.type === "viewing.sync") {
+        viewer.answers?.writer.receive(connection, event);
+        return;
+      }
+      viewer.arrivedAt = now();
+      viewer.reader.receive(connection, event);
+      answersOf(viewer);
+    },
+
+    /** A channel has closed. */
+    disconnected(connection) {
+      for (const viewer of viewers.values()) {
+        if (!viewer.connections.delete(connection)) continue;
+        viewer.answers?.writer.detach(connection);
+        viewer.reader.disconnected(connection);
+        // The page's store may now be the one that a connection left open speaks of.
+        answersOf(viewer);
+      }
+    },
+
+    /** The viewer was let go of: what they said ends with them, and their page begins anew when it returns. */
+    viewerHasGone(viewerId) {
+      const viewer = viewers.get(viewerId);
+      if (!viewer) return;
+      viewers.delete(viewerId);
+      detachAll(viewer);
+      viewer.reader.close();
+    }
+  };
+}

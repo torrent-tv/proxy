@@ -99,7 +99,7 @@ test("only a valid link.tunnel-unseen event is a hint; its old form, one that ca
   assert.deepEqual(channel.messages, []);
 });
 
-test("a thousand hints from a thousand channels are all handed on, make no viewer present or gone, and are answered by no message", { timeout: BOUND }, () => {
+test("a thousand hints from a thousand channels are all handed on and answered by no message, and their viewer is gone with the last of the channels (AC 3.2)", { timeout: BOUND }, () => {
   const calls = [];
   const present = [];
   const gone = [];
@@ -124,8 +124,9 @@ test("a thousand hints from a thousand channels are all handed on, make no viewe
 
   assert.equal(calls.length, 1_000);
   assert.deepEqual(calls[999], ["00000999"]);
-  assert.deepEqual(present, []);
-  assert.deepEqual(gone, []);
+  const viewerId = VIEWER.slice("/viewers/".length);
+  assert.deepEqual(present, channels.map(() => viewerId));
+  assert.deepEqual(gone, [{ consumerId: viewerId, reason: "the connection closed" }]);
   assert.equal(channels.every((channel) => channel.messages.length === 0 && channel.frames.length === 0), true);
 });
 
@@ -194,7 +195,6 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   });
   const channel = new FakeDataChannel("proxy");
   handler.handleChannel("viewer-session", channel);
-  channel.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
   const held = eventOf("http.request", VIEWER, { method: "GET", path: "/healthz", query: "", headers: {}, bodyBytes: 0 });
   channel.message(JSON.stringify(held));
   const response = await requested;
@@ -212,8 +212,9 @@ test("replacing the tunnel leaves an open data channel, its in-flight request an
   await until(() => channel.frames.some((frame) => (frame[0] & 1) === 1), "the end of the held request's answer");
 
   assert.equal(channel.messages.find((message) => message.causationid === held.id && typeOf(message) === "http.response")?.data.status, 200);
-  assert.deepEqual(present, ["viewer-1"]);
+  const viewerId = VIEWER.slice("/viewers/".length);
+  assert.deepEqual(present, [viewerId]);
   assert.deepEqual(gone, []);
   channel.close();
-  assert.deepEqual(gone, [{ consumerId: "viewer-1", reason: "the connection closed" }], "the viewer was not tracked on the channel through the replacement");
+  assert.deepEqual(gone, [{ consumerId: viewerId, reason: "the connection closed" }], "the viewer was not tracked on the channel through the replacement");
 });

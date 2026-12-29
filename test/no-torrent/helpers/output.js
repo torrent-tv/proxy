@@ -66,8 +66,7 @@ export function outputOn(manager, { id, key, audioOnly = false, height = 0, ...o
     output: new Output({ encodeWidth: 0, encodeHeight: height, outputFps: 25, softwarePreset: null, applyTonemap: false }),
     // WHERE THIS FILE'S KEYFRAMES ARE, held by the file.
     keyframes: new KeyframeTable().learn({ times: [0, 12.5, 25, 37.5, 50], format: "matroska" }),
-    audioOnly,
-    waitEpoch: 0
+    audioOnly
   };
   // An ordinary output reads its own file, and its sound is inside it: the
   // three differ only for a soundtrack shipped as a file of its own. They follow

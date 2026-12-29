@@ -145,7 +145,7 @@ export class OutputLifecycle {
     const now = this.#host.now?.() ?? Date.now();
     for (const output of [...this.#host.outputs.values()]) {
       if (this.#host.retention.expired(output.outputKey, this.#host.sessionTtlMs, now) &&
-          !this.#host.outputNeeded(output.outputKey, now)) {
+          !this.#host.outputNeeded(output.outputKey)) {
         await this.disposeSession(output.id);
       }
     }
@@ -195,7 +195,7 @@ export class OutputLifecycle {
     const now = this.#host.now?.() ?? Date.now();
     const keys = new Set(this.#host.segmentStore.addresses());
     for (const output of this.#host.outputs.values()) keys.add(output.outputKey);
-    for (const key of keys) this.#host.retention.observe(key, this.#host.outputNeeded(key, now), now);
+    for (const key of keys) this.#host.retention.observe(key, this.#host.outputNeeded(key), now);
     this.#host.retention.forgetExcept(keys);
   }
 
@@ -217,7 +217,7 @@ export class OutputLifecycle {
     // a publication runs either before this decision or after its completion.
     for (const key of this.#host.segmentStore.addresses()) {
       if (this.#host.retention.expired(key, SEGMENT_STORE_IDLE_MS, now) &&
-          !this.#host.outputNeeded(key, now) && !this.#host.outputWriting(key) && !this.#host.outputReading(key)) {
+          !this.#host.outputNeeded(key) && !this.#host.outputWriting(key) && !this.#host.outputReading(key)) {
         this.#host.segmentStore.drop(key, "no viewer has needed it for the keeping period");
       }
     }

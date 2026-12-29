@@ -9,55 +9,22 @@ import { encoderCaptureOf, trackRateReadings, ViewerRequests } from "../../servi
 import { RateTrend, rateSummaryOf } from "../../services/viewer/playback-readiness.js";
 import { chooseAudioTrack, placeInitially } from "../../services/viewer/choices.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 test("the first opening holds capacity before a concurrent opening is admitted", async () => {
-  const records = new Map();
   const outputCosts = new Map([
     ["source-a:0", 0.6],
     ["source-b:0", 0.6]
   ]);
-  const viewers = {
-    get(consumerId) {
-      for (const members of records.values()) {
-        if (members.has(consumerId)) return members.get(consumerId);
-      }
-      return null;
-    },
-    forOutput(output) {
-      return new Set(records.get(output.outputKey)?.keys() ?? []);
-    },
-    of(output, consumerId) {
-      let viewersOnOutput = records.get(output.outputKey);
-      if (!viewersOnOutput) {
-        viewersOnOutput = new Map();
-        records.set(output.outputKey, viewersOnOutput);
-      }
-      let viewer = viewersOnOutput.get(consumerId);
-      if (!viewer) {
-        viewer = {
-          position: null,
-          linkReading: () => null,
-          noteVisiblePicture: () => {},
-          // What the request says about them, kept by the real viewer; what
-          // this check is about is the place on the machine, not the report.
-          report: () => {}
-        };
-        viewersOnOutput.set(consumerId, viewer);
-      }
-      return viewer;
-    },
-    watchedAddresses() {
-      return new Set(
-        [...records]
-          .filter(([, members]) => [...members.values()].some((viewer) => viewer.position !== null))
-          .map(([address]) => address)
-      );
-    }
-  };
+  const viewers = new Viewers();
+  for (const [consumerId, sourceKey] of [["viewer-a", "source-a"], ["viewer-b", "source-b"]]) {
+    withSeek(viewers.selectsFile(consumerId, sourceKey, 0));
+  }
+  const watchedAddresses = () => new Set(["viewer-a", "viewer-b"].flatMap((consumerId) => [...viewers.get(consumerId).outputs]));
   const admission = new EncodeAdmission({
     liveRunsByAddress: () => new Map(),
     preparedAddresses: () => new Set(),
-    watchedAddresses: () => viewers.watchedAddresses(),
+    watchedAddresses,
     loadOf: (address) => {
       const costSec = outputCosts.get(address);
       return costSec === undefined ? null : { costSec, fileKey: address, fileCostSec: 0 };
@@ -81,12 +48,7 @@ test("the first opening holds capacity before a concurrent opening is admitted",
     opening,
     viewers,
     admitsWatching: (output) => admission.admitsWatching(output.outputKey),
-    placeViewerOn: (_output, _consumerId, seconds) => {
-      const viewer = viewers.get(_consumerId);
-      if (!viewer || viewer.position !== null) return false;
-      viewer.position = { seconds, at: Date.now() };
-      return true;
-    },
+    placeViewerOn: (...args) => placeInitially(viewers, ...args),
     chooseAudioTrack: () => {},
     planEncodersSoon: () => {},
     outputs: { touch: () => {} },
@@ -101,25 +63,15 @@ test("the first opening holds capacity before a concurrent opening is admitted",
   assert.equal(firstResult.status, "fulfilled");
   assert.equal(secondResult.status, "rejected");
   assert.match(secondResult.reason.message, /would make 0\.83x/);
-  assert.equal(viewers.forOutput({ outputKey: "source-a:0" }).has("viewer-a"), true);
-  assert.equal(viewers.forOutput({ outputKey: "source-b:0" }).has("viewer-b"), false);
+  assert.equal(viewers.forOutput({ id: "source-a:0" }).has("viewer-a"), true);
+  assert.equal(viewers.forOutput({ id: "source-b:0" }).has("viewer-b"), false);
 });
 
 test("returns an allocated output without waiting for its first playlist", async () => {
   let waitUntilReadyCalls = 0;
-  const viewer = {
-    position: null,
-    linkReading: () => null,
-    noteVisiblePicture: () => {},
-    report: () => {}
-  };
   const output = { id: "source:0", outputKey: "source:0" };
-  let claimed = false;
-  const viewers = {
-    get: () => claimed ? viewer : null,
-    of: () => { claimed = true; return viewer; },
-    forOutput: () => new Set(["viewer"])
-  };
+  const viewers = new Viewers();
+  withSeek(viewers.selectsFile("viewer", "source", 0));
   const requests = new ViewerRequests({
     opening: {
       async open({ claim }) {
@@ -145,61 +97,37 @@ test("returns an allocated output without waiting for its first playlist", async
     "the player must receive its session so it can poll the live forecast while segments are being prepared");
 });
 
-test("opening places once through viewer operations and copies the accepted audio choice", async () => {
+test("an opening leaves the viewer where their record says, in each file, and copies the accepted audio choice (AC 3.2)", async () => {
   const viewers = new Viewers();
-  const originalOf = viewers.of.bind(viewers);
-  viewers.of = (...args) => {
-    const viewer = originalOf(...args);
-    if (!viewer.reportedOpeningPositions) {
-      const report = viewer.report.bind(viewer);
-      viewer.reportedOpeningPositions = [];
-      viewer.report = (value, ...rest) => {
-        viewer.reportedOpeningPositions.push(value);
-        return report(value, ...rest);
-      };
-    }
-    return viewer;
-  };
-  const outputs = new Map();
+  const audioOf = { first: { trackIndex: 1, transcode: false }, second: { trackIndex: 2, transcode: true } };
   const requests = new ViewerRequests({
     opening: {
       async open({ sourceKey, claim }) {
-        const output = outputs.get(sourceKey) ?? { id: sourceKey, outputKey: sourceKey };
-        outputs.set(sourceKey, output);
+        const output = { id: sourceKey, outputKey: sourceKey };
         claim(output);
-        return {
-          output,
-          existed: true,
-          audio: { trackIndex: sourceKey === "first" ? 1 : 2, transcode: sourceKey === "second" },
-          verdict: null
-        };
+        return { output, existed: true, audio: audioOf[sourceKey], verdict: null };
       }
     },
     viewers,
     admitsWatching: () => ({ admitted: true, reason: "", speedX: 1 }),
-    placeViewerOn: (output, consumerId, seconds, now) => placeInitially(viewers, output, consumerId, seconds, now),
+    placeViewerOn: (...args) => placeInitially(viewers, ...args),
     chooseAudioTrack: (output, consumerId, choice) => chooseAudioTrack(viewers, output, consumerId, choice),
     planEncodersSoon: () => {},
     outputs: { touch: () => {} },
     noteServingVerdict: () => {}
   });
 
-  const first = await requests.createOrGetSession({ sourceKey: "first", consumerId: "viewer", startPositionSeconds: 84 });
-  const initialPosition = { ...viewers.get("viewer").position };
-  const second = await requests.createOrGetSession({ sourceKey: "second", consumerId: "viewer", startPositionSeconds: 0 });
-
-  const viewer = viewers.get("viewer");
-  assert.equal(first.id, "first");
-  assert.equal(second.id, "second");
-  assert.deepEqual(viewer.position, initialPosition);
-  assert.equal(viewer.position.seconds, 84);
-  assert.equal(viewer.reportedOpeningPositions[0].positionSeconds, 84,
-    "the successful initial placement is included in the opening report");
-  assert.equal(Object.hasOwn(viewer.reportedOpeningPositions[1], "positionSeconds"), false,
-    "opening another output does not report a position that would overwrite the existing one");
-  assert.deepEqual(viewer.audio, { trackIndex: 2, transcode: true });
-  assert.equal(viewer.outputs.has("first"), true);
-  assert.equal(viewer.outputs.has("second"), true);
+  for (const [sourceKey, id, seconds] of [["first", SEEK_A, 84], ["second", SEEK_B, 0]]) {
+    const viewer = withSeek(viewers.selectsFile("viewer", sourceKey, 0), id);
+    viewer.moveTo(seconds);
+    const before = { ...viewer.position };
+    const opened = await requests.createOrGetSession({ sourceKey, fileIndex: 0, consumerId: "viewer" });
+    assert.equal(opened.id, sourceKey);
+    assert.deepEqual(viewer.position, before);
+    assert.equal(viewer.seek.id, id);
+    assert.deepEqual(viewer.audio, audioOf[sourceKey]);
+    assert.equal(viewer.outputs.has(sourceKey), true);
+  }
 });
 
 // The rate the forecast reads of a track is the summary of the readings of ONE scope (torrent-tv/meta#257).

@@ -13,6 +13,7 @@ import getPort from "get-port";
 import { constants } from "node:buffer";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { createReader, createWriter } from "./contract/replica.js";
 import { SourceWaitTrace } from "./utils/wait-trace.js";
 import { handleHealthGet } from "./routes/health/get.js";
 import { handleMediaGet } from "./routes/media/get.js";
@@ -43,19 +44,15 @@ import { handleApiSourceChaptersGet } from "./routes/api/sources/chapters/get.js
 import { ChapterOrchestrator } from "./services/media/ChapterOrchestrator.js";
 import { ChapterController } from "./services/server/controllers/ChapterController.js";
 import { handleApiSourceWarmPost } from "./routes/api/sources/warm/post.js";
-import { handleApiSourceViewerPost } from "./routes/api/sources/viewer/post.js";
 import { handleApiPlaybackPlanPost } from "./routes/api/playback-plan/post.js";
 import { handleApiPlaybackPlanAudioTracksPost } from "./routes/api/playback-plan/audio-tracks/post.js";
 import { handleApiClientLogsPost } from "./routes/api/client-logs/post.js";
 import { createClientLogConsole, createClientLogFiles } from "./utils/client-log-file.js";
 import { handleApiSubtitlesGet } from "./routes/api/subtitles/get.js";
-import { handleApiSubtitlesPost } from "./routes/api/subtitles/post.js";
 import { handleApiTranscodeSessionsPost } from "./routes/api/transcode-sessions/post.js";
 import { handleApiTranscodeSessionsProgressGet } from "./routes/api/transcode-sessions/progress/get.js";
 import { handleApiTranscodeSessionReleasePost } from "./routes/api/transcode-sessions/release/post.js";
-import { handleApiTranscodeSessionNetReportPost } from "./routes/api/transcode-sessions/net-report/post.js";
 import { handleApiTranscodeSessionFragmentFarPost } from "./routes/api/transcode-sessions/fragment-far/post.js";
-import { handleApiTranscodeSessionSeekPost } from "./routes/api/transcode-sessions/seek/post.js";
 import { handleStreamGet } from "./routes/stream/get.js";
 import { handleEncodeInputGet } from "./routes/encode-input/get.js";
 import { handleTranscodeSessionFileGet } from "./routes/transcode/session-file/get.js";
@@ -78,6 +75,8 @@ import { nativeSourceMap, nativeOriginalSourceMap } from "./services/viewer/Nati
 import { MediaReadRequests } from "./services/media/MediaReadRequests.js";
 import { EncodeInputResolution } from "./services/encode/EncodeInputResolution.js";
 import { SegmentInputs } from "./services/media/SegmentInputs.js";
+import { createViewerIntents } from "./services/server/viewer-intents.js";
+import { createViewerStores } from "./services/viewer/ViewerStores.js";
 import { PlaybackResolution } from "./services/torrent/PlaybackResolution.js";
 import { observeOpeningWork } from "./services/viewer/observe-opening-work.js";
 import { SegmentSourceRanges } from "./services/media/SegmentSourceRanges.js";
@@ -131,6 +130,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {(code: number) => void} [onWorkerEnded] - Notified of an unplanned worker exit.
  * @property {(event: object) => void} [onViewingAdvice] - A viewer's quality advice changed (`viewing-advice` on its channel).
  * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] - A session a viewer was on ended (`session-gone`).
+ * @property {(requestId: string) => boolean} [isRequestOpen] - Whether a request of the data channel is still open.
  * @property {(filename: string, options: import("node:worker_threads").WorkerOptions) => import("node:worker_threads").Worker} [createWorker]
  */
 
@@ -141,7 +141,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number } | null>}
  */
 export async function startProxyServer({
-  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, diagnostics, budgetPolicy,
+  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, isRequestOpen, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -413,6 +413,8 @@ export async function startProxyServer({
     onViewingAdvice,
     onSessionGone,
     onLeftWaiting: consumer => waitTrace.detachViewer(consumer),
+    onSeekAdopted: () => waitTrace.pruneViewers(viewers),
+    isRequestOpen,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     startupWorkOf: request => resolution.startupWorkOf(request),
     pinnedPreset,
@@ -622,6 +624,9 @@ export async function startProxyServer({
         ...sidecars.subtitles.map(file => ({ fileIndex: file.fileIndex, role: "subtitle" })),
         ...(next?.episode ? [{ fileIndex: next.fileIndex, role: "next-episode" }] : [])];
     },
+    // Null until the file's track table is read: nothing is known of its subtitles before that.
+    subtitleTracksFor: (sourceKey, fileIndex) =>
+      containerOrchestrator.tracks.get(`${sourceKey}:${fileIndex}`)?.filter(track => track.type === "subtitle") ?? null,
     priorityFor: (viewer, priority, work) => {
       if (!sourcePreparation.subtitleReadyFor(viewer)) return priority;
       const fileIndex = work.ownerFileIndex ?? work.fileIndex;
@@ -779,9 +784,6 @@ export async function startProxyServer({
       viewers
     })
   );
-  app.post("/api/sources/:sourceKey/files/:fileIndex/viewer", async (req, reply) =>
-    handleApiSourceViewerPost(req, reply, { sourceRegistry, viewers })
-  );
   // The browser's own log, kept beside the proxy's: a file per session when
   // the proxy writes its log to a file, its console otherwise. See the route's
   // own file for why it is here and not only on the registry server.
@@ -793,23 +795,12 @@ export async function startProxyServer({
     handleApiClientLogsPost(req, reply, { clientLogs, viewerRequests })
   );
   app.post("/api/playback-plan", async (req, reply) =>
-    handleApiPlaybackPlanPost(req, reply, { playbackPlanner, viewers,
-      associateWaitTrace: (request, sourceKey, viewer) => waitTrace.associate(request, sourceKey, viewer),
+    handleApiPlaybackPlanPost(req, reply, { playbackPlanner,
       observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields) })
   );
   app.post("/api/playback-plan/audio-tracks", async (req, reply) =>
     handleApiPlaybackPlanAudioTracksPost(req, reply, { playbackPlanner })
   );
-  app.post("/api/subtitles", async (req, reply) => handleApiSubtitlesPost(req, reply, {
-    viewers, sourceRegistry,
-    subtitleTracksFor: (sourceKey, fileIndex) =>
-      (containerOrchestrator.tracks.get(`${sourceKey}:${fileIndex}`) ?? []).filter(track => track.type === "subtitle"),
-    subtitleFilesFor: (sourceKey, fileIndex) => {
-      const torrent = torrentPool.knownTorrent(sourceKey);
-      return torrent && Number.isSafeInteger(fileIndex)
-        ? contentsOf(torrent).sidecarsOf(fileIndex).subtitles.map(file => file.fileIndex) : [];
-    }
-  }));
   app.get("/api/subtitles", async (req, reply) =>
     handleApiSubtitlesGet(req, reply, {
       sourceRegistry,
@@ -847,27 +838,8 @@ export async function startProxyServer({
   app.get("/api/transcode-sessions/:sessionId/progress", async (req, reply) =>
     handleApiTranscodeSessionsProgressGet(req, reply, { viewerRequests })
   );
-  app.post("/api/transcode-sessions/:sessionId/net-report", async (req, reply) =>
-    // A viewer's statement about itself goes to the VIEWER layer, not through
-    // the session manager: what it needs is the live sessions and the registry
-    // of viewers, and nothing about encoding.
-    handleApiTranscodeSessionNetReportPost(req, reply, {
-      outputs,
-      viewers,
-      renditions,
-      quality,
-      planSoon: () => encodeRuns.planEncodersSoon(),
-      segmentAt: (output, seconds) => {
-        // A cut table not built yet has no pieces to move between.
-        try { return outputTimes.segmentIndexForTime(output, seconds); } catch { return null; }
-      }
-    })
-  );
   app.post("/api/transcode-sessions/:sessionId/fragment-far", async (req, reply) =>
     handleApiTranscodeSessionFragmentFarPost(req, reply, { serving })
-  );
-  app.post("/api/transcode-sessions/:sessionId/seek", async (req, reply) =>
-    handleApiTranscodeSessionSeekPost(req, reply, { viewerRequests })
   );
   app.get("/transcode/:sessionId/:fileName", async (req, reply) =>
     handleTranscodeSessionFileGet(req, reply, { serving, viewerRequests })
@@ -902,6 +874,16 @@ export async function startProxyServer({
     }
   });
 
+  // What each viewer's page says of its viewing and what it is answered: the data channel brings the events.
+  const viewerIntents = createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests,
+    planSoon: () => encodeRuns.planEncodersSoon(),
+    segmentAt: (output, seconds) => {
+      // A cut table not built yet has no pieces to move between.
+      try { return outputTimes.segmentIndexForTime(output, seconds); } catch { return null; }
+    } });
+  const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
+    intents: viewerIntents });
+
   await app.listen({ host, port: selectedPort }).catch(async error => {
     try {
       await app.close();
@@ -917,6 +899,8 @@ export async function startProxyServer({
     // file: could THIS host sustain it? Answered from the startup benchmarks
     // and a description, so it needs no torrent and costs milliseconds.
     outputParts,
+    viewerIntents,
+    viewerStores,
     mediaMemory: { packetIndexBytes: () => indexMemory.packetBytes() },
     // The browser only ever knows a source by its REGISTRY key (a hash of the
     // raw request bytes, scoped to one API session) — never the torrent

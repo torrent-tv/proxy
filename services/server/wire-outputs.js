@@ -30,7 +30,6 @@ import { EncodeCost } from "../encode/quality/EncodeCost.js";
 import { QualityOffer } from "../encode/quality/QualityOffer.js";
 import { activeOutputFor } from "../viewer/active-output.js";
 import {
-  acceptsGeneration,
   askQualityOf,
   dropAskOf,
   holdForResponse,
@@ -155,6 +154,8 @@ function buildHttpBaseUrl(host, port) {
  *   The advice a viewer's page is told when it changes (`viewing-advice`).
  * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] -
  *   A session the viewer was on has ended (`session-gone`).
+ * @property {(requestId: string) => boolean} [isRequestOpen] -
+ *   Whether a request of the data channel is still open. Left out, every request is.
  */
 
 /**
@@ -176,10 +177,13 @@ function buildHttpBaseUrl(host, port) {
 export function wireOutputs({
     observeWait = null,
     onLeftWaiting = null,
+    onSeekAdopted = null,
     // Told when a viewer's advice or a session's end is for the page: the transport carries them
     // (`publishViewingAdvice`, `publishSessionGone`); this layer says what and to whom.
     onViewingAdvice = null,
     onSessionGone = null,
+    // Whether a request of the data channel is still open: one that has ended makes no entry in `Assignments`.
+    isRequestOpen = undefined,
     enabled,
     ffmpegBin,
     localBindHost,
@@ -424,7 +428,7 @@ export function wireOutputs({
   } });
   // What encoding and the requests of a viewer are told about a person: values
   // and names, never the viewer itself (`viewer/choices.js`).
-  const viewerRelations = viewerRelationsFor(parts.viewers);
+  const viewerRelations = viewerRelationsFor(parts.viewers, { isRequestOpen });
   // The steps of a picture and its soundtracks: which output answers each, made when first asked for, and the master playlist listing them.
   // The cushion this file needs, from its segment length and the worst
   // interruption its supply has shown — one statement read by every operation
@@ -448,7 +452,7 @@ export function wireOutputs({
     activeOutputFor: (args) => activeOutputFor({ ...args, viewers: parts.viewers }),
     // What encoding is told about a person: values and names, never the viewer
     // itself (`viewer/choices.js`, `viewerRelationsFor`).
-    ...viewerRelationsFor(parts.viewers),
+    ...viewerRelationsFor(parts.viewers, { isRequestOpen }),
     limitsFor: (frame, file) => parts.limitsFor(frame, file),
     // A move between two speed settings of the size on a viewer's screen
     // (torrent-tv/meta#178): the settings this machine measured, in quality
@@ -555,8 +559,8 @@ export function wireOutputs({
   // How an output ends: disposed when nobody is left on it and it has been idle, or all at once on shutdown; and the segments an earlier process left behind adopted at startup.
   parts.lifecycle = new OutputLifecycle({
     get retention() { return parts.retention; },
-    outputNeeded: (key, now) => parts.segmentStore.isReading(key) || parts.viewers.assignmentsHold({ outputKey: key }, now) ||
-      parts.outputs.outputsOn(key).some(output => parts.viewers.stillNeeded(output, now)),
+    outputNeeded: (key) => parts.segmentStore.isReading(key) || parts.viewers.assignmentsHold({ outputKey: key }) ||
+      parts.outputs.outputsOn(key).some(output => parts.viewers.stillNeeded(output)),
     outputWriting: key => parts.encodeOrchestrator.runsOn(key).some(run => run.isAlive || run.isStopping),
     outputReading: key => parts.segmentStore.isReading(key) || parts.viewers.responsesHold(key),
     planEncodersSoon: () => parts.encodeRuns.planEncodersSoon(),
@@ -628,6 +632,7 @@ export function wireOutputs({
   parts.viewerRequests = new ViewerRequests({
     observeWait,
     onViewingAdvice,
+    onSeekAdopted,
     viewerPlaybackState: parts.viewerPlaybackState,
     startupWorkOf: request => (parts.startupWorkOf ?? unknownRangeMergeWork)(request),
     outputForecastGeometry: parts.outputForecastGeometry,
@@ -710,10 +715,7 @@ export function wireOutputs({
     get startupWaitMs() { return parts.startupWaitMs; },
     get viewers() { return parts.viewers; },
     invalidateWaits: (output) => parts.serving.invalidateWaits(output),
-    // Whether a request of this generation is still taken, what it belongs to,
-    // what answered it, and the hold a response keeps while it is being sent.
-    acceptsGeneration: (consumerId, stated) => acceptsGeneration(parts.viewers, consumerId, stated),
-    generationOfRequest: viewerRelations.generationOfRequest,
+    // What answered a request, and the hold a response keeps while it is being sent.
     noteGivenOutput: viewerRelations.noteGivenOutput,
     holdForResponse: (consumerId, outputKey) => holdForResponse(parts.viewers, consumerId, outputKey),
     noteServingVerdict: viewerRelations.noteServingVerdict,

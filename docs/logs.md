@@ -336,7 +336,7 @@ Written by the proxy while a viewer's session opens and its files are served
   transition after the ranges are admitted, without another read of the source (torrent-tv/meta#604).
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
-  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from`, `placed on` and `superseded`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from` and `placed on`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
   `the segment is not made yet; an encoder is making it (run from #<n>)`,
   `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
   `its input is being fetched again`, `no published piece carries the header yet`,
@@ -345,16 +345,20 @@ Written by the proxy while a viewer's session opens and its files are served
   the player's held request is for the segment just before the one that holds the viewer's place, and that segment is
   ranked as the place while the request is held. Written once per held request, however often the map is built
   (torrent-tv/meta#261).
-- `viewer <consumer> placed on <session> in generation <n> (held <m>)`: a start put the viewer on that output, or
-  found them on it and raised their generation. `<n>` is the generation the page stated; `<m>` is the generation the
-  proxy held for them before the start (0 for a viewer it did not hold). A placement with `<n>` below `<m>` leaves the
-  viewer in `<m>`; a start that neither places nor raises writes no line (torrent-tv/meta#247).
-- `progress refused <session> consumer=<id>: superseded, stated generation=<s> held=<h|none>`: a progress request
-  answered `409` superseded, because the generation it stated is not the one the proxy holds for that consumer
-  (`none`: the proxy holds no viewer of that name). Written once for each change of a consumer's last refusal
-  (output, stated, held), not once per request: a held viewer keeps only its last one, so refusals on two outputs in
-  turn are each written; a consumer the proxy does not hold is remembered only until another
-  unheld consumer is refused on the same output, so its line may be written again (torrent-tv/meta#247).
+- `viewer <consumer> placed on <session> at <seconds>s`: a start put the viewer on that output, at the place their
+  record has: the adopted seek, or a report after it. A start that finds the viewer on the output already writes no line.
+- `[viewing] seek adopted id=<id> position=<seconds> from=<seek|report> viewer=<consumer> outputs=<n> ms=<n>`: the
+  proxy has taken a seek of the viewer's store, once for each. `from=report` is a place taken from a report that names
+  that seek, as after a restart of the proxy; `outputs` is how many outputs the viewer was on; `ms` runs from the arrival
+  of the last message of the page's store to the adoption (torrent-tv/meta#574).
+- `[viewing] seek failed id=<id> reason=failed viewer=<consumer> error=<text>`: taking the seek threw. The page is
+  answered `adopted: false`, and that seek is not tried again; the next one is.
+- `[viewing] fact failed fact=<picture|report|subtitles> viewer=<consumer> error=<text>`: what that fact of the
+  viewer's store does threw. The other facts of the change have done theirs, and this one is not tried again until it
+  changes; the picture is, with the next report that is acted on (torrent-tv/meta#574).
+- `[assignment] stands until the next seek viewer=<consumer> address=<picture>#<height>:<segment> requests=64`: one address was
+  asked for by more requests than the proxy keeps ids of, so their cancellations no longer end what it was given; the
+  next seek does. Once for each address (torrent-tv/meta#574).
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
 
@@ -371,25 +375,24 @@ A neighbor refusal names the neighboring index and shared cut.
 
 ## Request demand lines
 
-Written by `Viewer` when the page's net report carries `requestDemand`
+Written by `Viewer` when the report of the viewer's store carries `requestDemand`
 (torrent-tv/meta#259, `browser-proxy-contract.md`), once per request:
 `request demand <session> consumer=<id>: opened <method> <path> #<attempt> releasedAgeMs=<n>` the first time a request
 is in the report's `open` list, and `request demand <session> consumer=<id>: closed <method> <path> #<attempt>
 outcome=<completed|cancelled|failed|replaced> bytes=<n> closedAgeMs=<n>` the first time it is in `closed`, how long
-before the report it ended in `closedAgeMs`. The first used report of an epoch writes its `closed` records too: the
-requests that opened and ended before it (the session create, the playlists, the first link probes) are in no
-`opened` line. `Viewer` keeps the ids of the last used report and its epoch, apart from the stored report, so a
-report with no `requestDemand` or a dropped one does not make the next report write its records again; a report of
-a new epoch is a first report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
+before the report it ended in `closedAgeMs`. The first used report of a page's `captureClockEpoch` and `appendEpoch`
+writes its `closed` records too: the requests that opened and ended before it (the session create, the playlists, the first link probes) are in no
+`opened` line. `Viewer` keeps the ids of the last used report and those two, apart from the stored report, so a
+report with no `requestDemand` or a dropped one does not make the next report write its records again; a report
+with another of the two is a first report. `<method> <path> #<attempt>` is the request's id: join it to the proxy's own lines for
 that path and to the page's `FRAG_LOADING` of a `?waitTrace=1` session.
 
 A report whose `requestDemand` the proxy does not use is dropped, and `Viewer` says so once, with a capture the
-proxy uses (under a stale or invalid capture nothing is written), on the edge when the
+proxy uses (under an invalid capture nothing is written), on the edge when the
 state turns from used to dropped or the reason changes (a report after it that is dropped for the same reason
-writes nothing): `request demand <session> consumer=<id>: dropped reason=<invalid|epoch-mismatch>`. `invalid` is a
-report that is malformed (a path with a control character, more than 64 entries, no `cut`, or the earlier
-`truncated` flag alone); `epoch-mismatch` is one whose
-`epoch` is not the epoch of the capture it came with. The forecast then reads `request-demand-unavailable`
+writes nothing): `request demand <session> consumer=<id>: dropped reason=invalid`. The contract has checked its form
+before; what is left is an entry whose `id` is not its method, path and attempt, or `stoppedFor` on a stream that is
+not `STOPPED`. The forecast then reads `request-demand-unavailable`
 (`no-report`) until a valid report arrives.
 
 The `playback readiness` line carries the forecast's `demand`: `jobs` (per release class), `init`, `futureDemand`,
@@ -403,8 +406,8 @@ The `playback readiness` line carries the forecast's `demand`: `jobs` (per relea
   and `cut`). An open `other` request that reaches the forecast uncut, or one whose kind cannot be
   told, is `request-demand-invalid`, `unavailableDemand.detail` `other-in-report`, with its `id`; two open `other` requests of one route answer `open-route-twice`, which is checked first.
 - `required`: one row per track, `{ track, index, source, state, sn, stoppedFor, heldTestIndex, heldShortBySeconds }`
-  (`stoppedFor` only on a stream the page stopped for a seek, `seek-restatement`, released at the proxy's `/seek`
-  answer). `index` is the
+  (`stoppedFor` only on a stream the page stopped for a seek, `seek-restatement`, released when the proxy
+  adopted the seek). `index` is the
   fragment taken as the stream's next (null when the page holds the rest); `source` is `page` when the page's loader
   named it (the open media request's index, else the `sn` of a `FRAG_LOADING`, `PARSING` or `PARSED` stream) and
   `held-test` when the forecast's own test did because the page named none; `state` and `sn` are the page's stream as
@@ -421,7 +424,7 @@ does not list or the forecast does not place (behind the near window); with deta
 the first `segment` the loader has passed that is still ahead of the position and that none of the page's ranges
 overlaps, with `pageSn` and `openIndex`. `competing-demand-size-unavailable` is said for an open `control`, `media`, `init`, `playlist` or `probe` request whose size
 cannot be had (of the control routes, `release`, `warm` and `progress` before the proxy's first progress answer to the viewer;
-`seek`, `net-report` and `fragment-far` are sized by the proxy), never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
+`fragment-far` is sized by the proxy), never for an `other` request, and names `closedCut` when the page cut its `closed` list. The line is
 written again when the page's cut, a `required` row's `index` or `source`, or the `overlap` changes; a change of the page's
 `other` requests alone does not rewrite it, a `control` request coming or going does.
 
@@ -474,7 +477,7 @@ says an error in it, which reaches no answer.
 
 `[frame-forecast] consumer=<id> <reference>` records the selected file's
 phase and availability transition for a frame action, with the action,
-attempt, request order, source, file, generation and missing reason. Repeated
+attempt, request order, source, file, seek id and missing reason. Repeated
 identical contributions and an older reply of the same attempt do not reopen
 the transition. The proxy's complete-frame point is always null; the line is
 not a playback verdict or the independent fragment-completion support.
@@ -701,17 +704,21 @@ Forwarded worker records retain their original incarnation and sequence.
 | stream | Exactly one `phase=begin` at sequence 1; exactly one `end` includes `highWater`, its inclusive last sequence. No record before first opt-in observation. |
 | input | Browser `page` (equal to producer incarnation), opaque `input`, `kind` (open, playlist, seek, switch), `originAt` on browser clock, begin/end and terminal outcome. |
 | action | Browser `page` (equal to producer incarnation), `action`, frame `revision`, original `originAt` in ms, begin/revise/end, terminal outcome for end (success, failed, cancelled, superseded, timeout, no-frame). A terminal outcome closes its revision. Only a strictly higher revision with `kind: retry` can reopen the same action and original origin after failed, timeout or no-frame. Every prior outcome remains part of the evidence; success, cancelled and superseded are final for the action. An old or duplicate terminal is invalid. Optional `endedAt` is actual end. If confirmation arrives later, `at` is the captured end and `observedAt` is the later emitter capture; both are on the same clock. |
-| identity | Owning producer `page`, `action`, optional revision, a typed reference to input, source, file, output, wait, attempt, overlay, overlaySequence, consumer, generation, request, transport, frameScope, parent or child. Either named fields or `relation` and `value` identify a relation; input and parent/child references must resolve. References are opaque strings or nonnegative safe integers. Text handles use only letters, digits, underscores and hyphens: address and filename separators are not admitted. |
+| identity | Owning producer `page`, `action`, optional revision, a typed reference to input, source, file, output, wait, attempt, overlay, overlaySequence, consumer, request, transport, frameScope, parent or child. Either named fields or `relation` and `value` identify a relation; input and parent/child references must resolve. References are opaque strings or nonnegative safe integers. Text handles use only letters, digits, underscores and hyphens: address and filename separators are not admitted. The identity of a request can also carry `seekId`, the id of the seek under which the page sent it, or null when it had none; it is no relation. |
 | job | Owning process `job`, `resource`, `process` (audit process code), `phase` (demand, queue, eligible, start (begin alias), suspend, resume, end, cache); end has a terminal outcome. Optional blocker, predecessor, jobOwner, competing are identities, not free-form descriptions. |
 | dependency | Observing producer `jobOwner` incarnation, `job`, `page`, `action`, phase attach/detach/satisfy, optional revision, relation (demand/predecessor/envelope) and child. The job owner emits edges; every attachment is resolved. It neither starts nor cancels a job. |
 | cache | Observing proxy or worker `page`, `action`, `resource`, `cache`; a retained source result creates no new job. |
 | quantity | Job owner `job` (must resolve), `unit` from the finite vocabulary (bytes, pieces, segments, frames, items, requests, seconds, ms, packets, operations, count, samples, files), total/done/remaining, `activeMs`, `sampleStart`/ `sampleEnd` on owner's clock; `provenance` measured/derived/projected. Unavailable uses reason, inapplicable uses no invented values. |
-| clock | `page`, `action`, `revision`, `generation`, `request`, `epoch`, `owner`; receivedAt, captureStart, captureEnd, preparedAt are monotonic ms on capture owner; sentAt and receiptAt are monotonic ms on requesting owner. These determine ageMinMs and ageMaxMs. Request joins match all five scope keys. Age minimum/maximum in ms are same-clock interval arithmetic, or both are absent with an explicit reason. |
+| clock | `page`, `action`, `revision`, `seekId` (opaque text or null), `request`, `epoch`, `owner`; receivedAt, captureStart, captureEnd, preparedAt are monotonic ms on capture owner; sentAt and receiptAt are monotonic ms on requesting owner. These determine ageMinMs and ageMaxMs. Request joins match all five scope keys; an identity without `seekId` counts as null. Age minimum/maximum in ms are same-clock interval arithmetic, or both are absent with an explicit reason. |
 | loss/discontinuity | Producer names a bounded reason and optional count or affected owner. Missing begin, end or intermediate sequence and conflicting duplicate observations make replay incomplete. |
 
 The browser's `x-ttv-actual-context` header carries exactly page, action,
-revision, consumer, generation and request. The proxy checks consumer ownership
-at the existing viewer boundary and transports only verified claims. No raw
+revision, consumer, seekId and request; `seekId` is the id of the seek present in
+the page when the request is made, or null. The proxy checks consumer ownership
+at the existing viewer boundary and transports only verified claims. A request
+whose `seekId` differs from the viewer's adopted seek keeps its identity record
+and is no demand of a job; when a seek is adopted, a demand that names another
+seek is detached and the job goes on. No raw
 media URLs, names, arbitrary error strings or query values are fields of a
 version 2 record. A source or encoder resource is represented by an opaque
 handle. The worker receives validated context across its RPC boundary and

@@ -22,6 +22,8 @@ import { noteStepOnScreen } from "../../services/viewer/choices.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { outputOn } from "./helpers/output.js";
 import { OUTPUT_KEY, SESSION_ID, pollForecast } from "./support/viewer-forecast.js";
+import { captureOf, linkSampleOf, reportOf } from "./helpers/viewer-reports.js";
+import { SEEK_A, withSeek } from "./helpers/viewer-seeks.js";
 
 /** The picture: the output the page addresses, `SESSION_ID` of the scene. */
 const PICTURE_ID = SESSION_ID;
@@ -71,29 +73,18 @@ function movedOutput(manager, picture, move) {
 }
 
 /**
- * A newer report of the page, its capture and its requests under `address`: the buffer ahead, the append
- * session and the open request for fragment 0 all name that address; `under` is the path below it (`v/<height>/`).
+ * A report of the page under `address`: the buffer ahead and the open request for fragment 0 both name that
+ * address; `under` is the path below it (`v/<height>/`). `more` are fields beside those.
  */
-function pageReport(address, under = "") {
-  const at = performance.timeOrigin + performance.now();
-  const epoch = String(performance.timeOrigin + 1);
+function reportUnder(viewer, address, under = "", more = {}) {
+  const capture = captureOf();
   const fragment = `/transcode/${address}/${under}segment-00000.mp4`;
-  return { linkMbps: 1_000_000, linkSampleMbps: 1_000_000, linkSampleAt: at,
-    linkSampleAgeMs: 0, linkSampleStartedAtBrowser: at, linkSampleCompletedAtBrowser: at,
-    linkSampleActionId: address, linkSampleGeneration: 0, linkSampleClockEpoch: performance.timeOrigin,
-    linkSampleRevision: 2, captureClockEpoch: performance.timeOrigin, captureEpoch: epoch,
-    captureEpochStartedAtBrowser: performance.timeOrigin + 1, captureRevision: 1,
-    captureStartedAtBrowser: at, captureCompletedAtBrowser: at, generation: 0,
-    appendSessionId: address, positionSeconds: 0, bufferedAheadSec: BUFFERED_SECONDS, bufferLimitSeconds: 30,
-    waiting: true, playing: false, appendEpoch: epoch,
-    requestDemand: { available: true, epoch, snapshotAt: at, forwardLimitSeconds: 30,
+  viewer.linkSample(linkSampleOf(1_000_000));
+  viewer.report({ ...reportOf(SEEK_A, 0), ...capture, sessionId: address, bufferedAheadSec: BUFFERED_SECONDS, bufferLimitSeconds: 30,
+    requestDemand: { available: true, snapshotAt: capture.captureCompletedAtBrowser, forwardLimitSeconds: 30,
       streams: { video: { state: "FRAG_LOADING", sn: 0, releasedAgeMs: 1000 }, audio: null },
       open: [{ id: `GET ${fragment} #1`, path: fragment, method: "GET", link: "media", attempt: 1,
-        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0 } } };
-}
-
-function reportUnder(viewer, address, under = "") {
-  viewer.report(pageReport(address, under));
+        releasedAgeMs: 1000, receivedBytes: 0 }], closed: [], cut: { open: 0, closed: 0 } }, ...more });
 }
 
 /** One append of a track's media, as the page measures it; the init and the other track made none. */
@@ -103,17 +94,12 @@ function serviceOf(sample) {
     audio: { init: none, media: none } };
 }
 
-/**
- * The page's append and fragment samples, measured under `appendSessionId`, sent with the capture the page
- * already reported (the same epoch and revision): the proxy keeps that capture and takes the samples.
- */
-function reportAppends(viewer, address, appendSessionId) {
+/** The page's append and fragment samples, as a report carries them. */
+function services() {
   const sample = { bytes: 1000, elapsedMs: 4, ageMs: 100, fragmentId: "main:0:1:0:0", fragmentSequence: 0,
     partIndex: null, fragmentStartSeconds: 0 };
-  viewer.report({ ...pageReport(address), appendSessionId, appendEpoch: "appends-1",
-    appendEpochStartedAt: performance.timeOrigin + 1, appendSnapshotAt: performance.timeOrigin + 2,
-    appendService: serviceOf(sample),
-    fragmentService: serviceOf({ ...sample, parseElapsedMs: 2, bufferingElapsedMs: 1, bufferingAgeMs: 100 }) });
+  return { appendEpoch: "appends-1", appendSnapshotAt: performance.timeOrigin + performance.now(), appendService: serviceOf(sample),
+    fragmentService: serviceOf({ ...sample, parseElapsedMs: 2, bufferingElapsedMs: 1, bufferingAgeMs: 100 }) };
 }
 
 /**
@@ -121,7 +107,7 @@ function reportAppends(viewer, address, appendSessionId) {
  *
  * @returns {Promise<{ forecast: object, lines: string[] }>}
  */
-async function forecastAfter(t, { move = null, address = PICTURE_ID, appendsUnder = null, marks = [] } = {}) {
+async function forecastAfter(t, { move = null, address = PICTURE_ID, more = {}, marks = [] } = {}) {
   const lines = [];
   const forecast = await pollForecast(t, { segments: SEGMENTS, lines, scope: [move ? move.key : OUTPUT_KEY],
     beforePolls: async ({ manager, session }) => {
@@ -129,8 +115,8 @@ async function forecastAfter(t, { move = null, address = PICTURE_ID, appendsUnde
         const moved = movedOutput(manager, session, move);
         noteStepOnScreen(manager.viewers, session, "viewer", moved.id);
       }
-      reportUnder(manager.viewers.get("viewer"), address, move?.under);
-      if (appendsUnder !== null) reportAppends(manager.viewers.get("viewer"), address, appendsUnder);
+      withSeek(manager.viewers.get("viewer"), SEEK_A);
+      reportUnder(manager.viewers.get("viewer"), address, move?.under, more);
       // The marks of each run: the forecast's input as the run kept it, the page's whole append report included.
       const finish = manager.viewerPlaybackState.finishForecast.bind(manager.viewerPlaybackState);
       manager.viewerPlaybackState.finishForecast = (viewer, output, run, result) => {
@@ -216,7 +202,7 @@ test("the readiness lines of a viewer on the picture itself name no address", as
 
 test("AC-18: a moved viewer's append and fragment samples measured under the picture's address are read", async (t) => {
   const marks = [];
-  const { lines } = await forecastAfter(t, { move: MOVES["a preset step up"], appendsUnder: PICTURE_ID, marks });
+  const { lines } = await forecastAfter(t, { move: MOVES["a preset step up"], more: services(), marks });
 
   const [picture] = readinessTracksOf(lines, MOVED_ID);
   assert.notEqual(picture.appendService, null, "the page's append samples are the track's");
@@ -226,7 +212,7 @@ test("AC-18: a moved viewer's append and fragment samples measured under the pic
 
 test("AC-18: a moved viewer's append and fragment samples measured under the output's own id are not read", async (t) => {
   const marks = [];
-  const { lines } = await forecastAfter(t, { move: MOVES["a preset step up"], appendsUnder: MOVED_ID, marks });
+  const { lines } = await forecastAfter(t, { move: MOVES["a preset step up"], address: MOVED_ID, more: services(), marks });
 
   const [picture] = readinessTracksOf(lines, MOVED_ID);
   assert.equal(picture.appendService, null, "samples under an address the page did not ask by are not the track's");

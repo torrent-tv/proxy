@@ -196,7 +196,7 @@ for (const id of SEGMENT_FORMAT_IDS) {
     const name = format.segmentFileName(NAMES - 1);
     assert.equal(format.isSegmentFileName(name), true);
     assert.equal(format.segmentIndexFromName(name), NAMES - 1);
-    assert.deepEqual(demandOfPath(`/transcode/one/${name}`), { kind: "media", trackIndex: null, index: NAMES - 1, generation: null });
+    assert.deepEqual(demandOfPath(`/transcode/one/${name}`), { kind: "media", trackIndex: null, index: NAMES - 1 });
   });
 
   test(`a number past the last ${id} segment name has no name`, () => {

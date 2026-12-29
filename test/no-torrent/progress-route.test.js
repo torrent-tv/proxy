@@ -3,12 +3,13 @@ import test from "node:test";
 
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 
 test("progress response carries same-request proxy timing around its readiness snapshot", async () => {
   const reply = fastifyReply();
   await handleApiTranscodeSessionsProgressGet({
     params: { sessionId: "session-one" },
-    query: { consumer: "viewer-one", generation: "4" }
+    query: { consumer: "viewer-one" }
   }, reply, {
     viewerRequests: {
       async getSessionProgress() {
@@ -22,7 +23,7 @@ test("progress response carries same-request proxy timing around its readiness s
   const timing = reply.body.snapshotTransport;
   assert.equal(timing.clockEpoch, performance.timeOrigin);
   assert.equal(timing.snapshotClockEpoch, performance.timeOrigin);
-  assert.equal(timing.generation, 4);
+  assert.equal(Object.hasOwn(timing, "generation"), false);
   assert.ok(Number.isFinite(timing.requestReceivedAtProxyMs));
   assert.ok(Number.isFinite(timing.snapshotAtProxyMs));
   assert.ok(Number.isFinite(timing.responsePreparedAtProxyMs));
@@ -30,19 +31,19 @@ test("progress response carries same-request proxy timing around its readiness s
   assert.ok(timing.snapshotAtProxyMs <= timing.responsePreparedAtProxyMs);
 });
 
-test("a progress action replaced by a seek is answered as superseded", async () => {
+test("a progress request carries no seek: the answer goes out with the id of the seek it was calculated for", async () => {
   const reply = fastifyReply();
-  let generation;
+  let asked;
   await handleApiTranscodeSessionsProgressGet({ params: { sessionId: "session-one" },
-    query: { consumer: "viewer-one", generation: "4" } }, reply, {
-    viewerRequests: { async getSessionProgress(_sessionId, _consumerId, statedGeneration) {
-      generation = statedGeneration;
-      return { superseded: true };
+    query: { consumer: "viewer-one" } }, reply, {
+    viewerRequests: { async getSessionProgress(...args) {
+      asked = args;
+      return { seekId: SEEK_A };
     }, noteProgressAnswer() {} }
   });
-  assert.equal(generation, 4);
-  assert.equal(reply.status, 409);
-  assert.deepEqual(reply.body, { error: "Viewer action was superseded." });
+  assert.deepEqual(asked, ["session-one", "viewer-one", { consumer: "viewer-one" }]);
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.seekId, SEEK_A);
 });
 
 /** A host that answers a progress request with `answer`, and records the size the route notes of what it wrote. */
@@ -60,7 +61,7 @@ test("a progress answer notes the byte length of the body written, for the consu
     const { noted, viewerRequests } = hostAnswering(progress);
     const reply = fastifyReply();
     await handleApiTranscodeSessionsProgressGet({ params: { sessionId: "session-one" },
-      query: { consumer: "viewer-one", generation: "4" } }, reply, { viewerRequests });
+      query: { consumer: "viewer-one" } }, reply, { viewerRequests });
     assert.equal(reply.status, 200);
     assert.ok(reply.bytes > reply.text.length, "the body holds characters of more than one byte");
     assert.deepEqual(noted, [{ consumerId: "viewer-one", bytes: reply.bytes }]);
@@ -75,14 +76,13 @@ test("a progress answer is still JSON for the page, with its snapshot transport,
     assert.match(reply.headers["content-type"], /^application\/json/);
     assert.equal(reply.body.sessionId, "session-one");
     assert.deepEqual(reply.body.playbackReadiness, { ready: true });
-    assert.equal(reply.body.snapshotTransport.generation, null);
+    assert.equal(Object.hasOwn(reply.body.snapshotTransport, "generation"), false);
   });
 
-test("an answer that is an error notes no size: no session id, no session, a superseded action, no capacity", async () => {
+test("an answer that is an error notes no size: no session id, no session, no capacity", async () => {
   const cases = [
     ["400 no session id", {}, { consumer: "viewer-one" }, { ok: true }, 400],
     ["404 no session", { sessionId: "session-one" }, { consumer: "viewer-one" }, null, 404],
-    ["409 superseded", { sessionId: "session-one" }, { consumer: "viewer-one", generation: "4" }, { superseded: true }, 409],
     ["409 no capacity", { sessionId: "session-one" }, { consumer: "viewer-one" }, { noCapacity: { reason: "no room" } }, 409]
   ];
   for (const [label, params, query, answer, status] of cases) {

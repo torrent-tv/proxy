@@ -3639,15 +3639,6 @@ test("an open request that is not for media does not keep a full page from being
   assert.deepEqual(waitOf(predictPlaybackReadiness(input)), bounded(0, 0, 372));
 });
 
-test("a media request still open from before a seek is waited for as what the page asked for", () => {
-  // Piece 99 asked for in the viewing before this one: 4,000,000 bytes, 8 s on the link.
-  const input = pageScene();
-  input.requestDemand.capture = { ...CAPTURE, generation: 1 };
-  input.requestDemand.report.open = [request("/transcode/session-video/segment-00099.mp4?generation=0")];
-
-  assert.deepEqual(waitOf(predictPlaybackReadiness(input)), bounded(8, 8, 372));
-});
-
 test("a delay as long as the time until the page is full is not said as bounded", () => {
   // 30 pieces are in the page at 240 s, and the 116 s of film after the limit take 232 s more, 232 s before the
   // film needs its end: 240 s of delay.

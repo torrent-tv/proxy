@@ -25,7 +25,7 @@ test("a start whose consumer id holds a line break writes one timing line, with 
   const reply = fastifyReply();
   reply.raw = new EventEmitter();
   await handleApiTranscodeSessionsPost(
-    { body: { sourceKey: "source-1", fileIndex: 0, consumerId: forged, generation: 0 }, headers: {} }, reply, {
+    { body: { sourceKey: "source-1", fileIndex: 0, consumerId: forged }, headers: {} }, reply, {
       viewerRequests: { createOrGetSession: async () => ({ id: "aaaaaaaabbbbcccc" }) },
       renditions: { buildMasterPlaylist: () => null, declaredTracks: () => [], soundtrackOf: () => null },
       quality: { offeredHeights: () => [] }, lookaheadSeconds: 4
@@ -48,7 +48,7 @@ test("a start whose request id holds a line break writes one timing line, with t
   const reply = fastifyReply();
   reply.raw = new EventEmitter();
   await handleApiTranscodeSessionsPost(
-    { body: { sourceKey: "source-1", fileIndex: 0, consumerId: "viewer-one", generation: 0 },
+    { body: { sourceKey: "source-1", fileIndex: 0, consumerId: "viewer-one" },
       headers: { "x-ttv-forwarded-request-id": forged } }, reply, {
       viewerRequests: { createOrGetSession: async () => ({ id: "aaaaaaaabbbbcccc" }) },
       renditions: { buildMasterPlaylist: () => null, declaredTracks: () => [], soundtrackOf: () => null },

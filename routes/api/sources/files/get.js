@@ -36,8 +36,6 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   }
 
   const consumerId = typeof req.query?.consumerId === "string" ? req.query.consumerId.trim() : "";
-  const generationRaw = typeof req.query?.generation === "string" ? req.query.generation : "";
-  const generation = generationRaw !== "" && /^\d+$/.test(generationRaw) ? Number(generationRaw) : null;
   const viewerToken = viewerRequests?.viewerTokenOf?.(consumerId) ?? null;
   const frameScope = viewerRequests?.frameScopeOf?.(consumerId, req.query);
 
@@ -94,16 +92,11 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   if (consumerId && scopeCurrent && (!viewerToken || viewerRequests?.viewerTokenOf?.(consumerId) === viewerToken)) {
     viewers?.visibleFiles(consumerId, sourceKey, items.map(item => item.fileIndex));
   }
-  const linkMbps = Number(req.query?.linkMbps);
-  const linkSampleAgeMs = Number(req.query?.linkSampleAgeMs);
-  const earlyLink = Number.isFinite(linkMbps) && linkMbps > 0
-    ? { linkMbps, linkSampleAgeMs: Number.isFinite(linkSampleAgeMs) && linkSampleAgeMs >= 0 ? linkSampleAgeMs : null }
-    : {};
   const files = sourceFiles.map(file => {
-    if (!consumerId || !Number.isSafeInteger(generation) || file.kind !== "video" || file.excludedReason) return file;
-    if (scopeCurrent) viewerRequests?.noteWaitFileSnapshot?.({ consumerId, generation, sourceKey,
+    if (!consumerId || file.kind !== "video" || file.excludedReason) return file;
+    if (scopeCurrent) viewerRequests?.noteWaitFileSnapshot?.({ consumerId, sourceKey,
       fileIndex: file.fileIndex, fileName: file.relativePath ?? file.name, fileLength: file.length,
-      ...earlyLink, ...(viewerToken ? { viewerToken } : {}) });
+      ...(viewerToken ? { viewerToken } : {}) });
     const frameForecast = viewerRequests?.frameForecastFor?.(frameScope, { sourceKey, fileIndex: file.fileIndex,
       phase: "file", reason: "source-readiness-unavailable" });
     return frameForecast ? { ...file, frameForecast } : file;

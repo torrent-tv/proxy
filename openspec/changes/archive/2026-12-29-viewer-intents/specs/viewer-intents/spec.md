@@ -1,0 +1,287 @@
+# viewer-intents Specification delta
+
+What a viewer wants and where they are reaches the proxy as facts of `viewer.sync`, which the page alone writes. Forms, order of steps and
+names: `openspec/changes/viewer-intents/design.md`.
+
+## ADDED Requirements
+
+### Requirement: The first event of a connection names its viewer
+
+The `source` of the first valid event on a peer connection, `/viewers/<id>`, SHALL name the viewer present on it. The proxy SHALL accept
+no message `{ "type": "viewer" }`. When the last connection that carries a viewer closes, the viewer SHALL be let go of as before.
+
+#### Scenario: A report of the link names the viewer (AC 3.2)
+- **WHEN** the first event of a new connection is a `link.report` of `/viewers/a`
+- **THEN** viewer `a` is present, and is told the advice of the pictures they are on
+
+#### Scenario: One of two connections closes (AC 3.2)
+- **GIVEN** viewer `a` on a media and a control connection
+- **WHEN** the control connection closes
+- **THEN** the viewer stays, with their outputs, their replica and the proxy's store for them
+
+### Requirement: The proxy keeps one replica and one store for each viewer
+
+For each viewer the proxy SHALL keep one replica of their newest `viewer.sync` store and one `viewing.sync` store whose fact `viewing` is that
+store's id. A `viewer.sync` store with another id SHALL get a new `viewing.sync` store. Both SHALL end when the viewer is let go of. Every event of one
+channel SHALL be given to them with the same connection object, and only after `read` returned it. The first of them SHALL attach that connection to both.
+
+#### Scenario: The first event of a connection is a store's (AC 3.2)
+- **WHEN** the first event on a new connection is a `viewer.sync` message with a file and a seek
+- **THEN** it is read, the synchronization completes, and the seek is answered on that connection
+
+#### Scenario: Another file (AC 3.2)
+- **WHEN** the page starts a second `viewer.sync` store
+- **THEN** the proxy writes a new `viewing.sync` store that names it, and no `seekAnswer` of the first is in it
+
+#### Scenario: The viewer leaves and returns (AC 3.2)
+- **GIVEN** a viewer whose seek was adopted and whose last connection closed
+- **WHEN** the page connects again with the same store and the same seek
+- **THEN** that seek is adopted once more, the viewer is placed by the last report, and `seekAnswer` has the seek's id
+
+#### Scenario: One viewer's messages change nothing of another's (AC 3.2)
+- **GIVEN** two viewers of one output
+- **WHEN** one of them seeks, reports, chooses a subtitle and cancels a request
+- **THEN** place, phase, choice, entries of `Assignments`, replica and store of the other are as they were
+
+### Requirement: The last seek is adopted once and answered
+
+When a replica brings a `seek` whose id is not the last one acted on, together with `file`, the proxy SHALL adopt it at once, whether the viewer has
+outputs or none, and SHALL then write `seekAnswer` with that id and `adopted: true`. The file's source need not be registered. An
+exception SHALL give `adopted: false` with the reason `failed`, and that id SHALL not be tried again. Ids SHALL be compared
+for equality only. Each adoption SHALL write one line `[viewing] seek adopted id= position= from= viewer= outputs= ms=`, and
+each failure one `[viewing] seek failed id= reason= viewer= error=`.
+
+#### Scenario: The file was just opened (AC 3.2)
+- **GIVEN** a viewer without an output
+- **WHEN** the first `viewer.sync` brings a file and a seek
+- **THEN** the viewer has that file and that place, and `seekAnswer` has the seek's id with `adopted: true`
+
+#### Scenario: A session is being allocated (AC 3.2)
+- **GIVEN** a session start whose allocation has not ended
+- **WHEN** a seek to 900 s arrives
+- **THEN** it is answered at once, and the allocated output is claimed for the viewer at 900 s
+
+#### Scenario: Playing (AC 3.2)
+- **GIVEN** a viewer on a picture, a step and a soundtrack
+- **WHEN** a seek arrives
+- **THEN** they are moved once, the plan runs, and `seekAnswer` has the id
+
+#### Scenario: The output was lost (AC 3.2)
+- **GIVEN** a viewer whose session has ended
+- **WHEN** a seek arrives
+- **THEN** it is adopted and answered as without an output
+
+#### Scenario: Made while the page was disconnected (AC 3.2)
+- **GIVEN** three seeks written while no connection was open
+- **WHEN** the page connects
+- **THEN** one adoption follows, of the last one
+
+#### Scenario: A new process (AC 3.2)
+- **GIVEN** a proxy process that never held the viewer
+- **WHEN** the page connects with a seek to 600 s and a report at 2 700 s that names it
+- **THEN** the viewer is placed at 2 700 s, and the line says `from=report`
+
+#### Scenario: The source is registered after the adoption (AC 3.2)
+- **GIVEN** a new process, a viewer placed in file 2 of a source it does not have, and another viewer on a registered source
+- **WHEN** the preparation runs, and the page then registers the source
+- **THEN** the other viewer's files are prepared all the time, and file 2 is prepared after the registration
+
+#### Scenario: The adoption throws (AC 3.2)
+- **WHEN** placing the viewer throws
+- **THEN** `seekAnswer` is `{ id, adopted: false, reason: "failed" }`, one `seek failed` line is written, the process goes on, and the next
+  seek is adopted
+
+#### Scenario: The effect of another fact throws (AC 3.2)
+- **WHEN** a change brings a seek, a picture, a report of that seek and a subtitle choice, and the effect of one of the last three throws
+- **THEN** the other two have their effects, `seekAnswer` has the id with `adopted: true`, one line `[viewing] fact failed fact= viewer= error=` names the fact, and that
+  fact is not acted on again until it changes; the picture is, with the next report that is acted on
+
+#### Scenario: Two seeks in a row (AC 3.2)
+- **WHEN** a second seek arrives after the first was answered
+- **THEN** `seekAnswer` has the second id
+
+### Requirement: Seek and report place the viewer together
+
+The proxy SHALL read `seek` and `report` of one change together and place the viewer so:
+
+| The change brings | The viewer stands at |
+|---|---|
+| a seek, and a report that names it | the report's position |
+| a seek, and a report that names another one | the seek's position; position and buffer of the report are not used |
+| a seek and no report | the seek's position |
+| a report that names the adopted seek | the report's position |
+| a report that names another than the adopted one | where they stood |
+
+#### Scenario: A seek during playback (AC 3.2)
+- **GIVEN** a viewer at 100 s whose last report names the first seek
+- **WHEN** a second seek to 900 s arrives, the report still naming the first
+- **THEN** they stand at 900 s, and nothing is taken from the report's buffer
+
+#### Scenario: A report of the adopted seek (AC 3.2)
+- **WHEN** a report that names the adopted seek says 905 s
+- **THEN** the viewer stands at 905 s
+
+#### Scenario: A report of a refused seek (AC 3.2)
+- **GIVEN** a seek that was answered `adopted: false`
+- **WHEN** a report names it
+- **THEN** the viewer stands where they stood
+
+### Requirement: A session start places the viewer where their record says
+
+`POST /api/transcode-sessions` SHALL carry no position and no number of a viewing. The proxy SHALL place the viewer where their record says when it takes the output
+for them. Nothing the request says SHALL change the viewer's report or link reading; the output SHALL be judged by the viewer's last link sample. A start for a viewer who has no adopted seek in that file SHALL be answered 409 with `code` `REQUEST_OBSOLETE`, before an output is
+opened. `POST /api/playback-plan` SHALL change neither file, place nor phase of a viewer. A start that puts the viewer on the
+output SHALL log `viewer <id> placed on <output id> at <s>s`.
+
+#### Scenario: A start after a seek (AC 3.2)
+- **GIVEN** a viewer whose adopted seek is at 300 s
+- **WHEN** a session is started
+- **THEN** the output is opened for 300 s, the viewer stands there, and the line says so
+
+#### Scenario: A start after the report of a new process (AC 3.2)
+- **GIVEN** a new process whose first change brought a seek and a report of it with 12.5 s buffered
+- **WHEN** a session is started
+- **THEN** the viewer still has 12.5 s buffered, with the capture of that report
+
+#### Scenario: A start without a seek (AC 3.2)
+- **WHEN** a session is started for a viewer who has no adopted seek
+- **THEN** the answer is 409 and no output is opened
+
+### Requirement: An entry of `Assignments` lives with its requests
+
+An entry SHALL hold the output that answered an address and the ids of the requests it answered. Adopting a seek SHALL remove every entry
+of the viewer, and SHALL keep the output chosen for each height and the hold of every response being sent. Both SHALL end as before, at the latest when the viewer is let go of. An `http.cancel` SHALL remove its request from the entry, also when the answer has been sent completely, and the
+entry with its last request. A request that is no longer open SHALL make no entry. An entry SHALL keep at most 64 ids, as many as a report may list open requests (`contract/asyncapi.json`, `requestDemand.open`). With one more
+it SHALL keep none and stand until the next adopted seek, as the entry of a request without an id does, and the log SHALL say so once for each entry: `[assignment] stands until the next seek viewer=<id> address=<address> requests=64`, the texts escaped.
+
+#### Scenario: A late request of the left viewing (AC 3.2)
+- **GIVEN** a seek to 900 s adopted, and a request for the old place that arrives after it and is answered
+- **WHEN** its cancellation arrives after the whole answer was sent
+- **THEN** no entry of it is left, and the next segment prepared is the one after the new position
+
+#### Scenario: A seek keeps the chosen output (AC 3.2)
+- **GIVEN** a viewer with output `a` chosen for 720 and a segment of output `b` being sent
+- **WHEN** a seek is adopted
+- **THEN** no address is given any more, `a` and `b` are both still held, `b` until its response ends, and the next request for 720 goes to `a`
+
+#### Scenario: Cancelled while its output is being resolved (AC 3.2)
+- **WHEN** the cancellation arrives before the output is known
+- **THEN** no entry is made
+
+#### Scenario: A body refused for want of memory (AC 3.2)
+- **GIVEN** a request of a data channel whose body the proxy has no room for
+- **WHEN** it is refused, once with the body whole and once while it is arriving
+- **THEN** it is no longer open, and no entry is made for it
+
+#### Scenario: Two requests for one address (AC 3.2)
+- **GIVEN** an address answered twice
+- **WHEN** one of the two is cancelled
+- **THEN** the entry stays, and a third request is answered by the same output
+
+#### Scenario: One address asked for without end (AC 3.2)
+- **GIVEN** an address answered 64 times without a cancellation
+- **WHEN** it is answered again, and then each of the 65 requests is cancelled
+- **THEN** one line says that the entry stands until the next seek, the entry stays after the cancellations with no id kept, and the next adopted seek removes it
+
+### Requirement: A held request of a left viewing ends by its cancellation
+
+A seek SHALL NOT wake, refuse or end a held request. A held request SHALL end by its file, by an answer of its output, or when its requester is gone.
+No request SHALL be refused for the seek it was made under. A request for a segment that is in nobody's zone of the map SHALL be answered 409 `request-obsolete`, as before.
+
+#### Scenario: A seek with a request held (AC 3.2)
+- **GIVEN** a request held for a segment at 100 s
+- **WHEN** a seek to 900 s is adopted, and then the request is cancelled
+- **THEN** it is held until the cancellation and ends with it, and nothing is answered
+
+#### Scenario: Another viewer waits for the same segment (AC 3.2)
+- **GIVEN** two viewers held for one segment
+- **WHEN** one of them seeks and cancels
+- **THEN** the other's request is still held, and gets the file
+
+### Requirement: The report is read from the viewer's store
+
+A report SHALL be acted on when it names the adopted seek, once when it changes, or when that seek is adopted if it came before. It SHALL do what the route `net-report` did when it names a session, and what `sources/viewer` did
+when it names none. A later report SHALL replace the earlier one whole. The routes `net-report`, `sources/viewer`, `seek` and POST `subtitles`
+SHALL NOT exist.
+
+#### Scenario: A report with a session (AC 3.2)
+- **WHEN** a report names a session, a place and `playing`
+- **THEN** the viewer's place, phase, buffer and demand are those of the report, and the plan runs under the same conditions as before
+
+#### Scenario: A report without a session (AC 3.2)
+- **WHEN** a file is played without an output and a report arrives
+- **THEN** the viewer's place and phase in the source are those of the report
+
+#### Scenario: Pause before the first report (AC 3.2)
+- **WHEN** a file is opened with `paused: true` and no report
+- **THEN** the viewer counts as paused, not as waiting
+
+### Requirement: Picture and subtitle choice are read from the viewer's store
+
+`picture` SHALL set the step on screen, the way it was chosen and the visible size: when it changes, and again with every report that is acted on, before that report is read. So
+a step stated before the viewer has an output, or before that step is opened, SHALL be the step on screen from the first report after both are there. A session start SHALL use the visible size
+of its request for the opening, and SHALL write it into the viewer's record only when the record has none. `subtitles` SHALL
+set or clear the chosen subtitle. A choice that names a track which the file's track table, once read, does not have or has as no text, or a file that is not
+beside the video, SHALL be kept as stated and count as refused: playback SHALL NOT wait for it. `subtitles` of a progress answer SHALL name a chosen track of the played file, with `ready: true` when it is refused, and SHALL be null for a
+subtitle file and for a track of another file.
+
+#### Scenario: The step is stated before its output exists (AC 3.2)
+- **GIVEN** a new process, whose first change brings file, seek, report and `picture` with the height 540
+- **WHEN** the output and its step 540 are opened for the viewer, and then a report comes with the same `picture`
+- **THEN** the step on screen is 540, the base picture no longer counts as watched, and the report is judged on the step
+
+#### Scenario: The visible size changes during a session start (AC 3.2)
+- **GIVEN** a session start that says 960 by 540, and a `picture` of 1920 by 1080 that comes while it allocates
+- **WHEN** the start ends
+- **THEN** the viewer's visible size is 1920 by 1080
+
+#### Scenario: A choice before the source is registered (AC 3.2)
+- **GIVEN** a new process whose first change brings a seek and the choice of track 3
+- **WHEN** a progress answer is made before the track table is read, and one after it
+- **THEN** the first names track 3 with `ready: false`, the second names track 3 with what is known of it
+
+#### Scenario: A track that is no text (AC 3.2)
+- **WHEN** the chosen track turns out to be a picture track
+- **THEN** the progress answer names it with `ready: true`, and playback does not wait for it
+
+#### Scenario: A subtitle file (AC 3.2)
+- **WHEN** the choice is a subtitle file, beside the video or not, and the track table is read
+- **THEN** the progress answer has `subtitles: null`, and playback does not wait for it
+
+#### Scenario: Subtitles off (AC 3.2)
+- **WHEN** `subtitles` becomes `{ off: true }`
+- **THEN** the next answer has `subtitles: null`
+
+### Requirement: Each link sample arrives once
+
+The proxy SHALL take the viewer's link readings only from `link.sample`: no request and no report states one. Every valid one SHALL replace the viewer's reading, also when it says the same. A progress request SHALL add the reading the viewer
+then has to the trend, each reading at most once. A sample SHALL NOT make a viewer present, and SHALL plan nothing by itself.
+
+#### Scenario: A sample before a session (AC 3.2)
+- **WHEN** a `link.sample` of a viewer without an output arrives
+- **THEN** the session they start next is judged by it
+
+#### Scenario: The files of a source are read (AC 3.2)
+- **GIVEN** a viewer whose last sample has a median of 18.5 Mbit/s
+- **WHEN** GET `files` or `stats` comes, with or without `linkMbps` in its query
+- **THEN** the snapshot of the file has 18.5 Mbit/s and the age of that sample
+
+### Requirement: A progress answer names the seek it was calculated for
+
+A progress request SHALL carry no number of a viewing. Its answer SHALL have `seekId`: the id of the adopted seek of the viewer when the request came, or null. A seek
+adopted during the calculation SHALL change neither that id nor the status.
+
+#### Scenario: A seek during the calculation (AC 3.2)
+- **GIVEN** a progress request under seek `a` whose forecast is running
+- **WHEN** seek `b` is adopted
+- **THEN** the answer is 200 with `seekId` `a`, and the next request is calculated for `b`
+
+### Requirement: Snapshots taken before a seek belong to the file
+
+A `files` or `stats` answer for a viewer who has no adopted seek SHALL keep its snapshot by viewer, source and file. The first adoption for that
+file SHALL take it into the wait `<source>:<file>:<seek id>`; snapshots of other files SHALL be dropped.
+
+#### Scenario: Files read, then a file chosen (AC 3.2)
+- **GIVEN** a viewer who read the files of a source
+- **WHEN** their first seek in file 2 is adopted
+- **THEN** the wait of that seek has the snapshot

@@ -27,6 +27,7 @@
  * happened.
  */
 
+import { recordViewerReport } from "./report-intake.js";
 import { Viewer } from "./Viewer.js";
 
 export class Viewers {
@@ -89,13 +90,25 @@ export class Viewers {
     return viewer;
   }
 
+  /**
+   * The source this viewer named is registered now. Told every time, also of
+   * the source the viewer is on already: a seek may have put them on it before
+   * the registry had it, and what is prepared for them can only begin now.
+   */
+  sourceRegistered(consumerId, sourceKey, now = Date.now()) {
+    const before = this.get(consumerId)?.source;
+    const viewer = this.selectsSource(consumerId, sourceKey, now);
+    // Another source has been told by `selectsSource`.
+    if (viewer.source === before) this.#onChange();
+    return viewer;
+  }
+
   selectsFile(consumerId, sourceKey, fileIndex, now = Date.now(), selection = {}) {
     if (!Number.isSafeInteger(fileIndex) || fileIndex < 0) throw new TypeError("A selected file needs its source index.");
     const viewer = this.selectsSource(consumerId, sourceKey, now);
     const changed = viewer.source.selectedFileIndex !== fileIndex;
     if (changed) {
       viewer.source.selectedFileIndex = fileIndex;
-      viewer.source.generation = 0;
       viewer.subtitle = null;
     }
     if (changed || Number.isFinite(selection.positionSeconds)) viewer.moveTo(selection.positionSeconds ?? 0, now);
@@ -123,19 +136,32 @@ export class Viewers {
     return viewer;
   }
 
-  /** Accept a source report only while its original selection is still present. */
-  reportSource(consumerId, sourceKey, fileIndex, report, now = Date.now()) {
+  /**
+   * Take the report of a viewer who plays an output (`report-intake.js`).
+   *
+   * @param {Omit<Parameters<typeof recordViewerReport>[0], "viewers">} statement
+   * @returns {boolean} False when the session or its viewer has gone.
+   */
+  reportOutput(statement) {
+    return recordViewerReport({ ...statement, viewers: this });
+  }
+
+  /**
+   * Take the report of a viewer who plays the file without an output, while it is still their selected one.
+   *
+   * @param {string} consumerId
+   * @param {string} sourceKey
+   * @param {number} fileIndex
+   * @param {object} report
+   * @param {number} [now]
+   * @param {number | null} [receivedAt] - When it arrived; null when that says nothing of its age.
+   * @returns {boolean} Whether it was taken.
+   */
+  reportSource(consumerId, sourceKey, fileIndex, report, now = Date.now(), receivedAt = now) {
     const viewer = this.get(consumerId);
     if (!viewer || viewer.gone || viewer.outputs.size !== 0 ||
         viewer.source?.sourceKey !== sourceKey || viewer.source.selectedFileIndex !== fileIndex) return false;
-    if (report.generation !== undefined) {
-      if (!Number.isSafeInteger(report.generation) || report.generation < (viewer.source.generation ?? 0)) return false;
-      viewer.source.generation = report.generation;
-    }
-    if (report.seek === true && Number.isFinite(report.positionSeconds) && report.positionSeconds >= 0) {
-      viewer.moveTo(report.positionSeconds, now);
-    }
-    viewer.report(report, now);
+    viewer.report(report, now, receivedAt);
     this.#onChange();
     return true;
   }
@@ -259,14 +285,13 @@ export class Viewers {
    * segment of something that no longer exists.
    *
    * @param {object} output
-   * @param {number} [now]
    * @returns {boolean}
    */
-  stillNeeded(output, now = Date.now()) {
+  stillNeeded(output) {
     if (!output) {
       return false;
     }
-    return this.forOutput(output).size > 0 || this.assignmentsHold(output, now);
+    return this.forOutput(output).size > 0 || this.assignmentsHold(output);
   }
 
   /**
@@ -279,16 +304,15 @@ export class Viewers {
    * available until that assignment ends.
    *
    * @param {object} output
-   * @param {number} [now]
    * @returns {boolean}
    */
-  assignmentsHold(output, now = Date.now()) {
+  assignmentsHold(output) {
     const key = output?.outputKey ?? "";
     if (!key) {
       return false;
     }
     for (const viewer of this.#byId.values()) {
-      if (viewer.assignments.heldKeys(now).has(key)) {
+      if (viewer.assignments.heldKeys().has(key)) {
         return true;
       }
     }
@@ -446,13 +470,15 @@ export class Viewers {
     return true;
   }
 
-  /** Record the chosen subtitle without creating or restoring a viewer. */
+  /**
+   * Keep the chosen subtitle as it is stated, without creating or restoring a viewer. Whether the file has it is known
+   * only when its tracks have been read (`SourcePreparation.subtitleReadyFor`).
+   */
   selectsSubtitle(consumerId, sourceKey, fileIndex, trackIndex = null) {
     const viewer = this.get(consumerId);
     if (!viewer || viewer.gone || viewer.source?.sourceKey !== sourceKey ||
       !Number.isSafeInteger(fileIndex) || fileIndex < 0 ||
       (trackIndex !== null && (!Number.isSafeInteger(trackIndex) || trackIndex < 0))) return false;
-    if (trackIndex !== null && viewer.source.selectedFileIndex !== fileIndex) return false;
     const selection = { sourceKey, fileIndex, trackIndex };
     if (JSON.stringify(viewer.subtitle) !== JSON.stringify(selection)) {
       viewer.subtitle = selection;

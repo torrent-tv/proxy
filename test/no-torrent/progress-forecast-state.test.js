@@ -17,6 +17,8 @@ import test from "node:test";
 // `captured-input.js` registers the seam of `predict` before the forecast's module is loaded, so the forecast and the scene are
 // imported after it, dynamically (see its header).
 import { capturedScene, copyOf, leavesOf, recording } from "./support/captured-input.js";
+import { linkSampleOf } from "./helpers/viewer-reports.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const { RateTrend, SessionRate } = await import("../../services/viewer/playback-readiness.js");
 const { browserServices, waitingViewerScene } = await import("./support/forecast-state-scene.js");
@@ -32,18 +34,10 @@ const CHEAP = ["sessionId", "state", "minimumBufferSeconds", "processedSeconds",
   "requestedHeight", "requestedUrgent", "servingVerdict", "error"];
 const cheap = answer => Object.fromEntries(CHEAP.map(name => [name, answer[name]]));
 
-/** The viewer's own link readings, as the measurements hold them. */
-const linkRevisions = scene => scene.manager.viewerPlaybackState
+/** The viewer's own link readings as the measurements hold them, in Mbit/s. */
+const linkRates = scene => scene.manager.viewerPlaybackState
   .rateState(scene.viewer, scene.session, READINESS, scene.manager.lookaheadSeconds).link
-  .captureSnapshot().map(capture => capture?.revision);
-
-/** A new report of the viewer in which only the link sample is new: the buffer's capture is the one it had. */
-const linkOnlyReport = (scene, mbps) => scene.report({}, { link: mbps, now: Date.now() });
-
-/** A new report with a newer capture of the page's buffer, carrying `fields`. */
-let captureRevision = 100;
-const bufferReport = (scene, fields = {}, options = undefined) => scene.report({
-  capture: { revision: captureRevision++, at: scene.capturedAt }, ...fields }, options);
+  .readings().map(({ value }) => value / 1_000_000);
 
 /**
  * The page's request demand as a report states it: one open request of the first segment, with the figures that grow
@@ -52,17 +46,17 @@ const bufferReport = (scene, fields = {}, options = undefined) => scene.report({
 const demandOf = (scene, { ageMs = 1_000, bytes = 0, state = "FRAG_LOADING", sn = 0, forwardLimitSeconds = 30,
   segment = 0, attempt = 1, cut = 0 } = {}) => {
   const path = `/transcode/${scene.session.id}/segment-${String(segment).padStart(5, "0")}.mp4`;
-  return { available: true, epoch: String(performance.timeOrigin), snapshotAt: performance.timeOrigin + performance.now(),
+  return { available: true, snapshotAt: performance.timeOrigin + performance.now(),
     forwardLimitSeconds, streams: { video: { state, sn, releasedAgeMs: ageMs }, audio: null },
     open: [{ id: `GET ${path} #${attempt}`, path, method: "GET", link: "media", attempt, releasedAgeMs: ageMs, receivedBytes: bytes }],
     closed: [], cut: { open: cut, closed: 0 } };
 };
 
 /**
- * A report as the page really sends it: a new capture of the buffer (a new revision on every report), a new link sample
+ * A report as the page really sends it: a new capture of the buffer, a new link sample
  * and the request demand of `demand`, whose position and buffer are the ones the viewer already stated.
  */
-const realReport = (scene, mbps, demand = {}, fields = {}) => bufferReport(scene,
+const realReport = (scene, mbps, demand = {}, fields = {}) => scene.report(
   { requestDemand: demandOf(scene, demand), ...fields }, { link: mbps, now: Date.now() });
 
 /** A run that has computed once and is kept: the first answer and the scene. */
@@ -201,13 +195,13 @@ test("a request that is told to wait changes no measurement: the viewer's link r
   const scene = waitingViewerScene(t, { held: true });
   const first = scene.ask();
   await scene.settle();
-  const before = linkRevisions(scene);
-  assert.deepEqual(before, [1], "the run added the report's link sample");
+  const before = linkRates(scene);
+  assert.deepEqual(before, [100], "the run added the viewer's link sample");
   scene.advance(1_000);
-  linkOnlyReport(scene, 80);
+  scene.linkSample(80);
   const told = await scene.outcome(scene.ask());
   assert.equal(told.pending, undefined, "the request was not told to wait");
-  assert.deepEqual(linkRevisions(scene), before, "the told request added no reading");
+  assert.deepEqual(linkRates(scene), before, "the told request added no reading");
   scene.gate.release();
   await first;
 });
@@ -218,25 +212,27 @@ test("a request that is told to wait changes no measurement: the viewer's link r
 
 test("a link sample that arrives during a run is not in that run's readings and is in the next run's", async t => {
   const scene = waitingViewerScene(t, { held: true });
+  const samples = [scene.viewer.linkReading().linkSampleAt];
   const first = scene.ask();
   await scene.settle();
   scene.advance(1_000);
   // The second sample comes with a newer capture of the buffer, so the next request has a mark that differs and computes.
-  bufferReport(scene, { bufferedAheadSec: 2 }, { link: 80 });
+  scene.report({ bufferedAheadSec: 2 }, { link: 80 });
+  samples.push(scene.viewer.linkReading().linkSampleAt);
   const during = scene.ask();
   await scene.settle();
   scene.gate.release();
   const [firstAnswer, duringAnswer] = await Promise.all([first, during]);
   assert.equal(duringAnswer.playbackReadiness.reason, "forecast-running", "the request that arrived during the run was told to wait");
-  assert.deepEqual(firstAnswer.playbackReadiness.inputCaptures.link.rateReadings.map(capture => capture.revision), [1],
+  assert.deepEqual(firstAnswer.playbackReadiness.inputCaptures.link.rateReadings.map(capture => capture.completedAt), samples.slice(0, 1),
     "the first run's link readings hold S1 and not S2");
   scene.gate.held = false;
   scene.advance(1_000);
   const next = await scene.ask();
   assert.equal(next.playbackReadiness.stored, undefined, "the next request computes: the buffer's capture is newer");
-  assert.deepEqual(next.playbackReadiness.inputCaptures.link.rateReadings.map(capture => capture.revision), [1, 2],
+  assert.deepEqual(next.playbackReadiness.inputCaptures.link.rateReadings.map(capture => capture.completedAt), samples,
     "the next run's readings hold S2, the newest report at its start");
-  assert.equal(next.playbackReadiness.inputCaptures.link.revision, 2);
+  assert.equal(next.playbackReadiness.inputCaptures.link.completedAt, samples[1]);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -318,9 +314,9 @@ test("a hung statistics call: every later request is told `forecast-running` at 
   assert.equal(said.length, 1, `only the first told request logs the line:\n${said.join("\n")}`);
   assert.match(said[0], new RegExp(`^forecast run ${scene.session.id} consumer=viewer: running for \\d+ms; a progress request that arrives meanwhile is answered "forecast-running" and starts no run$`));
   // A seek is another action: its request begins a run of its own and is not held by the hung one.
-  scene.viewer.assignments.statedGeneration(1, Date.now());
-  scene.report({ generation: 1, linkSampleGeneration: 1 });
-  const seek = await scene.outcome(scene.ask("viewer", 1));
+  withSeek(scene.viewer, SEEK_B);
+  scene.report({ seekId: SEEK_B });
+  const seek = await scene.outcome(scene.ask());
   assert.equal(scene.gate.calls.length, 2, "the request of the new action reads the statistics");
   assert.equal(seek.pending, true, "and waits for its own call");
   scene.gate.fail();
@@ -365,7 +361,7 @@ test("a not-ready result with a stated wait is kept: the next request, marks unc
 
 test("a ready result is not kept: the next request calls the forecast", async t => {
   const scene = waitingViewerScene(t, { speed: 100 });
-  bufferReport(scene, { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
+  scene.report({ bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
   const first = await scene.ask();
   assert.equal(first.playbackReadiness.ready, true, first.playbackReadiness.reason);
   scene.advance(500);
@@ -606,13 +602,13 @@ test("the served request adds the link sample and the source rate readings exact
   const sourceReadings = () => scene.manager.viewerPlaybackState
     .rateState(scene.viewer, scene.session, READINESS, scene.manager.lookaheadSeconds).sources.get("torrent:abc")
     .delivered.snapshot().count;
-  assert.deepEqual(linkRevisions(scene), [1]);
+  assert.deepEqual(linkRates(scene), [100]);
   assert.equal(sourceReadings(), 1, "the run added its source rate reading");
   scene.advance(1_000);
   realReport(scene, 80, { ageMs: 2_000 });
   const second = await scene.ask();
   assert.ok(second.playbackReadiness.stored, "served");
-  assert.deepEqual(linkRevisions(scene), [1, 2], "the link sample of the served request is in the measurements");
+  assert.deepEqual(linkRates(scene), [100, 80], "the link sample of the served request is in the measurements");
   assert.equal(sourceReadings(), 2, "so is the source download rate reading");
   scene.advance(1_000);
   scene.gate.downloadSpeed = 55_000_000;
@@ -644,8 +640,8 @@ test("a served answer carries the subtitle's term as it is now", async t => {
  * leaf by leaf in `viewer-forecast-state.test.js`.
  */
 const MARK_CASES = [
-  ["the reported position", scene => bufferReport(scene, { positionSeconds: 8 })],
-  ["the reported buffered seconds", scene => bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } })],
+  ["the reported position", scene => scene.report({ positionSeconds: 8 })],
+  ["the reported buffered seconds", scene => scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } })],
   ["a source piece gaining an arrival time", scene => { scene.gate.ranges = [{ start: 0, end: 10_000_000, availableAt: Date.now() + 3_000 }]; },
     scene => { scene.gate.ranges = [{ start: 0, end: 10_000_000, availableAt: null }]; }],
   ["a source piece losing its arrival time", scene => { scene.gate.ranges = [{ start: 0, end: 10_000_000, availableAt: null }]; },
@@ -679,11 +675,11 @@ for (const [name, change, before] of MARK_CASES) {
   });
 }
 
-test("the action: a seek ends the kept result of the older action (generation moved as viewer-forecast-parity does)", async t => {
+test("the action: a seek ends the kept result of the older action (the seek adopted as viewer-forecast-parity does)", async t => {
   const { scene } = await keptScene(t);
   scene.advance(1_000);
   assert.ok((await scene.ask()).playbackReadiness.stored, "served before the seek");
-  scene.viewer.assignments.statedGeneration(1, Date.now());
+  withSeek(scene.viewer, SEEK_B);
   scene.advance(1_000);
   const next = await scene.ask();
   assert.equal(scene.forecasts.length, 2, "the request for the new action calls the forecast");
@@ -703,13 +699,13 @@ test("the stated wait passes: a request within it is served, a request after it 
   assert.equal(after.playbackReadiness.stored, undefined);
 });
 
-test("a real report does not end it: a new capture revision and snapshot time, an older request and more bytes received change no mark", async t => {
+test("a real report does not end it: a new capture and snapshot time, an older request and more bytes received change no mark", async t => {
   const { scene } = await keptScene(t);
   scene.advance(1_000);
   assert.ok((await scene.ask()).playbackReadiness.stored, "served before the reports");
   for (const step of [1, 2, 3]) {
     scene.advance(2_000);
-    // Every report of the page carries a new capture revision and snapshot time; the request it has open is older and has more bytes.
+    // Every report of the page carries a new capture and snapshot time; the request it has open is older and has more bytes.
     realReport(scene, 80 + step, { ageMs: 1_000 + step * 2_000, bytes: step * 1_000 });
     const answer = await scene.ask();
     assert.ok(answer.playbackReadiness.stored, `the request after report ${step} is served from the kept result`);
@@ -762,7 +758,7 @@ for (const [name, facts] of [["the size of a sample", { bytes: 300 }]]) {
 test("a report that carries only a new link sample does not end it either", async t => {
   const { scene } = await keptScene(t);
   scene.advance(1_000);
-  linkOnlyReport(scene, 80);
+  scene.linkSample(80);
   const answer = await scene.ask();
   assert.ok(answer.playbackReadiness.stored, "the buffer's capture is the one it had");
   assert.equal(scene.forecasts.length, 1);
@@ -822,7 +818,7 @@ test("the next fresh run would release: no request before the one that sees the 
   }
   assert.ok(answers.every(answer => answer.ready === false && answer.stored), "three served answers, none ready");
   scene.setSpeed(100);
-  bufferReport(scene, { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
+  scene.report({ bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
   scene.advance(1_000);
   const next = (await scene.ask()).playbackReadiness;
   assert.equal(next.ready, true, "the request that sees the new buffer calls the forecast and is answered ready");
@@ -834,13 +830,13 @@ test("the next fresh run would release: no request before the one that sees the 
 // own late end finds no record and says nothing. A run that told no request says nothing.
 const DROPS = [
   ["a seek replaces it", "the action changed", async scene => {
-    scene.viewer.assignments.statedGeneration(1, Date.now());
-    scene.report({ generation: 1, linkSampleGeneration: 1 });
-    scene.heldSeek = scene.ask("viewer", 1);
+    withSeek(scene.viewer, SEEK_B);
+    scene.report({ seekId: SEEK_B });
+    scene.heldSeek = scene.ask();
     await scene.settle();
   }],
   ["the viewer leaves the waiting phase", "the viewer left the waiting phase", async scene => {
-    assert.equal(await scene.netReport({ playing: true, waiting: false }), 204);
+    await scene.pageReports({ playing: true, waiting: false });
   }],
   ["the viewer departs", "the viewer left", async scene => {
     assert.equal(await scene.manager.lifecycle.viewerHasGone("viewer"), 1);
@@ -890,18 +886,18 @@ for (const [name, cause, drop] of DROPS) {
 // AC-9: actions
 // ---------------------------------------------------------------------------------------------------------------
 
-test("a seek during a run: the request for the new action begins its own run, the old run's end is superseded and does not remove the new run", async t => {
+test("a seek during a run: the request for the new action begins its own run, the old run's request is answered with the old seek and its end does not remove the new run", async t => {
     const scene = waitingViewerScene(t, { held: true });
-    const old = scene.ask("viewer", 0);
+    const old = scene.ask();
     await scene.settle();
-    scene.viewer.assignments.statedGeneration(1, Date.now());
-    const seek = scene.ask("viewer", 1);
+    withSeek(scene.viewer, SEEK_B);
+    const seek = scene.ask();
     await scene.settle();
-    assert.equal(scene.gate.calls.length, 2, "the request for generation 1 begins a run: it is not told to wait");
+    assert.equal(scene.gate.calls.length, 2, "the request after the seek begins a run: it is not told to wait");
     scene.gate.release(0);
-    assert.deepEqual(await old, { superseded: true }, "the first run's request is answered as superseded");
-    const told = await scene.outcome(scene.ask("viewer", 1));
-    assert.equal(scene.gate.calls.length, 2, "the state still holds the run for generation 1: a request for it reads nothing");
+    assert.equal((await old).seekId, SEEK_A, "the first run's request is answered with the seek it came with");
+    const told = await scene.outcome(scene.ask());
+    assert.equal(scene.gate.calls.length, 2, "the state still holds the run for the new seek: a request for it reads nothing");
     assert.equal(told.pending, undefined, "it was not told to wait");
     assert.equal(told.value.playbackReadiness.reason, "forecast-running");
     scene.gate.release(1);
@@ -913,11 +909,33 @@ test("a seek during a run: the request for the new action begins its own run, th
 test("a seek after a kept result: the request for the new action calls the forecast and is answered without stored", async t => {
     const { scene } = await keptScene(t);
     scene.advance(1_000);
-    assert.ok((await scene.ask("viewer", 0)).playbackReadiness.stored, "served before the seek");
-    scene.viewer.assignments.statedGeneration(1, Date.now());
-    const after = await scene.ask("viewer", 1);
+    assert.ok((await scene.ask()).playbackReadiness.stored, "served before the seek");
+    withSeek(scene.viewer, SEEK_B);
+    const after = await scene.ask();
     assert.equal(scene.forecasts.length, 2);
     assert.equal(after.playbackReadiness.stored, undefined);
+  });
+
+test("every answer names its seek, the one told to wait and the kept one too, and an answer to a viewer without a seek says null and is not refused (AC 3.2)", async t => {
+    const { scene } = await keptScene(t);
+    scene.advance(1_000);
+    const kept = await scene.ask();
+    assert.ok(kept.playbackReadiness.stored);
+    assert.equal(kept.seekId, SEEK_A);
+    scene.viewer.seek = null;
+    const without = await scene.ask();
+    assert.equal(without.seekId, null);
+    assert.ok(without.playbackReadiness, "it has the readiness of any other answer");
+    assert.deepEqual(scene.lines.filter((line) => line.includes("progress refused")), []);
+
+    const held = waitingViewerScene(t, { held: true });
+    const first = held.ask();
+    await held.settle();
+    const told = await held.outcome(held.ask());
+    assert.equal(told.value.playbackReadiness.reason, "forecast-running");
+    assert.equal(told.value.seekId, SEEK_A);
+    held.gate.release();
+    await first;
   });
 
 test("the state ends with its viewer and its output: nothing is served to a viewer that came back, and viewerCount is 0 after the departure", async t => {
@@ -961,7 +979,7 @@ test("a kept result serves two requests and ends on a mark: one answered-from li
     assert.equal(scene.linesMatching(/^readiness parts .*start forecast 0ms \(kept\)/).length, 2,
       "the readiness parts line of a served request reads `start forecast 0ms (kept)`");
     assert.equal(scene.linesMatching(/^readiness parts /).filter(line => !/\(kept\)/.test(line)).length, 1);
-    bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
+    scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
     scene.advance(1_000);
     await scene.ask();
     const answered = scene.linesMatching(new RegExp(`^forecast kept ${id} consumer=viewer: answered from the run of \\d+ms ago ` +
@@ -983,7 +1001,7 @@ test("a kept result that ends by its stated wait or by a new action says which",
     scene.lines.join("\n"));
   scene.advance(1_000);
   await scene.ask();
-  scene.viewer.assignments.statedGeneration(1, Date.now());
+  withSeek(scene.viewer, SEEK_B);
   scene.advance(1_000);
   await scene.ask();
   assert.equal(scene.linesMatching(new RegExp(`^forecast kept ${id} consumer=viewer: ended after \\d+ms and 1 request\\(s\\) answered from it; the action changed$`)).length, 1,
@@ -992,7 +1010,7 @@ test("a kept result that ends by its stated wait or by a new action says which",
 
 test("no overlap, nothing kept: requests that each compute log no forecast run line and no forecast kept line", async t => {
   const scene = waitingViewerScene(t, { speed: 100 });
-  bufferReport(scene, { bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
+  scene.report({ bufferedAheadSec: 30, bufferedRanges: { media: [{ start: 0, end: 30 }] } });
   for (let step = 0; step < 3; step++) {
     scene.advance(500);
     await scene.ask();
@@ -1003,7 +1021,7 @@ test("no overlap, nothing kept: requests that each compute log no forecast run l
 
 test("a kept result that served nothing says so when a mark ends it: one line with 0 request(s) and the mark's name", async t => {
   const { scene } = await keptScene(t);
-  bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
+  scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
   scene.advance(1_000);
   await scene.ask();
   assert.equal(scene.forecasts.length, 2, "the mark changed and the request computed");
@@ -1019,10 +1037,10 @@ test("a kept result that served nothing says so when a mark ends it: one line wi
 
 const LOG_ROUTE = "/api/client-logs";
 const segmentOf = (scene, index) => `/transcode/${scene.session.id}/segment-${String(index).padStart(5, "0")}.mp4`;
-const netReportRoute = scene => `/api/transcode-sessions/${scene.session.id}/net-report`;
+const farRoute = scene => `/api/transcode-sessions/${scene.session.id}/fragment-far`;
 /** The control route the proxy does not size itself: its answer is `{ ok: true }`, so its size is read from a closed twin. */
 const releaseRoute = scene => `/api/transcode-sessions/${scene.session.id}/release`;
-const progressRoute = scene => `/api/transcode-sessions/${scene.session.id}/progress?generation=0`;
+const progressRoute = scene => `/api/transcode-sessions/${scene.session.id}/progress`;
 
 /** An open request as the page's ledger reports it. */
 const openRequest = (method, path, attempt, { link = "control", releasedAgeMs = 400, receivedBytes = 0 } = {}) =>
@@ -1033,19 +1051,19 @@ const closedRequest = (method, path, attempt, { link = "control", outcome = "com
   ({ ...openRequest(method, path, attempt, { link, receivedBytes }), outcome, closedAgeMs });
 
 const logPost = (attempt, over) => openRequest("POST", LOG_ROUTE, attempt, over);
-const netReportPost = (scene, attempt, over) => openRequest("POST", netReportRoute(scene), attempt, over);
+const farPost = (scene, attempt, over) => openRequest("POST", farRoute(scene), attempt, over);
 const releasePost = (scene, attempt, over) => openRequest("POST", releaseRoute(scene), attempt, over);
 
 /**
  * The finished requests of the field run (`proxy-window.log`, the consumer's 9 requests in 31 s: the closed list grew from 10 to 39):
- * the page's log posts, its net reports and its progress polls, each with its own attempt and age. The first net report is the
+ * the page's log posts, its word that a fragment is far and its progress polls, each with its own attempt and age. The first fragment-far is the
  * newest completed one of its route.
  */
 function fieldClosed(scene, count = 39) {
   return Array.from({ length: count }, (_, index) => {
     const closedAgeMs = 1_000 + index * 50;
     return [closedRequest("POST", LOG_ROUTE, index + 1, { closedAgeMs }),
-      closedRequest("POST", netReportRoute(scene), index + 1, { closedAgeMs }),
+      closedRequest("POST", farRoute(scene), index + 1, { closedAgeMs }),
       closedRequest("GET", progressRoute(scene), index + 1, { closedAgeMs })][index % 3];
   });
 }
@@ -1053,7 +1071,7 @@ function fieldClosed(scene, count = 39) {
 /** The page's report of `open` (besides the first fragment's own request) and `closed`, as a real report of the page carries them. */
 function pageReport(scene, { open = [], closed = [], cut = {}, link = 100, fields = {}, demand = {} } = {}) {
   const base = demandOf(scene, demand);
-  return bufferReport(scene, { requestDemand: { ...base, open: [...base.open, ...open], closed,
+  return scene.report({ requestDemand: { ...base, open: [...base.open, ...open], closed,
     cut: { ...base.cut, ...cut } }, ...fields }, { link, now: Date.now() });
 }
 
@@ -1093,12 +1111,11 @@ test("the same waiting viewer asked with the report of a field run and with a re
     for (const [name, traffic] of [["with the page's other requests", true], ["without them", false]]) {
       await t.test(name, async s => {
         const { scene, calls, predict } = capturedScene(s, { fixedClock: true });
-        captureRevision = 500;
         const closed = fieldClosed(scene);
-        const twin = closed.find(request => request.path === netReportRoute(scene));
+        const twin = closed.find(request => request.path === farRoute(scene));
         pageReport(scene, traffic
-          ? { open: [logPost(40), netReportPost(scene, 41), logPost(42), netReportPost(scene, 43)], closed }
-          : { open: [netReportPost(scene, 41), netReportPost(scene, 43)], closed: [twin] });
+          ? { open: [logPost(40), farPost(scene, 41), logPost(42), farPost(scene, 43)], closed }
+          : { open: [farPost(scene, 41), farPost(scene, 43)], closed: [twin] });
         const answer = await scene.ask();
         const stored = scene.viewer.linkReading().requestDemand;
         runs[name] = { input: calls.at(-1), answer: answer.playbackReadiness, calls: calls.length, predict,
@@ -1145,11 +1162,11 @@ test("log posts opened and closed between two requests do not end the kept resul
     assert.deepEqual(endedLines(scene), []);
   });
 
-test("an open net report appearing ends the kept result, and the line names the open list", async t => {
+test("an open fragment-far request appearing ends the kept result, and the line names the open list", async t => {
     const logTwin = closedRequest("POST", LOG_ROUTE, 1);
     const scene = await keptWith(t, first => pageReport(first, { open: [logPost(101)], closed: [logTwin] }));
-    const answer = await askAfter(scene, () => pageReport(scene, { open: [logPost(101), netReportPost(scene, 102)],
-      closed: [logTwin, closedRequest("POST", netReportRoute(scene), 1)] }));
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [logPost(101), farPost(scene, 102)],
+      closed: [logTwin, closedRequest("POST", farRoute(scene), 1)] }));
     assert.equal(scene.forecasts.length, 2, "the request calls the forecast");
     assert.equal(answer.playbackReadiness.stored, undefined);
     assert.equal(endedBy(scene, "requestDemand\\.report\\.open\\[\\]", "0").length, 1, forecastLines(scene));
@@ -1164,7 +1181,7 @@ const KINDS = [
   ["init", scene => ({ open: [openRequest("GET", `/transcode/${scene.session.id}/init.mp4`, 1, { link: "media" })] })],
   ["playlist", scene => ({ open: [openRequest("GET", `/transcode/${scene.session.id}/index.m3u8`, 1, { link: "media" })] })],
   ["probe", () => ({ open: [openRequest("GET", "/api/link-probe?bytes=5", 1, { link: "media" })] })],
-  ["control", scene => ({ open: [netReportPost(scene, 2)], closed: [closedRequest("POST", netReportRoute(scene), 1)] })]
+  ["control", scene => ({ open: [farPost(scene, 2)], closed: [closedRequest("POST", farRoute(scene), 1)] })]
 ];
 
 for (const [kind, requests] of KINDS) {
@@ -1237,21 +1254,17 @@ test("an older completed twin of an open release added does not end the kept res
   assert.equal(scene.forecasts.length, 1);
 });
 
-test("a completed net report, seek or fragment-far request replaced by a newer one while one is open ends no kept result: the proxy sizes them, no twin is read",
+test("a completed fragment-far request replaced by a newer one while one is open ends no kept result: the proxy sizes it, no twin is read",
   async t => {
-    const routeNamed = name => scene => `/api/transcode-sessions/${scene.session.id}/${name}`;
-    const routes = [["POST", netReportRoute], ["POST", routeNamed("seek")], ["POST", routeNamed("fragment-far")]];
-    for (const [method, routeOf] of routes) {
-      const open = scene => openRequest(method, routeOf(scene), 5);
-      const scene = await keptWith(t, first => pageReport(first, { open: [open(first)],
-        closed: [closedRequest(method, routeOf(first), 1, { closedAgeMs: 2_000 })] }), { speed: 0.5 });
-      const answer = await askAfter(scene, () => pageReport(scene, { open: [open(scene)],
-        closed: [closedRequest(method, routeOf(scene), 1, { closedAgeMs: 2_000 }),
-          closedRequest(method, routeOf(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
-      assert.ok(answer.playbackReadiness.stored, `${routeOf(scene)}: served`);
-      assert.equal(scene.forecasts.length, 1, routeOf(scene));
-      assert.deepEqual(endedLines(scene), [], routeOf(scene));
-    }
+    const open = scene => openRequest("POST", farRoute(scene), 5);
+    const scene = await keptWith(t, first => pageReport(first, { open: [open(first)],
+      closed: [closedRequest("POST", farRoute(first), 1, { closedAgeMs: 2_000 })] }), { speed: 0.5 });
+    const answer = await askAfter(scene, () => pageReport(scene, { open: [open(scene)],
+      closed: [closedRequest("POST", farRoute(scene), 1, { closedAgeMs: 2_000 }),
+        closedRequest("POST", farRoute(scene), 2, { closedAgeMs: 100, receivedBytes: 8 })] }));
+    assert.ok(answer.playbackReadiness.stored, `${farRoute(scene)}: served`);
+    assert.equal(scene.forecasts.length, 1, farRoute(scene));
+    assert.deepEqual(endedLines(scene), [], farRoute(scene));
   });
 
 test("a completed closed twin of an open media request of a session that is no output, added, ends the kept result and the line names the closed list", async t => {
@@ -1289,7 +1302,6 @@ test("a repeated id of the page's log posts does not make the demand invalid: th
     const answers = [];
     for (const open of [[], [logPost(7), logPost(7)]]) {
       const scene = waitingViewerScene(t, { fixedClock: true });
-      captureRevision = 500;
       pageReport(scene, { open, closed: [closedRequest("POST", LOG_ROUTE, 7), closedRequest("POST", LOG_ROUTE, 7)] });
       answers.push((await scene.ask()).playbackReadiness);
     }
@@ -1352,7 +1364,7 @@ test("a kept result that served a request and is found untrue by two requests, t
   assert.equal(scene.forecasts.length, 1);
   scene.advance(1_000);
   assert.ok((await scene.ask()).playbackReadiness.stored, "served once");
-  bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
+  scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } });
   scene.advance(1_000);
   failure.armed = true;
   await assert.rejects(scene.ask(), /the forecast failed/);
@@ -1372,7 +1384,7 @@ test("a kept result found untrue by two requests, the first of which failed, is 
     return seen(forecast, input);
   };
   assert.equal((await scene.ask()).playbackReadiness.ready, false);
-  bufferReport(scene, { positionSeconds: 8 });
+  scene.report({ positionSeconds: 8 });
   scene.advance(1_000);
   failure.armed = true;
   await assert.rejects(scene.ask(), /the forecast failed/);
@@ -1387,9 +1399,9 @@ test("a kept result found untrue by two requests, the first of which failed, is 
  * changed length is named by the list; the made pieces are `tracks[].made.ready` and `.sizes`.
  */
 const NAMES = [
-  ["the reported position", "positionSeconds", scene => bufferReport(scene, { positionSeconds: 8 })],
+  ["the reported position", "positionSeconds", scene => scene.report({ positionSeconds: 8 })],
   ["the reported buffered seconds", "bufferedAheadSeconds",
-    scene => bufferReport(scene, { bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } })],
+    scene => scene.report({ bufferedAheadSec: 4, bufferedRanges: { media: [{ start: 0, end: 4 }] } })],
   ["an open request appearing", "requestDemand\\.report\\.open\\[\\]",
     scene => pageReport(scene, { open: [openRequest("GET", "/api/link-probe?bytes=5", 1, { link: "media" })] })],
   ["the loader fragment's state", "requestDemand\\.report\\.streams\\.video\\.state", scene => realReport(scene, 100, { state: "FRAG_LOADED" })],
@@ -1504,7 +1516,7 @@ function loadReport(scene, loaded, bytes, fields = {}) {
   scene.advance(1_500);
   const snapshotAt = pageNow();
   loaded.push({ bytes, endedAt: snapshotAt - 200 });
-  bufferReport(scene, { ...loadedFragments(snapshotAt, loaded), ...fields });
+  scene.report({ ...loadedFragments(snapshotAt, loaded), ...fields });
   return snapshotAt;
 }
 
@@ -1524,16 +1536,17 @@ test("the forecast reads the transfers of every report though no forecast ran be
     assert.ok(Array.isArray(calls[0].linkTransfers), "the forecast's input has linkTransfers");
     assert.deepEqual(bytesOf(calls[0].linkTransfers), [250, 1000, 2000, 3000]);
 
-    // An older snapshot of the page's services, a malformed one, and open bytes under an older capture of the buffer.
+    // Services whose totals shrank, malformed ones, and open bytes without a valid capture of the buffer.
     const older = sentAt - 100;
-    bufferReport(scene, loadedFragments(older, [...loaded, { bytes: 4000, endedAt: older - 200 }]));
+    scene.report(loadedFragments(older, [loaded[0], { bytes: 4000, endedAt: older - 200 }]));
     const snapshotAt = pageNow();
     const malformed = loadedFragments(snapshotAt, [...loaded, { bytes: 5000, endedAt: snapshotAt - 200 }]);
     malformed.fragmentService.video.media.operations = -1;
-    scene.report({ capture: { revision: 1, at: scene.capturedAt }, ...malformed });
+    scene.report(malformed);
     for (const bytes of [10, 6010]) {
       scene.advance(1_000);
-      scene.report({ capture: { revision: 1, at: scene.capturedAt }, requestDemand: demandOf(scene, { bytes }) });
+      scene.report({ captureStartedAtBrowser: undefined, ...loadedFragments(pageNow(), loaded),
+        requestDemand: demandOf(scene, { bytes }) });
     }
     loadReport(scene, loaded, 7000, { bufferedAheadSec: 2, requestDemand: demandOf(scene, { bytes: 6010 }) });
     const before = calls.length;
@@ -1551,49 +1564,46 @@ test("the transfers are timed on the page's clock, and an open request that ends
   // The page's moments are far from the proxy's: a time taken from the proxy's clock would not be one of them.
   const page = Math.round(pageNow()) + 1_000_000;
   const demand = (snapshotAt, bytes) => ({ ...demandOf(scene, { bytes }), snapshotAt });
-  bufferReport(scene, { ...loadedFragments(page, [{ bytes: 1000, endedAt: page - 200 }]),
+  scene.report({ ...loadedFragments(page, [{ bytes: 1000, endedAt: page - 200 }]),
     requestDemand: demand(page, 100) });
-  bufferReport(scene, { requestDemand: demand(page + 1_500, 700) });
+  scene.report({ requestDemand: demand(page + 1_500, 700) });
 
   assert.deepEqual(transfersOf(scene, 1000), [{ startedAt: page - 300, endedAt: page - 200, bytes: 1000, open: false }]);
   assert.deepEqual(transfersOf(scene, 600), [{ startedAt: page, endedAt: page + 1_500, bytes: 600, open: true }]);
 
   const [open] = demand(page, 700).open;
-  bufferReport(scene, { requestDemand: { ...demand(page + 3_000, 0), open: [],
+  scene.report({ requestDemand: { ...demand(page + 3_000, 0), open: [],
     closed: [{ ...open, outcome: "cancelled", closedAgeMs: 100 }] } });
 
   assert.deepEqual(transfersOf(scene, 600), [{ startedAt: page, endedAt: page + 1_500, bytes: 600, open: false }]);
 });
 
-test("the transfers start again with the reporter of the page's requests, not with the epoch of its samples",
+test("the transfers start again with another `appendEpoch`, which names the page's counts of its samples and of its requests",
   t => {
     const { scene } = capturedScene(t);
     const page = Math.round(pageNow()) + 1_000_000;
-    const demand = (snapshotAt, bytes, fields = {}) => ({ ...demandOf(scene, { bytes }), snapshotAt, ...fields });
+    const demand = (snapshotAt, bytes) => ({ ...demandOf(scene, { bytes }), snapshotAt });
     const seen = () => scene.viewer.linkTransfers().filter(transfer => transfer.open)
       .map(({ startedAt, endedAt, bytes }) => [Math.round(startedAt - page), Math.round(endedAt - page), bytes]);
-    bufferReport(scene, { requestDemand: demand(page, 100) });
-    bufferReport(scene, { requestDemand: demand(page + 1_500, 700) });
+    scene.report({ requestDemand: demand(page, 100) });
+    scene.report({ requestDemand: demand(page + 1_500, 700) });
 
-    // The samples are counted again from here; the requests are those of the same reporter.
-    bufferReport(scene, { appendEpoch: "samples-two", requestDemand: demand(page + 3_000, 900) });
+    scene.report({ requestDemand: demand(page + 3_000, 900) });
     assert.deepEqual(seen(), [[0, 3_000, 800]]);
 
-    // The reporter's epoch is the capture's too: the proxy takes no demand of another one.
-    const second = (snapshotAt, bytes) => ({ captureEpoch: "reporter-two", captureEpochStartedAtBrowser: scene.capturedAt,
-      requestDemand: demand(snapshotAt, bytes, { epoch: "reporter-two" }) });
-    bufferReport(scene, second(page + 61_500, 900));
-    bufferReport(scene, second(page + 63_000, 1_500));
+    const second = (snapshotAt, bytes) => ({ appendEpoch: "reporter-two", requestDemand: demand(snapshotAt, bytes) });
+    scene.report(second(page + 61_500, 900));
+    scene.report(second(page + 63_000, 1_500));
 
     assert.deepEqual(seen(), [[61_500, 63_000, 600]]);
   });
 
-test("the fragments of a report under an older capture of the buffer are kept", t => {
+test("the fragments of a report without a valid capture of the buffer are kept", t => {
   const { scene } = capturedScene(t);
   const loaded = [];
   loadReport(scene, loaded, 1000);
 
-  loadReport(scene, loaded, 2000, { capture: { revision: 1, at: scene.capturedAt } });
+  loadReport(scene, loaded, 2000, { captureStartedAtBrowser: undefined });
 
   assert.deepEqual(bytesOf(scene.viewer.linkTransfers()), [250, 1000, 2000]);
 });
@@ -1621,7 +1631,7 @@ test("a transfer that arrives during a run is not in that run's transfers and is
 test("a request whose input differs from the run's only in the transfers is served from the kept result",
   async t => {
     const { scene, calls } = capturedScene(t);
-    const open = bytes => bufferReport(scene, { requestDemand: demandOf(scene, { bytes }) });
+    const open = bytes => scene.report({ requestDemand: demandOf(scene, { bytes }) });
     open(100);
     await scene.ask();
     assert.ok(Array.isArray(calls[0].linkTransfers), "the forecast's input has linkTransfers");
@@ -1658,10 +1668,10 @@ test("the readiness line says what the link was priced from and the page's answe
 test("without a media transfer the readiness line says that none was read", async t => {
   const scene = waitingViewerScene(t);
   scene.manager.viewers.selectsFile("other", "torrent:abc", 0);
-  scene.manager.viewers.of(scene.session, "other");
+  withSeek(scene.manager.viewers.of(scene.session, "other")).linkSample(linkSampleOf(100));
   const none = { bytes: 0, elapsedMs: 0, operations: 0, samples: [] };
   const empty = { video: { init: none, media: none }, audio: { init: none, media: none } };
-  assert.equal(await scene.netReport({ consumerId: "other", appendService: empty, fragmentService: empty }), 204);
+  await scene.pageReports({ appendService: empty, fragmentService: empty }, "other");
 
   const answer = await scene.ask("other");
 
@@ -1680,16 +1690,16 @@ async function slowLinkScene(t, heldSeconds) {
   const scene = waitingViewerScene(t, { pieces: 40 });
   scene.madeSizes(new Map(Array.from({ length: 40 }, (_, index) => [index, 1_000_000])));
   scene.manager.viewers.selectsFile("slow", "torrent:abc", 0);
-  scene.manager.viewers.of(scene.session, "slow");
+  withSeek(scene.manager.viewers.of(scene.session, "slow")).linkSample(linkSampleOf(100));
   const { appendService, fragmentService } = browserServices({ bytes: 1_000_000 });
   const events = fragmentService.video.media.samples[0].eventAgesMs;
   events.loadFirstByte = events.loadEnd + 10_000;
   events.loadStart = events.loadFirstByte + 40;
   const at = performance.timeOrigin + performance.now();
-  assert.equal(await scene.netReport({ consumerId: "slow", appendService, fragmentService,
-    bufferedAheadSec: heldSeconds, requestDemand: { available: true, epoch: String(performance.timeOrigin),
+  await scene.pageReports({ appendService, fragmentService,
+    bufferedAheadSec: heldSeconds, requestDemand: { available: true,
       snapshotAt: at, forwardLimitSeconds: 30, streams: { video: { state: "IDLE", sn: null, releasedAgeMs: null },
-        audio: null }, open: [], closed: [], cut: { open: 0, closed: 0 } } }), 204);
+        audio: null }, open: [], closed: [], cut: { open: 0, closed: 0 } } }, "slow");
   return scene;
 }
 

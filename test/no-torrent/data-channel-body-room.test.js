@@ -12,12 +12,21 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
+import { createReader, createWriter } from "../../contract/replica.js";
+import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
+import { viewerRelationsFor } from "../../services/viewer/choices.js";
+import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
+import { createViewerStores } from "../../services/viewer/ViewerStores.js";
+import { Viewers } from "../../services/viewer/Viewers.js";
 import { JUDGED_BYTES, MESSAGE_BYTES, roomFor } from "./helpers/body-room.js";
 import { eventOf, frameOf, typeOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { cutOffAfter, startLoopbackServer } from "./helpers/loopback-server.js";
+import { reportOf } from "./helpers/viewer-reports.js";
+import { SEEK_A } from "./helpers/viewer-seeks.js";
 import { settle, turnsUntil, until as untilWithin } from "./helpers/wait.js";
+import { createWire, openPage } from "./support/viewer-page.js";
 
 /** A backstop only. */
 const BOUND = 20_000;
@@ -76,13 +85,15 @@ const ALIVE = { bytesSent: 0, bytesReceived: 0 };
  * A handler over a room, forwarding to a stand-in server that answers by `respond`; `open` makes a channel of a
  * connection, and `snapshotOf` is what the transport knows of one.
  */
-async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond, snapshotOf = () => ALIVE } = {}) {
+async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond, snapshotOf = () => ALIVE, stores } = {}) {
   const server = await startLoopbackServer(respond);
   t.after(() => server.close());
   const lines = [];
   const handler = createDataChannelHandler({
     proxyPort: server.port, proxyId: "p1", logger: recordingLogger((line) => { lines.push(line); }), bodyRoom,
-    getTransportSnapshot: snapshotOf
+    getTransportSnapshot: snapshotOf,
+    onStoreEvent: stores?.receive,
+    onStoreClosed: stores?.disconnected
   });
   const open = (session = "abcdefgh-session") => {
     const channel = new FakeChannel();
@@ -90,7 +101,7 @@ async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond, sna
     t.after(() => channel.close());
     return channel;
   };
-  return { server, bodyRoom, open, lines };
+  return { server, bodyRoom, open, lines, handler };
 }
 
 /** Whether a judged body stated now is taken; the request of a taken one is cancelled at once. */
@@ -335,6 +346,30 @@ test("a channel that closes ends its own requests and not those of another chann
     assert.deepEqual(closing.answerTo(first.id).statuses, []);
   });
 
+for (const [what, arrive] of [["whose body is arriving", part], ["that runs", run]]) {
+  test(`a request ${what} is not open once its channel has closed`, { timeout: BOUND }, async (t) => {
+    const { server, open, handler } = await startHandler(t, { respond: silent });
+    const channel = open();
+    const request = requestOf();
+    channel.say(request);
+    await arrive({ channel, id: request.id, server });
+    assert.equal(handler.isRequestOpen(request.id), true);
+    channel.close();
+    assert.equal(handler.isRequestOpen(request.id), false);
+  });
+}
+
+test("a request whose body does not have the stated size is no longer open", { timeout: BOUND }, async (t) => {
+  const { open, handler } = await startHandler(t);
+  const channel = open();
+  const request = requestOf();
+  channel.say(request);
+  assert.equal(handler.isRequestOpen(request.id), true);
+  channel.message(frameOf(request.id, BODY.subarray(0, 1_000), 1));
+  assert.deepEqual(channel.answerTo(request.id).statuses, [400]);
+  assert.equal(handler.isRequestOpen(request.id), false);
+});
+
 // A connection that is gone without a close event of its channels.
 
 /** `TRANSPORT_HEARTBEAT_MS`, and how many of them in a row may find no transport: `TRANSPORT_UNKNOWN_HEARTBEATS`. */
@@ -351,7 +386,7 @@ const KEPT = "ijklmnop-kept";
 async function startLosing(t) {
   const known = new Set([LOST, KEPT]);
   const finishes = new Map();
-  const { bodyRoom, open } = await startHandler(t, {
+  const { bodyRoom, open, handler } = await startHandler(t, {
     bodyRoom: roomFor(),
     respond: ({ url }, res) => { res.write("first"); finishes.set(url, () => res.end("last")); },
     snapshotOf: (session) => (known.has(session) ? ALIVE : null)
@@ -369,20 +404,14 @@ async function startLosing(t) {
   const pass = (ms) => {
     for (let left = ms; left > 0; left -= 1_000) t.mock.timers.tick(Math.min(left, 1_000));
   };
-  return { bodyRoom, open, answering, finishes, pass, lose: () => { known.delete(LOST); } };
+  return { bodyRoom, open, handler, answering, finishes, pass, lose: () => { known.delete(LOST); } };
 }
 
-for (const [what, channels, viewers] of [
-  ["one channel and no viewer named", 1, []],
-  ["one channel and a viewer named", 1, ["viewer-1"]],
-  ["two channels and no viewer named", 2, []],
-  ["two channels and a viewer named", 2, ["viewer-1"]]
-]) {
+for (const [what, channels] of [["one channel", 1], ["two channels", 2]]) {
   test(`a connection of ${what} that the transport no longer knows gives the room of its requests back, not before`,
     { timeout: BOUND }, async (t) => {
       const { bodyRoom, open, answering, lose, pass } = await startLosing(t);
       const opened = Array.from({ length: channels }, () => open(LOST));
-      for (const consumerId of viewers) opened[0].say({ type: "viewer", consumerId });
       for (const channel of opened) await answering(channel);
       pass(HEARTBEAT_MS);
       lose();
@@ -424,6 +453,20 @@ test("a connection that is gone ends no request of another connection", { timeou
     await turnsUntil(() => kept.answerTo(id).ended, "the answer of the other connection");
     assert.equal(kept.answerTo(id).text, "firstlast");
   });
+
+test("a request of a connection that is gone is not open, its body here or not", { timeout: BOUND }, async (t) => {
+  const { open, answering, lose, pass, handler } = await startLosing(t);
+  const channel = open(LOST);
+  const running = await answering(channel);
+  const arriving = requestOf();
+  channel.say(arriving);
+  part({ channel, id: arriving.id });
+  const openNow = () => [running, arriving.id].map((id) => handler.isRequestOpen(id));
+  assert.deepEqual(openNow(), [true, true]);
+  lose();
+  pass(UNKNOWN_HEARTBEATS * HEARTBEAT_MS);
+  assert.deepEqual(openNow(), [false, false]);
+});
 
 test("a close event that comes after its connection was found gone gives nothing back twice",
   { timeout: BOUND }, async (t) => {
@@ -523,6 +566,35 @@ test("the id of a refused request may be used again", { timeout: BOUND }, async 
   assert.equal(server.requests.length, 1);
 });
 
+for (const [when, arrives, refuse] of [
+  ["while it arrives", () => false, () => {}],
+  ["when it is whole", () => true, ({ channel, id, bodyRoom }) => {
+    bodyRoom.take(JUDGED_BYTES, "another");
+    channel.message(frameOf(id, BODY.subarray(1_000), 1));
+  }]
+]) {
+  test(`a request whose body is refused ${when} is no longer open, and no entry is made for it`,
+    { timeout: BOUND }, async (t) => {
+      const { bodyRoom, open, handler } = await startHandler(t, { bodyRoom: roomFor({ bodies: 1, arrives }) });
+      const viewers = new Viewers();
+      const viewerId = VIEWER.slice("/viewers/".length);
+      viewers.present(viewerId);
+      const { noteGivenOutput, givenOutputOf } = viewerRelationsFor(viewers, { isRequestOpen: handler.isRequestOpen });
+      const channel = open();
+      const request = requestOf();
+      channel.say(request);
+      assert.equal(handler.isRequestOpen(request.id), true);
+      noteGivenOutput(viewerId, "picture", 720, 1, "output", request.id);
+      part({ channel, id: request.id });
+      refuse({ channel, id: request.id, bodyRoom });
+      assert.deepEqual(channel.answerTo(request.id).statuses, [409]);
+      assert.equal(handler.isRequestOpen(request.id), false);
+      noteGivenOutput(viewerId, "picture", 720, 2, "output", request.id);
+      assert.deepEqual([1, 2].map((segment) => givenOutputOf(viewerId, "picture", 720, segment)), ["output", ""],
+        "the entry made while the request was open is there; none is made after the refusal");
+    });
+}
+
 // With the real rule.
 
 /** The real `BodyRoom` over a stated free memory, a number or a function that reads it. */
@@ -578,26 +650,60 @@ test("by the real rule a body is refused when as many of its bytes as one messag
     assert.deepEqual(channel.answerTo(id).statuses, [409]);
   });
 
-for (const [what, free, promised] of [["nothing is free", 0, false], ["another body was promised all of it", NEED, true]]) {
-  test(`a seek and a viewer report reach the local server while ${what}`, { timeout: BOUND }, async (t) => {
-    const { server, open } = await startHandler(t, {
-      bodyRoom: await realRoom(free), respond: ({ url }, res) => { if (url !== "/api/sources") res.end("ok"); }
-    });
+const SHORT_OF_MEMORY = [["nothing is free", 0, false], ["another body was promised all of it", NEED, true]];
+
+/** A handler over the real rule with `free` bytes; `promised`: with a body that holds all of them. */
+async function startShort(t, { free, promised, ...options }) {
+  const bodyRoom = await realRoom(free);
+  const started = await startHandler(t, {
+    bodyRoom, respond: ({ url }, res) => { if (url !== "/api/sources") res.end("ok"); }, ...options
+  });
+  const channel = started.open();
+  if (promised) {
+    const other = requestOf();
+    channel.say(other);
+    await run({ channel, id: other.id, server: started.server });
+  }
+  assert.equal(takesAnother(started.open), false);
+  return { ...started, channel };
+}
+
+for (const [what, free, promised] of SHORT_OF_MEMORY) {
+  test(`a seek and a report of the viewer's store reach it while ${what}, with no room asked`, { timeout: BOUND }, async (t) => {
+    const viewers = new Viewers();
+    const viewerRequests = new ViewerRequests({ viewers, outputs: { get: () => null, touch() {} },
+      viewerPlaybackState: new ViewerPlaybackState(), invalidateWaits() {}, planEncodersSoon() {} });
+    const reported = [];
+    const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, intents: {
+      adoptSeek: (viewerId, change) => viewerRequests.adoptSeek(viewerId, change), picture() {}, subtitles() {},
+      report: (_viewerId, report) => { reported.push(report.seekId); } } });
+    const { open, bodyRoom } = await startShort(t, { free, promised, stores });
     const channel = open();
-    if (promised) {
-      const other = requestOf();
-      channel.say(other);
-      await run({ channel, id: other.id, server });
-    }
-    assert.equal(takesAnother(open), false);
-    for (const [path, bodyBytes] of [["/api/seek", 105], ["/api/report", 59_960]]) {
+    const asked = t.mock.method(bodyRoom, "expect");
+    // The connection is that of one viewer, the one whose requests it has carried.
+    const page = openPage(VIEWER.slice("/viewers/".length));
+    const wire = createWire();
+    const end = page.connect((text) => wire.carry(() => channel.message(text)));
+    channel.sendMessage = (text) => { wire.carry(() => end.take(text)); };
+    page.say({ file: { sourceKey: "torrent:abc", fileIndex: 0 }, seek: { id: SEEK_A, positionSeconds: 100 } });
+    await wire.quiet();
+    assert.deepEqual(page.read.seekAnswer, { id: SEEK_A, adopted: true });
+    assert.equal(viewers.get(page.viewerId).seek.id, SEEK_A);
+    page.say({ report: reportOf(SEEK_A, 130) });
+    await wire.quiet();
+    assert.deepEqual([reported, asked.mock.callCount()], [[SEEK_A], 0]);
+  });
+
+  test(`a small body of an existing route reaches the local server while ${what}`, { timeout: BOUND }, async (t) => {
+    const { server, channel } = await startShort(t, { free, promised });
+    const sent = [["/api/playback-plan", 105], ["/api/client-logs", 59_960]];
+    for (const [path, bodyBytes] of sent) {
       const request = requestOf({ path, bodyBytes });
       channel.say(request);
       channel.message(frameOf(request.id, BODY.subarray(0, bodyBytes), 1));
       await until(() => channel.answerTo(request.id).ended, `the answer to ${path}`);
       assert.deepEqual(channel.answerTo(request.id).statuses, [200]);
     }
-    assert.deepEqual(server.requests.slice(promised ? 1 : 0).map(({ url, body }) => [url, body.length]),
-      [["/api/seek", 105], ["/api/report", 59_960]]);
+    assert.deepEqual(server.requests.slice(promised ? 1 : 0).map(({ url, body }) => [url, body.length]), sent);
   });
 }

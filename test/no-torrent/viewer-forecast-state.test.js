@@ -14,6 +14,7 @@ import { performance } from "node:perf_hooks";
 
 import * as readiness from "../../services/viewer/playback-readiness.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
+import { SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
 
 /** A state of its own and a clock the check moves; `at` is the time of the next call that reads the clock. */
 function stateWithClock(t) {
@@ -31,8 +32,8 @@ const MARKS = Object.freeze({ positionSeconds: 0, bufferedAheadSeconds: 0, prepa
 const NOT_READY = Object.freeze({ version: 1, ready: false, delaySeconds: 40, reason: "minimum-safe-delay" });
 
 /** A viewer's output where a run began, finished with a result; `stockBytes` is the stock the run found (absent: none). */
-function kept(state, viewer, output, { generation = 0, marks = MARKS, predicted = NOT_READY, stockBytes = undefined } = {}) {
-  const { run } = state.beginForecast(viewer, output, generation);
+function kept(state, viewer, output, { seekId = SEEK_A, marks = MARKS, predicted = NOT_READY, stockBytes = undefined } = {}) {
+  const { run } = state.beginForecast(viewer, output, seekId);
   assert.ok(run, "a request that finds no run begins one");
   state.finishForecast(viewer, output, run, { marks: { ...marks }, predicted: { ...predicted }, stockBytes });
   return run;
@@ -43,16 +44,16 @@ test("a request that finds no run begins one for its action; the second request 
     const { state, clock } = stateWithClock(t);
     const viewer = {};
     const output = {};
-    const first = state.beginForecast(viewer, output, 3);
+    const first = state.beginForecast(viewer, output, SEEK_A);
     assert.equal(first.running, undefined, "no run was in progress");
-    assert.equal(first.run.generation, 3);
+    assert.equal(first.run.seekId, SEEK_A);
     assert.equal(first.run.told, 0);
     assert.equal(first.run.beganAt, 1_000);
     clock.ms = 1_500;
-    const second = state.beginForecast(viewer, output, 3);
+    const second = state.beginForecast(viewer, output, SEEK_A);
     assert.ok(second.running, "a run for this action is in progress");
     assert.equal(second.run, undefined, "a request that is told to wait begins no run");
-    assert.equal(state.beginForecast(viewer, output, 3).run, undefined);
+    assert.equal(state.beginForecast(viewer, output, SEEK_A).run, undefined);
     clock.ms = 1_700;
     const ended = state.finishForecast(viewer, output, first.run, { marks: { ...MARKS }, predicted: { ...NOT_READY } });
     assert.equal(ended.told, 2, "two requests were told to wait while it ran");
@@ -63,18 +64,18 @@ test("another viewer, another output, a viewer with no consumer: each has its ow
   const { state } = stateWithClock(t);
   const [viewer, other] = [{}, {}];
   const [output, elsewhere] = [{}, {}];
-  assert.ok(state.beginForecast(viewer, output, 0).run);
-  assert.ok(state.beginForecast(other, output, 0).run, "another viewer of the same output");
-  assert.ok(state.beginForecast(viewer, elsewhere, 0).run, "the same viewer on another output");
-  assert.ok(state.beginForecast(viewer, output, 0).running, "while the first is still running");
+  assert.ok(state.beginForecast(viewer, output, SEEK_A).run);
+  assert.ok(state.beginForecast(other, output, SEEK_A).run, "another viewer of the same output");
+  assert.ok(state.beginForecast(viewer, elsewhere, SEEK_A).run, "the same viewer on another output");
+  assert.ok(state.beginForecast(viewer, output, SEEK_A).running, "while the first is still running");
 });
 
 test("a request that names no viewer, or one the proxy does not hold, begins a run each time and keeps no state", t => {
     const { state } = stateWithClock(t);
     const output = {};
     for (const viewer of [null, undefined, "viewer-id", 7]) {
-      const first = state.beginForecast(viewer, output, 0);
-      const second = state.beginForecast(viewer, output, 0);
+      const first = state.beginForecast(viewer, output, SEEK_A);
+      const second = state.beginForecast(viewer, output, SEEK_A);
       assert.ok(first.run && second.run, `each request computes for ${String(viewer)}`);
       assert.equal(second.running, undefined);
       assert.equal(state.finishForecast(viewer, output, first.run, { marks: { ...MARKS }, predicted: { ...NOT_READY } }), null);
@@ -88,14 +89,14 @@ test("a new action replaces the run of an older one, and the older run's end doe
   const { state } = stateWithClock(t);
   const viewer = {};
   const output = {};
-  const old = state.beginForecast(viewer, output, 0).run;
-  const current = state.beginForecast(viewer, output, 1).run;
+  const old = state.beginForecast(viewer, output, SEEK_A).run;
+  const current = state.beginForecast(viewer, output, SEEK_B).run;
   assert.ok(current, "a request for another action begins its own run, it is not told to wait");
-  assert.equal(current.generation, 1);
+  assert.equal(current.seekId, SEEK_B);
   assert.equal(state.finishForecast(viewer, output, old, { marks: { ...MARKS }, predicted: { ...NOT_READY } }), null,
     "the replaced run's end changes nothing");
   assert.equal(state.endForecast(viewer, output, old), null);
-  assert.ok(state.beginForecast(viewer, output, 1).running, "the run of the new action is still held");
+  assert.ok(state.beginForecast(viewer, output, SEEK_B).running, "the run of the new action is still held");
   assert.equal(state.keptStillTrue(viewer, output, current, { ...MARKS }, 1_100) ?? null, null,
     "the older run's result was not kept");
 });
@@ -105,13 +106,13 @@ test("a run that ends with no result leaves no run, and the next request begins 
   const { state, clock } = stateWithClock(t);
   const viewer = {};
   const output = {};
-  const run = state.beginForecast(viewer, output, 0).run;
-  state.beginForecast(viewer, output, 0);
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
+  state.beginForecast(viewer, output, SEEK_A);
   clock.ms = 1_250;
   assert.deepEqual(state.endForecast(viewer, output, run), { told: 1, durationMs: 250 });
   assert.equal(state.endForecast(viewer, output, run), null, "a run ends once");
   assert.equal(state.viewerCount(), 0, "a viewer whose state is empty is not held");
-  const next = state.beginForecast(viewer, output, 0);
+  const next = state.beginForecast(viewer, output, SEEK_A);
   assert.equal(next.running, undefined, "nothing is left running");
   assert.ok(next.run);
   assert.notEqual(next.run, run);
@@ -123,10 +124,10 @@ test("the end of a run with no result leaves the result that was kept as it was"
   const output = {};
   kept(state, viewer, output);
   clock.ms = 3_000;
-  const run = state.beginForecast(viewer, output, 0).run;
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
   state.endForecast(viewer, output, run);
   clock.ms = 6_000;
-  const next = state.beginForecast(viewer, output, 0).run;
+  const next = state.beginForecast(viewer, output, SEEK_A).run;
   const served = state.keptStillTrue(viewer, output, next, { ...MARKS }, 6_000);
   assert.equal(served.answer.ready, false);
   assert.equal(served.ageMs, 5_000, "the age is that of the run that made it");
@@ -142,7 +143,7 @@ test("the end of a run that is not the current one, after the viewer, the output
     for (const drop of drops) {
       const viewer = {};
       const output = {};
-      const run = state.beginForecast(viewer, output, 0).run;
+      const run = state.beginForecast(viewer, output, SEEK_A).run;
       drop(viewer, output);
       assert.equal(state.viewerCount(), 0);
       assert.equal(state.finishForecast(viewer, output, run, { marks: { ...MARKS }, predicted: { ...NOT_READY } }), null);
@@ -171,7 +172,7 @@ test("a result is kept only when it is not ready and states a positive finite wa
     const viewer = {};
     const output = {};
     kept(state, viewer, output, { predicted: { version: 1, reason: "r", ...predicted } });
-    const run = state.beginForecast(viewer, output, 0).run;
+    const run = state.beginForecast(viewer, output, SEEK_A).run;
     const served = state.keptStillTrue(viewer, output, run, { ...MARKS }, 1_000);
     assert.equal(Boolean(served?.answer), isKept, `${JSON.stringify(predicted)} ${isKept ? "is" : "is not"} kept`);
   }
@@ -185,10 +186,10 @@ test("a result that is not kept clears the one that was", t => {
     const output = {};
     clock.ms = 1_000;
     kept(state, viewer, output);
-    const run = state.beginForecast(viewer, output, 0).run;
+    const run = state.beginForecast(viewer, output, SEEK_A).run;
     state.finishForecast(viewer, output, run, { marks: { ...MARKS }, predicted: { version: 1, reason: "r", ...replacement } });
     assert.equal(state.viewerCount(), 0, `a result ${name} leaves the viewer with an empty state, which is not held`);
-    const next = state.beginForecast(viewer, output, 0).run;
+    const next = state.beginForecast(viewer, output, SEEK_A).run;
     assert.equal(state.keptStillTrue(viewer, output, next, { ...MARKS }, 1_100) ?? null, null,
       `a result ${name} clears the kept one`);
     state.endForecast(viewer, output, next);
@@ -203,7 +204,7 @@ test("a new kept result replaces the old one: its marks, its wait and its age ar
   clock.ms = 11_000;
   kept(state, viewer, output, { marks: { ...MARKS, bufferedAheadSeconds: 2 }, predicted: { ...NOT_READY, delaySeconds: 20 } });
   clock.ms = 14_000;
-  const run = state.beginForecast(viewer, output, 0).run;
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
   assert.equal(state.keptStillTrue(viewer, output, run, { ...MARKS, bufferedAheadSeconds: 0 }, 14_000).ended, "marks",
     "the old marks no longer match");
   const served = state.keptStillTrue(viewer, output, run, { ...MARKS, bufferedAheadSeconds: 2 }, 14_000);
@@ -219,7 +220,7 @@ test("a kept result is served while its marks are equal and the stated wait has 
     const output = {};
     kept(state, viewer, output);
     clock.ms = 6_000;
-    const run = state.beginForecast(viewer, output, 0).run;
+    const run = state.beginForecast(viewer, output, SEEK_A).run;
     const served = state.keptStillTrue(viewer, output, run, { ...MARKS, preparedSegments: [0, 1] }, 6_000);
     assert.equal(served.ageMs, 5_000);
     assert.equal(served.remainingSeconds, 35);
@@ -238,7 +239,7 @@ test("a kept result is not served when any mark differs, whichever one", t => {
     const viewer = {};
     const output = {};
     kept(state, viewer, output);
-    const run = state.beginForecast(viewer, output, 0).run;
+    const run = state.beginForecast(viewer, output, SEEK_A).run;
     const verdict = state.keptStillTrue(viewer, output, run, { ...MARKS, ...changed }, 2_000);
     assert.equal(verdict?.answer, undefined, `${JSON.stringify(changed)} ends the kept result`);
     assert.equal(verdict?.ended, "marks");
@@ -250,7 +251,7 @@ test("the stated wait passes: the kept result is served up to the last moment be
     const viewer = {};
     const output = {};
     kept(state, viewer, output, { predicted: { ...NOT_READY, delaySeconds: 2 } });
-    const run = state.beginForecast(viewer, output, 0).run;
+    const run = state.beginForecast(viewer, output, SEEK_A).run;
     assert.ok(state.keptStillTrue(viewer, output, run, { ...MARKS }, 2_999).answer, "1999 ms after the begin of a 2 s wait");
     const at = state.keptStillTrue(viewer, output, run, { ...MARKS }, 3_000);
     assert.equal(at.answer, undefined, "2 s after the begin: the forecast says nothing more");
@@ -262,10 +263,10 @@ test("the wait is measured from the begin of the run that made the result, not f
   const { state, clock } = stateWithClock(t);
   const viewer = {};
   const output = {};
-  const run = state.beginForecast(viewer, output, 0).run;
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
   clock.ms = 1_900; // the run took 0.9 s
   state.finishForecast(viewer, output, run, { marks: { ...MARKS }, predicted: { ...NOT_READY, delaySeconds: 1 } });
-  const next = state.beginForecast(viewer, output, 0).run;
+  const next = state.beginForecast(viewer, output, SEEK_A).run;
   assert.equal(state.keptStillTrue(viewer, output, next, { ...MARKS }, 2_000).ended, "wait",
     "1 s after the begin the wait has passed, though the run ended 0.1 s ago");
 });
@@ -275,29 +276,29 @@ test("a kept result of one action is not served to another: a request for the ne
     const { state } = stateWithClock(t);
     const viewer = {};
     const output = {};
-    kept(state, viewer, output, { generation: 0 });
-    const begun = state.beginForecast(viewer, output, 1);
+    kept(state, viewer, output, { seekId: SEEK_A });
+    const begun = state.beginForecast(viewer, output, SEEK_B);
     assert.ok(begun.run, "a seek begins its own run");
     const verdict = state.keptStillTrue(viewer, output, begun.run, { ...MARKS }, 1_100);
     assert.equal(verdict?.answer, undefined, "the old action's result is not served");
-    assert.equal(verdict?.ended, "generation");
+    assert.equal(verdict?.ended, "seek");
     state.finishForecast(viewer, output, begun.run, { marks: { ...MARKS }, predicted: { ...NOT_READY, delaySeconds: 10 } });
-    const next = state.beginForecast(viewer, output, 1).run;
+    const next = state.beginForecast(viewer, output, SEEK_B).run;
     assert.ok(state.keptStillTrue(viewer, output, next, { ...MARKS }, 1_100).answer,
       "the finished run of the new action replaced it");
-    const back = state.beginForecast(viewer, {}, 0).run;
+    const back = state.beginForecast(viewer, {}, SEEK_A).run;
     assert.equal(state.keptStillTrue(viewer, {}, back, { ...MARKS }, 1_100) ?? null, null, "another output keeps nothing of it");
   });
 
-test("a viewer with no assignments (action null) has a run and a kept result of its own", t => {
+test("a viewer with no seek (action null) has a run and a kept result of its own", t => {
   const { state } = stateWithClock(t);
   const viewer = {};
   const output = {};
-  kept(state, viewer, output, { generation: null });
+  kept(state, viewer, output, { seekId: null });
   assert.ok(state.beginForecast(viewer, output, null).run);
-  const run = state.beginForecast(viewer, output, 0).run;
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
   assert.equal(state.keptStillTrue(viewer, output, run, { ...MARKS }, 1_100)?.answer, undefined,
-    "an action of 0 is not no action");
+    "a seek is not no action");
 });
 
 test("the state ends with its viewer, its output and the viewer's output: the run and the kept result go, the others stay", t => {
@@ -305,10 +306,10 @@ test("the state ends with its viewer, its output and the viewer's output: the ru
     for (const mode of ["a run", "a kept result"]) {
       const [alice, bob] = [{}, {}];
       const [picture, soundtrack] = [{}, {}];
-      const make = (viewer, output) => mode === "a run" ? state.beginForecast(viewer, output, 0) : kept(state, viewer, output);
+      const make = (viewer, output) => mode === "a run" ? state.beginForecast(viewer, output, SEEK_A) : kept(state, viewer, output);
       /** Whether the viewer's output holds it now; the probe's own run ends at once. */
       const holds = (viewer, output) => {
-        const begun = state.beginForecast(viewer, output, 0);
+        const begun = state.beginForecast(viewer, output, SEEK_A);
         if (mode === "a run") {
           if (begun.run) state.endForecast(viewer, output, begun.run);
           return Boolean(begun.running);
@@ -342,7 +343,7 @@ test("a viewer's departure while a run waits and a result is kept leaves no view
   const viewer = {};
   const output = {};
   kept(state, viewer, output);
-  const run = state.beginForecast(viewer, output, 0).run;
+  const run = state.beginForecast(viewer, output, SEEK_A).run;
   assert.equal(state.viewerCount(), 1);
   state.forgetViewer(viewer);
   assert.equal(state.viewerCount(), 0);
@@ -353,8 +354,8 @@ test("a viewer's departure while a run waits and a result is kept leaves no view
 test("a viewer that has only a run or a kept result is counted, and counted once", t => {
   const { state } = stateWithClock(t);
   const viewer = {};
-  state.beginForecast(viewer, {}, 0);
-  state.beginForecast(viewer, {}, 0);
+  state.beginForecast(viewer, {}, SEEK_A);
+  state.beginForecast(viewer, {}, SEEK_A);
   kept(state, viewer, {});
   assert.equal(state.viewerCount(), 1);
   state.forgetViewer(viewer);
@@ -389,9 +390,9 @@ function forecastInput() {
     sourceStorageBytes: 9_000_000_000,
     requiredAudio: true,
     requestDemand: {
-      capture: { owner: "browser", validity: "valid", actionId: "aaaa", generation: 0, revision: 3, epoch: "page",
+      capture: { owner: "browser", validity: "valid", actionId: "aaaa", seekId: SEEK_A,
         startedAt: 1_000.5, completedAt: 1_000.9 },
-      report: { available: true, epoch: "page", snapshotAt: 1_000.9, forwardLimitSeconds: 30,
+      report: { available: true, snapshotAt: 1_000.9, forwardLimitSeconds: 30,
         streams: { video: { state: "FRAG_LOADING", sn: 2, releasedAgeMs: 400 }, audio: null },
         open: [{ id: "GET /transcode/aaaa/segment-00002.mp4 #1", path: "/transcode/aaaa/segment-00002.mp4", method: "GET", link: "media",
           attempt: 1, releasedAgeMs: 400, receivedBytes: 1_000 }],
@@ -416,11 +417,11 @@ function forecastInput() {
       // The browser services of the track, as `ViewerRequests` builds them: one kind per name, and the report's own times.
       appendService: { media: { bytes: 500, operations: 2, elapsedMs: 40,
         samples: [{ bytes: 250, elapsedMs: 20, ageMs: 900, fragmentId: "f1", fragmentSequence: 3, partIndex: null, executeMs: 4 }] },
-      epoch: "page", epochStartedAt: 1_000, snapshotAt: 1_900, receivedAt: 1_800_000_000_000 },
+      epoch: "page", snapshotAt: 1_900, receivedAt: 1_800_000_000_000 },
       fragmentService: { media: { bytes: 500, operations: 2, elapsedMs: 40,
         samples: [{ bytes: 250, elapsedMs: 20, ageMs: 910, fragmentId: "f1", fragmentSequence: 3, partIndex: null, parseElapsedMs: 5,
           bufferingElapsedMs: 6, bufferingAgeMs: 800, eventAgesMs: { loadStart: 990, loadEnd: 950, parseStart: 940, parseEnd: 920, bufferingEnd: 800 } }] },
-      epoch: "page", epochStartedAt: 1_000, snapshotAt: 1_900, receivedAt: 1_800_000_000_000 },
+      epoch: "page", snapshotAt: 1_900, receivedAt: 1_800_000_000_000 },
       // The page's whole append report: per buffer and kind.
       browserAppends: { video: { media: { bytes: 500, operations: 2, elapsedMs: 40,
         samples: [{ bytes: 250, elapsedMs: 20, ageMs: 900, fragmentId: "f1" }] } } },
@@ -452,7 +453,7 @@ function forecastInput() {
 function isNoise(path, before, after) {
   const at = path.join(".");
   return at === "now" || at === "sourceStorageBytes" || at === "requestDemand.receivedAtAgeMs" || at === "requestDemand.report.cut.closed" || path[0] === "linkReadings" || at === "bufferLimitSeconds" ||
-    /^requestDemand\.capture\.(revision|startedAt|completedAt)$/.test(at) || at === "requestDemand.report.snapshotAt" ||
+    /^requestDemand\.capture\.(startedAt|completedAt)$/.test(at) || at === "requestDemand.report.snapshotAt" ||
     /^requestDemand\.report\.(open|closed)\.\d+\.attempt$/.test(at) || /^requestDemand\.report\.closed\.\d+\.(link|releasedAgeMs|closedAgeMs)$/.test(at) ||
     /^requestDemand\.report\.open\.\d+\.(releasedAgeMs|receivedBytes)$/.test(at) ||
     /^requestDemand\.report\.streams\.(video|audio)\.releasedAgeMs$/.test(at) ||
@@ -461,7 +462,7 @@ function isNoise(path, before, after) {
     (/^sources\.\d+\.downloadForecast\.ranges\.\d+\.availableAt$/.test(at) && typeof before === "number" && typeof after === "number") ||
     /^tracks\.\d+\.readings(\.|$)/.test(at) || /^tracks\.\d+\.processedSeconds$/.test(at) ||
     /^tracks\.\d+\.processingRanges\.\d+\.end$/.test(at) ||
-    /^tracks\.\d+\.(appendService|fragmentService)\.(snapshotAt|receivedAt|epochStartedAt)$/.test(at) ||
+    /^tracks\.\d+\.(appendService|fragmentService)\.(snapshotAt|receivedAt)$/.test(at) ||
     /^tracks\.\d+\.(appendService|fragmentService)\.\w+\.samples\.\d+\.(ageMs|bufferingAgeMs|eventAgesMs\..*)$/.test(at) ||
     /^tracks\.\d+\.browserAppends\.\w+\.\w+\.samples\.\d+\.ageMs$/.test(at);
 }
@@ -524,7 +525,7 @@ test("every leaf of the input is a mark, except the noise of the read rule: a ch
     assert.deepEqual(extra, [], "noise leaves that are compared: a kept result would end on every request");
   });
 
-// The proxy's answer to the viewer's latest seek is an event the generation identifies, and its age grows with the clock; what the
+// The proxy's answer to the viewer's latest seek is an event the seek's id identifies, and its age grows with the clock; what the
 // page stopped a stream for is a fact of the viewing (torrent-tv/meta#239).
 const seekingInput = (seekAnsweredAgeMs, stoppedFor) => {
   const input = forecastInput();
@@ -689,7 +690,7 @@ const STOCK = 7_654_321_987;
 
 /** A request's verdict on the kept result of the viewer's output, at `nowMs`, with `room`; the request's own run ends at once. */
 function asked(state, viewer, output, { room, marks = MARKS, nowMs = 1_100 }) {
-  const { run } = state.beginForecast(viewer, output, 0);
+  const { run } = state.beginForecast(viewer, output, SEEK_A);
   assert.ok(run, "the request begins a run");
   const verdict = state.keptStillTrue(viewer, output, run, { ...marks }, nowMs, room);
   state.endForecast(viewer, output, run);
@@ -778,7 +779,7 @@ test("a result stored with no stock has no room condition, which the same result
 
 test("a request that states no room (the replay of logged answers) finds no room condition", t => {
   const { state, viewer, output } = keptWithStock(t, STOCK);
-  const { run } = state.beginForecast(viewer, output, 0);
+  const { run } = state.beginForecast(viewer, output, SEEK_A);
   assert.equal(state.keptStillTrue(viewer, output, run, { ...MARKS }, 1_100)?.answer?.ready, false);
 });
 

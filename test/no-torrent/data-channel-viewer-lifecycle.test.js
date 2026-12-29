@@ -331,7 +331,7 @@ test("a viewer remains present until every data channel on the connection closes
   handler.handleChannel("peer-session", media);
   handler.handleChannel("peer-session", control);
   handler.handleChannel("peer-session", probe);
-  control.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
+  control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
 
   control.close();
   assert.deepEqual(gone, [], "closing the control channel alone does not release the viewer");
@@ -360,10 +360,10 @@ test("a closing connection does not release a viewer already named on its replac
 
   handler.handleChannel("old-peer", oldControl);
   handler.handleChannel("old-peer", oldMedia);
-  oldControl.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
+  oldControl.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
   handler.handleChannel("new-peer", newControl);
   handler.handleChannel("new-peer", newMedia);
-  newControl.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
+  newControl.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
 
   oldControl.close();
   oldMedia.close();
@@ -393,10 +393,10 @@ function trialBeside(gone) {
   const trial = { control: new FakeDataChannel("proxy-control"), media: new FakeDataChannel("proxy") };
   handler.handleChannel("old-peer", old.control);
   handler.handleChannel("old-peer", old.media);
-  old.control.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
+  old.control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
   handler.handleChannel("trial-peer", trial.control);
   handler.handleChannel("trial-peer", trial.media);
-  trial.control.message(JSON.stringify({ type: "viewer", consumerId: "viewer-1" }));
+  trial.control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
   const cuesOn = (channel) => channel.messages.filter((message) => message.includes("subtitle-cues")).length;
   const push = () =>
     handler.publishSubtitleCues({
@@ -527,9 +527,9 @@ test("actual context membership and duplicate header names are checked before lo
     channel.close(); server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
-  channel.message(JSON.stringify({ type: "viewer", consumerId: "viewer-a" }));
-  const local = JSON.stringify({ page: "page-a", action: "frame-a", revision: 1, consumer: "viewer-a", generation: 1, request: "request-1" });
-  const foreign = JSON.stringify({ page: "page-b", action: "frame-b", revision: 1, consumer: "viewer-b", generation: 1, request: "request-2" });
+  const consumer = VIEWER.slice("/viewers/".length);
+  const local = JSON.stringify({ page: "page-a", action: "frame-a", revision: 1, consumer, seekId: randomUUID(), request: "request-1" });
+  const foreign = JSON.stringify({ page: "page-b", action: "frame-b", revision: 1, consumer: "viewer-b", seekId: null, request: "request-2" });
   for (const headers of [
     { "X-Ttv-Actual-Context": local },
     { "X-Ttv-Actual-Context": foreign },
@@ -541,4 +541,25 @@ test("actual context membership and duplicate header names are checked before lo
     assert.equal(await done.promise, 200, "observation headers do not fail playback");
   }
   assert.deepEqual(seen, [local, undefined, undefined]);
+});
+
+test("a viewer whose naming channel closed is reached on the channel of the same connection their next event comes on (AC 3.2)", () => {
+  const handler = createDataChannelHandler({
+    proxyPort: 9090,
+    proxyId: "p1",
+    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 })
+  });
+  const control = new FakeDataChannel("proxy-control"), media = new FakeDataChannel("proxy");
+  handler.handleChannel("peer", control);
+  handler.handleChannel("peer", media);
+  const said = (channel) => channel.messages.filter((message) => message.includes("session-gone")).length;
+  const tell = () => handler.publishSessionGone({ consumerId: "viewer-1", sessionId: "session" });
+  control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
+  media.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
+  tell();
+  assert.deepEqual([said(control), said(media)], [1, 0], "the channel that named them");
+  control.close();
+  media.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
+  tell();
+  assert.deepEqual([said(control), said(media)], [1, 1]);
 });

@@ -54,15 +54,15 @@ export class LinkTransfers {
   /** The page's epoch its samples are counted in. @type {string | null} */
   #epoch = null;
 
-  /** The page's reporter whose open requests are kept: it numbers its attempts from 1. @type {string | null} */
+  /** The page's `appendEpoch` whose open requests are kept: each numbers its attempts from 1. @type {string | null} */
   #reporter = null;
 
-  /** How many samples of each track the last report had counted in that epoch. */
+  /** The most samples of each track a report has counted in that epoch. */
   #operations = { video: 0, audio: 0 };
 
   /**
    * Keep the fragment samples a report has and the reports before it did not: the newest of as many as the count of
-   * samples rose by. A sample without both times, or with no time between them, is not used.
+   * samples rose above the most counted before. A sample without both times, or with no time between them, is not used.
    *
    * @param {object} report
    * @param {number | null} report.clockEpoch - The page clock's.
@@ -80,7 +80,7 @@ export class LinkTransfers {
     const added = TRACKS.flatMap(track => {
       const { operations, samples } = service[track].media;
       const count = operations - this.#operations[track];
-      this.#operations[track] = operations;
+      this.#operations[track] = Math.max(this.#operations[track], operations);
       return count > 0 ? samples.slice(-count) : [];
     });
     this.#keep(added.flatMap(({ bytes, eventAgesMs: { loadFirstByte, loadEnd } }) =>
@@ -96,7 +96,7 @@ export class LinkTransfers {
    *
    * @param {object} report
    * @param {number | null} report.clockEpoch - The page clock's.
-   * @param {string} report.epoch - The reporter's, `requestDemand.epoch`.
+   * @param {string | null} report.epoch - The reporter's: the page's `appendEpoch`, null when the report states none.
    * @param {number} report.snapshotAt - When the page made its lists.
    * @param {object[]} report.open - The validated open requests of `requestDemand`.
    * @param {object[]} report.closed - The validated closed ones.

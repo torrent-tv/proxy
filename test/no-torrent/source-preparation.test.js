@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourcePreparation, preparationInterval } from "../../services/viewer/SourcePreparation.js";
+import { TorrentContents } from "../../services/torrent/Contents.js";
 import { pauseCoefficient } from "../../services/viewer/PriorityMap.js";
 import { assertGrowsInProportion } from "./helpers/delivery-growth.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
+import { SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 /** The ports of a chosen embedded subtitle whose viewer has no output, so no piece. */
 const NO_PIECE = { segmentSeconds: 4, pieceEndFor: () => null };
@@ -58,6 +60,18 @@ test("chosen embedded subtitle input follows an output viewer and is withdrawn o
   await preparation.refresh();
   assert.equal(preparation.demandFor(current), null);
   assert.ok(withdrawn.includes(current));
+});
+
+test("another track chosen in place of one that was read is waited for until its own read", async () => {
+  const { viewers, viewer } = watching();
+  const { prepare, preparation } = answering({ viewers });
+  viewers.selectsSubtitle("viewer", "source", 0, 2);
+  await prepare();
+  assert.equal(preparation.subtitleReadyFor(viewer), true);
+  viewers.selectsSubtitle("viewer", "source", 0, 3);
+  assert.equal(preparation.subtitleReadyFor(viewer), false);
+  await prepare();
+  assert.equal(preparation.subtitleReadyFor(viewer), true);
 });
 
 test("a chosen embedded subtitle the proxy refuses to read is not waited for", async () => {
@@ -136,7 +150,7 @@ test("a paused direct viewer keeps urgency until exact input is held, then yield
 
 test("two direct viewers prepare their own positions and one seek preserves the other's input", async () => {
   const viewers = new Viewers();
-  viewers.selectsFile("first", "source", 0, 100, { positionSeconds: 10 });
+  withSeek(viewers.selectsFile("first", "source", 0, 100, { positionSeconds: 10 }), SEEK_B);
   viewers.selectsFile("second", "source", 0, 100, { positionSeconds: 300 });
   const reads = [], withdrawn = [];
   const preparation = new SourcePreparation({ viewers, candidatesFor: async () => [0],
@@ -147,8 +161,8 @@ test("two direct viewers prepare their own positions and one seek preserves the 
   const second = reads.find(work => work.selected && work.ownerId === "second");
   assert.deepEqual(JSON.parse(first.positions), [["first", 10]]);
   assert.deepEqual(JSON.parse(second.positions), [["second", 300]]);
-  viewers.reportSource("first", "source", 0, { positionSeconds: 80, seek: true,
-    generation: 1, playing: false, waiting: true }, 200);
+  viewers.reportSource("first", "source", 0, { positionSeconds: 80,
+    seekId: SEEK_B, playing: false, waiting: true }, 200);
   await preparation.refresh();
   assert.ok(withdrawn.includes(first));
   assert.equal(withdrawn.includes(second), false);
@@ -477,10 +491,10 @@ const readName = work => [work.fileIndex, work.statement, work.selected ? "selec
  * holds each read with its priority, `!` for urgent, and its place in the order; `passes` counts the passes over the
  * source.
  */
-function answering({ viewers, candidates = () => [0], related = () => [], kindOf = () => "result", answered = () => {} }) {
+function answering({ viewers, candidates = () => [0], related = () => [], kindOf = () => "result", answered = () => {}, tracksOf = () => null }) {
   const asked = [], works = [], repriced = [], withdrawn = [];
   const log = { asked, works, repriced, withdrawn, passes: 0 };
-  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, relatedFilesFor: related,
+  const preparation = new SourcePreparation({ viewers, ...NO_PIECE, relatedFilesFor: related, subtitleTracksFor: tracksOf,
     candidatesFor: async source => { log.passes++; return candidates(source); },
     reprice: work => repriced.push(work), withdraw: work => withdrawn.push(work),
     inspect: async work => {
@@ -655,7 +669,9 @@ test("a chosen subtitle file is waited for until its own read has answered, a re
   for (const [kind, ready] of [["needs-ranges", false], ["terminal", true], ["result", true]]) {
     const { viewers, viewer } = watching();
     viewers.selectsSubtitle("viewer", "source", 2);
-    const { prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related: filmWithSidecars,
+    // The file is beside both films, and each film has its own read of it.
+    const related = (source, fileIndex) => fileIndex === 3 ? [{ fileIndex: 2, role: "subtitle" }] : filmWithSidecars(source, fileIndex);
+    const { prepare, preparation } = answering({ viewers, candidates: () => [0, 3], related,
       kindOf: work => work.statement === "subtitle-file" ? kind : "result" });
     await prepare();
     assert.equal(preparation.subtitleReadyFor(viewer), ready, kind);
@@ -664,6 +680,35 @@ test("a chosen subtitle file is waited for until its own read has answered, a re
     assert.equal(preparation.subtitleReadyFor(viewer), false, `${kind}: read for another film`);
   }
 });
+
+/** Track 1 is a text, track 2 a picture; the table has no other. */
+const TABLE = [{ declaredIndex: 1, isTextBased: () => true }, { declaredIndex: 2, isTextBased: () => false }];
+
+for (const [what, fileIndex, trackIndex, refused] of [
+  ["a text track of the film", 0, 1, false],
+  ["a track of pictures", 0, 2, true],
+  ["a track the film does not have", 0, 3, true],
+  ["the film itself as a subtitle file", 0, null, true],
+  ["a subtitle file beside the film", 2, null, false],
+  ["a soundtrack file as a subtitle file", 1, null, true],
+  ["a file that is not beside the film", 9, null, true],
+  ["a track of another file", 2, 1, true]
+]) {
+  test(`${what}, chosen before the film's track table is read, is waited for until then and is ${refused ? "refused" : "still waited for"} after it (AC 3.2)`, async () => {
+    const { viewers, viewer } = watching();
+    let isRead = false;
+    assert.equal(viewers.selectsSubtitle("viewer", "source", fileIndex, trackIndex), true);
+    const { prepare, preparation, log } = answering({ viewers, related: filmWithSidecars, tracksOf: () => isRead ? TABLE : null,
+      kindOf: work => work.statement === "tracks" ? (isRead ? "result" : "needs-ranges") : work.role?.startsWith("subtitle") ? "needs-ranges" : "result" });
+    await prepare();
+    assert.equal(preparation.subtitleReadyFor(viewer), false, "nothing is known of the film yet");
+    isRead = true;
+    for (const work of log.works.filter(({ statement }) => statement === "tracks")) preparation.result(work, { kind: "result" });
+    await prepare();
+    assert.equal(preparation.subtitleReadyFor(viewer), refused);
+    assert.deepEqual(viewer.subtitle, { sourceKey: "source", fileIndex, trackIndex }, "the choice is kept as stated");
+  });
+}
 
 test("bytes that arrive for a file are weighed against the reads of that file of that source alone", async () => {
   const viewers = new Viewers();
@@ -1138,6 +1183,24 @@ test("each question about a chosen video says which videos are chosen", async ()
   assert.deepEqual(await callsOfOnePass(), new Map([[0, [0]]]));
 });
 
+test("asking whether a chosen subtitle file is beside the video keeps what was found beside the other chosen videos", () => {
+  const viewers = new Viewers();
+  const viewer = viewers.selectsFile("one", "source", 0);
+  viewers.selectsFile("two", "source", 1);
+  viewers.selectsFile("elsewhere", "other", 0);
+  viewers.selectsSubtitle("one", "source", 2, null);
+  const contents = new TorrentContents({ files: ["a.mkv", "b.mkv", "a.srt", "b.srt"].map(path => ({ path, length: 1 })) });
+  contents.keepFor([0, 1]);
+  const kept = contents.sidecarsOf(1);
+  const preparation = new SourcePreparation({ viewers, withdraw: () => {}, subtitleTracksFor: () => [],
+    relatedFilesFor: (_source, fileIndex, selected) => {
+      contents.keepFor(selected ?? []);
+      return contents.sidecarsOf(fileIndex).subtitles.map(file => ({ fileIndex: file.fileIndex, role: "subtitle" }));
+    } });
+  assert.equal(preparation.subtitleReadyFor(viewer), false, "the file is beside the video, so it is waited for");
+  assert.equal(contents.sidecarsOf(1), kept, "the other chosen video is not searched again");
+});
+
 // The proxy cannot be started here without a torrent client, so its wiring is read from the source text.
 test("the proxy states the chosen videos before it asks what is beside one", () => {
   const server = codeOf(sourceOf("server.js")).replace(/\s+/g, " ");
@@ -1147,4 +1210,40 @@ test("the proxy states the chosen videos before it asks what is beside one", () 
   const stated = port.indexOf(`contents.keepFor(${handed});`);
   assert.ok(stated >= 0, "the chosen videos are not stated");
   assert.ok(stated < port.indexOf("contents.sidecarsOf(fileIndex)"), "they are stated after the question");
+});
+
+test("a file of a source that is not registered yet is read once it is, and another viewer's files all the time (AC 3.2)", async () => {
+  let preparation;
+  const viewers = new Viewers({ onChange: () => { void preparation?.refresh(); } });
+  const registered = new Set(["there"]);
+  viewers.selectsFile("early", "missing", 2);
+  viewers.selectsFile("other", "there", 0);
+  let asked = 0;
+  const read = [];
+  const readOf = (sourceKey) => read.filter((work) => work.sourceKey === sourceKey).map(({ fileIndex, statement }) => `${fileIndex} ${statement}`);
+  const failures = [];
+  preparation = new SourcePreparation({ viewers, withdraw() {}, failed: (error) => { failures.push(error); },
+    candidatesFor: async (sourceKey) => (registered.has(sourceKey) ? [0, 2] : []),
+    inspect: async (work) => {
+      asked += 1;
+      if (!registered.has(work.sourceKey)) return { kind: "needs-source" };
+      read.push(work);
+      return { kind: "result" };
+    } });
+  await preparation.refresh();
+  assert.deepEqual(readOf("there"), ["0 tracks", "0 media-info", "0 packets"]);
+  assert.deepEqual(readOf("missing"), []);
+  const before = asked;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(asked, before, "it does not ask again by itself");
+
+  viewers.selectsFile("other", "there", 2);
+  await preparation.refresh();
+  assert.ok(readOf("there").includes("2 packets"), "the other viewer's next file, while the first one's source is still missing");
+
+  registered.add("missing");
+  viewers.sourceRegistered("early", "missing");
+  await preparation.refresh();
+  assert.deepEqual(readOf("missing"), ["2 tracks", "2 media-info", "2 packets"]);
+  assert.deepEqual(failures, []);
 });

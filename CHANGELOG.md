@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.23
+
+### Patch Changes
+
+- A film whose soundtrack name holds certain unusual signs now plays.
+
 ## 2.111.22
 
 ### Patch Changes

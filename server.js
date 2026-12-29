@@ -226,9 +226,11 @@ export async function startProxyServer({
   // adapter keeps TorrentPool's interface, so nothing downstream changed.
   const torrentPool = new WorkerTorrentPool({
     createWorker,
-    onEnded: onWorkerEnded,
+    onEnded: code => { waitTrace.workerEnded(); onWorkerEnded?.(code); },
     isWaitTraced: sourceKey => waitTrace.has(sourceKey),
-    onWaitTrace: event => waitTrace.process(event.sourceKey, event.process, event.phase, event),
+    actualContexts: sourceKey => waitTrace.contexts(sourceKey),
+    onActualCache: (sourceKey, contexts) => waitTrace.cache(sourceKey, contexts),
+    onWaitTrace: event => event.record ? waitTrace.worker(event.record) : waitTrace.process(event.sourceKey, event.process, event.phase, event),
     onObserved: fields => {
       waitTrace.source(fields.sourceKey, "process", { process: "P1", phase: "begin", at: fields.startedAt,
         outcome: fields.outcome });
@@ -410,6 +412,7 @@ export async function startProxyServer({
   const outputParts = wireOutputs({
     onViewingAdvice,
     onSessionGone,
+    onLeftWaiting: consumer => waitTrace.detachViewer(consumer),
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     startupWorkOf: request => resolution.startupWorkOf(request),
     pinnedPreset,
@@ -504,6 +507,11 @@ export async function startProxyServer({
   const { viewers, viewerRequests, outputs, encodeRuns, serving, renditions, encodeInputs, quality,
     lifecycle, outputTimes, machineBudget, lookaheadSeconds, segmentDurationSec, localBaseUrl,
     encodeOrchestrator, playedOutputsOf } = outputParts;
+  waitTrace.ownsContext = (req, context, sourceKey, registrationViewer) => viewerRequests.traceOwnershipOf(context, req, sourceKey, registrationViewer);
+  waitTrace.outputOf = outputId => outputs.get(outputId);
+  waitTrace.viewerOfOutput = (output, consumerId) => viewers.getForOutput(output, consumerId);
+  waitTrace.onDetach = (sourceKey, context) => torrentPool.detachTrace(sourceKey, context);
+  outputParts.viewerChanges.on("change", () => waitTrace.pruneViewers(viewers));
   /**
    * The download map's pass: what the torrent is told about the file a viewer
    * plays, worked out from the viewers' map (torrent-tv/meta#273).
@@ -723,7 +731,7 @@ export async function startProxyServer({
     // A cold start begins with the first source opened (torrent-tv/meta#177).
     startupProfile.begin();
     return handleApiSourcesPost(req, reply, { sourceRegistry, viewers,
-      associateWaitTrace: (request, sourceKey) => waitTrace.associate(request, sourceKey) });
+      associateWaitTrace: (request, sourceKey, viewer) => waitTrace.associate(request, sourceKey, viewer) });
   });
   app.get("/api/sources/:sourceKey/stats", async (req, reply) =>
     handleApiSourceStatsGet(req, reply, { sourceRegistry, torrentPool, viewerRequests })
@@ -785,6 +793,7 @@ export async function startProxyServer({
   );
   app.post("/api/playback-plan", async (req, reply) =>
     handleApiPlaybackPlanPost(req, reply, { playbackPlanner, viewers,
+      associateWaitTrace: (request, sourceKey, viewer) => waitTrace.associate(request, sourceKey, viewer),
       observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields) })
   );
   app.post("/api/playback-plan/audio-tracks", async (req, reply) =>

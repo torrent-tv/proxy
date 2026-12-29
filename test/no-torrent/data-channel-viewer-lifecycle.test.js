@@ -514,3 +514,31 @@ test("a live chapter notification send failure is logged at warn or error", (t) 
   assert.match(failures[0], /chapter/i);
   assert.match(failures[0], /fixture notification send failed/);
 });
+
+test("actual context membership and duplicate header names are checked before loopback normalization", { timeout: BOUND }, async (t) => {
+  const seen = [];
+  const server = createServer((request, response) => { seen.push(request.headers["x-ttv-actual-context"]); response.end("ok"); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const channel = new FakeDataChannel("proxy");
+  channel.sendMessageBinary = () => {};
+  const handler = createDataChannelHandler({ proxyPort: server.address().port, proxyId: "p1" });
+  handler.handleChannel("context-peer", channel);
+  t.after(async () => {
+    channel.close(); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  channel.message(JSON.stringify({ type: "viewer", consumerId: "viewer-a" }));
+  const local = JSON.stringify({ page: "page-a", action: "frame-a", revision: 1, consumer: "viewer-a", generation: 1, request: "request-1" });
+  const foreign = JSON.stringify({ page: "page-b", action: "frame-b", revision: 1, consumer: "viewer-b", generation: 1, request: "request-2" });
+  for (const headers of [
+    { "X-Ttv-Actual-Context": local },
+    { "X-Ttv-Actual-Context": foreign },
+    { "x-ttv-actual-context": local, "X-Ttv-Actual-Context": foreign }
+  ]) {
+    const done = Promise.withResolvers();
+    channel.sendMessage = message => { if (typeOf(JSON.parse(message)) === "http.response") done.resolve(JSON.parse(message).data.status); };
+    channel.message(JSON.stringify(requestOf("/healthz", { headers })));
+    assert.equal(await done.promise, 200, "observation headers do not fail playback");
+  }
+  assert.deepEqual(seen, [local, undefined, undefined]);
+});

@@ -175,6 +175,7 @@ function buildHttpBaseUrl(host, port) {
  */
 export function wireOutputs({
     observeWait = null,
+    onLeftWaiting = null,
     // Told when a viewer's advice or a session's end is for the page: the transport carries them
     // (`publishViewingAdvice`, `publishSessionGone`); this layer says what and to whom.
     onViewingAdvice = null,
@@ -417,7 +418,10 @@ export function wireOutputs({
     parts.encodeRuns.planEncodersSoon();
     parts.viewerChanges.emit("change");
   }, logger,
-  onLeftWaiting: viewer => parts.viewerRequests.viewerLeftWaiting(viewer) });
+  onLeftWaiting: viewer => {
+    parts.viewerRequests.viewerLeftWaiting(viewer);
+    onLeftWaiting?.(viewer.id);
+  } });
   // What encoding and the requests of a viewer are told about a person: values
   // and names, never the viewer itself (`viewer/choices.js`).
   const viewerRelations = viewerRelationsFor(parts.viewers);

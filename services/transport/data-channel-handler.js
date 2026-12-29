@@ -58,7 +58,7 @@
 
 import { STATUS_CODES } from "node:http";
 
-import { createDropLog, read, sourceOf, write } from "../../contract/envelope.js";
+import { ACTUAL_TRACE_HEADER, createDropLog, read, readActualContext, sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
@@ -1200,9 +1200,22 @@ export function createDataChannelHandler({
       const { type, id, causationid, data } = message.event;
       peer.sender = message.event.source;
       switch (type) {
-        case "http.request":
+        case "http.request": {
+          const headers = data.headers;
+          const actualHeaders = Object.keys(headers).filter(key => key.toLowerCase() === ACTUAL_TRACE_HEADER);
+          if (actualHeaders.length) {
+            const context = actualHeaders.length === 1 ? readActualContext(headers[actualHeaders[0]]) : null;
+            for (const key of actualHeaders) delete headers[key];
+            // A page cannot subscribe to another connection's consumer by
+            // putting its name in diagnostic metadata. Refusing evidence must
+            // never refuse the underlying request.
+            if (!context || !viewersOnConnection.get(sessionId)?.has(context.consumer)) {
+              logger?.info("[wait-trace-loss] reason=invalid-context");
+            } else headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
+          }
           startRequest({ requestId: id, ...data });
           return;
+        }
 
         case "http.cancel":
           dropPartial(causationid);

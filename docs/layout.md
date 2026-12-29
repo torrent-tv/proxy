@@ -279,6 +279,7 @@ with another version of them.
 - `validators.js` — generated from it by `scripts/build-contract-validators.mjs`; never edited.
 - `envelope.js` — writes an event, reads a received text or says why it is refused, and bounds the log
   lines of refused ones.
+- `actual-trace.js` — the bounded observation-only first-frame action evidence contract, emitter and replay reader.
 - `replica.js` — a store with one writer and its read-only replica. The only file that imports TinyBase.
 
 ## Other folders

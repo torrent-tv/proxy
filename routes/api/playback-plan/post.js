@@ -24,7 +24,7 @@ function getPayload(body) {
   return {};
 }
 
-export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, viewers, observeWait }) {
+export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, sourceRegistry, torrentPool, ffmpegBin, localBaseUrl, viewers, observeWait, associateWaitTrace }) {
   const payload = getPayload(req.body);
   const sourceKey = typeof payload.sourceKey === "string" ? payload.sourceKey.trim() : "";
   const fileIndex = Number(payload.fileIndex);
@@ -37,7 +37,8 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   const selection = {};
   if (typeof payload.positionSeconds === "number" && Number.isFinite(payload.positionSeconds) && payload.positionSeconds >= 0) selection.positionSeconds = payload.positionSeconds;
   if (typeof payload.wantsToPlay === "boolean") selection.wantsToPlay = payload.wantsToPlay;
-  if (consumerId) viewers?.selectsFile(consumerId, sourceKey, fileIndex, Date.now(), selection);
+  const viewer = consumerId ? viewers?.selectsFile(consumerId, sourceKey, fileIndex, Date.now(), selection) : null;
+  associateWaitTrace?.(req, sourceKey, viewer);
   const startedAt = performance.now();
 
   // Interface delegates to PlaybackController (orchestrator + domain). Keeps route thin.

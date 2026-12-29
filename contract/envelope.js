@@ -146,3 +146,5 @@ export function createDropLog({ from, warn }) {
     }
   };
 }
+
+export { ACTUAL_TRACE_HEADER, MAX_ACTUAL_TRACE_BYTES, createActualTrace, readActualContext, reconstructActualTrace, validateActualTrace } from "./actual-trace.js";

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.2.0
+
+### Minor Changes
+
+- Provide a bounded observation contract for first-frame actions and shared operation evidence, with explicit stream loss and replay.
+
 ## 0.1.0
 
 ### Minor Changes

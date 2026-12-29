@@ -20,7 +20,7 @@ import { sourceOf } from "./helpers/source-text.js";
 const PROXY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = "scripts/install-native.sh";
 /** The files of the message contract, each by its name and never their folder (torrent-tv/meta#574). */
-const CONTRACT = ["contract/LICENSE", "contract/asyncapi.json", "contract/envelope.js", "contract/replica.js", "contract/validators.js"];
+const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/envelope.js", "contract/replica.js", "contract/validators.js"];
 const BEFORE = ["assets/", "bin/", "routes/", "services/", "store/", "utils/", "server.js"];
 
 /** @returns {string[]} */
@@ -39,7 +39,7 @@ test("package.json files lists scripts/install-native.sh", () => {
   assert.ok(files().includes(SCRIPT), `files: ${JSON.stringify(files())}`);
 });
 
-test("the script and the five files of the contract are the only entries added to files", () => {
+test("the script and the six files of the contract are the only entries added to files", () => {
   const added = files().filter((entry) => !BEFORE.includes(entry));
   assert.deepEqual(added.sort(), [...CONTRACT, SCRIPT].sort(), `files: ${JSON.stringify(files())}`);
   for (const entry of BEFORE) assert.ok(files().includes(entry), `files lost ${entry}`);

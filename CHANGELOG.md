@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.31
+
+### Patch Changes
+
+- Link first-frame diagnostic requests and shared proxy and worker work to each viewer action without changing playback.
+
 ## 2.111.30
 
 ### Patch Changes

@@ -438,3 +438,13 @@ Subtitle cue pushes are delivered through the established proxy connection,
 not by a separate browser polling route. After reconnect, the browser repeats
 the embedded-track request with `since` to restore the subscription and receive
 missed cues.
+
+#### Observation-only actual action correlation
+
+For opt-in wait tracing the page includes `x-ttv-actual-context` alongside the
+existing diagnostic request headers. The shared contract validates the bounded
+JSON context: page incarnation, current action (provisional input until bound),
+frame revision, consumer, generation and request. The acting consumer and
+source ownership are checked at the viewer boundary. A rejected diagnostic
+context does not reject or change the playback request. The version 2 event
+dictionary, bounds and loss semantics are in [logs.md](logs.md#actual-first-frame-action-evidence-wait-trace-version-2).

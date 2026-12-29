@@ -242,7 +242,8 @@ through their child process handles and release their pipes), `start-playback.js
 gets no forecast: one that finds its viewer's run computing, and one of a viewer who is not waiting; and the refusal
 `no-capacity` the route sends when the forecast finds the start stock larger than the room), `forwarded-response-log.js` (the
 `[forecast-http]` and `[http-response]` hooks), `direct-body-room.js` (the hook that asks `transport/body-room.js`, handed
-to it, for the body of a request the data channel did not forward), `torrent-pool-ports.js`, and
+to it, for the body of a request the data channel did not forward: before it is read, while it arrives and when it is
+whole), `torrent-pool-ports.js`, and
 `controllers/` (`PlaybackController`, `SubtitleController`,
 `ChapterController`). Long-lived facts belong to their owners: the init served
 for an output to `SegmentStore`, bytes read for an output to `EncodeRuns`, the
@@ -261,7 +262,8 @@ that ping early and replaces nothing itself), WebRTC
 (`webrtc-manager.js`, one UDP port multiplexed for all sessions),
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
 server through `loopback-forward.js`), `body-room.js` (whether the free memory holds a request's body, or the lists of
-the files a torrent has; one object, made in `bin/cli.js`, owns what the requests in progress were promised), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
+the files a torrent has; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is
+asked for while it arrives and promised its memory when it is whole), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
 `packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
 it. It imports nothing of another component.

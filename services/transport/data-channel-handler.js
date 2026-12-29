@@ -77,7 +77,7 @@ const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
  *   Incoming requests are forwarded to `http://127.0.0.1:{proxyPort}`.
  * @property {string} proxyId
  *   This proxy's id, the sender of every event it writes.
- * @property {Pick<import("./body-room.js").BodyRoom, "take">} bodyRoom
+ * @property {Pick<import("./body-room.js").BodyRoom, "expect">} bodyRoom
  *   Says whether a body is taken. Required: without it a body is not judged.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
@@ -1042,22 +1042,20 @@ export function createDataChannelHandler({
     // Requests on THIS channel whose body is still arriving, by their id. Each
     // entry buffers frames until the done frame, then the request is run.
     /** @type {Map<string, { request: DataChannelRequest, chunks: Buffer[], receivedBytes: number,
-     *   giveBack: () => void, timer: ReturnType<typeof setTimeout> }>} */
+     *   arrival: NonNullable<ReturnType<import("./body-room.js").BodyRoom["expect"]>>,
+     *   timer: ReturnType<typeof setTimeout> }>} */
     const partials = new Map();
     const requests = new Map();
     activeRequests.set(channel, requests);
 
-    /** Stop waiting for a body; what was promised for it is the caller's to give back or to hand on. */
-    const takePartial = (requestId) => {
-      const entry = partials.get(requestId);
-      if (entry) {
-        clearTimeout(entry.timer);
-        partials.delete(requestId);
-      }
-      return entry;
+    /** Stop waiting for a body. Nothing is promised for one that is not whole, so there is nothing to give back. */
+    const dropPartial = (requestId) => {
+      clearTimeout(partials.get(requestId)?.timer);
+      partials.delete(requestId);
     };
 
-    const dropPartial = (requestId) => takePartial(requestId)?.giveBack();
+    const sendNoMemory = (requestId) =>
+      sendProblem(channel, requestId, 409, "This proxy has no memory for this request now.", NO_MEMORY);
 
     /**
      * Run a request whose body, if it has one, is here.
@@ -1093,19 +1091,19 @@ export function createDataChannelHandler({
         run(request, null, null);
         return;
       }
-      const giveBack = bodyRoom.take(bodyBytes,
+      const arrival = bodyRoom.expect(bodyBytes,
         `Session ${escapeLogLine(tag)}: ${escapeLogLine(method)} ${escapeLogLine(path)}`);
-      if (!giveBack) {
-        sendProblem(channel, requestId, 409, "This proxy has no memory for this request now.", NO_MEMORY);
+      if (!arrival) {
+        sendNoMemory(requestId);
         return;
       }
       const timer = setTimeout(() => {
-        const entry = takePartial(requestId);
-        entry?.giveBack();
+        const entry = partials.get(requestId);
+        dropPartial(requestId);
         logger?.info(`[dc] Session ${tag}: dropped stale partial request ${escapeLogLine(requestId.slice(0, 8))} (${entry?.receivedBytes ?? 0}B)`);
         sendProblem(channel, requestId, 408, "Request body not received.");
       }, PARTIAL_REQUEST_TTL_MS);
-      partials.set(requestId, { request, chunks: [], receivedBytes: 0, giveBack, timer });
+      partials.set(requestId, { request, chunks: [], receivedBytes: 0, arrival, timer });
     };
 
     /**
@@ -1125,8 +1123,8 @@ export function createDataChannelHandler({
       if (!entry) {
         return; // cancelled, already answered, or never asked
       }
-      if (buf.length > payloadAt) {
-        const payload = buf.subarray(payloadAt);
+      const payload = buf.subarray(payloadAt);
+      if (payload.length > 0) {
         entry.chunks.push(Buffer.from(payload));
         entry.receivedBytes += payload.length;
       }
@@ -1138,8 +1136,13 @@ export function createDataChannelHandler({
         return;
       }
       if (isLast) {
-        takePartial(requestId);
-        run(entry.request, entry.chunks, entry.giveBack);
+        dropPartial(requestId);
+        const giveBack = entry.arrival.whole();
+        if (giveBack) run(entry.request, entry.chunks, giveBack);
+        else sendNoMemory(requestId);
+      } else if (!entry.arrival.add(payload.length)) {
+        dropPartial(requestId);
+        sendNoMemory(requestId);
       }
     };
 

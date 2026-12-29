@@ -1,7 +1,7 @@
 /**
  * @file A request body, and the list of files a torrent has, are taken when the memory free at that moment holds what
- * they need, less what the requests in progress were promised (torrent-tv/meta#588, OpenSpec change
- * `body-by-free-memory`, spec `request-body-room`).
+ * they need, less what the requests in progress were promised (torrent-tv/meta#588, OpenSpec changes
+ * `body-by-free-memory` and `body-promised-when-whole`, spec `request-body-room`).
  *
  * Only sizes are stated: no body is made. The free memory is a function of the check. No socket and no torrent.
  */
@@ -148,6 +148,106 @@ test("one message is the size the proxy advertises, and a body has 60 s to arriv
   const { room } = await roomWith(0);
   assert.deepEqual([PARTIAL_REQUEST_TTL_MS, room.arrivalMs], [60_000, 60_000]);
 });
+
+// A body that is on its way.
+
+test("a body that is only stated is promised nothing and has no line, and another one is taken",
+  async () => {
+    const { room, seen } = await roomWith(SHORTEST_NEED);
+    assert.notEqual(room.expect(JUDGED_BYTES, "the first"), null);
+    assert.notEqual(room.expect(JUDGED_BYTES, "the second"), null);
+    assert.deepEqual(seen.lines, []);
+    assert.equal(takes(room, JUDGED_BYTES), true);
+  });
+
+test("a body stated with one byte less free than it needs is refused with one warning",
+  async () => {
+    const { room, seen } = await roomWith(BODIES[0][1] - 1);
+    assert.equal(room.expect(BODIES[0][0], "a"), null);
+    assert.deepEqual(seen.lines, [["warn", "[body] a: 904 KiB stated, needs 134 MiB; 133 MiB free, " +
+      "0 MiB promised to 0 other(s): refused"]]);
+  });
+
+test("a body is refused when it is stated for what others were promised", async () => {
+  const { room } = await roomWith(2 * SHORTEST_NEED - 1);
+  const giveBack = room.take(JUDGED_BYTES, "another");
+  assert.equal(room.expect(JUDGED_BYTES, "a"), null);
+  giveBack();
+  assert.notEqual(room.expect(JUDGED_BYTES, "a"), null);
+});
+
+test("the free memory is read again when one more message of a body has arrived, not at each part of it",
+  async () => {
+    const { room, seen } = await roomWith(BODIES[0][1]);
+    const arrival = room.expect(BODIES[0][0], "a");
+    const readings = [0, MESSAGE_BYTES - 1, 1, 0, MESSAGE_BYTES - 1, 1].map((bytes) => {
+      assert.equal(arrival.add(bytes), true, "exactly the need is free");
+      return seen.readings;
+    });
+    assert.deepEqual(readings, [1, 1, 2, 2, 2, 3]);
+    assert.deepEqual(seen.lines, []);
+  });
+
+for (const [messages, here] of [[1, 256], [2, 512]]) {
+  test(`a body whose memory has fallen is refused once ${here} KiB of it are here, with one warning that says so`,
+    async () => {
+      const { room, seen } = await roomWith(BODIES[0][1]);
+      const arrival = room.expect(BODIES[0][0], "a");
+      for (let message = 1; message < messages; message += 1) assert.equal(arrival.add(MESSAGE_BYTES), true);
+      seen.free -= 1;
+      assert.equal(arrival.add(MESSAGE_BYTES - 1), true);
+      assert.deepEqual(seen.lines, []);
+      assert.equal(arrival.add(1), false);
+      assert.deepEqual(seen.lines, [["warn", `[body] a: 904 KiB stated, ${here} KiB here, needs 134 MiB; ` +
+        "133 MiB free, 0 MiB promised to 0 other(s): refused"]]);
+    });
+}
+
+test("a promise made while a body arrives counts against it, and no longer once it is given back",
+  async () => {
+    const { room, seen } = await roomWith(BODIES[0][1] + SHORTEST_NEED - 1);
+    const arrival = room.expect(BODIES[0][0], "a");
+    room.take(JUDGED_BYTES, "another")();
+    assert.equal(arrival.add(MESSAGE_BYTES), true);
+    room.take(JUDGED_BYTES, "another");
+    assert.equal(arrival.add(MESSAGE_BYTES), false);
+    assert.match(seen.lines.at(-1)[1], /, 38 MiB promised to 1 other\(s\): refused$/);
+  });
+
+test("a body that is whole is promised its need, with the line of a taken one, until it is given back",
+  async () => {
+    const { room, seen } = await roomWith(BODIES[0][1]);
+    const giveBack = room.expect(BODIES[0][0], "a").whole();
+    assert.deepEqual(seen.lines, [["info", "[body] a: 904 KiB stated, needs 134 MiB; 133 MiB free, " +
+      "0 MiB promised to 0 other(s): taken"]]);
+    assert.equal(room.take(JUDGED_BYTES, "another"), null);
+    giveBack();
+    assert.deepEqual(seen.lines.at(-1), ["info", "[body] a: ended, 133 MiB free when taken, 133 MiB now"]);
+    assert.equal(takes(room, JUDGED_BYTES), true);
+  });
+
+test("a body that is whole is refused with one warning when the free memory has fallen, and is promised nothing",
+  async () => {
+    const { room, seen } = await roomWith(BODIES[0][1]);
+    const arrival = room.expect(BODIES[0][0], "a");
+    seen.free -= 1;
+    assert.equal(arrival.whole(), null);
+    assert.deepEqual(seen.lines, [["warn", "[body] a: 904 KiB stated, needs 134 MiB; 133 MiB free, " +
+      "0 MiB promised to 0 other(s): refused"]]);
+    assert.equal(takes(room, JUDGED_BYTES), true);
+  });
+
+test("a body no longer than one message arrives and is taken without a reading or a line, with nothing free",
+  async () => {
+    const { room, seen } = await roomWith(0);
+    for (const bytes of [1, MESSAGE_BYTES]) {
+      const arrival = room.expect(bytes, "short");
+      assert.equal(arrival.add(bytes), true);
+      arrival.whole()();
+    }
+    assert.deepEqual([seen.readings, seen.lines], [0, []]);
+    assert.equal(room.expect(JUDGED_BYTES, "one byte longer"), null);
+  });
 
 // The files of a torrent.
 

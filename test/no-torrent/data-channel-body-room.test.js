@@ -1,6 +1,7 @@
 /**
- * @file A body on a data channel is taken only while there is room for it, and every end of its request gives the room
- * back (torrent-tv/meta#588, OpenSpec change `body-by-free-memory`, specs `request-body-room` and `link-messages`).
+ * @file A body on a data channel arrives only while there is room for it, is promised its memory when it is whole, and
+ * every end of its request gives that back (torrent-tv/meta#588, OpenSpec changes `body-by-free-memory` and
+ * `body-promised-when-whole`, specs `request-body-room` and `link-messages`).
  *
  * The handler is the real one; the channels are fakes and the proxy's own HTTP server is a stand-in on 127.0.0.1 at a
  * free port. The room is a stand-in too, for one body at a time, except where a check says that it is the real rule.
@@ -12,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
-import { JUDGED_BYTES, roomFor } from "./helpers/body-room.js";
+import { JUDGED_BYTES, MESSAGE_BYTES, roomFor } from "./helpers/body-room.js";
 import { eventOf, frameOf, typeOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { cutOffAfter, startLoopbackServer } from "./helpers/loopback-server.js";
@@ -68,8 +69,9 @@ const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id })
 async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond } = {}) {
   const server = await startLoopbackServer(respond);
   t.after(() => server.close());
+  const lines = [];
   const handler = createDataChannelHandler({
-    proxyPort: server.port, proxyId: "p1", logger: recordingLogger(), bodyRoom,
+    proxyPort: server.port, proxyId: "p1", logger: recordingLogger((line) => { lines.push(line); }), bodyRoom,
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 })
   });
   const open = () => {
@@ -78,7 +80,7 @@ async function startHandler(t, { bodyRoom = roomFor({ bodies: 1 }), respond } = 
     t.after(() => channel.close());
     return channel;
   };
-  return { server, bodyRoom, open };
+  return { server, bodyRoom, open, lines };
 }
 
 /** Whether a judged body stated now is taken; the request of a taken one is cancelled at once. */
@@ -108,23 +110,13 @@ async function run({ channel, id, server }) {
 }
 const part = ({ channel, id }) => channel.message(frameOf(id, BODY.subarray(0, 1_000), 0));
 
-/**
- * What a request ends by: `before` brings it to where it still holds its promise, `end` ends it. `status`: the answer
- * the page gets, null for none.
- */
-const ENDS = [
-  ["is answered", {
-    respond: (_request, res) => { res.end("stored"); }, before: part, status: 200,
-    end: ({ channel, id }) => channel.message(frameOf(id, BODY.subarray(1_000), 1))
-  }],
+/** What ends a request before its last frame. `status`: the answer the page gets, null for none. */
+const EARLY_ENDS = [
   ["is cancelled by the page between two frames", {
     before: part, end: ({ channel, id }) => channel.say(cancelOf(id)), status: null
   }],
   ["is cancelled by the page before its first frame", {
     before: () => {}, end: ({ channel, id }) => channel.say(cancelOf(id)), status: null
-  }],
-  ["is cancelled by the page while it runs", {
-    respond: silent, before: run, end: ({ channel, id }) => channel.say(cancelOf(id)), status: null
   }],
   ["has more bytes than stated", {
     before: part, end: ({ channel, id }) => channel.message(frameOf(id, BODY, 0)), status: 400
@@ -134,47 +126,89 @@ const ENDS = [
   }],
   ["loses its channel while the body arrives", {
     before: part, end: ({ channel }) => channel.close(), status: null
-  }],
-  ["loses its channel while it runs", {
-    respond: silent, before: run, end: ({ channel }) => channel.close(), status: null
-  }],
-  ["has an answer that breaks off", {
-    respond: cutOffAfter(10, 100), before: part, status: 200,
-    end: ({ channel, id }) => channel.message(frameOf(id, BODY.subarray(1_000), 1))
-  }],
-  ["has an answer that cannot be sent", {
-    respond: (_request, res) => { res.end("stored"); }, before: part, status: null,
-    end({ channel, id }) {
-      channel.sendMessage = () => { throw new Error("fixture: the channel takes nothing"); };
-      channel.message(frameOf(id, BODY.subarray(1_000), 1));
-    }
-  }],
-  ["has a body that cannot be joined", {
-    before: part, status: null,
-    end({ channel, id, t }) {
-      const last = frameOf(id, BODY.subarray(1_000), 1);
-      const join = t.mock.method(Buffer, "concat", () => { throw new RangeError("fixture: no memory"); });
-      try { channel.message(last); } finally { join.mock.restore(); }
-    }
   }]
 ];
 
-for (const [what, { respond, before, end, status }] of ENDS) {
-  test(`a request that ${what} gives its room back, and holds it until then`, { timeout: BOUND }, async (t) => {
-    const { server, bodyRoom, open } = await startHandler(t, { respond });
+for (const [what, { before, end, status }] of EARLY_ENDS) {
+  test(`a request that ${what} keeps no other body out until then, and has nothing to give back`,
+    { timeout: BOUND }, async (t) => {
+      const { server, bodyRoom, open } = await startHandler(t);
+      const channel = open();
+      const request = requestOf();
+      const scene = { channel, id: request.id };
+      channel.say(request);
+      before(scene);
+      assert.equal(takesAnother(open), true, "while the body arrives");
+      end(scene);
+      assert.deepEqual([bodyRoom.bodies, bodyRoom.held(), bodyRoom.givenBack()], [[], 0, 0]);
+      assert.equal(takesAnother(open), true);
+      assert.deepEqual(channel.answerTo(request.id).statuses, status === null ? [] : [status]);
+      assert.equal(server.connections(), 0);
+    });
+}
+
+/** A local server that keeps each answer until the check gives it. */
+function keptAnswers() {
+  const answers = [];
+  return { respond: (request, res) => { answers.push((answer) => answer(request, res)); }, answers };
+}
+const stored = (_request, res) => { res.end("stored"); };
+
+/** What ends a request whose body is here. `status` as above. */
+const LATE_ENDS = [
+  ["is answered", { end: ({ give }) => give(stored), status: 200 }],
+  ["is cancelled by the page while it runs", { end: ({ channel, id }) => channel.say(cancelOf(id)), status: null }],
+  ["loses its channel while it runs", { end: ({ channel }) => channel.close(), status: null }],
+  ["has an answer that breaks off", { end: ({ give }) => give(cutOffAfter(10, 100)), status: 200 }],
+  ["has an answer that cannot be sent", {
+    end({ channel, give }) {
+      channel.sendMessage = () => { throw new Error("fixture: the channel takes nothing"); };
+      give(stored);
+    },
+    status: null
+  }]
+];
+
+for (const [what, { end, status }] of LATE_ENDS) {
+  test(`a request that ${what} gives its room back, and holds it from its last frame until then`, { timeout: BOUND },
+    async (t) => {
+      const { respond, answers } = keptAnswers();
+      const { server, bodyRoom, open } = await startHandler(t, { respond });
+      const channel = open();
+      const request = requestOf();
+      channel.say(request);
+      sendBody(channel, request.id);
+      assert.equal(takesAnother(open), false, "from the last frame");
+      assert.equal(takesAnother(open), false, "a refused body gives nothing back");
+      await until(() => server.requests.length === 1, "the request at the local server");
+      assert.equal(takesAnother(open), false, "while the request runs");
+      end({ channel, id: request.id, give: answers[0] });
+      await until(() => bodyRoom.held() === 0, "the promise given back");
+      assert.equal(bodyRoom.givenBack(), 1);
+      assert.equal(takesAnother(open), true);
+      assert.deepEqual(channel.answerTo(request.id).statuses, status === null ? [] : [status]);
+    });
+}
+
+test("a body is promised its memory before it is joined, and one that cannot be joined gives it back",
+  { timeout: BOUND }, async (t) => {
+    const { bodyRoom, open } = await startHandler(t);
     const channel = open();
     const request = requestOf();
-    const scene = { t, channel, server, id: request.id };
     channel.say(request);
-    await before(scene);
-    assert.equal(takesAnother(open), false, "while the request goes on");
-    assert.equal(takesAnother(open), false, "a refused body gives nothing back");
-    await end(scene);
+    part({ channel, id: request.id });
+    const last = frameOf(request.id, BODY.subarray(1_000), 1);
+    const heldAtJoin = [];
+    const join = t.mock.method(Buffer, "concat", () => {
+      heldAtJoin.push(bodyRoom.held());
+      throw new RangeError("fixture: no memory");
+    });
+    try { channel.message(last); } finally { join.mock.restore(); }
+    assert.deepEqual(heldAtJoin, [1]);
     await until(() => bodyRoom.held() === 0, "the promise given back");
     assert.equal(takesAnother(open), true);
-    assert.deepEqual(channel.answerTo(request.id).statuses, status === null ? [] : [status]);
+    assert.deepEqual(channel.answerTo(request.id).statuses, []);
   });
-}
 
 test("a request whose local server cannot be reached gives its room back, and holds it until then",
   { timeout: BOUND }, async (t) => {
@@ -210,20 +244,52 @@ test("a request that is being answered holds its room until the last byte of the
     assert.deepEqual(channel.answerTo(request.id), { statuses: [200], type: undefined, ended: true, text: "firstlast" });
   });
 
-test("a body that has not arrived in its time gives its room back then, not before", { timeout: BOUND },
-  async (t) => {
-    const { open } = await startHandler(t);
+test("a body that has not arrived in its time is answered then, not before, and keeps no other body out meanwhile",
+  { timeout: BOUND }, async (t) => {
+    const { bodyRoom, open } = await startHandler(t);
     t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
     const channel = open();
     const request = requestOf();
     channel.say(request);
     part({ channel, id: request.id });
     t.mock.timers.tick(BODY_WAIT_MS - 1);
-    assert.equal(takesAnother(open), false);
-    t.mock.timers.tick(1);
     assert.equal(takesAnother(open), true);
+    assert.deepEqual(channel.answerTo(request.id).statuses, []);
+    t.mock.timers.tick(1);
     assert.deepEqual(channel.answerTo(request.id).statuses, [408]);
+    assert.deepEqual([bodyRoom.held(), bodyRoom.givenBack()], [0, 0]);
   });
+
+test("a body that has not arrived in its time has a line that says how many of its bytes are here", { timeout: BOUND },
+  async (t) => {
+    const { open, lines } = await startHandler(t);
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+    const channel = open();
+    const request = requestOf();
+    channel.say(request);
+    part({ channel, id: request.id });
+    t.mock.timers.tick(BODY_WAIT_MS);
+    assert.deepEqual(lines.filter((line) => line.includes("stale partial")),
+      [`[dc] Session abcdefgh: dropped stale partial request ${request.id.slice(0, 8)} (1000B)`]);
+  });
+
+test("a frame that brings no byte of the body is not kept until the body is joined", { timeout: BOUND }, async (t) => {
+  const { server, open } = await startHandler(t);
+  const channel = open();
+  const request = requestOf();
+  channel.say(request);
+  const frames = [null, BODY.subarray(0, 1_000), null, BODY.subarray(1_000)]
+    .map((payload, at) => frameOf(request.id, payload, at === 3 ? 1 : 0));
+  const concat = Buffer.concat;
+  const joined = [];
+  const join = t.mock.method(Buffer, "concat", (parts, ...rest) => {
+    joined.push(parts.map(({ length }) => length));
+    return concat.call(Buffer, parts, ...rest);
+  });
+  try { for (const frame of frames) channel.message(frame); } finally { join.mock.restore(); }
+  assert.deepEqual(joined, [[1_000, JUDGED_BYTES - 1_000]]);
+  await until(() => server.requests.length === 1, "the request at the local server");
+});
 
 test("a request that ended by the rest of its body does not end again when its time has passed",
   { timeout: BOUND }, async (t) => {
@@ -249,11 +315,19 @@ test("the room is asked with the stated length and with who asks, escaped, and o
     channel.say(request);
     channel.say({ ...request, data: { ...request.data, bodyBytes: JUDGED_BYTES + 1 } });
     channel.say(requestOf({ path: "/media" }));
-    assert.deepEqual(bodyRoom.bodies, [{ bytes: JUDGED_BYTES, what: "Session abcdefgh: POST /api/a\\u000ab" }]);
-    assert.equal(bodyRoom.held(), 1);
+    const asked = [{ bytes: JUDGED_BYTES, what: "Session abcdefgh: POST /api/a\\u000ab" }];
+    assert.deepEqual([bodyRoom.stated, bodyRoom.bodies], [asked, []]);
+    sendBody(channel, request.id);
+    assert.deepEqual([bodyRoom.stated, bodyRoom.bodies], [asked, asked]);
   });
 
 // The refusal.
+
+/** The body of an answer that says there is no memory. */
+const NO_MEMORY = {
+  type: "about:blank", title: "Conflict", status: 409, detail: "This proxy has no memory for this request now.",
+  outcome: "no-capacity", reason: "memory", figures: null
+};
 
 test("a body without room is answered 409 with the outcome and the reason, and no figure of the proxy",
   { timeout: BOUND }, async (t) => {
@@ -263,15 +337,46 @@ test("a body without room is answered 409 with the outcome and the reason, and n
     channel.say(request);
     const { statuses, type, ended, text } = channel.answerTo(request.id);
     assert.deepEqual([statuses, type, ended], [[409], "application/problem+json", true]);
-    assert.deepEqual(JSON.parse(text), {
-      type: "about:blank", title: "Conflict", status: 409, detail: "This proxy has no memory for this request now.",
-      outcome: "no-capacity", reason: "memory", figures: null
-    });
+    assert.deepEqual(JSON.parse(text), NO_MEMORY);
     sendBody(channel, request.id);
     await settle(5);
     assert.deepEqual(channel.answerTo(request.id).statuses, [409], "the frames that come later are ignored");
     assert.equal(server.connections(), 0);
   });
+
+for (const [when, arrives, refuse] of [
+  ["while it arrives", () => false, () => {}],
+  ["when it is whole", () => true, ({ channel, id, bodyRoom }) => {
+    bodyRoom.take(JUDGED_BYTES, "another");
+    channel.message(frameOf(id, BODY.subarray(1_000), 1));
+  }]
+]) {
+  test(`a body refused ${when} has one answer, 409 with the reason, is not forwarded, and its id may be used again`,
+    { timeout: BOUND }, async (t) => {
+      const { server, bodyRoom, open } = await startHandler(t, { bodyRoom: roomFor({ bodies: 1, arrives }) });
+      t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+      const channel = open();
+      const request = requestOf();
+      channel.say(request);
+      assert.deepEqual(channel.answerTo(request.id).statuses, []);
+      part({ channel, id: request.id });
+      refuse({ channel, id: request.id, bodyRoom });
+      const { statuses, type, ended, text } = channel.answerTo(request.id);
+      assert.deepEqual([statuses, type, ended], [[409], "application/problem+json", true]);
+      assert.deepEqual(JSON.parse(text), NO_MEMORY);
+      assert.equal(bodyRoom.givenBack(), 0);
+
+      sendBody(channel, request.id);
+      t.mock.timers.tick(BODY_WAIT_MS);
+      await settle(5);
+      assert.deepEqual(channel.answerTo(request.id).statuses, [409], "neither later frames nor the time answer again");
+      assert.equal(server.connections(), 0);
+
+      channel.say({ ...request, data: { ...request.data, method: "GET", bodyBytes: 0 } });
+      await turnsUntil(() => channel.answerTo(request.id).statuses.length === 2, "the answer of the local server");
+      assert.deepEqual(channel.answerTo(request.id).statuses, [409, 200]);
+    });
+}
 
 test("the id of a refused request may be used again", { timeout: BOUND }, async (t) => {
   const { server, open } = await startHandler(t, { bodyRoom: roomFor({ bodies: 0 }) });
@@ -287,31 +392,70 @@ test("the id of a refused request may be used again", { timeout: BOUND }, async 
 
 // With the real rule.
 
-/** The real `BodyRoom` over a stated free memory. */
+/** The real `BodyRoom` over a stated free memory, a number or a function that reads it. */
 async function realRoom(free) {
   const { BodyRoom } = await import("../../services/transport/body-room.js");
-  return new BodyRoom({ freeBytes: () => free, logger: recordingLogger() });
+  return new BodyRoom({ freeBytes: typeof free === "function" ? free : () => free, logger: recordingLogger() });
 }
 
-test("by the real rule one body of all the free memory is taken, the next is refused, and taken after the answer",
+test("by the real rule the first of two bodies to be whole is taken and the other refused, and taken after the answer",
   { timeout: BOUND }, async (t) => {
-    const { server, open } = await startHandler(t, { bodyRoom: await realRoom(NEED) });
-    const channel = open();
-    const request = requestOf();
-    channel.say(request);
-    assert.equal(takesAnother(open), false);
-    sendBody(channel, request.id);
-    await until(() => channel.answerTo(request.id).ended, "the answer");
+    const { respond, answers } = keptAnswers();
+    const { server, open } = await startHandler(t, { bodyRoom: await realRoom(2 * NEED - 1), respond });
+    const [slow, quick] = [open(), open()].map((channel) => ({ channel, id: "" }));
+    const send = (scene) => {
+      const request = requestOf();
+      scene.id = request.id;
+      scene.channel.say(request);
+      part(scene);
+    };
+    const finish = ({ channel, id }) => channel.message(frameOf(id, BODY.subarray(1_000), 1));
+    const statusesOf = ({ channel, id }) => channel.answerTo(id).statuses;
+    send(slow);
+    send(quick);
+    finish(quick);
+    finish(slow);
+    assert.deepEqual([statusesOf(slow), statusesOf(quick)], [[409], []]);
+    await until(() => answers.length === 1, "the request at the local server");
+    answers[0](stored);
+    await until(() => quick.channel.answerTo(quick.id).ended, "the answer");
     await settle(5);
-    assert.deepEqual(server.requests[0].body.equals(BODY), true);
-    assert.equal(takesAnother(open), true);
+
+    send(slow);
+    finish(slow);
+    await until(() => answers.length === 2, "the second request at the local server");
+    answers[1](stored);
+    await until(() => slow.channel.answerTo(slow.id).ended, "the second answer");
+    assert.deepEqual([statusesOf(slow), statusesOf(quick)], [[200], [200]]);
+    assert.deepEqual(server.requests.map(({ body }) => body.equals(BODY)), [true, true]);
+  });
+
+test("by the real rule a body is refused when as many of its bytes as one message has are here and the memory has fallen",
+  { timeout: BOUND }, async (t) => {
+    let free = NEED;
+    const { open } = await startHandler(t, { bodyRoom: await realRoom(() => free) });
+    const channel = open();
+    const { id, ...request } = requestOf();
+    channel.say({ id, ...request });
+    free -= 1;
+    channel.message(frameOf(id, BODY.subarray(0, MESSAGE_BYTES - 1), 0));
+    channel.message(frameOf(id, null, 0));
+    assert.deepEqual(channel.answerTo(id).statuses, [], "the bytes of the body count, not those of its frames");
+    channel.message(frameOf(id, BODY.subarray(0, 1), 0));
+    assert.deepEqual(channel.answerTo(id).statuses, [409]);
   });
 
 for (const [what, free, promised] of [["nothing is free", 0, false], ["another body was promised all of it", NEED, true]]) {
   test(`a seek and a viewer report reach the local server while ${what}`, { timeout: BOUND }, async (t) => {
-    const { server, open } = await startHandler(t, { bodyRoom: await realRoom(free) });
+    const { server, open } = await startHandler(t, {
+      bodyRoom: await realRoom(free), respond: ({ url }, res) => { if (url !== "/api/sources") res.end("ok"); }
+    });
     const channel = open();
-    if (promised) channel.say(requestOf());
+    if (promised) {
+      const other = requestOf();
+      channel.say(other);
+      await run({ channel, id: other.id, server });
+    }
     assert.equal(takesAnother(open), false);
     for (const [path, bodyBytes] of [["/api/seek", 105], ["/api/report", 59_960]]) {
       const request = requestOf({ path, bodyBytes });
@@ -320,6 +464,7 @@ for (const [what, free, promised] of [["nothing is free", 0, false], ["another b
       await until(() => channel.answerTo(request.id).ended, `the answer to ${path}`);
       assert.deepEqual(channel.answerTo(request.id).statuses, [200]);
     }
-    assert.deepEqual(server.requests.map(({ url, body }) => [url, body.length]), [["/api/seek", 105], ["/api/report", 59_960]]);
+    assert.deepEqual(server.requests.slice(promised ? 1 : 0).map(({ url, body }) => [url, body.length]),
+      [["/api/seek", 105], ["/api/report", 59_960]]);
   });
 }

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.111.29
+
+### Patch Changes
+
+- A torrent file that is still being sent no longer keeps other viewers from sending theirs.
+
 ## 2.111.28
 
 ### Patch Changes

@@ -240,7 +240,9 @@ bytes), and for the files of a torrent that need, with its body, more than such 
 
 - `[body] <what>: <n> KiB stated, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s): taken`, or the same
   ending in `refused` as a warning. `<what>` is `Session <8 characters>: <method> <path>` for a request of a data
-  channel and `direct <method> <path>` for one sent straight to the HTTP server, with no query.
+  channel and `direct <method> <path>` for one sent straight to the HTTP server, with no query. `taken` comes when the
+  body is whole. `refused` comes when its length is stated, while it arrives (then `<n> KiB stated, <n> KiB here`) or
+  when it is whole.
 - `[body] files of a torrent of <n> KiB: <n> listed, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s):
   taken` or `refused`. The KiB are of the torrent's text as sent (base64).
 - `[body] <what>: ended, <n> MiB free when taken, <n> MiB now`: what a taken one was promised is given back.

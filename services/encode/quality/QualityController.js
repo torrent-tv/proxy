@@ -51,7 +51,7 @@ export class QualityController {
   #affirmed = new Set();
 
   /**
-   * @param {object} host - `isLive`, `liveConsumers`, `liveRunsOf`, `producedNumbers`, `reportHostLoad`, `runStateOf`, `sampleDownloadRates`, `encodeCost`, `outputs`, `qualityOffer`, `segmentDurationSec`, `segmentPaths`, `videoEncoder`, `prepareSameHeightSwitch`, `sameHeightSwitchPending`, `sameHeightSwitchDirection`, `cancelSameHeightSwitch`, `heightReadyFor`, `bufferOf`, `visiblePictureOf`, `computedPreparationSec`, and optionally `noteViewingAdvice`
+   * @param {object} host - `isLive`, `liveConsumers`, `liveRunsOf`, `producedNumbers`, `reportHostLoad`, `runStateOf`, `sampleDownloadRates`, `encodeCost`, `outputs`, `qualityOffer`, `segmentDurationSec`, `segmentPaths`, `videoEncoder`, `prepareSameHeightSwitch`, `sameHeightSwitchPending`, `sameHeightSwitchDirection`, `cancelSameHeightSwitch`, `heightReadyFor`, `isInAnotherFile`, `bufferOf`, `visiblePictureOf`, `computedPreparationSec`, and optionally `noteViewingAdvice`
    * @param {SegmentPathLookup} host.segmentPaths - Lookup for completed
    *   segment paths needed by quality decisions.
    */
@@ -298,7 +298,9 @@ export class QualityController {
     const current = this.#host.outputs.variantHeightOf(session);
     const reasonText = `the machine and the link carry ${current}p with room to spare`;
     const move = await this.#host.prepareSameHeightSwitch(session, consumerId, "up", reasonText);
-    if (move.started) {
+    // Another file is open: this judgement was about the one before, so nothing
+    // else of it is asked for, here and below.
+    if (move.started || move.isInAnotherFile) {
       return;
     }
     // Refused because the MACHINE holds no more encoders: a higher height costs
@@ -312,7 +314,7 @@ export class QualityController {
     // (torrent-tv/meta#178).
     if (this.#host.preparePresetSwitch) {
       const better = await this.#host.preparePresetSwitch(session, consumerId, "up", reasonText);
-      if (better.started || better.noPlace) {
+      if (better.started || better.noPlace || better.isInAnotherFile) {
         return;
       }
     }
@@ -490,7 +492,8 @@ export class QualityController {
    *
    * @param {HlsSession} session - The output on their screen.
    * @param {string} consumerId
-   * @returns {Promise<boolean>} True when a move was started or asked for.
+   * @returns {Promise<boolean>} True when nothing more is to be judged: a move
+   *   was started or asked for, or the viewer opened another file meanwhile.
    */
   async #checkSupply(session, consumerId) {
     if (!this.#onScreenHere(session, consumerId)) {
@@ -517,6 +520,11 @@ export class QualityController {
     }
     const report = this.#host.linkReportOf(session, consumerId);
     const observed = report ? await this.observedStreamMbps(session) : null;
+    // Another file may have been opened while the stream was read: this
+    // judgement was about the one before, and ends here.
+    if (this.#host.isInAnotherFile(session, consumerId)) {
+      return true;
+    }
     const linkShort = report !== null && report !== undefined && observed !== null && report.linkMbps < observed;
     const speed = session.spec.transcodesVideo ? this.#processingSpeedOf(session) : null;
     const machineShort = speed !== null && speed < 1;
@@ -533,7 +541,7 @@ export class QualityController {
       `for ${consumerId}`;
     if (linkShort) {
       const move = await this.#host.prepareSameHeightSwitch(session, consumerId, "down", `viewer-link-bound ${reasonText}`);
-      if (move.started) {
+      if (move.started || move.isInAnotherFile) {
         return true;
       }
       logger.info(`[budget] transcode ${session.id} ${reasonText}: no lower limit to move to (${move.reason})`);
@@ -542,7 +550,7 @@ export class QualityController {
     // screen, which keeps their picture's size (torrent-tv/meta#178).
     if (machineShort && this.#host.preparePresetSwitch) {
       const move = await this.#host.preparePresetSwitch(session, consumerId, "down", `machine-bound ${reasonText}`);
-      if (move.started) {
+      if (move.started || move.isInAnotherFile) {
         return true;
       }
       logger.info(`[budget] transcode ${session.id} ${reasonText}: no faster setting to move to (${move.reason})`);

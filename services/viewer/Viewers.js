@@ -110,6 +110,10 @@ export class Viewers {
     if (changed) {
       viewer.source.selectedFileIndex = fileIndex;
       viewer.subtitle = null;
+      // What was being prepared was of the file left.
+      viewer.warmingAudioId = null;
+      viewer.warmingVariantId = null;
+      viewer.warmingSince = null;
     }
     if (changed || Number.isFinite(selection.positionSeconds)) viewer.moveTo(selection.positionSeconds ?? 0, now);
     if (typeof selection.wantsToPlay === "boolean") {

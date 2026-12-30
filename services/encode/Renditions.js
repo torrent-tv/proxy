@@ -30,6 +30,9 @@ export function audioRenditionKey(trackIndex, transcode) {
   return `${Number(trackIndex) || 0}:${transcode === true ? "aac" : "copy"}`;
 }
 
+/** Why what was being prepared for a viewer is not theirs any more, in the lines that say so. */
+const ANOTHER_FILE = "the viewer opened another file";
+
 export class Renditions {
   #variantPending = new WeakMap();
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
@@ -47,7 +50,7 @@ export class Renditions {
   #presetSpeedWaitSaid = new Set();
 
   /**
-   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `givenOutputOf`, `noteGivenOutput`, `moveGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `audioChoiceOf`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
+   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `givenOutputOf`, `noteGivenOutput`, `moveGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `isInAnotherFile`, `audioChoiceOf`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
    */
   constructor(host) {
     this.#host = host;
@@ -515,8 +518,10 @@ export class Renditions {
    * @param {string} consumerId
    * @param {"down" | "up"} direction
    * @param {string} reasonText - Why, for the log.
-   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean }>}
+   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean, isInAnotherFile?: boolean }>}
    *   `noPlace` when the refusal is the machine's: it holds no more encoders.
+   *   `isInAnotherFile` when the viewer opened another file while the move was
+   *   being prepared.
    */
   async prepareSameHeightSwitch(named, consumerId, direction, reasonText) {
     const base = named ? this.#host.outputs.pictureOf(named) : null;
@@ -599,7 +604,7 @@ export class Renditions {
    * @param {string} consumerId
    * @param {"down" | "up"} direction
    * @param {string} reasonText - Why, for the log.
-   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean }>}
+   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean, isInAnotherFile?: boolean }>}
    */
   async preparePresetSwitch(named, consumerId, direction, reasonText) {
     const base = named ? this.#host.outputs.pictureOf(named) : null;
@@ -681,19 +686,28 @@ export class Renditions {
    * what was asked, ask the machine for a place, and record the move.
    *
    * @param {object} move
-   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean }>}
+   * @returns {Promise<{ started: boolean, reason: string, noPlace?: boolean, isInAnotherFile?: boolean }>}
    */
   async #beginMove({ base, current, consumerId, askedHeights, direction, changes, reasonText, opening, what, matches, described,
     speed = null }) {
     const refuse = (reason) => ({ started: false, reason });
+    // Asked first after each wait here, whatever else is true by then: a move of
+    // the file left is refused as that, so the budget that asked for it asks
+    // nothing more of this viewer.
+    const refuseAsLeft = () => ({ ...refuse(ANOTHER_FILE), isInAnotherFile: true });
     let prepared;
     try {
       prepared = await this.#host.createOrGetSession(opening);
     } catch (error) {
       if (error?.code === OUTPUT_UNAVAILABLE) {
-        return refuse(`the output of ${what} does not suit this viewer: ${error.details?.reason ?? ""}`);
+        return this.#host.isInAnotherFile(base, consumerId)
+          ? refuseAsLeft()
+          : refuse(`the output of ${what} does not suit this viewer: ${error.details?.reason ?? ""}`);
       }
       throw error;
+    }
+    if (this.#host.isInAnotherFile(base, consumerId)) {
+      return refuseAsLeft();
     }
     // The picture and the viewer may both have moved while it was being made.
     if (!this.#host.encodeRuns.isLive(base) || !prepared) {
@@ -720,6 +734,9 @@ export class Renditions {
     const place = this.#host.admitsPreparation(prepared);
     if (!place.admitted) {
       await this.#letGoIfNobodyIsOn(prepared, `a move onto it was refused a place: ${place.reason}`);
+      if (this.#host.isInAnotherFile(base, consumerId)) {
+        return refuseAsLeft();
+      }
       // Said as its own kind of refusal: "no limit to move to" sends the budget
       // to another height, and "no place on the machine" must not send it UP,
       // where the encoder would cost more still.
@@ -802,6 +819,9 @@ export class Renditions {
     const prepared = move ? this.#host.outputs.get(move.outputId) : null;
     if (!move || !prepared) {
       if (move) {
+        // The lines said of this move silence none of the next one.
+        this.#moveWaitsSaid.delete(consumerId);
+        this.#presetSpeedWaitSaid.delete(consumerId);
         this.#host.noteSameHeightSwitch(consumerId, null);
       }
       return;
@@ -1602,6 +1622,10 @@ export class Renditions {
     if (!rendition) {
       return null;
     }
+    if (this.#host.isInAnotherFile(base, consumerId)) {
+      this.#saysNotPrepared(base, `soundtrack ${trackIndex} for`, consumerId);
+      return null;
+    }
     // A track prepared for a change the viewer did not make would otherwise
     // encode for nobody until its own idle timer noticed — the same trap
     // warming a quality rung has, and the same answer. Kept per viewer, because
@@ -1638,6 +1662,12 @@ export class Renditions {
     return { sessionId: rendition.id, fileName: rendition.segmentFormat.segmentFileName(index) };
   }
 
+  /** The output asked for was opened after the viewer had left the file it was asked in. */
+  #saysNotPrepared(base, what, consumerId) {
+    const consumer = JSON.stringify(consumerId).slice(1, -1);
+    this.#host.logger.info(`transcode ${base.id} ${what} ${consumer} not prepared: ${ANOTHER_FILE}`);
+  }
+
   async prepareVariant(baseSessionId, height, positionSeconds, consumerId) {
     // A step is warmed FOR somebody; a request naming nobody warms nothing.
     if (!consumerId || !isOutputName(baseSessionId)) {
@@ -1668,6 +1698,10 @@ export class Renditions {
     const index = this.#host.outputTimes.segmentIndexForTime(base, positionSeconds);
     const variant = await this.resolveVariantSession(baseSessionId, height, index, consumerId);
     if (!variant) {
+      return null;
+    }
+    if (this.#host.isInAnotherFile(base, consumerId)) {
+      this.#saysNotPrepared(base, `warming ${height}p for`, consumerId);
       return null;
     }
     // A rung warmed for a switch that was never made. Nothing else would ever

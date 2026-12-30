@@ -328,9 +328,10 @@ output this side answers it with.
    answered is still answered by it, because `given` is read before `chosen`.
 5. **Cancelled when not wanted.** When the link carries the output on screen
    again, when the prepared output no longer suits, when the player moves to
-   another rung, when encoding the prepared output has failed for good, or when
-   nothing of the film is left to give from it: the viewer stops watching the
-   prepared output and nothing else changes for anybody.
+   another rung, when encoding the prepared output has failed for good, when
+   nothing of the film is left to give from it, or when the viewer opens another
+   file (`ViewerRequests.adoptSeek`): the viewer stops watching the prepared
+   output and nothing else changes for anybody.
 6. **Asked again on three events, never on a timer.** A segment closed on the
    prepared output (`SegmentStore.onPublished`); the viewer's own report
    (`Renditions.noteViewerReported`, from `services/server/viewer-intents.js`), which is what
@@ -437,6 +438,10 @@ viewer is decided here, per viewer, and each part of it is a measurement.
    height is asked of the player as URGENT — their page switches as soon as the
    rung is ready, without waiting for a cushion. Where nothing can be prepared
    they stay on what they are given, with no message.
+   A judgement waits while the stream they are given is read, while an output
+   is opened for a move and while one refused a place is let go. Where they
+   opened another file meanwhile (`isInAnotherFile`, asked first after each of
+   those waits), the judgement ends and asks nothing more of them.
 3. **The picture the viewer sees bounds a re-encode.** The page sends the
    frame it would show without enlarging, in physical pixels; it is kept on
    `Viewer.visiblePicture`. The bound is the smallest rung of the source's

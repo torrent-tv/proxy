@@ -26,6 +26,15 @@ function singleHeader(req, name) {
   return value;
 }
 
+function legacyRequest(headers) {
+  const wait = headers["x-ttv-wait-trace"];
+  const operation = headers["x-ttv-wait-operation"];
+  const attempt = Number(headers["x-ttv-wait-attempt"]);
+  return typeof wait === "string" && /^[a-zA-Z0-9.-]{1,80}$/.test(wait) &&
+    typeof operation === "string" && /^b[0-9]{1,12}$/.test(operation) &&
+    Number.isSafeInteger(attempt) && attempt >= 0 ? { wait, attempt, operation } : null;
+}
+
 export function openingForRequest(req) {
   const opening = requestOpenings.get(req);
   return opening?.isCurrent() ? opening : null;
@@ -224,6 +233,7 @@ export class SourceWaitTrace {
   }
 
   write(context, event, fields = {}) {
+    if (context.wait === undefined) return;
     try {
       this.emit({ version: 1, clock: "proxy-main", wait: context.wait, attempt: context.attempt,
         operation: context.operation, event, at: this.now(), ...fields });
@@ -286,6 +296,13 @@ export class SourceWaitTrace {
         }
       }
     }
+    if (context.wait === undefined && context.delivery && request.method === "GET" &&
+        processForRequest(request.url, request.method) === "P12") {
+      // This ordinary response has its own typed delivery scope; it is not
+      // opening demand that must survive the response for later source work.
+      context.deliveryOnly = true;
+      return true;
+    }
     if (context.openingGeneration === undefined || !context.scope.viewer || context.closed || rejectedIntakes.has(request)) return true;
     // The generation belongs only to the same accepted request, and the seek
     // remains the separately verified viewer-intent owner.
@@ -346,12 +363,13 @@ export class SourceWaitTrace {
     context.identified = true;
     const { page, action, revision, consumer, seekId, request } = context.actual;
     const transport = context.transport;
-    this.actual.write("identity", { page, action, revision, wait: context.wait, attempt: context.attempt, consumer, seekId, request,
-      ...(transport ? { transport } : {}) });
+    this.actual.write("identity", { page, action, revision,
+      ...(context.wait === undefined ? {} : { wait: context.wait, attempt: context.attempt }),
+      consumer, seekId, request, ...(transport ? { transport } : {}) });
   }
 
   remember(sourceKey, context) {
-    if (typeof sourceKey !== "string" || !sourceKey) return;
+    if (context.deliveryOnly || typeof sourceKey !== "string" || !sourceKey || (!context.actual && context.wait === undefined)) return;
     // A request of another seek than the adopted one keeps its identity record and is no demand.
     const adopted = context.scope?.viewer?.seek?.id;
     if (context.actual && adopted && context.actual.seekId !== adopted) return;
@@ -509,7 +527,10 @@ export class SourceWaitTrace {
     }
     // Keep the earlier wait stream action-scoped; the new links below
     // individual lookups carry the full, independent request identities.
-    const actions = new Map([...entry.demands.values()].map(context => [this.#actionKey(context), context]));
+    const actions = new Map();
+    for (const context of entry.demands.values()) {
+      if (context.wait !== undefined) actions.set(this.#actionKey(context), context);
+    }
     for (const context of actions.values()) {
       this.write({ ...context, operation: null }, event, { sourceKey, ...fields });
     }
@@ -570,19 +591,17 @@ export class SourceWaitTrace {
 
   install(app) {
     app.addHook("onRequest", async (req, reply) => {
-      const wait = req.headers["x-ttv-wait-trace"];
-      const operation = req.headers["x-ttv-wait-operation"];
-      const statedProcess = req.headers["x-ttv-wait-process"];
-      const attempt = Number(req.headers["x-ttv-wait-attempt"]);
-      if (typeof wait !== "string" || !/^[a-zA-Z0-9.-]{1,80}$/.test(wait) ||
-        typeof operation !== "string" || !/^b[0-9]{1,12}$/.test(operation) ||
-        !Number.isSafeInteger(attempt) || attempt < 0) return;
+      const legacy = legacyRequest(req.headers);
       const supplied = req.headers[ACTUAL_TRACE_HEADER];
-      const parsed = readActualContext(supplied);
+      if (!legacy && supplied === undefined) return;
+      // Delivery can outlive the wait overlay. A current actual request is
+      // admitted independently; the legacy fields only authorize v1 records.
+      const parsed = readActualContext(legacy ? supplied : singleHeader(req, ACTUAL_TRACE_HEADER));
+      if (!legacy && !parsed) return;
       const actual = parsed ? Object.freeze(parsed) : null;
       if (supplied !== undefined && !actual) this.actual.write("loss", { reason: "invalid-context" });
       const transport = req.headers["x-ttv-forwarded-request-id"];
-      const context = { wait, attempt, operation, startedAt: this.now(), actual, legacyOnly: supplied === undefined,
+      const context = { ...legacy, startedAt: this.now(), actual, legacyOnly: supplied === undefined,
         transport: typeof transport === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(transport) ? transport : undefined };
       if (actual && req.headers[OPENING_GENERATION_HEADER] !== undefined && singleHeader(req, ACTUAL_TRACE_HEADER) !== null) {
         const generation = readOpeningGeneration(singleHeader(req, OPENING_GENERATION_HEADER));
@@ -592,12 +611,15 @@ export class SourceWaitTrace {
       if (context.openingGeneration !== undefined && req.method === "POST" && req.url.split("?")[0] === "/api/sources") {
         registrations.set(req, { stream: this.actual, op: crypto.randomUUID(), resource: crypto.randomUUID(), started: false });
       }
-      const endpointProcess = processForRequest(req.url, req.method);
-      const process = endpointProcess ?? (typeof statedProcess === "string" &&
-        /^[A-Z][0-9]+(?:\.(?:[0-9]+[a-z]?|[va]))?$/.test(statedProcess) ? statedProcess : null);
-      this.write(context, "http-start", { process, phase: "begin", method: req.method,
-        path: supplied === undefined ? req.url.split("?")[0] : undefined,
-        requestId: supplied === undefined ? req.headers["x-ttv-forwarded-request-id"] ?? req.id : context.transport });
+      let process = null;
+      if (legacy) {
+        const statedProcess = req.headers["x-ttv-wait-process"];
+        process = processForRequest(req.url, req.method) ?? (typeof statedProcess === "string" &&
+          /^[A-Z][0-9]+(?:\.(?:[0-9]+[a-z]?|[va]))?$/.test(statedProcess) ? statedProcess : null);
+        this.write(context, "http-start", { process, phase: "begin", method: req.method,
+          path: supplied === undefined ? req.url.split("?")[0] : undefined,
+          requestId: supplied === undefined ? req.headers["x-ttv-forwarded-request-id"] ?? req.id : context.transport });
+      }
       let finished = false;
       const end = outcome => {
         if (finished) return;

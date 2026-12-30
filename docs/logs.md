@@ -895,6 +895,14 @@ playback authority nor a second request name. For example, `2` and `"2"`
 name different diagnostic generations. A generation without a valid matching
 actual request does not establish a remote scope.
 
+The legacy wait can end while the browser still opts into delivery evidence.
+The proxy checks the actual context independently of the legacy wait headers.
+For a forwarded delivery, the current viewer and exact admitted forwarding
+occurrence still establish ownership. Actual-only requests do not write
+version 1 wait records or add a legacy wait or attempt to the typed identity.
+Owned ordinary actual-only output requests do not enter the opening ledger;
+their response operations are observed independently.
+
 The header is capped at 1024 bytes and identities at 128 characters; JSON is
 capped at 1900 bytes (below the browser log receiver's 2000-character cap).
 Invalid or oversized version 2 log lines are represented by loss instead of
@@ -1274,6 +1282,19 @@ that material. A previously held init releases when the owner actually
 rechecks and obtains bytes, naming the matching publication when available
 and otherwise marking it missing. Rejected or late traffic does not satisfy
 a replacement body. Raw URLs, paths, labels, headers and payloads are not fields.
+
+An explicit same-lifetime native buffer reattachment can cross a revision
+without proving retained bytes. Each intermediate attachment must name
+the same physical lifetime or an exact muxed logical membership; a discard
+that marks the buffer superseded retires it. A complete retained sample outside the target
+proves a seek miss. After a partial removal, replay uses only the intersection
+with the earlier range; an unrelated surviving range cannot certify a missing
+target. Current separate sound must cover the known target if the picture
+does. A playlist completes with its accepted body and successful parse,
+not with an append. An init append can name a distinct parent media parse
+on the same chunk; the init's own accepted or held map and physical
+acknowledgement are still required. An init ACK never adds media time, even
+if its native sample observes an already populated buffer.
 
 Use paired, sanitized NDJSON logs (also accepts the existing `[wait-trace]`
 line form). The replay command does not load the proxy, browser or media:

@@ -390,6 +390,11 @@ epoch and layer. Unobservable native internals SHALL be bounded or unknown.
 - **THEN** the report SHALL be applied as usual without delivery records, delivery identifiers or trace-only work
 - **AND** opt-in by another viewer or retired lane SHALL NOT authorize the report, nor SHALL the proxy inherit request scope.
 
+#### Scenario: The legacy wait ended before a native fragment request
+- **WHEN** a current viewer sends a native fragment request with a valid actual delivery context and no legacy wait headers
+- **THEN** the proxy SHALL observe local HTTP, output, read and representation work only after matching the current viewer and exact admitted forwarding occurrence
+- **AND** it SHALL NOT invent a legacy wait or attempt, borrow a different viewer's or seek's evidence, or change the response; ordinary actual-only output requests SHALL NOT displace opening demand or manufacture an opening-ledger loss.
+
 #### Scenario: Local HTTP reaches EOF at the enclosing request terminal
 - **WHEN** an admitted request has an observed start, local EOF and a matching enclosing end or discard with the same disposition and HTTP status when present
 - **THEN** both terminal facts SHALL remain visible, but the exact closed request interval SHALL be measured once, with equal sum and union for that one interval
@@ -453,3 +458,26 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 - **WHEN** an installed matched revision produces eligible opt-in open and unbuffered-seek captures on the authorized Home Assistant fixture
 - **THEN** each required item SHALL trace to current matching track buffer evidence or explicit terminal
 - **AND** the report SHALL expose unresolved gaps and unavailable internals separately and compare trace-on and trace-off decisions, stalls and measured overhead with confounds stated.
+#### Scenario: A browser buffer outlives a single action revision
+
+- **WHEN** an explicit earlier observer record witnesses the same live browser buffer and no intervening retirement or creation contradicts the link
+- **THEN** replay SHALL accept matching native browser, page, consumer, player, selection, buffer and physical type across revisions
+- **AND** every intermediate attachment SHALL trace to an exact physical creation or valid same-scope muxed logical membership; discarded superseded retirement SHALL veto the lifetime, and the link alone SHALL NOT prove retained bytes.
+
+#### Scenario: Actual ranges distinguish a seek miss and a partial removal
+
+- **WHEN** an exact complete retained sample excludes the seek target, or a complete later removal leaves some previously observed ranges
+- **THEN** replay SHALL preserve a seek miss as off-target historical evidence and credit only witnessed surviving ranges
+- **AND** unknown or removed required coverage SHALL NOT be filled by unrelated surviving ranges.
+
+#### Scenario: Page processing is checked for the item and cut that actually need it
+
+- **WHEN** an exact playlist body parses, a picture media cut requires separate sound, or independently witnessed work is pending
+- **THEN** replay SHALL recognize playlist completion without an append and require the current sound covering the known picture target when the picture contains it, or matching sound over the observed picture range otherwise, without treating every pending item as part of that cut
+- **AND** an absent required witness SHALL still be a gap.
+
+#### Scenario: A media parser emits a separately requested initialization map
+
+- **WHEN** an init queue explicitly names a same-scope, same-player, same-selection and same-stream successful parser result for the same chunk on a distinct media item
+- **THEN** replay SHALL require the parser's dispatch, the init item's own accepted or exactly retained map, and the exact physical append acknowledgement
+- **AND** the init acknowledgement SHALL NOT credit media coverage from its actual native sample, even on a prefilled buffer, and that sample SHALL remain evidence.

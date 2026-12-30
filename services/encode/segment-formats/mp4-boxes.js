@@ -460,12 +460,30 @@ export function servedPresentationRanges(coverage) {
       start: start * factor, end: end * factor, frame: frame * factor
     }));
   });
-  const ranges = placed.slice(1).reduce((held, other) => held.flatMap((left) => other.map((right) => ({
-    start: left.start > right.start ? left.start : right.start,
-    end: left.end < right.end ? left.end : right.end,
-    frame: left.frame < right.frame ? left.frame : right.frame
-  })).filter(({ start, end }) => end > start)), placed[0]);
+  const ranges = placed.slice(1).reduce(rangesInBoth, placed[0]);
   return { timescale: common, ranges };
+}
+
+/**
+ * What two tracks both hold, in one walk along their ranges. Each list is in
+ * order and its ranges do not overlap, as `presentationRangesOf` gives them, so
+ * the range that ends first meets no later range of the other list.
+ *
+ * @param {Array<{ start: bigint, end: bigint, frame: bigint }>} held
+ * @param {Array<{ start: bigint, end: bigint, frame: bigint }>} other - On the same timescale.
+ * @returns {Array<{ start: bigint, end: bigint, frame: bigint }>}
+ */
+function rangesInBoth(held, other) {
+  const both = [];
+  for (let at = 0, against = 0; at < held.length && against < other.length;) {
+    const left = held[at], right = other[against];
+    const start = left.start > right.start ? left.start : right.start;
+    const end = left.end < right.end ? left.end : right.end;
+    if (end > start) both.push({ start, end, frame: left.frame < right.frame ? left.frame : right.frame });
+    if (left.end < right.end) at += 1;
+    else against += 1;
+  }
+  return both;
 }
 
 /**

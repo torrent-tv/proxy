@@ -20,8 +20,10 @@
  * low by filling the rest with reclaimable cache — so a machine reads as nearly
  * full while it has gigabytes to give. `MemAvailable` is the kernel's own
  * estimate of what an allocation could actually obtain. Where there is no
- * `/proc` — not Linux, or it is unreadable — `freemem` is the best answer there
- * is, and on those systems it is not misleading.
+ * `/proc` — not Linux, or it is unreadable — `process.availableMemory()` is the
+ * best answer there is: libuv's `uv_get_available_memory`, the runtime's own
+ * estimate. On macOS it counts inactive and purgeable pages from Node 24.16.0 on
+ * (libuv 1.52.1); on earlier Node it counts free pages only, as `os.freemem()` does.
  *
  * **Why a container's limit as well.** `/proc/meminfo` describes the HOST. A
  * proxy run under Docker's `--memory` or systemd's `MemoryMax=` is killed by
@@ -87,9 +89,10 @@ const HIERARCHIES = {
 /**
  * @typedef {Object} MemoryReading
  * @property {number} bytes - What an allocation could obtain right now.
- * @property {"cgroup v2" | "cgroup v1" | "MemAvailable" | "freemem"} source -
+ * @property {"cgroup v2" | "cgroup v1" | "MemAvailable" | "availableMemory"} source -
  *   Which reading decided `bytes`: a container's limit, the kernel's own
- *   estimate for the host, or free memory where that estimate was unreadable.
+ *   estimate for the host, or the runtime's estimate where `/proc/meminfo`
+ *   was unreadable.
  * @property {number | null} limitBytes - The smallest memory limit in force on
  *   this process's cgroup path, or null where there is none. Reported whether
  *   or not it decided, so a log says that a limit exists.
@@ -145,10 +148,10 @@ export function freeHeapBytes() {
 }
 
 /**
- * The host's own estimate, or its free memory where the estimate is unreadable.
+ * The host's own estimate, or the runtime's where `/proc/meminfo` gives none.
  *
  * @param {(path: string) => string} readFile
- * @returns {{ bytes: number, source: "MemAvailable" | "freemem" }}
+ * @returns {{ bytes: number, source: "MemAvailable" | "availableMemory" }}
  */
 function hostAvailable(readFile) {
   try {
@@ -159,7 +162,7 @@ function hostAvailable(readFile) {
   } catch {
     // silent-ok: not Linux, or /proc is not readable.
   }
-  return { bytes: os.freemem(), source: "freemem" };
+  return { bytes: process.availableMemory(), source: "availableMemory" };
 }
 
 /**

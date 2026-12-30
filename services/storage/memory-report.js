@@ -376,8 +376,8 @@ function describeAvailable(available) {
   if (!available) {
     return "available memory not read";
   }
-  const decided = available.source === "freemem"
-    ? "estimated from free memory — /proc/meminfo could not be read"
+  const decided = available.source === "availableMemory"
+    ? "estimated by the operating system — /proc/meminfo could not be read"
     : `${available.source} decides`;
   const limit = available.limitBytes === null
     ? "no container limit"

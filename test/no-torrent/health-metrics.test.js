@@ -21,7 +21,7 @@ test("free memory is what could be given out, not what is idle this instant", ()
   // proxy's score. Asked of the reading itself: comparing it with a second
   // reading taken a moment later measures whatever else the machine was doing.
   if (os.platform() === "linux") {
-    assert.notEqual(available.source, "freemem", "the kernel's own estimate was not read");
+    assert.ok(["MemAvailable", "cgroup v2", "cgroup v1"].includes(available.source), "the kernel's own estimate was not read");
   }
 });
 

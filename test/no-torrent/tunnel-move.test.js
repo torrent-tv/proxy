@@ -16,6 +16,7 @@ import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
+import { answerOf, byId, offerOf } from "./helpers/offers.js";
 import { proxyStores, serve, serverProcess } from "./helpers/server-process.js";
 import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until } from "./helpers/wait.js";
@@ -71,7 +72,12 @@ async function movingScene(t) {
   const processes = [serverProcess(t), serverProcess(t)];
   assert.equal(processes[0].leaving(false), true, "the server cannot say whether it is leaving");
   const holder = {};
-  const { stores } = await proxyStores({ onLeaving: (connections) => holder.client.moveFrom(connections) });
+  const { stores } = await proxyStores({
+    onLeaving: (connections) => holder.client.moveFrom(connections),
+    // The proxy's WebRTC manager, which has the answer of each offer at once.
+    takeOffer: (offer) => answerOf(offer.id),
+    offerGone: () => {}
+  });
   const options = {
     onStoreEvent: (connection, event) => { stores.receive(connection, event); },
     onStoreClosed: (connection) => { stores.disconnected(connection); }
@@ -80,7 +86,7 @@ async function movingScene(t) {
 }
 
 test("a move opens a second connection and answers each request where it arrived", async (t) => {
-  const { processes, holder, options } = await movingScene(t);
+  const { processes, stores, holder, options } = await movingScene(t);
   const registry = await startRegistry({ processes });
   /** @type {string[]} */
   const lines = [];
@@ -94,8 +100,6 @@ test("a move opens a second connection and answers each request where it arrived
     ...tunnelLogOptions(lines),
     ...options,
     onCanServeRequest: () => ({ copy: [1080], transcode: [] }),
-    // The proxy's WebRTC manager answers an offer through `sendSignal`.
-    onSignal: (sessionId) => { client.sendSignal(sessionId, { type: "answer", sdp: "x" }); },
     connectionLifetimeMs: 60_000
   });
   holder.client = client;
@@ -110,24 +114,29 @@ test("a move opens a second connection and answers each request where it arrived
   assert.equal(old.headers["x-proxy-base-url"], "http://192.168.1.5:9090");
   assert.equal(old.headers["x-proxy-follows-moves"], "1");
 
-  // A browser starts signalling through the old server, then the old server
-  // is replaced.
-  old.socket.send(JSON.stringify({ type: "signal", sessionId: "s-old", signal: { type: "offer", sdp: "o" } }));
-  await until(() => old.received.some((m) => m.type === "signal"), "the answer on the old connection");
+  // A page starts to connect through the old server, then the old server is
+  // replaced.
+  const offer = offerOf();
+  const answerAt = (process) => process.fact("answers")?.[offer.id]?.description.sdp;
+  processes[0].writer.set("offers", byId([offer]));
+  await until(() => answerAt(processes[0]) === "answer-sdp", "the answer at the old server");
   processes[0].leaving(true);
   await until(() => registry.accepted.length === 2 && registry.accepted[1].socket.readyState === 1, "the second connection");
   const fresh = registry.accepted[1];
 
   // Both open now. A late request on the old connection is answered there.
   old.socket.send(JSON.stringify({ type: "can-serve-request", requestId: "h-old", mediaInfo: {} }));
-  old.socket.send(JSON.stringify({ type: "signal", sessionId: "s-old", signal: { type: "candidate", candidate: "c" } }));
   fresh.socket.send(JSON.stringify({ type: "can-serve-request", requestId: "h-new", mediaInfo: {} }));
   await until(() => old.received.some((m) => m.requestId === "h-old"), "the old answer");
   await until(() => fresh.received.some((m) => m.requestId === "h-new"), "the new answer");
-  await until(() => old.received.filter((m) => m.type === "signal").length === 2, "the second answer to the old session");
   assert.equal(fresh.received.some((m) => m.requestId === "h-old"), false);
-  assert.equal(fresh.received.some((m) => m.type === "signal"), false);
   assert.equal(old.received.some((m) => m.requestId === "h-new"), false);
+
+  // The page's offer reaches the successor too, and both servers get what the peer says next.
+  processes[1].writer.set("offers", byId([offer]));
+  await until(() => answerAt(processes[1]) === "answer-sdp", "the answer at the successor");
+  stores.setAnswer(offer.id, answerOf(offer.id, "grown"));
+  await until(() => answerAt(processes[0]) === "grown" && answerAt(processes[1]) === "grown", "the grown answer at both servers");
 
   // So is a probe of the old server.
   const probe = eventOf("link.probe", processes[0].source, { sentAt: 1234 });

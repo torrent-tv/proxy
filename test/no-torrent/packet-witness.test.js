@@ -137,7 +137,7 @@ test("a trigger without a usable remote endpoint is refused without touching any
     port: 9090
   });
   const started = witness.maybeCapture({
-    sessionId: "e2b5ef39-0000",
+    peerId: "e2b5ef39-0000",
     tag: "e2b5ef39",
     label: "proxy",
     remote: null,

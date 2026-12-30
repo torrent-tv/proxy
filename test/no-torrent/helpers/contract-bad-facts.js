@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 
 import { DAY_MS } from "./contract-stores.js";
+import { answerOf, byId, MISPLACED, offerOf } from "./offers.js";
 import { fullReport, reportOf } from "./viewer-reports.js";
 import { SEEK_A } from "./viewer-seeks.js";
 
@@ -83,7 +84,9 @@ export const GOOD = {
   "viewing.sync": (store) => store.setValue("viewing", randomUUID()),
   "material.sync": (store) => store.setCell("cues", "1", "cue", cue()),
   "server.sync": (store) => store.setValue("leaving", false),
-  "proxy.sync": (store) => store.setValue("endpoint", { externalIp: null, externalPort: 9090, protocol: "TCP" })
+  "proxy.sync": (store) => store.setValue("endpoint", { externalIp: null, externalPort: 9090, protocol: "TCP" }),
+  "connecting.sync": (store) => store.setValue("offer", {}),
+  "signalling.sync": (store) => store.setValue("proxyConnected", true)
 };
 
 const advice = (over = {}) => ({ sessionId: "session-1", requestedHeight: 720, requestedUrgent: true, ...over });
@@ -210,5 +213,16 @@ export const BAD_FACTS = [
     { what: "an endpoint with the port 0", type: "proxy.sync", fact: "endpoint", value: { externalIp: null, externalPort: 0, protocol: "TCP" } },
     { what: "an endpoint with the protocol tcp", type: "proxy.sync", fact: "endpoint", value: { externalIp: null, externalPort: 1, protocol: "tcp" } }
   ].map(({ what, type, fact, value }) => ({ what, type, reason: "schema", fact,
+    spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) })),
+  ...[
+    { what: "an offer that is a text", type: "connecting.sync", fact: "offer", value: "offer" },
+    { what: "an answer of the type offer", type: "signalling.sync", fact: "answer",
+      value: { offerId: randomUUID(), description: { type: "offer", sdp: "s" }, candidates: [] } },
+    { what: "a proxyConnected that is a text", type: "signalling.sync", fact: "proxyConnected", value: "yes" },
+    { what: "33 offers", type: "server.sync", fact: "offers", reason: "size", value: byId(Array.from({ length: 33 }, () => offerOf())) },
+    { what: "33 answers", type: "proxy.sync", fact: "answers", reason: "size",
+      value: Object.fromEntries(Array.from({ length: 33 }, () => randomUUID()).map((id) => [id, answerOf(id)])) },
+    ...MISPLACED.map((bad) => ({ ...bad, what: `${bad.fact} with ${bad.what}` }))
+  ].map(({ what, type, fact, value, reason = "schema" }) => ({ what, type, reason, fact,
     spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) }))
 ];

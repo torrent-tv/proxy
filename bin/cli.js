@@ -369,7 +369,10 @@ const serverStores = createServerStores({
   createWriter,
   log: (line) => logger.info(line),
   now: Date.now,
-  onLeaving: (connections) => tunnelClient?.moveFrom(connections)
+  onLeaving: (connections) => tunnelClient?.moveFrom(connections),
+  // The peer connections are made later, when the server has started.
+  takeOffer: (offer) => webRtcManager?.takeOffer(offer) ?? null,
+  offerGone: (offerId) => webRtcManager?.offerGone(offerId)
 });
 
 // The state goes to the server when it changes rather than when it is asked
@@ -644,12 +647,12 @@ async function startProxy() {
     });
 
   // Create tunnel + WebRTC manager.
-  // The tunnel forwards WebRTC signals between browser (via server) and this proxy.
+  // The tunnel carries the servers' stores, with the offers of pages and the answers to them.
   // The WebRTC manager handles the actual peer connection and data channel.
   //
   // We use a late-binding ref so both objects can reference each other without
   // running into the TDZ (tunnelClient is declared above; webRtcManager is the
-  // module-scoped `let` above so the closure in createTunnelClient — and the
+  // module-scoped `let` above so the closure in createServerStores — and the
   // shutdown handler — can reach it after initialisation).
 
   tunnelClient = createTunnelClient({
@@ -658,9 +661,6 @@ async function startProxy() {
     identity: proxyKey,
     token,
     baseUrl: directBaseUrl,
-    onSignal(sessionId, signal, openingRoute) {
-      webRtcManager?.handleSignal(sessionId, signal, openingRoute);
-    },
     // Whether this host could sustain a file it has only been told about. The
     // same arithmetic the first offer uses, against this host's own startup
     // benchmarks — no torrent, no bytes, no ffmpeg — so the browser can ask
@@ -735,9 +735,7 @@ async function startProxy() {
     udpPort: webrtcUdpPort,
     // Latest NAT classification — enables symmetric-NAT port prediction.
     getNatInfo: () => natInfo,
-    sendSignal(sessionId, signal) {
-      tunnelClient?.sendSignal(sessionId, signal);
-    },
+    onAnswer: (offerId, answer) => serverStores.setAnswer(offerId, answer),
     onDataChannel(sessionId, channel, onEnded) {
       dataChannelHandler.handleChannel(sessionId, channel, onEnded);
     },

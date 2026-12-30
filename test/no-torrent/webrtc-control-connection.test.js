@@ -1,81 +1,56 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createWebRtcManager } from "../../services/transport/webrtc-manager.js";
+import { FakeChannel, fakeRtc } from "./helpers/fake-rtc.js";
+import { offerOf, pageCandidate } from "./helpers/offers.js";
 
 // No native peer or network is created. Only the signalling dispatch is real.
-function setup() {
-  const peers = [];
-  const signals = [];
+function setup(t) {
+  const { rtc, peers, open } = fakeRtc();
+  const answers = [];
   const channels = [];
-  class Peer {
-    constructor() { peers.push(this); this.closed = 0; this.candidates = []; }
-    onLocalCandidate(callback) { this.candidate = callback; }
-    onLocalDescription(callback) { this.description = callback; }
-    onStateChange(callback) { this.changeState = callback; }
-    onDataChannel(callback) { this.channel = callback; }
-    onGatheringStateChange() {}
-    onIceStateChange() {}
-    setRemoteDescription(sdp) { this.remote = sdp; this.description("answer", "answer"); }
-    addRemoteCandidate(candidate) { this.candidates.push(candidate); }
-    close() { this.closed++; this.changeState("closed"); }
-    bytesSent() { return peers.indexOf(this) + 1; }
-    bytesReceived() { return 0; }
-    rtt() { return 0; }
-    state() { return "connected"; }
-    iceState() { return "connected"; }
-    getSelectedCandidatePair() { return null; }
-  }
   const manager = createWebRtcManager({
-    rtc: { PeerConnection: Peer },
-    sendSignal: (sessionId, signal) => signals.push({ sessionId, ...signal }),
+    rtc,
+    onAnswer: (offerId, answer) => answers.push({ offerId, sdp: answer.description.sdp, candidates: answer.candidates.length }),
     onDataChannel: (peerId, channel) => channels.push({ peerId, channel })
   });
-  return { manager, peers, signals, channels };
+  t.after(() => manager.dispose());
+  assert.equal(typeof manager.takeOffer, "function", "the manager takes no offer");
+  return { manager, peers, open, answers, channels };
 }
 
-test("media and control use independent peers and tagged signalling", t => {
-  const { manager, peers, signals, channels } = setup();
-  t.after(() => manager.dispose());
-  manager.handleSignal("session", { type: "offer", sdp: "media" });
-  manager.handleSignal("session", { type: "offer", sdp: "control", connectionId: "control-1" });
+test("media and control offers have independent peers, and what each says stays with its offer", t => {
+  const { manager, peers, answers, channels } = setup(t);
+  const media = offerOf("media", { candidates: [pageCandidate(1)] });
+  const control = offerOf("control", { candidates: [pageCandidate(2)] });
+  manager.takeOffer(media);
+  manager.takeOffer(control);
   assert.equal(peers.length, 2);
-  assert.equal(signals[0].separateControl, 2);
-  assert.equal(signals[1].connectionId, "control-1");
-  manager.handleSignal("session", { type: "candidate", candidate: "media-candidate", mid: "0" });
-  manager.handleSignal("session", { type: "candidate", candidate: "control-candidate", mid: "0", connectionId: "control-1" });
-  assert.deepEqual(peers.map(peer => peer.candidates), [["media-candidate"], ["control-candidate"]]);
+  assert.deepEqual(peers.map(peer => peer.added.map(([candidate]) => candidate)),
+    [[pageCandidate(1).candidate], [pageCandidate(2).candidate]]);
+  peers[1].answer("control-answer");
+  peers[0].answer("media-answer");
   peers[1].candidate("local-control", "0");
-  assert.equal(signals.at(-1).connectionId, "control-1");
-  const channel = { getLabel: () => "proxy-control" };
+  assert.deepEqual(answers, [
+    { offerId: control.id, sdp: "control-answer", candidates: 0 },
+    { offerId: media.id, sdp: "media-answer", candidates: 0 },
+    { offerId: control.id, sdp: "control-answer", candidates: 1 }
+  ]);
+  const channel = new FakeChannel("proxy-control");
   peers[1].channel(channel);
-  assert.deepEqual(channels, [{ peerId: "session/control-1", channel }]);
-  assert.equal(manager.getTransportSnapshot("session").bytesSent, 1);
-  assert.equal(manager.getTransportSnapshot("session/control-1").bytesSent, 2);
+  assert.deepEqual(channels, [{ peerId: control.id, channel }]);
+  assert.ok(manager.getTransportSnapshot(media.id));
+  assert.ok(manager.getTransportSnapshot(control.id));
 });
 
-test("replacing control closes only its old generation and ignores late candidates", t => {
-  const { manager, peers } = setup();
-  t.after(() => manager.dispose());
-  manager.handleSignal("session", { type: "offer", sdp: "media" });
-  manager.handleSignal("session", { type: "offer", sdp: "control", connectionId: "old" });
-  manager.handleSignal("session", { type: "offer", sdp: "control", connectionId: "new" });
-  assert.deepEqual(peers.map(peer => peer.closed), [0, 1, 0]);
-  manager.handleSignal("session", { type: "candidate", candidate: "late", mid: "0", connectionId: "old" });
-  peers[1].changeState("failed");
-  assert.ok(manager.getTransportSnapshot("session/new"));
-  assert.deepEqual(peers[2].candidates, []);
-  manager.closeSession("session");
-  assert.deepEqual(peers.map(peer => peer.closed), [1, 1, 1]);
-});
-
-test("control signalling can use its own session, but its peer cannot carry a media channel", t => {
-  const { manager, peers } = setup();
-  t.after(() => manager.dispose());
-  manager.handleSignal("session", { type: "offer", sdp: "control", connectionId: "orphan" });
-  assert.equal(peers.length, 1);
-  manager.handleSignal("session", { type: "offer", sdp: "media" });
-  manager.handleSignal("session", { type: "offer", sdp: "control", connectionId: "control" });
-  let closed = false;
-  peers[2].channel({ getLabel: () => "proxy", close: () => { closed = true; } });
-  assert.equal(closed, true);
+test("a second control offer closes no peer, and a control peer carries no media channel", t => {
+  const { manager, peers, open, channels } = setup(t);
+  for (const role of ["control", "media", "control"]) manager.takeOffer(offerOf(role));
+  assert.equal(open().length, 3);
+  for (const peer of [peers[0], peers[2]]) {
+    const channel = new FakeChannel("proxy");
+    peer.channel(channel);
+    assert.equal(channel.isClosed, true, "a control connection carried a media channel");
+  }
+  assert.deepEqual(channels, []);
 });

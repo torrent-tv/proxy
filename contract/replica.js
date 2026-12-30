@@ -84,11 +84,18 @@ const reasonOf = ({ keyword }) => (SIZE_KEYWORDS.has(keyword) ? "size" : "schema
 /** In JSON a deletion arrives as `null`. */
 const isDeleted = (value) => value === undefined || value === null;
 
+/** The facts that are maps by an id, each with the member of an entry that carries the same id. */
+const ID_MEMBERS = new Map([["server.sync/offers", "id"], ["proxy.sync/answers", "offerId"]]);
+
 /** Why a value may not be this fact of the store's type, or null. */
 function refusedValue(type, name, value) {
   // `<table>/` is how the validators name the rows of a table, and no value has that name.
   const error = name.includes("/") ? { path: "", keyword: "additionalProperties" } : validateFact(type, name, value);
-  if (!error) return null;
+  if (!error) {
+    // JSON Schema cannot state that an entry's name equals a member of it, and whoever goes by one of the two loses it.
+    const member = ID_MEMBERS.get(`${type}/${name}`);
+    return member && Object.entries(value).some(([id, entry]) => entry[member] !== id) ? "schema" : null;
+  }
   if (error.path === "" && error.keyword === "additionalProperties") return "foreign";
   return isDeleted(value) ? "deleted" : reasonOf(error);
 }
@@ -290,6 +297,8 @@ export function createWriter({ type, log, now }) {
     id,
     /** For who must know why before it writes; nothing is logged. */
     refusalOf,
+    /** The same for a value: why it may not be this fact, whatever room the store has; null when it may. */
+    refusalOfValue: (fact, value) => refusedValue(type, fact, value),
     /** The bounds of a record that this writer refuses beyond, for who looks before it writes. */
     maxRecords: MAX_RECORDS,
     maxTextBytes: MAX_TEXT_BYTES,

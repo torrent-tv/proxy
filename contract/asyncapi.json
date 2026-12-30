@@ -37,6 +37,14 @@
         "server.sync": { "$ref": "#/components/messages/server.sync" },
         "proxy.sync": { "$ref": "#/components/messages/proxy.sync" }
       }
+    },
+    "pageSocket": {
+      "address": "/ws/browser-signal",
+      "description": "The WebSocket a page opens to the server while a connection to a proxy is made.",
+      "messages": {
+        "connecting.sync": { "$ref": "#/components/messages/connecting.sync" },
+        "signalling.sync": { "$ref": "#/components/messages/signalling.sync" }
+      }
     }
   },
   "components": {
@@ -338,6 +346,44 @@
               "required": ["subject"],
               "properties": {
                 "type": { "const": "courses.webauth.proxy.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "connecting.sync": {
+        "name": "courses.webauth.connecting.sync",
+        "summary": "The offer a page makes for one connection. Page writes, server reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.connecting.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "signalling.sync": {
+        "name": "courses.webauth.signalling.sync",
+        "summary": "What the server tells a page that connects: the answer to its offer, and whether the proxy is there. Server writes, page reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.signalling.sync" },
                 "causationid": false,
                 "data": { "$ref": "#/components/schemas/sync" }
               }
@@ -947,7 +993,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "leaving": { "type": "boolean", "description": "The server process is being replaced." }
+          "leaving": { "type": "boolean", "description": "The server process is being replaced." },
+          "offers": {
+            "type": "object",
+            "description": "The offers of the pages that connect to this proxy, by their id. An entry under a name that is not its `id` is refused.",
+            "maxProperties": 32,
+            "propertyNames": { "$ref": "#/components/schemas/uuid" },
+            "additionalProperties": { "$ref": "#/components/schemas/offer" }
+          }
         }
       },
       "proxy.sync.values": {
@@ -955,7 +1008,14 @@
         "additionalProperties": false,
         "properties": {
           "state": { "$ref": "#/components/schemas/state" },
-          "endpoint": { "$ref": "#/components/schemas/endpoint" }
+          "endpoint": { "$ref": "#/components/schemas/endpoint" },
+          "answers": {
+            "type": "object",
+            "description": "The answer to each offer of this server process, by the offer's id. An entry under a name that is not its `offerId` is refused.",
+            "maxProperties": 32,
+            "propertyNames": { "$ref": "#/components/schemas/uuid" },
+            "additionalProperties": { "$ref": "#/components/schemas/answer" }
+          }
         }
       },
       "state": {
@@ -1002,6 +1062,79 @@
           "externalIp": { "type": ["string", "null"], "maxLength": 45, "description": "The longest text of an IPv6 address (RFC 3493, INET6_ADDRSTRLEN less its end mark)." },
           "externalPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
           "protocol": { "enum": ["TCP", "UDP"] }
+        }
+      },
+      "connecting.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "offer": {
+            "description": "An empty object before the page has made its offer.",
+            "anyOf": [
+              { "type": "object", "additionalProperties": false, "properties": {} },
+              { "$ref": "#/components/schemas/offer" }
+            ]
+          }
+        }
+      },
+      "signalling.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "answer": { "$ref": "#/components/schemas/answer" },
+          "proxyConnected": { "type": "boolean" }
+        }
+      },
+      "offer": {
+        "type": "object",
+        "description": "Its JSON text has at most the bytes that bounds.js states.",
+        "additionalProperties": false,
+        "required": ["id", "proxyId", "role", "description", "candidates"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/uuid" },
+          "proxyId": { "$ref": "#/components/schemas/name" },
+          "role": { "enum": ["media", "control"] },
+          "description": {
+            "type": "object",
+            "description": "RTCSessionDescriptionInit.",
+            "additionalProperties": false,
+            "required": ["type", "sdp"],
+            "properties": { "type": { "const": "offer" }, "sdp": { "$ref": "#/components/schemas/sdp" } }
+          },
+          "candidates": { "$ref": "#/components/schemas/candidates" },
+          "openingTrace": { "const": true, "description": "The page observes the opening of this connection." }
+        }
+      },
+      "answer": {
+        "type": "object",
+        "description": "Its JSON text has at most the bytes that bounds.js states.",
+        "additionalProperties": false,
+        "required": ["offerId", "description", "candidates"],
+        "properties": {
+          "offerId": { "$ref": "#/components/schemas/uuid" },
+          "description": {
+            "type": "object",
+            "description": "RTCSessionDescriptionInit.",
+            "additionalProperties": false,
+            "required": ["type", "sdp"],
+            "properties": { "type": { "const": "answer" }, "sdp": { "$ref": "#/components/schemas/sdp" } }
+          },
+          "candidates": { "$ref": "#/components/schemas/candidates" }
+        }
+      },
+      "sdp": { "type": "string", "maxLength": 4000, "description": "The bound is chosen." },
+      "candidates": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+          "type": "object",
+          "description": "RTCIceCandidateInit with the members used.",
+          "additionalProperties": false,
+          "required": ["candidate", "sdpMid"],
+          "properties": {
+            "candidate": { "type": "string", "maxLength": 512, "description": "The bound is chosen." },
+            "sdpMid": { "$ref": "#/components/schemas/name" }
+          }
         }
       }
     }

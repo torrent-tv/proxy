@@ -95,8 +95,8 @@ export const WITNESS_RING_BASENAME = "packet-witness-ring.pcap";
  * What the watcher hands over when a wedge crosses the capture threshold.
  *
  * @typedef {Object} WitnessTrigger
- * @property {string} sessionId
- * @property {string} tag       - Session id, first 8 characters.
+ * @property {string} peerId
+ * @property {string} tag       - Peer id, first 8 characters.
  * @property {string} captureId - Identity of the diagnosis that owns this capture.
  * @property {string} label     - Data channel label ("proxy", "proxy-control").
  * @property {WitnessRemoteEndpoint | null} remote
@@ -582,7 +582,7 @@ export function createPacketWitness({ logger, dir = "", port, spawnProcess = spa
     const connection = `${address}:${portNumber}`;
     const captureId = typeof trigger?.captureId === "string" && trigger.captureId.length > 0
       ? trigger.captureId
-      : `${trigger?.sessionId ?? trigger?.tag ?? connection}:${trigger?.label ?? "unknown"}`;
+      : `${trigger?.peerId ?? trigger?.tag ?? connection}:${trigger?.label ?? "unknown"}`;
     const existing = capturesByConnection.get(connection);
     if (existing && !existing.cancelled) {
       existing.incidents.add(captureId);

@@ -150,7 +150,7 @@ test("a wedge keeps the ring's history, and the ring keeps recording afterwards"
     await writeFile(path.join(dir, `${WITNESS_RING_BASENAME}1`), "also-before");
 
     const started = witness.maybeCapture({
-      sessionId: "68296f7d00000000",
+      peerId: "68296f7d00000000",
       tag: "68296f7d",
       label: "proxy",
       remote: { address: "2001:db8::1", port: 61649 },
@@ -185,7 +185,7 @@ test("recovery before tcpdump availability resolves prevents the capture from st
     const spawn = makeSpawn();
     const witness = createPacketWitness({ logger: recordingLogger(), dir, port: 9090, spawnProcess: spawn.spawnProcess });
     const trigger = {
-      sessionId: "session-start-race",
+      peerId: "session-start-race",
       tag: "start-race",
       captureId: "session-start-race:probe:1",
       label: "probe",
@@ -212,7 +212,7 @@ test("a capture stays until every incident clears, then removes only its evidenc
     await until(() => spawn.rings.length === 1, "the ring to start");
     await writeFile(path.join(dir, `${WITNESS_RING_BASENAME}0`), "before-the-freeze");
     const first = {
-      sessionId: "shared-session",
+      peerId: "shared-session",
       tag: "shared01",
       captureId: "shared-session:probe:1",
       label: "probe",

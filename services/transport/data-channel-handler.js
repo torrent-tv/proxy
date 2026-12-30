@@ -101,7 +101,7 @@ const LONGEST_BODY_MESSAGE_BYTES = 64 * 1024;
  * @property {ReturnType<typeof createThreadTime>} [threadTime]
  *   Readings of this thread, for the parts of the `[net-debug] sent` line.
  * @property {{ maybeCapture: (trigger: {
- *   sessionId: string, tag: string, captureId: string, label: string,
+ *   peerId: string, tag: string, captureId: string, label: string,
  *   remote: { address: string, port: number } | null,
  *   queuedBytes: number, stuckForMs: number
  * }) => boolean, cancelCapture?: (captureId: string) => Promise<boolean> }} [witness]
@@ -128,7 +128,7 @@ const LONGEST_BODY_MESSAGE_BYTES = 64 * 1024;
  * The object returned by {@link createDataChannelHandler}.
  *
  * @typedef {Object} DataChannelHandler
- * @property {(sessionId: string, channel: DataChannel, onEnded?: () => void) => void} handleChannel
+ * @property {(peerId: string, channel: DataChannel, onEnded?: () => void) => void} handleChannel
  *   Wire message handlers onto a freshly opened data channel.
  * @property {(requestId: string) => boolean} isRequestOpen
  *   Whether a request has arrived and has neither been answered whole, nor
@@ -200,7 +200,7 @@ export function wedgeIsCertain({ queuedBytes, bytesPerSecond, flatForMs, longest
  * {@link SEND_QUEUE_STUCK_MS}, then every second while it lasts, so the trend
  * of every counter is in the log rather than one snapshot of it.
  *
- * @param {string} sessionId
+ * @param {string} peerId
  * @param {string} tag
  * @param {string} label
  * @param {DataChannel} channel
@@ -216,7 +216,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
   // one thing that IS per channel, its queue depth, was the only real
   // difference and it was buried in a line that looked like a duplicate.
   //
-  // sessionId → the channels currently open on that connection, and when it was
+  // peerId → the channels currently open on that connection, and when it was
   // last reported. Channels are keyed by the channel OBJECT, not by its label:
   // a label is whatever the peer chose and two channels can carry the same one
   // (or none, where `getLabel` is missing and both fall back to "?"), and a
@@ -254,11 +254,11 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
    * the queue's drain time needs a rate. It is measured here already, once a
    * second, so it is read from here rather than measured twice.
    *
-   * @param {string} sessionId
+   * @param {string} peerId
    * @returns {{ bytesPerSecond: number, rttMs: number } | null}
    */
-  const readDelivery = (sessionId) => {
-    const connection = connections.get(sessionId);
+  const readDelivery = (peerId) => {
+    const connection = connections.get(peerId);
     if (!connection) {
       return null;
     }
@@ -269,7 +269,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
   };
 
   /**
-   * Update the browser-side channel byte counter for a session.
+   * Update the browser-side channel byte counter for a connection.
    *
    * The transport's `bytesReceived` advances on SACKs (140 B/s on a wedged
    * association) even though every data channel is flat — so it gives a false
@@ -277,12 +277,12 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
    * wedge, `flowing`/`association-stopped` alternating every 500 ms). Channel
    * counters are in the same `link.report` and are flat on a wedge.
    *
-   * @param {string} sessionId
+   * @param {string} peerId
    * @param {object} report - The `report` of a `link.report`.
    * @returns {void}
    */
-  const noteBrowserReport = (sessionId, report) => {
-    const connection = connections.get(sessionId);
+  const noteBrowserReport = (peerId, report) => {
+    const connection = connections.get(peerId);
     if (!connection) return;
     let total = 0;
     let hasBytes = false;
@@ -298,13 +298,13 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
   };
 
   /**
-   * @param {string} sessionId
+   * @param {string} peerId
    * @param {string} tag
    * @param {string} label
    * @param {DataChannel} channel
    * @returns {() => void} Stops the watch.
    */
-   const watchSendQueue = (sessionId, tag, label, channel) => {
+   const watchSendQueue = (peerId, tag, label, channel) => {
     const logLabel = escapeLogLine(label);
     let lowestSinceDrain = Number.POSITIVE_INFINITY;
     let stuckSince = 0;
@@ -321,7 +321,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
     // would print for every second of a 54-minute episode.
     let wedgeSaid = false;
     let lastStuckLogAt = 0;
-    let connection = connections.get(sessionId);
+    let connection = connections.get(peerId);
     if (!connection) {
       connection = {
         channels: new Map(),
@@ -345,7 +345,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
         browserChannelBytes: 0,
         browserChannelBytesAtStuck: -1
       };
-      connections.set(sessionId, connection);
+      connections.set(peerId, connection);
     }
     connection.channels.set(channel, label);
     /** @type {ReturnType<typeof setInterval> | null} */
@@ -381,16 +381,16 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
       }
       connection.channels.delete(channel);
       // Only if the map still holds THIS record: a late stop, after the same
-      // session id has been reused and a new record made for it, must not evict
+      // peer id has been reused and a new record made for it, must not evict
       // the live one.
-      if (connection.channels.size === 0 && connections.get(sessionId) === connection) {
-        connections.delete(sessionId);
+      if (connection.channels.size === 0 && connections.get(peerId) === connection) {
+        connections.delete(peerId);
         // Every channel of this connection is down, so the person on it is
         // gone. This is the SECOND way that becomes known, and it exists
         // because the first does not always come: a peer connection can die
         // without `onClosed`, which is why this watch was written in the first
         // place.
-        onConnectionGone?.(sessionId, because);
+        onConnectionGone?.(peerId, because);
       }
     };
     // Independent of the queue: the transport's own counters, sampled for as
@@ -417,7 +417,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
       // skip. So the line appears once however many channels are open.
       if (sampledAt - connection.at >= TRANSPORT_HEARTBEAT_MS) {
         connection.at = sampledAt;
-        const snapshot = getTransportSnapshot?.(sessionId) ?? null;
+        const snapshot = getTransportSnapshot?.(peerId) ?? null;
         connection.unknown = snapshot ? 0 : connection.unknown + 1;
         if (connection.unknown >= TRANSPORT_UNKNOWN_HEARTBEATS) {
           // THE SECOND DETECTOR, and it is the one that has to work: `onClosed`
@@ -431,12 +431,12 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
           // reference to a function of the FACTORY, which is not in scope here,
           // so the one detector that has to work threw a `ReferenceError`
           // inside its own timer instead of releasing the viewer.
-          onConnectionGone?.(sessionId, "the transport stopped answering");
+          onConnectionGone?.(peerId, "the transport stopped answering");
           stop();
           return;
         }
         if (snapshot) {
-          observeTransport?.(sessionId, snapshot);
+          observeTransport?.(peerId, snapshot);
           const sent = connection.previous ? snapshot.bytesSent - connection.previous.bytesSent : null;
           const received = connection.previous
             ? snapshot.bytesReceived - connection.previous.bytesReceived
@@ -456,12 +456,12 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
       // precedes a wedge. One channel updates it for the whole connection.
       if (sampledAt - connection.rateAt >= SEND_QUEUE_SAMPLE_MS) {
         connection.rateAt = sampledAt;
-        const snapshot = getTransportSnapshot?.(sessionId) ?? null;
+        const snapshot = getTransportSnapshot?.(peerId) ?? null;
         const sentNow = Number(snapshot?.bytesSent);
         if (Number.isFinite(sentNow) && sentNow >= 0) {
           if (connection.sentAt === 0 || sentNow < connection.sentBytes) {
             // First reading, or the counter went backwards — a fresh peer
-            // connection reusing this session id. Either way the old baseline
+            // connection reusing this peer id. Either way the old baseline
             // describes a transport that no longer exists, so start over
             // rather than measure a pause against it for ever.
             connection.sentBytes = sentNow;
@@ -506,7 +506,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
         wedgeSaid = false;
         // The queue moved, so whatever was called a wedge has cleared. Let a
         // later one be recorded too: one mistaken call must not spend the
-        // session's only capture.
+        // connection's only capture.
         if (connection.captureChannel === channel) {
           if (connection.captureId) {
             void witness?.cancelCapture?.(connection.captureId);
@@ -522,7 +522,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
         stuckSince = now;
         return;
       }
-      const snapshot = getTransportSnapshot?.(sessionId) ?? null;
+      const snapshot = getTransportSnapshot?.(peerId) ?? null;
       if (!snapshot) {
         if (now - stuckSince >= SEND_QUEUE_STUCK_MS && now - lastStuckLogAt >= 30_000) {
           lastStuckLogAt = now;
@@ -595,11 +595,11 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
         peerStillSending
       ) {
         connection.captureStarted = true;
-        const captureId = `${sessionId}:send-queue:${++connection.captureSequence}`;
+        const captureId = `${peerId}:send-queue:${++connection.captureSequence}`;
         connection.captureId = captureId;
         connection.captureChannel = channel;
         const started = witness.maybeCapture({
-          sessionId,
+          peerId,
           tag,
           captureId,
           label,
@@ -754,7 +754,7 @@ export function createDataChannelHandler({
   onViewerGone = () => {},
   // A viewer's page asked the server whether it lists this proxy and was told
   // it does not. A hint, never a fact: it carries no field this layer reads and
-  // is handed on with the session tag alone, to whoever owns the tunnel, which
+  // is handed on with the connection's log tag alone, to whoever owns the tunnel, which
   // checks it by pinging the server.
   onTunnelUnseen = () => {},
   // An event of a viewer's store or of the proxy's store for them, with the
@@ -796,7 +796,7 @@ export function createDataChannelHandler({
   const peers = new Map();
 
   /**
-   * The viewer on each connection, by the connection's session id. One
+   * The viewer on each connection, by the connection's peer id. One
    * connection has one sender.
    *
    * ONE PERSON MAY BE ON TWO CONNECTIONS AT ONCE: the page raises a second
@@ -814,7 +814,7 @@ export function createDataChannelHandler({
    * @returns {string[]}
    */
   function connectionsCarrying(consumerId) {
-    return [...viewersOnConnection].filter(([, viewer]) => viewer === consumerId).map(([sessionId]) => sessionId);
+    return [...viewersOnConnection].filter(([, viewer]) => viewer === consumerId).map(([peerId]) => peerId);
   }
 
   /**
@@ -824,33 +824,33 @@ export function createDataChannelHandler({
    * announce departures a second time, and the two detectors below — the close
    * event and the transport's own counters — can both fire for one death.
    *
-   * @param {string} sessionId
+   * @param {string} peerId
    * @param {string} because
    * @returns {void}
    */
-  function connectionGone(sessionId, because) {
-    deliveryProbe.forget(sessionId);
-    const peer = peers.get(sessionId);
+  function connectionGone(peerId, because) {
+    deliveryProbe.forget(peerId);
+    const peer = peers.get(peerId);
     // No close event may ever come for its channels, and a request that waits
     // for one of them to drain would keep the memory promised to its body.
     for (const endChannel of peer?.endings ?? []) endChannel();
     for (const channel of [...(peer?.stores.keys() ?? [])]) endStores(peer, channel);
     peer?.drops.close();
-    peers.delete(sessionId);
-    const consumerId = viewersOnConnection.get(sessionId);
-    if (!viewersOnConnection.delete(sessionId)) {
+    peers.delete(peerId);
+    const consumerId = viewersOnConnection.get(peerId);
+    if (!viewersOnConnection.delete(peerId)) {
       return;
     }
     const still = connectionsCarrying(consumerId);
     const logViewer = escapeLogLine(consumerId);
     if (still.length > 0) {
       logger?.info(
-        `[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
+        `[dc] Session ${peerId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
           `${still.map((id) => id.slice(0, 8)).join(", ")} (${because})`
       );
       return;
     }
-    logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} left — ${because}`);
+    logger?.info(`[dc] Session ${peerId.slice(0, 8)}: viewer ${logViewer} left — ${because}`);
     try {
       onViewerGone(consumerId, because);
     } catch {
@@ -867,16 +867,16 @@ export function createDataChannelHandler({
    * again under a running player. A name made here would make one person two the
    * first time that happened, each with their own position.
    *
-   * @param {string} sessionId
+   * @param {string} peerId
    * @param {string} viewerId
    * @returns {void}
    */
-  function noteViewer(sessionId, viewerId) {
-    if (viewersOnConnection.has(sessionId)) {
+  function noteViewer(peerId, viewerId) {
+    if (viewersOnConnection.has(peerId)) {
       return;
     }
-    viewersOnConnection.set(sessionId, viewerId);
-    logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${escapeLogLine(viewerId)} is on this connection`);
+    viewersOnConnection.set(peerId, viewerId);
+    logger?.info(`[dc] Session ${peerId.slice(0, 8)}: viewer ${escapeLogLine(viewerId)} is on this connection`);
     onViewerPresent(viewerId);
   }
 
@@ -1020,13 +1020,13 @@ export function createDataChannelHandler({
    * The connection the stores send on over this channel, made at its first
    * event of a store.
    *
-   * @param {string} sessionId
+   * @param {string} peerId
    * @param {{ stores: Map<DataChannel, object> }} peer
    * @param {DataChannel} channel
    * @returns {{ send: (event: { type: string, subject: string, data: unknown[] }) => void,
    *   forget: (subject: string) => void, end: () => void, close: () => void }}
    */
-  function storesOn(sessionId, peer, channel) {
+  function storesOn(peerId, peer, channel) {
     let connection = peer.stores.get(channel);
     if (!connection) {
       const material = materialQueueOn(channel);
@@ -1043,7 +1043,7 @@ export function createDataChannelHandler({
         inTurn: material.inTurn,
         forget: material.forget,
         end: material.end,
-        close: () => closeConnection(sessionId)
+        close: () => closeConnection(peerId)
       };
       peer.stores.set(channel, connection);
     }
@@ -1067,8 +1067,8 @@ export function createDataChannelHandler({
 
   // This consumes the watcher's existing association heartbeat; it starts
   // no timer and observes no unrelated connection or per-request native bytes.
-  function observeTransport(sessionId, snapshot) {
-    const peer = peers.get(sessionId);
+  function observeTransport(peerId, snapshot) {
+    const peer = peers.get(peerId);
     if (!peer?.tracedRequests) return;
     const association = peer.deliveryAssociation;
     for (const [direction, bytes] of [["up", snapshot.bytesReceived], ["down", snapshot.bytesSent]]) {
@@ -1116,18 +1116,18 @@ export function createDataChannelHandler({
   /**
    * Wire up the `onMessage`, `onClosed`, and `onError` handlers for a channel.
    *
-   * @param {string}      sessionId
+   * @param {string}      peerId
    * @param {DataChannel} channel
    * @param {() => void}  [onEnded] - Called once, when the channel has closed or its connection is gone.
    * @returns {void}
    */
-  function handleChannel(sessionId, channel, onEnded) {
-    const tag = sessionId.slice(0, 8);
+  function handleChannel(peerId, channel, onEnded) {
+    const tag = peerId.slice(0, 8);
     const label = typeof channel.getLabel === "function" ? channel.getLabel() : "?";
     logger?.info(`[dc] Session ${tag}: channel open`);
-    const stopWatchdog = watchSendQueue(sessionId, tag, label, channel);
-    deliveryProbe.attach(sessionId, tag, label, channel);
-    let peer = peers.get(sessionId);
+    const stopWatchdog = watchSendQueue(peerId, tag, label, channel);
+    deliveryProbe.attach(peerId, tag, label, channel);
+    let peer = peers.get(peerId);
     if (!peer) {
       peer = {
         sender: KIND,
@@ -1135,14 +1135,14 @@ export function createDataChannelHandler({
         stores: new Map(),
         endings: new Set()
       };
-      peers.set(sessionId, peer);
+      peers.set(peerId, peer);
     }
 
     // Endpoint-local aliases are formed only when an accepted context opts in.
     let lane;
     let reportOptIn;
     const currentReportOptIn = () => {
-      if (reportOptIn && (peers.get(sessionId) !== peer || !peer.endings.has(endChannel) ||
+      if (reportOptIn && (peers.get(peerId) !== peer || !peer.endings.has(endChannel) ||
           openingTrace.deliveryReplica.owner(reportOptIn.viewer, reportOptIn.seek) !== reportOptIn.store)) {
         reportOptIn = undefined;
       }
@@ -1326,7 +1326,7 @@ export function createDataChannelHandler({
       const { type, id, causationid, data } = message.event;
       peer.sender = message.event.source;
       const viewerId = decodeURIComponent(peer.sender.slice(KIND.length));
-      noteViewer(sessionId, viewerId);
+      noteViewer(peerId, viewerId);
       switch (type) {
         case "http.request": {
           let delivery;
@@ -1348,7 +1348,7 @@ export function createDataChannelHandler({
             // A page cannot subscribe to another connection's consumer by
             // putting its name in diagnostic metadata. Refusing evidence must
             // never refuse the underlying request.
-            if (!context || viewersOnConnection.get(sessionId) !== context.consumer) {
+            if (!context || viewersOnConnection.get(peerId) !== context.consumer) {
               logger?.info("[wait-trace-loss] reason=invalid-context");
             } else {
               headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
@@ -1375,7 +1375,7 @@ export function createDataChannelHandler({
 
         case "viewer.sync":
           if (currentReportOptIn() && reportOptIn.viewer === viewerId &&
-              viewersOnConnection.get(sessionId) === viewerId && isOpeningId(viewerId) && isOpeningId(id)) {
+              viewersOnConnection.get(peerId) === viewerId && isOpeningId(viewerId) && isOpeningId(id)) {
             // A packed replica can itself replace the seek or store. Check the
             // actual owner again at report intake, before making trace aliases.
             const opted = reportOptIn;
@@ -1383,11 +1383,11 @@ export function createDataChannelHandler({
               observeDelivery(openingTrace, undefined, { ...aliases(), consumer: viewerId, wire: id, direction: "up", traffic: "report",
                 sizeBytes: Buffer.byteLength(raw) }));
           }
-          onStoreEvent(storesOn(sessionId, peer, channel), message.event);
+          onStoreEvent(storesOn(peerId, peer, channel), message.event);
           return;
         case "viewing.sync":
         case "material.sync":
-          onStoreEvent(storesOn(sessionId, peer, channel), message.event);
+          onStoreEvent(storesOn(peerId, peer, channel), message.event);
           return;
 
         case "link.ping":
@@ -1395,7 +1395,7 @@ export function createDataChannelHandler({
           return;
 
         // The page says the server does not list this proxy. Nothing is kept
-        // for it, per channel or per session, and no field of it is read.
+        // for it, per channel or per connection, and no field of it is read.
         case "link.tunnel-unseen":
           onTunnelUnseen(tag);
           return;
@@ -1409,8 +1409,8 @@ export function createDataChannelHandler({
         // goes on working through a freeze, so it arrives when nothing else does.
         case "link.report": {
           const { report } = data;
-          deliveryProbe.noteEcho(sessionId, data);
-          noteBrowserReport(sessionId, report);
+          deliveryProbe.noteEcho(peerId, data);
+          noteBrowserReport(peerId, report);
           const channels = Object.entries(report.channels)
             .map(([name, { messages, bytes }]) => `${name}=${messages ?? "?"}msg/${bytes ?? "?"}B`)
             .join(" ");
@@ -1426,7 +1426,7 @@ export function createDataChannelHandler({
 
     channel.onClosed(() => {
       stopWatchdog("the connection closed");
-      deliveryProbe.detach(sessionId, channel);
+      deliveryProbe.detach(peerId, channel);
       endStores(peer, channel);
       endChannel();
       peer.endings.delete(endChannel);
@@ -1856,7 +1856,7 @@ const SEND_QUEUE_SAMPLE_MS = 1_000;
 // sparse enough that a two-hour film costs a few hundred lines.
 const TRANSPORT_HEARTBEAT_MS = 5_000;
 
-// How many heartbeats in a row may find no transport for this session before
+// How many heartbeats in a row may find no transport for this connection before
 // the watch gives up. Several rather than one, so a momentary gap in the
 // registry does not end a healthy watch.
 const TRANSPORT_UNKNOWN_HEARTBEATS = 3;

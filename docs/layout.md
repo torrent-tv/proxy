@@ -290,7 +290,7 @@ time and its slowest reply; the client opens a replacement before it terminates 
 connection whose ping got none; a viewer's `link.tunnel-unseen` message on a data channel starts
 that ping early and replaces nothing itself; `ServerStores.js`, the one place that reads each server process's store
 `server.sync` and writes the proxy's `proxy.sync` for it, one pair for a process over all of its connections), WebRTC
-(`webrtc-manager.js`, one UDP port multiplexed for all sessions),
+(`webrtc-manager.js`, one peer connection for each offer of a page, one UDP port multiplexed for all of them),
 `data-channel-handler.js` (data-channel requests forwarded to the local HTTP
 server through `loopback-forward.js`, a `GET` under `/transcode/` without a connection), `body-room.js` (whether the free memory holds a request's body, or what a
 torrent states, the latter also against the room left in the heap; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is

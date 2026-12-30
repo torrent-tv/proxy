@@ -412,16 +412,16 @@ export function readProbeState(state) {
  * @param {string} options.source - The proxy's own `source`, for the probes.
  * @param {import("../../utils/logger.js").ProxyLogger} options.logger
  * @param {number} [options.intervalMs]
- * @param {(sessionId: string) => object | null} [options.getTransportSnapshot]
+ * @param {(peerId: string) => object | null} [options.getTransportSnapshot]
  *   Needed only to hand the witness a remote endpoint when this probe is the
  *   one declaring a wedge.
  * @param {{ maybeCapture: (trigger: object) => boolean, cancelCapture?: (captureId: string) => Promise<boolean> }} [options.witness]
  * @param {{ maybeRead: (reasonText: string) => boolean }} [options.usrsctpState]
  * @returns {{
- *   attach: (sessionId: string, tag: string, label: string, channel: import('node-datachannel').DataChannel) => void,
- *   detach: (sessionId: string, channel: import('node-datachannel').DataChannel) => void,
- *   forget: (sessionId: string) => void,
- *   noteEcho: (sessionId: string, echo: object) => void,
+ *   attach: (peerId: string, tag: string, label: string, channel: import('node-datachannel').DataChannel) => void,
+ *   detach: (peerId: string, channel: import('node-datachannel').DataChannel) => void,
+ *   forget: (peerId: string) => void,
+ *   noteEcho: (peerId: string, echo: object) => void,
  *   dispose: () => void
  * }}
  */
@@ -610,7 +610,7 @@ export function createDeliveryProbe({
         if (witness) {
           const snapshot = getTransportSnapshot?.(connection.id) ?? null;
           const started = witness.maybeCapture({
-            sessionId: connection.id,
+            peerId: connection.id,
             tag: connection.tag,
             captureId,
             label: "probe",
@@ -645,11 +645,11 @@ export function createDeliveryProbe({
   }
 
   return {
-    attach(sessionId, tag, label, channel) {
-      let connection = connections.get(sessionId);
+    attach(peerId, tag, label, channel) {
+      let connection = connections.get(peerId);
       if (!connection) {
         connection = {
-          id: sessionId,
+          id: peerId,
           tag,
           // The longest this peer has ever taken between two echoes. Its own
           // schedule, measured rather than assumed - a hidden tab answers
@@ -693,7 +693,7 @@ export function createDeliveryProbe({
           probeCaptureId: null,
           timer: null
         };
-        connections.set(sessionId, connection);
+        connections.set(peerId, connection);
       }
       connection.channels.set(channel, label);
       if (connection.timer === null) {
@@ -706,8 +706,8 @@ export function createDeliveryProbe({
       }
     },
 
-    detach(sessionId, channel) {
-      const connection = connections.get(sessionId);
+    detach(peerId, channel) {
+      const connection = connections.get(peerId);
       if (!connection) {
         return;
       }
@@ -717,8 +717,8 @@ export function createDeliveryProbe({
           clearInterval(connection.timer);
           connection.timer = null;
         }
-        if (connections.get(sessionId) === connection) {
-          connections.delete(sessionId);
+        if (connections.get(peerId) === connection) {
+          connections.delete(peerId);
         }
         if (connection.probeCaptureId) {
           void witness?.cancelCapture?.(connection.probeCaptureId);
@@ -732,8 +732,8 @@ export function createDeliveryProbe({
     // (field 2026-10-04: a trial connection closed 70 ms after opening was
     // still probed hours later), so `detach` alone left a timer per such
     // connection for the life of the process.
-    forget(sessionId) {
-      const connection = connections.get(sessionId);
+    forget(peerId) {
+      const connection = connections.get(peerId);
       if (!connection) {
         return;
       }
@@ -742,16 +742,16 @@ export function createDeliveryProbe({
         connection.timer = null;
       }
       connection.channels.clear();
-      connections.delete(sessionId);
+      connections.delete(peerId);
       if (connection.probeCaptureId) {
         void witness?.cancelCapture?.(connection.probeCaptureId);
         connection.probeCaptureId = null;
       }
     },
 
-    /** @param {string} sessionId @param {object} echo - The `data` of a `link.report`. */
-    noteEcho(sessionId, echo) {
-      const connection = connections.get(sessionId);
+    /** @param {string} peerId @param {object} echo - The `data` of a `link.report`. */
+    noteEcho(peerId, echo) {
+      const connection = connections.get(peerId);
       if (!connection || !echo || typeof echo !== "object") {
         return;
       }

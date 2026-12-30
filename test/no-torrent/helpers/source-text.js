@@ -1,6 +1,6 @@
 /**
  * @file How a static check reads the proxy's own source: `sourceOf`,
- * `jsFilesUnder` and `codeOf` (comments taken out, strings kept).
+ * `filesUnder`, `jsFilesUnder` and `codeOf` (comments taken out, strings kept).
  *
  * Paths are named from the proxy's root; an absolute path is used as it is.
  */
@@ -16,21 +16,17 @@ export function sourceOf(file) {
   return readFileSync(path.resolve(PROXY, file), "utf8");
 }
 
+/** @param {string} directory @returns {string[]} every file at any depth, absolute, sorted */
+export function filesUnder(directory) {
+  return readdirSync(path.resolve(PROXY, directory), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort();
+}
+
 /** @param {string} directory @returns {string[]} every .js file at any depth, absolute, sorted */
 export function jsFilesUnder(directory) {
-  const found = [];
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.name.endsWith(".js")) {
-        found.push(full);
-      }
-    }
-  };
-  walk(path.resolve(PROXY, directory));
-  return found.sort();
+  return filesUnder(directory).filter((file) => file.endsWith(".js"));
 }
 
 const BEFORE_REGEX = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);

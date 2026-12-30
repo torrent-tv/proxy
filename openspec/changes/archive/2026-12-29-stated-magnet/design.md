@@ -171,16 +171,6 @@ result from a fixed list of names, and a file's other fields stay inside `info`.
 It has no ranges to expand. The metadata of a magnet goes the same way. The
 numbers it states are the subject of `stated-pieces`.
 
-## What still grows
-
-The number of `tr`, `ws`, `as`, `xs` and `x.pe` with the length of the link: at
-least 5 characters each with the `&`, and 7 for `x.pe`, for a value of one
-character. The length is bounded by the request: 32 MiB through the data channel
-(`loopback-forward.js`), 256 MiB at the local server (`server.js:163`). Each step
-over them in the parser is a `push`, a `concat` or a `Set`, and is linear by the
-table above. WebTorrent then goes over each list once more and makes one object
-for each different entry (read).
-
 ## Files
 
 New `utils/stated-magnet.js`; `utils/torrent-source-key.js`, `torrent-pool.js`,

@@ -28,7 +28,8 @@ import { statedPiecesDisagreement } from "./stated-pieces.js";
  *   before it is parsed; what it throws is thrown as it is.
  * @returns {Promise<string>} `torrent:<infohash>` — identical for a magnet
  *   and a `.torrent` file describing the same content.
- * @throws {Error} When the source cannot be read, or is a `.torrent` file whose
+ * @throws {Error} When the source cannot be read, or is a `.torrent` file with a `..` component in a path or name or a
+ *   name too long (`bencoded-values.js`), or whose
  *   lengths and piece hashes disagree (`stated-pieces.js`). A magnet or a bare
  *   infohash states neither; its metadata is asked when it arrives. Only the
  *   used parameters of a magnet are parsed (`stated-magnet.js`).
@@ -37,14 +38,15 @@ export async function deriveSourceKey(sourceType, source, { admitValues } = {}) 
   const torrentId = sourceType === "torrent" ? Buffer.from(source, "base64") : statedMagnet(source).link;
   const unreadable = (error) =>
     new Error(`Could not read an infohash from this ${sourceType}: ${error instanceof Error ? error.message : String(error)}`);
-  if (admitValues && sourceType === "torrent") {
+  // The parser takes 20 bytes for an infohash, which states no path.
+  if (sourceType === "torrent" && (admitValues || torrentId.length !== 20)) {
     let stated;
     try {
       stated = readStated(torrentId);
     } catch (error) {
       throw unreadable(error);
     }
-    admitValues(stated);
+    admitValues?.(stated);
   }
   let parsed;
   try {

@@ -133,8 +133,8 @@ SHALL end with the registration.
 - **THEN** they are not counted
 
 #### Scenario: A long name and many files
-- **WHEN** a torrent of 400 files whose name has 100000 letters is registered with 256 MiB free
-- **THEN** it is refused, though its text is small
+- **WHEN** a torrent of 5000 files whose name has 765 letters is registered with 220 MiB free
+- **THEN** it is refused, and the same files under a name of four letters are registered
 
 #### Scenario: A name that holds separators
 - **WHEN** the name of a torrent, or a part of a path, holds `/` or `\`

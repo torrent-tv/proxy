@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.16
+
+### Patch Changes
+
+- A torrent is now refused when a file path or name in it points to a parent folder, or when its name is longer than 765 bytes.
+
 ## 2.117.15
 
 ### Patch Changes

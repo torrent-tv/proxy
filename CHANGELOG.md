@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.23
+
+### Patch Changes
+
+- The proxy keeps answering while it prepares a long part of a film.
+
 ## 2.117.22
 
 ### Patch Changes

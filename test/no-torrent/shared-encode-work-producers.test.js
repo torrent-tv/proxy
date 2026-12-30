@@ -55,7 +55,7 @@ function fixture(t, { enabled = true, transcodesAudio = false, boundaries = [0, 
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   t.mock.method(Date, "now", () => clock.at + 1);
   t.mock.method(performance, "now", () => clock.at);
-  const segmentFormat = { ...fmp4Format, id: "unjudged", readMediaRanges: undefined };
+  const segmentFormat = { ...fmp4Format, id: "unjudged", mediaRangeSteps: undefined };
   for (const name of ["sound", "other"]) {
     outputs.set(name, { id: name, outputKey: name, output: {},
       spec: { ...SOUND, transcodesAudio },

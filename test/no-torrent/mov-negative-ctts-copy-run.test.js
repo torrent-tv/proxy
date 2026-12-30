@@ -27,7 +27,7 @@ import { ContainerFactory } from "../../services/media/container/ContainerFactor
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
 import { admitInput, writeAdmittedInput } from "../../services/encode/AdmittedInput.js";
 import { buildAdmittedCommand } from "../../services/encode/admitted-command.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { fmp4Format } from "./helpers/closed-piece.js";
 import { judgeNeighbors, judgePiece } from "../../services/encode/piece-completeness.js";
 import { softwareDescriptor } from "../../services/encode/hwaccel.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";

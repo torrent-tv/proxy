@@ -26,3 +26,38 @@ export function takeTurns({ now = () => performance.now(), nextTurn = () => new 
     return true;
   };
 }
+
+/**
+ * Work written as a generator that stops where the thread may be handed back, done in turns. Work that ends before its first
+ * stop is answered at once, in the caller's own turn; longer work is answered by a promise.
+ *
+ * @template T
+ * @param {Generator<unknown, T>} steps
+ * @param {() => Promise<unknown>} [turn]
+ * @returns {T | Promise<T>}
+ */
+export function inTurns(steps, turn = takeTurns()) {
+  const first = steps.next();
+  return first.done ? first.value : theRest(steps, turn);
+}
+
+async function theRest(steps, turn) {
+  for (;;) {
+    await turn();
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * The same work done in one stretch, for a caller that needs its answer in its own turn.
+ *
+ * @template T
+ * @param {Generator<unknown, T>} steps
+ * @returns {T}
+ */
+export function atOnce(steps) {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}

@@ -17,7 +17,7 @@ import { mediaPlaylistText } from "../../services/encode/output/playlists.js";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { fmp4Format } from "./helpers/closed-piece.js";
 import { mpegtsFormat } from "../../services/encode/segment-formats/mpegts.js";
 import { directSegmentInput } from "../../services/media/direct-segment-input.js";
 import { admitInput, writeAdmittedInput } from "../../services/encode/AdmittedInput.js";

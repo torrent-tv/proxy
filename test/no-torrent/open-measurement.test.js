@@ -160,7 +160,7 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
     keyframes: new KeyframeTable().learn({ times: times.slice(0, -1), format: "matroska" }),
     file: new SourceFile({ sourceKey: "source-1", fileIndex: 0, name: "open.mkv" }).learn({ durationSeconds: times[pieces] }),
     // A format that judges nothing: the pieces are published as they are named.
-    segmentFormat: { ...fmp4Format, id: "unjudged", readMediaRanges: undefined, needsSegmentRewrite: false },
+    segmentFormat: { ...fmp4Format, id: "unjudged", mediaRangeSteps: undefined, needsSegmentRewrite: false },
     segmentCount: pieces
   });
   t.after(async () => {

@@ -10,13 +10,13 @@ import test from "node:test";
 import { Writable } from "node:stream";
 import { admitInput, writeAdmittedInput } from "../../services/encode/AdmittedInput.js";
 import { packetPayload } from "../../services/encode/MatroskaInput.js";
-import { proveCopyBoundary } from "../../services/encode/copy-boundary-proof.js";
 import { micros, rescale } from "../../services/encode/segment-formats/copy-boundary-record.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { numbersFrom, upTo } from "./helpers/mp4-samples.js";
 import { countedPackets } from "./helpers/packet-tables.js";
 import { uncountedReserve } from "./helpers/admitted-input.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { holds, proveCopyBoundary } from "./helpers/closed-piece.js";
 
 const moduleUnderTest = () => import("../../services/encode/copied-picture-evidence.js");
 
@@ -113,8 +113,8 @@ test("the bytes of two pictures divided at another place are not the same pictur
   const evidence = copiedPictureEvidence(admitted, PIECE);
   write(evidence, admitted, PIECE.origin);
   const closed = (first, second) => ({ samples: [{ bytes: first }, { bytes: second }] });
-  assert.equal(evidence.holds(closed(...bytes).samples), true);
-  assert.equal(evidence.holds(closed(Buffer.from([1, 2]), Buffer.from([3, 4, 5])).samples), false);
+  assert.equal(holds(evidence, closed(...bytes).samples), true);
+  assert.equal(holds(evidence, closed(Buffer.from([1, 2]), Buffer.from([3, 4, 5])).samples), false);
   assert.equal(proveCopyBoundary({ readCopySamples: () => ({ id: 1, timescale: 1000n,
     samples: closed(Buffer.from([1, 2]), Buffer.from([3, 4, 5])).samples }) }, Buffer.alloc(0),
   { tracks: [{ id: 1, kind: "vide", timescale: 1000n, ranges: [{ start: 0n, end: 1n, frame: 1n }] }] }, evidence).reason,

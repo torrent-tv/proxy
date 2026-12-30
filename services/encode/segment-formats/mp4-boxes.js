@@ -9,6 +9,9 @@
  * not to the segment size.
  */
 
+import { atOnce } from "../../../utils/take-turns.js";
+import { SampleTimes, STEP } from "./SampleTimes.js";
+
 /**
  * Container boxes whose payload is a sequence of child boxes. Anything else is
  * treated as a leaf, so `mdat` (the media payload) is never walked into.
@@ -33,7 +36,17 @@ const CONTAINER_BOXES = new Set(["moov", "mvex", "trak", "mdia", "minf", "stbl",
  * @param {boolean} [strict=false] - Require the complete box tree, rather than stopping at a partial box.
  * @returns {void}
  */
-export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend = (type) => CONTAINER_BOXES.has(type), strict = false, parents = []) {
+export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend = isContainer, strict = false, parents = []) {
+  for (const box of boxesOf(buffer, start, end, descend, strict, parents)) visit(...box);
+}
+
+const isContainer = (type) => CONTAINER_BOXES.has(type);
+
+/**
+ * The same boxes one after another: `[type, bodyStart, bodyEnd, headerStart, parents]` for each. A box is given before
+ * those inside it.
+ */
+export function* boxesOf(buffer, start = 0, end = buffer.length, descend = isContainer, strict = false, parents = []) {
   const malformed = () => {
     if (strict) throw new Error("Malformed MP4 box boundary.");
   };
@@ -41,35 +54,43 @@ export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend
     malformed();
     return;
   }
+  // Where the walk goes on once the box it is inside of has ended.
+  const outside = [];
   let offset = start;
-  while (offset + 8 <= end) {
-    let size = buffer.readUInt32BE(offset);
+  for (;;) {
+    const size = offset + 8 <= end ? boxSize(buffer, offset, end, strict && parents.length > 0) : null;
+    if (size === null) {
+      // Truncated or malformed — stop rather than read out of bounds.
+      if (offset !== end) malformed();
+      if (outside.length === 0) return;
+      [offset, end, parents] = outside.pop();
+      continue;
+    }
     const type = buffer.toString("latin1", offset + 4, offset + 8);
-    let headerSize = 8;
-    if (size === 1) {
-      // 64-bit `largesize` follows the type.
-      if (offset + 16 > end) {
-        malformed();
-        return;
-      }
-      size = Number(buffer.readBigUInt64BE(offset + 8));
-      headerSize = 16;
-    } else if (size === 0) {
-      // "to end of file"
-      if (strict && parents.length) malformed();
-      size = end - offset;
-    }
-    if (!Number.isSafeInteger(size) || size < headerSize || size > end - offset) {
-      malformed();
-      return; // truncated or malformed — stop rather than read out of bounds
-    }
-    visit(type, offset + headerSize, offset + size, offset, parents);
-    if (descend(type)) {
-      walkBoxes(buffer, visit, offset + headerSize, offset + size, descend, strict, [...parents, type]);
-    }
+    const body = offset + (buffer.readUInt32BE(offset) === 1 ? 16 : 8);
+    yield [type, body, offset + size, offset, parents];
     offset += size;
+    if (descend(type)) {
+      outside.push([offset, end, parents]);
+      [offset, end, parents] = [body, offset, [...parents, type]];
+    }
   }
-  if (offset !== end) malformed();
+}
+
+/** The whole size of the box at `offset`, or null where it does not fit before `end`. */
+function boxSize(buffer, offset, end, mustState) {
+  let size = buffer.readUInt32BE(offset), header = 8;
+  if (size === 1) {
+    // 64-bit `largesize` follows the type.
+    if (offset + 16 > end) return null;
+    size = Number(buffer.readBigUInt64BE(offset + 8));
+    header = 16;
+  } else if (size === 0) {
+    // "to end of file"
+    if (mustState) return null;
+    size = end - offset;
+  }
+  return Number.isSafeInteger(size) && size >= header && size <= end - offset ? size : null;
 }
 
 /**
@@ -85,11 +106,17 @@ export function walkBoxes(buffer, visit, start = 0, end = buffer.length, descend
  * @returns {Map<number, number>} trackId → timescale
  */
 export function readTrackTimescales(initSegment, strict = false) {
+  return atOnce(trackTimescaleSteps(initSegment, strict));
+}
+
+function* trackTimescaleSteps(initSegment, strict) {
+  let read = 0;
   const timescales = new Map();
   let currentTrackId = null;
   let declaredId = null, inTrack = false;
   const seen = new Set();
-  walkBoxes(initSegment, (type, bodyStart, bodyEnd, _header, parents) => {
+  for (const [type, bodyStart, bodyEnd, , parents] of boxesOf(initSegment, 0, initSegment.length, undefined, strict)) {
+    if (++read % STEP === 0) yield;
     if (strict && type === "trak") {
       if (parents.join("/") !== "moov" || (inTrack && !timescales.has(declaredId))) throw new Error("Invalid track or missing media clock.");
       currentTrackId = null;
@@ -122,7 +149,7 @@ export function readTrackTimescales(initSegment, strict = false) {
       }
       currentTrackId = null;
     }
-  }, 0, initSegment.length, undefined, strict);
+  }
   if (strict && (seen.size === 0 || seen.size !== timescales.size || !timescales.has(declaredId))) throw new Error("Missing track clock.");
   return timescales;
 }
@@ -134,7 +161,7 @@ export function readTrackTimescales(initSegment, strict = false) {
  * an integer in the TRACK timescale, so writing a position into a fragment
  * rounds once. This is that rounding, stated in one place so the writer of a
  * position ({@link rebaseSegmentDecodeTimes}) and every reader of it
- * ({@link readPresentationRanges}) agree to the tick.
+ * ({@link presentationRangeSteps}) agree to the tick.
  *
  * @param {bigint} numerator
  * @param {bigint} denominator
@@ -154,12 +181,19 @@ function roundedQuotient(numerator, denominator) {
  * @returns {Map<number, { timescale: bigint, offset: bigint }>}
  */
 export function readTrackEdits(initSegment, strict = false, affine = false) {
-  const edits = new Map([...readTrackTimescales(initSegment, strict)].map(([id, timescale]) =>
+  return atOnce(trackEditSteps(initSegment, strict, affine));
+}
+
+/** {@link readTrackEdits}, stopping after each {@link STEP} boxes. */
+export function* trackEditSteps(initSegment, strict = false, affine = false) {
+  let read = 0;
+  const edits = new Map([...yield* trackTimescaleSteps(initSegment, strict)].map(([id, timescale]) =>
     [id, { timescale: BigInt(timescale), offset: 0n }]));
   let movieTimescale = 0n;
   let trackId = null;
   const editLists = new Set();
-  walkBoxes(initSegment, (type, start, end, _header, parents) => {
+  for (const [type, start, end, , parents] of boxesOf(initSegment, 0, initSegment.length, undefined, strict)) {
+    if (++read % STEP === 0) yield;
     const version = initSegment[start];
     if (type === "mvhd") {
       const at = start + (version === 1 ? 20 : 12);
@@ -176,7 +210,7 @@ export function readTrackEdits(initSegment, strict = false, affine = false) {
       if (strict && (parents.join("/") !== "moov/trak/edts" ||
         editLists.has(trackId) || !edits.has(trackId) || !movieTimescale || start + 8 > end ||
         ![0, 1].includes(version) || initSegment.readUIntBE(start + 1, 3) !== 0)) throw new Error("Invalid edit list declaration.");
-      if (!edits.has(trackId) || !movieTimescale || start + 8 > end) return;
+      if (!edits.has(trackId) || !movieTimescale || start + 8 > end) continue;
       editLists.add(trackId);
       const edit = edits.get(trackId);
       const count = initSegment.readUInt32BE(start + 4);
@@ -205,7 +239,7 @@ export function readTrackEdits(initSegment, strict = false, affine = false) {
         edit.positionErrorTicks = (edit.timescale + movieTimescale - 1n) / movieTimescale;
       }
     }
-  }, 0, initSegment.length, undefined, strict);
+  }
   if (strict && !movieTimescale) throw new Error("Missing movie clock.");
   return edits;
 }
@@ -306,39 +340,41 @@ const SAMPLE_IS_NON_SYNC = 0x10000;
  * or the whole appended piece, so the smaller of the two values is taken; a
  * merged range keeps the larger of its parts, as `Interval::Span` does.
  *
+ * It stops after each {@link STEP} boxes and after each {@link STEP} samples, where the thread may be handed back.
+ *
  * @param {Buffer} raw - An init followed by fragments, or a self-contained piece.
- * @returns {{ tracks: Array<{ id: number, kind: string | undefined, timescale: bigint,
- *   ranges: Array<{ start: bigint, end: bigint, frame: bigint }> }> }}
+ * @returns {Generator<undefined, { tracks: Array<{ id: number, kind: string | undefined, timescale: bigint,
+ *   ranges: Array<{ start: bigint, end: bigint, frame: bigint }> }> }>}
  */
-export function readPresentationRanges(raw) {
-  const edits = readTrackEdits(raw);
-  const frames = new Map();
+export function* presentationRangeSteps(raw) {
+  const edits = yield* trackEditSteps(raw);
+  const times = new Map();
   const defaults = new Map();
   const kinds = new Map();
   let declaredTrack = null;
   let trackId = null;
   let fragment = 0;
   let decodeTime = 0n;
-  let defaultDuration = 0n;
+  let defaultDuration = 0;
   let defaultFlags = 0;
-  walkBoxes(raw, (type, start, end) => {
+  let boxes = 0, walked = 0;
+  for (const [type, start, end] of boxesOf(raw)) {
+    if (++boxes % STEP === 0) yield;
     if (type === "tkhd") {
       const at = start + (raw[start] === 1 ? 20 : 12);
       if (at + 4 <= end) declaredTrack = raw.readUInt32BE(at);
     } else if (type === "hdlr" && start + 12 <= end) {
       kinds.set(declaredTrack, raw.toString("latin1", start + 8, start + 12));
     } else if (type === "trex" && start + 24 <= end) {
-      defaults.set(raw.readUInt32BE(start + 4), {
-        duration: BigInt(raw.readUInt32BE(start + 12)), flags: raw.readUInt32BE(start + 20)
-      });
+      defaults.set(raw.readUInt32BE(start + 4), { duration: raw.readUInt32BE(start + 12), flags: raw.readUInt32BE(start + 20) });
     } else if (type === "tfhd" && start + 8 <= end) {
       const flags = raw.readUIntBE(start + 1, 3);
       trackId = raw.readUInt32BE(start + 4);
       fragment += 1;
-      defaultDuration = defaults.get(trackId)?.duration ?? 0n;
+      defaultDuration = defaults.get(trackId)?.duration ?? 0;
       defaultFlags = defaults.get(trackId)?.flags ?? 0;
       let at = start + 8 + ((flags & 0x1) ? 8 : 0) + ((flags & 0x2) ? 4 : 0);
-      if ((flags & 0x8) && at + 4 <= end) defaultDuration = BigInt(raw.readUInt32BE(at));
+      if ((flags & 0x8) && at + 4 <= end) defaultDuration = raw.readUInt32BE(at);
       at += (flags & 0x8) ? 4 : 0;
       at += (flags & 0x10) ? 4 : 0;
       if ((flags & 0x20) && at + 4 <= end) defaultFlags = raw.readUInt32BE(at);
@@ -353,9 +389,11 @@ export function readPresentationRanges(raw) {
       at += (flags & 0x4) ? 4 : 0;
       const width = Number(Boolean(flags & 0x100)) * 4 + Number(Boolean(flags & 0x200)) * 4 +
         Number(Boolean(flags & 0x400)) * 4 + Number(Boolean(flags & 0x800)) * 4;
-      const samples = frames.get(trackId) ?? [];
+      if (!times.has(trackId)) times.set(trackId, new SampleTimes());
+      const samples = times.get(trackId);
       for (let sample = 0; sample < count && at + width <= end; sample++) {
-        const duration = (flags & 0x100) ? BigInt(raw.readUInt32BE(at)) : defaultDuration;
+        if (++walked % STEP === 0) yield;
+        const duration = (flags & 0x100) ? raw.readUInt32BE(at) : defaultDuration;
         if (flags & 0x100) at += 4;
         if (flags & 0x200) at += 4;
         let sampleFlags = sample === 0 && firstFlags !== null ? firstFlags : defaultFlags;
@@ -363,57 +401,40 @@ export function readPresentationRanges(raw) {
           sampleFlags = raw.readUInt32BE(at);
           at += 4;
         }
-        const composition = (flags & 0x800)
-          ? BigInt(raw[start] === 1 ? raw.readInt32BE(at) : raw.readUInt32BE(at))
-          : 0n;
+        const composition = (flags & 0x800) ? (raw[start] === 1 ? raw.readInt32BE(at) : raw.readUInt32BE(at)) : 0;
         if (flags & 0x800) at += 4;
-        if (!(duration > 0n)) break;
-        samples.push({
-          start: decodeTime + composition + offset,
-          duration,
-          keyframe: (sampleFlags & SAMPLE_IS_NON_SYNC) === 0,
-          fragment
-        });
-        decodeTime += duration;
+        if (!(duration > 0)) break;
+        samples.addPicture(decodeTime + BigInt(composition) + offset, duration, (sampleFlags & SAMPLE_IS_NON_SYNC) === 0, fragment);
+        decodeTime += BigInt(duration);
       }
-      frames.set(trackId, samples);
     }
-  });
-  return presentationRangesOf(frames, edits, kinds);
+  }
+  return yield* rangesOfTracks(times, edits, kinds);
 }
 
-/** Aggregate decoded sample facts without another box walk. */
-export function presentationRangesOf(frames, edits, kinds) {
+/** What the samples of each track hold together: see {@link presentationRangeSteps}. */
+export function* rangesOfTracks(times, edits, kinds) {
   const tracks = [];
-  for (const [id, samples] of frames) {
-    // Gecko's longest frame since the last keyframe, in decode order, at the
-    // end of each fragment and at the end of the piece.
-    let longest = 0n;
-    const longestAtFragmentEnd = new Map();
-    for (const sample of samples) {
-      longest = sample.keyframe || sample.duration > longest ? sample.duration : longest;
-      longestAtFragmentEnd.set(sample.fragment, longest);
-    }
+  for (const [id, samples] of times) {
+    const order = yield* samples.inPresentationOrder();
+    const longest = samples.longestAtEnd();
     const ranges = [];
-    const inPresentationOrder = [...samples].sort((left, right) =>
-      (left.start < right.start ? -1 : left.start > right.start ? 1 : 0));
-    for (const sample of inPresentationOrder) {
-      const atFragmentEnd = longestAtFragmentEnd.get(sample.fragment);
-      const frame = atFragmentEnd < longest ? atFragmentEnd : longest;
-      const end = sample.start + sample.duration;
+    for (let at = 0; at < samples.count; at++) {
+      if ((at + 1) % STEP === 0) yield;
+      const sample = order[at];
+      const start = samples.startOf(sample), end = start + BigInt(samples.durations[sample]);
+      const frame = BigInt(Math.min(samples.frames[sample], longest));
       const previous = ranges.at(-1);
-      if (previous && sample.start <= previous.end) {
+      if (previous && start <= previous.end) {
         previous.end = end > previous.end ? end : previous.end;
         previous.frame = frame > previous.frame ? frame : previous.frame;
       } else {
-        ranges.push({ start: sample.start, end, frame });
+        ranges.push({ start, end, frame });
       }
     }
     const edit = edits.get(id);
-    const productionFrame = samples.reduce((maximum, sample) => sample.duration > maximum ? sample.duration : maximum, 0n);
-    tracks.push({ id, kind: kinds.get(id), timescale: edit.timescale, productionFrame, ranges,
-      firstSampleStart: samples[0].start, positionErrorTicks: edit.positionErrorTicks ?? 0n });
-
+    tracks.push({ id, kind: kinds.get(id), timescale: edit.timescale, productionFrame: BigInt(samples.longest), ranges,
+      firstSampleStart: samples.startOf(0), positionErrorTicks: edit.positionErrorTicks ?? 0n });
   }
   return { tracks };
 }
@@ -466,7 +487,7 @@ export function servedPresentationRanges(coverage) {
 
 /**
  * What two tracks both hold, in one walk along their ranges. Each list is in
- * order and its ranges do not overlap, as `presentationRangesOf` gives them, so
+ * order and its ranges do not overlap, as `rangesOfTracks` gives them, so
  * the range that ends first meets no later range of the other list.
  *
  * @param {Array<{ start: bigint, end: bigint, frame: bigint }>} held

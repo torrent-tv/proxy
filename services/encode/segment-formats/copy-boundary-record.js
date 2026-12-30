@@ -1,5 +1,6 @@
 /** The compact, durable copied-video boundary record on the actual fMP4 clock. */
 import { createHash } from "node:crypto";
+import { atOnce } from "../../../utils/take-turns.js";
 
 export const MICROS = 1_000_000n;
 export const micros = seconds => Math.round(seconds * Number(MICROS));
@@ -44,31 +45,50 @@ function validRecord(proof, track) {
     (after === 0n || after === BigInt(proof.last) - to);
 }
 
-export function actualExtremaMatch(actual, track) {
-  let first = actual.samples[0]?.start, last = first, frame = 0n;
-  for (const sample of actual.samples) {
-    if (sample.start < first) first = sample.start;
-    const end = sample.start + sample.duration;
-    if (end > last) last = end;
-    if (sample.duration > frame) frame = sample.duration;
+/** The first and the last time of samples, their longest duration and where the first decoded one is shown. */
+export class SampleExtrema {
+  #first; #last; #firstDecoded;
+  #longest = 0n;
+
+  add({ start, duration }) {
+    const end = start + duration;
+    if (this.#firstDecoded === undefined) {
+      this.#firstDecoded = this.#first = start;
+      this.#last = end;
+    }
+    if (start < this.#first) this.#first = start;
+    if (end > this.#last) this.#last = end;
+    if (duration > this.#longest) this.#longest = duration;
   }
-  return actual.id === track.id && actual.timescale === track.timescale &&
-    first === track.ranges[0].start && last === track.ranges.at(-1).end &&
-    (track.firstSampleStart === undefined || actual.samples[0]?.start === track.firstSampleStart) &&
-    (track.productionFrame === undefined || track.productionFrame === frame);
+
+  /** Whether the ranges read of a track are those of the samples added. */
+  match(actual, track) {
+    return actual.id === track.id && actual.timescale === track.timescale &&
+      this.#first === track.ranges[0].start && this.#last === track.ranges.at(-1).end &&
+      (track.firstSampleStart === undefined || this.#firstDecoded === track.firstSampleStart) &&
+      (track.productionFrame === undefined || track.productionFrame === this.#longest);
+  }
 }
 
-/** Format port for storage, validating the record against the actual closed
- * bytes and actual track ranges. Publication additionally supplies the run
- * tag obtained from the working name. */
-export function validateCopyBoundaryProof(format, proof, bytes, { address, index, run, withRanges = false }) {
-  if (!proof || proof.address !== address || proof.index !== index ||
-    (run !== undefined && proof.run !== run) || !sha256(proof.digest) ||
-    proof.digest !== digest([bytes])) return false;
+const bindsTo = (proof, bytes, { address, index, run }) => Boolean(proof) && proof.address === address && proof.index === index &&
+  (run === undefined || proof.run === run) && sha256(proof.digest) && proof.digest === digest([bytes]);
+
+/**
+ * Whether a record is that of these closed bytes and of the ranges that were read of them. The samples were read once, when
+ * the record was made; the digest says that the bytes are still those.
+ */
+export function holdsCopyBoundaryProof(proof, bytes, ranges, binding) {
+  return bindsTo(proof, bytes, binding) && validRecord(proof, ranges?.tracks?.find(track => track.kind === "vide"));
+}
+
+/** Format port for storage, validating the record of a piece found on disk against the actual closed
+ * bytes and actual track ranges. */
+export function validateCopyBoundaryProof(format, proof, bytes, { withRanges = false, ...binding }) {
+  if (!bindsTo(proof, bytes, binding)) return false;
   try {
-    const actual = format.readCopySamples(bytes, { withRanges: true });
+    const actual = atOnce(format.pictureSampleSteps(bytes, { withRanges: true }));
     const track = actual?.ranges?.tracks?.find(track => track.kind === "vide");
-    if (!actual || !validRecord(proof, track) || !actualExtremaMatch(actual, track)) return false;
+    if (!actual || !validRecord(proof, track)) return false;
     return withRanges ? { ...actual.ranges, copyBoundaryProof: proof } : true;
   } catch {
     return false;

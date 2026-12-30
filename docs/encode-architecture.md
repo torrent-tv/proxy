@@ -884,6 +884,18 @@ published if it holds its whole admitted interval; no unadmitted interval is
 published. Every published piece is also shown, from its own media, to reach
 its cut (`encode/piece-completeness.js`).
 
+A closed file is read as a walk over its bytes (`segment-formats/closed-samples.js`,
+`mp4-boxes.js`), and no object is kept for a sample. Every step from the
+encoder's name to the publication is a generator that stops after each 4096
+boxes and after each 4096 samples of a walk (`STEP`,
+`segment-formats/SampleTimes.js`), and `inTurns` (`utils/take-turns.js`) hands
+the thread back there. A piece that has fewer of each is published in the turn its name is answered. `EncodeRun` answers
+one thing at a time, in the order it came: the names, the place of our stop
+among them, and the end of the process wait for the piece being read. The
+signal of a stop is sent at once. The pieces beside it are judged after the
+last stop, in one turn with the publication. The line of a published piece
+says `read in N parts` where the thread was handed back.
+
 A copied packet-index video piece can own a decoded sample presented outside
 its nominal cut (torrent-tv/meta#604). In that case the source slice is known
 before the encoder closes the output. The evidence of that particular admitted
@@ -898,9 +910,10 @@ piece is published or its run has ended.
 It checks the exceptional slice even if omitting the sample would produce
 ordinary interval geometry. `copy-boundary-proof.js` compares the actual
 ordered samples read by the fMP4 format's strict payload walk, without
-retaining source bytes. Strict admission checks real sample descriptions,
+retaining source bytes. The store does not walk them again: it takes the
+ranges read with the proof where the digest is that of the bytes it stores. Strict admission checks real sample descriptions,
 affine edits and nonoverlapping per-track output decode clocks. Before
-materializing sample or range arrays, it checks complete run declarations,
+walking the samples, it checks complete run declarations,
 aggregate sample counts and sizes, disjoint mdat payload intervals and,
 for the final proved piece, the admitted picture count. Rewrites of
 proof-bearing inputs also preflight their raw runs. The sample clock and rounded output offset determine

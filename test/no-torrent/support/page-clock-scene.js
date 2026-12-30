@@ -7,7 +7,7 @@
  * here reaches a torrent.
  */
 
-import { fmp4Format } from "../../../services/encode/segment-formats/fmp4.js";
+import { fmp4Format } from "../helpers/closed-piece.js";
 import { box, fullBox, u32 } from "../helpers/mp4-file.js";
 import { CAPTURE, demandReport, outputFacts, request, segmentPath, stream, withResourceFacts } from "./request-demand.js";
 import { packetRunFacts } from "./run-facts.js";

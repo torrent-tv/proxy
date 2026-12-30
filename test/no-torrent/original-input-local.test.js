@@ -11,9 +11,8 @@ import { OriginalInputStore } from "../../services/encode/OriginalInputStore.js"
 import { openCompletedInputFile } from "../../services/torrent/worker/completed-input-file.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { judgePiece, leadingSecondsOf } from "../../services/encode/piece-completeness.js";
-import { presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
+import { fmp4Format, presentationSegment } from "./helpers/closed-piece.js";
 
 // Generated ordinary media and a loopback HTTP server only; no torrent imports.
 for (const [bFrames, startIndex, videoIndex = 0, sourceStart = 0, codec = "libx264", rate = "25", cut = 2, final = false, transcodeAudio = false] of [[2, 0], [2, 1], [0, 1], [2, 1, 1], [2, 1, 0, 10], [4, 0, 0, 0, "libx265", "24000/1001", 10.01], [4, 1, 0, 0, "libx265", "24000/1001", 10.01], [4, 1, 0, 0, "libx265", "24000/1001", 10.01, true], [0, 0, 0, 0, "aac", "25", 10.01], [0, 1, 0, 0, "aac", "25", 10.01], [0, 1, 0, 10, "aac", "25", 10.01], [0, 1, 0, 0, "aac", "25", 10.01, false, true]]) test(`original ${codec} track ${videoIndex} preserves interval ${startIndex} with ${bFrames} B-pictures and source start ${sourceStart}, final=${final}, transcodeAudio=${transcodeAudio}`, async () => {

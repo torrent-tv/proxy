@@ -25,9 +25,7 @@ import { InputFailures } from "../../services/encode/InputFailures.js";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { judgePiece } from "../../services/encode/piece-completeness.js";
-import { presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
 import { EncodeRun } from "../../services/encode/EncodeRun.js";
 import { SoftwareEncoder } from "../../services/encode/SoftwareEncoder.js";
 import { EncodeOrchestrator } from "../../services/encode/EncodeOrchestrator.js";
@@ -35,6 +33,7 @@ import { RunCosts } from "../../services/encode/run-costs.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { settle } from "./helpers/wait.js";
 import { recordingLogger } from "./helpers/logger.js";
+import { fmp4Format, presentationSegment } from "./helpers/closed-piece.js";
 
 // A file whose segment k is the ten bytes at 10k, and whose header and index
 // are ten bytes at 1000 that every stretch needs once. A stretch of n segments

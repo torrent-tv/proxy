@@ -78,12 +78,14 @@ export class CopiedPictureEvidence {
     this.#written++;
   }
 
-  /** Whether closed samples hold the bytes of the pictures written, each its own. Asked once all are written. */
-  holds(samples) {
+  /**
+   * A comparison of closed samples with the pictures written, once all are written: `add` the bytes of each sample in decode
+   * order, then ask whether they are the `same`, each its own.
+   */
+  comparison() {
     this.#digest ??= this.#hash.digest();
-    const hash = createHash("sha256");
-    for (const { bytes } of samples) hash.update(lengthOf(bytes.length)).update(bytes);
-    return hash.digest().equals(this.#digest);
+    const hash = createHash("sha256"), written = this.#digest;
+    return { add(bytes) { hash.update(lengthOf(bytes.length)).update(bytes); }, same: () => hash.digest().equals(written) };
   }
 
   /** The record of one picture as it was written. */

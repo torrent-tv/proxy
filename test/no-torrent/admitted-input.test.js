@@ -15,6 +15,7 @@ import { countedPackets, indexOf, RATE, SOUND_TABLES, SOUND_TRACK } from "./help
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { uncountedReserve } from "./helpers/admitted-input.js";
 import { lengthOf, RANGE_COST } from "./helpers/joined-ranges.js";
+import { holds } from "./helpers/closed-piece.js";
 
 const packet = { pts: 2, dts: 1.9, duration: 0.1, keyframe: true, ranges: [[4, 5]] };
 const source = { sourceKey: "source", fileIndex: 0, timeShiftSeconds: 1,
@@ -836,7 +837,7 @@ test("a copied picture of 1 MiB is hashed and written in parts of at most 64 KiB
     const plain = await written(false), proved = await written(true);
     assert.ok(proved.parts.every(part => part.length <= 65536), "a part longer than 64 KiB");
     assert.deepEqual(Buffer.concat(proved.parts), Buffer.concat(plain.parts));
-    assert.equal(proved.evidence.holds([{ bytes }]), true);
+    assert.equal(holds(proved.evidence, [{ bytes }]), true);
   });
 
 test("an input of two copied pictures asks for the records of both", async () => {
@@ -870,7 +871,7 @@ test("the records of an input with sound are of its pictures, on the clock the i
   await Array.fromAsync(admitted.stream());
   assert.equal(evidence.whole, true);
   assert.deepEqual([evidence.at(0).stamp, evidence.at(1).stamp], [0, 80_000]);
-  assert.equal(evidence.holds([{ bytes: Buffer.from("a") }, { bytes: Buffer.from("b") }]), true);
+  assert.equal(holds(evidence, [{ bytes: Buffer.from("a") }, { bytes: Buffer.from("b") }]), true);
 });
 
 /** `count` pictures of 128 bytes each, admitted. */

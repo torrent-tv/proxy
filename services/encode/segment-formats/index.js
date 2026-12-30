@@ -51,15 +51,18 @@ import { mpegtsFormat } from "./mpegts.js";
  *   prepareSegmentBytes - Correct a segment before serving. Identity for
  *   formats that need nothing.
  * @property {(bytes: Buffer, context?: Partial<PrepareSegmentContext>) =>
- *   MediaCoverage | undefined} [readMediaRanges] - What a piece's samples say
- *   it holds, or undefined until its header is available.
- * @property {(bytes: Buffer, options?: { expectedCount?: number, withRanges?: boolean }) => object | null} [readCopySamples] - Strict
- *   decode-order video samples with complete payloads on their declared clock; optionally include their track ranges.
+ *   Generator<undefined, MediaCoverage | undefined>} [mediaRangeSteps] - What a piece's samples say
+ *   it holds, or undefined until its header is available. A generator that stops where the thread may be handed back.
+ * @property {(bytes: Buffer, options?: { expectedCount?: number, withRanges?: boolean }) => Generator<undefined, object | null>} [pictureSampleSteps] - Strict
+ *   decode-order video samples with complete payloads on their declared clock, walked over the bytes and kept nowhere;
+ *   optionally with their track ranges. A generator as above.
  * @property {number} [copyProofEnvelopeLength] - The fixed storage-only identity length.
  * @property {(bytes: Buffer) => { checksum: string | null, bytes: Buffer } | null} [copyProofEnvelope]
  *   - Recognize and unwrap the private durable proof identity.
  * @property {(bytes: Buffer, checksum: string) => Buffer} [sealCopyProof]
  *   - Prefix the private durable proof identity; unwrapping restores original media offsets.
+ * @property {(proof: object, bytes: Buffer, ranges: MediaCoverage, binding: { address: string, index: number, run?: string }) => boolean} [holdsCopyBoundaryProof]
+ *   - Whether a record is that of these bytes and of the ranges read of them, without reading a sample.
  * @property {(proof: object, bytes: Buffer, binding: { address: string, index: number, run?: string, withRanges?: boolean }) => boolean | MediaCoverage} [validateCopyBoundaryProof]
  *   - Whether the durable exceptional copy record matches this piece's actual bytes and declared clock; optionally returns the validated ranges.
  * @property {(coverage: MediaCoverage) => number | null} [producedThroughSeconds]

@@ -41,7 +41,7 @@ test("a published piece keeps the media intervals the encoding read from it", (t
   // decision (`encode/piece-completeness.js`), taken before it is published.
   const { store, root } = storeInATempRoot();
   t.after(() => { store.dropAll("the check is over"); rmSync(root, { recursive: true, force: true }); });
-  const format = { ...fmp4Format, readMediaRanges: () => assert.fail("the store does not read a piece it was handed") };
+  const format = { ...fmp4Format, mediaRangeSteps: () => assert.fail("the store does not read a piece it was handed") };
   const dir = store.directoryFor(KEY);
   store.useFormat(KEY, format);
   writeFileSync(path.join(dir, "making-0-00000.mp4"), Buffer.from("closed"));
@@ -66,7 +66,7 @@ test("a closed piece says when its encoder last wrote it, on the file's own cloc
 test("a stored piece is taken off the disk at its owner's word", (t) => {
   const { store, root, lines } = storeInATempRoot();
   t.after(() => { store.dropAll("the check is over"); rmSync(root, { recursive: true, force: true }); });
-  const format = { ...fmp4Format, readMediaRanges: () => ({ tracks: [] }) };
+  const format = { ...fmp4Format, mediaRangeSteps: function* () { return { tracks: [] }; } };
   const dir = store.directoryFor(KEY);
   store.useFormat(KEY, format);
   writeSegment(dir, 71);
@@ -155,7 +155,7 @@ test("a piece still being written is not a piece, and its name says so", (t) => 
   assert.equal(store.pathOf(KEY, 1), null);
 
   // And closing it is one rename, after which it is servable.
-  assert.equal(store.publish(KEY, "making-0-00001.mp4", { ...fmp4Format, readMediaRanges: undefined }), "segment-00001.mp4");
+  assert.equal(store.publish(KEY, "making-0-00001.mp4", { ...fmp4Format, mediaRangeSteps: undefined }), "segment-00001.mp4");
   assert.equal(store.isClosed(KEY, 1), true);
 });
 

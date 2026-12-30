@@ -11,10 +11,11 @@
  */
 
 import {
+  boxesOf,
   rebaseSegmentDecodeTimes,
   neutralizeEmptyEdits,
   producedThroughSeconds,
-  readPresentationRanges,
+  presentationRangeSteps,
   readSelfContainedStartSeconds,
   readTrackTimescales,
   readVideoSampleSize,
@@ -22,8 +23,8 @@ import {
   stampSegmentStartTime,
   walkBoxes
 } from "./mp4-boxes.js";
-import { validateCopyBoundaryProof } from "./copy-boundary-record.js";
-import { readPictureSamples } from "./presentation-segment.js";
+import { holdsCopyBoundaryProof, validateCopyBoundaryProof } from "./copy-boundary-record.js";
+import { pictureSampleSteps } from "./closed-samples.js";
 import { MAX_SEGMENTS, SEGMENT_DIGITS } from "./segment-names.js";
 
 /**
@@ -218,8 +219,10 @@ export const fmp4Format = {
    *   means it is not one of these and must not be cut up.
    */
   extractInit(bytes) {
-    const { firstFragment } = findFragmentBounds(bytes);
-    return firstFragment > 0 ? bytes.subarray(0, firstFragment) : null;
+    for (const [type, , , offset] of boxesOf(bytes, 0, bytes.length, () => false)) {
+      if (type === "moof" || type === "sidx") return offset > 0 ? bytes.subarray(0, offset) : null;
+    }
+    return null;
   },
   prepareSharedInit: neutralizeEmptyEdits,
 
@@ -288,19 +291,20 @@ export const fmp4Format = {
    */
   needsSegmentRewrite: true,
   producedThroughSeconds,
-  readMediaRanges(raw, { initBytes = null, startSeconds = 0 } = {}) {
-    if (this.extractInit(raw)) return readPresentationRanges(raw);
+  *mediaRangeSteps(raw, { initBytes = null, startSeconds = 0 } = {}) {
+    if (this.extractInit(raw)) return yield* presentationRangeSteps(raw);
     if (!initBytes?.length) return undefined;
     const served = this.prepareSegmentBytes(raw, { initBytes, startSeconds, rawBytes: raw });
-    return readPresentationRanges(Buffer.concat([initBytes, served]));
+    return yield* presentationRangeSteps(Buffer.concat([initBytes, served]));
   },
-  readCopySamples: readPictureSamples,
+  pictureSampleSteps,
   copyProofEnvelopeLength: COPY_PROOF_LENGTH,
   copyProofEnvelope,
   sealCopyProof(bytes, checksum) {
     if (copyProofEnvelope(bytes)) throw new Error("Copy proof envelope already present.");
     return Buffer.concat([COPY_PROOF_HEADER, Buffer.from(checksum, "hex"), bytes]);
   },
+  holdsCopyBoundaryProof,
   validateCopyBoundaryProof(proof, bytes, binding) {
     return validateCopyBoundaryProof(this, proof, bytes, binding);
   },

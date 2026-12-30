@@ -268,7 +268,7 @@ test("a body no longer than one message arrives and is taken without a reading o
 // The values of a torrent.
 
 /** What a torrent states: its values, and nothing that is not in proportion to them. */
-const of = (values, { numberKeys = 0, nameBytes = 0 } = {}) => ({ values, numberKeys, nameBytes });
+const of = (values, { nameBytes = 0 } = {}) => ({ values, nameBytes });
 
 test("a torrent of no more than 2355 values is taken with nothing free, without a reading or a line", async () => {
     const { room, seen } = await roomWith(0, 0);
@@ -430,24 +430,18 @@ test("the heap a line names is what is free of it less what is promised", async 
     /, 364 MiB promised to 1 other\(s\); 37 of 2063 MiB of heap: taken$/);
 });
 
-// Names and keys that are numbers.
+// Names.
 
 /** `nameBytes` that are in the need of a body already, and 10000001 more. */
 const NAMES = 3_330 + 10_000_001;
 /** The heap of 2355 values, 594 bytes each; their need is 0. */
 const FEW_HEAP = 1_398_870;
 /*
- * What is judged, its need and its heap: 16.04 and 2.16 bytes for a byte of names past 3330, 103984 and 18314 for a
- * key that is a number, each sum rounded up.
+ * What is judged, its need and its heap: 16.04 and 2.16 bytes for a byte of names past 3330, each sum rounded up.
  */
-const BESIDE_VALUES = [
-  ["names", of(2_355, { nameBytes: NAMES }), 160_400_017, FEW_HEAP + 21_600_003],
-  ["keys that are numbers", of(2_355, { numberKeys: 1_000 }), 103_984_000, FEW_HEAP + 18_314_000],
-  ["names and keys that are numbers", of(2_355, { numberKeys: 1_000, nameBytes: NAMES }), 264_384_017,
-    FEW_HEAP + 39_914_003]
-];
-
-for (const [what, stated, need, heap] of BESIDE_VALUES) {
+for (const [what, stated, need, heap] of [
+  ["names", of(2_355, { nameBytes: NAMES }), 160_400_017, FEW_HEAP + 21_600_003]
+]) {
   test(`${what} are taken with exactly their need and heap, and refused with one byte less of either`,
     async () => {
       const { room, seen } = await roomWith(need, heap);
@@ -493,21 +487,16 @@ test("names of 3330 bytes beside 2355 values are taken with nothing free, withou
     assert.equal(room.takeValues(of(2_355, { nameBytes: 3_331 }), JUDGED_BYTES), null);
   });
 
-test("names and keys that are numbers count towards the need of a body of one message",
+test("names count towards the need of a body of one message",
   async () => {
-    // A body of one message needs 39550252 bytes: 380 such keys need 39513920, 381 need 39617904.
+    // A body of one message needs 39550252 bytes: 2000000 bytes of names need 32080000, 3000000 need 48120000.
     const { room, seen } = await roomWith(0, 0);
-    room.takeValues(of(2_355, { numberKeys: 380 }), 0)();
     room.takeValues(of(2_355, { nameBytes: 3_330 + 2_000_000 }), 0)();
     assert.deepEqual([seen.readings, seen.heapReadings, seen.lines], [0, 0, []]);
-    assert.equal(room.takeValues(of(2_355, { numberKeys: 381 }), 0), null);
     assert.equal(room.takeValues(of(2_355, { nameBytes: 3_330 + 3_000_000 }), 0), null);
   });
 
 for (const [what, stated, said, need, heap] of [
-  ["keys that are numbers and names", { numberKeys: 1_000, nameBytes: 10 * MiB + 1 },
-    ", 1000 of them keys that are numbers, names copied to 11 MiB", 623, 76],
-  ["keys that are numbers", { numberKeys: 1_000, nameBytes: 3_330 }, ", 1000 of them keys that are numbers", 463, 55],
   ["names", { nameBytes: 10 * MiB + 1 }, ", names copied to 11 MiB", 524, 59],
   ["neither", { nameBytes: 3_330 }, "", 364, 37]
 ]) {

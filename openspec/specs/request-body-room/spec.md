@@ -116,8 +116,9 @@ need be promised.
 
 When a `.torrent` is registered, the proxy SHALL count the values of its text (strings, keys, integers, lists and
 dictionaries), without building them, and SHALL parse it only when their
-measured need, with that of the names the parser copies into every file and of the keys that are numbers, fits in the free memory and in the room of the JavaScript heap, each less what is promised. The promise
-SHALL end with the registration.
+measured need, with that of the names the parser copies into every file, fits in the free memory and in the room of the
+JavaScript heap, each less what is promised. A key that is a number SHALL count as any other key. The promise SHALL end
+with the registration.
 
 #### Scenario: Many files
 - **WHEN** a torrent that lists 10786 files under a name of one letter, in a body of 713856 bytes, is registered with 465 MiB free, and again with
@@ -141,8 +142,8 @@ SHALL end with the registration.
 - **THEN** each is counted as a value, for the name once for every file
 
 #### Scenario: Keys that are numbers
-- **WHEN** a torrent states 2000 dictionaries, each with two keys that are numbers, with 256 MiB free
-- **THEN** it is refused
+- **WHEN** a torrent states 2000 dictionaries, each with two keys that are numbers, with 64 MiB free
+- **THEN** it is registered, as one whose keys are words
 
 #### Scenario: A key that is no key
 - **WHEN** a dictionary of the text has the key `__proto__`
@@ -154,10 +155,10 @@ SHALL end with the registration.
 
 ### Requirement: A torrent that states little is always taken
 
-A torrent whose body and what it states (values, copied names, keys that are numbers) together need no more than a body of
+A torrent whose body and what it states (values, copied names) together need no more than a body of
 one data-channel message, and one that states no
-more values than the torrent the need of a body was measured with (2355), no more copies of its name (3330 bytes) and no
-key that is a number, SHALL be taken without a reading and without
+more values than the torrent the need of a body was measured with (2355) and no more copies of its name (3330 bytes),
+SHALL be taken without a reading and without
 a `[body]` line for its values.
 
 #### Scenario: A film without a list of files
@@ -188,7 +189,7 @@ parsed.
 
 `metrics` of `proxy-state` SHALL hold `takesBodyBytes`, the longest request body, and `takesValues`, the
 most values of a torrent's text, that the proxy would take at the moment the state is described, each asked for alone:
-the values without the need of the text's own length, of names and of keys that are numbers. Both
+the values without the need of the text's own length and of names. Both
 SHALL be read from the measured points, the free memory, the heap and the promises that decide whether a body or the
 values of a torrent are taken, and neither SHALL be below what a body of 262144 bytes, which is always taken, has room for. Stating them SHALL promise nothing and write no
 `[body]` line.
@@ -196,7 +197,7 @@ values of a torrent are taken, and neither SHALL be below what a body of 262144 
 #### Scenario: The stated numbers are the edge of the decision
 - **WHEN** the proxy states its numbers and then, with the same free memory and promises, is asked to take a body of
   `takesBodyBytes`, one a byte longer, a torrent of `takesValues` values whose
-  length, names and keys add nothing to its need, and one of a value more
+  length and names add nothing to its need, and one of a value more
 - **THEN** the first and the third are taken, the second and the fourth are refused
 
 #### Scenario: A body in progress

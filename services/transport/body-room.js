@@ -44,12 +44,10 @@ const HEAP_PER_VALUE = 594;
 
 /*
  * What is not in proportion to the values: the same design, "What is not in proportion to the values". The bytes of
- * names copied into the files, and the keys that are numbers.
+ * names copied into the files.
  */
 const MEMORY_PER_NAME_BYTE = 16.04;
 const HEAP_PER_NAME_BYTE = 2.16;
-const MEMORY_PER_NUMBER_KEY = 103_984;
-const HEAP_PER_NUMBER_KEY = 18_314;
 /** The bytes of names of the torrent with 2355 values, which are in the need of a body: the same section. */
 const MEASURED_NAME_BYTES = 3_330;
 
@@ -152,25 +150,24 @@ export class BodyRoom {
    * torrent that needs nothing besides its body, and one that needs, body included, no more than a body that is always
    * taken.
    *
-   * @param {{ values: number, numberKeys: number, nameBytes: number }} stated - As `readStated` returns it.
+   * @param {{ values: number, nameBytes: number }} stated - As `readStated` returns it.
    * @param {number} sourceBytes - The length of the torrent's text as sent.
    * @returns {(() => void) | null}
    */
-  takeValues({ values, numberKeys, nameBytes }, sourceBytes) {
+  takeValues({ values, nameBytes }, sourceBytes) {
     const names = Math.max(0, nameBytes - MEASURED_NAME_BYTES);
-    const need = Math.ceil(valuesNeed(values) + names * MEMORY_PER_NAME_BYTE + numberKeys * MEMORY_PER_NUMBER_KEY);
+    const need = Math.ceil(valuesNeed(values) + names * MEMORY_PER_NAME_BYTE);
     if (need === 0 || bodyNeed(sourceBytes) + need <= bodyNeed(MAX_DC_MESSAGE_BYTES)) return () => {};
-    const heapNeed = Math.ceil(values * HEAP_PER_VALUE + names * HEAP_PER_NAME_BYTE + numberKeys * HEAP_PER_NUMBER_KEY);
+    const heapNeed = Math.ceil(values * HEAP_PER_VALUE + names * HEAP_PER_NAME_BYTE);
     const what = `values of a torrent of ${Math.round(sourceBytes / KIB)} KiB`;
     let stated = `${values} stated`;
-    if (numberKeys > 0) stated += `, ${numberKeys} of them keys that are numbers`;
     if (names > 0) stated += `, names copied to ${needMib(nameBytes)} MiB`;
     return this.#promise(need, what, stated, heapNeed);
   }
 
   /**
    * The longest body and the most values of a torrent that would be taken now, each asked for alone: the values without
-   * the need of the text's own length, of its names and of its keys that are numbers. A torrent above either is refused.
+   * the need of the text's own length and of its names. A torrent above either is refused.
    * A body of one data-channel message is always taken, so neither number is below what its need has room for.
    *
    * @returns {{ bodyBytes: number, values: number }}

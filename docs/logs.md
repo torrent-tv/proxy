@@ -291,8 +291,8 @@ message does (torrent-tv/meta#588):
   when it is whole.
 - `[body] values of a torrent of <n> KiB: <n> stated, needs <n> MiB; <n> MiB free, <n> MiB promised to <n> other(s);
   <n> of <n> MiB of heap: taken` or `refused`. The KiB are of the torrent's text as sent (base64). `<n> stated` is the
-  number of values, each `/` or `\` inside the name and the paths counted as one. It is followed by `, <n> of them keys that are numbers` and by `, names copied to <n> MiB` (the
-  names the parser copies into the files), each only when it adds to the need. The heap is what the torrent needs of
+  number of values, each `/` or `\` inside the name and the paths counted as one. It is followed by `, names copied to <n> MiB` (the
+  names the parser copies into the files) only when that adds to the need. The heap is what the torrent needs of
   what is free of it less what is promised.
 - `[body] <what>: ended, <n> MiB free when taken, <n> MiB now`: what a taken one was promised is given back.
 

@@ -1,5 +1,5 @@
 /**
- * @file The values a `.torrent` states (strings, keys, integers, lists and dictionaries), its keys that are numbers and
+ * @file The values a `.torrent` states (strings, keys, integers, lists and dictionaries) and
  * the bytes of the names copied into its files are read before it is parsed, and room is asked for them; without room it is refused and nothing is registered (torrent-tv/meta#588,
  * OpenSpec change `torrent-room-by-values`, spec `request-body-room`, "What a torrent states is asked for before it
  * is parsed").
@@ -72,6 +72,7 @@ const COUNTED = [
   ["a path of many parts", torrentFile({
     files: [{ length: 1, path: Array.from({ length: 100 }, () => "a") }], pieceLength: 64, pieces: hashes(1)
   }).bytes],
+  ["keys that are numbers", film({ extra: [{ 0: 1, 1023: "a" }], 2019: { 7: {} } })],
   ["integers", film({ extra: [0, 1, -1, 9_007_199_254_740_991] })],
   ["nested and empty lists and dictionaries", film({ extra: [[], {}, [[[]]], { a: {}, b: [{}] }] })],
   ["a file tree", film({ "file tree": { "a.jpg": { "": { length: 1 } }, folder: { "b.jpg": { "": { length: 2 } } } } })],
@@ -188,7 +189,7 @@ test("a million lists one in another are counted, and without their ends are an 
     assert.throws(() => readStated(open), (error) => !(error instanceof RangeError));
   });
 
-// Names and keys that are numbers.
+// Names.
 
 /** The keys and the dictionaries of what the parser made of a text. */
 function keysOf(parsed) {
@@ -241,56 +242,17 @@ for (const [what, bytes, expected] of [
     });
 }
 
-/** A key of the bytes stated, one character for each. */
-const rawKey = (bytes) => join(`${bytes.length}:`, Buffer.from(bytes, "latin1"));
-/** A dictionary with one key, inside `info` in a list. */
-const keyed = (key) => named(text("a"), list(dictionary(rawKey(key), "i1e")));
-const NUMBER = /^(0|[1-9][0-9]{0,9})$/;
-
-for (const [counted, keys] of [
-  [1, [["0", "0"], ["1023", "1023"], ["4294967295", "4294967295"], ["ten digits", "9999999999"],
-    ["of the byte 0x80", "\x80"], ["of the bytes 0x10 0x80", "\x10\x80"], ["of a digit and the byte 0x80", "0\x80"],
-    ["of five bytes that read as ten digits", "\x12\x34\x56\x78\x90"]]],
-  [0, [["01", "01"], ["00", "00"], ["-1", "-1"], ["+1", "+1"], ["1.5", "1.5"], ["1e3", "1e3"], ["a1", "a1"],
-    ["1a", "1a"], ["1 and a space", "1 "], ["of no bytes", ""], ["eleven digits", "10000000000"],
-    ["of the byte 0xff", "\xff"], ["of the bytes 0x00 0x80", "\x00\x80"], ["U+FFFD itself", "\xef\xbf\xbd"],
-    ["of a byte order mark and digits", "\xef\xbb\xbf1023"],
-    ["of six bytes that read as twelve digits", "\x12\x34\x56\x78\x90\x80"]]]
-]) {
-  for (const [what, key] of keys) {
-    test(`a key ${what} is counted as a number ${counted} times`, async () => {
-      const { readStated } = await countModule();
-      const bytes = keyed(key);
-      assert.equal(keysOf(bencode.decode(bytes)).filter(({ key: read }) => NUMBER.test(read)).length, counted);
-      // `info`, `a` and the key itself: the first two are words.
-      assert.equal(readStated(bytes).numberKeys, counted);
-    });
-  }
-}
-
-test("a number as a value or in a path is no key that is a number", async () => {
-  const { readStated } = await countModule();
-  const bytes = named(text("a"), text("1023"), text("b"), "i1023e", text("files"),
-    list(dictionary(text("length"), "i1e", text("path"), list(text("1"), text("2")))), text("name"), text("7"));
-  assert.equal(readStated(bytes).numberKeys, 0);
-});
-
-test("a number key stated twice is counted twice, in and outside info", async () => {
-  const { readStated } = await countModule();
-  const twice = dictionary(text("7"), "i1e", text("7"), "i1e");
-  assert.equal(readStated(dictionary(text("9"), twice, text("info"), twice)).numberKeys, 5);
-});
-
 test("keys are told from values through 100 containers one in another", async () => {
   const { readStated } = await countModule();
   let bytes = text("x");
   for (let level = 0; level < 100; level += 1) {
     // A third of the levels are lists, so that the two kinds do not alternate with the bits of a byte.
-    bytes = level % 3 === 0 ? list(bytes, text("7")) : dictionary(text("a"), bytes, text("7"), text("8"));
+    bytes = level % 3 === 0 ? list(bytes, text("path")) : dictionary(text("a"), bytes, text("path"), text("8"));
   }
-  const parsed = bencode.decode(bytes);
-  const { values, numberKeys } = readStated(bytes);
-  assert.deepEqual([values, numberKeys], [valuesOf(parsed), 66]);
+  bytes = dictionary(text("name"), text("n"), text("z"), bytes);
+  const { values, nameBytes } = readStated(bytes);
+  // A key `path` in each dictionary, and a name of one letter.
+  assert.deepEqual([values, nameBytes], [valuesOf(bencode.decode(bytes)), 66]);
 });
 
 // Separators: each `/` or `\` in a string of a path, and in the name, is one more value.
@@ -392,7 +354,7 @@ for (const count of [2, 5_686]) {
       registered.catch(() => {});
       for (let turn = 0; turn < 1_000 && bodyRoom.values.length === 0; turn += 1) await null;
       assert.deepEqual(bodyRoom.values, [{
-        stated: { values: valuesOf(bencode.decode(bytes)), numberKeys: 0, nameBytes: count * "Film".length },
+        stated: { values: valuesOf(bencode.decode(bytes)), nameBytes: count * "Film".length },
         sourceBytes: source.length
       }]);
       assert.equal(bodyRoom.held(), 1, "while the torrent is parsed");
@@ -503,31 +465,29 @@ async function registryWith(free) {
   }));
 }
 
-// Each text is small, and is read before the registry is asked: without the reading the parser is not given it.
-for (const [what, made, stated, alike, free] of [
+// The text is small, and is read before the registry is asked: without the reading the parser is not given it.
+test("by the real rule a torrent of 5000 files whose name has 765 letters is refused with 220 MiB free", async () => {
+  const { readStated } = await countModule();
+  const { bytes, source, infoHash } = torrentOf(5_000, { name: "n".repeat(765) });
+  assert.equal(readStated(bytes).nameBytes, 3_825_000);
   // The values of 5000 files need 180 MiB by the measured points, and the copies of a name of 765 bytes 59 MiB more.
-  ["5000 files whose name has 765 letters", () => torrentOf(5_000, { name: "n".repeat(765) }),
-    { nameBytes: 3_825_000, numberKeys: 0 }, () => torrentOf(5_000), 220 * MiB],
-  // The same number of dictionaries whose keys are words is taken with the same free memory: only the number keys
-  // refuse this one.
-  ["2000 dictionaries of two keys that are numbers", () => dictionaries(2_000, { 1023: 1, 2570: 1 }),
-    { nameBytes: 0, numberKeys: 4_000 }, () => dictionaries(2_000, { abcd: 1, efgh: 1 }), 256 * MiB]
-]) {
-  test(`by the real rule a torrent of ${what} is refused with ${free / MiB} MiB free`, async () => {
-    const { readStated } = await countModule();
-    const { bytes, source, infoHash } = made();
-    const { nameBytes, numberKeys } = readStated(bytes);
-    assert.deepEqual({ nameBytes, numberKeys }, stated);
-    const registry = await registryWith(free);
-    await assert.rejects(registry.upsert("torrent", source), { code: "NO_MEMORY" });
-    assert.equal(registry.get(`torrent:${infoHash}`), null);
-    if (alike) {
-      const taken = alike();
-      assert.equal(readStated(taken.bytes).values, readStated(bytes).values);
-      assert.equal(await (await registryWith(free)).upsert("torrent", taken.source), `torrent:${taken.infoHash}`);
-    }
-  });
-}
+  const registry = await registryWith(220 * MiB);
+  await assert.rejects(registry.upsert("torrent", source), { code: "NO_MEMORY" });
+  assert.equal(registry.get(`torrent:${infoHash}`), null);
+  const taken = torrentOf(5_000);
+  assert.equal(readStated(taken.bytes).values, readStated(bytes).values);
+  assert.equal(await (await registryWith(220 * MiB)).upsert("torrent", taken.source), `torrent:${taken.infoHash}`);
+});
+
+test("by the real rule a torrent of 2000 dictionaries of two keys needs the same when the keys are numbers", async () => {
+  const { readStated } = await countModule();
+  const [numbers, words] = [dictionaries(2_000, { 1023: 1, 2570: 1 }), dictionaries(2_000, { abcd: 1, efgh: 1 })];
+  assert.deepEqual(readStated(numbers.bytes), readStated(words.bytes));
+  for (const { source, infoHash } of [numbers, words]) {
+    // About 10 020 values need 50 MiB.
+    assert.equal(await (await registryWith(64 * MiB)).upsert("torrent", source), `torrent:${infoHash}`);
+  }
+});
 
 // The route.
 

@@ -23,6 +23,7 @@
 import { megabytes, mebibytes } from "../../../utils/units.js";
 import { isUsableTorrentHandle, requireCurrentTorrent } from "./handle-state.js";
 import "./install-webrtc-shim.js";
+import "../../../utils/bencoded-strings.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";

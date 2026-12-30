@@ -16,6 +16,7 @@
 
 import parseTorrent from "parse-torrent";
 
+import "./bencoded-strings.js";
 import { readStated } from "./bencoded-values.js";
 import { statedMagnet } from "./stated-magnet.js";
 import { statedPiecesDisagreement } from "./stated-pieces.js";

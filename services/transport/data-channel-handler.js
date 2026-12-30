@@ -23,6 +23,7 @@
  * link.sample           one transfer the page has measured
  * viewer.sync           a message of the store the page writes, or about it
  * viewing.sync          what the page asks about the proxy's store for it
+ * material.sync         what the page asks about a store of a file
  * ```
  * The sender of the first valid event is the viewer of the peer connection.
  *
@@ -804,21 +805,6 @@ export function createDataChannelHandler({
    * @type {Map<string, Map<string, DataChannel | null>>}
    */
   const viewersOnConnection = new Map();
-  // One selected chapter file per channel; removed with the channel.
-  const chapterChannels = new Map();
-
-  function publishChaptersChanged(event) {
-    for (const [channel, selected] of chapterChannels) {
-      if (selected.sourceKey === event.sourceKey && selected.fileIndex === event.fileIndex) {
-        send(channel, { type: "chapters-changed", ...event }, (error) => {
-          if (chapterChannels.has(channel) && channel.isOpen?.() !== false) {
-            logger?.warn(`[dc] chapter notification failed: ${escapeLogLine(error?.message ?? error)}`);
-          }
-        });
-      }
-    }
-  }
-
   /**
    * The connections a viewer is still named on, oldest first.
    *
@@ -1116,7 +1102,6 @@ export function createDataChannelHandler({
    * @returns {void}
    */
   function forgetChannel(channel) {
-    chapterChannels.delete(channel);
     for (const viewers of viewersOnConnection.values()) {
       for (const [consumerId, on] of viewers) {
         if (on === channel) {
@@ -1437,6 +1422,7 @@ export function createDataChannelHandler({
 
         case "viewer.sync":
         case "viewing.sync":
+        case "material.sync":
           onStoreEvent(storesOn(sessionId, peer, channel), message.event);
           return;
 
@@ -1527,17 +1513,6 @@ export function createDataChannelHandler({
 
   async function forwardRequest(channel, request, body, signal) {
     const { requestId, method, path, query, headers: forwardedHeaders } = request;
-
-    const chapterPath = /^\/api\/sources\/([^/]+)\/chapters$/.exec(path);
-    if (method === "GET" && chapterPath) {
-      const rawIndex = new URLSearchParams(query).get("fileIndex");
-      const fileIndex = rawIndex !== null && /^\d+$/.test(rawIndex) ? Number(rawIndex) : NaN;
-      if (Number.isSafeInteger(fileIndex) && fileIndex >= 0) {
-        try { chapterChannels.set(channel, { sourceKey: decodeURIComponent(chapterPath[1]), fileIndex }); }
-        catch (error) { logger?.warn(`[dc] chapter source key cannot be decoded: ${escapeLogLine(error.message)}`); }
-      }
-    }
-
 
     const logPath = escapeLogLine(query ? `${path}?${query}` : path);
     const logRequest = `${escapeLogLine(method)} ${logPath}`;
@@ -1860,36 +1835,16 @@ export function createDataChannelHandler({
     });
   }
 
-  /**
-   * Serialise `message`, of a kind that still has its own form, to JSON and
-   * send it over the data channel.
-   * Best-effort sends can ignore errors from a channel closing after the
-   * open check. Callers that report active-channel failures receive the error.
-   *
-   * @param {DataChannel} channel
-   * @param {object}      message
-   * @param {(error: unknown) => void} [onError]
-   * @returns {void}
-   */
-  function send(channel, message, onError) {
-    try {
-      const text = JSON.stringify(message);
-      channel.sendMessage(text);
-    } catch (error) {
-      onError?.(error);
-    }
-  }
-
   return {
     handleChannel,
     isRequestOpen: (requestId) => openRequests.has(requestId),
-    publishSubtitleCues,
-    publishChaptersChanged
+    publishSubtitleCues
   };
 }
 
 /** The types a page may send. */
-const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "link.sample", "http.request", "http.cancel", "viewer.sync", "viewing.sync"];
+const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "link.sample", "http.request", "http.cancel", "viewer.sync", "viewing.sync",
+  "material.sync"];
 
 /** Bytes of an event in one frame. Chosen: the order of size of a body's frame today; `[sync] framed` measures it. */
 const EVENT_FRAME_BYTES = 65_536;

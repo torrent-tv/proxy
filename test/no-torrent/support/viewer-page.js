@@ -4,6 +4,8 @@
  * page sends. Every message goes through its text, in order, in a later turn of the event loop.
  *
  * What is told between two connections stays in the page's store, as in the page itself.
+ *
+ * The stores of its file (`material.sync`) it reads by the names that `viewing.sync` gives it (AC 4.1).
  */
 
 import { randomUUID } from "node:crypto";
@@ -13,6 +15,62 @@ import { createReader, createWriter } from "../../../contract/replica.js";
 import { settle } from "../helpers/wait.js";
 
 const PROXY = "/proxies/p1";
+
+/**
+ * What a page reads of its file's stores: one replica for each store that `material` names, asked for on every
+ * connection it is told of the moment its name is read, and let go of when it is named no more.
+ *
+ * @param {(line: string) => void} log
+ */
+export function readMaterial(log) {
+  /** @type {Map<string, object>} The readers by the id of their store. */
+  const readers = new Map();
+  /** The connections, each with what crosses it. */
+  const ends = new Set();
+  let names = null;
+  /** The facts of each change that a replica reported, in their order. */
+  const changes = [];
+  return {
+    changes,
+    /** The names as they were last given, or null before the first time. */
+    get names() { return names; },
+    /** @param {{ chapters?: string, tracks: Record<string, string> }} material */
+    named(material) {
+      names = structuredClone(material);
+      const ids = new Set([material.chapters, ...Object.values(material.tracks)].filter(Boolean));
+      for (const [id, reader] of readers) {
+        if (ids.has(id)) continue;
+        reader.close();
+        readers.delete(id);
+      }
+      for (const id of ids) {
+        if (readers.has(id)) continue;
+        const reader = createReader({ type: "material.sync", subject: id, log, onChange: (facts) => { changes.push(facts); } });
+        readers.set(id, reader);
+        for (const end of ends) reader.connected(end);
+      }
+    },
+    connected(end) {
+      ends.add(end);
+      for (const reader of readers.values()) reader.connected(end);
+    },
+    receive(end, event) { readers.get(event.subject)?.receive(end, event); },
+    disconnected(end) {
+      ends.delete(end);
+      for (const reader of readers.values()) reader.disconnected(end);
+    },
+    close() { for (const reader of readers.values()) reader.close(); },
+    /** The replica of the chapters. */
+    get chapters() { return readers.get(names?.chapters)?.replica ?? null; },
+    /** The replica of a text track. @param {number} trackIndex */
+    track: (trackIndex) => readers.get(names?.tracks[trackIndex])?.replica ?? null
+  };
+}
+
+/** The records of a table of a replica or a store, by their number, those taken back left out. */
+export const recordsOf = (replica, table, cell) => new Map(Object.entries(replica?.getTable(table) ?? {})
+  .filter(([, row]) => !row[cell].withdrawn)
+  .map(([key, row]) => [Number(key), row[cell]]).sort(([one], [other]) => one - other));
 
 /**
  * @param {string} [viewerId]
@@ -25,8 +83,26 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
   const newIntents = () => createWriter({ type: "viewer.sync", log });
   let intents = given ?? newIntents();
   const arrivals = [];
+  const material = readMaterial(log);
+  /** The connections on which the proxy's present store has been read whole: over these its names are asked for. */
+  const trusted = new Set();
+  const readNames = () => {
+    const names = viewing.replica?.getValue("material");
+    if (!names) return;
+    material.named(names);
+    for (const end of trusted) material.connected(end);
+  };
   const viewing = createReader({ type: "viewing.sync", log,
-    onChange: (facts) => { arrivals.push(Object.fromEntries(facts.map((fact) => [fact, viewing.replica.getValue(fact)]))); } });
+    onChange: (facts) => {
+      arrivals.push(Object.fromEntries(facts.map((fact) => [fact, viewing.replica.getValue(fact)])));
+      if (facts.includes("material")) readNames();
+    },
+    onSynchronized: (end) => { trusted.add(end); readNames(); },
+    // Another store of the proxy has named nothing yet, so nothing is read over its connections.
+    onReplaced: () => {
+      for (const end of trusted) material.disconnected(end);
+      trusted.clear();
+    } });
   /** The open connections, each with the page's end of it. */
   const ends = new Set();
 
@@ -34,6 +110,8 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
     viewerId,
     source,
     lines,
+    /** What it reads of its file's stores. */
+    material,
     /** The id of the store the page writes now. */
     get store() { return intents.id; },
     /** What the page has read of the proxy's store: which store of its own it is about, and the answer to a seek. */
@@ -77,8 +155,10 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
       viewing.connected(end);
       intents.attach(end);
       return {
-        take(text) {
-          const { event } = read(text, { source: PROXY, types: ["viewer.sync", "viewing.sync"] });
+        /** @param {string} text @param {{ framed?: boolean }} [options] - `framed`: the text came in frames. */
+        take(text, { framed = false } = {}) {
+          const { event } = read(text, { source: PROXY, types: ["viewer.sync", "viewing.sync", "material.sync"], framed });
+          if (event?.type === "material.sync") material.receive(end, event);
           if (event?.type === "viewer.sync") intents.receive(end, event);
           if (event?.type === "viewing.sync") viewing.receive(end, event);
         },
@@ -86,6 +166,8 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
           ends.delete(end);
           intents.detach(end);
           viewing.disconnected(end);
+          trusted.delete(end);
+          material.disconnected(end);
         },
         closedByPage: () => closed
       };
@@ -125,6 +207,8 @@ export function createWire() {
 export class FakeDataChannel {
   /** @type {(text: string) => void} */
   #hear = () => {};
+  /** @type {(frame: Buffer) => void} */
+  #hearFrame = () => {};
   #isOpen = true;
 
   constructor(label) {
@@ -142,12 +226,19 @@ export class FakeDataChannel {
   bufferedAmount() { return 0; }
   /** @param {(text: string) => void} listener - Gets each text the proxy sends. */
   heardBy(listener) { this.#hear = listener; }
+  /** @param {(frame: Buffer) => void} listener - Gets each frame the proxy sends. */
+  framesHeardBy(listener) { this.#hearFrame = listener; }
   sendMessage(text) {
     this.texts.push(JSON.parse(text));
     this.#hear(text);
     return true;
   }
-  sendMessageBinary(frame) { this.frames.push(Buffer.from(frame)); return true; }
+  sendMessageBinary(frame) {
+    const copy = Buffer.from(frame);
+    this.frames.push(copy);
+    this.#hearFrame(copy);
+    return true;
+  }
   close() {
     if (!this.#isOpen) return;
     this.#isOpen = false;

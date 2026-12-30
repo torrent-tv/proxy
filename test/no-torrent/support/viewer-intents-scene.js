@@ -24,6 +24,7 @@ import { logger } from "../../../utils/logger.js";
 import { roomFor } from "../helpers/body-room.js";
 import { eventOf } from "../helpers/contract-events.js";
 import { managerWithOwnStore } from "../helpers/manager.js";
+import { NO_MATERIAL } from "../helpers/no-material.js";
 import { outputOn } from "../helpers/output.js";
 import { untilWatchIsLive } from "../helpers/store-watch.js";
 import { settle, until } from "../helpers/wait.js";
@@ -37,14 +38,16 @@ const SEGMENTS = 40;
 
 /**
  * @param {import("node:test").TestContext} t
- * @param {{ planned?: () => void, routes?: Record<string, (req: object, reply: object) => Promise<unknown>>, parts?: object }} [options] -
- *   `planned`: called each time a plan of the encoders is asked for. `routes`: more routes of the proxy's server, by
- *   address. `parts`: options of the manager over those of the scene.
+ * @param {{ planned?: () => void, routes?: Record<string, (req: object, reply: object) => Promise<unknown>>, parts?: object,
+ *   material?: object, ports?: object }} [options] - `planned`: called each time a plan of the encoders is asked for. `routes`: more
+ *   routes of the proxy's server, by address. `parts`: options of the manager over those of the scene. `material`: with it the
+ *   files have their real stores, made with these options. `ports`: more ports of the intents.
  */
-export async function intentsScene(t, { planned = () => {}, routes = {}, parts = {} } = {}) {
+export async function intentsScene(t, { planned = () => {}, routes = {}, parts = {}, material = null, ports = {} } = {}) {
   // Loaded in the check itself, so that a check fails for a missing part and the file does not.
   const { createViewerStores } = await import("../../../services/viewer/ViewerStores.js");
   const { createViewerIntents } = await import("../../../services/server/viewer-intents.js");
+  const createMaterialStores = material && (await import("../../../services/viewer/MaterialStores.js")).createMaterialStores;
   const { SourceFile } = await import("../../../services/media/SourceFile.js");
   const { Timeline } = await import("../../../services/encode/output/Timeline.js");
   const lines = [];
@@ -77,9 +80,20 @@ export async function intentsScene(t, { planned = () => {}, routes = {}, parts =
     outputs: manager.outputs, viewers: manager.viewers, renditions, quality: manager.quality, viewerRequests,
     planSoon: () => manager.encodeRuns.planEncodersSoon(),
     segmentAt: (_output, seconds) => Math.floor(seconds / SEGMENT_SECONDS),
-    invalidateWaits: (output) => serving.invalidateWaits(output)
+    invalidateWaits: (output) => serving.invalidateWaits(output),
+    ...ports
   });
-  stores = createViewerStores({ createReader, createWriter, log: (line) => { lines.push(line); }, now: () => Date.now(), intents,
+  const log = (line) => { lines.push(line); };
+  /** What was done with the stores the proxy writes, in its order: `[what, type, id, connection or fact, value]`. */
+  const written = [];
+  const writerOf = (options) => {
+    const writer = createWriter(options), { type } = options;
+    const noted = (what, act) => (...said) => { written.push([what, type, writer.id, ...said]); return act(...said); };
+    return Object.assign(Object.create(writer), { set: noted("set", writer.set), attach: noted("attach", writer.attach), detach: noted("detach", writer.detach) });
+  };
+  const materials = createMaterialStores?.({ createWriter: writerOf, log, now: () => Date.now(),
+    onNamed: (file) => stores.materialChanged(file), ...material });
+  stores = createViewerStores({ createReader, createWriter: writerOf, log, now: () => Date.now(), intents, material: materials ?? NO_MATERIAL,
     sessionsOf: (viewerId) => viewerRequests.sessionsOf(viewerId) });
   manager.viewerChanges.on("change", () => stores.sessionsChanged?.());
   /** The channels of each peer connection. */
@@ -120,6 +134,16 @@ export async function intentsScene(t, { planned = () => {}, routes = {}, parts =
   function join(page, channel = open()) {
     const line = page.connect((text) => wire.carry(() => { if (channel.isOpen()) channel.message(text); }));
     channel.heardBy((text) => wire.carry(() => line.take(text)));
+    // A long event of a file's store: the bytes of its frames, joined, are its text (OpenSpec change `framed-store-events`).
+    let framed = [];
+    channel.framesHeardBy((frame) => {
+      if (!(frame[0] & 2)) return;
+      framed.push(frame.subarray(2 + frame[1]));
+      if (!(frame[0] & 1)) return;
+      const text = Buffer.concat(framed).toString("utf8");
+      framed = [];
+      wire.carry(() => line.take(text, { framed: true }));
+    });
     const { closed } = channel;
     channel.closed = () => { line.end(); closed(); };
     return channel;
@@ -136,7 +160,7 @@ export async function intentsScene(t, { planned = () => {}, routes = {}, parts =
 
   const film = new SourceFile({ ...FILE, name: "video.mkv" }).learn({ durationSeconds: SEGMENTS * SEGMENT_SECONDS });
   return {
-    manager, handler, stores, lines, present, gone, open, join,
+    manager, handler, stores, materials, written, lines, present, gone, open, join,
     /** Everything said has arrived and been answered. */
     quiet: () => wire.quiet(),
     page: (viewerId, options) => openPage(viewerId, options),

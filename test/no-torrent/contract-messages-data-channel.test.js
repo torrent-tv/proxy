@@ -95,7 +95,7 @@ function startHandler(t, options = {}) {
   return { ...seen, handler, open };
 }
 
-const STORE_TYPES = ["viewer.sync", "viewing.sync"];
+const STORE_TYPES = ["viewer.sync", "viewing.sync", "material.sync"];
 /** An event of a store: the library's message, a question for the other side's clock. */
 const storeEvent = (type, source = VIEWER) => eventOf(type, source, ["question", 1, ""], { subject: randomUUID() });
 
@@ -213,16 +213,16 @@ for (const type of [...INBOUND, ...STORE_TYPES]) {
 
 // The stores.
 
-test("a store's events are handed on with the connection of their channel, which answers there and is told closed once (AC 3.2)", { timeout: BOUND }, (t) => {
+test("a store's events are handed on with the connection of their channel, which answers there and is told closed once (AC 3.2, AC 4.1)", { timeout: BOUND }, (t) => {
   const { stores, closed, lines, open } = startHandler(t);
   const [one, other] = [open("proxy"), open("proxy-control")];
   const events = STORE_TYPES.map((type) => storeEvent(type));
   for (const event of events) one.say(event);
   other.say(events[0]);
   assert.deepEqual(stores.map(({ event }) => [event.type, event.source, event.subject, event.data]),
-    [events[0], events[1], events[0]].map(({ type, source, subject, data }) => [type.slice(PREFIX.length), source, subject, data]));
-  const [first, second, third] = stores.map(({ connection }) => connection);
-  assert.equal(first, second, "one connection for a channel");
+    [...events, events[0]].map(({ type, source, subject, data }) => [type.slice(PREFIX.length), source, subject, data]));
+  const [first, second, also, third] = stores.map(({ connection }) => connection);
+  assert.deepEqual([first === second, first === also], [true, true], "one connection for a channel");
   assert.notEqual(first, third);
   const subject = randomUUID();
   first.send({ type: "viewing.sync", subject, data: events[1].data });

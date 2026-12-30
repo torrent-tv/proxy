@@ -86,57 +86,42 @@ the browser keeps those indices when opening a file.
 
 ## File chapters
 
-`GET /api/sources/:sourceKey/chapters?fileIndex=N` returns an immediate,
-no-store snapshot. It is independent of playback preparation. Discovery never
-starts a torrent and reads only available file bytes. A missing endpoint on an
-older proxy means unsupported chapter metadata, not an absence of chapters.
+A file's chapters are facts of one `material.sync` store of that file, written for all its viewers
+(`services/viewer/MaterialStores.js`); no route or other message says them. `material` of the viewer's `viewing.sync`
+store names it ("The viewer's store"). Discovery never starts a torrent and reads only available file bytes.
 
-1. `version: 1`, `sourceKey`, `fileIndex`, `generation` and `revision` identify
-   the contract, exact selected file, cache lifetime and snapshot. Revisions
-   increase within a generation; recreation or another proxy has a new generation.
-2. `state` is `pending`, `available`, `absent`, `unsupported` or `error`.
-   `complete: false` means further data can change the answer. `missingRange`
-   contains an inclusive byte range when reading needs data. A partial available
-   MP4 representation can include `pending` for another representation.
-3. `editions` retains file declarations, including ordered Matroska editions.
-   `selectedEditionId` follows the file's default edition. Ordered editions are
-   reported with reason `ordered-edition-playback`; they are not flattened into
-   the physical file timeline and are not replaced silently with another edition.
-4. `sections` contains visible, enabled chapter navigation entries, preserving
-   stable identifiers, parent identifiers, names and language declarations.
-   `startSeconds` and `endSeconds` use the source presentation timeline; MP4
-   chapter samples are mapped through the track edit list. Matroska nanoseconds
-   and unsigned UIDs are additionally preserved as decimal strings.
-5. `endSeconds: null` means the file declares no end. `displayEndSeconds` may
-   use the next sibling's start or known duration for navigation;
-   `endSource` distinguishes `declared`, `navigation` and `unknown` boundaries.
-6. `type` is `chapter`, `opening`, `ending`, `credits` or `post-credits`.
-   A recognized title has `classification: "title-hint"` and
-   `confidence: "unconfirmed"`; its purpose is inferred from the name alone.
-   Other titles remain `unclassified` with `confidence: "declared"`, which
-   states only that the file declares a chapter. Every entry has `evidence: "file-chapter"` and
-   `automaticSkipAllowed: false`. `tailContent: "unknown"` never proves the
-   absence of a later scene. These results cannot authorize automatic skipping.
-7. A version 1 endpoint answer has `capability: "supported"`, including an
-   unsupported container result. An old proxy without this route yields a
-   local browser state of unsupported with `capability: "unsupported"`. A
-   known source that returns `404` uses `code: "SOURCE_NOT_FOUND"` and remains
-   an error, not a capability result.
+1. `state` is `{ state, complete, reason? }`. `state` is `pending`, `available`, `absent`, `unsupported` or `error`;
+   `complete: false` means further data can change it. `reason` is at most 256 characters and absent while pending.
+2. `chapters/<n>` is `{ "chapter": section }`, `n` the section's place in the list from 0. A list that changes is
+   written over it, and what is left at its end becomes `{ "withdrawn": true }`. A result equal to the store writes
+   nothing. A file has at most 4 096 chapters.
+3. A section is `id`, `order`, `startSeconds`, `type` and `title`, with `parentId`, `endSeconds` and
+   `displayEndSeconds` where the file has them. `startSeconds` and `endSeconds` use the source presentation timeline;
+   MP4 chapter samples are mapped through the track edit list. `title` is the first of the file's names of the section
+   that is not blank, trimmed, or empty; it has at most 8 192 bytes in UTF-8. Visible, enabled entries of the default
+   edition are listed. Ordered Matroska editions are reported with reason `ordered-edition-playback` and are not
+   flattened into the physical file timeline.
+4. `endSeconds` absent means the file declares no end. `displayEndSeconds` may use the next sibling's start or the
+   known duration for navigation.
+5. `type` is `chapter`, `opening`, `ending`, `credits` or `post-credits`, inferred from the title alone. It cannot
+   authorize automatic skipping.
 
-WebRTC sends `{ type: "chapters-changed", sourceKey, fileIndex, revision }`
-to channels that requested that selected file. The browser obtains a fresh
-snapshot, ignores older revisions and discards responses after selection changes.
-The browser starts this optional request after the selected video first plays,
-so chapter discovery does not delay initial playback preparation.
+The reading begins at the first report of a present viewer that says `playing`, so that it delays no start, and goes on
+when bytes of the file arrive. A reading that is not complete is given up, with its demand, when no present viewer has
+the file selected or visible; the next report that says `playing` begins it again. A reading that threw (`state`
+`error`, its reason the error's message) is begun again by new bytes of the file, and by the next report that says
+`playing` after a viewer has selected the file; no report alone and no question of a page begins it. A complete result stays until the
+source is forgotten. A store is made at the first result; a source that is forgotten takes its stores with it, and the
+next reading makes a store with another id.
 
 Chapter reading uses the common media request queue and shared memory budget.
 Required metadata ranges enter the common download map at priority 1 without
 urgent playback demand. When Matroska does not declare a chapter location and
 traversal reaches unavailable headers after media, those headers are passive:
 reading retries on availability changes but does not download Clusters to search
-for chapters. This remains pending rather than claiming absence. Retained
-snapshots are UTF-8 buffers admitted under the shared metadata budget and released
-when the source or expired request is forgotten.
+for chapters. This remains pending rather than claiming absence. The size of a
+result stays charged to the shared metadata budget until the reading is
+forgotten.
 
 Supported representations are Matroska simple chapters, QuickTime `tref/chap`
 text chapter tracks (`text` and `tx3g`, internal data references, supported
@@ -330,6 +315,7 @@ peer connection, `/viewers/<consumerId>`; there is no message that names one.
 | `seekAnswer` | Written by the proxy: `{ id, adopted: true }`, or `{ id, adopted: false, reason: "failed" }` when the adoption threw. |
 | `advice` | Written by the proxy: `{ sessionId, requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict: { verdict } }`, the quality it asks this viewer for, for the session their page addressed ("The advice and the sessions" below). |
 | `sessions` | Written by the proxy: the ids of the live sessions the viewer's page addresses. |
+| `material` | Written by the proxy: the ids of the stores of the viewer's file ("The files' stores" below). |
 
 A `seek` whose id is not the last one acted on is adopted once, as soon as the
 store has it and a `file`, with outputs or without. The viewer is placed at the
@@ -363,6 +349,15 @@ drops all of a viewer's notes at an adoption, and the note of a request at its
 cancellation, also when that comes after the whole answer. A note keeps at most
 64 ids; with one more it keeps none, stands until the next adoption, and the
 proxy logs `[assignment] stands until the next seek`.
+
+### The files' stores
+
+`material` of `viewing.sync` is `{ chapters?: <id>, tracks: { <track>: <id> } }`, the stores of the file of the
+viewer's last adopted seek. It is written before `seekAnswer` when a seek is adopted in another file, and again when
+the file gains or loses a store. An empty one says that nothing is read yet, not that the file has no chapters. Every
+connection of the viewer is attached to a store before `material` names it, and detached when the viewer is in another
+file, so a page asks for a store the moment it reads its name. A question of a page that names a store it is not
+attached to, one of a file left, is ignored.
 
 ### The advice and the sessions
 

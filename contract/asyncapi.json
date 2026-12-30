@@ -815,6 +815,17 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "state": {
+            "type": "object",
+            "description": "The reading of the file's chapters.",
+            "additionalProperties": false,
+            "required": ["state", "complete"],
+            "properties": {
+              "state": { "enum": ["pending", "available", "absent", "unsupported", "error"] },
+              "complete": { "type": "boolean" },
+              "reason": { "$ref": "#/components/schemas/name" }
+            }
+          },
           "track": {
             "type": "object",
             "additionalProperties": false,
@@ -840,7 +851,32 @@
               "required": ["cue"],
               "properties": { "cue": { "oneOf": [{ "$ref": "#/components/schemas/cue" }, { "$ref": "#/components/schemas/withdrawn" }] } }
             }
+          },
+          "chapters": {
+            "type": "object",
+            "description": "By record key, the place of the chapter in the list, from 0.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["chapter"],
+              "properties": { "chapter": { "oneOf": [{ "$ref": "#/components/schemas/section" }, { "$ref": "#/components/schemas/withdrawn" }] } }
+            }
           }
+        }
+      },
+      "section": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "order", "startSeconds", "type", "title"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/name" },
+          "parentId": { "$ref": "#/components/schemas/name" },
+          "order": { "$ref": "#/components/schemas/index" },
+          "startSeconds": { "$ref": "#/components/schemas/position" },
+          "endSeconds": { "$ref": "#/components/schemas/position" },
+          "displayEndSeconds": { "$ref": "#/components/schemas/position" },
+          "type": { "enum": ["chapter", "opening", "ending", "credits", "post-credits"] },
+          "title": { "type": "string", "maxLength": 8192, "description": "At most 8 192 bytes in UTF-8, which replica.js counts." }
         }
       },
       "cue": {

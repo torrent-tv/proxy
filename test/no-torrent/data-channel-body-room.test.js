@@ -23,6 +23,7 @@ import { JUDGED_BYTES, MESSAGE_BYTES, roomFor } from "./helpers/body-room.js";
 import { eventOf, frameOf, typeOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { cutOffAfter, startLoopbackServer } from "./helpers/loopback-server.js";
+import { NO_MATERIAL } from "./helpers/no-material.js";
 import { reportOf } from "./helpers/viewer-reports.js";
 import { SEEK_A } from "./helpers/viewer-seeks.js";
 import { settle, turnsUntil, until as untilWithin } from "./helpers/wait.js";
@@ -674,7 +675,7 @@ for (const [what, free, promised] of SHORT_OF_MEMORY) {
     const viewerRequests = new ViewerRequests({ viewers, outputs: { get: () => null, touch() {} },
       viewerPlaybackState: new ViewerPlaybackState(), invalidateWaits() {}, planEncodersSoon() {} });
     const reported = [];
-    const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, sessionsOf: () => [], intents: {
+    const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, sessionsOf: () => [], material: NO_MATERIAL, intents: {
       adoptSeek: (viewerId, change) => viewerRequests.adoptSeek(viewerId, change), picture() {}, subtitles() {},
       report: (_viewerId, report) => { reported.push(report.seekId); } } });
     const { open, bodyRoom } = await startShort(t, { free, promised, stores });

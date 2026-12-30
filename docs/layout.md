@@ -199,9 +199,11 @@ marks and whether a kept result is still true (pure;
 [`playback-start-forecast.md`](playback-start-forecast.md)).
 `ViewerStores` reads the store each viewer's page writes (`viewer.sync`: file, seek, pause, soundtrack, picture, subtitle choice, report), writes the
 proxy's store for it (`viewing.sync`: the answer to a seek, the quality advice and the sessions the viewer's page
-addresses), and says which seek is adopted, once. What each fact
+addresses and the stores of the viewer's file), attaches the viewer's connections to the stores of that file, and says
+which seek is adopted, once. What each fact
 does is `server/viewer-intents.js`, handed in by `server.js`, as are the replicas of `contract/replica.js`: this layer imports nothing
-above itself. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
+above itself. `MaterialStores` keeps one store of each thing read of a file (`material.sync`), written for all its
+viewers: the chapters. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 
@@ -249,8 +251,7 @@ gets no forecast: one that finds its viewer's run computing, and one of a viewer
 `[forecast-http]` and `[http-response]` hooks), `direct-body-room.js` (the hook that asks `transport/body-room.js`, handed
 to it, for the body of a request the data channel did not forward: before it is read, while it arrives and when it is
 whole), `torrent-pool-ports.js`, and
-`controllers/` (`PlaybackController`, `SubtitleController`,
-`ChapterController`). Long-lived facts belong to their owners: the init served
+`controllers/` (`PlaybackController`, `SubtitleController`). Long-lived facts belong to their owners: the init served
 for an output to `SegmentStore`, bytes read for an output to `EncodeRuns`, the
 cold-start measurement to `ColdStarts`. These modules import no component's
 implementation — only the name of an output and its playlist

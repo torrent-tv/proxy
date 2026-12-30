@@ -16,6 +16,32 @@ import { fullReport, reportOf } from "./viewer-reports.js";
 import { SEEK_A } from "./viewer-seeks.js";
 
 const cue = (text = "line") => ({ start: 1, end: 2, text });
+/** A chapter as a record of a file's store has it; what is `undefined` is left out. */
+const sectionOf = (over = {}) => JSON.parse(JSON.stringify({ id: "1", order: 0, startSeconds: 0, type: "chapter", title: "Part", ...over }));
+
+/** Each chapter that is none, with the reason (AC 4.1). */
+export const BAD_SECTIONS = [
+  { what: "without a title", section: sectionOf({ title: undefined }) },
+  { what: "without an id", section: sectionOf({ id: undefined }) },
+  { what: "without its place", section: sectionOf({ order: undefined }) },
+  { what: "that starts before the film", section: sectionOf({ startSeconds: -1 }) },
+  { what: "that ends before the film", section: sectionOf({ endSeconds: -1 }) },
+  { what: "whose end is null", section: sectionOf({ endSeconds: null }) },
+  { what: "of a type outside the list", section: sectionOf({ type: "intro" }) },
+  { what: "with a further field", section: sectionOf({ titles: [] }) },
+  { what: "both there and taken back", section: sectionOf({ withdrawn: true }) },
+  { what: "whose title has 8193 bytes in 4097 characters", section: sectionOf({ title: `${"é".repeat(4096)}a` }), reason: "size" },
+  { what: "whose title has 8193 characters", section: sectionOf({ title: "a".repeat(8193) }), reason: "size" }
+].map((bad) => ({ reason: "schema", ...bad }));
+
+/** Each state of a reading that is none, with the reason (AC 4.1). */
+export const BAD_STATES = [
+  { what: "a state outside the list", state: { state: "done", complete: true } },
+  { what: "a state that does not say whether it is complete", state: { state: "absent" } },
+  { what: "a state with a revision", state: { state: "available", complete: true, revision: 1 } },
+  { what: "a state with an empty reason", state: { state: "error", complete: true, reason: "" } },
+  { what: "a state with a reason of 257 characters", state: { state: "error", complete: true, reason: "k".repeat(257) }, reason: "size" }
+].map((bad) => ({ reason: "schema", ...bad }));
 
 /** A message with every stamp of the library replaced by a text that is none. */
 const withoutStamps = (data) => (data[1] === 0 || data[1] === 3
@@ -151,6 +177,10 @@ export const BAD_FACTS = [
     spoil: ({ store }) => store.transaction(() => {
       for (let key = 1; key <= 10_001; key += 1) store.setCell("cues", String(key), "cue", cue());
     }), carried: crossed(/"10001":/) },
+  ...BAD_SECTIONS.map(({ what, section, reason }) => ({ what: `a chapter ${what}`, type: "material.sync", reason, fact: "chapters/2",
+    spoil: ({ store }) => store.setCell("chapters", "2", "chapter", section), carried: crossed(/"chapters"/) })),
+  ...BAD_STATES.map(({ what, state, reason }) => ({ what, type: "material.sync", reason, fact: "state",
+    spoil: ({ store }) => store.setValue("state", state), carried: crossed(/"state":/) })),
   { what: "a malformed change, its stamps no stamps", type: "material.sync", reason: "library", fact: MALFORMED,
     spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()), tamper: withoutStamps, carried: crossed(/no stamp/) },
   { what: "a change stamped 91 days ahead", type: "material.sync", reason: "library", fact: TOO_FAR_AHEAD,

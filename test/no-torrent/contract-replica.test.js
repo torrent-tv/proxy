@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { BAD_FACTS, GOOD } from "./helpers/contract-bad-facts.js";
+import { BAD_FACTS, BAD_SECTIONS, BAD_STATES, GOOD } from "./helpers/contract-bad-facts.js";
 import { inLine } from "./helpers/contract-events.js";
 import { contractReplica, DAY_MS, link, quiet, rawReader, rawWriter } from "./helpers/contract-stores.js";
 import { fullReport, LARGEST_REPORT_BYTES, reportOf, reportOfBytes } from "./helpers/viewer-reports.js";
@@ -362,6 +362,31 @@ test("each fact is written within its bounds and left out beyond them, with the 
     ["material.sync", "track", [{ language: "en", clusters: 0, cut: true }], { size: [{ language: `${long}k`, clusters: 0, cut: true }], schema: [{ language: "", clusters: 0, cut: true }, { language: "en", clusters: -1, cut: true }, { language: "en", clusters: 0 }, { language: "en", cut: true }, { clusters: 0, cut: true }] }]
   ];
   await assertBounds(cases);
+});
+
+test("a file's state and chapters are written as they are described, and left out in any other form (AC 4.1)", { timeout: BOUND }, async () => {
+  await assertBounds([["material.sync", "state", [
+    ...["pending", "available", "absent", "unsupported", "error"].map((state) => ({ state, complete: state !== "pending" })),
+    { state: "error", complete: true, reason: "k".repeat(256) }
+  ], {
+    schema: BAD_STATES.filter(({ reason }) => reason === "schema").map(({ state }) => state),
+    size: BAD_STATES.filter(({ reason }) => reason === "size").map(({ state }) => state)
+  }]]);
+  const writer = await writerOf("material.sync");
+  const least = { id: "1", order: 0, startSeconds: 0, type: "chapter", title: "" };
+  const good = [least, { ...least, id: "2", parentId: "1", order: 1, startSeconds: 1.5, endSeconds: 2, displayEndSeconds: 3, title: "é".repeat(4096) },
+    ...["opening", "ending", "credits", "post-credits"].map((type) => ({ ...least, type })), { withdrawn: true }];
+  good.forEach((chapter, key) => {
+    assert.equal(writer.setRecord("chapters", key, { chapter }), true, writer.lines.at(-1));
+    assert.deepEqual(writer.store.getCell("chapters", String(key), "chapter"), chapter);
+  });
+  const before = contentOf(writer.store);
+  for (const { what, section, reason } of BAD_SECTIONS) {
+    writer.lines.length = 0;
+    assert.equal(writer.setRecord("chapters", 0, { chapter: section }), false, what);
+    assert.deepEqual(writer.lines, [`[sync] left out type=material.sync fact=chapters/0 reason=${reason}`], what);
+  }
+  assert.deepEqual(contentOf(writer.store), before);
 });
 
 test("what a page says of itself is written within its bounds and left out beyond them, with the reason (AC 3.2)", { timeout: BOUND }, async () => {

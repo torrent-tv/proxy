@@ -223,29 +223,6 @@ test("the loopback request carries its data-channel request ID", { timeout: BOUN
   assert.equal(received, request.id);
 });
 
-test("chapter changes reach only the requested file and stop after channel closure", (t) => {
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  const handler = createDataChannelHandler({ proxyPort: 9090, proxyId: "p1" });
-  const selected = new FakeDataChannel("proxy");
-  const other = new FakeDataChannel("proxy");
-  selected.sendMessageBinary = () => {};
-  other.sendMessageBinary = () => {};
-  handler.handleChannel("chapter-peer", selected);
-  handler.handleChannel("other-peer", other);
-  t.after(() => { selected.close(); other.close(); });
-  selected.message(JSON.stringify(requestOf("/api/sources/source/chapters", { query: "fileIndex=1" })));
-  other.message(JSON.stringify(requestOf("/api/sources/source/chapters")));
-  const notices = (channel) => channel.messages.filter((message) => JSON.parse(message).type === "chapters-changed");
-  handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 0, revision: 1 });
-  assert.equal(notices(other).length, 0);
-  handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 1, revision: 2 });
-  assert.equal(notices(selected).length, 1);
-  assert.equal(notices(other).length, 0);
-  selected.close();
-  handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 1, revision: 3 });
-  assert.equal(notices(selected).length, 1);
-});
-
 test("cancellation releases a response stalled on a full outgoing channel", { timeout: BOUND }, async (t) => {
   let cancelled;
   let reachedQueue;
@@ -478,41 +455,6 @@ test("a connection the transport no longer knows is not probed any more, though 
   const afterGone = probes();
   advance(30_000);
   assert.equal(probes(), afterGone, "nothing is sent on a connection that is gone");
-});
-
-test("a live chapter notification send failure is logged at warn or error", (t) => {
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  const failures = [];
-  const handler = createDataChannelHandler({
-    proxyPort: 9090,
-    proxyId: "p1",
-    logger: {
-      info() {},
-      warn: (line) => failures.push(line),
-      error: (line) => failures.push(line)
-    }
-  });
-  const channel = new FakeDataChannel("proxy");
-  const send = channel.sendMessage.bind(channel);
-  let notificationAttempted = false;
-  channel.sendMessage = (message) => {
-    if (JSON.parse(message).type === "chapters-changed") {
-      notificationAttempted = true;
-      throw new Error("fixture notification send failed");
-    }
-    send(message);
-  };
-  channel.sendMessageBinary = () => {};
-  handler.handleChannel("chapter-peer", channel);
-  t.after(() => channel.close());
-  channel.message(JSON.stringify(requestOf("/api/sources/source/chapters", { query: "fileIndex=1" })));
-
-  handler.publishChaptersChanged({ sourceKey: "source", fileIndex: 1, revision: 1 });
-
-  assert.equal(notificationAttempted, true, "the active subscriber receives a send attempt");
-  assert.equal(failures.length, 1, "the native notification failure is reported once");
-  assert.match(failures[0], /chapter/i);
-  assert.match(failures[0], /fixture notification send failed/);
 });
 
 test("actual context membership and duplicate header names are checked before loopback normalization", { timeout: BOUND }, async (t) => {

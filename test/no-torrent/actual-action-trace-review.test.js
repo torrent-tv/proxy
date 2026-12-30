@@ -18,6 +18,7 @@ import { read, write } from "../../contract/envelope.js";
 import { adoptSeek, SEEK_A, SEEK_B, SEEK_C } from "./helpers/viewer-seeks.js";
 import { createWire, openPage } from "./support/viewer-page.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
+import { NO_MATERIAL } from "./helpers/no-material.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 
 function reading(records) {
@@ -836,7 +837,7 @@ function scene(names, options = {}) {
 /** The page of viewer-a and the proxy's stores of it, adopting by `viewerRequests`, after what the page first says. */
 async function openSeeks(t, viewerRequests, facts) {
   const wire = createWire();
-  const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, sessionsOf: () => [], intents: {
+  const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, sessionsOf: () => [], material: NO_MATERIAL, intents: {
     adoptSeek: (viewerId, change) => viewerRequests.adoptSeek(viewerId, change), picture() {}, report() {}, subtitles() {} } });
   const page = openPage("viewer-a");
   let isOpen = true;

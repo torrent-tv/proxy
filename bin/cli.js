@@ -423,7 +423,6 @@ async function startProxy() {
     // Late-bound for the same reason: what the connections carry beyond the
     // film is counted by the data-channel handler, built further down.
     onStateChanged: () => void stateReporter.changed(),
-    onChaptersChanged: (event) => dataChannelHandler?.publishChaptersChanged(event),
     // Asked by a request of a data channel, so the handler is there; one that came past it has no id to ask about.
     isRequestOpen: (requestId) => dataChannelHandler?.isRequestOpen(requestId) ?? true
   });

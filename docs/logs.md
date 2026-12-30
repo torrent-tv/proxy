@@ -581,6 +581,14 @@ page has no store gets neither the fact nor the line.
 `[viewing] sessions viewer=<id> ids=<id,id|->` is written by `ViewerStores` each time a change of the viewers writes
 another `sessions` into a viewer's store. `-` is none. What a new store begins with has no line.
 
+## What is read of a file
+
+- `[material] chapters file=<source, 8>:<index> state=<state> complete=<bool> records=<n> reason=<reason|->`: the
+  reading of a file's chapters wrote something into its store. `records` counts the chapters.
+- `[material] waits file=<source, 8>:<index> for=chapters`: the reading has begun and its bytes are not here. Its end is
+  the line above, or `[material] forgotten file=<source, 8>:<index> for=chapters`: no viewer wants the file, or the
+  source was forgotten.
+
 ## Chosen subtitle lines
 
 What a start waits for when the viewer chose a subtitle inside the file (torrent-tv/meta#261). `<track>` is the track's

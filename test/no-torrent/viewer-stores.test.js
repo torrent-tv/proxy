@@ -14,6 +14,7 @@ import { read, write } from "../../contract/envelope.js";
 import { createReader, createWriter } from "../../contract/replica.js";
 import { BAD_FACTS } from "./helpers/contract-bad-facts.js";
 import { rawWriter } from "./helpers/contract-stores.js";
+import { NO_MATERIAL } from "./helpers/no-material.js";
 import { fullReport, reportOf } from "./helpers/viewer-reports.js";
 import { SEEK_A, SEEK_B, SEEK_C } from "./helpers/viewer-seeks.js";
 import { createWire, openPage } from "./support/viewer-page.js";
@@ -65,7 +66,7 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
       close() { connections.clear(); reader.close(); }
     });
   };
-  const stores = createViewerStores({ createReader: reading, createWriter: answering, log: (line) => { lines.push(line); }, now, sessionsOf, intents: {
+  const stores = createViewerStores({ createReader: reading, createWriter: answering, log: (line) => { lines.push(line); }, now, sessionsOf, material: NO_MATERIAL, intents: {
     adoptSeek(viewerId, change) {
       adoptions.push({ viewerId, ...structuredClone(change) });
       steps.push(["seek", change.seek.id]);
@@ -123,6 +124,9 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
     adopted: () => adoptions.map(({ viewerId, seek }) => [viewerId, seek.id])
   };
 }
+
+/** What the proxy's store says on the page, but the names of the file's stores: `viewer-material` checks those. */
+const saidOfTheViewer = ({ told: { material: _names, ...facts } }) => facts;
 
 /** A page that has opened a file and seeked, on a connection, answered. */
 async function answeredPage(scene, facts = { file: FILE, seek: seekTo(SEEK_A, 100) }, viewerId = undefined) {
@@ -877,7 +881,7 @@ test("advice and sessions that change while the page is away are in its replica 
   scene.connect(page);
   await scene.quiet();
   assert.deepEqual(page.arrivals.slice(heard), [{ advice: next, sessions: ["b"] }]);
-  assert.deepEqual({ ...page.told }, { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, advice: next, sessions: ["b"] });
+  assert.deepEqual(saidOfTheViewer(page), { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, advice: next, sessions: ["b"] });
 });
 
 test("one of two connections closes: advice and sessions go on over the other (AC 4.1)", async (t) => {
@@ -905,7 +909,7 @@ test("a restarted proxy whose clock is 10 minutes behind: the page has its advic
   const after = await storesScene(t, { now: () => Date.now() - 600_000, sessionsOf: () => ["new"] });
   after.connect(page);
   await after.quiet();
-  assert.deepEqual({ ...page.told }, { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, sessions: ["new"] }, "no advice until a report is judged");
+  assert.deepEqual(saidOfTheViewer(page), { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, sessions: ["new"] }, "no advice until a report is judged");
   const next = { sessionId: "new", requestedHeight: 0, requestedUrgent: false };
   after.stores.advise(page.viewerId, next);
   await after.quiet();

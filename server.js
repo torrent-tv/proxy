@@ -41,9 +41,7 @@ import { handleApiSourceFilesGet } from "./routes/api/sources/files/get.js";
 import { handleApiSourceFingerprintGet } from "./routes/api/sources/fingerprint/get.js";
 import { handleApiSourceContainerMetadataGet } from "./routes/api/sources/container-metadata/get.js";
 import { handleApiSourceCoverGet } from "./routes/api/sources/cover/get.js";
-import { handleApiSourceChaptersGet } from "./routes/api/sources/chapters/get.js";
 import { ChapterOrchestrator } from "./services/media/ChapterOrchestrator.js";
-import { ChapterController } from "./services/server/controllers/ChapterController.js";
 import { handleApiSourceWarmPost } from "./routes/api/sources/warm/post.js";
 import { handleApiPlaybackPlanPost } from "./routes/api/playback-plan/post.js";
 import { handleApiPlaybackPlanAudioTracksPost } from "./routes/api/playback-plan/audio-tracks/post.js";
@@ -78,6 +76,7 @@ import { EncodeInputResolution } from "./services/encode/EncodeInputResolution.j
 import { SegmentInputs } from "./services/media/SegmentInputs.js";
 import { createViewerIntents } from "./services/server/viewer-intents.js";
 import { createViewerStores } from "./services/viewer/ViewerStores.js";
+import { createMaterialStores } from "./services/viewer/MaterialStores.js";
 import { PlaybackResolution } from "./services/torrent/PlaybackResolution.js";
 import { observeOpeningWork } from "./services/viewer/observe-opening-work.js";
 import { SegmentSourceRanges } from "./services/media/SegmentSourceRanges.js";
@@ -140,7 +139,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number, openingTrace: SourceWaitTrace["openingTrace"] } | null>}
  */
 export async function startProxyServer({
-  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, isRequestOpen, diagnostics, budgetPolicy,
+  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, isRequestOpen, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -248,6 +247,8 @@ export async function startProxyServer({
       chapters.forget(sourceKey);
       probeReads.forget(sourceKey);
       subtitleWalk.subtitles.forget(sourceKey);
+      // After the readers: one of them that ends hands nothing to a store made anew.
+      materialStores.forget(sourceKey);
       keyframeTables.forget(sourceKey);
       playbackPlanner.forget(sourceKey);
       indexMemory.forget(sourceKey);
@@ -293,6 +294,10 @@ export async function startProxyServer({
   // written out is the media layer's, while which clusters may be read, where
   // the cursor stands and what one walk at a time means are the TORRENT's own
   // rules. The media layer used to import the second directly.
+  // What is read of a file and shown to every viewer of it, one store for each thing read.
+  const materialStores = createMaterialStores({ createWriter, log: line => logger.info(line), now: Date.now,
+    // The viewers' stores are made further down; a store of a file is named only when a viewer has read something.
+    onNamed: file => viewerStores.materialChanged(file) });
   const chapters = new ChapterOrchestrator({
     containers: containerOrchestrator,
     subscribe: (sourceKey, fileIndex, listener) => mediaReads.subscribe(sourceKey, fileIndex, listener),
@@ -301,7 +306,8 @@ export async function startProxyServer({
       void downloadMaps.withdrawMetadata(sourceKey, fileIndex, "chapters").catch(error => logger.warn(`chapter demand withdrawal failed: ${error.message}`));
     },
     failed: (error) => logger.warn(`chapter request failed: ${error.message}`),
-    onChanged: (event) => onChaptersChanged?.(event),
+    onChanged: ({ sourceKey, fileIndex, result }) => materialStores.chapters({ sourceKey, fileIndex }, result),
+    log: line => logger.info(line),
     fileFor: async (sourceKey, fileIndex) => {
       if (!sourceRegistry.get(sourceKey)) return null;
       const torrent = torrentPool.knownTorrent(sourceKey);
@@ -310,7 +316,6 @@ export async function startProxyServer({
       return mediaParams.paramsFor({ sourceKey, fileIndex });
     }
   });
-  const chapterController = new ChapterController({ sourceRegistry, chapters });
   const subtitleWalk = new SubtitleWalk({
     torrents: torrentPool,
     containers: containerOrchestrator,
@@ -520,6 +525,10 @@ export async function startProxyServer({
   waitTrace.viewerOfOutput = (output, consumerId) => viewers.getForOutput(output, consumerId);
   waitTrace.onDetach = (sourceKey, context, opening) => torrentPool.detachTrace(sourceKey, context, opening);
   outputParts.viewerChanges.on("change", () => waitTrace.pruneViewers(viewers));
+  /** A file's own reads are wanted while a present viewer has the file chosen or on screen. */
+  const isFileWanted = (sourceKey, fileIndex) => viewers.forSource(sourceKey)
+    .some(viewer => viewer.source?.selectedFileIndex === fileIndex || viewer.source?.visibleFileIndices?.includes(fileIndex));
+  outputParts.viewerChanges.on("change", () => chapters.releaseUnwanted(isFileWanted));
   /**
    * The download map's pass: what the torrent is told about the file a viewer
    * plays, worked out from the viewers' map (torrent-tv/meta#273).
@@ -556,11 +565,7 @@ export async function startProxyServer({
     pack: (zones) => coalescedZones(zones),
     logger,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
-    // A file's own reads are wanted while a present viewer has the file chosen
-    // or on screen.
-    fileWanted: (sourceKey, fileIndex) => viewers.forSource(sourceKey)
-      .some(viewer => viewer.source?.selectedFileIndex === fileIndex ||
-        viewer.source?.visibleFileIndices?.includes(fileIndex)),
+    fileWanted: isFileWanted,
     resolvePlayback: map => resolution.resolve(map)
   });
   // Where the processor goes, and at a cold start what the main thread does
@@ -734,9 +739,6 @@ export async function startProxyServer({
       probeReads.needs(requestId, start, end);
     }
   }));
-  app.get("/api/sources/:sourceKey/chapters", async (req, reply) =>
-    handleApiSourceChaptersGet(req, reply, { chapterController })
-  );
   app.get("/healthz", async (req, reply) => handleHealthzGet(req, reply, { version, getHealthReason }));
   // Off unless --delivery-sink was given; see the route for why it exists.
   app.get("/api/delivery-sink", async (req, reply) =>
@@ -893,9 +895,11 @@ export async function startProxyServer({
       // A cut table not built yet has no pieces to move between.
       try { return outputTimes.segmentIndexForTime(output, seconds); } catch { return null; }
     },
-    invalidateWaits: (output) => serving.invalidateWaits(output) });
+    invalidateWaits: (output) => serving.invalidateWaits(output),
+    readsChapters: (sourceKey, fileIndex) => chapters.read(sourceKey, fileIndex),
+    fileSelected: (sourceKey, fileIndex) => chapters.selected(sourceKey, fileIndex) });
   const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
-    sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), intents: viewerIntents });
+    sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), material: materialStores, intents: viewerIntents });
   outputParts.viewerChanges.on("change", () => viewerStores.sessionsChanged());
 
   await app.listen({ host, port: selectedPort }).catch(async error => {

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.26
+
+### Patch Changes
+
+- Read a terminal allocation refusal in the delivery log without reporting playback that never started.
+
 ## 2.117.25
 
 ### Patch Changes

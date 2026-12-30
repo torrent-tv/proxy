@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.10.1
+
+### Patch Changes
+
+- Replay the exact browser allocation request and its terminal refusal, without inventing media work.
+
 ## 0.10.0
 
 ### Minor Changes

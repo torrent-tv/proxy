@@ -433,6 +433,12 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 - **THEN** a successful consumed B4.alloc position terminal SHALL witness that cut, including position zero
 - **AND** an observation alone or a future or unrelated terminal SHALL NOT witness it.
 
+#### Scenario: Allocation is refused before media selection
+
+- **WHEN** a terminal cut names the current browser allocation request after a terminal response
+- **THEN** replay SHALL require the dispatch, receipt and refused end in that order, from the same browser owner, scope, operation, request, attempt and native wire, association and lane when present, with the verified original action
+- **AND** a retryable, stale, mismatched or absent observation SHALL NOT witness the refusal, and replay SHALL NOT invent a media item or buffer.
+
 #### Scenario: A current cut admits only its own proof
 - **WHEN** another action, or late, cancelled, mismatched or ambiguous traffic is recorded beside this cut
 - **THEN** replay SHALL require a real owning witness for each current required item or a named missing fact

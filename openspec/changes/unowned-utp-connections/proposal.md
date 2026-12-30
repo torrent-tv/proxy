@@ -32,6 +32,6 @@ deletes it from `_peers`, but leaves it in `_queue`. `_drain` (`2090-2115`) late
 dials it; nothing closes the connection (`lib/peer.js:73,263-265,278`), so it stays open owned by nobody.
 
 Fix: `services/torrent/torrent-pool.js` exports `dropRemovedPeersFromQueue(torrent)`, called beside
-`limitDialsToConnectionLimit` at both `client.add` sites. It wraps the torrent's `removePeer` once; the wrapper
+`limitDialsToConnectionLimit` at the one `client.add` site. It wraps the torrent's `removePeer` once; the wrapper
 removes the peer (object, or id looked up in `_peers`) from `_queue` by identity before the original runs. The
 field-log line is the existing `unowned N: ... for a destroyed peer X` clause; X stays 0.

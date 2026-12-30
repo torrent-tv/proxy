@@ -144,11 +144,11 @@ test("the re-add clause reads counters only: it writes nothing and does not chan
 const read = (...path) => readFileSync(new URL(`../../${path.join("/")}`, import.meta.url), "utf8");
 const WORKER = ["services", "torrent", "worker", ["worker", "js"].join(".")];
 
-test("torrent-pool.js installs the measurement with its logger after dropRemovedPeersFromQueue at both client.add sites", CHECK, () => {
+test("torrent-pool.js installs the measurement with its logger after dropRemovedPeersFromQueue at the one client.add site", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\bmeasureDialQueue\b[^}]*\} from "\.\/dial-queue\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
-  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(adds.length, 1, "one site adds a torrent, first or in the place of a link");
   for (const name of adds) {
     const dropped = source.indexOf(`dropRemovedPeersFromQueue(${name})`);
     const measured = source.indexOf(`measureDialQueue(${name},`);
@@ -171,25 +171,25 @@ function callAt(source, from) {
   return source.slice(from);
 }
 
-test("torrent-pool.js limits the re-add rounds of the torrent right after it measures it, at both client.add sites", CHECK, () => {
+test("torrent-pool.js limits the re-add rounds of the torrent right after it measures it, at the one client.add site", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\blimitReAddRounds\b[^}]*\} from "\.\/dial-queue\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
-  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(adds.length, 1, "one site adds a torrent, first or in the place of a link");
   for (const name of adds) {
     const start = source.indexOf(`measureDialQueue(${name},`);
     assert.notEqual(start, -1, `${name} is measured`);
     const afterMeasure = source.slice(start + callAt(source, start).length);
     assert.match(afterMeasure, new RegExp(`^;\\s*(?:\\/\\/[^\\n]*\\n\\s*)*limitReAddRounds\\(${name}\\)`), `${name} is limited straight after it is measured`);
   }
-  assert.equal(source.split("limitReAddRounds(").length - 1, 2, "no other call");
+  assert.equal(source.split("limitReAddRounds(").length - 1, 1, "no other call");
 });
 
-test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", { ...CHECK }, () => {
+test("torrent-pool.js hands each measurement the signal of whether a viewer of any torrent waits for bytes", CHECK, () => {
   const source = read("services", "torrent", "torrent-pool.js");
   assert.match(source, /import \{[^}]*\banyUnmetDemand\b[^}]*\} from "\.\/download\/registry\.js"/);
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
-  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(adds.length, 1, "one site adds a torrent, first or in the place of a link");
   for (const name of adds) {
     const start = source.indexOf(`measureDialQueue(${name},`);
     assert.notEqual(start, -1, `${name} is measured`);

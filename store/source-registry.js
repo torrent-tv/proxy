@@ -55,11 +55,11 @@ export function createSourceRegistry(maxSources = 200, { bodyRoom }) {
           }
         });
 
-        sources.set(sourceKey, {
-          sourceType,
-          source,
-          updatedAt: Date.now()
-        });
+        // A link has no metadata: put in place of the file, it would make the next
+        // add of this torrent wait for its swarm.
+        const known = sources.get(sourceKey);
+        const kept = known?.sourceType === "torrent" && sourceType === "magnet" ? known : { sourceType, source };
+        sources.set(sourceKey, { sourceType: kept.sourceType, source: kept.source, updatedAt: Date.now() });
 
         if (sources.size > maxSources) {
           const oldest = Array.from(sources.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt);

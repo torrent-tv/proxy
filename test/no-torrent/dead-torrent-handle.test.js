@@ -19,7 +19,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isUsableTorrentHandle, requireCurrentTorrent } from "../../services/torrent/worker/handle-state.js";
+import * as handleState from "../../services/torrent/worker/handle-state.js";
+import { settle } from "./helpers/wait.js";
+
+const { isUsableTorrentHandle, requireCurrentTorrent } = handleState;
 
 test("a late source resolution cannot replace a newer lifetime", async () => {
   let resolve;
@@ -78,4 +81,83 @@ test("a torrent with no files is not — that is what the reader actually hits",
 test("nothing at all is not usable", () => {
   assert.equal(isUsableTorrentHandle(null), false);
   assert.equal(isUsableTorrentHandle(undefined), false);
+});
+
+/**
+ * A map of sources and a fake pool whose answers the check gives. `add` asks for the source by a link or a file and
+ * gives the torrent or the error.
+ */
+function sourceMap() {
+  const handles = new Map();
+  const given = [];
+  const add = (sourceType) => Promise.resolve(handleState.addOrJoin(handles, { sourceKey: "source", sourceType },
+    () => new Promise((resolve, reject) => { given.push({ sourceType, resolve, reject }); }))).catch((error) => error);
+  return { handles, given, add, givenTypes: () => given.map(({ sourceType }) => sourceType) };
+}
+
+/** A backstop: every check waits for an answer the check itself gives, never for this time. */
+const BOUND = { timeout: 10_000 };
+
+const FILM = { files: [{ name: "film.mkv" }] };
+
+test("a file asked for while a link waits is given to the pool and answered with the promise of the link", BOUND,
+  async () => {
+    const { handles, given, add, givenTypes } = sourceMap();
+    const link = add("magnet");
+    const first = handles.get("source");
+    const file = add("torrent");
+    assert.deepEqual(givenTypes(), ["magnet", "torrent"]);
+    assert.equal(handles.get("source"), first, "readers compare the promise in the map by identity");
+    given[1].resolve({ files: [{ name: "not the answer of the map" }] });
+    given[0].resolve(FILM);
+    assert.equal(await link, FILM);
+    assert.equal(await file, FILM);
+    assert.equal(await requireCurrentTorrent(handles, "source", first), FILM);
+  });
+
+test("a link asked for while a link or a file waits joins it and is not given to the pool", BOUND, async () => {
+  for (const waiting of ["magnet", "torrent"]) {
+    const { given, add, givenTypes } = sourceMap();
+    const asked = [add(waiting), add("magnet")];
+    assert.deepEqual(givenTypes(), [waiting]);
+    given[0].resolve(FILM);
+    assert.deepEqual(await Promise.all(asked), [FILM, FILM]);
+  }
+});
+
+test("an add that is refused leaves the map empty, and the next request is given to the pool", BOUND,
+  async () => {
+    const { handles, given, add, givenTypes } = sourceMap();
+    const asked = [add("magnet"), add("torrent")];
+    const refusal = new Error("the disk is full");
+    for (const { reject } of given) reject(refusal);
+    assert.deepEqual(await Promise.all(asked), [refusal, refusal]);
+    await settle(); // the runner fails a test that leaves a rejection unhandled in its turns
+    assert.equal(handles.size, 0);
+    add("magnet");
+    assert.deepEqual(givenTypes(), ["magnet", "torrent", "magnet"]);
+  });
+
+test("an add that is refused late does not remove a newer promise of the source", BOUND, async () => {
+  const { handles, given, add } = sourceMap();
+  const old = add("magnet");
+  const fresh = Promise.resolve(FILM);
+  handles.set("source", fresh);
+  given[0].reject(new Error("the disk is full"));
+  await old;
+  await settle();
+  assert.equal(handles.get("source"), fresh);
+});
+
+test("a file the pool refuses while a link waits leaves the link in the map", BOUND, async () => {
+  const { handles, given, add } = sourceMap();
+  const link = add("magnet");
+  const first = handles.get("source");
+  const file = add("torrent");
+  given[1].reject(new Error("the pool did not take it"));
+  await settle(); // the runner fails a test that leaves a rejection unhandled in its turns
+  assert.equal(handles.get("source"), first);
+  given[0].resolve(FILM);
+  assert.equal(await link, FILM);
+  assert.equal(await file, FILM);
 });

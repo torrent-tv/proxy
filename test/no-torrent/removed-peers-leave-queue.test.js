@@ -211,12 +211,12 @@ test("a live queued peer is still dialled by the drain", { timeout: 10_000 }, ()
 });
 
 // WHY SOURCE-LEVEL: as in dials-against-limit.test.js, TorrentPool cannot be built here without
-// `new WebTorrent`, which the refuse-torrent guard makes throw. Every `client.add(` result is bound
-// to a name and that name is passed to dropRemovedPeersFromQueue, at the same sites as the dial limit.
+// `new WebTorrent`, which the refuse-torrent guard makes throw. The result of `client.add(` is bound
+// to a name and that name is passed to dropRemovedPeersFromQueue, at the same site as the dial limit.
 test("every client.add in torrent-pool.js passes its torrent to dropRemovedPeersFromQueue", { timeout: 10_000 }, () => {
   const source = readFileSync(new URL("../../services/torrent/torrent-pool.js", import.meta.url), "utf8");
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
-  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(adds.length, 1, "one site adds a torrent, first or in the place of a link");
   for (const name of adds) {
     assert.match(source, new RegExp(`\\bdropRemovedPeersFromQueue\\(${name}\\)`), `${name} does not drop removed peers`);
   }

@@ -1086,7 +1086,7 @@ export class Renditions {
     // shrinking would be waited for for ever. A file with no cushion stated has
     // none to wait for.
     if (move.direction !== "down") {
-      const needed = this.#host.minimumBufferSecondsFor(prepared);
+      const needed = this.#host.minimumBufferSecondsFor(prepared, consumerId, this.#host.viewerSecondsOn(current, consumerId));
       if (Number.isFinite(needed) && needed > 0 && this.#host.bufferedSecondsOf(consumerId) < needed) {
         return;
       }

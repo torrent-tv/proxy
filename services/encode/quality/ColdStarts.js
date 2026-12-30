@@ -66,7 +66,8 @@ export class ColdStarts {
  * overhead is the wait less one piece, and overhead plus piece is the larger of
  * the two. Null where the speed is not known.
  *
- * @param {{ firstByteWaitSec: number, segmentDurationSec: number, speed: number }} params
+ * @param {{ firstByteWaitSec: number, segmentDurationSec: number, speed: number }} params -
+ *   `segmentDurationSec`: the length of the piece the viewer is in, on the output's own cut.
  * @returns {number | null}
  */
 export function secondsToFirstPiece({ firstByteWaitSec, segmentDurationSec, speed }) {

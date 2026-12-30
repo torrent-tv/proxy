@@ -108,14 +108,15 @@ export class QualityController {
    * when neither can be said.
    *
    * @param {HlsSession} session
+   * @param {string} consumerId
    * @returns {number | null}
    */
-  #secondsToReady(session) {
+  #secondsToReady(session, consumerId) {
     const observedMs = this.#host.observedPreparationMs?.(session) ?? null;
     if (Number.isFinite(observedMs) && observedMs >= 0) {
       return observedMs / 1000;
     }
-    const computed = this.#host.computedPreparationSec?.(session) ?? null;
+    const computed = this.#host.computedPreparationSec?.(session, consumerId) ?? null;
     return Number.isFinite(computed) && computed >= 0 ? computed : null;
   }
 
@@ -363,7 +364,7 @@ export class QualityController {
     if (!buffer || !Number.isFinite(buffer.slope) || buffer.slope < 0) {
       return false;
     }
-    const secondsToReady = this.#secondsToReady(session);
+    const secondsToReady = this.#secondsToReady(session, consumerId);
     return secondsToReady !== null && (buffer.bufferedSec ?? 0) >= secondsToReady;
   }
 
@@ -504,7 +505,7 @@ export class QualityController {
       bufferedSec: buffer?.bufferedSec ?? 0,
       slope: buffer?.slope ?? null,
       reportGapSec: buffer?.reportGapSec ?? 0,
-      secondsToReady: this.#secondsToReady(session),
+      secondsToReady: this.#secondsToReady(session, consumerId),
       // What is left of the film after them: a buffer holding all of it drains
       // because the film ends.
       remainingSec: Number.isFinite(buffer?.positionSec) && session.file?.durationSeconds > 0

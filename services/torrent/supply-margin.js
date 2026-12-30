@@ -45,7 +45,7 @@
  * it can be refilled, whichever source that interruption comes from, plus the
  * segment being played — which must be whole:
  *
- *     B = segment duration + max(W_supply, D_production, T_transfer)
+ *     B = the piece being played + max(W_supply, D_production, T_transfer)
  *
  * On the same session that is 7-9 s rather than 25. It rises by itself when a
  * session's interruptions grow, which is what makes it safe to lower: the
@@ -200,7 +200,9 @@ function mergeOverlapping(ordered) {
  * always included: the one being played has to be whole.
  *
  * @param {object} observed
- * @param {number} observed.segmentSeconds - The session's segment duration.
+ * @param {number} observed.segmentSeconds - The length of the piece the viewer
+ *   is in, on the output's own cut: not the length a cut is asked for, which the
+ *   pieces of a copied picture exceed (torrent-tv/meta#574).
  * @param {number} [observed.worstSupplyWaitSec] - Longest wait for a piece.
  * @param {number} [observed.worstProductionGapSec] - Longest gap between
  *   consecutive segments beyond their own length: what a step at 1.0x costs.

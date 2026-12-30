@@ -357,7 +357,8 @@ product configuration.
 
 7. **A move up waits for the cushion; a move down does not** (roadmap item
    98). Once the piece asked for next is closed, a move UP is made only when
-   the viewer holds the cushion this file needs (`minimumBufferSeconds`), and
+   the viewer holds the cushion this file needs (`minimumBufferSeconds`: the
+   output's own piece the viewer is in and the longest wait of the source), and
    their next report asks again until they do. A move DOWN was started because
    their buffer would run dry, so it is made the moment the piece is ready.
 
@@ -431,7 +432,8 @@ viewer is decided here, per viewer, and each part of it is a measurement.
    (`viewer/buffer-trend.js`), because the buffer rises a segment at a time and
    two readings catch only the rise or the fall. The time to readiness is the
    observed preparation time of another output of this mode, else this host's
-   measured first-segment time. The levers: for the link, a lower limit of the
+   measured first-segment time or the piece the viewer is in at the output's
+   speed, whichever is longer. The levers: for the link, a lower limit of the
    same height, then a lower height; for the machine, a faster speed setting
    of the same size where its segments carry their own parameter sets, then a
    lower height. A lower

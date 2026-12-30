@@ -87,6 +87,7 @@ const intervalWithSoundFile = (from, to) => {
  * @param {object} [options]
  * @param {boolean} [options.wholeFile] - Whether the film is whole on the proxy's disk; otherwise an encoder reads a copy of it.
  * @param {number | null} [options.copySpeedX] - What the host measured of copying before any viewer came; null where it could not.
+ * @param {number[]} [options.boundaries] - Where the output's pieces begin and end, where they are not all of 10 s.
  * @param {object} [options.spec] - What of the output differs from a copied picture alone, as `outputSpec` takes it.
  * @param {{ firstByteWaitSec: number, killCostSec: number } | null} [options.startStopCost] - What the host measured of starting and
  *   stopping an encoder before any viewer came; null where it could not.
@@ -98,7 +99,8 @@ const intervalWithSoundFile = (from, to) => {
  * @returns {Promise<object>}
  */
 export async function filmOf(t, { wholeFile = true, copySpeedX = 154.22, spec = {}, startStopCost = { firstByteWaitSec: 6.89, killCostSec: 0.32 },
-  contentionPenalties = null, readsThroughCache = false, soundFile = false, packets = false } = {}) {
+  contentionPenalties = null, readsThroughCache = false, soundFile = false, packets = false,
+  boundaries = Array.from({ length: PIECES + 1 }, (_, index) => index * PIECE_SECONDS) } = {}) {
   /** Every encoder started, with what its command names. @type {{ process: object, args: string[], from: number, next: number, prefix: string, over: boolean }[]} */
   const encoders = [];
   let told = 0;
@@ -200,7 +202,7 @@ export async function filmOf(t, { wholeFile = true, copySpeedX = 154.22, spec = 
       .learn({ width: 1920, height: 1080, durationSeconds: PIECES * PIECE_SECONDS, bitrateKbps: 800 });
     session = outputOn(manager, { id: "aaaaaaaabbbbcccc", key: OUTPUT_KEY, file, audioOnly: spec.audioOnly === true, height: spec.height ?? 0,
       spec: outputSpec({ transcodeVideo: false, cutGrid: "keyframe", ...spec }),
-      timeline: new Timeline({ boundaries: Array.from({ length: PIECES + 1 }, (_, index) => index * PIECE_SECONDS), cutGrid: "keyframe" }),
+      timeline: new Timeline({ boundaries, cutGrid: "keyframe" }),
       segmentFormat, segmentCount: PIECES, lastAloneSpeed: undefined });
     store.keepInit(OUTPUT_KEY, Buffer.alloc(100, 1));
     viewer = manager.viewers.selectsFile("viewer", SOURCE_KEY, 0);
@@ -304,6 +306,12 @@ export async function filmOf(t, { wholeFile = true, copySpeedX = 154.22, spec = 
     },
     /** How many pieces of the film exist. */
     made: () => madePieces(),
+    /** Another viewer watches the same output at `seconds`. */
+    joinedAt(seconds) {
+      const other = manager.viewers.selectsFile("other", SOURCE_KEY, 0);
+      manager.viewers.of(session, "other");
+      other.moveTo(seconds, Date.now());
+    },
     /** Bytes copied of the source for an encoder's input. */
     copiedBytes: () => copied,
     /** What is not made of the first `count` pieces. */

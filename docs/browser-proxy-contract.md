@@ -535,7 +535,7 @@ The progress response may include `playbackReadiness`:
 | `operations` | Required video/audio output paths, their source/output codecs, current speed and processed position. `sourceFileIndexes` names the torrent files whose urgent source-byte demand contributes to each operation. |
 | `preparedUntilSeconds` | Continuous proxy media predicted to be available at the media's own forecast start; a later chosen subtitle does not move it. |
 | `bufferedSeconds` | Client buffer reported to the proxy. |
-| `reserveSeconds` | Maximum interruption reserve across the required video and selected audio outputs, derived from each output's measured supply waits and next segment duration. |
+| `reserveSeconds` | Maximum interruption reserve across the required video and selected audio outputs, derived from each output's measured supply waits and the length of its own piece the viewer is in. |
 | `neededSeconds` | Reserve shortfall at the current client buffer. |
 | `reason` | Machine-readable result of the forecast. `forecast-running` and `viewer-not-waiting` are the two answers that carry no forecast. A start whose stock does not fit the room has no `reason`: it is refused (the progress row above). |
 | `stored` | Present only on an answer given from the last run's result: `{ ageMs }`, how long ago that run began. `delaySeconds` is then the wait that remains of the one it stated. |

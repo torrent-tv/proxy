@@ -1194,7 +1194,7 @@ export class ViewerRequests {
     return {
       requestedHeight: this.#host.quality.standingAskFor(named, consumerId),
       requestedUrgent: this.#host.quality.standingAskIsUrgent(named, consumerId),
-      minimumBufferSeconds: this.#host.minimumBufferSecondsFor(session),
+      minimumBufferSeconds: this.#host.minimumBufferSecondsFor(session, consumerId),
       servingVerdict: this.#host.servingVerdictOf(consumerId)
     };
   }
@@ -1605,7 +1605,7 @@ export class ViewerRequests {
     // when a track has no interruption history yet, its actual next segment
     // duration is the observed floor for that track.
     const reserveSeconds = Math.max(...outputs.map((output, index) => {
-      const measured = Number(this.#host.minimumBufferSecondsFor(output));
+      const measured = Number(this.#host.minimumBufferSecondsFor(output, consumerId, positionSeconds));
       if (Number.isFinite(measured) && measured > 0) {
         return measured;
       }

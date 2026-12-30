@@ -7,13 +7,14 @@
  */
 
 import { subtractInclusive } from "../../utils/byte-ranges.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { createHash } from "node:crypto";
 import { firstWhere } from "./container/first-where.js";
 import { SubtitleFileContainer } from "./container/SubtitleFileContainer.js";
 import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
-import { strictReader, isUnavailable } from "./container/unavailable.js";
+import { isUnavailable, strictReader } from "./container/unavailable.js";
 import { sayRefusedTimestampScales } from "./SubtitleCues.js";
+import { isStated, Statement } from "../../utils/own-words.js";
 
 /** One packet of a track, as the decoded cues are kept by. */
 function packetIdentity(packet) {
@@ -80,7 +81,7 @@ export class SubtitleOrchestrator {
       const container = await this.containers.containerFor(params);
       const track = (await container.readTracks()).find(track => track.type === "subtitle" && track.declaredIndex === params.subtitleTrackIndex);
       sayRefusedTimestampScales(container);
-      if (track?.isTextBased?.() !== true) throw new Error("The selected subtitle track is not supported.");
+      if (track?.isTextBased?.() !== true) throw new Statement("The selected subtitle track is not supported.");
       const packetResult = typeof this.containers.inspect === "function"
         ? await this.containers.inspect({ ...params, onReadStart: undefined, onReadResult: undefined,
           onNeedsRanges: undefined, onTracks: undefined }, "packets")
@@ -103,7 +104,7 @@ export class SubtitleOrchestrator {
           const bytes = Buffer.concat(portions);
           readBytes += bytes.length;
           if (packet.expectedHash && createHash("sha256").update(bytes).digest("hex") !== packet.expectedHash) {
-            throw new Error("Subtitle packet bytes do not match the declared source addresses.");
+            throw new Statement("Subtitle packet bytes do not match the declared source addresses.");
           }
           const text = container.cueTextOf(bytes, track.codecId);
           const cue = { startSeconds: packet.pts,
@@ -134,9 +135,15 @@ export class SubtitleOrchestrator {
         result = { kind: "result", value: { cues: [...state.packets.values()], track }, requestId };
       }
     } catch (error) {
-      result = isUnavailable(error)
-        ? { kind: "needs-ranges", ranges: [[error.start, error.end]], requestId }
-        : { kind: "terminal", reason: "subtitle-cue-read-failed", message: error?.message ?? String(error), requestId };
+      if (isUnavailable(error)) {
+        result = { kind: "needs-ranges", ranges: [[error.start, error.end]], requestId };
+      } else {
+        const message = error?.message ?? String(error);
+        logger.warn(`subtitle cues ${escapeLogLine(params.sourceKey)}:${params.fileIndex} track ${params.subtitleTrackIndex} ` +
+          `could not be read: ${escapeLogLine(message)}`);
+        result = { kind: "terminal", reason: "subtitle-cue-read-failed", requestId,
+          ...(isStated(error) ? { message } : {}) };
+      }
     }
     await params.onReadResult?.(statement, result, revision);
     return result;
@@ -212,9 +219,15 @@ export class SubtitleOrchestrator {
             : { kind: "terminal", reason: "subtitle-document-invalid", requestId };
         }
       } catch (error) {
-        result = isUnavailable(error)
-          ? { kind: "needs-ranges", ranges: [[error.start, error.end]], requestId }
-          : { kind: "terminal", reason: "subtitle-read-failed", message: error?.message ?? String(error), requestId };
+        if (isUnavailable(error)) {
+          result = { kind: "needs-ranges", ranges: [[error.start, error.end]], requestId };
+        } else {
+          const message = error?.message ?? String(error);
+          logger.warn(`subtitle file ${escapeLogLine(params.sourceKey)}:${params.fileIndex} could not be read: ` +
+            escapeLogLine(message));
+          result = { kind: "terminal", reason: "subtitle-read-failed", requestId,
+            message: isStated(error) ? message : "Could not read the subtitle file." };
+        }
       }
       if (params.isCurrent?.() === false) return { kind: "terminal", reason: "request-obsolete", requestId };
       if (result.kind !== "needs-ranges") {

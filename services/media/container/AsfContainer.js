@@ -6,6 +6,7 @@ import { readAsfData, readAsfPacketTime, readAsfPackets, readAsfWindow, WINDOW_L
 import { BytesUnavailable, isUnavailable } from "./unavailable.js";
 import { RetainedReads } from "./RetainedReads.js";
 import { FPS_SOURCE } from "./picture-rate.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const HEADER = "3026b2758e66cf11a6d900aa0062ce6c";
 const FILE = "a1dcab8c47a9cf118ee400c00c205365";
@@ -49,11 +50,11 @@ export class AsfContainer extends Container {
     this.#declarations ??= new RetainedReads(this.packetMemory);
     if (!this.#header) {
       const bytes = await readRange(0, 29);
-      if (!AsfContainer.detect(bytes) || bytes[28] !== 1 || bytes[29] !== 2) throw new Error("ASF header is invalid.");
+      if (!AsfContainer.detect(bytes) || bytes[28] !== 1 || bytes[29] !== 2) throw new Statement("ASF header is invalid.");
       const size = Number(bytes.readBigUInt64LE(16));
       const count = bytes.readUInt32LE(24);
       if (!Number.isSafeInteger(size) || size < 30 || size > this.fileSize || count * 24 > size - 30) {
-        throw new Error("ASF header object sizes exceed the file.");
+        throw new Statement("ASF header object sizes exceed the file.");
       }
       this.#header = { size, count };
     }
@@ -61,10 +62,10 @@ export class AsfContainer extends Container {
       const head = await readRange(this.#offset, this.#offset + 23);
       const size = Number(head.readBigUInt64LE(16));
       if (!Number.isSafeInteger(size) || size < 24 || this.#offset + size > this.#header.size) {
-        throw new Error("ASF child object exceeds its header.");
+        throw new Statement("ASF child object exceeds its header.");
       }
       const guid = head.subarray(0, 16).toString("hex");
-      if (ENCRYPTION.has(guid)) throw new Error("ASF media is encrypted.");
+      if (ENCRYPTION.has(guid)) throw new Statement("ASF media is encrypted.");
       const bytes = [FILE, STREAM, EXTENSION, EXTENDED_STREAM, LANGUAGES].includes(guid)
         ? await this.#declarations.read(this.#offset + 24, this.#offset + size - 1, readRange) : null;
       this.#objects.push({ guid, bytes });
@@ -74,21 +75,21 @@ export class AsfContainer extends Container {
     for (const object of this.#objects) {
       if (object.guid !== EXTENSION) continue;
       const bytes = object.bytes;
-      if (bytes.length < 22) throw new Error("ASF header extension is truncated.");
+      if (bytes.length < 22) throw new Statement("ASF header extension is truncated.");
       const end = 22 + bytes.readUInt32LE(18);
-      if (end > bytes.length) throw new Error("ASF header extension length is invalid.");
+      if (end > bytes.length) throw new Statement("ASF header extension length is invalid.");
       for (let at = 22; at < end;) {
-        if (at + 24 > end) throw new Error("ASF extension object is truncated.");
+        if (at + 24 > end) throw new Statement("ASF extension object is truncated.");
         const size = Number(bytes.readBigUInt64LE(at + 16));
-        if (!Number.isSafeInteger(size) || size < 24 || at + size > end) throw new Error("ASF extension object size is invalid.");
+        if (!Number.isSafeInteger(size) || size < 24 || at + size > end) throw new Statement("ASF extension object size is invalid.");
         const guid = bytes.subarray(at, at + 16).toString("hex");
-        if (ENCRYPTION.has(guid)) throw new Error("ASF media is encrypted.");
+        if (ENCRYPTION.has(guid)) throw new Statement("ASF media is encrypted.");
         objects.push({ guid, bytes: bytes.subarray(at + 24, at + size) });
         at += size;
       }
     }
     const properties = objects.find(object => object.guid === FILE)?.bytes;
-    if (!properties || properties.length < 80) throw new Error("ASF file properties are absent or truncated.");
+    if (!properties || properties.length < 80) throw new Statement("ASF file properties are absent or truncated.");
     const duration = Number(properties.readBigUInt64LE(40)) / 1e7;
     const preroll = Number(properties.readBigUInt64LE(56)) / 1000;
     const streaming = (properties.readUInt32LE(64) & 1) !== 0;
@@ -97,20 +98,20 @@ export class AsfContainer extends Container {
     for (const object of objects) {
       if (object.guid !== STREAM) continue;
       const bytes = object.bytes;
-      if (bytes.length < 54) throw new Error("ASF stream properties are truncated.");
+      if (bytes.length < 54) throw new Statement("ASF stream properties are truncated.");
       const type = bytes.subarray(0, 16).toString("hex");
       const flags = bytes.readUInt16LE(48);
-      if (flags & 0x8000) throw new Error("ASF stream is encrypted.");
+      if (flags & 0x8000) throw new Statement("ASF stream is encrypted.");
       const number = flags & 0x7f;
-      if (!number || tracks.some(track => track.trackNumber === number)) throw new Error("ASF stream number is invalid.");
+      if (!number || tracks.some(track => track.trackNumber === number)) throw new Statement("ASF stream number is invalid.");
       const length = bytes.readUInt32LE(40);
-      if (54 + length > bytes.length) throw new Error("ASF codec declaration is truncated.");
+      if (54 + length > bytes.length) throw new Statement("ASF codec declaration is truncated.");
       const data = bytes.subarray(54, 54 + length);
       const base = { trackNumber: number, isEnabled: true, isDefault: false, declaresDefault: false };
       if (type === VIDEO) {
-        if (data.length < 51) throw new Error("ASF video format is truncated.");
+        if (data.length < 51) throw new Statement("ASF video format is truncated.");
         const bitmapSize = data.readUInt32LE(11);
-        if (bitmapSize < 40 || 11 + bitmapSize > data.length) throw new Error("ASF bitmap format size is invalid.");
+        if (bitmapSize < 40 || 11 + bitmapSize > data.length) throw new Statement("ASF bitmap format size is invalid.");
         const codecId = data.toString("latin1", 27, 31);
         const track = new VideoTrack({ ...base, declaredIndex: counts.video++, codecId,
           width: Math.abs(data.readInt32LE(15)), height: Math.abs(data.readInt32LE(19)),
@@ -119,10 +120,10 @@ export class AsfContainer extends Container {
         track.matroskaCodecPrivateB64 = data.subarray(11).toString("base64");
         tracks.push(track);
       } else if (type === AUDIO) {
-        if (data.length < 16) throw new Error("ASF audio format is truncated.");
+        if (data.length < 16) throw new Statement("ASF audio format is truncated.");
         const tag = data.readUInt16LE(0);
         const extraLength = data.length >= 18 ? data.readUInt16LE(16) : 0;
-        if (extraLength + 18 > data.length && extraLength > 0) throw new Error("ASF audio codec settings are truncated.");
+        if (extraLength + 18 > data.length && extraLength > 0) throw new Statement("ASF audio codec settings are truncated.");
         const track = new AudioTrack({ ...base, declaredIndex: counts.audio++, codecId: AUDIO_CODECS.get(tag) ?? `wave:${tag}`,
           channels: data.readUInt16LE(2), samplingFrequency: data.readUInt32LE(4),
           codecPrivateB64: data.subarray(18, 18 + extraLength).toString("base64") });
@@ -135,23 +136,23 @@ export class AsfContainer extends Container {
     const languages = [];
     for (const object of objects.filter(object => object.guid === LANGUAGES)) {
       const bytes = object.bytes;
-      if (bytes.length < 2) throw new Error("ASF language list is truncated.");
+      if (bytes.length < 2) throw new Statement("ASF language list is truncated.");
       let at = 2;
       for (let index = 0; index < bytes.readUInt16LE(0); index++) {
-        if (at >= bytes.length) throw new Error("ASF language entry is truncated.");
+        if (at >= bytes.length) throw new Statement("ASF language entry is truncated.");
         const length = bytes[at++];
-        if (length % 2 || at + length > bytes.length) throw new Error("ASF language entry length is invalid.");
+        if (length % 2 || at + length > bytes.length) throw new Statement("ASF language entry length is invalid.");
         languages.push(stripTrailingNuls(bytes.toString("utf16le", at, at + length)));
         at += length;
       }
     }
     for (const object of objects.filter(object => object.guid === EXTENDED_STREAM)) {
       const bytes = object.bytes;
-      if (bytes.length < 64) throw new Error("ASF extended stream properties are truncated.");
+      if (bytes.length < 64) throw new Statement("ASF extended stream properties are truncated.");
       const track = tracks.find(track => track.trackNumber === bytes.readUInt16LE(48));
-      if (!track) throw new Error("ASF extended properties name an undeclared stream.");
+      if (!track) throw new Statement("ASF extended properties name an undeclared stream.");
       const durationTicks = Number(bytes.readBigUInt64LE(52));
-      if (!Number.isSafeInteger(durationTicks)) throw new Error("ASF average frame duration exceeds its integer range.");
+      if (!Number.isSafeInteger(durationTicks)) throw new Statement("ASF average frame duration exceeds its integer range.");
       if (durationTicks > 0) {
         track.averageFrameDurationSeconds = durationTicks / 1e7;
         if (track.type === "video") {
@@ -168,17 +169,17 @@ export class AsfContainer extends Container {
       }
       let at = 64;
       for (let index = 0; index < bytes.readUInt16LE(60); index++) {
-        if (at + 4 > bytes.length) throw new Error("ASF stream name is truncated.");
+        if (at + 4 > bytes.length) throw new Statement("ASF stream name is truncated.");
         const length = bytes.readUInt16LE(at + 2);
-        if (length % 2 || at + 4 + length > bytes.length) throw new Error("ASF stream name length is invalid.");
+        if (length % 2 || at + 4 + length > bytes.length) throw new Statement("ASF stream name length is invalid.");
         if (!track.name) track.name = stripTrailingNuls(bytes.toString("utf16le", at + 4, at + 4 + length));
         at += 4 + length;
       }
       const extensions = [];
       for (let index = 0; index < bytes.readUInt16LE(62); index++) {
-        if (at + 22 > bytes.length) throw new Error("ASF payload extension declaration is truncated.");
+        if (at + 22 > bytes.length) throw new Statement("ASF payload extension declaration is truncated.");
         const length = bytes.readUInt32LE(at + 18);
-        if (at + 22 + length > bytes.length) throw new Error("ASF payload extension information exceeds its object.");
+        if (at + 22 + length > bytes.length) throw new Statement("ASF payload extension information exceeds its object.");
         extensions.push({ id: bytes.subarray(at, at + 16).toString("hex"), size: bytes.readUInt16LE(at + 16) });
         at += 22 + length;
       }

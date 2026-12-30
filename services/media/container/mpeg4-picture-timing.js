@@ -1,5 +1,6 @@
 import { Bits } from "./bitstream.js";
 import { RetainedBytes } from "./RetainedBytes.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const VOL_LABEL = "MPEG-4 Visual SPS";
 
@@ -52,22 +53,22 @@ export class Mpeg4PictureTiming {
         const hours = bits.uint(5), minutes = bits.uint(6);
         marker(bits);
         const seconds = bits.uint(6);
-        if (hours > 23 || minutes > 59 || seconds > 59) throw new Error("MPEG-4 group clock is invalid.");
+        if (hours > 23 || minutes > 59 || seconds > 59) throw new Statement("MPEG-4 group clock is invalid.");
         state.seconds = hours * 3600 + minutes * 60 + seconds;
       }
       if (code !== 0xb6) continue;
       if (picture) {
         if (state.packed) break;
-        throw new Error("Multiple MPEG-4 pictures require a packed-stream declaration.");
+        throw new Statement("Multiple MPEG-4 pictures require a packed-stream declaration.");
       }
-      if (!(state.resolution > 0)) throw new Error("MPEG-4 picture precedes its VOL clock declaration.");
+      if (!(state.resolution > 0)) throw new Statement("MPEG-4 picture precedes its VOL clock declaration.");
       const bits = new Bits(bytes.subarray(at + 4), "MPEG-4 Visual SPS");
       const type = bits.uint(2);
       let seconds = 0;
       while (bits.uint(1)) seconds++;
       marker(bits);
       const increment = bits.uint(Math.max(1, Math.ceil(Math.log2(state.resolution))));
-      if (increment >= state.resolution) throw new Error("MPEG-4 picture clock exceeds its resolution.");
+      if (increment >= state.resolution) throw new Statement("MPEG-4 picture clock exceeds its resolution.");
       marker(bits);
       const coded = bits.uint(1) === 1;
       if (type !== 2) {
@@ -81,7 +82,7 @@ export class Mpeg4PictureTiming {
       if (type !== 2) state.reference = pts;
       picture = { pts, keyframe: type === 0, coded, coveredThrough };
     }
-    if (!picture) throw new Error("MPEG-4 packet has no complete VOP header.");
+    if (!picture) throw new Statement("MPEG-4 packet has no complete VOP header.");
     return { ...picture, packed: state.packed === true, state, commit: () => { this.#state = state; } };
   }
 }
@@ -115,11 +116,11 @@ function resolutionFrom(bits) {
       bits.uint(15); marker(bits);
     }
   }
-  if (bits.uint(2) !== 0) throw new Error("MPEG-4 nonrectangular pictures require shape-specific timing.");
+  if (bits.uint(2) !== 0) throw new Statement("MPEG-4 nonrectangular pictures require shape-specific timing.");
   marker(bits);
   const resolution = bits.uint(16);
   marker(bits);
-  if (!resolution) throw new Error("MPEG-4 VOL clock resolution is zero.");
+  if (!resolution) throw new Statement("MPEG-4 VOL clock resolution is zero.");
   return resolution;
 }
 
@@ -148,4 +149,4 @@ export function mpeg4VolRate(bytes) {
   return null;
 }
 
-function marker(bits) { if (bits.uint(1) !== 1) throw new Error("MPEG-4 picture marker bit is invalid."); }
+function marker(bits) { if (bits.uint(1) !== 1) throw new Statement("MPEG-4 picture marker bit is invalid."); }

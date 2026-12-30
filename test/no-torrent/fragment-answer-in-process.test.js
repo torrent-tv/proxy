@@ -36,6 +36,7 @@ import { eventOf, typeOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 import { settle } from "./helpers/wait.js";
+import { answersProblems } from "./helpers/problem-answers.js";
 
 /** A backstop only: a check that never gets its event fails here instead of holding the run. */
 const BOUND = 10_000;
@@ -147,6 +148,7 @@ async function webServer(t, routes) {
   new SourceWaitTrace({ emit: () => {} }).install(app);
   await app.register(fastifyHelmet, { crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(fastifyCors, { origin: true });
+  await answersProblems(app);
   installForwardedResponseLog(app, { logger: recordingLogger(() => {}) });
   installDirectBodyRoom(app, { bodyRoom: roomFor() });
   routes(app);
@@ -1196,5 +1198,5 @@ sameAnswer({ timeout: BOUND }, [
   { what: "a 302 with a location", status: 302, hasBody: true,
     route: (_request, reply) => reply.code(302).header("location", "/transcode/s/other.mp4").send() },
   { what: "a 416 with a body", status: 416, hasBody: true,
-    route: (_request, reply) => reply.code(416).header("content-range", "bytes */10").send("out of range") }
+    route: (_request, reply) => reply.code(416).header("content-range", "bytes */10").type("application/problem+json").send("out of range") }
 ]);

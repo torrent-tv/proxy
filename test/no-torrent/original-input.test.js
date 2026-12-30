@@ -4,6 +4,7 @@ import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 const sources = [{ sourceKey: "source", fileIndex: 3, timeShiftSeconds: 0, input: {
   original: true, demuxer: "matroska", fileLength: 20, ranges: [[0, 3], [10, 13]], selections: [{ track: { type: "audio" }, index: 1 }]
@@ -38,8 +39,8 @@ test("missing input and an incomplete available-only answer return their reserva
 });
 
 function reply() {
-  return { status: 200, headers: {}, code(status) { this.status = status; return this; },
-    header(name, value) { this.headers[name] = value; return this; }, send(body) { this.body = body; return this; } };
+  return checkedReply({ status: 200, headers: {}, code(status) { this.status = status; return this; },
+    header(name, value) { this.headers[name] = value; return this; }, send(body) { this.body = body; return this; } });
 }
 
 test("the local HTTP reader refuses missing bytes and remote callers", async () => {

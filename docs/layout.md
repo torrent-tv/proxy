@@ -279,7 +279,8 @@ gets no forecast: one that finds its viewer's run computing, and one of a viewer
 `no-capacity` the route sends when the forecast finds the start stock larger than the room), `forwarded-response-log.js` (the
 `[forecast-http]` and `[http-response]` hooks), `direct-body-room.js` (the hook that asks `transport/body-room.js`, handed
 to it, for the body of a request the data channel did not forward: before it is read, while it arrives and when it is
-whole), `torrent-pool-ports.js`, and
+whole), `http-responses.js` (the one place that answers an error, as a problem of `contract/problem.js`: the routes,
+Fastify's error and not-found handlers and its `frameworkErrors`), `torrent-pool-ports.js`, and
 `controllers/` (`PlaybackController`, `SubtitleController`). Long-lived facts belong to their owners: the init served
 for an output to `SegmentStore`, bytes read for an output to `EncodeRuns`, the
 cold-start measurement to `ColdStarts`. These modules import no component's
@@ -334,8 +335,8 @@ with another version of them.
   ([`component-architecture.md`](component-architecture.md)).
 - `store/source-registry.js` — registered sources; `utils/` — logger, units,
   shared helpers. `utils/byte-ranges.js` (the union of inclusive byte ranges and the lookup among them, no
-  imports of its own) is the one `utils/` file that `torrent/demand/`,
-  `media/container/` and `media/tracks/` may import (`biome.json`).
+  imports of its own) is the one `utils/` file that `torrent/demand/`
+  may import, and one of two for `media/container/` and `media/tracks/`, beside `utils/own-words.js` (`biome.json`).
   `utils/stated-pieces.js` — whether a torrent's lengths and piece hashes agree,
   asked of `.torrent` bytes (`utils/torrent-source-key.js`) and of a magnet's
   metadata (`WebTorrentTailRepeatAdapter`).
@@ -359,6 +360,10 @@ with another version of them.
   `torrent/worker/description-room.js`).
   `utils/logged-value.js` — a value from outside cut to a bounded length for a log line
   (`encode/HostCalibrationStore.js`, `torrent/torrent-pool.js`).
+  `utils/log-line.js` — a text from outside as one physical line of the log, with its control characters as escapes;
+  no imports, so `encode/` and `viewer/` take it without the logger.
+  `utils/own-words.js` — the mark of the proxy's own words: an error's message reaches an answer or a store of the page
+  only when the error was marked where it was made; no imports.
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

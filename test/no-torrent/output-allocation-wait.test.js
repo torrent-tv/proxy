@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { handleApiTranscodeSessionsPost } from "../../routes/api/transcode-sessions/post.js";
+import { assertProblem, checkedReply } from "./helpers/problem-answers.js";
 
 function preparation() {
   const reads = new MediaReadRequests({ read: async () => {} });
@@ -53,12 +54,12 @@ test("a forgotten source settles an open allocation instead of leaving its respo
   const state = preparation();
   let status;
   state.reply.code = value => { status = value; return state.reply; };
+  checkedReply(state.reply);
   const waiting = handleApiTranscodeSessionsPost(state.req, state.reply, state.deps);
   await new Promise(resolve => setImmediate(resolve));
   state.reads.forget("source");
   await waiting;
   assert.equal(status, 410);
-  assert.equal(state.sent.terminal, true);
-  assert.equal(state.sent.retryable, false);
+  assertProblem(state.sent, 410, { canRetry: false });
   assert.equal(state.reply.raw.listenerCount("close"), 0);
 });

@@ -1,3 +1,5 @@
+import { replyProblem } from "../../../../services/server/http-responses.js";
+
 /**
  * Accept the player's report that a delivered fragment sits far from the edge
  * of what it has buffered.
@@ -43,7 +45,7 @@ export async function handleApiTranscodeSessionFragmentFarPost(req, reply, { ser
     !Number.isFinite(bufferEndSec) ||
     !Number.isFinite(currentTimeSec)
   ) {
-    return reply.code(400).send({ error: "sn (integer >=0), fragStartSec, bufferEndSec and currentTimeSec are required." });
+    return replyProblem(reply, 400, { detail: "sn (integer >=0), fragStartSec, bufferEndSec and currentTimeSec are required." });
   }
 
   const recorded = serving.recordFragmentFar(sessionId, {
@@ -54,7 +56,7 @@ export async function handleApiTranscodeSessionFragmentFarPost(req, reply, { ser
     currentTimeSec
   });
   if (!recorded) {
-    return reply.code(404).send({ error: "Transcode session was not found." });
+    return replyProblem(reply, 404, { detail: "Transcode session was not found." });
   }
   return reply.code(204).send();
 }

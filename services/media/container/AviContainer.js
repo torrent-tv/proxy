@@ -25,6 +25,7 @@ import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
 import { ac3Frame } from "./ac3-frame.js";
 import { RetainedReads } from "./RetainedReads.js";
 import { OutsideReadableEdges, edgeReader, emptyWorkTags, text, textList, yearOf } from "./work-tags.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** FFmpeg's input buffer, filled ahead of what its demuxer parses (`IO_BUFFER_SIZE`, libavformat/aviobuf.c n8.1). */
 const FFMPEG_INPUT_BUFFER_BYTES = 32768;
@@ -56,16 +57,16 @@ export class AviContainer extends Container {
     if (this.#headers) return this.#headers;
     this.#declarations ??= new RetainedReads(this.packetMemory);
     const head = await this.readRange(0, Math.min(11, this.fileSize - 1));
-    if (!isAvi(head)) throw new Error("AVI RIFF header is absent.");
+    if (!isAvi(head)) throw new Statement("AVI RIFF header is absent.");
     const end = 8 + head.readUInt32LE(4);
-    if (end > this.fileSize || end < 12) throw new Error("AVI RIFF size is invalid.");
+    if (end > this.fileSize || end < 12) throw new Statement("AVI RIFF size is invalid.");
     const lists = await riffChunks(this.readRange, 12, end, "hdrl");
     const hdrl = lists.find(chunk => chunk.id === "LIST" && chunk.type === "hdrl");
-    if (!hdrl) throw new Error("AVI stream header list is absent.");
+    if (!hdrl) throw new Statement("AVI stream header list is absent.");
     const chunks = await riffChunks(this.readRange, hdrl.start + 4, hdrl.end);
     const main = chunks.find(chunk => chunk.id === "avih");
     const avih = main ? await this.#declarations.read(main.start, main.end - 1, this.readRange) : null;
-    if (avih && avih.length < 20) throw new Error("AVI main header is truncated.");
+    if (avih && avih.length < 20) throw new Statement("AVI main header is truncated.");
     const streams = [];
     for (const list of chunks.filter(chunk => chunk.id === "LIST" && chunk.type === "strl")) {
       const children = await riffChunks(this.readRange, list.start + 4, list.end);
@@ -78,7 +79,7 @@ export class AviContainer extends Container {
           ? await this.#declarations.read(chunk.start, chunk.end - 1, this.readRange) : Buffer.alloc(0);
         if (["strh", "strf", "strd"].includes(chunk.id) && chunk.end > chunk.start) fields.codecRanges.push([chunk.start, chunk.end - 1]);
       }
-      if (!fields.strh || fields.strh.length < 48 || !fields.strf) throw new Error("AVI stream declaration is incomplete.");
+      if (!fields.strh || fields.strh.length < 48 || !fields.strf) throw new Statement("AVI stream declaration is incomplete.");
       streams.push(fields);
     }
     this.#headers = { avih, streams };
@@ -105,7 +106,7 @@ export class AviContainer extends Container {
     if (this.#workTags) return this.#workTags;
     const tags = emptyWorkTags();
     const head = await this.readRange(0, Math.min(11, this.fileSize - 1));
-    if (!isAvi(head)) throw new Error("AVI RIFF header is absent.");
+    if (!isAvi(head)) throw new Statement("AVI RIFF header is absent.");
     const end = Math.min(this.fileSize, 8 + head.readUInt32LE(4));
     const read = edgeReader(this.readRange, mayFetch, isUnavailable);
     try {
@@ -143,7 +144,7 @@ export class AviContainer extends Container {
     const end = 8 + header.readUInt32LE(4);
     const before = await riffChunks(this.readRange, 12, end, "movi");
     const movi = before.find(chunk => chunk.id === "LIST" && chunk.type === "movi");
-    if (!movi) throw new Error("AVI media list is absent.");
+    if (!movi) throw new Statement("AVI media list is absent.");
     this.#layout = { movi, end, before };
     return this.#layout;
   }
@@ -314,7 +315,7 @@ export class AviContainer extends Container {
         codecPrivateB64: (strd ?? Buffer.alloc(0)).toString("base64") };
       let track;
       if (type === "video") {
-        if (strf.length < 40 || strf.readUInt32LE(0) < 40) throw new Error("AVI bitmap format is truncated.");
+        if (strf.length < 40 || strf.readUInt32LE(0) < 40) throw new Statement("AVI bitmap format is truncated.");
         track = new VideoTrack({ ...params, codecId: strf.toString("ascii", 16, 20),
           width: Math.abs(strf.readInt32LE(4)), height: Math.abs(strf.readInt32LE(8)),
           bitDepth: strf.readUInt16LE(14), fps: scale > 0 && rate > 0 ? rate / scale : null,
@@ -329,7 +330,7 @@ export class AviContainer extends Container {
           delete track.matroskaCodecPrivateB64;
         }
       } else if (type === "audio") {
-        if (strf.length < 16) throw new Error("AVI wave format is truncated.");
+        if (strf.length < 16) throw new Statement("AVI wave format is truncated.");
         const tag = strf.readUInt16LE(0);
         // WAVEFORMATEX states the average bytes per second the stream carries
         // (`nAvgBytesPerSec`); zero states nothing. Without it a soundtrack the
@@ -481,11 +482,11 @@ export class AviContainer extends Container {
     const index = new PacketIndex({ packetMemory: this.packetMemory, deferMemory: true });
     const clocks = new Map();
     for (const track of tracks.filter(track => ["video", "audio"].includes(track.type))) {
-      if (!(track.timeBase > 0)) throw new Error("AVI stream time base is invalid.");
+      if (!(track.timeBase > 0)) throw new Statement("AVI stream time base is invalid.");
       if (track.type === "video" && !["h264", "hevc"].includes(track.codecId) && !MPEG4_FOURCCS.has(track.codecId.toUpperCase()) && !INTRA_PICTURE_CODECS.has(track.codecId.toUpperCase())) {
-        throw new Error("AVI video without an index requires elementary picture timing.");
+        throw new Statement("AVI video without an index requires elementary picture timing.");
       }
-      if (track.type === "audio" && !(track.sampleSize > 0) && !MPEG_AUDIO_CODECS.has(track.codecId)) throw new Error("AVI variable-size audio requires elementary frame timing.");
+      if (track.type === "audio" && !(track.sampleSize > 0) && !MPEG_AUDIO_CODECS.has(track.codecId)) throw new Statement("AVI variable-size audio requires elementary frame timing.");
       index.declareTrack(track.trackNumber, { type: track.type, codecId: track.codecId, codecRanges: streams[track.trackNumber].codecRanges });
       clocks.set(track.trackNumber, track.startTimeSeconds);
     }
@@ -497,7 +498,7 @@ export class AviContainer extends Container {
   /** Parse only the indexed AC-3 blocks needed for one audio interval. */
   async #indexedAc3PacketsOf(index, track, interval) {
     const stream = index.packets[track.trackNumber];
-    if (!stream?.count) throw new Error("Indexed AVI AC-3 track has no packets.");
+    if (!stream?.count) throw new Statement("Indexed AVI AC-3 track has no packets.");
     const read = new Map();
     const bytesAt = async at => {
       if (read.has(at)) return read.get(at);
@@ -542,7 +543,7 @@ export class AviContainer extends Container {
       }
       if (first >= 0) break;
     }
-    if (first < 0) throw new Error("Indexed AVI AC-3 has no complete frame chain near the requested interval.");
+    if (first < 0) throw new Statement("Indexed AVI AC-3 has no complete frame chain near the requested interval.");
 
     const elementary = new MpegElementaryIndex([track], { packetMemory: this.packetMemory });
     try {
@@ -637,15 +638,15 @@ export class AviContainer extends Container {
         if (ready()) return state.index;
         const parent = state.stack.at(-1);
         if (state.at === parent.end) { state.at = parent.next; state.stack.pop(); continue; }
-        if (state.at + 8 > parent.end) throw new Error("AVI media chunk header is truncated.");
+        if (state.at + 8 > parent.end) throw new Statement("AVI media chunk header is truncated.");
         const head = await this.readRange(state.at, state.at + 7);
         const id = head.toString("ascii", 0, 4), length = head.readUInt32LE(4);
         const start = state.at + 8, end = start + length, next = end + (length & 1);
-        if (end > parent.end || next > parent.end) throw new Error("AVI media chunk exceeds its containing list.");
+        if (end > parent.end || next > parent.end) throw new Statement("AVI media chunk exceeds its containing list.");
         if (id === "LIST" || id === "RIFF") {
-          if (length < 4) throw new Error("AVI media list has no type.");
+          if (length < 4) throw new Statement("AVI media list has no type.");
           const type = (await this.readRange(start, start + 3)).toString("ascii");
-          if (id === "RIFF" && type !== "AVI " && type !== "AVIX") throw new Error("AVI continuation form type is invalid.");
+          if (id === "RIFF" && type !== "AVI " && type !== "AVIX") throw new Statement("AVI continuation form type is invalid.");
           if (id === "LIST" && type !== "rec " && type !== "movi") { state.at = next; continue; }
           state.stack.push({ end, next });
           state.at = start + 4;
@@ -654,8 +655,8 @@ export class AviContainer extends Container {
         if (/^[0-9]{2}(db|dc|wb)$/.test(id)) {
           const trackId = Number(id.slice(0, 2));
           const track = state.tracks.find(track => track.trackNumber === trackId);
-          if (!track || !state.clocks.has(trackId)) throw new Error("AVI packet refers to an undeclared stream.");
-          if (track.sampleSize > 0 && length % track.sampleSize) throw new Error("AVI packet contains an incomplete fixed-size sample.");
+          if (!track || !state.clocks.has(trackId)) throw new Statement("AVI packet refers to an undeclared stream.");
+          if (track.sampleSize > 0 && length % track.sampleSize) throw new Statement("AVI packet contains an incomplete fixed-size sample.");
           const duration = track.timeBase * (track.sampleSize > 0 ? length / track.sampleSize : 1);
           const pts = state.clocks.get(trackId);
           if (length) await this.#appendPacket(state.index, state.timings, track, { pts, duration, keyframe: true, ranges: [[start, end - 1]] });
@@ -718,16 +719,16 @@ export class AviContainer extends Container {
 async function riffChunks(read, start, end, stopAfterListType = null) {
   const chunks = [];
   for (let at = start; at < end;) {
-    if (at + 8 > end) throw new Error("AVI chunk header is truncated.");
+    if (at + 8 > end) throw new Statement("AVI chunk header is truncated.");
     const head = await read(at, at + 7);
     const id = head.toString("ascii", 0, 4);
     const size = head.readUInt32LE(4);
     const dataStart = at + 8;
     const dataEnd = dataStart + size;
-    if (dataEnd > end) throw new Error("AVI chunk exceeds its containing list.");
+    if (dataEnd > end) throw new Statement("AVI chunk exceeds its containing list.");
     let type = null;
     if (id === "LIST") {
-      if (size < 4) throw new Error("AVI list type is absent.");
+      if (size < 4) throw new Statement("AVI list type is absent.");
       type = (await read(dataStart, dataStart + 3)).toString("ascii");
     }
     chunks.push({ id, type, start: dataStart, end: dataEnd });

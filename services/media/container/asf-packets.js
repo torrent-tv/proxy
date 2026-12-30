@@ -3,6 +3,7 @@ import { PacketRecords } from "./PacketRecords.js";
 import { followingPacketTime } from "./following-packet-time.js";
 import { isMp3Codec } from "./mp3-packet-dependencies.js";
 import { BytesUnavailable, isUnavailable } from "./unavailable.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const DATA = "3626b2758e66cf11a6d900aa0062ce6c";
 
@@ -10,11 +11,11 @@ const DATA = "3626b2758e66cf11a6d900aa0062ce6c";
 export async function readAsfData({ readRange, fileSize, info }) {
   const at = info.dataOffset;
   const data = await readRange(at, at + 49);
-  if (data.subarray(0, 16).toString("hex") !== DATA) throw new Error("ASF Data Object is absent.");
+  if (data.subarray(0, 16).toString("hex") !== DATA) throw new Statement("ASF Data Object is absent.");
   const size = Number(data.readBigUInt64LE(16));
   const count = Number(data.readBigUInt64LE(40));
   if (!Number.isSafeInteger(size) || size < 50 || at + size > fileSize || !Number.isSafeInteger(count)) {
-    throw new Error("ASF Data Object exceeds the file.");
+    throw new Statement("ASF Data Object exceeds the file.");
   }
   return { start: at + 50, end: at + size, count };
 }
@@ -56,7 +57,7 @@ export async function readAsfPackets({ readRange, fileSize, tracks, info, firstP
       throw error;
     }
   }
-  if ((count && packets !== count) || assembling.size) throw new Error("ASF Data Object ends with incomplete packets or media objects.");
+  if ((count && packets !== count) || assembling.size) throw new Statement("ASF Data Object ends with incomplete packets or media objects.");
   if (firstPicture) return { startTimeSeconds: null };
   const index = new PacketIndex();
   for (const track of tracks) {
@@ -240,7 +241,7 @@ function setDurations(stream, count, track, endSeconds, packetMemory) {
     const stated = stream.durationAt(position), pts = stream.ptsAt(position);
     const filled = Number.isNaN(stated) && (track.defaultDurationSeconds === undefined || track.defaultDurationSeconds === null);
     const duration = !Number.isNaN(stated) ? stated : track.defaultDurationSeconds ?? following(pts) - pts;
-    if (!(duration > 0)) throw new Error("ASF frame duration cannot be determined.");
+    if (!(duration > 0)) throw new Statement("ASF frame duration cannot be determined.");
     if (duration !== stated) stream.setDuration(position, duration);
     if (filled && !(pts < following.latest)) endFromContainer = true;
   } } finally { following?.dispose(); }
@@ -250,7 +251,7 @@ function setDurations(stream, count, track, endSeconds, packetMemory) {
 async function readPacketHeader(fields, packetLength) {
   let flags = await fields.uint(1);
   if (flags & 0x80) {
-    if (flags & 0x60) throw new Error("ASF error-correction length type is unsupported.");
+    if (flags & 0x60) throw new Statement("ASF error-correction length type is unsupported.");
     fields.skip(flags & 15);
     flags = await fields.uint(1);
   }
@@ -275,16 +276,16 @@ async function readPacketHeader(fields, packetLength) {
 async function readPacket({ readRange, at, end, info, declared, frames, assembling, started = null }) {
   const fields = new Fields(readRange, at, end);
   const { flags, properties, length, padding, timestamp } = await readPacketHeader(fields, info.packetLength);
-  if (!length || length > end - at || padding >= length) throw new Error("ASF packet length or padding is invalid.");
+  if (!length || length > end - at || padding >= length) throw new Statement("ASF packet length or padding is invalid.");
   const limit = at + length - padding;
   fields.limit = limit;
   const payloadFlags = flags & 1 ? await fields.uint(1) : 0x81;
   const payloadCount = flags & 1 ? payloadFlags & 63 : 1;
-  if (!payloadCount) throw new Error("ASF packet has no payloads.");
+  if (!payloadCount) throw new Statement("ASF packet has no payloads.");
   for (let payload = 0; payload < payloadCount; payload++) {
     const stream = await fields.uint(1);
     const id = stream & 127, keyframe = (stream & 128) !== 0;
-    if (!declared.has(id)) throw new Error("ASF payload names an undeclared stream.");
+    if (!declared.has(id)) throw new Statement("ASF payload names an undeclared stream.");
     const number = await fields.sized(properties >> 4, 0);
     const offset = await fields.sized(properties >> 2, 0);
     const replicaLength = await fields.sized(properties, 0);
@@ -296,15 +297,15 @@ async function readPacket({ readRange, at, end, info, declared, frames, assembli
     } else if (replicaLength === 1) {
       time = offset;
       delta = await fields.uint(1);
-    } else if (replicaLength !== 0) throw new Error("ASF replicated payload data is invalid.");
+    } else if (replicaLength !== 0) throw new Statement("ASF replicated payload data is invalid.");
     const payloadSize = flags & 1 ? await fields.sized(payloadFlags >> 6, 0) : limit - fields.at;
-    if (!payloadSize || payloadSize > limit - fields.at) throw new Error("ASF payload exceeds its packet.");
+    if (!payloadSize || payloadSize > limit - fields.at) throw new Statement("ASF payload exceeds its packet.");
     const payloadEnd = fields.at + payloadSize;
     if (delta !== null) {
       started?.add(id);
       while (fields.at < payloadEnd) {
         const frameSize = await fields.uint(1);
-        if (!frameSize || frameSize > payloadEnd - fields.at) throw new Error("ASF compressed frame exceeds its payload.");
+        if (!frameSize || frameSize > payloadEnd - fields.at) throw new Statement("ASF compressed frame exceeds its payload.");
         frames.get(id).push({ pts: time / 1000 - info.prerollSeconds, ...(delta > 0 ? { duration: delta / 1000 } : {}),
           ...(isMp3Codec(declared.get(id)?.codecId) ? { decodeFromIndex: frames.get(id).length, decodeDependencyUnknown: true } : {}),
           keyframe, ranges: [[fields.at, fields.at + frameSize - 1]] });
@@ -318,15 +319,15 @@ async function readPacket({ readRange, at, end, info, declared, frames, assembli
         continue;
       }
       if (offset === 0) {
-        if (object) throw new Error("ASF media object ended before all fragments arrived.");
-        if (!(objectSize > 0)) throw new Error("ASF media object size is absent.");
+        if (object) throw new Statement("ASF media object ended before all fragments arrived.");
+        if (!(objectSize > 0)) throw new Statement("ASF media object size is absent.");
         object = { number, size: objectSize, received: 0, pts: time / 1000 - info.prerollSeconds, keyframe, ranges: [] };
         assembling.set(id, object);
         started?.add(id);
       }
       if (!object || object.number !== number || object.received !== offset ||
         (objectSize !== null && object.size !== objectSize) || offset + payloadSize > object.size) {
-        throw new Error("ASF media object fragments are incomplete or inconsistent.");
+        throw new Statement("ASF media object fragments are incomplete or inconsistent.");
       }
       object.ranges.push([fields.at, payloadEnd - 1]);
       object.received += payloadSize;
@@ -338,14 +339,14 @@ async function readPacket({ readRange, at, end, info, declared, frames, assembli
       }
     }
   }
-  if (fields.at !== limit) throw new Error("ASF payload count differs from its packet size.");
+  if (fields.at !== limit) throw new Statement("ASF payload count differs from its packet size.");
   return { next: at + Math.max(length, info.minimumPacketLength ?? length), sent: timestamp / 1000 - info.prerollSeconds };
 }
 
 class Fields {
   constructor(read, at, limit) { this.read = read; this.at = at; this.limit = limit; }
   skip(count) {
-    if (!Number.isSafeInteger(count) || count < 0 || count > this.limit - this.at) throw new Error("ASF packet field exceeds its bounds.");
+    if (!Number.isSafeInteger(count) || count < 0 || count > this.limit - this.at) throw new Statement("ASF packet field exceeds its bounds.");
     this.at += count;
   }
   async uint(width) {

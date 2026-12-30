@@ -1,39 +1,40 @@
 import { Bits, rbsp } from "./bitstream.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** H.264 SPS facts required to bound decode reordering and describe frames. */
 export function h264Configuration(avcc) {
-  if (!Buffer.isBuffer(avcc) || avcc.length < 7 || avcc[0] !== 1) throw new Error("AVC decoder configuration is invalid.");
-  if ((avcc[4] & 3) === 2) throw new Error("AVC NAL length size is reserved.");
+  if (!Buffer.isBuffer(avcc) || avcc.length < 7 || avcc[0] !== 1) throw new Statement("AVC decoder configuration is invalid.");
+  if ((avcc[4] & 3) === 2) throw new Statement("AVC NAL length size is reserved.");
   const count = avcc[5] & 31;
-  if (!count) throw new Error("AVC configuration declares no SPS.");
+  if (!count) throw new Statement("AVC configuration declares no SPS.");
   let at = 6;
   const sequences = [];
   for (let index = 0; index < count; index++) {
-    if (at + 2 > avcc.length) throw new Error("AVC SPS length is truncated.");
+    if (at + 2 > avcc.length) throw new Statement("AVC SPS length is truncated.");
     const size = avcc.readUInt16BE(at); at += 2;
-    if (!size || at + size > avcc.length) throw new Error("AVC SPS exceeds its configuration.");
+    if (!size || at + size > avcc.length) throw new Statement("AVC SPS exceeds its configuration.");
     sequences.push(readSps(avcc.subarray(at, at + size))); at += size;
   }
   const first = sequences[0];
   if (sequences.some(sequence => sequence.width !== first.width || sequence.height !== first.height || sequence.bitDepth !== first.bitDepth)) {
-    throw new Error("AVC SPS changes require packet-specific decoder configuration.");
+    throw new Statement("AVC SPS changes require packet-specific decoder configuration.");
   }
   return { ...first, reorderDepth: Math.max(...sequences.map(sequence => sequence.reorderDepth)), nalLengthBytes: (avcc[4] & 3) + 1 };
 }
 
 function readSps(nal, includeOrder = false) {
-  if ((nal[0] & 31) !== 7 || nal[0] & 128) throw new Error("AVC configuration entry is not an SPS.");
+  if ((nal[0] & 31) !== 7 || nal[0] & 128) throw new Statement("AVC configuration entry is not an SPS.");
   const bits = new Bits(rbsp(nal, 1), "AVC SPS");
   const profile = bits.uint(8), constraints = bits.uint(8), level = bits.uint(8);
   bits.ue();
   let chroma = 1, separate = 0, depth = 8;
   if ([44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244].includes(profile)) {
     chroma = bits.ue();
-    if (chroma > 3) throw new Error("AVC chroma format is invalid.");
+    if (chroma > 3) throw new Statement("AVC chroma format is invalid.");
     if (chroma === 3) separate = bits.uint(1);
     depth += bits.ue();
     const chromaDepth = 8 + bits.ue();
-    if (depth > 14 || chromaDepth > 14) throw new Error("AVC bit depth is invalid.");
+    if (depth > 14 || chromaDepth > 14) throw new Statement("AVC bit depth is invalid.");
     bits.uint(1);
     if (bits.uint(1)) {
       for (let index = 0; index < (chroma === 3 ? 12 : 8); index++) {
@@ -54,19 +55,19 @@ function readSps(nal, includeOrder = false) {
   else if (order === 1) {
     const deltaAlwaysZero = bits.uint(1) === 1, nonReferenceOffset = bits.se(), bottomOffset = bits.se();
     const cycle = bits.ue();
-    if (cycle > 255) throw new Error("AVC POC cycle is invalid.");
+    if (cycle > 255) throw new Statement("AVC POC cycle is invalid.");
     const referenceOffsets = [];
     for (let index = 0; index < cycle; index++) referenceOffsets.push(bits.se());
     orderCycle = { deltaAlwaysZero, nonReferenceOffset, bottomOffset, referenceOffsets };
-  } else if (order !== 2) throw new Error("AVC picture order count type is invalid.");
+  } else if (order !== 2) throw new Statement("AVC picture order count type is invalid.");
   const references = bits.ue();
-  if (references > 16) throw new Error("AVC reference frame count is invalid.");
+  if (references > 16) throw new Statement("AVC reference frame count is invalid.");
   bits.uint(1);
   const columns = bits.ue() + 1, rows = bits.ue() + 1;
   const frameOnly = bits.uint(1);
   const pictureMacroblocks = columns * rows * (2 - frameOnly);
   if (!Number.isSafeInteger(pictureMacroblocks) || pictureMacroblocks > 696320) {
-    throw new Error("AVC picture exceeds the supported decode buffer bound.");
+    throw new Statement("AVC picture exceeds the supported decode buffer bound.");
   }
   if (!frameOnly) bits.uint(1);
   bits.uint(1);
@@ -80,7 +81,7 @@ function readSps(nal, includeOrder = false) {
     if (bits.uint(1)) { bits.ue(); bits.ue(); }
     if (bits.uint(1)) {
       const tick = bits.uint(32), scale = bits.uint(32), fixed = bits.uint(1);
-      if (!tick || !scale) throw new Error("AVC timing declaration is invalid.");
+      if (!tick || !scale) throw new Statement("AVC timing declaration is invalid.");
       timingTickSeconds = tick / scale;
       if (fixed) fps = scale / (2 * tick);
     }
@@ -95,14 +96,14 @@ function readSps(nal, includeOrder = false) {
       bits.uint(1); bits.ue(); bits.ue(); bits.ue(); bits.ue();
       reorderDepth = bits.ue();
       const buffering = bits.ue();
-      if (reorderDepth > buffering || buffering > 16) throw new Error("AVC reorder buffer declaration is invalid.");
+      if (reorderDepth > buffering || buffering > 16) throw new Statement("AVC reorder buffer declaration is invalid.");
     }
   }
   if (reorderDepth === null) {
     const dpb = new Map([[10, 396], [11, 900], [12, 2376], [13, 2376], [20, 2376], [21, 4752], [22, 8100],
       [30, 8100], [31, 18000], [32, 20480], [40, 32768], [41, 32768], [42, 34816], [50, 110400],
       [51, 184320], [52, 184320], [60, 696320], [61, 696320], [62, 696320]]).get(level);
-    if (!dpb) throw new Error("AVC level has no declared decode buffer bound.");
+    if (!dpb) throw new Statement("AVC level has no declared decode buffer bound.");
     const constrained = constraints & 16 && [44, 86, 100, 110, 122, 244].includes(profile);
     reorderDepth = constrained ? 0 : Math.min(16, Math.floor(dpb / pictureMacroblocks));
   }
@@ -111,7 +112,7 @@ function readSps(nal, includeOrder = false) {
   const cropY = (arrayType === 1 ? 2 : 1) * (2 - frameOnly);
   const width = columns * 16 - (left + right) * cropX;
   const height = rows * 16 * (2 - frameOnly) - (top + bottom) * cropY;
-  if (!(width > 0 && height > 0)) throw new Error("AVC crop exceeds its picture dimensions.");
+  if (!(width > 0 && height > 0)) throw new Statement("AVC crop exceeds its picture dimensions.");
   return { width, height, fps, bitDepth: depth, reorderDepth, frameOnly: frameOnly === 1, timingTickSeconds, picStructPresent, seiDelayBits,
     ...(includeOrder ? { pictureOrder: { type: order, frameNumberBits, pocBits, separateColourPlane: Boolean(separate),
       ...(orderCycle ?? {}) } } : {}) };
@@ -127,7 +128,7 @@ export function avcOrderParameters(sps, pps) {
 /** Build the decoder declaration from the complete in-band SPS and PPS units. */
 export function avcConfigurationFromUnits(sps, pps) {
   if (!Buffer.isBuffer(sps) || !Buffer.isBuffer(pps) || sps.length < 4 || !pps.length ||
-    sps.length > 65535 || pps.length > 65535 || (pps[0] & 31) !== 8) throw new Error("AVC parameter-set lengths are invalid.");
+    sps.length > 65535 || pps.length > 65535 || (pps[0] & 31) !== 8) throw new Statement("AVC parameter-set lengths are invalid.");
   const header = Buffer.from([1, sps[1], sps[2], sps[3], 0xff, 0xe1, sps.length >> 8, sps.length & 255]);
   const tail = Buffer.from([1, pps.length >> 8, pps.length & 255]);
   const bytes = Buffer.concat([header, sps, tail, pps]);
@@ -136,7 +137,7 @@ export function avcConfigurationFromUnits(sps, pps) {
 
 function hrd(bits) {
   const count = bits.ue() + 1;
-  if (count > 32) throw new Error("AVC HRD entry count is invalid.");
+  if (count > 32) throw new Statement("AVC HRD entry count is invalid.");
   bits.uint(4); bits.uint(4);
   for (let index = 0; index < count; index++) { bits.ue(); bits.ue(); bits.uint(1); }
   bits.uint(5);

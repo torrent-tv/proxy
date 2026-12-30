@@ -34,6 +34,7 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { untilWatchIsLive } from "./helpers/store-watch.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 const SESSION_ID = "3410000000000341";
 const OUTPUT_KEY = "production-goes-on:fmt=fmp4:grid=uniform:video-only:v=0/copy";
@@ -97,10 +98,10 @@ async function publish(session, index) {
 async function served(manager, fileName) {
   const req = { id: "check", raw: new EventEmitter(), headers: {}, query: {} };
   const raw = new EventEmitter();
-  const reply = { raw, status: 200, headers: {}, body: undefined,
+  const reply = checkedReply({ raw, status: 200, headers: {}, body: undefined,
     code(status) { this.status = status; return this; },
     header(name, value) { this.headers[name] = value; return this; },
-    send(body) { this.body = body; return this; } };
+    send(body) { this.body = body; return this; } });
   await serveSessionFile(req, reply, { serving: manager.serving, viewerRequests: manager.viewerRequests,
     sessionId: SESSION_ID, fileName });
   reply.body?.destroy?.();

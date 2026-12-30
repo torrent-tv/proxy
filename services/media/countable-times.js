@@ -7,6 +7,8 @@
  * last any time, and a still picture for hours is a valid film.
  */
 
+import { Statement } from "../../utils/own-words.js";
+
 const LARGEST_COUNTABLE_SECONDS = 2 ** 53 / 1e6;
 
 /** Seconds as a plain decimal: no exponent and no separators. */
@@ -19,12 +21,12 @@ const plainSeconds = (seconds) => seconds.toLocaleString("en-US", { useGrouping:
  * @param {{ startTimeSeconds?: number | null, durationSeconds?: number | null } | null | undefined} info
  *   What the file's container states.
  * @param {number} fileSize - The size of the file in bytes.
- * @throws {RangeError} Naming the stated times, the largest countable one and the size of the file.
+ * @throws {Statement} Naming the stated times, the largest countable one and the size of the file.
  */
 export function assertCountableTimes(info, fileSize) {
   const start = info?.startTimeSeconds ?? 0;
   const length = info?.durationSeconds ?? 0;
   if ([start, length, start + length].every((time) => Math.abs(time) <= LARGEST_COUNTABLE_SECONDS)) return;
-  throw new RangeError(`the file states a length of ${plainSeconds(length)} s from a start of ${plainSeconds(start)} s, ` +
+  throw new Statement(`the file states a length of ${plainSeconds(length)} s from a start of ${plainSeconds(start)} s, ` +
     `past the largest countable time of ${plainSeconds(LARGEST_COUNTABLE_SECONDS)} s; the file holds ${fileSize} bytes`);
 }

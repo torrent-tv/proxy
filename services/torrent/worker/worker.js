@@ -21,6 +21,7 @@
 // node-datachannel at once abort the process, and the torrent's wss trackers
 // create peer connections of their own.
 import { megabytes, mebibytes } from "../../../utils/units.js";
+import { isStated } from "../../../utils/own-words.js";
 import { isUsableTorrentHandle, requireCurrentTorrent } from "./handle-state.js";
 import "./install-webrtc-shim.js";
 import "../../../utils/bencoded-strings.js";
@@ -813,8 +814,9 @@ parentPort.on("message", async (message) => {
     parentPort.postMessage({ type: Event.RESULT, id, result, ...(openingLink ? { openingLink } : {}) }, transfer);
   } catch (error) {
     const openingLink = sourceAddJobs.reply(opening);
+    // The mark of the proxy's own words does not cross a thread by itself.
     parentPort.postMessage({ type: Event.ERROR, id, error: error?.message ?? String(error), code: error?.code,
-      ...(openingLink ? { openingLink } : {}) });
+      ...(isStated(error) ? { isStated: true } : {}), ...(openingLink ? { openingLink } : {}) });
   }
 });
 

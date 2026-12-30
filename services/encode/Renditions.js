@@ -8,12 +8,13 @@
  * read back through the host.
  */
 
-import { isOutputName, OUTPUT_UNAVAILABLE } from "./output/index.js";
+import { failureDetail, isOutputName, OUTPUT_UNAVAILABLE } from "./output/index.js";
 import { masterPlaylistText, PLAYLIST_FILE_NAME } from "./output/playlists.js";
 import { variantHeightsFor } from "./output/ladder.js";
 import { isSameMaterial, outputSuits, pictureKeyOf } from "./quality/serving-output.js";
 import { SOUNDTRACK_MODE_CAUSE, chooseSoundtrackMode, linkAnswerFigures, linkCouldCarry, loadOf, soundtrackLoadOf, videoLoadOfLimit, videoLoadOfSpec } from "./quality/link-budget.js";
 import { maxrateKbpsFor } from "./args.js";
+import { escapeLogLine } from "../../utils/log-line.js";
 /**
  * How a base files the audio renditions it has made.
  *
@@ -338,7 +339,7 @@ export class Renditions {
     const pending = pendingByHeight.get(pendingKey);
     if (pending) {
       this.#host.logger.info(
-        `transcode ${base.id} ${height}p for ${consumerId} joins the preparation decided on ` +
+        `transcode ${base.id} ${height}p for ${escapeLogLine(consumerId)} joins the preparation decided on ` +
         `link=${pending.linkMbps ?? "unmeasured"} mode=${pending.mode}`
       );
       return pending.creation;
@@ -355,7 +356,7 @@ export class Renditions {
         return base;
       }
       this.#host.logger.info(
-        `transcode ${base.id} the picture's own ${height}p does not suit ${consumerId} (${verdict.reason}); deciding again`
+        `transcode ${base.id} the picture's own ${height}p does not suit ${escapeLogLine(consumerId)} (${verdict.reason}); deciding again`
       );
     }
     const creation = this.#host.createOrGetSession(this.#stepOpening(base, {
@@ -791,7 +792,7 @@ export class Renditions {
     this.#host.watches(prepared, consumerId);
     this.#host.planEncodersSoon();
     this.#host.logger.info(
-      `transcode ${base.id} preparing ${consumerId}'s move ${direction} from ${current.outputKey} to ` +
+      `transcode ${base.id} preparing ${escapeLogLine(consumerId)}'s move ${direction} from ${current.outputKey} to ` +
       `${prepared.outputKey} (${described}): ${reasonText}`
     );
     // It may already be made there — another viewer on it, or material kept.
@@ -1101,7 +1102,7 @@ export class Renditions {
         if (!this.#presetSpeedWaitSaid.has(consumerId)) {
           this.#presetSpeedWaitSaid.add(consumerId);
           this.#host.logger.info(
-            `transcode ${base.id} keeps ${consumerId} on ${current.outputKey} while ${prepared.outputKey} ` +
+            `transcode ${base.id} keeps ${escapeLogLine(consumerId)} on ${current.outputKey} while ${prepared.outputKey} ` +
             `proves its preset at ${Number.isFinite(speed) ? `${speed.toFixed(2)}x` : "an unmeasured speed"}; ` +
             `requires ${required.toFixed(2)}x`
           );
@@ -1169,7 +1170,7 @@ export class Renditions {
       this.#moveWaitsSaid.set(consumerId, said);
       const time = (seconds) => (seconds === null ? "unknown" : `${seconds.toFixed(1)}s`);
       this.#host.logger.info(
-        `transcode ${base.id} ${consumerId}'s move to ${move.outputKey}: #${index}, given from ${current.outputKey} ` +
+        `transcode ${base.id} ${escapeLogLine(consumerId)}'s move to ${move.outputKey}: #${index}, given from ${current.outputKey} ` +
         `and not closed there, closes there in ${time(onCurrent)} and on the prepared output in ${time(onPrepared)}` +
         (compatible ? "" : " (its header is not proven to decode where the player's does)") +
         ` — ${sooner ? "given from the prepared output, the move begins at it" : "the move waits for it there"}`
@@ -1224,7 +1225,7 @@ export class Renditions {
       this.#host.notePreparation?.(prepared, (Date.now() - move.since) / 1000, this.#host.bufferedSecondsOf(consumerId));
     }
     this.#host.logger.info(
-      `transcode ${base.id} moved ${consumerId} ${move.direction} from ${current.outputKey} to ` +
+      `transcode ${base.id} moved ${escapeLogLine(consumerId)} ${move.direction} from ${current.outputKey} to ` +
       `${prepared.outputKey} from segment #${next}: ${move.reason}`
     );
   }
@@ -1258,7 +1259,7 @@ export class Renditions {
     // The place the move held on this machine ended with its record, so what
     // may run elsewhere has changed whether or not anybody left an output.
     this.#host.planEncodersSoon();
-    this.#host.logger.info(`transcode ${base.id} ${consumerId}'s move to ${move.outputKey} cancelled: ${reason}`);
+    this.#host.logger.info(`transcode ${base.id} ${escapeLogLine(consumerId)}'s move to ${move.outputKey} cancelled: ${reason}`);
   }
 
   /**
@@ -1376,6 +1377,25 @@ export class Renditions {
   }
 
   /**
+   * A file of a quality or of a soundtrack that could not be prepared: the line of the log, with the error's message,
+   * and the answer's words.
+   *
+   * @param {string} outputId - The output the file was asked under.
+   * @param {string} what - The quality or the track, as the line names it.
+   * @param {string} sentence - What could not be made, as the answer says it.
+   * @param {unknown} error
+   * @returns {{ sessionId: null, error: string }}
+   */
+  #notPrepared(outputId, what, sentence, error) {
+    const message = error instanceof Error ? error.message : String(error);
+    this.#host.logger.error(
+      `transcode ${escapeLogLine(outputId)} could not prepare ${what}: ${escapeLogLine(message)}` +
+      (error instanceof Error && error.stack ? `\n${error.stack}` : "")
+    );
+    return { sessionId: null, error: failureDetail(sentence, error) };
+  }
+
+  /**
    * A repeat of an address whose output has gone.
    *
    * NEVER DECIDED AGAIN AS IF NEW. The player holds the header of the output
@@ -1410,8 +1430,7 @@ export class Renditions {
       current = await this.resolveVariantSession(base.id, height, segmentIndex, consumerId);
     } catch (error) {
       if (error?.code !== OUTPUT_UNAVAILABLE) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { sessionId: null, error: message };
+        return this.#notPrepared(base.id, `${height}p variant`, "Could not prepare the quality variant", error);
       }
     }
     const verdict = current ? this.#host.headersCompatible(goneKey, current.outputKey ?? "") : null;
@@ -1419,7 +1438,7 @@ export class Renditions {
       this.#host.placeViewerOn(current, consumerId, this.#host.viewerPositionOf(base.id, consumerId));
       this.#host.noteGivenOutput(consumerId, pictureKeyOf(base.spec), height, segmentIndex, current.outputKey ?? "", requestId);
       this.#host.logger.info(
-        `transcode ${base.id} ${fileName} for ${consumerId}: ${goneKey} has gone; served by ` +
+        `transcode ${base.id} ${fileName} for ${escapeLogLine(consumerId)}: ${goneKey} has gone; served by ` +
         `${current.outputKey}, whose header is compatible with it`
       );
       return { sessionId: current.id };
@@ -1427,7 +1446,7 @@ export class Renditions {
     const reason = current
       ? `the output that answered it has gone, and the one that would answer now has a header not proven compatible (${(verdict?.differences ?? []).join("; ") || "no header yet"})`
       : "the output that answered it has gone, and nothing that could answer now suits this viewer";
-    this.#host.logger.info(`transcode ${base.id} ${fileName} for ${consumerId}: assignment lost — ${reason}`);
+    this.#host.logger.info(`transcode ${base.id} ${fileName} for ${escapeLogLine(consumerId)}: assignment lost — ${reason}`);
     return { sessionId: null, lost: { reason, goneKey, height, segmentIndex } };
   }
 
@@ -1486,7 +1505,8 @@ export class Renditions {
    * @param {string} [requestId] - The request's id on the data channel; empty
    *   for one that came without it.
    * @returns {Promise<{ sessionId: string | null, error?: string }>} The session
-   *   to serve the file from; a null id means there is no such variant.
+   *   to serve the file from; a null id means there is no such variant. `error` is
+   *   the `detail` of the answer (`#notPrepared`).
    */
   /**
    * Whether this address is still given to the output a held request for it
@@ -1582,12 +1602,7 @@ export class Renditions {
       if (error?.code === OUTPUT_UNAVAILABLE) {
         return { sessionId: null, unavailable: error.details };
       }
-      const message = error instanceof Error ? error.message : String(error);
-      this.#host.logger.error(
-        `transcode ${baseSessionId} could not prepare the ${height}p variant: ${message}` +
-        (error instanceof Error && error.stack ? `\n${error.stack}` : "")
-      );
-      return { sessionId: null, error: message };
+      return this.#notPrepared(baseSessionId, `${height}p variant`, "Could not prepare the quality variant", error);
     }
     if (!variant) {
       return { sessionId: null };
@@ -1725,7 +1740,7 @@ export class Renditions {
       // warm-up at 46.170 answered "no such variant" (torrent-tv/meta#178).
       // The step exists; it is not available now, and the page keeps what it
       // plays and follows the next ask.
-      this.#host.logger.info(`transcode ${base.id} warming ${height}p for ${consumerId}: not offered now (offering ${offered.map(one => `${one}p`).join(" ") || "nothing"})`);
+      this.#host.logger.info(`transcode ${base.id} warming ${height}p for ${escapeLogLine(consumerId)}: not offered now (offering ${offered.map(one => `${one}p`).join(" ") || "nothing"})`);
       const error = new Error(`${height}p is not offered now.`);
       error.code = OUTPUT_UNAVAILABLE;
       error.details = { reason: `${height}p is not offered on this machine now`, figures: { height, offeredHeights: offered } };
@@ -1771,7 +1786,7 @@ export class Renditions {
         const place = this.#host.admitsPreparation(variant);
         if (!place.admitted) {
           this.#host.logger.info(
-            `transcode ${base.id} warming ${height}p for ${consumerId} refused a place: ${place.reason}`
+            `transcode ${base.id} warming ${height}p for ${escapeLogLine(consumerId)} refused a place: ${place.reason}`
           );
           const error = new Error(`No place on this machine for ${height}p: ${place.reason}.`);
           error.code = OUTPUT_UNAVAILABLE;
@@ -1908,7 +1923,7 @@ export class Renditions {
     this.#host.logger.info(
       `transcode ${base.id} variant now ${this.#host.outputs.variantHeightOf(variant)}p ` +
       `(was ${this.#host.outputs.variantHeightOf(previous)}p) at ${position.toFixed(1)}s` +
-      (consumerId ? ` for ${consumerId}` : "")
+      (consumerId ? ` for ${escapeLogLine(consumerId)}` : "")
     );
     // Requests still held on the rung they came off are for segments nobody
     // will produce now, and the player stopped waiting for them the moment it
@@ -2093,7 +2108,8 @@ export class Renditions {
    * @param {string} fileName
    * @param {string} [consumerId] - Who is asking. One picture serves everyone
    *   watching it, and which soundtrack they are listening to is theirs alone.
-   * @returns {Promise<{ sessionId: string | null, error?: string }>}
+   * @returns {Promise<{ sessionId: string | null, error?: string }>} `error` is the
+   *   `detail` of the answer (`#notPrepared`).
    */
   async resolveAudioRenditionFile(baseSessionId, trackIndex, fileName, consumerId = "", delivery) {
     if (!isOutputName(baseSessionId) || !Number.isInteger(trackIndex) || trackIndex < 0) {
@@ -2126,12 +2142,7 @@ export class Renditions {
     try {
       rendition = await this.#resolveAudioRenditionSession(base, trackIndex, consumerId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.#host.logger.error(
-        `transcode ${baseSessionId} could not prepare audio track ${trackIndex}: ${message}` +
-        (error instanceof Error && error.stack ? `\n${error.stack}` : "")
-      );
-      return { sessionId: null, error: message };
+      return this.#notPrepared(baseSessionId, `audio track ${trackIndex}`, "Could not prepare the audio rendition", error);
     }
     if (rendition && consumerId) {
       // Asking for ANY file of this soundtrack is this viewer watching it, and

@@ -16,6 +16,7 @@
  */
 
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const IDX1_ENTRY_BYTES = 16;
 /** Index bytes read per request; one request's worth of the proxy's input route. */
@@ -86,7 +87,7 @@ export async function readAviIndex({ read, fileSize, movi, idx1, streams, alloca
   const useOpenDml = streams.some(stream => stream.indexChunks.length);
   if (!useOpenDml && !idx1) return null;
   if (streams.some(stream => ["video", "audio"].includes(stream.type) && !(stream.timeBase > 0))) {
-    throw new Error("AVI stream time base is invalid.");
+    throw new Statement("AVI stream time base is invalid.");
   }
   return useOpenDml
     ? readOpenDml({ read, fileSize, streams, allocation })
@@ -156,7 +157,7 @@ export function streamStartSeconds(stream) {
 }
 
 async function readIdx1({ read, fileSize, movi, idx1, streams, allocation }) {
-  if ((idx1.end - idx1.start) % IDX1_ENTRY_BYTES !== 0) throw new Error("AVI packet index entry is truncated.");
+  if ((idx1.end - idx1.start) % IDX1_ENTRY_BYTES !== 0) throw new Statement("AVI packet index entry is truncated.");
   const counts = new Array(streams.length).fill(0);
   let first = null;
   // Entries are 16 bytes and blocks are a multiple of 16, so none straddles.
@@ -182,7 +183,7 @@ async function readIdx1({ read, fileSize, movi, idx1, streams, allocation }) {
     const head = await read(address, address + 7);
     if (head.toString("ascii", 0, 4) === first.chunkId && head.readUInt32LE(4) === first.length) { base = candidate; break; }
   }
-  if (base === null) throw new Error("AVI packet index has no valid offset base.");
+  if (base === null) throw new Statement("AVI packet index has no valid offset base.");
   const held = reserve(allocation, counts.reduce((sum, count) => sum + count, 0));
   try {
     const packets = counts.map(count => new StreamPackets(count));
@@ -194,7 +195,7 @@ async function readIdx1({ read, fileSize, movi, idx1, streams, allocation }) {
         if (id === null) continue;
         const length = bytes.readUInt32LE(offset + 12);
         const start = base + bytes.readUInt32LE(offset + 8) + 8;
-        if (length && (start < movi.start + 12 || start + length > movi.end)) throw new Error("AVI indexed packet exceeds its media list.");
+        if (length && (start < movi.start + 12 || start + length > movi.end)) throw new Statement("AVI indexed packet exceeds its media list.");
         // FFmpeg takes the index flag alone, and every entry as a keyframe
         // when no entry carries it (avi_read_idx1).
         const keyframe = !anyKeyframe || !!(bytes.readUInt32LE(offset + 4) & AVIIF_KEYFRAME);
@@ -216,15 +217,15 @@ async function readOpenDml({ read, fileSize, streams, allocation }) {
     for (const chunk of stream.indexChunks) {
       const header = await read(chunk.start, chunk.start + 23);
       if (header[3] !== 0 || header.readUInt16LE(0) !== 4) {
-        throw new Error("AVI OpenDML super index structure is invalid.");
+        throw new Statement("AVI OpenDML super index structure is invalid.");
       }
       const count = header.readUInt32LE(4);
-      if (count > Math.floor((chunk.end - chunk.start - 24) / 16)) throw new Error("AVI OpenDML index entry count exceeds its chunk.");
+      if (count > Math.floor((chunk.end - chunk.start - 24) / 16)) throw new Statement("AVI OpenDML index entry count exceeds its chunk.");
       const table = count ? await read(chunk.start + 24, chunk.start + 23 + count * 16) : Buffer.alloc(0);
       for (let at = 0; at < count; at++) {
         const offset = Number(table.readBigUInt64LE(at * 16)), size = table.readUInt32LE(at * 16 + 8);
         if (!offset && !size) continue;
-        if (!Number.isSafeInteger(offset) || size < 32 || offset + size > fileSize) throw new Error("AVI OpenDML child index exceeds the file.");
+        if (!Number.isSafeInteger(offset) || size < 32 || offset + size > fileSize) throw new Statement("AVI OpenDML child index exceeds the file.");
         standards.push({ id, start: offset, end: offset + size });
       }
     }
@@ -235,15 +236,15 @@ async function readOpenDml({ read, fileSize, streams, allocation }) {
   for (const standard of standards) {
     const header = await read(standard.start, standard.start + 31);
     if (!/^ix[0-9]{2}$/.test(header.toString("ascii", 0, 4)) || header.readUInt32LE(4) + 8 !== standard.end - standard.start) {
-      throw new Error("AVI OpenDML child index size disagrees with its header.");
+      throw new Statement("AVI OpenDML child index size disagrees with its header.");
     }
     const words = header.readUInt16LE(8), subtype = header[10], type = header[11];
     const count = header.readUInt32LE(12), chunkId = header.toString("ascii", 16, 20);
-    if (type !== 1 || !((subtype === 0 && words === 2) || (subtype === 1 && words === 3))) throw new Error("AVI OpenDML standard index structure is invalid.");
-    if (streamOf(chunkId, streams.length) !== standard.id) throw new Error("AVI OpenDML index refers to another stream.");
-    if (count > Math.floor((standard.end - standard.start - 32) / (words * 4))) throw new Error("AVI OpenDML index entry count exceeds its chunk.");
+    if (type !== 1 || !((subtype === 0 && words === 2) || (subtype === 1 && words === 3))) throw new Statement("AVI OpenDML standard index structure is invalid.");
+    if (streamOf(chunkId, streams.length) !== standard.id) throw new Statement("AVI OpenDML index refers to another stream.");
+    if (count > Math.floor((standard.end - standard.start - 32) / (words * 4))) throw new Statement("AVI OpenDML index entry count exceeds its chunk.");
     const base = Number(header.readBigUInt64LE(20));
-    if (!Number.isSafeInteger(base)) throw new Error("AVI OpenDML address exceeds exact integer precision.");
+    if (!Number.isSafeInteger(base)) throw new Statement("AVI OpenDML address exceeds exact integer precision.");
     parsed.push({ ...standard, entryBytes: words * 4, count, base });
   }
   const counts = new Array(streams.length).fill(0);
@@ -259,7 +260,7 @@ async function readOpenDml({ read, fileSize, streams, allocation }) {
         for (let offset = 0; offset + standard.entryBytes <= bytes.length; offset += standard.entryBytes) {
           const start = standard.base + bytes.readUInt32LE(offset);
           const encoded = bytes.readUInt32LE(offset + 4), length = encoded & 0x7fffffff;
-          if (length && (start < 8 || start + length > fileSize)) throw new Error("AVI OpenDML packet exceeds the file.");
+          if (length && (start < 8 || start + length > fileSize)) throw new Statement("AVI OpenDML packet exceeds the file.");
           packets[standard.id].push(start, length, clocks[standard.id].seconds(), !(encoded & 0x80000000));
           clocks[standard.id].advance(length);
         }
@@ -289,7 +290,7 @@ function requireSeparateChildren(children) {
   }
   if (shared === null) return;
   const named = ordered.reduce((sum, child) => sum + child.end - child.start, 0);
-  throw new Error(`AVI OpenDML super index states ${ordered.length} child indexes of ${named} bytes in ${reached - ordered[0].start} bytes of the file: two share byte ${shared}.`);
+  throw new Statement(`AVI OpenDML super index states ${ordered.length} child indexes of ${named} bytes in ${reached - ordered[0].start} bytes of the file: two share byte ${shared}.`);
 }
 
 /** The stream an entry belongs to; entries of no declared stream are skipped, as FFmpeg does. */
@@ -364,7 +365,7 @@ class AviIndex {
     if (picture !== null) {
       const video = this.packets[picture];
       const keys = this.#keyframesOf(picture);
-      if (!keys.length) throw new Error("AVI picture index states no keyframe.");
+      if (!keys.length) throw new Statement("AVI picture index states no keyframe.");
       // The first keyframe at or after a time, by halving: keyframe times ascend.
       const firstAtOrAfter = seconds => {
         let low = 0, high = keys.length;

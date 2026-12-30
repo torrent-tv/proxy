@@ -85,6 +85,18 @@ test("a malformed report after a valid one is logged once as dropped, and the ne
     assert.equal(droppedLines(lines).length, 1);
   }));
 
+test("the name of a viewer is on one line of the log with the requests the page opened", () => withLogLines((lines, logger) => {
+  withSeek(new Viewer("o\nne", AT, { logger })).report(report({ demand: opened() }), AT);
+  const said = lines.filter(line => line.includes(": opened "));
+  assert.equal(said.length, 1, lines.join("\n"));
+  assert.ok(said[0].startsWith("request demand session-one consumer=o\\u000ane: opened "), said[0]);
+}));
+
+test("the name of a viewer is on one line of the log with a report that was dropped", () => withLogLines((lines, logger) => {
+  withSeek(new Viewer("o\nne", AT, { logger })).report(report({ demand: malformed() }), AT);
+  assert.deepEqual(droppedLines(lines), ["request demand session-one consumer=o\\u000ane: dropped reason=invalid"]);
+}));
+
 test("a report whose lists the page cut is kept with what it cut, whichever list it cut", () => {
   const viewer = withSeek(new Viewer("one", AT));
   for (const [index, cut] of [{ open: 0, closed: 26 }, { open: 1, closed: 0 }, { open: 0, closed: 0 }].entries()) {

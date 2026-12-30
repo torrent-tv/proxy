@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { handleTranscodeAudioWarmGet } from "../../routes/transcode/audio-warm/get.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 // Readiness confirms that the proxy recorded and produced the soundtrack.
 // A failed preparation cannot be mistaken for an accepted warm-up.
 
 function reply() {
-  return {
+  return checkedReply({
     statusCode: 0,
     payload: undefined,
     header() {
@@ -21,7 +22,7 @@ function reply() {
       this.payload = payload;
       return this;
     }
-  };
+  });
 }
 
 const request = {

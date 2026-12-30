@@ -135,7 +135,7 @@ The proxy SHALL read `seek` and `report` of one change together and place the vi
 ### Requirement: A session start places the viewer where their record says
 
 `POST /api/transcode-sessions` SHALL carry no position and no number of a viewing. The proxy SHALL place the viewer where their record says when it takes the output
-for them. Nothing the request says SHALL change the viewer's report or link reading; the output SHALL be judged by the viewer's last link sample. A start for a viewer who has no adopted seek in that file SHALL be answered 409 with `code` `REQUEST_OBSOLETE`, before an output is
+for them. Nothing the request says SHALL change the viewer's report or link reading; the output SHALL be judged by the viewer's last link sample. A start for a viewer who has no adopted seek in that file SHALL be answered 409 with a problem without a name and with `canRetry: false`, before an output is
 opened. `POST /api/playback-plan` SHALL change neither file, place nor phase of a viewer. A start that puts the viewer on the
 output SHALL log `viewer <id> placed on <output id> at <s>s`.
 

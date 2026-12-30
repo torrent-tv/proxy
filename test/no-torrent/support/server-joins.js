@@ -16,6 +16,7 @@ import { SubtitleWalk } from "../../../services/media/SubtitleWalk.js";
 import { createTrackCues } from "../../../services/media/TrackCues.js";
 import { createMaterialStores } from "../../../services/viewer/MaterialStores.js";
 import { Viewers } from "../../../services/viewer/Viewers.js";
+import { escapeLogLine } from "../../../utils/logger.js";
 import { codeOf, sourceOf } from "../helpers/source-text.js";
 
 const SERVER = codeOf(sourceOf("server.js"));
@@ -41,8 +42,10 @@ function placeOf(text) {
   assert.ok(at >= 0, `server.js states "${text}"`);
   return at;
 }
-const statement = (beginning) => `${upTo(placeOf(beginning), ";")};`;
-const property = (name) => upTo(placeOf(`${name}:`) + name.length + 1, ",");
+/** The statement of `server.js` that begins so. */
+export const statement = (beginning) => `${upTo(placeOf(beginning), ";")};`;
+/** The value `server.js` first gives to a property of this name. */
+export const property = (name) => upTo(placeOf(`${name}:`) + name.length + 1, ",");
 
 /** Stands for a part of the server that no join under test reads anything of. */
 const unused = () => new Proxy(function () {}, {
@@ -68,6 +71,8 @@ export function serverJoins(t, { pass = () => ({}), chapterRead = () => {} } = {
   /** The files the viewers' stores were told of. */
   const told = [];
   const withdrawn = [];
+  /** The warnings of the log. */
+  const warnings = [];
   /** The stores of files made, by id. */
   const writers = new Map();
   const sources = ["src", "other"];
@@ -88,11 +93,11 @@ export function serverJoins(t, { pass = () => ({}), chapterRead = () => {} } = {
       writers.set(writer.id, writer);
       return writer;
     },
-    createMaterialStores, createReader, MAX_RECORDS, MAX_TEXT_BYTES, createTrackCues, SubtitleWalk, ChapterOrchestrator,
+    createMaterialStores, createReader, MAX_RECORDS, MAX_TEXT_BYTES, createTrackCues, SubtitleWalk, ChapterOrchestrator, escapeLogLine,
     viewers,
     outputParts: { viewerChanges, priority: { mapFor: () => null } },
     viewerStartsOn: () => [],
-    logger: { info() {}, warn() {}, error() {}, success() {} },
+    logger: { info() {}, warn(line) { warnings.push(line); }, error() {}, success() {} },
     containerOrchestrator: {
       known: (sourceKey, fileIndex) => containers.get(`${sourceKey}:${fileIndex}`),
       containerFor: async ({ sourceKey, fileIndex }) => {
@@ -143,7 +148,7 @@ export function serverJoins(t, { pass = () => ({}), chapterRead = () => {} } = {
     }
   });
   return {
-    ...joins, viewers, walked, chapterReads, told, withdrawn,
+    ...joins, viewers, walked, chapterReads, told, withdrawn, warnings,
     /** The lines in the store of a file's track, each as its number and its text; none without a store. */
     linesOf(sourceKey, fileIndex) {
       const store = writers.get(joins.materialStores.namesOf({ sourceKey, fileIndex }).tracks[track.declaredIndex])?.store;

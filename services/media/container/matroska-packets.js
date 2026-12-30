@@ -5,6 +5,7 @@ import { PacketIndex } from "./PacketIndex.js";
 import { PacketRecords } from "./PacketRecords.js";
 import { isMp3Codec } from "./mp3-packet-dependencies.js";
 import { followingPacketTime } from "./following-packet-time.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const CLUSTER = 0x1f43b675;
 const LEVEL_ONE = new Set([CLUSTER, 0x1c53bb6b, 0x114d9b74, 0x1549a966, 0x1654ae6b, 0x1043a770, 0x1941a469, 0x1254c367]);
@@ -91,7 +92,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
     if (!state.cluster && at === clusterAt && (await reader.header(at, layout.segmentEnd))?.id !== CLUSTER) return "misplaced";
     const element = state.cluster?.element ?? await validHeader(reader, at, layout.segmentEnd);
     if (element.id !== CLUSTER) {
-      if (element.end === null) throw new Error("An unknown-sized Matroska element is not a Cluster.");
+      if (element.end === null) throw new Statement("An unknown-sized Matroska element is not a Cluster.");
       at = element.end;
       state.at = at;
       continue;
@@ -107,31 +108,31 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
       const child = await validHeader(reader, cursor, limit);
       if (element.end === null && LEVEL_ONE.has(child.id)) break;
       if (cursor === clusterAt) return "misplaced";
-      if (child.end === null) throw new Error("Matroska Cluster child has unknown size.");
+      if (child.end === null) throw new Statement("Matroska Cluster child has unknown size.");
       if (child.id === 0xe7) {
         clusterTicks = await reader.uint(child, limit);
-        if (clusterTicks === null) throw new Error("Matroska Timestamp has an invalid integer size.");
+        if (clusterTicks === null) throw new Statement("Matroska Timestamp has an invalid integer size.");
       } else if (child.id === 0xa3 || child.id === 0xa0) {
-        if (clusterTicks === null) throw new Error("Matroska block precedes its Cluster Timestamp.");
+        if (clusterTicks === null) throw new Statement("Matroska block precedes its Cluster Timestamp.");
         const block = child.id === 0xa3 ? { element: child, duration: null, referenced: false } : await blockGroup(reader, child);
         if (block.element) {
           const first = await reader.bytes(block.element.dataOffset, 1);
           let trackWidth = 1;
           while (trackWidth <= 8 && !(first[0] & (1 << (8 - trackWidth)))) trackWidth++;
-          if (trackWidth > 8 || trackWidth + 3 > block.element.size) throw new Error("Matroska block header is truncated.");
+          if (trackWidth > 8 || trackWidth + 3 > block.element.size) throw new Statement("Matroska block header is truncated.");
           const head = await reader.bytes(block.element.dataOffset, trackWidth + 3);
           const header = readBlockHeader(head, 0, head.length);
           const track = header && declared.get(header.trackNumber);
-          if (!header) throw new Error("Matroska block header is truncated.");
+          if (!header) throw new Statement("Matroska block header is truncated.");
           if (!track) {
-            if (!declaredNumbers.has(header.trackNumber)) throw new Error("Matroska block names an undeclared media track.");
+            if (!declaredNumbers.has(header.trackNumber)) throw new Statement("Matroska block names an undeclared media track.");
             cursor = child.end;
             state.cluster.cursor = cursor;
             continue;
           }
           const ranges = await frameRanges(reader, block.element, header);
           const duration = block.duration === null ? track.defaultDurationSeconds ?? 0 : block.duration * layout.secondsPerTick / ranges.length;
-          if (ranges.length > 1 && !(duration > 0)) throw new Error("Matroska laced frames need a declared or codec-derived duration.");
+          if (ranges.length > 1 && !(duration > 0)) throw new Statement("Matroska laced frames need a declared or codec-derived duration.");
           const pts = blockSeconds(clusterTicks, header.relativeTicks, track, layout.secondsPerTick);
           const records = packets.get(header.trackNumber);
           const previousLength = records.length;
@@ -152,7 +153,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
             throw error;
           }
         }
-      } else if (child.id === 0xaf) throw new Error("Matroska media blocks are encrypted.");
+      } else if (child.id === 0xaf) throw new Statement("Matroska media blocks are encrypted.");
       cursor = child.end;
       state.cluster.cursor = cursor;
       state.cluster.clusterTicks = clusterTicks;
@@ -175,7 +176,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
 function paddingForFrame(seconds, duration, count, frame) {
   if (!seconds || count === 1) return seconds;
   const padding = Math.round(seconds * 1e9), frameTime = Math.round(duration * 1e9);
-  if (Math.abs(padding) > frameTime * count) throw new Error("Matroska DiscardPadding exceeds its laced block duration.");
+  if (Math.abs(padding) > frameTime * count) throw new Statement("Matroska DiscardPadding exceeds its laced block duration.");
   const preceding = padding < 0 ? frame : count - frame - 1;
   return Math.sign(padding) * Math.max(0, Math.min(frameTime, Math.abs(padding) - preceding * frameTime)) / 1e9;
 }
@@ -256,7 +257,7 @@ export function buildMatroskaIndex({ declared, streams, endSeconds, complete, co
 
 async function validHeader(reader, at, limit) {
   const element = await reader.header(at, limit);
-  if (!element || (element.end !== null && element.end > limit)) throw new Error("Matroska element exceeds its parent.");
+  if (!element || (element.end !== null && element.end > limit)) throw new Statement("Matroska element exceeds its parent.");
   return element;
 }
 
@@ -264,26 +265,26 @@ async function blockGroup(reader, parent) {
   const result = { element: null, duration: null, referenced: false };
   for (let at = parent.dataOffset; at < parent.end;) {
     const child = await validHeader(reader, at, parent.end);
-    if (child.end === null) throw new Error("Matroska BlockGroup child has unknown size.");
+    if (child.end === null) throw new Statement("Matroska BlockGroup child has unknown size.");
     if (child.id === 0xa1) {
-      if (result.element) throw new Error("Matroska BlockGroup declares multiple Blocks.");
+      if (result.element) throw new Statement("Matroska BlockGroup declares multiple Blocks.");
       result.element = child;
     }
     if (child.id === 0x9b) {
       result.duration = await reader.uint(child, parent.end);
-      if (result.duration === null) throw new Error("Matroska BlockDuration has an invalid integer size.");
+      if (result.duration === null) throw new Statement("Matroska BlockDuration has an invalid integer size.");
     }
     if (child.id === 0x75a2) {
-      if (child.size < 1 || child.size > 8) throw new Error("Matroska DiscardPadding has an invalid integer size.");
+      if (child.size < 1 || child.size > 8) throw new Statement("Matroska DiscardPadding has an invalid integer size.");
       const bytes = await reader.bytes(child.dataOffset, child.size);
       const signed = Buffer.alloc(8, bytes[0] & 128 ? 255 : 0);
       bytes.copy(signed, 8 - bytes.length);
       const nanoseconds = Number(signed.readBigInt64BE());
-      if (!Number.isSafeInteger(nanoseconds)) throw new Error("Matroska DiscardPadding exceeds its exact time range.");
+      if (!Number.isSafeInteger(nanoseconds)) throw new Statement("Matroska DiscardPadding exceeds its exact time range.");
       result.discardPaddingSeconds = nanoseconds / 1e9;
     }
     if (child.id === 0xfb) result.referenced = true;
-    if (child.id === 0xa4) throw new Error("Matroska packet changes CodecState; its packet configuration must be indexed.");
+    if (child.id === 0xa4) throw new Statement("Matroska packet changes CodecState; its packet configuration must be indexed.");
     at = child.end;
   }
   return result;
@@ -300,7 +301,7 @@ async function frameRanges(reader, element, header) {
     for (let frame = 0; frame < count - 1; frame++) {
       let size = 0, byte;
       do {
-        if (at >= element.end) throw new Error("Matroska Xiph lace is truncated.");
+        if (at >= element.end) throw new Statement("Matroska Xiph lace is truncated.");
         byte = (await reader.bytes(at++, 1))[0];
         size += byte;
       } while (byte === 255);
@@ -310,17 +311,17 @@ async function frameRanges(reader, element, header) {
     for (let frame = 0; frame < count - 1; frame++) {
       const bytes = await reader.bytes(at, Math.min(8, element.end - at));
       const size = readVint(bytes, 0, false);
-      if (!size || size.value === null) throw new Error("Matroska EBML lace is truncated.");
+      if (!size || size.value === null) throw new Statement("Matroska EBML lace is truncated.");
       at += size.length;
       sizes.push(frame === 0 ? Number(size.value) : sizes.at(-1) + Number(size.value) - (2 ** (7 * size.length - 1) - 1));
     }
   } else {
-    if ((element.end - at) % count !== 0) throw new Error("Matroska fixed lace does not divide its payload.");
+    if ((element.end - at) % count !== 0) throw new Statement("Matroska fixed lace does not divide its payload.");
     for (let frame = 0; frame < count - 1; frame++) sizes.push((element.end - at) / count);
   }
   sizes.push(element.end - at - sizes.reduce((sum, size) => sum + size, 0));
   return sizes.map(size => {
-    if (!Number.isSafeInteger(size) || size <= 0 || at + size > element.end) throw new Error("Matroska lace exceeds its frame data.");
+    if (!Number.isSafeInteger(size) || size <= 0 || at + size > element.end) throw new Statement("Matroska lace exceeds its frame data.");
     const range = [at, at + size - 1];
     at += size;
     return range;

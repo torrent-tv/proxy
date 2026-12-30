@@ -6,6 +6,8 @@
  * file, so a stream is refused or accepted the same way wherever it is read.
  */
 
+import { Statement } from "../../../utils/own-words.js";
+
 /** ISO/IEC 14496-3 Table 1.18: samplingFrequencyIndex to Hz. 0xF is an explicit 24-bit rate. */
 export const AAC_SAMPLE_RATES = Object.freeze([96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]);
 
@@ -27,7 +29,7 @@ export class Bits {
 
   /** @param {number} count - 0 to 32 bits. @returns {number} the unsigned value */
   uint(count) {
-    if (!(count >= 0 && count <= 32) || this.at + count > this.bytes.length * 8) throw new Error(`${this.label} bits are truncated.`);
+    if (!(count >= 0 && count <= 32) || this.at + count > this.bytes.length * 8) throw new Statement(`${this.label} bits are truncated.`);
     let value = 0;
     for (let index = 0; index < count; index++, this.at++) value = value * 2 + ((this.bytes[this.at >> 3] >> (7 - (this.at & 7))) & 1);
     return value;
@@ -35,14 +37,14 @@ export class Bits {
 
   /** @param {number} count - Any number of bits to pass over. */
   skip(count) {
-    if (!(count >= 0) || this.at + count > this.bytes.length * 8) throw new Error(`${this.label} bits are truncated.`);
+    if (!(count >= 0) || this.at + count > this.bytes.length * 8) throw new Statement(`${this.label} bits are truncated.`);
     this.at += count;
   }
 
   /** @returns {number} an unsigned Exp-Golomb value */
   ue() {
     let zeroes = 0;
-    while (!this.uint(1)) if (++zeroes > 31) throw new Error(`${this.label} Exp-Golomb value is invalid.`);
+    while (!this.uint(1)) if (++zeroes > 31) throw new Statement(`${this.label} Exp-Golomb value is invalid.`);
     return 2 ** zeroes - 1 + this.uint(zeroes);
   }
 
@@ -160,7 +162,7 @@ function audioRate(bits) {
 /** The program configuration element declares every single, paired and LFE channel. */
 function programChannels(bits, start, sampleRate) {
   bits.skip(6);
-  if (AAC_SAMPLE_RATES[bits.uint(4)] !== sampleRate) throw new Error("AAC program sample rate differs from its decoder declaration.");
+  if (AAC_SAMPLE_RATES[bits.uint(4)] !== sampleRate) throw new Statement("AAC program sample rate differs from its decoder declaration.");
   const front = bits.uint(4), side = bits.uint(4), back = bits.uint(4), lfe = bits.uint(2),
     associated = bits.uint(3), coupled = bits.uint(4);
   if (bits.uint(1)) bits.skip(4);
@@ -175,6 +177,6 @@ function programChannels(bits, start, sampleRate) {
   bits.skip(5 * coupled);
   bits.skip((8 - ((bits.at - start) % 8)) % 8);
   bits.skip(bits.uint(8) * 8);
-  if (!channels) throw new Error("AAC program declares no output channels.");
+  if (!channels) throw new Statement("AAC program declares no output channels.");
   return channels;
 }

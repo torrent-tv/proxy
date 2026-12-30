@@ -3,6 +3,7 @@ import { HevcPictureOrder } from "./hevc-picture-order.js";
 import { CadencedPictureOrder } from "./CadencedPictureOrder.js";
 import { ElementaryAddresses } from "./ElementaryAddresses.js";
 import { FPS_SOURCE } from "./picture-rate.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** HEVC access units keep exact source addresses and the PES presentation/decode clocks. */
 export class HevcElementaryIndex {
@@ -38,13 +39,13 @@ export class HevcElementaryIndex {
         this.#nal = { start, payloadStart: this.#position + 1, bytes: [], type: null };
       } else if (this.#nal) {
         if (this.#nal.type === null) {
-          if (byte & 128) throw new Error("HEVC NAL header is invalid.");
+          if (byte & 128) throw new Statement("HEVC NAL header is invalid.");
           this.#nal.type = (byte >> 1) & 63;
         }
         const limit = [32, 33, 34].includes(this.#nal.type) ? 65535 : 64;
         if (this.#nal.bytes.length < limit) this.#nal.bytes.push(byte);
-        else if ([32, 33, 34].includes(this.#nal.type)) throw new Error("HEVC parameter set exceeds its decoder declaration.");
-      } else if (byte !== 0) throw new Error("HEVC bytes precede their first start code.");
+        else if ([32, 33, 34].includes(this.#nal.type)) throw new Statement("HEVC parameter set exceeds its decoder declaration.");
+      } else if (byte !== 0) throw new Statement("HEVC bytes precede their first start code.");
       this.#zeroes = byte === 0 ? this.#zeroes + 1 : 0;
       this.#position++;
     }
@@ -56,7 +57,7 @@ export class HevcElementaryIndex {
       // With no rate declared the last access unit lasts the decode step before it (torrent-tv/meta#520). A field
       // sequence's final unit is not told by either: its refusal stays.
       const finalDuration = this.#track.fps > 0 ? 1 / this.#track.fps : this.#lastDuration;
-      if (!(finalDuration > 0) || this.#track.fieldSequence) throw new Error("HEVC final frame timing is not declared.");
+      if (!(finalDuration > 0) || this.#track.fieldSequence) throw new Statement("HEVC final frame timing is not declared.");
       this.#close(this.#position - this.#zeroes, finalDuration);
     }
     this.#cadenced?.finish();
@@ -65,12 +66,12 @@ export class HevcElementaryIndex {
 
   #finishNal(end) {
     const nal = this.#nal;
-    if (end < nal.payloadStart + 2 || nal.bytes.length < 2) throw new Error("HEVC NAL unit is truncated.");
+    if (end < nal.payloadStart + 2 || nal.bytes.length < 2) throw new Statement("HEVC NAL unit is truncated.");
     const bytes = Buffer.from(nal.bytes.slice(0, end - nal.payloadStart));
-    if (!(bytes[1] & 7) || (bytes[0] & 1) || (bytes[1] >> 3)) throw new Error("HEVC NAL temporal identity or layer is invalid.");
+    if (!(bytes[1] & 7) || (bytes[0] & 1) || (bytes[1] >> 3)) throw new Statement("HEVC NAL temporal identity or layer is invalid.");
     if ([32, 33, 34].includes(nal.type)) {
       const previous = this.#sets.get(nal.type);
-      if (previous && !previous.equals(bytes)) throw new Error("HEVC parameter-set changes require packet-specific declarations.");
+      if (previous && !previous.equals(bytes)) throw new Statement("HEVC parameter-set changes require packet-specific declarations.");
       this.#sets.set(nal.type, bytes);
       if ([32, 33, 34].every(type => this.#sets.has(type))) {
         Object.assign(this.#track, hevcConfigurationFromUnits(this.#sets.get(32), this.#sets.get(33), this.#sets.get(34)));
@@ -83,13 +84,13 @@ export class HevcElementaryIndex {
       return;
     }
     if (nal.type > 31) return;
-    if (bytes.length < 3) throw new Error("HEVC slice header is truncated.");
+    if (bytes.length < 3) throw new Statement("HEVC slice header is truncated.");
     const firstSlice = (bytes[2] & 128) !== 0;
     if (!firstSlice) {
-      if (!this.#frame) throw new Error("HEVC access unit starts with a dependent slice.");
+      if (!this.#frame) throw new Statement("HEVC access unit starts with a dependent slice.");
       return;
     }
-    if (!this.#track.codecPrivateB64) throw new Error("HEVC picture precedes its decoder configuration.");
+    if (!this.#track.codecPrivateB64) throw new Statement("HEVC picture precedes its decoder configuration.");
     const start = this.#prefix ?? nal.start;
     let stamp = this.#addresses.stampAt(nal.start);
     let pictureOrder = null;
@@ -98,20 +99,20 @@ export class HevcElementaryIndex {
     if (pictureOrder?.reset) this.#anchor = null;
     if (stamp && pictureOrder) this.#anchor = { count: pictureOrder.count, pts: stamp.pts };
     if (this.#cadenced) {
-      if (!pictureOrder || this.#track.fieldSequence || this.#track.frameFieldInfo) throw new Error("Cadenced HEVC requires complete progressive picture order.");
+      if (!pictureOrder || this.#track.fieldSequence || this.#track.frameFieldInfo) throw new Statement("Cadenced HEVC requires complete progressive picture order.");
       stamp = { pts: 0, dts: this.#frame ? this.#frame.dts + this.#track.presentationCadenceSeconds : this.#track.startTimeSeconds };
     }
     if (!stamp) {
       if (!pictureOrder || !this.#anchor || !this.#frame || !this.#track.pocProportional ||
         this.#track.fieldSequence || this.#track.frameFieldInfo || !(this.#track.fps > 0)) {
-        throw new Error("HEVC access unit has neither a PES timestamp nor complete picture-order timing declarations.");
+        throw new Statement("HEVC access unit has neither a PES timestamp nor complete picture-order timing declarations.");
       }
       stamp = { pts: this.#anchor.pts + (pictureOrder.count - this.#anchor.count) / this.#track.fps,
         dts: this.#frame.dts + 1 / this.#track.fps };
     }
     if (this.#frame) {
       const duration = stamp.dts - this.#frame.dts;
-      if (!(duration > 0)) throw new Error("HEVC decode timestamps do not advance.");
+      if (!(duration > 0)) throw new Statement("HEVC decode timestamps do not advance.");
       this.#close(start, duration);
     }
     this.#frame = { start, pts: stamp.pts, dts: stamp.dts, keyframe: nal.type >= 16 && nal.type <= 21,

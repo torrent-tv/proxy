@@ -5,6 +5,7 @@
  */
 
 import { Readable } from "node:stream";
+import { replyProblem } from "./http-responses.js";
 
 /**
  * Headers for a `whole` or `range` result: `Content-Length`, and
@@ -29,8 +30,8 @@ export function rangeHeaders(range, length) {
  * @param {number} length - Size of the representation in bytes.
  */
 export function replyUnsatisfiable(reply, length) {
-  return reply.code(416).header("Content-Range", `bytes */${length}`)
-    .send({ error: "The requested byte range is not satisfiable." });
+  reply.header("Content-Range", `bytes */${length}`);
+  return replyProblem(reply, 416, { detail: "The requested byte range is not satisfiable." });
 }
 
 /**

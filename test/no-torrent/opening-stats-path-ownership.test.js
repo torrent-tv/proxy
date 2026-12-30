@@ -8,6 +8,7 @@ import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.j
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourceWaitTrace, openingForRequest } from "../../utils/wait-trace.js";
 import { adoptSeek, SEEK_A } from "./helpers/viewer-seeks.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const owned = "fixture-owned-source";
 const foreign = "fixture-other-source";
@@ -73,7 +74,7 @@ async function requestStats({ pathSource, querySource, adopted, traceOn, routeCo
       assert.deepEqual(calls, [["registry", pathSource], ["lookup", pathSource], ["read", pathSource, 0]]);
     } else {
       assert.equal(response.statusCode, 404);
-      assert.deepEqual(body, { error: "Source key was not found." });
+      assertProblem(body, 404, { detail: "Source key was not found." });
       assert.deepEqual(calls, [["registry", pathSource]]);
     }
     assert.equal(viewers.get(scope.consumer).source.sourceKey, owned, "statistics never replace the viewer's registered source");

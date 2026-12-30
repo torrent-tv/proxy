@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { ffprobeRecord } from "./container/ffprobe-record.js";
 import { FFPROBE_FORMATS } from "./ffprobe-formats.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
+import { Statement } from "../../utils/own-words.js";
 
 /** ffprobe's refusal of a format that is not listed (`avformat_open_input`), in words of the proxy; null for any other error. */
 function formatRefusal(diagnostics) {
@@ -9,6 +11,29 @@ function formatRefusal(diagnostics) {
   // The name is written to the log and to the answer, so only FFmpeg's own letters are taken.
   const format = /^[a-z0-9_,]+$/.test(found[1]) ? `of format "${found[1]}"` : "of another format";
   return `the file's bytes are ${format}, which is none of the picture and sound formats this proxy reads`;
+}
+
+/** FFmpeg's line of a body that ended before the length its server stated (`libavformat/http.c`). */
+const BYTES_IN_PART = /Stream ends prematurely at \d+, should be \d+/;
+
+/**
+ * The error of an ffprobe that did not answer with its records alone. Three ends are statements of the file: a format that
+ * is not listed, `Invalid data found when processing input` after the address, and errors printed by a reading that
+ * reached the end (exit 0); what ffprobe printed is for the log. Bytes that came only in part win over all three. Any
+ * other end says nothing of the file: its error is unexpected.
+ */
+function probeError({ url, code, killedBy, diagnostics }) {
+  const printed = diagnostics.trim();
+  if (!killedBy && !BYTES_IN_PART.test(printed)) {
+    const refusal = formatRefusal(diagnostics);
+    if (refusal) return new Statement(refusal);
+    const ofTheData = `${url}: Invalid data found when processing input`;
+    if (code === 0 || printed.split("\n").some((line) => line.trimEnd() === ofTheData)) {
+      logger.warn(`ffprobe could not read ${escapeLogLine(url)} (exit ${code}): ${escapeLogLine(printed)}`);
+      return new Statement("ffprobe could not read the file.");
+    }
+  }
+  return new Error(`ffprobe did not read the file (${killedBy ?? code}): ${printed}`);
 }
 
 /**
@@ -61,7 +86,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
     });
     child.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
     child.once("error", error => { failure = error; });
-    child.once("close", code => {
+    child.once("close", (code, killedBy) => {
       signal?.removeEventListener("abort", aborted);
       try {
         if (!failure) accept(openLine.join(""));
@@ -76,7 +101,7 @@ export function probePackets({ url, statement, signal, onRecord = () => {}, ffpr
         } else if (accepted) openingOperation.work(unit, "measured", { done: accepted, reason: "workload-unknown" });
       }
       if (failure) reject(failure);
-      else if (code !== 0 || diagnostics.trim()) reject(new Error(formatRefusal(diagnostics) ?? `ffprobe refused the input (${code}): ${diagnostics.trim()}`));
+      else if (code !== 0 || diagnostics.trim()) reject(probeError({ url, code, killedBy, diagnostics }));
       else resolve(records);
     });
   });

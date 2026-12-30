@@ -7,6 +7,7 @@
  */
 
 import { compositionOffsetOf } from "./composition-offset.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /**
  * @typedef {object} SampleRun - Samples one after another in the file, of one size, one duration and one composition offset.
@@ -33,21 +34,21 @@ export function readSampleTable(bytes, { stsz, stts, ctts = null, stsc, chunks, 
   const heldFrom = (box, at, width) => Math.floor((Math.min(box.end, bytes.length) - box.dataOffset - at) / width);
   const entriesOf = (box, width) => {
     const entries = u32(box.dataOffset + 4), held = heldFrom(box, 8, width);
-    if (entries > held) throw new Error(`MP4 sample table is truncated: ${entries} entries stated, ${held} held.`);
+    if (entries > held) throw new Statement(`MP4 sample table is truncated: ${entries} entries stated, ${held} held.`);
     return entries;
   };
 
   const uniform = u32(stsz.dataOffset + 4), count = u32(stsz.dataOffset + 8), sizesHeld = heldFrom(stsz, 12, 4);
   if (sizesHeld < 0 || (!uniform && count > sizesHeld)) {
-    throw new Error(`MP4 sample sizes are truncated: ${count} stated, ${sizesHeld} held.`);
+    throw new Statement(`MP4 sample sizes are truncated: ${count} stated, ${sizesHeld} held.`);
   }
   // Held against the file together: several samples may name one place, and each is read whole.
   let stated = count * uniform;
   if (!uniform) for (let at = stsz.dataOffset + 12, end = at + count * 4; at < end; at += 4) stated += u32(at);
-  if (stated > fileSize) throw new Error(`MP4 sample sizes exceed the file: ${count} samples of ${stated} bytes in ${fileSize}.`);
+  if (stated > fileSize) throw new Statement(`MP4 sample sizes exceed the file: ${count} samples of ${stated} bytes in ${fileSize}.`);
 
   const assertSamples = (samples, what) => {
-    if (samples !== count) throw new Error(`MP4 ${what} count differs from its size count: ${samples} against ${count}.`);
+    if (samples !== count) throw new Statement(`MP4 ${what} count differs from its size count: ${samples} against ${count}.`);
   };
   const timeEntries = entriesOf(stts, 8);
   let timed = 0, ticksInAll = 0;
@@ -56,14 +57,14 @@ export function readSampleTable(bytes, { stsz, stts, ctts = null, stsc, chunks, 
     ticksInAll += u32(at) * u32(at + 4);
   }
   assertSamples(timed, "sample timing");
-  if (!Number.isSafeInteger(ticksInAll)) throw new Error("MP4 sample times exceed their integer range.");
+  if (!Number.isSafeInteger(ticksInAll)) throw new Statement("MP4 sample times exceed their integer range.");
 
   const compositionEntries = ctts ? entriesOf(ctts, 8) : 0;
   if (ctts) {
-    if (bytes[ctts.dataOffset] > 1) throw new Error("MP4 composition table version is invalid.");
+    if (bytes[ctts.dataOffset] > 1) throw new Statement("MP4 composition table version is invalid.");
     let composed = 0;
     for (let entry = 0; entry < compositionEntries; entry++) composed += u32(ctts.dataOffset + 8 + entry * 8);
-    if (composed > count) throw new Error(`MP4 composition count exceeds its size count: ${composed} against ${count}.`);
+    if (composed > count) throw new Statement(`MP4 composition count exceeds its size count: ${composed} against ${count}.`);
     assertSamples(composed, "sample composition");
   }
 
@@ -72,8 +73,8 @@ export function readSampleTable(bytes, { stsz, stts, ctts = null, stsc, chunks, 
   let placed = 0, previousChunk = 0;
   for (let run = 0, at = stsc.dataOffset + 8; run < chunkRuns; run++, at += 12) {
     const first = u32(at), perChunk = u32(at + 4), next = run + 1 < chunkRuns ? u32(at + 12) : chunkCount + 1;
-    if (first > chunkCount) throw new Error(`MP4 sample-to-chunk run begins at chunk ${first} of ${chunkCount}.`);
-    if (first <= previousChunk || (run === 0 && first !== 1) || !perChunk) throw new Error("MP4 sample-to-chunk run is invalid.");
+    if (first > chunkCount) throw new Statement(`MP4 sample-to-chunk run begins at chunk ${first} of ${chunkCount}.`);
+    if (first <= previousChunk || (run === 0 && first !== 1) || !perChunk) throw new Statement("MP4 sample-to-chunk run is invalid.");
     // A run that begins past the last chunk, or before this one, is refused when it is read itself.
     placed += Math.max(0, next - first) * perChunk;
     previousChunk = first;
@@ -84,8 +85,8 @@ export function readSampleTable(bytes, { stsz, stts, ctts = null, stsc, chunks, 
   const syncAt = entry => u32(stss.dataOffset + 8 + entry * 4);
   for (let entry = 0, previous = 0; entry < syncEntries; entry++) {
     const sample = syncAt(entry);
-    if (sample > count) throw new Error(`MP4 sync sample is outside the sample table: ${sample} of ${count}.`);
-    if (sample <= previous) throw new Error("MP4 sync samples are unordered.");
+    if (sample > count) throw new Statement(`MP4 sync sample is outside the sample table: ${sample} of ${count}.`);
+    if (sample <= previous) throw new Statement("MP4 sync samples are unordered.");
     previous = sample;
   }
 
@@ -154,7 +155,7 @@ export const holdsText = size => size > 2;
  * @param {number} fileSize
  */
 export function refuseRepeatedText(runs, trackNumber, fileSize) {
-  const refusal = why => new Error(`subtitle track ${trackNumber} is not read: it states ${why}`);
+  const refusal = why => new Statement(`subtitle track ${trackNumber} is not read: it states ${why}`);
   let extents = 0, stated = 0, previousEnd = 0, ascending = true;
   for (const [start, end] of textExtents(runs)) {
     if (end > fileSize) throw refusal(`samples up to byte ${end} of a file of ${fileSize}`);

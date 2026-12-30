@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.0
+
+### Minor Changes
+
+- When something fails, the proxy says so in one standard way and never shows the inner details of the computer it runs on.
+
 ## 2.120.12
 
 ### Patch Changes

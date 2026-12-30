@@ -8,6 +8,7 @@ import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.j
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { adoptSeek, SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const sourceKey = "fixture-source";
 const scope = Object.freeze({ page: "page", action: "open", revision: 1, consumer: "viewer", generation: 2 });
@@ -65,7 +66,8 @@ async function requestPlan({ adopted = null, adoptDuring = true, traced = true, 
     release.resolve();
     response = await pending;
     assert.equal(response.statusCode, error ? 404 : 200);
-    assert.deepEqual(response.json(), error ? { error: "source unavailable" } : plan);
+    if (error) assertProblem(response.json(), 404, { detail: "source unavailable" });
+    else assert.deepEqual(response.json(), plan);
     assert.deepEqual(calls, [{ sourceKey: source, fileIndex: 0, userAgent: "" }]);
     assert.equal(view.seek?.id ?? null, adoptDuring && adopted === null ? SEEK_A : adopted,
       "only the real viewer store chooses a seek");

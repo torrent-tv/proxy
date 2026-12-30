@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { handleMediaGet } from "../../routes/media/get.js";
+import { assertProblem, checkedReply } from "./helpers/problem-answers.js";
 
 function replyFor() {
-  return {
+  return checkedReply({
     status: 200, sentHeaders: {}, raw: { destroyed: false },
     code(value) { this.status = value; return this; },
     header(name, value) { this.sentHeaders[name.toLowerCase()] = value; return this; },
     headers(values) { for (const [name, value] of Object.entries(values)) this.header(name, value); return this; },
     getHeaders() { return { ...this.sentHeaders }; },
     send(value) { this.body = value; return this; }
-  };
+  });
 }
 
 function request(range) {
@@ -42,15 +43,14 @@ test("a media read serves existing bytes through bounded storage reads", async (
   assert.deepEqual(pool.reads, [[2, 5], [6, 8]]);
 });
 
-test("missing initial bytes return explicit ranges without a source wait", async () => {
+test("missing initial bytes are answered 409 without a source wait, and the range is told to the proxy", async () => {
   const pool = poolOver(Buffer.from("0123456789"), () => false);
   const missing = [];
   const reply = replyFor();
   await handleMediaGet(request(), reply, { torrentPool: pool, onMissing: (range) => missing.push(range) });
   assert.equal(reply.status, 409);
-  assert.equal(reply.body.kind, "needs-ranges");
-  assert.deepEqual(reply.body.ranges, [[0, 3]]);
-  assert.equal(missing[0].requestId, "read-1");
+  assertProblem(reply.body, 409, { detail: "Media bytes 0-3 have not arrived." });
+  assert.deepEqual(missing.map(({ requestId, start, end }) => [requestId, start, end]), [["read-1", 0, 3]]);
   assert.deepEqual(pool.reads, [[0, 3]]);
 });
 

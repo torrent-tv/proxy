@@ -24,6 +24,7 @@ import { eventOf, frameOf } from "./helpers/contract-events.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { fileEntry, hashes, torrentFile } from "./helpers/torrent-file.js";
 import { until as untilWithin } from "./helpers/wait.js";
+import { typeOf } from "./helpers/problem-answers.js";
 
 /** Loaded per check: the module under test. */
 const countModule = () => import("../../utils/bencoded-values.js");
@@ -502,14 +503,14 @@ function startRoute(t, bodyRoom) {
   return { app, registry, lines };
 }
 
-const REFUSED = ["no-capacity", "memory", null];
+const REFUSED = [typeOf("no-capacity"), "memory", null];
 
-test("a torrent without room for its values is answered 409 with the outcome and the reason, and no line of the route", async (t) => {
+test("a torrent without room for its values is answered 409 with the problem and the reason, and no line of the route", async (t) => {
     const { source, infoHash } = torrentOf(2);
     const { app, registry, lines } = startRoute(t, roomFor({ values: 0 }));
     const answer = await app.inject({ method: "POST", url: "/api/sources", payload: { sourceType: "torrent", source } });
-    const { outcome, reason, figures } = answer.json();
-    assert.deepEqual([answer.statusCode, outcome, reason, figures], [409, ...REFUSED]);
+    const { type, reason, figures } = answer.json();
+    assert.deepEqual([answer.statusCode, type, reason, figures], [409, ...REFUSED]);
     assert.equal(registry.get(`torrent:${infoHash}`), null);
     assert.deepEqual(lines, []);
   });
@@ -539,7 +540,7 @@ test("the same answer reaches the page over a data channel", { timeout: BOUND },
   await until(() => frames.some((frame) => (frame[0] & 1) === 1), "the last frame of the answer");
   const answer = JSON.parse(Buffer.concat(frames.map((frame) => frame.subarray(2 + frame[1]))).toString("utf8"));
   assert.deepEqual(texts.filter(({ causationid }) => causationid === request.id).map(({ data }) => data.status), [409]);
-  assert.deepEqual([answer.outcome, answer.reason, answer.figures], REFUSED);
+  assert.deepEqual([answer.type, answer.reason, answer.figures], REFUSED);
 });
 
 test("by the real rule 10786 files in a body of 713856 bytes are refused with 465 MiB free and taken with 466",
@@ -564,8 +565,8 @@ test("by the real rule 10786 files in a body of 713856 bytes are refused with 46
       method: "POST", headers: { "content-type": "application/json", connection: "close" }, body: json.padEnd(BODY_BYTES)
     });
     const refused = await post();
-    const { outcome, reason, figures } = await refused.json();
-    assert.deepEqual([refused.status, outcome, reason, figures], [409, ...REFUSED]);
+    const { type, reason, figures } = await refused.json();
+    assert.deepEqual([refused.status, type, reason, figures], [409, ...REFUSED]);
     assert.equal(registry.get(`torrent:${infoHash}`), null);
     free = 466 * MiB;
     const taken = await post();

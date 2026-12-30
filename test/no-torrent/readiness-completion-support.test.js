@@ -526,14 +526,14 @@ test("a scenario that throws is said in the log and leaves the page's answer as 
     const note = error => { unhandled.push(error); };
     process.on("unhandledRejection", note);
     t.after(() => process.off("unhandledRejection", note));
-    measured.hooks.onCall = count => { if (count === 2) throw new Error("the scenario broke"); };
+    measured.hooks.onCall = count => { if (count === 2) throw new Error("the scenario\nbroke"); };
 
     const answer = await measured.step({ speed: 1 });
 
     assert.equal(answer.playbackReadiness.delaySeconds, measured.calls[0].answer.delaySeconds);
     assert.equal(answer.playbackReadiness.reason, measured.calls[0].answer.reason);
     assert.deepEqual(measured.failures(),
-      ["completion support failed aaaaaaaabbbbcccc consumer=viewer: the scenario broke"]);
+      ["completion support failed aaaaaaaabbbbcccc consumer=viewer: the scenario\\u000abroke"]);
     assert.equal(measured.supports().length, before, "no support is said for it");
     assert.deepEqual(unhandled, []);
   });

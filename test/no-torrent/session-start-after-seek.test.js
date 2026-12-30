@@ -19,6 +19,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { fullReport, linkSampleOf } from "./helpers/viewer-reports.js";
 import { adoptSeek, SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const BASE_ID = "aaaaaaaabbbbcccc";
 const VIEWER = "viewer-one";
@@ -130,7 +131,8 @@ test("a viewer who has gone to another file while the output is allocated is ref
   const { manager, base, start, seeks, placed } = startScene(t, { during: async (one) => { adoptSeek(one, VIEWER, { id: SEEK_B, positionSeconds: 50, ...FILE, fileIndex: 1 }); } });
   seeks(SEEK_A, 30);
   const { status, body } = await start();
-  assert.deepEqual([status, body.code], [409, "REQUEST_OBSOLETE"]);
+  assert.equal(status, 409);
+  assertProblem(body, 409, { canRetry: false });
   assert.equal(manager.viewers.forOutput(base).has(VIEWER), false);
   assert.equal(manager.viewers.get(VIEWER).positionSeconds(), 50);
   assert.deepEqual(placed(), []);
@@ -161,8 +163,7 @@ for (const [who, before] of [
     before(scene);
     const { status, body } = await scene.start();
     assert.equal(status, 409, JSON.stringify(body));
-    assert.equal(body.code, "REQUEST_OBSOLETE");
-    assert.equal(body.canRetry, false);
+    assertProblem(body, 409, { detail: "The viewer has no adopted seek in this file.", canRetry: false });
     assert.equal(scene.opens.length, 0);
     assert.equal(scene.manager.viewers.forOutput(scene.base).has(VIEWER), false);
     assert.deepEqual(scene.placed(), []);

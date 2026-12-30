@@ -20,6 +20,7 @@ import { createWire, openPage } from "./support/viewer-page.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { NO_MATERIAL } from "./helpers/no-material.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 function reading(records) {
   assert.equal(typeof contract.reconstructActualTrace, "function", "AC-3 requires actual lifecycle reconstruction");
@@ -151,7 +152,7 @@ test("the real adoption of a seek answers the same with and without tracing, and
         enabled ? context("page-a", "viewer-a", SEEK_B, name) : null,
         { params: { sessionId: picture.id, height: "720", fileName: "segment-00005.mp4" }, query: { consumer: "viewer-a" } });
       req.method = "GET";
-      const res = reply();
+      const res = checkedReply(reply());
       await before(hooks, req, res);
       await handleTranscodeVariantFileGet(req, res, { viewerRequests, serving: {},
         renditions: { resolveVariantFile: async () => { resolutions++; return { sessionId: null }; } } });

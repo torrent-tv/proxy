@@ -502,11 +502,11 @@ test("the room is asked with the stated length and with who asks, escaped, and o
 
 /** The body of an answer that says there is no memory. */
 const NO_MEMORY = {
-  type: "about:blank", title: "Conflict", status: 409, detail: "This proxy has no memory for this request now.",
-  outcome: "no-capacity", reason: "memory", figures: null
+  type: "tag:webauth.courses,2026:no-capacity", title: "This proxy has no capacity for this now", status: 409, detail: "This proxy has no memory for this request now.",
+  reason: "memory", figures: null
 };
 
-test("a body without room is answered 409 with the outcome and the reason, and no figure of the proxy",
+test("a body without room is answered 409 with the problem and the reason, and no figure of the proxy",
   { timeout: BOUND }, async (t) => {
     const { server, open } = await startHandler(t, { bodyRoom: roomFor({ bodies: 0 }) });
     const channel = open();

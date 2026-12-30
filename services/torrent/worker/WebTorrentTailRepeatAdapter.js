@@ -16,6 +16,7 @@ import { readStated } from "../../../utils/bencoded-values.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { packageFolder } from "../../../utils/package-folder.js";
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
+import { Statement } from "../../../utils/own-words.js";
 import { pieceStart } from "../demand/pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
 import { refusalOf } from "./public-fetch.js";
@@ -568,7 +569,7 @@ export function wrapOnMetadata(torrent) {
     }
     const disagreement = statedPiecesDisagreement(parsed);
     if (disagreement) {
-      this._destroy(new Error(`The torrent ${disagreement}.`));
+      this._destroy(new Statement(`The torrent ${disagreement}.`));
       return;
     }
     return onMetadata.call(this, parsed);

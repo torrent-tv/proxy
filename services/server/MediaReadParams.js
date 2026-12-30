@@ -4,6 +4,7 @@
  */
 
 import { openingPort } from "../../utils/opening-owner.js";
+import { escapeLogLine } from "../../utils/logger.js";
 
 export class MediaReadParams {
   #heldFile;
@@ -112,7 +113,7 @@ export class MediaReadParams {
         }
         if (finished && result.kind === "result") {
           void maps.refresh(sourceKey, fileIndex).catch(error =>
-            this.#logger.warn(`download map source=${sourceKey} file=${fileIndex} metadata refresh failed: ${error?.message ?? error}`));
+            this.#logger.warn(`download map source=${escapeLogLine(sourceKey)} file=${fileIndex} metadata refresh failed: ${escapeLogLine(error?.message ?? error)}`));
         }
       },
       portionBytes: file.portionBytes

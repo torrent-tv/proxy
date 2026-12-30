@@ -520,3 +520,97 @@ test("the records discarded before the input is released are given back with it"
   await turns();
   assert.equal(held(), 0);
 });
+
+// An unexpected end of a probe, whose other answer is told by `probeAnswered` (torrent-tv/meta#574, AC 6).
+const UNEXPECTED = { kind: "terminal", reason: "media-read-failed", isUnexpected: true };
+const DAMAGED = { kind: "terminal", reason: "media-read-failed", message: "Damaged." };
+/** Its picture is of file 0 and its sound of file 1. */
+const film = { outputKey: "film", file: { sourceKey: "source" }, spec: { video: { fileIndex: 0 }, audio: { fileIndex: 1 } } };
+
+/** Inputs whose preparations end as the check says; `began` holds the end of each, `lines` the log and `traced` its phases. */
+function inputsInHand(t, options = {}) {
+  const scene = { began: [], serves: [], lines: [], traced: [] };
+  scene.inputs = new EncodeInputs({ matroskaIdOf, readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => {},
+    resolve: (_output, _from, _to, _timing, _isCurrent, _signal, priority) => {
+      scene.serves.push(priority.serves);
+      return new Promise((resolve) => { scene.began.push(resolve); });
+    },
+    rankAt: () => ({ rank: 1, topRank: 1, urgent: true, deadlineAt: 0 }),
+    logger: recordingLogger((line) => { scene.lines.push(line); }), observeWait: (_sourceKey, _event, { phase }) => { scene.traced.push(phase); },
+    changed: () => {}, failed: (_output, error) => { throw error; }, ...options });
+  scene.inputs.allow(10_000);
+  t.after(() => { scene.inputs.forget(film); });
+  scene.ends = async (result) => { scene.began.at(-1)(result); await setImmediate(); };
+  scene.take = async (...range) => { scene.inputs.take(film, ...range); await setImmediate(); };
+  return scene;
+}
+
+for (const [what, file, begins] of [["its picture's file", ["source", 0], 2], ["its sound's file", ["source", 1], 2],
+  ["another file", ["source", 2], 1], ["another source", ["other", 0], 1]]) {
+  test(`an input that met the unexpected end of a probe is ${begins === 2 ? "prepared anew" : "left as it is"} when ${what} is answered`, async (t) => {
+    const scene = inputsInHand(t);
+    await scene.take(4, 8, 5);
+    await scene.ends(UNEXPECTED);
+    scene.inputs.probeAnswered(...file);
+    await setImmediate();
+    assert.equal(scene.began.length, begins);
+  });
+}
+
+test("an input prepared anew is for the same pieces, is traced from its beginning and is ready", async (t) => {
+  const scene = inputsInHand(t);
+  await scene.take(4, 8, 5);
+  await scene.ends(UNEXPECTED);
+  scene.lines.length = 0;
+  scene.inputs.probeAnswered("source", 0);
+  await setImmediate();
+  await scene.ends({ kind: "needs-memory", bytes: 1 });
+  assert.deepEqual(scene.serves, [5, 5]);
+  assert.match(scene.lines[0], /^encode input #4\.\.#8 of film: needs-memory .*; for #5,/);
+  assert.deepEqual(scene.traced.filter((phase) => phase === "begin" || phase === "end"), ["begin", "end", "begin"]);
+  assert.equal(scene.inputs.failureOf(film), null);
+});
+
+for (const [what, result] of [["was refused by a statement of the file", DAMAGED], ["is ready", { kind: "result", sources: [source] }]]) {
+  for (const isEarly of [false, true]) {
+    test(`an input that ${what} is not prepared anew by a probe answered ${isEarly ? "before" : "after"} its end`, async (t) => {
+      const scene = inputsInHand(t);
+      await scene.take(0, 0);
+      if (isEarly) scene.inputs.probeAnswered("source", 0);
+      await scene.ends(result);
+      if (!isEarly) scene.inputs.probeAnswered("source", 0);
+      await setImmediate();
+      assert.equal(scene.began.length, 1);
+    });
+  }
+}
+
+test("a probe answered while an input is prepared has it prepared once more, if it met the unexpected end", async (t) => {
+  const scene = inputsInHand(t);
+  await scene.take(0, 0);
+  scene.inputs.probeAnswered("source", 0);
+  assert.equal(scene.began.length, 1);
+  await scene.ends(UNEXPECTED);
+  assert.equal(scene.began.length, 2);
+  await scene.ends(UNEXPECTED);
+  assert.equal(scene.began.length, 2, "nothing was answered since");
+});
+
+test("a probe answered before an input lacked bytes says nothing of the preparation after them", async (t) => {
+  const scene = inputsInHand(t);
+  await scene.take(0, 0);
+  scene.inputs.probeAnswered("source", 0);
+  await scene.ends({ kind: "needs-ranges", ranges: [[0, 9]] });
+  scene.inputs.bytesChanged();
+  await setImmediate();
+  await scene.ends(UNEXPECTED);
+  assert.equal(scene.began.length, 2);
+});
+
+test("an input withdrawn when its end is told is not prepared anew", async (t) => {
+  const scene = inputsInHand(t, { changed: () => { scene.inputs.forget(film); } });
+  await scene.take(0, 0);
+  scene.inputs.probeAnswered("source", 0);
+  await scene.ends(UNEXPECTED);
+  assert.equal(scene.began.length, 1);
+});

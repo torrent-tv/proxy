@@ -27,6 +27,7 @@ import { assertLinear as assertReadLinear, bytesRead, seeded } from "./helpers/m
 import { box } from "./helpers/mp4-file.js";
 import { element, elementStating, idBytes, invalidIntegers, readerOver as recordingReader } from "./helpers/matroska-file.js";
 import { assertLinear, forGeneratedTexts, GROWTH } from "./helpers/linear-text.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 /** The first bytes of a JPEG, which is what the cover's bytes are checked against. */
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 7), Buffer.from([0xff, 0xd9])]);
@@ -367,7 +368,7 @@ test("the log line names which fields were stated, not their values", () => {
 test("the routes answer 200, 202 and 404 and refuse what they cannot address", async () => {
   const reply = () => {
     const r = { code(c) { r.status = c; return r; }, type(t) { r.contentType = t; return r; }, send(b) { r.body = b; return r; } };
-    return r;
+    return checkedReply(r);
   };
   const sourceRegistry = { get: (key) => (key === "s" ? {} : null) };
   const tags = async (params, result) => {

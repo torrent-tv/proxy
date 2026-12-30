@@ -1,4 +1,5 @@
 import { Queue } from "./Queue.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** A declared constant presentation cadence uses picture order as order, not time. */
 export class CadencedPictureOrder {
@@ -21,10 +22,10 @@ export class CadencedPictureOrder {
   }
 
   push(packet, order, reset) {
-    if (!Number.isSafeInteger(order)) throw new Error("A cadenced picture has no declared order.");
+    if (!Number.isSafeInteger(order)) throw new Statement("A cadenced picture has no declared order.");
     if (reset) { this.finish(); this.#last = null; }
     const depth = this.#track.reorderDepth;
-    if (!Number.isSafeInteger(depth) || depth < 0 || depth > 16) throw new Error("A cadenced picture has no bounded reorder declaration.");
+    if (!Number.isSafeInteger(depth) || depth < 0 || depth > 16) throw new Statement("A cadenced picture has no bounded reorder declaration.");
     const one = { packet, order, assigned: false, appended: false };
     this.#pending.push(one);
     this.#unassigned.push(one);
@@ -33,7 +34,7 @@ export class CadencedPictureOrder {
 
   #assign() {
     const one = this.#unassigned.reduce((first, next) => next.order < first.order ? next : first);
-    if (this.#last !== null && one.order <= this.#last) throw new Error("Picture order exceeds its declared reorder bound.");
+    if (this.#last !== null && one.order <= this.#last) throw new Statement("Picture order exceeds its declared reorder bound.");
     one.packet.pts = this.#next;
     one.packet.duration = this.#track.presentationCadenceSeconds;
     this.#next += one.packet.duration;

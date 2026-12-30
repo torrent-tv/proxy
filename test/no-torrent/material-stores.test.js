@@ -432,6 +432,14 @@ test("chapters whose reading failed are read again once a viewer selects the fil
   assert.equal(joins.chapterStateOf("src", 1), "available");
 });
 
+test("a failed reading of chapters is one line of the log, whatever its message holds (AC 6)", { timeout: BOUND }, async (t) => {
+  const joins = serverJoins(t, { chapterRead: () => { throw new Error("no \"head\"\nforged\u0085"); } });
+  const viewer = viewerIn(joins, "v1");
+  viewer.selects(1);
+  await viewer.plays(3);
+  assert.deepEqual(joins.warnings, ['chapter request failed: no "head"\\u000aforged\\u0085']);
+});
+
 test("a selection made while a reading runs that then fails does not begin it again, the first reading or a later one; one made after it does (AC 4.1)", { timeout: BOUND }, async (t) => {
   /** Ends the reading that runs as a failed one. */
   let fails;

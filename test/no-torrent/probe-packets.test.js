@@ -33,6 +33,8 @@ async function probe({ chunks, statement = "streams", code = 0, onRecord }) {
   const answer = probePackets({ url: "http://127.0.0.1:9/none", statement, ffprobeBin: "ffprobe-chosen",
     spawnProcess: () => child, onRecord: record => { seen.push(record); onRecord?.(record); } });
   for (const chunk of chunks) child.stdout.emit("data", chunk);
+  // What ffprobe says of a file it cannot read, so that the failure is one of the file.
+  if (code !== 0) child.stderr.emit("data", "http://127.0.0.1:9/none: Invalid data found when processing input\n");
   child.emit("close", code);
   try {
     return { seen, killed: child.killed, records: await answer };
@@ -72,7 +74,7 @@ function splitByRule({ chunks, statement, code, onRecord }) {
     if (!failure && code === 0) consume({ kind: "scan-end" });
   } catch (error) { failure = error; }
   if (failure) return { seen, killed, error: failure.message };
-  if (code !== 0) return { seen, killed, error: `ffprobe refused the input (${code}): ` };
+  if (code !== 0) return { seen, killed, error: "ffprobe could not read the file." };
   return { seen, killed, records };
 }
 

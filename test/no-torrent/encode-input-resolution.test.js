@@ -305,12 +305,12 @@ test("where the copy ends", () => {
 });
 
 test("a failed walk is warned about and the input is released", async () => {
-  const container = { learnPackets: async () => { throw new Error("boom"); } };
+  const container = { learnPackets: async () => { throw new Error("boom\nforged"); } };
   const { resolution, warns, logs } = setup({ container, outputs: [soundOutput(1)] });
   const { input, released } = copyOf();
   resolution.stretchCopied(makeOutput(), 0, 1, input);
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(warns[0], /walking the soundtrack from its copy failed: boom$/);
+  assert.match(warns[0], /walking the soundtrack from its copy failed: boom\\u000aforged$/, "one line of the log");
   assert.equal(logs.length, 0);
   assert.equal(released(), 1);
 });

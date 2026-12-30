@@ -13,6 +13,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { fakeProcess, silentLogger } from "./helpers/encode-run.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 const FILE = { sourceKey: "film", fileIndex: 0 };
 const SOUND = { carries: "audio-only", transcodesAudio: false, audio: { trackIndex: 0 } };
@@ -101,11 +102,11 @@ function soundRun(t, { observeWait }, encodeInputs, boundaries) {
 function requestBytes({ token, runs }, start) {
   const req = { method: "GET", params: { token: String(token), fileIndex: "0" },
     headers: { range: `bytes=${start}-` }, raw: { socket: { remoteAddress: "127.0.0.1" } } };
-  const reply = { raw: new EventEmitter(), headers: {}, status: null, body: null,
+  const reply = checkedReply({ raw: new EventEmitter(), headers: {}, status: null, body: null,
     header(name, value) { this.headers[name] = value; return this; },
     code(status) { this.status = status; return this; },
     send(body) { this.body = Buffer.isBuffer(body) ? body.toString() : body; return this; }
-  };
+  });
   const answered = handleEncodeInputGet(req, reply, {
     inputOf: runToken => runs.originalInputOf(runToken),
     noteFirstInputBytes: (...fields) => runs.noteFirstInputBytes(...fields)

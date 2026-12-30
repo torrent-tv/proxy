@@ -17,6 +17,7 @@ import { SubtitleOrchestrator } from "./SubtitleOrchestrator.js";
 import { warmSubtitleCues, forgetSubtitles } from "./SubtitleCues.js";
 import { CONTAINER_HEAD_BYTES } from "./ContainerOrchestrator.js";
 import { coalescing } from "../../utils/coalesce.js";
+import { escapeLogLine } from "../../utils/log-line.js";
 
 export class SubtitleWalk {
   /** The orchestrator the walk feeds; `server.js` reads it where it read `subtitles`. */
@@ -140,7 +141,7 @@ export class SubtitleWalk {
         this.#trackCues.walked(reading, file, track, rawCues, clusters, indexed);
       }
     } catch (error) {
-      this.#logger?.warn(`subtitle walk ${sourceKey.slice(0, 8)}:${fileIndex} failed: ${error?.message ?? error}`);
+      this.#logger?.warn(`subtitle walk ${escapeLogLine(sourceKey.slice(0, 8))}:${fileIndex} failed: ${escapeLogLine(error?.message ?? error)}`);
     }
   }
 }

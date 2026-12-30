@@ -9,6 +9,7 @@ import { mpegVideoConfiguration } from "./mpeg-video-configuration.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
 import { allReady, askedTracks } from "./mpeg-ts-packets.js";
 import { FPS_SOURCE } from "./picture-rate.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const TYPES = new Map([[1, ["video", "mpeg1video"]], [2, ["video", "mpeg2video"]],
   [0x10, ["video", "mpeg4"]], [0x1b, ["video", "h264"]], [0x24, ["video", "hevc"]],
@@ -135,7 +136,7 @@ export class MpegPsContainer extends Container {
     while (state.offset < this.fileSize) {
       if (!state.current) {
         const prefix = await this.readRange(state.offset, state.offset + 3);
-        if (prefix.length !== 4 || prefix[0] !== 0 || prefix[1] !== 0 || prefix[2] !== 1) throw new Error("MPEG-PS lost packet synchronization.");
+        if (prefix.length !== 4 || prefix[0] !== 0 || prefix[1] !== 0 || prefix[2] !== 1) throw new Statement("MPEG-PS lost packet synchronization.");
         const id = prefix[3];
         if (id === 0xb9) { state.offset += 4; break; }
         if (id === 0xba) {
@@ -145,16 +146,16 @@ export class MpegPsContainer extends Container {
             const pack = await this.readRange(state.offset + 4, state.offset + 13);
             size = 14 + (pack[9] & 7);
           } else if ((version[0] & 0xf0) === 0x20) size = 12;
-          else throw new Error("MPEG-PS pack version is invalid.");
-          if (state.offset + size > this.fileSize) throw new Error("MPEG-PS pack exceeds the file.");
+          else throw new Statement("MPEG-PS pack version is invalid.");
+          if (state.offset + size > this.fileSize) throw new Statement("MPEG-PS pack exceeds the file.");
           state.offset += size;
           continue;
         }
         const sizeBytes = await this.readRange(state.offset + 4, state.offset + 5);
         const size = sizeBytes.readUInt16BE();
-        if (!size && (id < 0xe0 || id > 0xef)) throw new Error("Only MPEG-PS video PES may omit its length.");
+        if (!size && (id < 0xe0 || id > 0xef)) throw new Statement("Only MPEG-PS video PES may omit its length.");
         const end = size ? state.offset + 6 + size : await this.#nextPacket(state.offset + 6);
-        if (end > this.fileSize) throw new Error("MPEG-PS packet exceeds the file.");
+        if (end > this.fileSize) throw new Statement("MPEG-PS packet exceeds the file.");
         if (id !== 0xbd && !tracks.some(track => track.trackNumber === id && ["video", "audio"].includes(track.type))) {
           state.offset = end;
           continue;
@@ -164,7 +165,7 @@ export class MpegPsContainer extends Container {
         let start = state.offset + 6 + header.offset;
         let trackId = id;
         if (id === 0xbd) {
-          if (start + 4 > end) throw new Error("MPEG-PS private audio header is truncated.");
+          if (start + 4 > end) throw new Statement("MPEG-PS private audio header is truncated.");
           const privateHeader = await this.readRange(start, start + 3);
           trackId = privateHeader[0];
           if (!tracks.some(track => track.trackNumber === trackId && track.type === "audio" && ["ac3", "dts"].includes(track.codecId))) {
@@ -173,7 +174,7 @@ export class MpegPsContainer extends Container {
           }
           start += 4;
         }
-        if (start > end) throw new Error("MPEG-PS PES header exceeds its packet.");
+        if (start > end) throw new Statement("MPEG-PS PES header exceeds its packet.");
         state.current = { id: trackId, end, cursor: start, header, timestampGiven: false };
       }
       const current = state.current;
@@ -190,7 +191,7 @@ export class MpegPsContainer extends Container {
       state.current = null;
       if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
     }
-    if (state.offset !== this.fileSize) throw new Error("MPEG-PS has bytes after its program end.");
+    if (state.offset !== this.fileSize) throw new Statement("MPEG-PS has bytes after its program end.");
     const index = state.elementary.complete();
     state.complete = true;
     index.flushPending();
@@ -210,9 +211,9 @@ export class MpegPsContainer extends Container {
   async #scan(stopAtMap, stopAtPicture = null) {
     while (this.#offset < this.fileSize) {
       let overInterval = false;
-      if (this.#offset + 4 > this.fileSize) throw new Error("MPEG-PS start code is truncated.");
+      if (this.#offset + 4 > this.fileSize) throw new Statement("MPEG-PS start code is truncated.");
       const prefix = await this.readRange(this.#offset, this.#offset + 3);
-      if (prefix[0] !== 0 || prefix[1] !== 0 || prefix[2] !== 1) throw new Error("MPEG-PS lost packet synchronization.");
+      if (prefix[0] !== 0 || prefix[1] !== 0 || prefix[2] !== 1) throw new Statement("MPEG-PS lost packet synchronization.");
       const id = prefix[3];
       if (id === 0xb9) { this.#offset += 4; break; }
       if (id === 0xba) {
@@ -222,16 +223,16 @@ export class MpegPsContainer extends Container {
           const pack = await this.readRange(this.#offset + 4, this.#offset + 13);
           size = 14 + (pack[9] & 7);
         } else if ((version[0] & 0xf0) === 0x20) size = 12;
-        else throw new Error("MPEG-PS pack version is invalid.");
-        if (this.#offset + size > this.fileSize) throw new Error("MPEG-PS pack exceeds the file.");
+        else throw new Statement("MPEG-PS pack version is invalid.");
+        if (this.#offset + size > this.fileSize) throw new Statement("MPEG-PS pack exceeds the file.");
         this.#offset += size;
         continue;
       }
       const lengthBytes = await this.readRange(this.#offset + 4, this.#offset + 5);
       const length = lengthBytes.readUInt16BE();
-      if (length === 0 && (id < 0xe0 || id > 0xef)) throw new Error("Only MPEG-PS video PES may omit its length.");
+      if (length === 0 && (id < 0xe0 || id > 0xef)) throw new Statement("Only MPEG-PS video PES may omit its length.");
       const end = length === 0 ? await this.#nextPacket(this.#offset + 6) : this.#offset + 6 + length;
-      if (end > this.fileSize) throw new Error("MPEG-PS packet exceeds the file.");
+      if (end > this.fileSize) throw new Statement("MPEG-PS packet exceeds the file.");
       if (id === 0xbc) {
         const map = await this.readRange(this.#offset, end - 1);
         this.#programMap(map);
@@ -306,21 +307,21 @@ export class MpegPsContainer extends Container {
   }
 
   #programMap(bytes) {
-    if (bytes.length < 16 || mpegSectionCrc(bytes) !== 0) throw new Error("MPEG-PS program map is invalid.");
+    if (bytes.length < 16 || mpegSectionCrc(bytes) !== 0) throw new Statement("MPEG-PS program map is invalid.");
     if (!(bytes[6] & 0x80)) return;
     const infoLength = bytes.readUInt16BE(8);
     let at = 10 + infoLength;
-    if (at + 2 > bytes.length - 4) throw new Error("MPEG-PS program descriptors exceed its map.");
+    if (at + 2 > bytes.length - 4) throw new Statement("MPEG-PS program descriptors exceed its map.");
     const end = at + 2 + bytes.readUInt16BE(at);
     at += 2;
-    if (end !== bytes.length - 4) throw new Error("MPEG-PS elementary map length is invalid.");
+    if (end !== bytes.length - 4) throw new Statement("MPEG-PS elementary map length is invalid.");
     const streams = new Map();
     while (at < end) {
-      if (at + 4 > end) throw new Error("MPEG-PS stream declaration is truncated.");
+      if (at + 4 > end) throw new Statement("MPEG-PS stream declaration is truncated.");
       const [type, codecId] = TYPES.get(bytes[at]) ?? ["other", ""];
       const number = bytes[at + 1];
       const next = at + 4 + bytes.readUInt16BE(at + 2);
-      if (next > end) throw new Error("MPEG-PS stream descriptors exceed its map.");
+      if (next > end) throw new Statement("MPEG-PS stream descriptors exceed its map.");
       streams.set(number, { type, codecId });
       at = next;
     }

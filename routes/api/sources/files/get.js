@@ -1,7 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { contentsOf } from "../../../../services/torrent/Contents.js";
-import { logger } from "../../../../utils/logger.js";
+import { escapeLogLine, logger } from "../../../../utils/logger.js";
+import { isStated } from "../../../../utils/own-words.js";
 import { openingForRequest } from "../../../../utils/wait-trace.js";
+import { replyProblem } from "../../../../services/server/http-responses.js";
 
 /**
  * List the files of a registered source (torrent file OR magnet).
@@ -29,11 +31,11 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
   const requestReceivedAtProxyMs = performance.now();
   const sourceKey = typeof req.params?.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   if (!sourceKey) {
-    return reply.code(400).send({ error: "sourceKey is required." });
+    return replyProblem(reply, 400, { detail: "sourceKey is required." });
   }
   const sourceRecord = sourceRegistry.get(sourceKey);
   if (!sourceRecord) {
-    return reply.code(404).send({ error: "Source key was not found." });
+    return replyProblem(reply, 404, { detail: "Source key was not found." });
   }
 
   const consumerId = typeof req.query?.consumerId === "string" ? req.query.consumerId.trim() : "";
@@ -63,7 +65,10 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
 
   if (result === CANCELLED) return;
   if (result instanceof Error) {
-    return reply.code(502).send({ error: `Could not load torrent metadata: ${result.message}` });
+    logger.warn(`source ${escapeLogLine(sourceKey)}: metadata not loaded: ${escapeLogLine(result.message)}`);
+    // Of what the torrent client says, only the proxy's own refusal of the metadata is repeated.
+    return replyProblem(reply, 502, { detail: isStated(result)
+      ? `Could not load torrent metadata: ${result.message}` : "Could not load torrent metadata." });
   }
 
   const torrent = result;

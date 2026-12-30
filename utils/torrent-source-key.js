@@ -20,6 +20,7 @@ import "./bencoded-strings.js";
 import { readStated } from "./bencoded-values.js";
 import { statedMagnet } from "./stated-magnet.js";
 import { statedPiecesDisagreement } from "./stated-pieces.js";
+import { Statement } from "./own-words.js";
 
 /**
  * @param {"magnet" | "torrent"} sourceType
@@ -63,7 +64,7 @@ export async function deriveSourceKey(sourceType, source, { admitValues } = {}) 
   }
   const disagreement = parsed.info ? statedPiecesDisagreement(parsed) : null;
   if (disagreement) {
-    throw new Error(`The torrent ${disagreement}.`);
+    throw new Statement(`The torrent ${disagreement}.`);
   }
   return `torrent:${parsed.infoHash}`;
 }

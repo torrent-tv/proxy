@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { OSHASH_EDGE_BYTES, hasOshash, oshash } from "../../services/media/oshash.js";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
 import { handleApiSourceFingerprintGet } from "../../routes/api/sources/fingerprint/get.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 const EDGE = OSHASH_EDGE_BYTES;
 
@@ -56,7 +57,7 @@ test("the fingerprint statement answers from the two edges and asks for the miss
 });
 
 test("the route answers 200, 202 and 404 and refuses what it cannot address", async () => {
-  const reply = () => { const r = { code(c) { r.status = c; return r; }, send(b) { r.body = b; return r; } }; return r; };
+  const reply = () => { const r = { code(c) { r.status = c; return r; }, send(b) { r.body = b; return r; } }; return checkedReply(r); };
   const deps = result => ({ sourceRegistry: { get: key => (key === "s" ? {} : null) }, inspectFingerprint: async () => result });
   const ask = async (params, result) => { const r = reply(); await handleApiSourceFingerprintGet({ params }, r, deps(result)); return r; };
   const ok = await ask({ sourceKey: "s", fileIndex: "2" }, { kind: "result", value: { hash: "00000000000000ff", size: 255 } });

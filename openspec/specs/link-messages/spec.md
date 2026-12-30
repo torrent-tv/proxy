@@ -73,13 +73,14 @@ SHALL be one `http.response` with `causationid` the request's id, then body fram
 ### Requirement: A request that fails before its status is answered by a status
 
 Such a request SHALL be answered by an `http.response` with `content-type: application/problem+json` and the
-RFC 9457 body `{ "type": "about:blank", "title", "status", "detail" }`, `title` being
-`STATUS_CODES[status]` of `node:http`:
+body `problem(status, { detail })` of `contract/problem.js`:
 
 | Failure | Status | `detail` |
 |---|---|---|
 | the path is not a browser route | 400 | `Invalid request path.` |
-| the local server could not be reached | 502 | the error's message |
+| the local server could not be reached | 502 | `The proxy's own server did not answer.` |
+
+The message of the error behind a `502` SHALL be in the log line `[dc] <method> <path> requestId=<id> → error: <message>` and not in the answer.
 
 #### Scenario: Each failure
 - **WHEN** each failure of the table happens
@@ -117,7 +118,7 @@ A request whose body is not taken SHALL be answered in the same form:
 
 #### Scenario: No room for the body
 - **WHEN** a request is answered 409 because free memory does not hold its body
-- **THEN** the problem body also has `outcome: "no-capacity"`, `reason: "memory"` and `figures: null`, and no figure
+- **THEN** the problem is `no-capacity`, with `reason: "memory"` and `figures: null`, and no figure
   of the proxy
 
 ### Requirement: The events of a file's stores go one after another

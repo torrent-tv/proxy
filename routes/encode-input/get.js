@@ -2,15 +2,16 @@ import { parseRange } from "../../utils/parse-range.js";
 import { Readable } from "node:stream";
 import { replyHead, replyUnsatisfiable } from "../../services/server/byte-range-reply.js";
 import { isLoopbackAddress } from "../../utils/loopback-address.js";
+import { replyProblem } from "../../services/server/http-responses.js";
 
 /** FFmpeg reads only original byte ranges already owned by its live run. */
 export async function handleEncodeInputGet(req, reply, { inputOf, refused = () => {}, noteFirstInputBytes = () => {} }) {
-  if (!isLoopbackAddress(req.raw?.socket?.remoteAddress)) return reply.code(403).send();
+  if (!isLoopbackAddress(req.raw?.socket?.remoteAddress)) return replyProblem(reply, 403, { detail: "Only this machine reads the input of an encoder." });
   const token = Number(req.params.token), fileIndex = Number(req.params.fileIndex);
-  if (!Number.isSafeInteger(token) || !Number.isSafeInteger(fileIndex) || fileIndex < 0) return reply.code(400).send();
+  if (!Number.isSafeInteger(token) || !Number.isSafeInteger(fileIndex) || fileIndex < 0) return replyProblem(reply, 400, { detail: "A token and a file index are required." });
   const input = inputOf(token);
   const length = input?.lengthOf(fileIndex);
-  if (!Number.isSafeInteger(length) || length <= 0) return reply.code(404).send();
+  if (!Number.isSafeInteger(length) || length <= 0) return replyProblem(reply, 404, { detail: "No such input." });
   if (req.method === "HEAD") {
     return replyHead(reply, { "Accept-Ranges": "bytes", "Content-Type": "application/octet-stream", "Content-Length": String(length) });
   }
@@ -45,13 +46,13 @@ export async function handleEncodeInputGet(req, reply, { inputOf, refused = () =
     // The copy of the stretch failed: a piece left the store between the
     // check that it was there and the copy. The run ends on this refusal, and
     // the failure is said where the copy is accounted for (`EncodeInputs.js`).
-    return reply.code(503).send({ error: "Original input bytes could not be copied." });
+    return replyProblem(reply, 503, { detail: "Original input bytes could not be copied." });
   }
   if (!held) {
     // FFmpeg asked for a byte the run was not given: the container named too
     // little. Said, because FFmpeg itself reports only a failed seek or read.
     refused({ token, fileIndex, start: range.start, runTag: input.runTag ?? null });
-    return reply.code(503).send({ error: "Original input bytes are outside the admitted ranges." });
+    return replyProblem(reply, 503, { detail: "Original input bytes are outside the admitted ranges." });
   }
   // A deferred read may finish after FFmpeg closed the connection. No close
   // event remains to release an answer acquired after that event.

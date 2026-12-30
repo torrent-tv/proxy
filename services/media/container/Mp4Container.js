@@ -21,6 +21,10 @@ import { Container } from "./Container.js";
 import { RetainedBytes } from "./RetainedBytes.js";
 import { readMp4Chapters } from "./mp4-chapters.js";
 import { compositionOffsetOf } from "./composition-offset.js";
+import { firstWhere } from "./first-where.js";
+import { isMp3Codec } from "./mp3-packet-dependencies.js";
+import { TEXT_REFUSED, holdsText, readSampleTable, refuseRepeatedText } from "./mp4-sample-table.js";
+import { SampleRuns, secondsOf } from "./SampleRuns.js";
 import { VideoTrack } from "../tracks/VideoTrack.js";
 import { AudioTrack } from "../tracks/AudioTrack.js";
 import { TextSubtitleTrack, TEXT_FORMATS_MP4 } from "../tracks/TextSubtitleTrack.js";
@@ -317,7 +321,7 @@ export class Mp4Container extends Container {
    */
   static async readSubtitlePlan(readRange, fileSize) {
     const held = await new Mp4Container({ readRange, fileSize }).#moovBuffer();
-    return held ? subtitlePlanFromMoov(held.moov) : null;
+    return held ? subtitlePlanFromMoov(held.moov, fileSize) : null;
   }
 
   /**
@@ -330,7 +334,7 @@ export class Mp4Container extends Container {
    */
   async readSubtitlePlan() {
     const held = await this.#moovBuffer();
-    const plan = held ? subtitlePlanFromMoov(held.moov) : null;
+    const plan = held ? subtitlePlanFromMoov(held.moov, this.fileSize) : null;
     if (!plan) {
       return null;
     }
@@ -370,10 +374,11 @@ export class Mp4Container extends Container {
    *
    * Nothing is fetched: a sample whose bytes are not downloaded is left for the
    * next call, and so is one whose read did not complete — a sample is marked
-   * read only once its bytes are in hand.
+   * read only once its bytes are in hand. Samples are told apart by their
+   * number: several may point at one stored text, each at its own time.
    *
    * @param {object} _plan
-   * @param {{ trackNumber: number, codecId: string, samples: {offset: number, size: number, startSeconds: number, endSeconds: number}[] }} track
+   * @param {{ trackNumber: number, codecId: string, samples: Mp4SubtitleSamples }} track
    * @param {object} progress
    * @param {import("./Container.js").HeldReader} held
    * @returns {Promise<{ found: Map<number, object[]>, covered: number, indexed: number, withdrawn: number[] }>}
@@ -398,30 +403,26 @@ export class Mp4Container extends Container {
 
   /**
    * @param {object} track
-   * @param {Set<number>} harvested
+   * @param {Set<number>} harvested - The numbers of the samples already read.
    * @param {import("./Container.js").HeldReader} held
    * @returns {Promise<{startSeconds: number, endSeconds: number, text: string, source: number}[]>}
    */
   async readHeldSamples(track, harvested, held) {
     const found = [];
-    for (const sample of track?.samples ?? []) {
-      if (harvested.has(sample.offset)) {
-        continue;
-      }
-      const last = Math.min(this.fileSize - 1, sample.offset + sample.size - 1);
-      if (!held.isHeld(sample.offset, last)) {
+    for (const [number, sample] of track?.samples?.within(held.ranges ?? []) ?? []) {
+      if (harvested.has(number)) {
         continue;
       }
       let bytes;
       try {
-        bytes = await held.read(sample.offset, last);
+        bytes = await held.read(sample.offset, sample.offset + sample.size - 1);
       } catch (error) {
         if (isUnavailable(error)) {
           continue;
         }
         throw error;
       }
-      harvested.add(sample.offset);
+      harvested.add(number);
       // The MP4 has framed this cue and is the one that unframes it.
       const text = Mp4Container.cueTextOf(bytes, track.codecId);
       if (text) {
@@ -441,7 +442,7 @@ export class Mp4Container extends Container {
     // A read that has not arrived is not swallowed here: it is not an answer
     // about the file, and the caller keeps nothing for it.
     const held = await this.#moovBuffer();
-    const subtitlePlan = held ? subtitlePlanFromMoov(held.moov) : null;
+    const subtitlePlan = held ? subtitlePlanFromMoov(held.moov, this.fileSize) : null;
     const subtitleByDecl = new Map();
     if (subtitlePlan?.tracks) {
       for (const t of subtitlePlan.tracks) subtitleByDecl.set(t.declaredIndex, t);
@@ -1058,11 +1059,27 @@ export class Mp4Container extends Container {
     return decodeSubtitleSample(payload, codecId);
   }
 
+  /**
+   * The keyframe times of a fragmented picture, built once: a run may state any number of keyframes, so eight bytes for each
+   * are admitted before the first is built and held as long as this container.
+   */
+  #fragmentKeyframeTimes(trackNumber) {
+    this.keyframeTimes ??= (async () => {
+      const index = await this.readPacketIndex();
+      this.keyframeMemory ??= new RetainedBytes(this.packetMemory);
+      return this.keyframeMemory.read(index.keyframeCountOf(trackNumber) * 8, () => index.keyframeTimesOf(trackNumber));
+    })().catch(error => {
+      this.keyframeTimes = null;
+      throw error;
+    });
+    return this.keyframeTimes;
+  }
+
   async parseKeyframeIndex() {
     const held = await this.#moovBuffer();
     if (held && childOf(held.moov, held.header, held.moov.length, "mvex")) {
       const video = ContainerTrack.firstUsable(await this.readTracks(), "video");
-      return video ? { times: (await this.readPacketIndex()).keyframesOf(video.trackNumber), tolerance: 0 } : null;
+      return video ? { times: await this.#fragmentKeyframeTimes(video.trackNumber), tolerance: 0 } : null;
     }
     const r = held ? keyframeTimesFromMoov(held.moov, held.header) : null;
     if (!r) return null;
@@ -1142,12 +1159,12 @@ function pictureRateOf(codecRate, containerRate) {
  * durations. A sample's duration is the step to the next one's decode time (`tfhd` default or `trun` per sample), so
  * every sample of a run is counted and no frame lies between two: the mean is exact, B-frames or not.
  *
- * @param {import("./PacketRecords.js").PacketRecords | undefined} frames
+ * @param {SampleRuns | undefined} frames
  * @returns {{ fps: number | null, fpsSource: string | null }}
  */
 function firstFragmentRate(frames) {
   let seconds = 0;
-  for (let at = 0; at < (frames?.length ?? 0); at++) seconds += frames.durationAt(at);
+  for (let at = 0; at < (frames?.length ?? 0); at = frames.runEnd(at)) seconds += (frames.runEnd(at) - at) * frames.durationAt(at);
   return seconds > 0 ? { fps: frames.length / seconds, fpsSource: FPS_SOURCE.FRAME_TIMESTAMPS } : { fps: null, fpsSource: null };
 }
 
@@ -1178,7 +1195,9 @@ function videoSampleRate(bytes, mdhd, stbl) {
   if (!stts) return null;
   if (stts.dataOffset + 8 > stts.end) throw new Error("MP4 video timing table is truncated.");
   const count = bytes.readUInt32BE(stts.dataOffset + 4);
-  if (stts.dataOffset + 8 + count * 8 !== stts.end) throw new Error("MP4 video timing count differs from its table size.");
+  if (stts.dataOffset + 8 + count * 8 !== stts.end) {
+    throw new Error(`MP4 video timing count differs from its table size: ${count} entries stated, ${(stts.end - stts.dataOffset - 8) / 8} held.`);
+  }
   let samples = 0, ticks = 0;
   for (let at = stts.dataOffset + 8; at < stts.end; at += 8) {
     const n = bytes.readUInt32BE(at), duration = bytes.readUInt32BE(at + 4);
@@ -1290,10 +1309,6 @@ const SUBTITLE_HANDLERS = new Set([...TEXT_HANDLERS, "subp", "clcp"]);
 /** Sample formats this can turn into cues. `stpp` (TTML) is XML and is not one. */
 const TEXT_FORMATS = new Set(["tx3g", "text", "wvtt"]);
 
-
-
-
-
 function classicMovieScale(moov, header) {
   const movie = childOf(moov, header, moov.length, "mvhd");
   if (!movie) return 0;
@@ -1302,13 +1317,16 @@ function classicMovieScale(moov, header) {
 }
 
 /**
- * ISO/IEC 14496-12 §8.6.6.3: subtract media_time in track ticks before
- * converting to seconds, then add the empty edits in movie time. Keep this
- * order identical for sync samples and packets: copy cuts compare exactly.
+ * The one clock of a track with sample tables, from its edit list (ISO/IEC
+ * 14496-12 §8.6.6.3): `media_time` in track ticks, the empty edits in seconds of
+ * movie time. Sync samples and packets both turn ticks into seconds with it,
+ * through `secondsOf`: copy cuts compare exactly.
+ *
+ * @returns {{ scale: number, mediaShift: number, shift: number }} As `SampleClock` names them.
  */
 function classicTrackClock(moov, trak, scale, movieScale, { allowMissingClock = false } = {}) {
-  let emptyShiftSeconds = 0;
-  let mediaShiftTicks = 0;
+  let shift = 0;
+  let mediaShift = 0;
   const edts = childOf(moov, trak.dataOffset, trak.end, "edts");
   const edits = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
   if (edits) {
@@ -1329,56 +1347,16 @@ function classicTrackClock(moov, trak, scale, movieScale, { allowMissingClock = 
         if (movieScale > 0) emptySeconds += duration / movieScale;
         else if (!allowMissingClock) throw new Error("MP4 empty edit requires a movie timescale.");
       } else if (mediaTime >= 0 && !mediaEdit) {
-        emptyShiftSeconds = emptySeconds;
-        mediaShiftTicks = mediaTime;
+        shift = emptySeconds;
+        mediaShift = mediaTime;
         mediaEdit = true;
       } else throw new Error("MP4 repeated edits require a presentation mapping.");
     }
   }
-  return {
-    emptyShiftSeconds,
-    secondsAt: ticks => (ticks - mediaShiftTicks) / scale + emptyShiftSeconds
-  };
+  return { scale, mediaShift, shift };
 }
 
-/** Throws for a `ctts` that cannot be read against its track's samples. */
-function checkCompositionTable(moov, ctts, count) {
-  const entries = moov.readUInt32BE(ctts.dataOffset + 4);
-  if (ctts.dataOffset + 8 + entries * 8 > ctts.end) throw new Error("MP4 sample table is truncated.");
-  if (moov[ctts.dataOffset] > 1) throw new Error("MP4 composition table version is invalid.");
-  let sample = 0;
-  for (let entry = 0; entry < entries; entry++) {
-    const run = moov.readUInt32BE(ctts.dataOffset + 8 + entry * 8);
-    if (sample + run > count) throw new Error("MP4 composition count exceeds its size count.");
-    sample += run;
-  }
-  if (sample !== count) throw new Error("MP4 composition count differs from its size count.");
-}
-
-/**
- * The times of a track's samples, one call for each in their order — the one place that states them, for the packet index
- * and for the lines of a text track, so that both readers of a line give it one start.
- *
- * @param {Buffer} moov
- * @param {{ dataOffset: number, end: number }} stts
- * @param {{ dataOffset: number, end: number } | null} ctts - One that {@link checkCompositionTable} accepts.
- * @param {{ secondsAt: (ticks: number) => number }} clock - {@link classicTrackClock}.
- * @param {number} scale - The track's ticks in a second.
- * @returns {() => { pts: number, dts: number, duration: number }} In seconds.
- */
-function sampleTimes(moov, stts, ctts, clock, scale) {
-  const nextDuration = sampleRunReader(moov, stts);
-  const nextComposition = ctts ? sampleRunReader(moov, ctts, compositionOffsetOf) : () => 0;
-  let decodeTicks = 0;
-  return () => {
-    const duration = nextDuration();
-    const times = { pts: clock.secondsAt(decodeTicks + nextComposition()), dts: clock.secondsAt(decodeTicks),
-      duration: duration / scale };
-    decodeTicks += duration;
-    return times;
-  };
-}
-
+/** The packets of each track of a movie with sample tables, by the runs of its tables (`readSampleTable`). */
 function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, declaredTracks, packetMemory) {
   const index = new PacketIndex({ packetMemory });
   const declared = tracksByNumber(declaredTracks);
@@ -1402,73 +1380,36 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
     const stsz = table("stsz"), stts = table("stts"), stsc = table("stsc"), stsd = table("stsd");
     const chunks = table("stco") ?? table("co64");
     if (!stsz || !stts || !stsc || !stsd || !chunks) throw new Error("MP4 track sample tables are incomplete.");
-    const count = moov.readUInt32BE(stsz.dataOffset + 8);
-    const uniform = moov.readUInt32BE(stsz.dataOffset + 4);
-    if ((!uniform && stsz.dataOffset + 12 + count * 4 > stsz.end) ||
-      (uniform && count * uniform > fileSize)) throw new Error("MP4 sample sizes exceed the file.");
-    const sizeAt = sample => uniform || moov.readUInt32BE(stsz.dataOffset + 12 + sample * 4);
-    const validateRuns = (box, width) => {
-      const entries = moov.readUInt32BE(box.dataOffset + 4);
-      if (box.dataOffset + 8 + entries * width > box.end) throw new Error("MP4 sample table is truncated.");
-      return entries;
-    };
-    const timeEntries = validateRuns(stts, 8);
-    let timedSamples = 0;
-    for (let entry = 0; entry < timeEntries; entry++) {
-      timedSamples += moov.readUInt32BE(stts.dataOffset + 8 + entry * 8);
-    }
-    if (timedSamples !== count) throw new Error("MP4 sample timing count differs from its size count.");
-    const ctts = table("ctts");
-    if (ctts) checkCompositionTable(moov, ctts, count);
-    const chunkWidth = chunks.type === "co64" ? 8 : 4;
-    const chunkCount = validateRuns(chunks, chunkWidth);
-    const chunkRuns = validateRuns(stsc, 12);
-    let declaredCount = 0;
-    let previousChunk = 0;
-    for (let run = 0; run < chunkRuns; run++) {
-      const at = stsc.dataOffset + 8 + run * 12;
-      const first = moov.readUInt32BE(at), perChunk = moov.readUInt32BE(at + 4);
-      const next = run + 1 < chunkRuns ? moov.readUInt32BE(at + 12) : chunkCount + 1;
-      if (first <= previousChunk || (run === 0 && first !== 1) || next <= first || next > chunkCount + 1 || !perChunk) {
-        throw new Error("MP4 sample-to-chunk run is invalid.");
-      }
-      declaredCount += (next - first) * perChunk;
-      previousChunk = first;
-    }
-    if (declaredCount !== count) throw new Error("MP4 chunk sample count differs from its size count.");
-    const nextAddress = sampleAddressReader(moov, stsc, chunks, chunkWidth, chunkRuns);
-    const stss = table("stss");
-    let syncEntries = 0;
-    if (stss) {
-      syncEntries = validateRuns(stss, 4);
-      let previous = 0;
-      for (let entry = 0; entry < syncEntries; entry++) {
-        const sample = moov.readUInt32BE(stss.dataOffset + 8 + entry * 4);
-        if (sample <= previous || sample > count) throw new Error("MP4 sync sample is outside the sample table or unordered.");
-        previous = sample;
-      }
-    }
+    const samples = readSampleTable(moov, { stsz, stts, ctts: table("ctts"), stsc, chunks, stss: table("stss") },
+      track.type === "subtitle" ? undefined : fileSize);
     const clock = classicTrackClock(moov, trak, scale, movieScale);
-    const { emptyShiftSeconds } = clock;
     const audioPreroll = track.seekPrerollSeconds || (track.codecId === "Opus" ? 0.08 : 0);
     index.declareTrack(id, { type: track.type, codecId: track.codecId,
       codecRanges: track.type === "subtitle" ? [] : [[moovOffset + stsd.dataOffset, moovOffset + stsd.end - 1]],
       prerollSeconds: audioPreroll, reorderDepth: track.reorderDepth ?? 0 });
-    index.reservePackets(id, count);
-    const nextTimes = sampleTimes(moov, stts, ctts, clock, scale);
-    let syncAt = 0;
-    for (let sample = 0; sample < count; sample++) {
-      const { pts, dts, duration } = nextTimes();
-      const size = sizeAt(sample), start = nextAddress(size);
-      const keyframe = !stss || (syncAt < syncEntries && moov.readUInt32BE(stss.dataOffset + 8 + syncAt * 4) === sample + 1);
-      if (stss && keyframe) syncAt++;
-      if (size === 0) continue;
-      if (!Number.isSafeInteger(start) || start < 0 || start + size > fileSize) throw new Error("MP4 sample address exceeds the file.");
-      const discardPaddingSeconds = track.type === "audio" && !(track.codecDelaySeconds > 0)
-        ? -Math.min(duration, Math.max(0, emptyShiftSeconds - pts)) : 0;
-      index.append(id, { pts, dts, duration, keyframe, ranges: [[start, start + size - 1]],
-        ...(discardPaddingSeconds ? { discardPaddingSeconds } : {}) });
+    if (track.type === "subtitle") {
+      try { refuseRepeatedText(samples.runs, id, fileSize); }
+      catch (error) {
+        index.refuse(id, TEXT_REFUSED, error.message);
+        continue;
+      }
     }
+    const records = new SampleRuns(packetMemory, { ...clock,
+      trimBeforeStart: track.type === "audio" && !(track.codecDelaySeconds > 0),
+      hasDependencies: () => track.type === "audio" && isMp3Codec(track.codecId) });
+    try {
+      records.reserveCapacity(samples.runsAtMost);
+      for (const run of samples.runs()) {
+        if (run.size === 0) continue;
+        const end = run.address + run.count * run.size;
+        if (end > fileSize) throw new Error(`MP4 sample address exceeds the file: byte ${end} of ${fileSize}.`);
+        records.pushRun(run);
+      }
+    } catch (error) {
+      records.dispose();
+      throw error;
+    }
+    index.sharePackets(id, records);
     index.complete(id);
   }
   return index;
@@ -1483,8 +1424,8 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
  * `min(decode ticks + composition offset) / mdhd timescale`, 0 when not
  * greater than 0 (ISO/IEC 14496-12 §8.6.1.1, §8.6.1.3).
  *
- * The expression is the one `packetIndexFromMoov` gives a sample's `pts`, so
- * the double is bit-equal to the packet index's (`PacketIndex.inputFor` refuses
+ * The expression is `secondsOf` with no edit list, so the double is bit-equal
+ * to the packet index's (`PacketIndex.inputFor` refuses
  * a copy unless the first keyframe's `pts` equals the interval's start). Read
  * from the two run-length tables run against run, so the work is the size of
  * the tables and not the number of samples: within one stretch of samples
@@ -1556,39 +1497,6 @@ function firstPresentedSeconds(moov, mdia) {
   return earliest > 0 ? earliest / scale : 0;
 }
 
-/** Read compressed timing runs without expanding a whole-track array. */
-function sampleRunReader(bytes, table, valueOf = (bytes, at) => bytes.readUInt32BE(at + 4)) {
-  let at = table.dataOffset + 8, remaining = 0, value = 0;
-  return () => {
-    while (!remaining) {
-      if (at + 8 > table.end) throw new Error("MP4 sample timing run ended early.");
-      remaining = bytes.readUInt32BE(at);
-      value = valueOf(bytes, at);
-      at += 8;
-    }
-    remaining--;
-    return value;
-  };
-}
-
-/** Sample addresses follow chunk runs directly from the retained tables. */
-function sampleAddressReader(bytes, stsc, chunks, width, runs) {
-  let chunk = 1, run = 0, remaining = 0, address = 0;
-  return size => {
-    if (!remaining) {
-      while (run + 1 < runs && bytes.readUInt32BE(stsc.dataOffset + 8 + (run + 1) * 12) <= chunk) run++;
-      remaining = bytes.readUInt32BE(stsc.dataOffset + 12 + run * 12);
-      const at = chunks.dataOffset + 8 + (chunk - 1) * width;
-      address = width === 8 ? Number(bytes.readBigUInt64BE(at)) : bytes.readUInt32BE(at);
-      chunk++;
-    }
-    const start = address;
-    address += size;
-    remaining--;
-    return start;
-  };
-}
-
 /**
  * @typedef {object} Mp4SubtitleSample
  * @property {number} startSeconds
@@ -1611,77 +1519,79 @@ function sampleAddressReader(bytes, stsc, chunks, width, runs) {
  *   cue carries a forced (`frcd`) atom.
  * @property {boolean} allSamplesForced - The sample entry says every cue is to
  *   be treated as forced, whether or not it carries that atom.
- * @property {Mp4SubtitleSample[]} samples - In time order.
+ * @property {Mp4SubtitleSamples} samples - In time order.
  */
 
 /**
- * The text subtitle tracks of an MP4, with every cue's time and byte range.
+ * The samples of a text track that hold a text, computed from its tables when asked for.
  *
- * @param {Buffer} moov - The whole `moov` box, its header included.
- * @returns {{ tracks: Mp4SubtitleTrack[] } | null}
+ * @typedef {object} Mp4SubtitleSamples
+ * @property {number} length
+ * @property {(ranges: Array<[number, number]>) => Iterable<[number, Mp4SubtitleSample]>} within - The samples that lie whole
+ *   in one of the ranges, inclusive and ascending, each with its number: the work is the runs of the tables and those
+ *   samples. It throws for a track whose text is refused (`refuseRepeatedText`).
+ * @property {(index: number) => Mp4SubtitleSample | undefined} at
+ * @property {<T>(callback: (sample: Mp4SubtitleSample) => T) => T[]} map
  */
-function subtitleSampleView(bytes, { trak, stsz, stts, stsc, ctts, chunks, timescale, movieScale }) {
-  const count = bytes.readUInt32BE(stsz.dataOffset + 8), uniform = bytes.readUInt32BE(stsz.dataOffset + 4);
-  const sizeAt = sample => uniform || bytes.readUInt32BE(stsz.dataOffset + 12 + sample * 4);
-  if (!uniform && stsz.dataOffset + 12 + count * 4 > stsz.end) throw new Error("MP4 subtitle sample sizes are truncated.");
-  const entries = (table, width) => {
-    const value = bytes.readUInt32BE(table.dataOffset + 4);
-    if (table.dataOffset + 8 + value * width > table.end) throw new Error("MP4 subtitle sample table is truncated.");
-    return value;
-  };
-  const timeEntries = entries(stts, 8), runs = entries(stsc, 12), width = chunks.type === "co64" ? 8 : 4;
-  const chunkCount = entries(chunks, width);
-  let timed = 0, addressed = 0, previous = 0;
-  for (let entry = 0; entry < timeEntries; entry++) timed += bytes.readUInt32BE(stts.dataOffset + 8 + entry * 8);
-  for (let run = 0; run < runs; run++) {
-    const at = stsc.dataOffset + 8 + run * 12;
-    const first = bytes.readUInt32BE(at), perChunk = bytes.readUInt32BE(at + 4);
-    const next = run + 1 < runs ? bytes.readUInt32BE(at + 12) : chunkCount + 1;
-    if (first <= previous || (run === 0 && first !== 1) || next <= first || next > chunkCount + 1 || !perChunk) throw new Error("MP4 subtitle chunk run is invalid.");
-    addressed += (next - first) * perChunk;
-    previous = first;
-  }
-  if (timed !== count || addressed !== count) throw new Error("MP4 subtitle sample tables disagree on their count.");
+
+/** @returns {Mp4SubtitleSamples} */
+function subtitleSampleView(bytes, { trak, stsz, stts, stsc, ctts, chunks, timescale, movieScale, trackId, fileSize }) {
   // The packet index's clock. Where the index refuses the track's edit list or composition table, there is no packet
   // read to agree with, and a time is the sample's place in its media.
-  let clock = null;
+  let table = null, clock = null;
   try {
+    table = readSampleTable(bytes, { stsz, stts, ctts, stsc, chunks });
     clock = classicTrackClock(bytes, trak, timescale, movieScale);
-    if (ctts) checkCompositionTable(bytes, ctts, count);
   } catch {
     clock = null;
   }
-  let length = uniform ? uniform > 2 ? count : 0 : 0;
-  if (!uniform) for (let sample = 0; sample < count; sample++) if (sizeAt(sample) > 2) length++;
+  if (!clock) table = readSampleTable(bytes, { stsz, stts, stsc, chunks });
+  let length = holdsText(table.uniform) ? table.count : 0;
+  if (!table.uniform) {
+    for (let sample = 0, at = stsz.dataOffset + 12; sample < table.count; sample++, at += 4) if (holdsText(bytes.readUInt32BE(at))) length++;
+  }
+  // Whether the track's text is read: a fact about the file, decided at the first walk and kept.
+  let refusal;
+  const assertReadable = () => {
+    if (refusal === undefined) {
+      refusal = null;
+      try { refuseRepeatedText(table.runs, trackId, fileSize); }
+      catch (error) { refusal = error; }
+    }
+    if (refusal) throw refusal;
+  };
+  const sampleOf = (run, at) => {
+    const ticks = run.ticks + at * run.duration;
+    const startSeconds = clock ? secondsOf(clock, ticks + run.composition) : ticks / timescale;
+    const endSeconds = clock ? startSeconds + run.duration / timescale : (ticks + run.duration) / timescale;
+    return { startSeconds, endSeconds, offset: run.address + at * run.size, size: run.size };
+  };
   const view = {
     length,
-    *[Symbol.iterator]() {
-      if (!length) return;
-      const nextDuration = sampleRunReader(bytes, stts);
-      const nextAddress = sampleAddressReader(bytes, stsc, chunks, width, runs);
-      const nextTimes = clock && sampleTimes(bytes, stts, ctts, clock, timescale);
-      let ticks = 0;
-      for (let sample = 0; sample < count; sample++) {
-        let startSeconds, endSeconds;
-        if (nextTimes) {
-          const { pts, duration } = nextTimes();
-          startSeconds = pts;
-          endSeconds = pts + duration;
-        } else {
-          startSeconds = ticks / timescale;
-          ticks += nextDuration();
-          endSeconds = ticks / timescale;
+    *within(ranges) {
+      assertReadable();
+      let first = 0;
+      for (const run of table.runs()) {
+        const end = run.address + run.count * run.size;
+        const from = holdsText(run.size) ? firstWhere(0, ranges.length, at => ranges[at][1] >= run.address) : ranges.length;
+        for (let range = from; range < ranges.length && ranges[range][0] < end; range++) {
+          const [start, last] = ranges[range];
+          const after = Math.min(run.count, Math.floor((last + 1 - run.address) / run.size));
+          for (let at = Math.max(0, Math.ceil((start - run.address) / run.size)); at < after; at++) yield [first + at, sampleOf(run, at)];
         }
-        const size = sizeAt(sample), offset = nextAddress(size);
-        if (size > 2) yield { startSeconds, endSeconds, offset, size };
+        first += run.count;
       }
     },
-    map(callback) { return Array.from(this, callback); },
+    *[Symbol.iterator]() { for (const [, sample] of view.within([[0, fileSize - 1]])) yield sample; },
+    map(callback) { return Array.from(view, callback); },
     at(index) {
       if (index < 0) index += length;
       if (!Number.isSafeInteger(index) || index < 0 || index >= length) return undefined;
-      let current = 0;
-      for (const sample of this) if (current++ === index) return sample;
+      for (const run of table.runs()) {
+        if (!holdsText(run.size)) continue;
+        if (index < run.count) return sampleOf(run, index);
+        index -= run.count;
+      }
     }
   };
   return new Proxy(view, { get(target, property, receiver) {
@@ -1689,7 +1599,14 @@ function subtitleSampleView(bytes, { trak, stsz, stts, stsc, ctts, chunks, times
   } });
 }
 
-function subtitlePlanFromMoov(moov) {
+/**
+ * The text subtitle tracks of an MP4, with every cue's time and byte range.
+ *
+ * @param {Buffer} moov - The whole `moov` box, its header included.
+ * @param {number} fileSize
+ * @returns {{ tracks: Mp4SubtitleTrack[] } | null}
+ */
+function subtitlePlanFromMoov(moov, fileSize) {
   if (!moov || moov.length < HEADER_BYTES) {
     return null;
   }
@@ -1793,7 +1710,7 @@ function subtitlePlanFromMoov(moov) {
     }
 
     const samples = subtitleSampleView(moov, { trak, stsz, stts, stsc, ctts: childOf(moov, stbl.dataOffset, stbl.end, "ctts"),
-      chunks: stco ?? co64, timescale, movieScale: classicMovieScale(moov, moovBox.dataOffset) });
+      chunks: stco ?? co64, timescale, movieScale: classicMovieScale(moov, moovBox.dataOffset), trackId, fileSize });
     tracks.push({
       trackId,
       declaredIndex,
@@ -1985,69 +1902,53 @@ function findAllBoxes(buffer, start, end, type) {
 /**
  * Turn sample numbers into seconds using the time-to-sample table.
  *
- * `stts` is run-length encoded — pairs of (sample count, per-sample duration) —
- * so one walk yields every sample's start time without expanding the table.
+ * `stts` and `ctts` are run-length encoded — pairs of (sample count, value of
+ * each) — so they are walked once, run against the ascending sample numbers,
+ * and the work is the entries of the tables and not the samples they state.
+ *
+ * `CT(n) = DT(n) + CTTS(n)` — ISO/IEC 14496-12 §8.6.1.3. The offset is what
+ * turns decode order into the order frames are shown in, and it is the timeline
+ * ffmpeg cuts on.
  *
  * @param {Buffer} buffer
- * @param {{ dataOffset: number, end: number }} stts
- * @param {(ticks: number) => number} secondsAt - Track ticks to movie seconds.
- * @param {Set<number>} wanted - Sample numbers (1-based).
- * @returns {number[]} Seconds, ascending.
+ * @param {{ stts: { dataOffset: number, end: number }, ctts: { dataOffset: number, end: number } | null }} tables
+ * @param {import("./SampleRuns.js").SampleClock} clock
+ * @param {number[]} wanted - Sample numbers (1-based), ascending.
+ * @returns {number[]} Seconds, in the order of the sample numbers.
  */
-function resolveSampleTimes(buffer, stts, secondsAt, wanted, offsets) {
-  const entryCount = buffer.readUInt32BE(stts.dataOffset + 4);
+function resolveSampleTimes(buffer, { stts, ctts }, clock, wanted) {
+  const timeOf = entryReader(buffer, stts, (bytes, at) => bytes.readUInt32BE(at + 4));
+  const compositionOf = ctts ? entryReader(buffer, ctts, compositionOffsetOf) : () => null;
   const times = [];
-  let sampleNumber = 1;
-  let ticks = 0;
-  let cursor = stts.dataOffset + 8;
-  for (let entry = 0; entry < entryCount && cursor + 8 <= stts.end; entry += 1) {
-    const count = buffer.readUInt32BE(cursor);
-    const delta = buffer.readUInt32BE(cursor + 4);
-    for (let index = 0; index < count; index += 1) {
-      if (wanted.has(sampleNumber)) {
-        // `CT(n) = DT(n) + CTTS(n)` — ISO/IEC 14496-12 §8.6.1.3. The offset is
-        // what turns decode order into the order frames are shown in, and it is
-        // the timeline ffmpeg cuts on.
-        times.push(secondsAt(ticks + (offsets?.get(sampleNumber) ?? 0)));
-      }
-      ticks += delta;
-      sampleNumber += 1;
-    }
-    cursor += 8;
+  for (const sample of wanted) {
+    const entry = timeOf(sample);
+    if (!entry) break;
+    const ticks = entry.before + (sample - entry.first) * entry.value;
+    times.push(secondsOf(clock, ticks + (compositionOf(sample)?.value ?? 0)));
   }
   return times;
 }
 
 /**
- * Composition offsets for the sample numbers asked for.
- *
- * `ctts` is run-length encoded like `stts`. Its offsets are SIGNED in both
- * versions, as ffmpeg reads them: a frame may be shown before it is decoded.
- * Reading them as unsigned turns a small negative offset into roughly four
- * billion ticks.
- *
- * @param {Buffer} buffer
- * @param {{ dataOffset: number, end: number }} ctts
- * @param {Set<number>} wanted - Sample numbers (1-based).
- * @returns {Map<number, number>} Sample number to offset in media ticks.
+ * A reader of the run-length entry that holds a sample, asked in ascending order: the entry's first sample, the value of
+ * each of its samples and the sum of the values before it. Null past the last entry held. A box whose body is shorter
+ * than its version, flags and count (8 bytes) holds none, and its count is not read: those bytes are not its own.
  */
-function readCompositionOffsets(buffer, ctts, wanted) {
-  const entryCount = buffer.readUInt32BE(ctts.dataOffset + 4);
-  const offsets = new Map();
-  let sampleNumber = 1;
-  let cursor = ctts.dataOffset + 8;
-  for (let entry = 0; entry < entryCount && cursor + 8 <= ctts.end; entry += 1) {
-    const count = buffer.readUInt32BE(cursor);
-    const offset = compositionOffsetOf(buffer, cursor);
-    for (let index = 0; index < count; index += 1) {
-      if (wanted.has(sampleNumber)) {
-        offsets.set(sampleNumber, offset);
-      }
-      sampleNumber += 1;
+function entryReader(bytes, table, valueOf) {
+  const carried = Math.floor((table.end - table.dataOffset - 8) / 8);
+  const entries = carried < 0 ? 0 : Math.min(bytes.readUInt32BE(table.dataOffset + 4), carried);
+  let entry = 0, first = 1, count = 0, value = 0, before = 0;
+  return sample => {
+    while (sample >= first + count) {
+      if (entry === entries) return null;
+      const at = table.dataOffset + 8 + entry++ * 8;
+      before += count * value;
+      first += count;
+      count = bytes.readUInt32BE(at);
+      value = valueOf(bytes, at);
     }
-    cursor += 8;
-  }
-  return offsets;
+    return { first, value, before };
+  };
 }
 
 /**
@@ -2138,16 +2039,16 @@ function keyframeTimesFromMoov(moov, headerBytes) {
       }
       wanted.add(moov.readUInt32BE(at));
     }
+    // Samples are numbered from 1.
+    wanted.delete(0);
     if (wanted.size === 0) {
       continue;
     }
 
     const ctts = findBox(moov, stbl.dataOffset, stbl.end, "ctts");
-    const offsets = ctts ? readCompositionOffsets(moov, ctts, wanted) : null;
     // A standalone sync table may lack mvhd. It still states media_time in track ticks.
-    const { secondsAt } = classicTrackClock(moov, trak, timescale, classicMovieScale(moov, headerBytes),
-      { allowMissingClock: true });
-    const times = resolveSampleTimes(moov, stts, secondsAt, wanted, offsets);
+    const clock = classicTrackClock(moov, trak, timescale, classicMovieScale(moov, headerBytes), { allowMissingClock: true });
+    const times = resolveSampleTimes(moov, { stts, ctts }, clock, [...wanted].sort((a, b) => a - b));
     if (times.length > 0) {
       // A negative time is not a position in the file. It happens when an edit
       // starts later than a keyframe the table lists, and those frames are not

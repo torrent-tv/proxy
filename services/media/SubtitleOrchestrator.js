@@ -6,8 +6,10 @@
  * file is converted here to WebVTT.
  */
 
+import { subtractInclusive } from "../../utils/byte-ranges.js";
 import { logger } from "../../utils/logger.js";
 import { createHash } from "node:crypto";
+import { firstWhere } from "./container/first-where.js";
 import { SubtitleFileContainer } from "./container/SubtitleFileContainer.js";
 import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
 import { strictReader, isUnavailable } from "./container/unavailable.js";
@@ -16,6 +18,38 @@ import { sayRefusedTimestampScales } from "./SubtitleCues.js";
 /** One packet of a track, as the decoded cues are kept by. */
 function packetIdentity(packet) {
   return JSON.stringify([packet.ranges, packet.pts, packet.duration]);
+}
+
+/**
+ * How many packets of a stretch were read, and where those lie. A run is asked for its packets at the addresses read, or
+ * for each of its own when they are fewer: the work is the runs and the packets read, not the packets the runs state.
+ *
+ * @param {Iterable<{ count: number, address: number, size: number, at: (offset: number) => object }>} runs
+ * @param {{ packets: Map<string, object>, addresses: number[] }} state - `addresses` ascends.
+ */
+function readAmong(runs, { packets, addresses }) {
+  const ranges = [];
+  let count = 0;
+  const note = packet => {
+    if (!packets.has(packetIdentity(packet))) return;
+    count++;
+    for (const range of packet.ranges) ranges.push(range);
+  };
+  for (const { count: stated, address, size, at } of runs) {
+    const low = firstWhere(0, addresses.length, read => addresses[read] >= address);
+    const high = firstWhere(low, addresses.length, read => addresses[read] >= address + stated * size);
+    if (stated === 1 || stated <= high - low) {
+      for (let offset = 0; offset < stated; offset++) note(at(offset));
+      continue;
+    }
+    for (let read = low; read < high; read++) {
+      // One address may have been read at several times, and one inside a packet belongs to another run.
+      if (read > low && addresses[read] === addresses[read - 1]) continue;
+      const offset = (addresses[read] - address) / size;
+      if (Number.isInteger(offset)) note(at(offset));
+    }
+  }
+  return { count, ranges };
 }
 
 export class SubtitleOrchestrator {
@@ -56,12 +90,12 @@ export class SubtitleOrchestrator {
       if (input.kind !== "result") result = { ...input, requestId };
       else {
         let state = held.get(track.trackNumber);
-        if (!state) held.set(track.trackNumber, state = { track, packets: new Map() });
+        if (!state) held.set(track.trackNumber, state = { track, packets: new Map(), addresses: [] });
         const read = strictReader(params.readRange, params.fileSize);
         const pending = [];
         let readBytes = 0;
         const startedAt = performance.now();
-        for (const packet of input.packets) {
+        for (const packet of input.eachPacket()) {
           const identity = packetIdentity(packet);
           if (state.packets.has(identity)) continue;
           const portions = [];
@@ -74,7 +108,7 @@ export class SubtitleOrchestrator {
           const text = container.cueTextOf(bytes, track.codecId);
           const cue = { startSeconds: packet.pts,
             endSeconds: packet.duration > 0 ? packet.pts + packet.duration : null, text };
-          pending.push({ identity, cue });
+          pending.push({ identity, cue, address: packet.ranges[0][0] });
         }
         if (pending.length > 0) this.#noteCueRead(state, params, { startedAt, packets: pending.length, bytes: readBytes });
         // A cue read from the file is a fact about the file, not about where
@@ -86,7 +120,11 @@ export class SubtitleOrchestrator {
         // read, which is held no more, and the owner of the lines drops them.
         const obsolete = params.isCurrent?.() === false;
         if (pending.length > 0) {
-          for (const { identity, cue } of pending) state.packets.set(identity, cue);
+          for (const { identity, cue, address } of pending) {
+            if (!state.packets.has(identity)) state.addresses.push(address);
+            state.packets.set(identity, cue);
+          }
+          state.addresses.sort((first, second) => first - second);
           this.#trackCues.packets(reading, { sourceKey: params.sourceKey, fileIndex: params.fileIndex, name: params.label },
             track, [...state.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds));
         }
@@ -127,8 +165,8 @@ export class SubtitleOrchestrator {
    * an unknown service.
    *
    * @param {{ operationId: string | null, sourceKey: string, fileIndex: number, trackIndex: number,
-   *   packets: Array<{ ranges: number[][], pts: number, duration: number }> | null }} read - What
-   *   `SourcePreparation.subtitleReadOf` states.
+   *   packets: { count: number, ranges: number[][], runs: () => Iterable<object> } | null }} read - What
+   *   `SourcePreparation.subtitleReadOf` states: how many packets, where they lie, and their runs (`PacketIndex.inputFor`).
    * @param {string | null} actionId
    * @returns {{ record: object, ranges: Array<{ start: number, end: number }> } | null} `ranges` are the file's bytes
    *   of the packets not yet decoded, with exclusive ends. Null while the packets are not known.
@@ -136,9 +174,9 @@ export class SubtitleOrchestrator {
   cueWorkOf({ operationId, sourceKey, fileIndex, trackIndex, packets }, actionId) {
     if (!packets) return null;
     const state = this.#packetCuesOf(sourceKey, fileIndex, trackIndex);
-    const remaining = packets.filter(packet => !state?.packets.has(packetIdentity(packet)));
+    const read = state ? readAmong(packets.runs(), state) : { count: 0, ranges: [] };
     const id = `C3/${JSON.stringify([sourceKey, fileIndex, trackIndex])}`;
-    const amount = remaining.length;
+    const amount = packets.count - read.count;
     const unit = "subtitle-packets";
     const sample = state?.sample;
     const service = sample?.clockEpoch === performance.timeOrigin ? {
@@ -148,7 +186,7 @@ export class SubtitleOrchestrator {
     } : null;
     return {
       record: { id, actionId, operationId, kind: "work", state: "pending", remainingWork: { amount, unit }, service },
-      ranges: remaining.flatMap(packet => packet.ranges.map(([from, to]) => ({ start: from, end: to + 1 })))
+      ranges: subtractInclusive(packets.ranges, read.ranges).map(([from, to]) => ({ start: from, end: to + 1 }))
     };
   }
 

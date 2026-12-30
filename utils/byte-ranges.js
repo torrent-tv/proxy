@@ -1,5 +1,6 @@
 /**
- * @file The one union of inclusive byte ranges, and the one lookup among them.
+ * @file The one union of inclusive byte ranges, the one lookup among them, and what
+ * is left of one without others.
  *
  * `[0, 9]` and `[10, 19]` touch and are one run of twenty bytes; `[0, 9]` and
  * `[11, 19]` leave byte 10 out and stay two. Pure, with no imports, so the
@@ -76,4 +77,28 @@ export function runEndFrom(ranges, start) {
     else high = middle;
   }
   return low === 0 ? start : Math.max(start, ranges[low - 1][1] + 1);
+}
+
+/**
+ * What is left of some ranges without others.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive, in any order. Left unchanged.
+ * @param {Array<[number, number]>} taken - Inclusive, in any order. Left unchanged.
+ * @returns {Array<[number, number]>} New tuples, ascending.
+ */
+export function subtractInclusive(ranges, taken) {
+  const holes = unionInclusive(taken);
+  const left = [];
+  let next = 0;
+  for (const [first, end] of unionInclusive(ranges)) {
+    let start = first;
+    while (next < holes.length && holes[next][1] < start) next++;
+    // A hole may reach into the next range too, so it is passed only once it ends before one.
+    for (let hole = next; hole < holes.length && holes[hole][0] <= end; hole++) {
+      if (holes[hole][0] > start) left.push([start, holes[hole][0] - 1]);
+      start = holes[hole][1] + 1;
+    }
+    if (start <= end) left.push([start, end]);
+  }
+  return left;
 }

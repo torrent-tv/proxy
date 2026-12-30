@@ -734,6 +734,19 @@ walk or by the packet read, whichever has the track table first; the track's lin
 `subtitles "<file>": TrackTimestampScale of subtitle track <n> is not a finite number above 0; taken as 1`.
 `<file>` is the file's name, escaped for a log line, and `<n>` is the file's track number.
 
+## Where a text track of an MP4 is not read
+
+Written once per text track of an MP4 or MOV file by the container orchestrator, when the packets are first read
+(torrent-tv/meta#588): `mp4 "<file>": subtitle track <n> is not read: <reason>`.
+`<file>` is escaped as in the lines above and `<n>` is the track's `tkhd` id. `<reason>` is
+`it states <s> bytes of samples in <c> bytes of the file, more than 2 times them`, where `<c>` counts each byte the
+samples cover once, or `it states samples up to byte <e> of a file of <f>`. The track stays in the list and gives no
+cues; the film and its other subtitles are read.
+
+The walk over the bytes held writes, once per track and reason, for a track of any file whose cues could not be read:
+`subtitles: the cues of track <n> of "<file>" could not be read: <reason>`. `<file>` is at most the first 40 characters
+of the name. The walk goes on to the file's next track. Bytes that have not arrived are no such reason.
+
 ## Host-load lines
 
 Written by `HostLoad` (`services/encode/quality/HostLoad.js`), each from a reading of the machine and the one before it.

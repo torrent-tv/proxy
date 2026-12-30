@@ -549,7 +549,7 @@ test("the claim of a packets stretch is its piece's source bytes, as one whole c
 test("the claim of a packets stretch whose last input converted a PCM track cannot be stated: the converted packets' bytes are not known before the input is resolved", async () => {
   const pcm = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "audio", codecId: "pcm_u16le", channels: 1, sampleRate: 48_000, trackNumber: 1 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packetBytes: 2, packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
   }] } };
   const inputs = packetInputs(pcm);
   inputs.take(picture, 3, 3);

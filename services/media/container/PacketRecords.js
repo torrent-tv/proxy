@@ -14,7 +14,42 @@ export const LARGEST_GROWTH_BYTES = 2 * BLOCK_BYTES;
 const ADDRESS_BYTES = 8;
 const HEADER_BYTES = 56;
 
-export class PacketRecords {
+/**
+ * What `PacketIndex` asks of a track's records by runs, answered by a table in which each record is a run of its own;
+ * `SampleRuns` holds longer ones.
+ */
+export class SingleRecords {
+  runStart(index) { return index; }
+  runEnd(index) { return index + 1; }
+  forEachRunInTimeRange(from, to, visit) { this.forEachInTimeRange(from, to, index => visit(index, index + 1)); }
+
+  /** The first packet that decoding `first`..`last` needs, by the dependencies known. */
+  decodeStart(first, last) {
+    let start = first;
+    for (let index = first; index <= last; index++) start = Math.min(start, this.at(index).decodeFromIndex ?? index);
+    return start;
+  }
+
+  /** Where packets `first`..`last` lie. */
+  rangesOf(first, last) {
+    const ranges = [];
+    for (let index = first; index <= last; index++) for (const range of this.at(index).ranges) ranges.push(range);
+    return ranges;
+  }
+
+  /** Packets `first`..`last`, read out: the table may be let go of before they are asked for. */
+  excerpt(first, last) { return excerptOf(this.slice(first, last + 1)); }
+}
+
+/** A list of packets as `SampleRuns.excerpt` gives its samples: one after another, and by runs. */
+export function excerptOf(packets) {
+  return {
+    [Symbol.iterator]: () => packets[Symbol.iterator](),
+    *runs() { for (const packet of packets) yield { count: 1, address: packet.ranges[0][0], size: 0, at: () => packet }; }
+  };
+}
+
+export class PacketRecords extends SingleRecords {
   #blocks = [];
   // Conservative time bounds for each existing storage block.
   #timeBounds = [];
@@ -38,6 +73,7 @@ export class PacketRecords {
   #syncSearch;
 
   constructor(memory = {}) {
+    super();
     const allocation = memory.forRecord?.(this) ?? memory;
     this.#reserve = allocation.reserve ?? (() => true);
     this.#release = allocation.release ?? (() => {});

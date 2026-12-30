@@ -32,7 +32,12 @@ export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }
   const container = { readTracks: async () => declared, readPacketIndex: async () => index,
     cueTextOf: bytes => bytes.toString("utf8") };
   const { subtitles } = walkOver({ containerFor: async () => container, forget() {} });
-  const packetsOf = (trackIndex, from, to) => index.inputFor({ trackId: trackNumberOf(trackIndex), from, to }).packets;
+  // As `PreparationReads` keeps them: how many, where they lie, and their runs.
+  const packetsOf = (trackIndex, from, to) => {
+    const input = index.inputFor({ trackId: trackNumberOf(trackIndex), from, to });
+    assert.equal(typeof input.packetRuns, "function", "the input of an interval does not give its packets by runs");
+    return { count: input.packetCount, ranges: input.ranges, runs: input.packetRuns };
+  };
   return {
     subtitles,
     packetsOf,

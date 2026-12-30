@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.13
+
+### Patch Changes
+
+- Long MP4 films are opened faster and with less memory, films with uncompressed sound now play, and a subtitle that cannot be read no longer keeps the film's other subtitles from showing.
+
 ## 2.117.12
 
 ### Patch Changes

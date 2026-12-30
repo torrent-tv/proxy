@@ -72,8 +72,9 @@ gives no entry). MPEG-TS, ASF and MPEG-PS with H.264 or HEVC state no table: the
 video's own first packet. The cut grid begins at that start,
 so segment #0 asks for the first keyframe's own time (torrent-tv/meta#502).
 
-For classic MP4, `classicTrackClock` in `Mp4Container.js` maps both sync samples
-and packets to movie time. It subtracts the media start from composition ticks,
+For classic MP4, `classicTrackClock` in `Mp4Container.js` reads a track's edit list
+into the one clock of its sync samples and packets, and `secondsOf` in `SampleRuns.js`
+maps the ticks of both to movie time with it. It subtracts the media start from composition ticks,
 divides by the track timescale and adds the leading empty duration in movie seconds.
 This keeps each interior copy cut exactly on its packet's presentation time.
 Without a movie timescale the sync reader can apply only the media start. The
@@ -212,8 +213,22 @@ machine budget. Concurrent retained declaration reads share one owned buffer.
 Temporary presentation-time sorting reserves its allocation and releases it
 when the calculation ends. Retiring a source disposes all registered owners.
 
-MP4 timing and sample addresses walk compressed tables instead of constructing
-whole-track sample arrays. Subtitle samples are views of those tables. Progressive
+An MP4 states its samples in runs, and they are kept and read as runs: a stated
+count costs neither work nor memory. `mp4-sample-table.js` is the one reader of the
+sample table. It checks each count against the entries held, the other tables and the
+file, and an error about a count states both numbers. The samples of a picture or sound
+track together state at most the bytes of the file, in its tables or over all its
+fragments; samples that share bytes within that bound are read. A refused file keeps no
+record table. `SampleRuns` is the
+record table of an MP4 track, for sample tables and fragments alike: 48 bytes a run,
+where a run is consecutive samples of one duration, size and composition offset
+that adjoin in the file. A sample's times and place are computed when asked for.
+Where the file states every size, each sample is a run and has four bytes of its own in
+the `moov`. Subtitle samples are views of the same tables. The keyframe times of a
+fragmented picture are the one list with an element per stated sample: its memory
+is admitted before it is built, and the thread is given back between its parts.
+
+Progressive
 Matroska, MPEG and AVI parsers retain completed structure and cursor position
 across unavailable bytes and allocation refusal. Failed partial records roll
 back before another attempt.
@@ -256,7 +271,12 @@ tracks, one is found by a map from its number, a packet or fragment that throws
 restores only what it changed, and pictures and stamps that wait are held in a
 `Queue`. A reader that stops once an interval can be read asks
 `PacketIndex.kindFor` after each packet: the `kind` `inputFor` would answer, with
-no packets built.
+no packets built. `inputFor` itself answers with the ranges, the count and the bytes of
+the interval, taken from the runs. The packets are built only when `packets` is read, by
+the encoder input once their bytes are held; planning reads the ranges alone.
+`eachPacket()` gives them one at a time and `packetRuns()` by runs. An interval of picture
+or sound with more packets than bytes reads the same bytes again and is
+refused as `packets-exceed-their-bytes`.
 
 ## Download demand and encoder input
 
@@ -353,6 +373,15 @@ without a line that both reads found standing twice. FFmpeg
 (`mkv_assemble_cues`, n7.1) and mkvmerge write an entry for every subtitle
 line.
 
+The cues of an MP4 text track are read by the runs of its table and the ranges held,
+and each sample gives a cue at its own time, also where several point at one stored
+text. A track whose samples are more than twice the bytes they cover, or end past the file,
+is refused alone (`refuseRepeatedText`), before a byte of it is read: it stays in the
+list and gives no cues, and the film and its other subtitles are answered.
+`ContainerOrchestrator` logs it once per track (`docs/logs.md`). Twice is chosen: a
+muxer may store an empty or a repeated line once. A pending cue read is what the interval's
+runs state less the packets already read (`SubtitleOrchestrator.cueWorkOf`).
+
 External subtitle documents declare their missing ranges through the same
 viewer preparation. Cancelled selection withdraws obsolete demand. An incomplete
 read never becomes an empty document. Embedded subtitle delivery does not launch
@@ -391,8 +420,8 @@ typed by their signature and bounded by `MAX_COVER_BYTES`.
 
 Fragmented MP4 reads native fragment sample tables and preserves each payload
 address, decode clock and composition clock. MPEG audio codec identification
-uses the first addressed frame header. Regular MP4 reserves the full declared
-packet table before expansion. Video cadence is read from sample timing when
+uses the first addressed frame header. Regular MP4 reserves the memory of all its
+runs before the first is kept. Video cadence is read from sample timing when
 codec settings omit it. Source intervals use exact retained cut times rather
 than rounded playlist boundaries.
 

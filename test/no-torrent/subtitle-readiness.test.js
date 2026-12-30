@@ -217,7 +217,9 @@ test("the work of a pending read is its packets on the proxy's main thread, unde
 
 test("every range of a packet in several parts is needed", async t => {
   const one = await measuredFilm(t);
-  const read = { ...one.pendingRead(1, WANTED), packets: [{ pts: 101, duration: 1, ranges: [[1_000, 1_099], [3_000, 3_099]] }] };
+  const ranges = [[1_000, 1_099], [3_000, 3_099]];
+  const read = { ...one.pendingRead(1, WANTED), packets: { count: 1, ranges,
+    runs: () => [{ count: 1, address: 1_000, size: 100, at: () => ({ pts: 101, duration: 1, ranges }) }] } };
   assert.deepEqual(one.cueWorkOf(read, ACTION).ranges, [{ start: 1_000, end: 1_100 }, { start: 3_000, end: 3_100 }]);
 });
 

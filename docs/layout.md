@@ -53,7 +53,9 @@ The request and response fields the page relies on:
     `ebml-reader.js` (the byte-level grammar of EBML), `container-text.js`
     (shared terminal-NUL normalization), `Queue.js` (first in, first out, for the
     pictures and stamps that wait), `OrderedMap.js` (integer keys kept in
-    order, for the walk of a Matroska file's clusters), `unavailable.js` (`BytesUnavailable`,
+    order, for the walk of a Matroska file's clusters), `SampleRuns.js` and
+    `mp4-sample-table.js` (an MP4's samples by the runs that state them),
+    `unavailable.js` (`BytesUnavailable`,
     the strict read). Everything a container states about
     itself lives in its own class: track table, Cues, cluster positions, blocks
     inside a cluster, the MP4 sample table, and the walk of what is downloaded

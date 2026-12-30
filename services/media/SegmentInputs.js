@@ -21,7 +21,8 @@ export class SegmentInputs {
       const input = this.#index.inputFor({ trackId: track.trackNumber, from, to,
         mode: typeof mode === "function" ? mode(track) : mode, endsWithSource });
       if (input.kind !== "result") return { ...input, trackId: track.trackNumber };
-      packets.push({ track, ...input });
+      // Not a spread: it would build the packets, which planning does not read.
+      packets.push(Object.assign(input, { track }));
       for (const range of input.ranges) ranges.push(range);
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };

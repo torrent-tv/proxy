@@ -1,8 +1,13 @@
 import { unionInclusive } from "../../../utils/byte-ranges.js";
-import { PacketRecords } from "./PacketRecords.js";
+import { firstWhere } from "./first-where.js";
+import { PacketRecords, excerptOf } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
+import { SampleRuns } from "./SampleRuns.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { isMp3Codec, mp3PacketFacts } from "./mp3-packet-dependencies.js";
+
+/** Keyframe times built before the thread is given back: 64 KiB of them, the largest block of the record tables. */
+const KEYFRAMES_A_SLICE = 65536 / 8;
 
 /** Exact packet addresses and decode order, owned by one immutable source file. */
 export class PacketIndex {
@@ -93,17 +98,15 @@ export class PacketIndex {
       if (track.type !== "audio" || !isMp3Codec(track.codecId) ||
           (interval?.trackIds && !interval.trackIds.includes(id)) || interval?.modes?.[id] === "copy") continue;
       const records = track.packets;
-      // As in inputFor: records in time order are searched rather than read
-      // in full; one that starts too early to reach the interval is skipped
-      // below unless a record its preroll frames ahead does reach it.
-      const ordered = interval && records.ptsAscending;
-      const scanFrom = ordered ? Math.max(0, records.firstAtOrAfter(interval.from - records.longestDuration) - track.prerollFrames) : 0;
-      const scanTo = ordered ? records.firstAtOrAfter(interval.to) : records.length;
-      for (let position = scanFrom; position < scanTo; position++) {
+      const spans = spansToPrepare(records, track.prerollFrames, interval);
+      // The runs of an interval that state more packets than the bytes they lie in read the same bytes again, and
+      // `inputFor` refuses them. A run of one packet has a record of its own.
+      const long = spans.filter(([first, end]) => end - first > 1);
+      if (long.reduce((sum, [first, end]) => sum + end - first, 0) >
+          bytesIn(unionInclusive(long.flatMap(([first, end]) => records.rangesOf(first, end - 1))))) continue;
+      for (const [from, end] of spans) for (let position = from; position < end; position++) {
         const packet = records.at(position);
-        if (!packet.decodeDependencyUnknown || (interval &&
-            (packet.pts >= interval.to || (packet.pts < interval.from && packet.pts + packet.duration <= interval.from &&
-              (position + track.prerollFrames >= records.length || records.ptsAt(position + track.prerollFrames) + records.durationAt(position + track.prerollFrames) <= interval.from))))) continue;
+        if (!packet.decodeDependencyUnknown) continue;
         const facts = await mp3PacketFacts(packet, readRange);
         let required = facts.required, first = position;
         while (required > 0 && first > 0) {
@@ -120,15 +123,16 @@ export class PacketIndex {
    * The progressive parser and its interval views share one packet allocation.
    * A chain of a container's own tables was checked record by record as each
    * was written; read again in full for every request, a two-hour soundtrack
-   * would be 340 thousand records per request (torrent-tv/meta#178).
+   * would be 340 thousand records per request (torrent-tv/meta#178). The runs
+   * of an MP4 were checked by their reader, whole runs at a time.
    */
   sharePackets(id, records) {
     const track = this.#track(id);
-    const chain = records instanceof PacketRecordsChain;
-    if (track.complete || track.packets.length || !(records instanceof PacketRecords || chain)) {
+    const checked = records instanceof PacketRecordsChain || records instanceof SampleRuns;
+    if (track.complete || track.packets.length || !(records instanceof PacketRecords || checked)) {
       throw new TypeError("Only an empty unfinished track may adopt packet records.");
     }
-    if (!chain) for (const packet of records) validatePacket(packet);
+    if (!checked) for (const packet of records) validatePacket(packet);
     track.packets.dispose();
     track.packets = records;
   }
@@ -155,12 +159,15 @@ export class PacketIndex {
     if (track.complete || track.type !== "video" || !Number.isFinite(seconds) || seconds <= 0) throw new TypeError("Only an unfinished video packet may extend its presentation.");
     track.packets.extendLastPresentation(seconds);
   }
-  refuse(id, reason) {
+  /** Answer a track's intervals `terminal`, with what was found in its own words when `message` says it. */
+  refuse(id, reason, message) {
     if (typeof reason !== "string" || !reason) throw new TypeError("A packet refusal requires a reason.");
     const track = this.#track(id);
-    track.refusal = reason;
+    track.refusal = { reason, trackId: id, ...(message === undefined ? {} : { message }) };
     track.complete = true;
   }
+  /** The refusal of each track that has one, the same object each time. */
+  refusals() { return [...this.#tracks.values()].flatMap(track => track.refusal ?? []); }
   isComplete() { return [...this.#tracks.values()].every(track => track.complete); }
 
   allocatedBytes() { return [...this.#tracks.values()].reduce((bytes, track) => bytes + track.packets.allocatedBytes, 0); }
@@ -172,10 +179,11 @@ export class PacketIndex {
     const packets = track.packets;
     if (!packets.length) return null;
     let start = Infinity, end = -Infinity;
-    for (let index = 0; index < packets.length; index++) {
-      const pts = packets.ptsAt(index);
-      start = Math.min(start, pts);
-      end = Math.max(end, pts + packets.durationAt(index));
+    for (let index = 0; index < packets.length;) {
+      const last = packets.runEnd(index) - 1;
+      start = Math.min(start, packets.ptsAt(index));
+      end = Math.max(end, packets.ptsAt(last) + packets.durationAt(last));
+      index = last + 1;
     }
     const bounds = { start, end };
     if (track.complete) track.bounds = bounds;
@@ -191,8 +199,37 @@ export class PacketIndex {
   keyframesOf(id) {
     this.flushPending();
     const packets = this.#track(id).packets, times = [];
-    for (let index = 0; index < packets.length; index++) if (packets.keyframeAt(index)) times.push(packets.ptsAt(index));
+    for (const [first, end] of keyframeSpans(packets)) for (let index = first; index < end; index++) times.push(packets.ptsAt(index));
     return times.sort((a, b) => a - b);
+  }
+
+  /** How many keyframes the track has, counted by its runs. */
+  keyframeCountOf(id) {
+    this.flushPending();
+    let count = 0;
+    for (const [first, end] of keyframeSpans(this.#track(id).packets)) count += end - first;
+    return count;
+  }
+
+  /**
+   * `keyframesOf` for a track that may state any number of them: the thread is given back after each slice of the list. The
+   * caller has admitted the list's memory, and is told by its admission when the index was let go of between two slices.
+   */
+  async keyframeTimesOf(id) {
+    this.flushPending();
+    const packets = this.#track(id).packets, times = [];
+    let ascending = true, previous = -Infinity;
+    for (const [first, end] of keyframeSpans(packets)) {
+      for (let index = first; index < end; index++) {
+        const pts = packets.ptsAt(index);
+        if (pts < previous) ascending = false;
+        times.push(previous = pts);
+        if (times.length % KEYFRAMES_A_SLICE !== 0) continue;
+        await new Promise(resolve => setImmediate(resolve));
+        if (packets.length < end) return times;
+      }
+    }
+    return ascending ? times : Array.from(Float64Array.from(times).sort());
   }
 
   coverThrough(id, seconds) {
@@ -213,23 +250,45 @@ export class PacketIndex {
    * the end of the film and reopening near the end was refused at once (Home
    * Assistant 2026-10-26, `2026-08-03 QUICK RELIEF 0364 BY KARA_C.mp4`,
    * torrent-tv/meta#239).
+   *
+   * The packets of a `result` are stated by their number, their bytes and their ranges, and given in three ways:
+   * `packets`, the list, built when first asked for; `eachPacket()`, one at a time, for a reader that stops at the first
+   * whose bytes are not held; `packetRuns()`, by the runs of the table (`SampleRuns.runs`).
    */
   inputFor(request) {
     const { trackId, from, to, endsWithSource = false } = request;
     const track = this.#askedTrack(request);
     const { answer, first, last } = this.#decide(track, request);
-    if (first === undefined) return answer;
-    const packets = track.packets, input = packets.slice(first, last + 1);
-    return {
+    if (answer.kind !== "result") return answer;
+    const packets = track.packets, empty = first === undefined;
+    const ranges = empty ? [] : packets.rangesOf(first, last), packetCount = empty ? 0 : last - first + 1;
+    const packetRanges = normalizeRanges(ranges);
+    // A sample takes a byte at least: more of them than bytes means the same bytes are read again. Text is bounded for its
+    // whole track instead (`refuseRepeatedText`), since several empty lines may point at one text of three bytes.
+    if (track.type !== "subtitle" && packetCount > bytesIn(packetRanges)) {
+      return { kind: "terminal", reason: "packets-exceed-their-bytes", trackId,
+        message: `track ${trackId} states ${packetCount} packets of ${from}..${to} in ${bytesIn(packetRanges)} bytes of the file` };
+    }
+    const excerpt = empty ? excerptOf([]) : packets.excerpt(first, last);
+    let built = null;
+    const input = {
       kind: "result",
       trackId,
-      ranges: normalizeRanges([...track.codecRanges, ...input.flatMap(packet => packet.ranges)]),
-      decodeFrom: packets.ptsAt(first),
+      ranges: empty ? [] : normalizeRanges([...track.codecRanges, ...packetRanges]),
+      decodeFrom: empty ? from : packets.ptsAt(first),
       from,
       to,
-      ...(track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
-      packets: input
+      ...(!empty && track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
+      packetCount,
+      packetBytes: bytesIn(ranges),
+      packetRanges,
+      get packets() { return built ??= Array.from(excerpt); }
     };
+    // Not enumerable: two inputs of one interval are equal by what they state, and these give the packets stated above.
+    return Object.defineProperties(input, {
+      eachPacket: { value: () => excerpt[Symbol.iterator]() },
+      packetRuns: { value: () => excerpt.runs() }
+    });
   }
 
   /**
@@ -266,15 +325,15 @@ export class PacketIndex {
   }
 
   /**
-   * What a request is answered: the whole answer, or, when it needs packets, its
-   * kind and the first and last of them. `lasting` marks an answer that stands
+   * What a request is answered: the whole answer, or, for a `result`, its kind and
+   * the first and last of its packets when it has any. `lasting` marks an answer that stands
    * until the track is complete. `examined` is how many records are known to
    * lie outside the interval: given, only the later ones are read, and the last
    * of them again, because `extendLastPresentation` can lengthen it; returned,
    * when no record lies inside.
    */
   #decide(track, { trackId, from, to, mode = "transcode", endsWithSource = false }, examined = 0) {
-    if (track.refusal) return { answer: { kind: "terminal", reason: track.refusal, trackId } };
+    if (track.refusal) return { answer: { kind: "terminal", ...track.refusal } };
     const packets = track.packets;
     const startAt = from - (track.type === "audio" && mode === "transcode" ? track.prerollSeconds : 0);
     const needsIndex = { kind: "needs-index", trackId, from: startAt, to };
@@ -304,7 +363,7 @@ export class PacketIndex {
       // Keep the existing empty-interval and missing-decode-start diagnoses
       // when no exact starting sync exists. Neither can admit a copy.
     }
-    const selected = [];
+    let first = -1, last = -1, firstPlayed = -1;
     // Records in time order are searched: only one starting within the
     // longest duration before the interval can reach into it. Read in full,
     // a two-hour soundtrack is 340 thousand records per interval, and the
@@ -313,30 +372,39 @@ export class PacketIndex {
     const ordered = packets.ptsAscending;
     const scanFrom = ordered ? packets.firstAtOrAfter(startAt - packets.longestDuration) : 0;
     const scanTo = ordered ? packets.firstAtOrAfter(to) : packets.length;
-    const consider = (index, pts = packets.ptsAt(index)) => {
-      if (pts < to && (pts >= startAt ||
-        ((mode === "transcode" || track.type === "audio") && pts + packets.durationAt(index) > startAt))) selected.push(index);
+    const endsAfter = (index, seconds) => packets.ptsAt(index) + packets.durationAt(index) > seconds;
+    const mayReachIn = mode === "transcode" || track.type === "audio";
+    // Within a run times never go back, so its packets inside the interval adjoin and are found by search.
+    const consider = (runFirst, runEnd) => {
+      const low = firstWhere(runFirst, runEnd, index => packets.ptsAt(index) >= startAt || (mayReachIn && endsAfter(index, startAt)));
+      const high = firstWhere(low, runEnd, index => packets.ptsAt(index) >= to);
+      if (low === high) return;
+      if (first < 0) first = low;
+      last = high - 1;
+      if (firstPlayed >= 0) return;
+      const played = firstWhere(low, high, index => endsAfter(index, from));
+      if (played < high) firstPlayed = played;
     };
-    if (ordered || examined) for (let index = Math.max(scanFrom, examined - 1); index < scanTo; index++) consider(index);
-    else packets.forEachInTimeRange(startAt, to, consider);
-    if (selected.length === 0) {
-      if (track.type === "subtitle") {
-        return { answer: { kind: "result", trackId, ranges: [], packets: [], from, to, decodeFrom: from }, lasting: mode !== "copy" };
+    if (ordered || examined) {
+      for (let index = Math.max(scanFrom, examined - 1); index < scanTo;) {
+        const end = Math.min(packets.runEnd(index), scanTo);
+        consider(index, end);
+        index = end;
       }
+    } else packets.forEachRunInTimeRange(startAt, to, consider);
+    if (first < 0) {
+      if (track.type === "subtitle") return { answer: { kind: "result" }, lasting: mode !== "copy" };
       // Video copy already has coverage beyond its opening cut, so an
       // absent opening cannot become present on a later append.
       if (track.complete || videoCopy) return { answer: { kind: "terminal", reason: "track-has-no-packets-in-interval" } };
       return { answer: needsIndex, examined: packets.length };
     }
-    let first = selected[0];
-    let last = selected[selected.length - 1];
     if (track.type === "audio" && mode === "transcode") {
-      const firstPlayed = selected.find(index => packets.ptsAt(index) + packets.durationAt(index) > from);
-      if (firstPlayed !== undefined) first = Math.min(first, Math.max(0, firstPlayed - track.prerollFrames));
-      for (let index = first; index <= last; index++) first = Math.min(first, packets.at(index).decodeFromIndex ?? index);
+      if (firstPlayed >= 0) first = Math.min(first, Math.max(0, firstPlayed - track.prerollFrames));
+      first = packets.decodeStart(first, last);
     }
     if (track.type === "video") {
-      while (first >= 0 && (!packets.keyframeAt(first) || packets.ptsAt(first) > from)) first--;
+      first = lastKeyframeBy(packets, first, from);
       if (first < 0) return track.complete || videoCopy
         ? { answer: { kind: "terminal", reason: "video-interval-has-no-decode-start" } }
         : { answer: needsIndex, lasting: !videoCopy };
@@ -367,6 +435,54 @@ function copyCutRefusal({ from, to, endsWithSource, start, copyEnd, bounds, back
       `${start}, ${backwards ? "ends at a keyframe earlier in decode order" : copyEnd >= 0 ? "ends at a keyframe" : "ends at no keyframe"}; ` +
       (bounds ? `the track ends at ${bounds.end}` : "the track is not indexed to its end yet") } };
 }
+
+/**
+ * The runs, `[first, end)`, of the packets whose decoder dependencies an interval may need, or all of them without one: those
+ * that reach the interval, and those the frame `prerollFrames` after which does.
+ */
+function spansToPrepare(packets, prerollFrames, interval) {
+  const { from, to } = interval ?? { from: -Infinity, to: Infinity };
+  const endsAfter = index => index < packets.length && packets.ptsAt(index) + packets.durationAt(index) > from;
+  const reaches = index => packets.ptsAt(index) >= from || endsAfter(index) || endsAfter(index + prerollFrames);
+  // As in `inputFor`: records in time order are searched rather than read in full.
+  const ordered = packets.ptsAscending, spans = [];
+  const scanTo = ordered ? packets.firstAtOrAfter(to) : packets.length;
+  let index = ordered ? Math.max(0, packets.firstAtOrAfter(from - packets.longestDuration) - prerollFrames) : 0;
+  while (index < scanTo) {
+    const end = Math.min(packets.runEnd(index), scanTo);
+    const low = firstWhere(index, end, reaches), high = firstWhere(low, end, at => packets.ptsAt(at) >= to);
+    if (low < high) spans.push([low, high]);
+    index = end;
+  }
+  return spans;
+}
+
+/** The keyframes of a track, `[first, end)`: only the first packet of a run may differ from the others. */
+function* keyframeSpans(packets) {
+  for (let index = 0; index < packets.length;) {
+    const end = packets.runEnd(index);
+    const first = packets.keyframeAt(index) ? index : index + 1;
+    const after = index + 1 < end && packets.keyframeAt(index + 1) ? end : index + 1;
+    if (first < after) yield [first, after];
+    index = end;
+  }
+}
+
+/** The last keyframe up to packet `index` that is presented at or before `seconds`, -1 when there is none. */
+function lastKeyframeBy(packets, index, seconds) {
+  while (index >= 0) {
+    const start = packets.runStart(index);
+    if (index > start && packets.keyframeAt(index)) {
+      const last = firstWhere(start, index + 1, at => packets.ptsAt(at) > seconds) - 1;
+      if (last > start) return last;
+    }
+    if (packets.keyframeAt(start) && packets.ptsAt(start) <= seconds) return start;
+    index = start - 1;
+  }
+  return -1;
+}
+
+const bytesIn = ranges => ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
 
 function validatePacket(packet) {
   if (!Number.isFinite(packet.pts) || !Number.isFinite(packet.duration) || packet.duration < 0) {

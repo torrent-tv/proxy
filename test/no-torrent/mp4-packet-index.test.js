@@ -10,7 +10,9 @@ import { movieFile } from "./helpers/mp4-movie.js";
 import { assertProportional } from "./helpers/packet-growth.js";
 
 test("a declared MP4 table requests its complete memory instead of reparsing one block at a time", async () => {
-  const { bytes } = fileOf({ uniformCount: 10000 });
+  // A stated size for each sample is a run of its own: 48 bytes each. Samples of one size are one run.
+  const sizes = Array.from({ length: 10000 }, (_, index) => 1 + index % 2);
+  const { bytes } = fileOf({ sizes });
   let held = 0, allowed = Infinity;
   const container = new Mp4Container({ fileSize: 1000000,
     readRange: async (a, b) => bytes.subarray(a, b + 1),
@@ -21,7 +23,7 @@ test("a declared MP4 table requests its complete memory instead of reparsing one
   assert.equal(await container.readTracks(), tracks);
   const declarations = held;
   allowed = declarations;
-  await assert.rejects(container.readPacketIndex(), error => error instanceof IndexMemoryUnavailable && error.bytes > 655360);
+  await assert.rejects(container.readPacketIndex(), error => error instanceof IndexMemoryUnavailable && error.bytes >= 10000 * 48);
   assert.equal(held, declarations);
   allowed = Infinity;
   const index = await container.readPacketIndex();
@@ -30,21 +32,21 @@ test("a declared MP4 table requests its complete memory instead of reparsing one
   assert.equal(held - declarations, index.allocatedBytes());
 });
 
-function fileOf({ brokenCount = false, uniformCount = 0 } = {}) {
+function fileOf({ brokenCount = false, uniformCount = 0, sizes = null } = {}) {
   const tkhd = fullBox("tkhd", Buffer.concat([u32(0, 0, 1, 0, 4000), Buffer.alloc(60)]));
   const mdhd = fullBox("mdhd", Buffer.concat([u32(0, 0, 1000, 4000), Buffer.alloc(4)]));
   const hdlr = fullBox("hdlr", Buffer.concat([u32(0), Buffer.from("vide"), Buffer.alloc(12)]));
   const stsd = fullBox("stsd", Buffer.concat([u32(1), box("avc1", Buffer.alloc(78))]));
-  const count = uniformCount || 4;
+  const count = uniformCount || sizes?.length || 4;
   const stts = fullBox("stts", u32(1, brokenCount ? 3 : count, 1000));
   const ctts = fullBox("ctts", u32(4, 1, 0, 1, 1000, 1, -1000, 1, 0));
   // Signed composition offsets are version 1, with decode order PTS 0,2,1,3.
   ctts[8] = 1;
-  const stsz = fullBox("stsz", uniformCount ? u32(1, count) : u32(0, 4, 10, 20, 15, 25));
+  const stsz = fullBox("stsz", uniformCount ? u32(1, count) : u32(0, count, ...(sizes ?? [10, 20, 15, 25])));
   const stsc = fullBox("stsc", u32(1, 1, count, 1));
   const stss = fullBox("stss", u32(2, 1, 4));
   const moovAt = start => box("moov", box("trak", Buffer.concat([tkhd, box("mdia", Buffer.concat([
-    mdhd, hdlr, box("minf", box("stbl", Buffer.concat([stsd, stts, ...(uniformCount ? [] : [ctts]), stsz, stsc, stss, fullBox("stco", u32(1, start))])))
+    mdhd, hdlr, box("minf", box("stbl", Buffer.concat([stsd, stts, ...(uniformCount || sizes ? [] : [ctts]), stsz, stsc, stss, fullBox("stco", u32(1, start))])))
   ]))])));
   const ftyp = box("ftyp", Buffer.concat([Buffer.from("isom"), u32(0), Buffer.from("isom")]));
   const draft = moovAt(0);
@@ -140,6 +142,15 @@ test("unequal leading empty edits preserve sub-millisecond MP4 keyframes exactly
   const index = await container.readPacketIndex();
   assert.deepEqual(times, [0.5541555555555556, 0.5875222222222223]);
   assert.deepEqual(times, index.keyframesOf(1));
+});
+
+test("the sync times of a movie without a timescale keep the media start of the edit and leave out its empty edit", async () => {
+  const container = containerOf(movieFile({ movieTimescale: 0, tracks: [
+    { id: 1, kind: "video", timescale: 90000, durations: [[4, 3000]], sync: [1, 4], edits: [[33, -1], [400, 9000]],
+      offsets: { version: 0, runs: [[4, 9000]] } }
+  ] }));
+  assert.deepEqual((await container.parseKeyframeIndex()).times, [0, 0.1]);
+  await assert.rejects(container.readPacketIndex(), /empty edit requires a movie timescale/);
 });
 
 const oneToN = n => Array.from({ length: n }, (_, place) => place + 1);

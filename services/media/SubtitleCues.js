@@ -160,6 +160,9 @@ function stateFor(key) {
       // track, as the last pass returned them.
       changed: new Set(),
       returnedClusters: new Map(),
+      // Why a track's cues could not be read — said once each, though the walk
+      // runs again for every piece.
+      failuresSaid: new Set(),
       lastReportMs: 0,
       lastStats: null
     };
@@ -410,13 +413,24 @@ export async function warmSubtitleCues(source) {
   // arrive meanwhile are read by the next call.
   let held = null;
   let walked = null;
+  let failure = null;
   for (let order = 0; order < tracks.length; order += 1) {
     const track = tracks[order];
-    if (walked === null || !state.container.walksEveryTrack) {
-      walked = await serialize(state, async () => {
-        held ??= await heldReaderOf(source);
-        return walkFor(source, state, plan, track, held);
-      });
+    if (order === 0 || !state.container.walksEveryTrack) {
+      failure = null;
+      try {
+        walked = await serialize(state, async () => {
+          held ??= await heldReaderOf(source);
+          return walkFor(source, state, plan, track, held);
+        });
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (failure) {
+      // A pass of one track says nothing about the others; one that reads them all has failed for each.
+      noteFailure(source, state, track, failure);
+      continue;
     }
     const covered = walked.covered ?? 0;
     const hasChanged = state.changed.delete(track.trackNumber);
@@ -433,6 +447,28 @@ export async function warmSubtitleCues(source) {
     });
   }
   return fresh;
+}
+
+/**
+ * Say once why a track's cues could not be read. Bytes that have not arrived
+ * are no failure: the walk runs again when they do.
+ *
+ * @param {HeldFile} source
+ * @param {object} state
+ * @param {{ trackNumber: number }} track
+ * @param {Error} error
+ * @returns {void}
+ */
+function noteFailure(source, state, track, error) {
+  const reason = error?.message ?? String(error);
+  const said = `${track.trackNumber}: ${reason}`;
+  if (isUnavailable(error) || state.failuresSaid.has(said)) {
+    return;
+  }
+  state.failuresSaid.add(said);
+  // The name is a torrent's: untrusted, escaped for a log line.
+  const name = JSON.stringify(String(source.name).slice(0, 40)).slice(1, -1);
+  logger.warn(`subtitles: the cues of track ${track.trackNumber} of "${name}" could not be read: ${reason}`);
 }
 
 /**

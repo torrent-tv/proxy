@@ -17,9 +17,9 @@
  * bytes it needs are the ones beside the picture's own at the same position.
  *
  * **When it ends is stated only when it is known.** The finish is the latest
- * forecast arrival of the bytes of the cue packets not yet decoded, plus those
- * packets at the rate the last read of the same track was measured at. When one
- * of these facts is missing the term names it in `unknown`, and no figure takes
+ * forecast arrival of the bytes of the cue packets not yet decoded, less those a
+ * decoded packet shares with them, plus those packets at the rate the last read
+ * of the same track was measured at. When one of these facts is missing the term names it in `unknown`, and no figure takes
  * its place (torrent-tv/meta#261).
  *
  * The answer always carries `subtitles`, `null` included, so the page can tell

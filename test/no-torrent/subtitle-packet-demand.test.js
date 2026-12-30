@@ -152,12 +152,27 @@ test("a completed cue read that read a packet says its packets, bytes and millis
 async function packetFilm() {
   const state = { packets: [], texts: new Map() };
   const { subtitles, handed } = await cueReaders({ containerFor: async () => ({ readTracks: async () => [SUBRIP], cueTextOf: MatroskaContainer.cueTextOf,
-    readPacketIndex: async () => ({ inputFor: () => ({ kind: "result", packets: state.packets }) }) }) });
+    readPacketIndex: async () => ({ inputFor: () => ({ kind: "result", packets: state.packets,
+      eachPacket: () => state.packets[Symbol.iterator]() }) }) }) });
   const params = { sourceKey: "source", fileIndex: 0, subtitleTrackIndex: 0, fileSize: 1e9,
     packetInterval: { from: 0, to: 1, trackIds: [3] },
     readRange: async from => Buffer.from(state.texts.get(from) ?? `text ${from}`) };
   return { state, handed, read: () => subtitles.inspectPackets(params) };
 }
+
+test("a cue read asks for its packets one at a time, up to the first whose bytes are not held", async t => {
+  t.mock.method(logger, "info", () => {});
+  const packet = at => ({ pts: at, duration: 1, ranges: [[at * 10, at * 10]] });
+  let given = 0, listed = 0;
+  const input = { kind: "result", get packets() { listed++; return Array.from({ length: 1000 }, (_, at) => packet(at)); },
+    *eachPacket() { for (let at = 0; at < 1000; at++) { given++; yield packet(at); } } };
+  const { subtitles } = await cueReaders({ containerFor: async () => ({ readTracks: async () => [SUBRIP],
+    cueTextOf: MatroskaContainer.cueTextOf, readPacketIndex: async () => ({ inputFor: () => input }) }) });
+  const { kind, ranges } = await subtitles.inspectPackets({ sourceKey: "source", fileIndex: 0, subtitleTrackIndex: 0, fileSize: 1e9,
+    packetInterval: { from: 0, to: 1000, trackIds: [3] }, readRange: async from => from < 30 ? Buffer.from("a") : null });
+  assert.deepEqual([kind, ranges], ["needs-ranges", [[30, 30]]]);
+  assert.deepEqual([given, listed], [4, 0]);
+});
 
 test("a read that gives an end to every held cue takes time in proportion to the cues (AC 4.1)", async t => {
   t.mock.method(logger, "info", () => {});

@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
+import { SubtitleOrchestrator } from "../../services/media/SubtitleOrchestrator.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 
 const viewer = (id, fileIndex, outputs = 0, position = 0) =>
@@ -164,21 +165,34 @@ function subtitleIndex(packets = [[2, 10], [6, 20], [9, 30]]) {
   return index;
 }
 
-test("a packet read of a chosen subtitle keeps the packets of its stretch, beside the ranges it publishes", async () => {
+test("a packet read of a chosen subtitle keeps the count and the ranges of its stretch's packets, beside the ranges it publishes", async () => {
   const index = subtitleIndex();
   index.complete(5);
   const { calls, one, answer } = await subtitlePacketRead(index);
   await answer();
-  assert.deepEqual(one.cuePackets?.map(packet => [packet.pts, packet.ranges]), [[2, [[10, 14]]], [6, [[20, 24]]]]);
+  assert.deepEqual([one.cuePackets?.count, one.cuePackets?.ranges], [2, [[10, 14], [20, 24]]]);
   assert.deepEqual(calls.maps[0].result.ranges, [[10, 14], [20, 24]]);
 });
 
-test("a packet read of a stretch with no cue keeps an empty list of packets", async () => {
+test("the packets of a chosen subtitle lie in their own bytes; the codec's header is only among the ranges published", async () => {
+  const index = new PacketIndex();
+  index.declareTrack(5, { type: "subtitle", codecRanges: [[0, 3]] });
+  index.append(5, { pts: 2, duration: 1, ranges: [[10, 14]] });
+  index.complete(5);
+  const { calls, one, answer } = await subtitlePacketRead(index);
+  await answer();
+  assert.deepEqual(calls.maps[0].result.ranges, [[0, 3], [10, 14]]);
+  assert.deepEqual(one.cuePackets.ranges, [[10, 14]]);
+  const subtitles = new SubtitleOrchestrator({});
+  assert.deepEqual(subtitles.cueWorkOf({ ...one, operationId: "operation", packets: one.cuePackets }, "action").ranges, [{ start: 10, end: 15 }]);
+});
+
+test("a packet read of a stretch with no cue keeps a count of no packets", async () => {
   const index = subtitleIndex([[9, 30]]);
   index.complete(5);
   const { one, answer } = await subtitlePacketRead(index);
   await answer();
-  assert.deepEqual(one.cuePackets, []);
+  assert.deepEqual([one.cuePackets?.count, one.cuePackets?.ranges], [0, []]);
 });
 
 test("a stretch the index does not cover yet has no known packets", async () => {

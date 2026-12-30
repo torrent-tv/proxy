@@ -13,7 +13,9 @@
  * is in the same table. One that reaches into an earlier table is kept in this
  * view only, since a table states its dependencies by its own positions.
  */
-export class PacketRecordsChain {
+import { SingleRecords } from "./PacketRecords.js";
+
+export class PacketRecordsChain extends SingleRecords {
   #parts;
   #offsets;
   #fixed;
@@ -21,6 +23,7 @@ export class PacketRecordsChain {
 
   /** @param {import("./PacketRecords.js").PacketRecords[]} parts - In file order; every part but the last adjoins the next and no longer grows. */
   constructor(parts) {
+    super();
     if (!Array.isArray(parts) || parts.length === 0) throw new TypeError("A packet chain needs at least one table.");
     this.#parts = parts;
     this.#offsets = [];

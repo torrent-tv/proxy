@@ -218,8 +218,9 @@ export class SourcePreparation {
    *
    * @param {object} viewer
    * @returns {{ operationId: string | null, step: string, sourceKey: string, fileIndex: number,
-   *   trackIndex: number | null, packets: object[] | null } | null} Null when nothing is chosen, or the
-   *   subtitle was read or refused. `packets` is what the cues need, null until the packet read says it.
+   *   trackIndex: number | null, packets: { count: number, ranges: number[][], runs: () => Iterable<object> } | null } | null}
+   *   Null when nothing is chosen, or the subtitle was read or refused. `packets` is what the cues need, null until the
+   *   packet read says it.
    */
   subtitleReadOf(viewer) {
     const selection = viewer.subtitle;

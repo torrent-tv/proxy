@@ -77,7 +77,7 @@ test("PCM conversion reserves its owned bytes before reading and preserves the s
   const original = Buffer.from([0x80, 0, 0x7f]);
   const candidate = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 2]], tracks: [{
     track: { type: "audio", trackNumber: 1, codecId: "pcm_s8", samplingFrequency: 48000, channels: 1, bitDepth: 8 },
-    packets: [{ pts: 0, duration: 3 / 48000, keyframe: true, ranges: [[0, 2]] }]
+    packetBytes: 3, packets: [{ pts: 0, duration: 3 / 48000, keyframe: true, ranges: [[0, 2]] }]
   }] } };
   let reserved = 0, read = false, released = false;
   const admitted = await admitInput({ matroskaIdOf, sources: [candidate], reserve: bytes => {
@@ -92,6 +92,21 @@ test("PCM conversion reserves its owned bytes before reading and preserves the s
   assert.deepEqual(original, Buffer.from([0x80, 0, 0x7f]));
   admitted.release();
   assert.equal(released, true);
+});
+
+test("the packets of PCM are asked for once their ranges are held, and its memory before that", async () => {
+  let built = 0, reserved = 0, available = null;
+  const acquire = () => admitInput({ matroskaIdOf, reserve: bytes => { reserved = bytes; return () => {}; }, readRanges: async () => available,
+    sources: [{ sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 2]], tracks: [{
+      track: { type: "audio", trackNumber: 1, codecId: "pcm_s8", samplingFrequency: 48000, channels: 1, bitDepth: 8 }, packetBytes: 3,
+      get packets() { built++; return [{ pts: 0, duration: 3 / 48000, keyframe: true, ranges: [[0, 2]] }]; }
+    }] } }] });
+  assert.equal((await acquire()).kind, "needs-bytes");
+  assert.deepEqual([reserved, built], [6, 0]);
+  available = [Buffer.from([0x80, 0, 0x7f])];
+  const admitted = await acquire();
+  assert.equal(admitted.tracks[0].packets.length, 1);
+  admitted.release();
 });
 
 test("packet addresses are checked against demuxed payload before encoder admission", async () => {

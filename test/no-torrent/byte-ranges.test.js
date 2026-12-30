@@ -63,3 +63,23 @@ test("objects with other key names merge the same way", async () => {
   ]);
   assert.deepEqual(unionInclusiveBy([], "from", "to"), []);
 });
+
+test("what is left of ranges without others is every byte of the first in none of the second", async () => {
+  const { subtractInclusive } = await loaded();
+  const { numbersFrom, upTo } = await import("./helpers/mp4-samples.js");
+  const holds = (ranges, byte) => ranges.some(([start, end]) => start <= byte && byte <= end);
+  for (let seed = 1; seed <= 2000; seed++) {
+    const within = numbersFrom(seed);
+    const some = () => upTo(within(0, 4)).map(() => { const start = within(0, 30); return [start, start + within(0, 8)]; });
+    const ranges = some(), taken = some(), before = structuredClone([ranges, taken]);
+    // The bytes left, joined where they touch.
+    const expected = [];
+    for (const byte of upTo(40)) {
+      if (!holds(ranges, byte) || holds(taken, byte)) continue;
+      if (expected.at(-1)?.[1] === byte - 1) expected.at(-1)[1] = byte;
+      else expected.push([byte, byte]);
+    }
+    assert.deepEqual(subtractInclusive(ranges, taken), expected, JSON.stringify(before));
+    assert.deepEqual([ranges, taken], before);
+  }
+});

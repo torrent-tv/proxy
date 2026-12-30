@@ -1,13 +1,19 @@
 import { PacketIndex } from "./PacketIndex.js";
-import { PacketRecords } from "./PacketRecords.js";
 import { RetainedBytes } from "./RetainedBytes.js";
+import { SampleRuns } from "./SampleRuns.js";
 import { mpegAudioFrame } from "./mpeg-audio-frame.js";
 import { isMp3Codec } from "./mp3-packet-dependencies.js";
+import { TEXT_REFUSED, refuseRepeatedText } from "./mp4-sample-table.js";
+import { firstWhere } from "./first-where.js";
+
+/** The fields a `trun` may state for each of its samples: duration, size, flags and composition offset, four bytes each. */
+const SAMPLE_FIELDS = [0x100, 0x200, 0x400, 0x800];
 
 /** Fragment sample tables retain exact payload addresses and declared clocks. */
 export async function readMp4Fragments({ readRange, fileSize, tracks, memory, state, firstTrackIds = null }) {
   if (!state.frames) {
-    state.frames = new Map(tracks.map(track => [track.id, new PacketRecords(memory)]));
+    state.frames = new Map(tracks.map(track => [track.id, new SampleRuns(memory, { scale: track.scale, mediaShift: 0, shift: track.shift,
+      hasDependencies: () => isMp3Codec(track.track.codecId) })]));
     state.clocks = new Map();
     state.at = 0;
     state.media = [];
@@ -79,13 +85,21 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
             };
             if (runFlags & 1) address = base + read(true);
             const firstFlags = runFlags & 4 ? read(false) : defaultFlags;
-            for (let sample = 0; sample < count; sample++) {
+            const sampleBytes = 4 * SAMPLE_FIELDS.filter(flag => runFlags & flag).length;
+            if (count * sampleBytes !== trun.end - field) {
+              throw new Error(`MP4 fragment sample count differs from its run size: ${count} of ${sampleBytes} bytes in ${trun.end - field}.`);
+            }
+            // Samples that state nothing of their own are one run: of those only the first may have other flags.
+            const inRun = sampleBytes ? 1 : count;
+            for (let sample = 0; sample < count; sample += inRun) {
               const duration = runFlags & 0x100 ? read(false) : defaultDuration;
               const size = runFlags & 0x200 ? read(false) : defaultSize;
               const flags = runFlags & 0x400 ? read(false) : sample === 0 ? firstFlags : defaultFlags;
               const composition = runFlags & 0x800 ? read(bytes[trun.dataOffset] === 1) : 0;
               if (!(duration > 0) || !(size > 0) || !Number.isSafeInteger(address) || address < 0 ||
-                  address + size > fileSize || !Number.isSafeInteger(decode + duration)) throw new Error("MP4 fragment sample timing or address is invalid.");
+                  address + inRun * size > fileSize || !Number.isSafeInteger(decode + inRun * duration)) {
+                throw new Error(`MP4 fragment sample timing or address is invalid: ${inRun} of ${size} bytes at ${address} in a file of ${fileSize}.`);
+              }
               if (track.track.codecId === "mpeg_audio") {
                 if (size < 4) throw new Error("MP4 MPEG audio first sample header is truncated.");
                 const facts = mpegAudioFrame(await readRange(address, address + 3));
@@ -93,14 +107,11 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
                 track.track.channels = facts.channels;
                 track.track.samplingFrequency = facts.sampleRate;
               }
-              state.frames.get(id).push({ pts: (decode + composition) / track.scale + track.shift,
-                dts: decode / track.scale + track.shift, duration: duration / track.scale,
-                ...(isMp3Codec(track.track.codecId) ? { decodeFromIndex: state.frames.get(id).length, decodeDependencyUnknown: true } : {}),
-                keyframe: !(flags & 0x10000), ranges: [[address, address + size - 1]] });
-              decode += duration;
-              address += size;
+              state.frames.get(id).pushRun({ count: inRun, ticks: decode, duration, composition, address, size,
+                keyframe: !(flags & 0x10000), restKeyframe: !(defaultFlags & 0x10000) });
+              decode += inRun * duration;
+              address += inRun * size;
             }
-            if (field !== trun.end) throw new Error("MP4 fragment sample count differs from its run size.");
           }
           state.clocks.set(id, decode);
           precedingEnd = address;
@@ -120,29 +131,53 @@ export async function readMp4Fragments({ readRange, fileSize, tracks, memory, st
       if (firstTracksRead === firstTrackIds.length) return null;
     }
   }
+  try {
+    for (const track of tracks) refuseFragmentSamples(state.frames.get(track.id), track.track.type, state.media, fileSize);
+  } catch (error) {
+    // A refused file keeps nothing admitted: its records are let go of, and a later read begins anew.
+    for (const frames of state.frames.values()) frames.dispose();
+    state.frames = null;
+    throw error;
+  }
   const index = new PacketIndex({ packetMemory: memory });
   for (const track of tracks) {
     const frames = state.frames.get(track.id);
-    for (const packet of frames) for (const [start, end] of packet.ranges) {
-      if (!insideMedia(state.media, start, end)) throw new Error("MP4 fragment sample is outside its media data boxes.");
-    }
     index.declareTrack(track.id, { type: track.track.type, codecId: track.track.codecId,
       prerollSeconds: track.track.seekPrerollSeconds ?? 0, reorderDepth: track.track.reorderDepth ?? 0 });
+    if (track.track.type === "subtitle") {
+      try { refuseRepeatedText(() => frames.runs(), track.id, fileSize); }
+      catch (error) {
+        index.refuse(track.id, TEXT_REFUSED, error.message);
+        frames.dispose();
+        continue;
+      }
+    }
     index.sharePackets(track.id, frames);
     index.complete(track.id);
   }
   return index;
 }
 
+/**
+ * Refuse a track whose samples lie outside the media boxes, and a picture or sound whose samples of all fragments together
+ * state more bytes than the file; text is judged by {@link refuseRepeatedText}.
+ */
+function refuseFragmentSamples(frames, type, media, fileSize) {
+  let stated = 0;
+  // A run has no gap and two boxes have a header between them: a run lies in one box when each of its samples does.
+  for (const { address, count, size } of frames.runs()) {
+    stated += count * size;
+    if (!insideMedia(media, address, address + count * size - 1)) throw new Error("MP4 fragment sample is outside its media data boxes.");
+  }
+  if (type !== "subtitle" && stated > fileSize) {
+    throw new Error(`MP4 fragment sample sizes exceed the file: ${frames.length} samples of ${stated} bytes in ${fileSize}.`);
+  }
+}
+
 /** Whether one media data box holds bytes `start` to `end`; the boxes are in file order and do not overlap. */
 function insideMedia(media, start, end) {
-  let low = 0, high = media.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (media[middle][0] <= start) low = middle + 1;
-    else high = middle;
-  }
-  return low > 0 && end < media[low - 1][1];
+  const after = firstWhere(0, media.length, at => media[at][0] > start);
+  return after > 0 && end < media[after - 1][1];
 }
 
 function children(bytes, start, end, wanted) {

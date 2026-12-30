@@ -301,7 +301,9 @@ test("in the last piece the window passes the end of the film and holds its line
   film.outputAppears("viewer", TENS);
   await film.prepares();
   assert.deepEqual(boundsOf(film.packetReads), [{ from: 7191, to: 7204 }]);
-  assert.deepEqual(film.packetReads[0].work.cuePackets?.map(packet => packet.pts), [7192, 7199.5]);
+  const { count, runs } = film.packetReads[0].work.cuePackets;
+  assert.equal(count, 2);
+  assert.deepEqual(Array.from(runs(), run => run.at(0).pts), [7192, 7199.5]);
 });
 
 /** The numbers of a window line, on the film's clock. */

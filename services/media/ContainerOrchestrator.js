@@ -137,6 +137,8 @@ export class ContainerOrchestrator {
   #loggedOffsets = new WeakSet();
   /** The subtitle tracks (an entry per track) whose unused index was already logged. */
   #loggedIndexes = new WeakSet();
+  /** The refusals (one per track) of a subtitle track that is not read, already logged. */
+  #loggedRefusals = new WeakSet();
 
   activity() { return { epoch: this.#activityEpoch, active: this.#activeReads > 0 }; }
   constructor() {
@@ -449,6 +451,20 @@ export class ContainerOrchestrator {
     }
   }
 
+  /**
+   * Say, once per track, that a track of the file is refused by itself and what was found (torrent-tv/meta#588): the film
+   * plays and the track stays in the list and gives no cues, and the line tells that from cues still being read.
+   */
+  #logRefusedTracks(container, index) {
+    for (const refusal of index?.refusals?.() ?? []) {
+      if (!refusal.message || this.#loggedRefusals.has(refusal)) continue;
+      this.#loggedRefusals.add(refusal);
+      // The label is a torrent's file name: untrusted, escaped for a log line.
+      const label = JSON.stringify(String(container.label)).slice(1, -1);
+      logger.info(`${container.formatName} "${label}": ${refusal.message}`);
+    }
+  }
+
   async #inspectRead(params, statement, operation) {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
@@ -521,6 +537,7 @@ export class ContainerOrchestrator {
         }
         if (value === null) return { kind: "terminal", reason: "request-obsolete", requestId };
         this.#logNegativeOffsets(container);
+        this.#logRefusedTracks(container, value);
         const readRange = (start, end) => container.readRange(start, end, { signal: params.signal });
         await value?.prepareAudioDependencies?.(params.packetInterval, readRange);
       } else if (statement === "chapters") {

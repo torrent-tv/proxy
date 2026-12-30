@@ -156,3 +156,10 @@ test("an interval of records in time order is found without reading those before
   assert.equal(index.kindFor({ trackId: 1, from: before / 24, to: (before + 10) / 24, mode: "copy" }), "result");
   assert.ok(reads < before, `${reads} timestamp reads, ${before} records before the interval`);
 });
+
+test("decoding a stretch of records begins at the earliest record that one of them depends on", () => {
+  const records = new PacketRecords();
+  [0, 0, 1, 0, 4].forEach((decodeFromIndex, at) => records.push({ pts: at, duration: 1, keyframe: true, ranges: [[at * 10, at * 10 + 9]], decodeFromIndex }));
+  records.push({ pts: 5, duration: 1, keyframe: true, ranges: [[50, 59]] });
+  assert.deepEqual([[1, 1], [2, 2], [2, 3], [4, 5], [5, 5]].map(([first, last]) => records.decodeStart(first, last)), [0, 1, 0, 4, 5]);
+});

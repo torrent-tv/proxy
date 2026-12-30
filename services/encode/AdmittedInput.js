@@ -10,8 +10,7 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
     throw new TypeError("Admission requires resolved source inputs, memory reservation and an available-only reader.");
   }
   const bytes = sources.reduce((total, source) => total + source.input.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0) +
-    source.input.tracks.reduce((sum, input) => sum + (pcmNormalization(input.track)
-      ? input.packets.reduce((size, packet) => size + packet.ranges.reduce((n, [start, end]) => n + end - start + 1, 0), 0) : 0), 0), 0);
+    source.input.tracks.reduce((sum, input) => sum + (pcmNormalization(input.track) ? input.packetBytes : 0), 0), 0);
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new TypeError("Input byte count must be a positive safe integer.");
   const release = await reserve(bytes);
   if (typeof release !== "function") return release?.kind === "terminal" ? release : { kind: "needs-memory", bytes };

@@ -16,6 +16,7 @@ import { heldFileOver } from "./helpers/held-file.js";
 import { ID, buildMatroska, clusterData, element, idBytes, uintElement, stringElement, uint32Element, trackEntry as textEntry, cueBlock as cueOf } from "./helpers/matroska-file.js";
 import { groupedBlock } from "./helpers/matroska-blocks.js";
 import { assertLinear, seeded } from "./helpers/matroska-growth.js";
+import { movieHead } from "./helpers/mp4-samples.js";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { logger } from "../../utils/logger.js";
@@ -367,6 +368,38 @@ test("the warm pass walks a Matroska file once and asks for what is held once, f
   }
 });
 
+test("a failed pass over a Matroska file is said once for each text track and is not run again for the next one", async (t) => {
+  const sourceKey = "failed-pass";
+  const { file } = buildMatroska({ tracks: TWO_TEXT_TRACKS, clusters: [lineForEach(0, "a")] });
+  const { container, source } = sourceOver(sourceKey, file);
+  const lines = [];
+  t.mock.method(logger, "warn", (line) => { lines.push(line); });
+  const walk = container.readHeldCues.bind(container);
+  let passes = 0;
+  const failing = async () => {
+    passes += 1;
+    throw new Error("the cluster is damaged");
+  };
+  forgetSubtitles(sourceKey);
+  try {
+    container.readHeldCues = failing;
+    assert.deepEqual(await warmSubtitleCues(source), []);
+    assert.equal(passes, 1);
+    const said = lines.map((line) => /the cues of track (\d+) of .* could not be read: the cluster is damaged$/.exec(line)?.[1]);
+    assert.deepEqual(said, ["2", "3"]);
+    assert.deepEqual(await warmSubtitleCues(source), []);
+    assert.deepEqual([passes, lines.length], [2, 2]);
+    // The next pass that succeeds gives the lines of both.
+    container.readHeldCues = walk;
+    assert.deepEqual(textsOf(await warmSubtitleCues(source)), [[0, ["2 a"]], [1, ["3 a"]]]);
+    // With lines held, a pass that fails returns none of them.
+    container.readHeldCues = failing;
+    assert.deepEqual(await warmSubtitleCues(source), []);
+  } finally {
+    forgetSubtitles(sourceKey);
+  }
+});
+
 test("every text track has the same clusters read and known, and its own lines (AC 4.1)", async () => {
   const sourceKey = "2".repeat(40);
   const { file } = buildMatroska({ tracks: TWO_TEXT_TRACKS, clusters: [lineForEach(0, "a"), lineForEach(10_000, "b")] });
@@ -543,19 +576,29 @@ const matroskaOver = (file) => new MatroskaContainer({
   fileSize: file.length, readRange: async (start, end) => Buffer.from(file.subarray(start, end + 1))
 });
 
-/** An MP4 text track of samples of four bytes, one every eight bytes, and the container that reads them. */
-function sampledFile(count) {
-  const file = Buffer.alloc(count * 8);
-  const samples = Array.from({ length: count }, (_, place) => {
-    file.writeUInt16BE(2, place * 8);
-    file.write("ab", place * 8 + 2);
-    return { offset: place * 8, size: 4, startSeconds: place, endSeconds: place + 1 };
+/**
+ * An MP4 of a text track for each of `counts`, with as many samples of `size` bytes, one after another in the file with room
+ * for eight bytes each, and the container that reads it.
+ */
+function sampledFile(counts, size = 4) {
+  const slots = counts.reduce((sum, count) => sum + count, 0);
+  const headAt = (media) => {
+    let next = media;
+    return movieHead(counts.map((count, place) => ({
+      id: place + 1, kind: "text", times: [[count, 1000]], sizes: Array(count).fill(size), perChunk: [[1, 1]],
+      chunks: Array.from({ length: count }, () => (next += 8) - 8)
+    })));
+  };
+  const media = headAt(0).length;
+  const file = Buffer.concat([headAt(media), Buffer.alloc(slots * 8)]);
+  const spans = Array.from({ length: slots }, (_, place) => {
+    const start = media + place * 8;
+    file.writeUInt16BE(2, start);
+    file.write("ab", start + 2);
+    return [start, start + size - 1];
   });
-  const container = new Mp4Container({ fileSize: file.length, readRange: async () => null });
-  container.readSubtitlePlan = async () => ({
-    tracks: [{ trackNumber: 1, declaredIndex: 0, codecId: "tx3g", samples }], declared: [], secondsPerTick: 0.001
-  });
-  return { file, container, spans: samples.map((sample) => [sample.offset, sample.offset + sample.size - 1]) };
+  const container = new Mp4Container({ fileSize: file.length, readRange: async (start, end) => file.subarray(start, end + 1) });
+  return { file, container, spans };
 }
 
 /** A fresh reading of the file each run, noted in `keys`; its plan, which the container keeps, is read unmeasured. */
@@ -591,7 +634,7 @@ test("sixteen times as many MP4 subtitle samples in as many held runs take less 
   const keys = [];
   try {
     await assertLinear(1000, async (count) => {
-      const { file, container, spans } = sampledFile(count);
+      const { file, container, spans } = sampledFile([count]);
       // Half of each sample has arrived, and the whole of the last one: every sample is asked about, one is read.
       const ranges = spans.map(([start, end], place) => [start, place === count - 1 ? end : start + 1]);
       return readingOfTrack(keys, file, ranges, () => container, 1, 1);
@@ -623,7 +666,7 @@ const wholeInARun = (spans, ranges) =>
 
 test("an MP4 sample is read exactly when one held run has all of it, at the edges of the runs too (AC 4.1)", async () => {
   const sourceKey = "runs-mp4-equal";
-  const { file, container, spans } = sampledFile(12);
+  const { file, container, spans } = sampledFile([12]);
   try {
     for (let seed = 0; seed < 300; seed += 1) {
       const ranges = runsBeside(seeded(58700 + seed), spans, file.length);
@@ -665,12 +708,7 @@ test("a Matroska cluster is read exactly when one held run has all of it, at the
 
 test("a pass returns the lines of every MP4 text track (AC 4.1)", async () => {
   const sourceKey = "runs-mp4-tracks";
-  const { file, container, spans } = sampledFile(4);
-  const { tracks: [first] } = await container.readSubtitlePlan();
-  const tracks = [0, 1].map((place) => ({
-    trackNumber: place + 1, declaredIndex: place, codecId: "tx3g", samples: first.samples.slice(place * 2, place * 2 + 2)
-  }));
-  container.readSubtitlePlan = async () => ({ tracks, declared: [], secondsPerTick: 0.001 });
+  const { file, container, spans } = sampledFile([2, 2]);
   forgetSubtitles(sourceKey);
   try {
     const source = heldInRuns(sourceKey, file, [[0, spans.at(-1)[1]]], container);
@@ -681,16 +719,16 @@ test("a pass returns the lines of every MP4 text track (AC 4.1)", async () => {
   }
 });
 
-test("an MP4 sample of no bytes with nothing downloaded is not counted as read", async () => {
+test("an MP4 sample of no bytes is not counted as read, with nothing downloaded or with all of the file", async () => {
   const sourceKey = "runs-mp4-empty";
-  const { file, container } = sampledFile(1);
-  const { tracks: [track] } = await container.readSubtitlePlan();
-  track.samples[0].size = 0;
-  forgetSubtitles(sourceKey);
-  try {
-    const source = heldInRuns(sourceKey, file, [], container);
-    assert.deepEqual(await warmSubtitleCues(source), []);
-  } finally {
+  const { file, container } = sampledFile([1], 0);
+  for (const ranges of [[], [[0, file.length - 1]]]) {
     forgetSubtitles(sourceKey);
+    try {
+      const source = heldInRuns(sourceKey, file, ranges, container);
+      assert.deepEqual(await warmSubtitleCues(source), []);
+    } finally {
+      forgetSubtitles(sourceKey);
+    }
   }
 });

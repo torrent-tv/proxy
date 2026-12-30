@@ -49,8 +49,11 @@ export class Renditions {
   /** Viewers waiting for a preset's measured speed before a quality step up. @type {Set<string>} */
   #presetSpeedWaitSaid = new Set();
 
+  /** The pages' statements of a soundtrack that were said to be not served. @type {WeakSet<object>} */
+  #unservedWishesSaid = new WeakSet();
+
   /**
-   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `givenOutputOf`, `noteGivenOutput`, `moveGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `isInAnotherFile`, `audioChoiceOf`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
+   * @param {object} host - `viewerSecondsOn`, `audioStartSecondsFor`, `activeOutputFor`, `viewersOf`, `audioRenditionName`, `logger`, `placeViewer`, `viewerLeaves`, `createOrGetSession`, `planEncodersSoon`, `disposeSession`, `viewerPositionOf`, `encodeRuns`, `fileStartTimeReads`, `getCachedAudioTracks`, `getCachedMediaInfo`, `getContainerMediaInfo`, `localBaseUrl`, `outputTimes`, `outputs`, `quality`, `qualityOffer`, `segmentDurationSec`, `sourceFiles`, `viewers`, `givenOutputOf`, `noteGivenOutput`, `moveGivenOutput`, `chosenOutputOf`, `chooseOutput`, `storedPieceReady`, `headersCompatible`, `isInAnotherFile`, `audioChoiceOf`, `soundtrackWishOf`, `noteSoundtrackSent`, `linkMbpsOf`, `qualityModeOf`, `noteServingVerdict`, `limitsFor`, `heightsChosenAs`, `highestGivenSegmentOf`, `givenUnderOtherPictureOf`, `sameHeightSwitchOf`, `noteSameHeightSwitch`, `switchingOnto`, `switchingFrom`, `segmentClosed`, `secondsUntilClosed`, `invalidateWaits`, `bufferedSecondsOf`, `minimumBufferSecondsFor`, `processingSpeedOf`, `requiredSpeedOf`
    */
   constructor(host) {
     this.#host = host;
@@ -174,9 +177,8 @@ export class Renditions {
    * the mode it is produced in, and the inventory entry that says what it
    * weighs.
    *
-   * Their own choice where they have made one, else the picture's own track.
-   * The mode is the one recorded when they chose it — what they are actually
-   * sent — and is NOT decided again here: a later reading that gives a track a
+   * What `#audioChoiceOf` reads. A recorded mode is what they are actually
+   * sent, and is NOT decided again here: a later reading that gives a track a
    * figure changes the decision for the next choice, not the soundtrack
    * already reaching them. Counted whether it travels inside the picture or as
    * a stream of its own: it crosses the same link either way.
@@ -186,8 +188,7 @@ export class Renditions {
    * @returns {{ transcode: boolean, entry: object | null }}
    */
   #viewerAudioOf(base, consumerId) {
-    const choice = this.#host.audioChoiceOf(base, consumerId) ??
-      { trackIndex: this.#flatAudioTrackOf(base), transcode: base.spec.transcodesAudio };
+    const choice = this.#audioChoiceOf(base, consumerId);
     return {
       transcode: choice.transcode === true,
       entry: this.#audioEntryOf(base, choice.trackIndex)
@@ -1662,6 +1663,24 @@ export class Renditions {
     return { sessionId: rendition.id, fileName: rendition.segmentFormat.segmentFileName(index) };
   }
 
+  /**
+   * The segment of an output at the place its viewer is now, which is what a
+   * preparation for them waits for. Null while they are not on the output or it
+   * is gone: there is no place to read.
+   *
+   * @param {string} outputId
+   * @param {string} consumerId
+   * @returns {string | null}
+   */
+  fileNameAtPlaceOf(outputId, consumerId) {
+    const output = this.#host.outputs.get(outputId);
+    if (!output || !this.#host.consumersOn(output).includes(consumerId)) {
+      return null;
+    }
+    const index = this.#host.outputTimes.segmentIndexForTime(output, this.#host.viewerPositionOf(outputId, consumerId));
+    return output.segmentFormat.segmentFileName(index);
+  }
+
   /** The output asked for was opened after the viewer had left the file it was asked in. */
   #saysNotPrepared(base, what, consumerId) {
     const consumer = JSON.stringify(consumerId).slice(1, -1);
@@ -2204,25 +2223,77 @@ export class Renditions {
   }
 
   /**
-   * What one viewer wants of the sound: which soundtrack, and whether their
-   * browser needs it re-encoded.
+   * What one viewer is sent of the sound: which soundtrack, and whether it is
+   * re-encoded. Their record; while there is none, what their page states,
+   * recorded at this first read; without that, the output's own.
    *
    * @param {HlsSession} base
    * @param {string} consumerId
    * @returns {{ trackIndex: number, transcode: boolean }}
    */
   #audioChoiceOf(base, consumerId) {
-    const stated = this.#host.audioChoiceOf(base, consumerId);
-    if (stated) {
-      return stated;
+    const recorded = this.#host.audioChoiceOf(base, consumerId) ?? this.#recordFromWish(base, consumerId);
+    if (recorded) {
+      return recorded;
     }
-    // A viewer this session has not heard from by name. The session's own
+    // A viewer of whom nothing is recorded or stated. The session's own
     // parameters are the honest fallback: they are what the request that
     // created it asked for.
     return {
       trackIndex: this.#flatAudioTrackOf(base),
       transcode: base.spec.transcodesAudio
     };
+  }
+
+  /**
+   * Make this viewer's record from what their page states, or null when nothing
+   * can be made of it. Written once, so that a rate measured later does not
+   * change the mode in the middle of the film.
+   *
+   * An output with its sound muxed in carries what it carries, and the
+   * statement is not read for it.
+   *
+   * @param {HlsSession} base
+   * @param {string} consumerId
+   * @returns {{ trackIndex: number, transcode: boolean } | null}
+   */
+  #recordFromWish(base, consumerId) {
+    if (!this.servesAudioSeparately(base)) {
+      return null;
+    }
+    const wish = this.#host.soundtrackWishOf(base, consumerId);
+    if (!wish) {
+      return null;
+    }
+    const inventory = this.#host.getCachedAudioTracks?.({
+      sourceKey: base.file.sourceKey,
+      fileIndex: base.file.fileIndex
+    }) ?? [];
+    // An empty list is also what is given while no plan of the file is held, so
+    // it says nothing about the track: the next read asks again.
+    if (!Array.isArray(inventory) || inventory.length === 0) {
+      return null;
+    }
+    const entry = this.#audioEntryOf(base, wish.trackIndex);
+    const transcode = entry
+      ? chooseSoundtrackMode({ entry, browserPlays: wish.browserPlays, transcodeAllowed: this.#host.transcodeEnabled !== false }).transcode
+      : null;
+    const consumer = JSON.stringify(consumerId).slice(1, -1);
+    if (transcode === null) {
+      if (!this.#unservedWishesSaid.has(wish)) {
+        this.#unservedWishesSaid.add(wish);
+        this.#host.logger.info(
+          `[viewing] soundtrack track=${wish.trackIndex} not served reason=${entry ? "unplayable" : "no-track"} viewer=${consumer}`
+        );
+      }
+      return null;
+    }
+    const choice = { trackIndex: wish.trackIndex, transcode };
+    this.#host.noteSoundtrackSent(consumerId, choice);
+    this.#host.logger.info(
+      `[viewing] soundtrack track=${choice.trackIndex} sent=${transcode ? "aac" : "copy"} from=wish viewer=${consumer}`
+    );
+    return choice;
   }
 
   /**

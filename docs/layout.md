@@ -197,7 +197,7 @@ reports the forecast read, the start forecast's RUN
 advice last sent to the page. `stored-forecast.js` says which result is kept, which facts of the forecast's input are
 marks and whether a kept result is still true (pure;
 [`playback-start-forecast.md`](playback-start-forecast.md)).
-`ViewerStores` reads the store each viewer's page writes (`viewer.sync`: file, seek, pause, picture, subtitle choice, report), writes the
+`ViewerStores` reads the store each viewer's page writes (`viewer.sync`: file, seek, pause, soundtrack, picture, subtitle choice, report), writes the
 proxy's store for it (`viewing.sync`: the answer to a seek), and says which seek is adopted, once. What each fact
 does is `server/viewer-intents.js`, handed in by `server.js`, as are the replicas of `contract/replica.js`: this layer imports nothing
 above itself. `Assignments` keeps which output answered an address, with the ids of the requests it answered.

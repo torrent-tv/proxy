@@ -74,7 +74,8 @@ export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) 
   const intents = createViewerIntents({
     outputs: manager.outputs, viewers: manager.viewers, renditions, quality: manager.quality, viewerRequests,
     planSoon: () => manager.encodeRuns.planEncodersSoon(),
-    segmentAt: (_output, seconds) => Math.floor(seconds / SEGMENT_SECONDS)
+    segmentAt: (_output, seconds) => Math.floor(seconds / SEGMENT_SECONDS),
+    invalidateWaits: (output) => serving.invalidateWaits(output)
   });
   const stores = createViewerStores({ createReader, createWriter, log: (line) => { lines.push(line); }, now: () => Date.now(), intents });
   /** The channels of each peer connection. */

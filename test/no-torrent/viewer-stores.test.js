@@ -25,7 +25,7 @@ const seekTo = (id, positionSeconds) => ({ id, positionSeconds });
  *
  * @param {import("node:test").TestContext} t
  * @param {{ adoptSeek?: (viewerId: string, change: object) => object, act?: (fact: string) => void, now?: () => number }} [options] - What an
- *   adoption does, and what the effect of a picture, a report or a subtitle choice does.
+ *   adoption does, and what the effect of a soundtrack, a picture, a report or a subtitle choice does.
  */
 async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () => {}, now = Date.now } = {}) {
   const { createViewerStores } = await import("../../services/viewer/ViewerStores.js");
@@ -64,6 +64,10 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
       adoptions.push({ viewerId, ...structuredClone(change) });
       steps.push(["seek", change.seek.id]);
       return adoptSeek(viewerId, change);
+    },
+    soundtrack(_viewerId, wish) {
+      steps.push(["soundtrack", structuredClone(wish)]);
+      act("soundtrack");
     },
     picture(_viewerId, picture) {
       steps.push(["picture", structuredClone(picture)]);
@@ -242,13 +246,14 @@ test("a report is handed on whole as the page wrote it, and a later one without 
 // The order of one change, and what a change does not bring.
 
 const PICTURE = { mode: "manual", height: 720 }, SUBTITLES = { fileIndex: 0, trackIndex: 3 };
+const SOUNDTRACK = { trackIndex: 1, browserPlays: false };
 
-test("one change is acted on in one order, whatever the page wrote first: seek, picture, report, subtitle, answer (AC 3.2)", async (t) => {
+test("one change is acted on in one order, whatever the page wrote first: seek, soundtrack, picture, report, subtitle, answer (AC 3.2, AC 3.6)", async (t) => {
   for (const [name, order] of [["written in that order", (facts) => facts], ["written the other way round", (facts) => Object.fromEntries(Object.entries(facts).reverse())]]) {
     const scene = await storesScene(t);
-    const said = (id, at, height, trackIndex) => order({ file: FILE, seek: seekTo(id, at), picture: { ...PICTURE, height }, report: reportOf(id, at + 1), subtitles: { ...SUBTITLES, trackIndex } });
+    const said = (id, at, height, trackIndex) => order({ file: FILE, seek: seekTo(id, at), soundtrack: { ...SOUNDTRACK, trackIndex }, picture: { ...PICTURE, height }, report: reportOf(id, at + 1), subtitles: { ...SUBTITLES, trackIndex } });
     const { page } = await answeredPage(scene, said(SEEK_A, 100, 720, 3));
-    const stepsOf = (id, at, height, trackIndex) => [["seek", id], ["picture", { ...PICTURE, height }], ["report", at + 1], ["subtitles", { ...SUBTITLES, trackIndex }], ["answer", id]];
+    const stepsOf = (id, at, height, trackIndex) => [["seek", id], ["soundtrack", { ...SOUNDTRACK, trackIndex }], ["picture", { ...PICTURE, height }], ["report", at + 1], ["subtitles", { ...SUBTITLES, trackIndex }], ["answer", id]];
     assert.deepEqual(scene.steps, stepsOf(SEEK_A, 100, 720, 3), `${name}, in the first synchronization`);
     scene.steps.length = 0;
     page.say(said(SEEK_B, 900, 1080, 4));
@@ -337,12 +342,12 @@ test("a page that begins again, and one that returns after the viewer was let go
   assert.deepEqual(scene.steps, all, "the same store, after the viewer had gone");
 });
 
-for (const [fact, next] of [["picture", { mode: "auto", height: 1080 }], ["report", reportOf(SEEK_A, 102)], ["subtitles", { off: true }]]) {
-  test(`the effect of the fact ${fact} throws: the others run, the seek is answered as adopted, one line says it, and the fact is acted on again when it changes (AC 3.2)`, async (t) => {
+for (const [fact, next] of [["soundtrack", { trackIndex: 0, browserPlays: true }], ["picture", { mode: "auto", height: 1080 }], ["report", reportOf(SEEK_A, 102)], ["subtitles", { off: true }]]) {
+  test(`the effect of the fact ${fact} throws: the others run, the seek is answered as adopted, one line says it, and the fact is acted on again when it changes (AC 3.2, AC 3.6)`, async (t) => {
     let broken = fact;
     const scene = await storesScene(t, { act: (one) => { if (one === broken) throw new Error("no effect\n[viewing] seek adopted id=forged"); } });
-    const { page, line } = await answeredPage(scene, { file: FILE, seek: seekTo(SEEK_A, 100), picture: PICTURE, report: reportOf(SEEK_A, 101), subtitles: SUBTITLES });
-    assert.deepEqual(scene.steps, [["seek", SEEK_A], ["picture", PICTURE], ["report", 101], ["subtitles", SUBTITLES], ["answer", SEEK_A]]);
+    const { page, line } = await answeredPage(scene, { file: FILE, seek: seekTo(SEEK_A, 100), soundtrack: SOUNDTRACK, picture: PICTURE, report: reportOf(SEEK_A, 101), subtitles: SUBTITLES });
+    assert.deepEqual(scene.steps, [["seek", SEEK_A], ["soundtrack", SOUNDTRACK], ["picture", PICTURE], ["report", 101], ["subtitles", SUBTITLES], ["answer", SEEK_A]]);
     assert.deepEqual(page.read.seekAnswer, { id: SEEK_A, adopted: true });
     const failed = scene.lines.filter((text) => text.includes(" failed "));
     assert.equal(failed.length, 1);
@@ -364,6 +369,62 @@ for (const [fact, next] of [["picture", { mode: "auto", height: 1080 }], ["repor
     assert.deepEqual(scene.steps, fact === "report" ? [["picture", PICTURE], ["report", 102]] : [[fact, next]]);
   });
 }
+
+// When the soundtrack is read.
+
+test("the soundtrack is read when it changes and at a seek adopted in another file or source, not with another fact, a seek in the same file or another connection (AC 3.6)", async (t) => {
+  const scene = await storesScene(t);
+  const { page, line } = await answeredPage(scene, { file: FILE, seek: seekTo(SEEK_A, 100), soundtrack: SOUNDTRACK });
+  const other = { trackIndex: 0, browserPlays: true };
+  // A seek the store has no report of: an id seen before would have its report, which still stands, acted on too.
+  const fresh = randomUUID();
+  for (const [facts, steps] of [
+    [{ paused: true }, []],
+    [{ report: reportOf(SEEK_A, 101) }, [["report", 101]]],
+    [{ soundtrack: other }, [["soundtrack", other]]],
+    [{ seek: seekTo(SEEK_B, 900) }, [["seek", SEEK_B], ["answer", SEEK_B]]],
+    [{ file: { ...FILE, fileIndex: 1 }, seek: seekTo(SEEK_C, 0) }, [["seek", SEEK_C], ["soundtrack", other], ["answer", SEEK_C]]],
+    [{ file: { sourceKey: "torrent:def", fileIndex: 1 }, seek: seekTo(fresh, 0) }, [["seek", fresh], ["soundtrack", other], ["answer", fresh]]]
+  ]) {
+    scene.steps.length = 0;
+    page.say(facts);
+    await scene.quiet();
+    assert.deepEqual(scene.steps, steps, JSON.stringify(facts));
+  }
+  scene.steps.length = 0;
+  line.end();
+  scene.connect(page);
+  await scene.quiet();
+  assert.deepEqual(scene.steps, [], "another connection");
+});
+
+test("a refused seek in another file does not bring the soundtrack again (AC 3.6)", async (t) => {
+  const scene = await storesScene(t, { adoptSeek: (_viewerId, { seek }) => { if (seek.id === SEEK_B) throw new Error("no place"); } });
+  const { page } = await answeredPage(scene, { file: FILE, seek: seekTo(SEEK_A, 100), soundtrack: SOUNDTRACK });
+  assert.deepEqual(scene.steps, [["seek", SEEK_A], ["soundtrack", SOUNDTRACK], ["answer", SEEK_A]]);
+  scene.steps.length = 0;
+  page.say({ file: { ...FILE, fileIndex: 1 }, seek: seekTo(SEEK_B, 0) });
+  await scene.quiet();
+  assert.deepEqual(scene.steps, [["seek", SEEK_B], ["answer", SEEK_B]]);
+});
+
+test("another store's soundtrack is read when it is written, and a viewer let go of has it read again when they return (AC 3.6)", async (t) => {
+  const scene = await storesScene(t);
+  const { page, line } = await answeredPage(scene, { file: FILE, seek: seekTo(SEEK_A, 100), soundtrack: SOUNDTRACK });
+  scene.steps.length = 0;
+  page.begins();
+  page.say({ soundtrack: SOUNDTRACK });
+  await scene.quiet();
+  assert.deepEqual(scene.steps, [["soundtrack", SOUNDTRACK]], "the same value in another store, before its first seek");
+  page.say({ file: FILE, seek: seekTo(SEEK_B, 0) });
+  await scene.quiet();
+  scene.steps.length = 0;
+  line.end();
+  scene.stores.viewerHasGone(page.viewerId);
+  scene.connect(page);
+  await scene.quiet();
+  assert.deepEqual(scene.steps, [["seek", SEEK_B], ["soundtrack", SOUNDTRACK], ["answer", SEEK_B]]);
+});
 
 // When a report arrived.
 

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.5.0
+
+### Minor Changes
+
+- The page can now say which soundtrack the viewer is listening to and whether their browser plays it as it is.
+
 ## 0.4.0
 
 ### Minor Changes

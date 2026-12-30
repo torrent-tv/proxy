@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.114.0
+
+### Minor Changes
+
+- The proxy now reads which soundtrack you are listening to from your page, so after a restart or a lost connection it goes on sending that one, and a change of soundtrack or quality no longer waits for a moment of the film you have already left.
+
 ## 2.113.1
 
 ### Patch Changes

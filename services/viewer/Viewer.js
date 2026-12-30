@@ -272,13 +272,19 @@ export class Viewer {
     this.#onLeftWaiting = typeof onLeftWaiting === "function" ? onLeftWaiting : () => {};
     this.id = String(id ?? "");
     /**
-     * Which soundtrack this viewer is listening to and whether their browser
-     * needs it re-encoded. Theirs alone: two viewers of one picture may have
-     * chosen different languages, and one browser may decode a track another
-     * cannot.
-     * @type {{ trackIndex: number, transcode: boolean }}
+     * The proxy's record of the soundtrack it sends this viewer: which, and
+     * whether re-encoded; null while none is recorded. Theirs alone: two viewers
+     * of one picture may have chosen different languages, and one browser may
+     * decode a track another cannot.
+     * @type {{ trackIndex: number, transcode: boolean } | null}
      */
-    this.audio = { trackIndex: 0, transcode: false };
+    this.audio = null;
+    /**
+     * The soundtrack their page states: which they listen to and whether their
+     * browser plays it as it is. The page's, and not what they are sent.
+     * @type {{ trackIndex: number, browserPlays: boolean } | null}
+     */
+    this.soundtrackWish = null;
     /** The quality step on their screen. Null means the base session. @type {string | null} */
     this.activeVariantId = null;
     /** A step being prepared for a switch they have not made yet. @type {string | null} */

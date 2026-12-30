@@ -339,8 +339,8 @@ Written by the proxy while a viewer's session opens and its files are served
   presentation seconds, in decode order (not the minimum and maximum timestamps). This is written on the ready
   transition after the ranges are admitted, without another read of the source (torrent-tv/meta#604).
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
-  once. Written when its wait begins and each time the reason changes, never on a wake-up with the same
-  state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from` and `placed on`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
+  once. Written when its wait begins and each time the reason or the file changes (a `/warm` moves to the segment
+  at the viewer's place), never on a wake-up with the same state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from` and `placed on`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
   `the segment is not made yet; an encoder is making it (run from #<n>)`,
   `the segment is not made yet and no running encoder covers it`, `the encoder has not closed it yet`,
   `its input is being fetched again`, `no published piece carries the header yet`,
@@ -357,7 +357,14 @@ Written by the proxy while a viewer's session opens and its files are served
   of the last message of the page's store to the adoption (torrent-tv/meta#574).
 - `[viewing] seek failed id=<id> reason=failed viewer=<consumer> error=<text>`: taking the seek threw. The page is
   answered `adopted: false`, and that seek is not tried again; the next one is.
-- `[viewing] fact failed fact=<picture|report|subtitles> viewer=<consumer> error=<text>`: what that fact of the
+- `[viewing] soundtrack track=<n> sent=<aac|copy> from=wish viewer=<consumer>`: the proxy had no record of the
+  soundtrack it sends this viewer and made it from the `soundtrack` of their store, before the first file of a
+  soundtrack or the first weighing of their link. The record stays when the store states another (torrent-tv/meta#574).
+- `[viewing] soundtrack track=<n> not served reason=<no-track|unplayable> viewer=<consumer>`: the stated soundtrack
+  has no effect and the output's own is used. `no-track`: the file has no track of that number; `unplayable`: the
+  browser does not play it and this proxy does not re-encode. Once for each statement of the store. An output with
+  its sound muxed in writes neither line.
+- `[viewing] fact failed fact=<soundtrack|picture|report|subtitles> viewer=<consumer> error=<text>`: what that fact of the
   viewer's store does threw. The other facts of the change have done theirs, and this one is not tried again until it
   changes; the picture is, with the next report that is acted on (torrent-tv/meta#574).
 - `transcode <session> <consumer>'s move to <output key> cancelled: the viewer opened another file`: a move to another

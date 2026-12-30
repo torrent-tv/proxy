@@ -125,7 +125,8 @@ export class EncodeInputResolution {
   // input copies those same clusters through the torrent thread first, and
   // walked a second time there each soundtrack piece took 6-11 s, slower
   // than the film plays (r61, torrent-tv/meta#178). Walked from the copy
-  // while it is held, the sound reads only its own packets later.
+  // while it is held, the sound later reads only its own packets and the gaps
+  // of at most `RANGE_COST_BYTES` among them.
   stretchCopied(output, from, to, input) {
     for (const source of input.sources ?? []) {
       const container = this.#known(source.sourceKey, source.fileIndex);

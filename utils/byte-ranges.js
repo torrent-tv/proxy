@@ -9,18 +9,66 @@
  */
 
 /**
- * @param {Array<[number, number]>} ranges - Inclusive, in any order. Left unchanged.
- * @returns {Array<[number, number]>} New tuples, ascending, touching and overlapping ones merged.
+ * What a separate range costs in memory, planned and admitted, so what the gap between two ranges of an encoder's input
+ * may be at most to be read with them: the smallest cost measured on Node 24.23.0 (Apple M5 Pro, 2026-12-30: 458 to 624
+ * bytes a range; OpenSpec change `joined-input-ranges`, `design.md`, "What a range costs").
  */
-export function unionInclusive(ranges) {
+export const RANGE_COST_BYTES = 458;
+
+/**
+ * @param {Array<[number, number]>} ranges - Inclusive, in any order. Left unchanged.
+ * @param {number} [reach] - How far after the end of one the next may begin and still be merged with it: 1, where they touch.
+ * @returns {Array<[number, number]>} New tuples, ascending, those within reach of one another and overlapping ones merged.
+ */
+export function unionInclusive(ranges, reach = 1) {
   const sorted = [...ranges].sort((left, right) => left[0] - right[0]);
   const merged = [];
   for (const [start, end] of sorted) {
     const previous = merged.at(-1);
-    if (previous && start <= previous[1] + 1) previous[1] = Math.max(previous[1], end);
+    if (previous && start <= previous[1] + reach) previous[1] = Math.max(previous[1], end);
     else merged.push([start, end]);
   }
   return merged;
+}
+
+/**
+ * The same union of ranges given one at a time. No more of them are held than
+ * twice the union of those given so far: ranges that ascend are merged as they
+ * come, and a list that one went back in is merged whole each time it has
+ * doubled.
+ */
+export class RangeUnion {
+  #reach;
+  #ranges = [];
+  #ascending = true;
+  /** How many there were when the list was last merged whole. */
+  #merged = 0;
+
+  /** @param {number} [reach] - As of `unionInclusive`. */
+  constructor(reach = 1) { this.#reach = reach; }
+
+  add(start, end) {
+    const previous = this.#ranges.at(-1);
+    if (previous && start >= previous[0] && start <= previous[1] + this.#reach) {
+      previous[1] = Math.max(previous[1], end);
+      return;
+    }
+    if (previous && start < previous[0]) this.#ascending = false;
+    this.#ranges.push([start, end]);
+    if (!this.#ascending && this.#ranges.length > 2 * this.#merged) this.#merge();
+  }
+
+  /** @returns {Array<[number, number]>} Ascending, none within reach of another. */
+  list() {
+    if (!this.#ascending) this.#merge();
+    return this.#ranges;
+  }
+
+  #merge() {
+    this.#ranges = unionInclusive(this.#ranges, this.#reach);
+    this.#merged = this.#ranges.length;
+    this.#ascending = true;
+  }
 }
 
 /**

@@ -18,6 +18,9 @@ import { admitOriginalInput, copySplitOf } from "../../services/encode/OriginalI
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { until } from "./helpers/wait.js";
 import { recordingLogger } from "./helpers/logger.js";
+import { PacketIndex } from "../../services/media/container/PacketIndex.js";
+import { joinedWithinPieces } from "../../services/torrent/demand/pieces.js";
+import { lengthOf, RANGE_COST } from "./helpers/joined-ranges.js";
 
 // A file whose segment k is the ten bytes at 10k and whose header and index are
 // ten bytes at 1000: a stretch of n segments holds 10 + 10n bytes, and its
@@ -131,7 +134,7 @@ test("a prepared packets input has no end: the run that takes it reads packets o
     packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: (_output, error) => { throw error; } });
   inputs.take(picture, 3, 3);
   await pump();
@@ -523,7 +526,7 @@ const packetSource = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]
 }] } };
 const packetInputs = (source = packetSource) => {
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: (_output, error) => { throw error; } });
   return inputs;
 };
@@ -531,7 +534,7 @@ const packetInputs = (source = packetSource) => {
 test("a packets input is one whole reservation of its piece's bytes under the hold it names", async () => {
   const inputs = packetInputs();
   const input = await admitted(inputs, picture, 3, 3);
-  assert.deepEqual(inputs.memoryOf().ledger.wholes, [{ hold: input.hold, bytes: 2 }]);
+  assert.deepEqual(inputs.memoryOf().ledger.wholes, [{ hold: input.hold, bytes: 2 + RANGE_COST }]);
   input.release();
   assert.deepEqual(inputs.memoryOf().ledger.wholes, []);
   inputs.forget(picture);
@@ -716,3 +719,33 @@ test("a packet input is refused over a grantable room too: only the bytes last a
   absent.forget(picture);
   granted.forget(picture);
 });
+
+// torrent-tv/meta#588, OpenSpec change `joined-input-ranges`: the reservation counts each range of an input, which the
+// claim of the start forecast, the bytes of the ranges joined within pieces, does not.
+for (const [what, packetRanges, ranges] of [
+  ["a soundtrack among a picture", [[0, 9], [1_000, 1_009], [2_000, 2_009]], 3],
+  ["packets that lie together", [[0, 4_999], [5_000, 9_999]], 1]
+]) {
+  test(`the reservation of ${what} is its bytes and each range's cost, over the claim's bytes by one cost a claimed range at most`,
+    async () => {
+      const PIECE = 16_384;
+      const index = new PacketIndex();
+      index.declareTrack(1, { type: "audio", codecId: "ac3" });
+      for (const [pts, range] of packetRanges.entries()) index.append(1, { pts, duration: 1, keyframe: true, ranges: [range] });
+      index.complete(1);
+      const planned = index.inputFor({ trackId: 1, from: 0, to: packetRanges.length });
+      const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [{ sourceKey: "film", fileIndex: 0,
+        input: { ranges: planned.ranges, tracks: [{ track: { type: "audio", codecId: "ac3", channels: 2, sampleRate: 48_000, trackNumber: 1 },
+          packets: planned.packets }] } }] }),
+        readRanges: async (_source, wanted) => wanted.map(([start, end]) => Buffer.alloc(end - start + 1)),
+        reviseBudget: async () => inputs.allow(100_000), changed: () => {}, failed: (_output, error) => { throw error; } });
+      const input = await admitted(inputs, picture, 0, 0);
+      const reserved = lengthOf(planned.packetRanges) + ranges * RANGE_COST;
+      assert.deepEqual(inputs.memoryOf().ledger.wholes, [{ hold: input.hold, bytes: reserved }]);
+      // As `PlaybackResolution` states an input's bytes to the start forecast.
+      const claim = joinedWithinPieces(planned.ranges, PIECE);
+      assert.ok(reserved - lengthOf(claim) <= claim.length * RANGE_COST, `${reserved} reserved, ${lengthOf(claim)} claimed`);
+      input.release();
+      inputs.forget(picture);
+    });
+}

@@ -182,12 +182,12 @@ test("a stream declared twice is refused before its own facts are read, and an a
 
 test("packets are indexed for their own stream, and those of no indexed stream are left out", async () => {
   const container = probed({ streams: [streamOf(5), streamOf(0, "subtitle", "dvd_subtitle"), streamOf(2)],
-    packetsOf: [packetOf(2, 10), packetOf(0, 11), packetOf(9, 12), packetOf(5, 13), packetOf(2, 14)] });
+    packetsOf: [packetOf(2, 1_000), packetOf(0, 2_000), packetOf(9, 3_000), packetOf(5, 4_000), packetOf(2, 5_000)], fileSize: 6_000 });
   const index = await container.readPacketIndex();
   assert.equal(index.frameCountOf(3), 2);
   assert.equal(index.frameCountOf(6), 1);
   assert.throws(() => index.frameCountOf(1), /Packet track 1 is not declared/);
-  assert.deepEqual(index.inputFor({ trackId: 3, from: 0, to: 20 }).ranges, [[10, 10], [14, 14]]);
+  assert.deepEqual(index.inputFor({ trackId: 3, from: 0, to: 6_000 }).ranges, [[1_000, 1_000], [5_000, 5_000]]);
 });
 
 const streamsOf = n => Array.from({ length: n }, (_, at) => streamOf(at));

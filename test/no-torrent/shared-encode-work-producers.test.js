@@ -14,6 +14,7 @@ import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { fakeProcess, silentLogger } from "./helpers/encode-run.js";
 import { asView } from "./helpers/packet-views.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 
 const FILE = { sourceKey: "film", fileIndex: 0 };
 const INPUT = Buffer.from("head-films");
@@ -424,7 +425,7 @@ for (const proved of [true, false]) {
     const ready = Promise.withResolvers();
     const inputs = new EncodeInputs({
       matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
-      readRanges: async () => [INPUT.subarray(0, 2)], reviseBudget: async () => inputs.allow(36),
+      readRanges: async () => [INPUT.subarray(0, 2)], reviseBudget: async () => inputs.allow(36 + RANGE_COST),
       changed: () => ready.resolve(), failed: (_output, error) => ready.reject(error), observeWait
     });
     const output = { id: "picture", outputKey: "picture", file: FILE };
@@ -438,10 +439,10 @@ for (const proved of [true, false]) {
       const order = [...new Set(claims.map(row => row.claim))];
       return claims.map(row => [order.indexOf(row.claim), row.phase, row.amount]);
     };
-    const whole = [[0, "requested", 36], [0, "granted", 36]];
+    const whole = [[0, "requested", 36 + RANGE_COST], [0, "granted", 36 + RANGE_COST]];
     assert.deepEqual(edges(), whole);
     admitted.release();
-    const released = [...whole, [0, "released", 36], ...(proved ? [[1, "held", 34]] : [])];
+    const released = [...whole, [0, "released", 36 + RANGE_COST], ...(proved ? [[1, "held", 34]] : [])];
     assert.deepEqual(edges(), released);
     admitted.release();
     evidence?.discard();

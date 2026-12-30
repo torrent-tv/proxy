@@ -1,4 +1,4 @@
-import { unionInclusive } from "../../utils/byte-ranges.js";
+import { RANGE_COST_BYTES, unionInclusive } from "../../utils/byte-ranges.js";
 
 /** The one conversion of a source interval into complete decode input. */
 export class SegmentInputs {
@@ -24,7 +24,7 @@ export class SegmentInputs {
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };
     return { kind: "result", from, to, tracks: packets,
-      ranges: packets.length === 1 ? packets[0].ranges : unionInclusive(packets.flatMap(input => input.ranges)) };
+      ranges: packets.length === 1 ? packets[0].ranges : unionInclusive(packets.flatMap(input => input.ranges), RANGE_COST_BYTES + 1) };
   }
 
   downloadZones(zones) {

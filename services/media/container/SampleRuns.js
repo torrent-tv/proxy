@@ -6,10 +6,10 @@
  * looks for a time in it searches (torrent-tv/meta#588).
  */
 
+import { RangeUnion } from "../../../utils/byte-ranges.js";
 import { firstWhere } from "./first-where.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { PacketExcerpt } from "./PacketExcerpt.js";
-import { joinRange } from "./PacketRecords.js";
 
 const RUN_BYTES = 48;
 // The blocks grow as those of `PacketRecords` do.
@@ -315,15 +315,15 @@ export class SampleRuns {
     return -1;
   }
 
-  /** Where samples `first`..`last` lie, those that follow one another in the file as one range. */
-  rangesOf(first, last) {
-    const ranges = [];
+  /** As `PacketRecords.rangesOf`. */
+  rangesOf(first, last, union) {
+    const into = union ?? new RangeUnion();
     for (let index = first; index <= last; index = this.#to) {
       this.#seek(index);
       const size = this.#integer(SIZE), address = this.#number(ADDRESS), end = Math.min(this.#to, last + 1);
-      joinRange(ranges, address + (index - this.#from) * size, address + (end - this.#from) * size - 1);
+      into.add(address + (index - this.#from) * size, address + (end - this.#from) * size - 1);
     }
-    return ranges;
+    return union ? undefined : into.list();
   }
 
   /** The bytes of samples `first`..`last` together. */

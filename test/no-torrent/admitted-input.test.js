@@ -14,6 +14,7 @@ import { assertProportional } from "./helpers/packet-growth.js";
 import { countedPackets, indexOf, RATE, SOUND_TABLES, SOUND_TRACK } from "./helpers/packet-tables.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { uncountedReserve } from "./helpers/admitted-input.js";
+import { lengthOf, RANGE_COST } from "./helpers/joined-ranges.js";
 
 const packet = { pts: 2, dts: 1.9, duration: 0.1, keyframe: true, ranges: [[4, 5]] };
 const source = { sourceKey: "source", fileIndex: 0, timeShiftSeconds: 1,
@@ -95,7 +96,7 @@ test("PCM that is converted reserves its source bytes before reading and preserv
     reserved = bytes;
     return () => { released = true; };
   }, readRanges: async () => { read = true; return [original]; } });
-  assert.equal(reserved, 3);
+  assert.equal(reserved, 3 + RANGE_COST);
   assert.equal(admitted.bytes, 3);
   const chunks = await Array.fromAsync(streamOf(admitted));
   assert.ok(chunks.some(chunk => chunk.equals(Buffer.from([0, 0x80, 0xff]))));
@@ -115,7 +116,7 @@ test("the packets of PCM are asked for once their ranges are held, and its memor
       track: { type: "audio", trackNumber: 1, codecId: "pcm_s8", samplingFrequency: 48000, channels: 1, bitDepth: 8 }, packets
     }] } }] });
   assert.equal((await acquire()).kind, "needs-bytes");
-  assert.deepEqual([reserved, built], [3, 0]);
+  assert.deepEqual([reserved, built], [3 + RANGE_COST, 0]);
   available = [Buffer.from([0x80, 0, 0x7f])];
   const admitted = await acquire();
   assert.equal(admitted.tracks[0].packets.length, 1);
@@ -171,7 +172,7 @@ test("complete input reserves memory before reading and keeps immutable owned by
     order.push(["reserve", bytes]); return () => order.push(["release"]);
   }, readRanges: async () => { order.push(["read"]); return [Buffer.from("ab"), Buffer.from("cd")]; } });
   assert.equal(input.kind, "result");
-  assert.deepEqual(order, [["reserve", 4], ["read"]]);
+  assert.deepEqual(order, [["reserve", 4 + 2 * RANGE_COST], ["read"]]);
   assert.equal(input.tracks[0].packets.at(0).pts, 1);
   assert.ok(Math.abs(input.tracks[0].packets.at(0).dts - 0.9) < 1e-12);
   assert.equal(packet.pts, 2);
@@ -350,7 +351,7 @@ test("a packet of converted PCM that ends inside a sample is refused before anyt
   let reserved = 0, released = 0;
   await assert.rejects(admitInput({ matroskaIdOf, sources: [pcmSource("pcm_u16le", 16, [[0, 2]])],
     reserve: bytes => { reserved = bytes; return () => released++; }, readRanges: async () => [Buffer.from([1, 2, 3])] }), /ends inside a sample/);
-  assert.deepEqual([reserved, released], [3, 1]);
+  assert.deepEqual([reserved, released], [3 + RANGE_COST, 1]);
 });
 
 test("a sample of converted PCM that lies in two ranges is converted whole", async () => {
@@ -491,8 +492,7 @@ test("other work runs between the parts of an admission of 192 000 packets", asy
   const turn = () => { if (running) { turns++; setImmediate(turn); } };
   setImmediate(turn);
   const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source", fileIndex: 0, input }], reserve: () => () => {},
-    readRanges: async () => [source] });
-  running = false;
+    readRanges: async () => [source] }).finally(() => { running = false; });
   assert.equal(admitted.kind, "result");
   assert.ok(turns > 2, `${turns} turns of the event loop during the admission`);
   admitted.release();
@@ -650,23 +650,23 @@ async function askedFor(ranges, packets, room = Number.POSITIVE_INFINITY) {
 
 test("packets that share bytes are reserved for each in full", async () => {
   const { asked, result } = await askedFor([[0, 999]], recordedPictures(4, () => [0, 999]));
-  assert.deepEqual([asked, result.kind], [4000, "result"]);
+  assert.deepEqual([asked, result.kind], [4000 + RANGE_COST, "result"]);
 });
 
 test("packets that share bytes wait for memory when one byte less than their sum is free, and nothing is read",
   async () => {
-    const { asked, read, result } = await askedFor([[0, 999]], recordedPictures(4, () => [0, 999]), 3999);
-    assert.deepEqual([asked, read, result.kind, result.bytes], [4000, false, "needs-memory", 4000]);
+    const { asked, read, result } = await askedFor([[0, 999]], recordedPictures(4, () => [0, 999]), 3999 + RANGE_COST);
+    assert.deepEqual([asked, read, result.kind, result.bytes], [4000 + RANGE_COST, false, "needs-memory", 4000 + RANGE_COST]);
   });
 
 test("packets that share nothing are reserved as the ranges read, a codec header counted once", async () => {
   const packets = recordedPictures(2, place => [100 + place * 1000, 1099 + place * 1000]);
-  assert.equal((await askedFor([[0, 9], [100, 2099]], packets)).asked, 2010);
+  assert.equal((await askedFor([[0, 9], [100, 2099]], packets)).asked, 2010 + 2 * RANGE_COST);
 });
 
 test("packets that share bytes are counted as their sum where it is more than the ranges with a codec header",
   async () => {
-    assert.equal((await askedFor([[0, 9], [100, 1099]], recordedPictures(4, () => [100, 1099]))).asked, 4000);
+    assert.equal((await askedFor([[0, 9], [100, 1099]], recordedPictures(4, () => [100, 1099]))).asked, 4000 + 2 * RANGE_COST);
   });
 
 test("the bytes of 192 000 packets are summed by blocks of the record table, with other work between them",
@@ -684,7 +684,7 @@ test("the bytes of 192 000 packets are summed by blocks of the record table, wit
         tracks: [{ track: PICTURE_TRACK, packets }] } }],
       reserve: bytes => { asked = bytes; return null; }, readRanges: async () => [] });
     } finally { running = false; }
-    assert.equal(asked, count);
+    assert.equal(asked, count + RANGE_COST);
     // A block of the record table holds 65536 / 56 records.
     assert.ok(sums.every(({ first, last }) => last - first + 1 <= 1170), "more packets at once than a block holds");
     let next = 0;
@@ -721,7 +721,7 @@ test("the shared bytes of every track of every source of an input are counted", 
   let asked = null;
   await admitInput({ matroskaIdOf, sources: [sharing("first"), sharing("second")],
     reserve: bytes => { asked = bytes; return null; }, readRanges: async () => [] });
-  assert.equal(asked, 16000);
+  assert.equal(asked, 16000 + 2 * RANGE_COST);
 });
 
 /** The sample of `width` bytes at each place converted as Matroska states it: big-endian floats swapped, signs flipped. */
@@ -774,7 +774,7 @@ async function reservedFor(track, mode, packets) {
 test("an input of copied pictures asks for 17 bytes a picture beside its own", async () => {
   const packets = upTo(3).map(at => ({ pts: at * 0.04, duration: 0.04, keyframe: true, ranges: [[at, at]] }));
   assert.deepEqual([await reservedFor(PICTURE_TRACK, "copy", packets), await reservedFor(PICTURE_TRACK, "transcode", packets),
-    await reservedFor(OPUS_TRACK, "copy", packets)], [3 + 51, 3, 3]);
+    await reservedFor(OPUS_TRACK, "copy", packets)], [3 + 51 + RANGE_COST, 3 + RANGE_COST, 3 + RANGE_COST]);
 });
 
 /** The options of a piece between 1 s and 2 s whose run begins at 0.95 s. */
@@ -846,7 +846,7 @@ test("an input of two copied pictures asks for the records of both", async () =>
   let asked = null;
   await admitInput({ matroskaIdOf, sources: [copied("first"), copied("second")],
     reserve: bytes => { asked = bytes; return null; }, readRanges: async () => [] });
-  assert.equal(asked, 2 * (3 + 3 * 17));
+  assert.equal(asked, 2 * (3 + 3 * 17 + RANGE_COST));
 });
 
 test("a proof is taken where an earlier picture, not the last one, is shown past the next cut", async () => {
@@ -913,3 +913,96 @@ for (const [what, admit] of [
       assert.equal(without, 0, `${without} of ${turnsAtWrite.length - 1} writes followed the one before with no turn of other work`);
     });
 }
+
+test("other work runs between the last write of an input and the end of the encoder's input", async t => {
+  const admitted = await manySmallPackets();
+  countedClock(t);
+  let turns = 0, running = true, atLastWrite, atEnd;
+  const tick = () => { turns++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  try {
+    await writeAdmittedInput(admitted, new Writable({
+      write(_chunk, _encoding, done) { atLastWrite = turns; done(); },
+      final(done) { atEnd = turns; done(); }
+    }));
+  } finally { running = false; }
+  assert.ok(atEnd > atLastWrite, `${atLastWrite} turns at the last write, ${atEnd} at the end`);
+});
+
+test("a write is followed by no turn while the writing has run shorter than the other work took", async t => {
+  const admitted = await manySmallPackets();
+  // The clock moves by one at each reading and by four in each turn of the other work.
+  let clock = 0, turns = 0, running = true;
+  t.mock.method(performance, "now", () => ++clock);
+  const tick = () => { turns++; clock += 4; if (running) setImmediate(tick); };
+  const turnsAtWrite = [];
+  setImmediate(tick);
+  try {
+    await writeAdmittedInput(admitted, new Writable({ write(_chunk, _encoding, done) { turnsAtWrite.push(turns); done(); } }));
+  } finally { running = false; }
+  const without = turnsAtWrite.slice(1).filter((at, before) => at === turnsAtWrite[before]).length;
+  assert.ok(without > 0, "every write was followed by a turn");
+  assert.ok(turnsAtWrite.at(-1) - turnsAtWrite[0] >= 2, "the thread was not offered back again");
+});
+
+// torrent-tv/meta#588, OpenSpec change `joined-input-ranges`: each range of an input is reserved as what it costs on top of
+// its bytes, and a gap is read only where it is no longer than that.
+
+/** An AC-3 soundtrack alone, `count` packets of `size` bytes with `gap` bytes of another track between each two. */
+function soundAmong(count, size, gap) {
+  const index = new PacketIndex();
+  index.declareTrack(SOUND_TRACK.trackNumber, { type: "audio", codecId: SOUND_TRACK.codecId });
+  for (let number = 0; number < count; number++) {
+    const start = 100 + number * (size + gap);
+    index.append(SOUND_TRACK.trackNumber, { pts: number, duration: 1, keyframe: true, ranges: [[start, start + size - 1]] });
+  }
+  index.complete(SOUND_TRACK.trackNumber);
+  return new SegmentInputs({ index, tracks: [SOUND_TRACK] }).forInterval({ from: 0, to: count });
+}
+
+/** What admitting an input of one source asks of memory and of the file, and what the encoder is given. */
+async function admissionOf(file, input) {
+  const asked = { reserved: [], read: [] };
+  const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "film", fileIndex: 0, input }],
+    reserve: bytes => { asked.reserved.push(bytes); return uncountedReserve(); },
+    readRanges: async (_source, ranges) => { asked.read.push(ranges); return ranges.map(([start, end]) => file.subarray(start, end + 1)); } });
+  assert.equal(admitted.kind, "result");
+  const written = [];
+  await writeAdmittedInput(admitted, new Writable({ write(chunk, _encoding, done) { written.push(Buffer.from(chunk)); done(); } }));
+  return { ...asked, written: Buffer.concat(written) };
+}
+
+test("a soundtrack alone in a film of 80 Mbit/s is not read with the picture, and each of its ranges is reserved",
+  async () => {
+    // AC-3 at 640 kbit/s: 2560 bytes each 32 ms, and 320 000 bytes of picture between two such packets. 4 s are 125.
+    const count = 125, size = 2_560, input = soundAmong(count, size, 320_000);
+    const file = Buffer.alloc(100 + count * (size + 320_000));
+    const { reserved, read } = await admissionOf(file, input);
+    assert.deepEqual(read, [input.tracks[0].packetRanges]);
+    assert.equal(read[0].length, count);
+    assert.equal(lengthOf(read[0]), count * size);
+    assert.deepEqual(reserved, [count * (size + RANGE_COST)]);
+  });
+
+test("a soundtrack between short pictures is reserved and read as one stretch, and the encoder is given its packets alone",
+  async () => {
+    // Twenty packets of 10 bytes, 90 bytes of another track between each two.
+    const file = Buffer.from(upTo(2_010).map(byte => byte % 251));
+    const input = soundAmong(20, 10, 90);
+    const joined = await admissionOf(file, input);
+    assert.deepEqual(joined.read, [[[100, 2_009]]], "bytes 100 to 2009 are one stretch of 1910 bytes");
+    assert.deepEqual(joined.reserved, [1_910 + RANGE_COST]);
+    // The same packets with a range for each, as the file states them.
+    const apart = await admissionOf(file, { ...input, ranges: upTo(20).map(number => [100 + number * 100, 109 + number * 100]) });
+    assert.deepEqual(apart.reserved, [200 + 20 * RANGE_COST]);
+    assert.ok(joined.written.equals(apart.written), "the encoder is given other bytes");
+  });
+
+test("the ranges of every source of an input are reserved", async () => {
+  const sourceOf = (sourceKey, track) => ({ sourceKey, fileIndex: 0, input: { ranges: [[0, 9], [1_000, 1_009], [2_000, 2_009]],
+    tracks: [{ track, packets: recordedPictures(3, place => [place * 1_000, place * 1_000 + 9]) }] } });
+  let asked = null;
+  await admitInput({ matroskaIdOf, sources: [sourceOf("picture", PICTURE_TRACK), sourceOf("sound", OPUS_TRACK)],
+    reserve: bytes => { asked = bytes; return null; }, readRanges: async () => [] });
+  assert.equal(asked, 60 + 6 * RANGE_COST);
+});

@@ -1007,7 +1007,8 @@ export class MatroskaContainer extends Container {
    * the field's 1080p film, read through the torrent thread a second time
    * after the picture's input had copied the same clusters. Walked from that
    * copy while it is held, the sound's input later reads only its own packets
-   * (r61, torrent-tv/meta#178).
+   * and the gaps of at most `RANGE_COST_BYTES` among them (r61,
+   * torrent-tv/meta#178).
    *
    * @param {{ from: number, to: number, trackIds: number[] }} interval
    * @param {(start: number, end: number) => Buffer | null} readRange - Null where it does not hold the bytes.

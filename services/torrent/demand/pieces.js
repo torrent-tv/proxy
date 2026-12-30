@@ -262,7 +262,8 @@ export function nearestFirst({ byteStart, byteEnd, parts }) {
  *
  * A gap shorter than a piece cannot hold a whole piece, so every piece it
  * touches is touched by a range beside it. The soundtrack of an AVI read from
- * its own packets is one range per packet, interleaved with the picture's
+ * its own packets is a range for each packet that lies more than
+ * `RANGE_COST_BYTES` from the next, interleaved with the picture's
  * bytes: field 2026-10-10 (torrent-tv/meta#166), a map of 350 191 zones took
  * 20.8 s to reach the torrent thread and grew its heap to 818 MB, for pieces of
  * 4 MiB that the whole soundtrack touches anyway.

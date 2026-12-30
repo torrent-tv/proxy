@@ -944,12 +944,13 @@ function countedReservation() {
   return memory;
 }
 
-/** What one piece's input holds while its records do: its bytes, as an admission without them, and 17 a picture. */
+/** What one piece's input reserves, as an admission of its own asks: the records of its pictures, 17 bytes each, and the rest. */
 async function reservedFor(source, from) {
-  const plain = await source.admit(from, from + 1);
-  const bytes = plain.bytes, count = plain.tracks.find(input => input.track.type === "video").packets.length;
+  let asked = null;
+  const plain = await source.admit(from, from + 1, null, reserved => { asked = reserved; return uncountedReserve(); });
+  const records = 17 * plain.tracks.find(input => input.track.type === "video").packets.length;
   plain.release();
-  return { bytes, records: 17 * count };
+  return { bytes: asked - records, records };
 }
 
 const retiring = async t => {

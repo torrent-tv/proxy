@@ -1,4 +1,4 @@
-import { unionInclusive } from "../../../utils/byte-ranges.js";
+import { RANGE_COST_BYTES, RangeUnion, unionInclusive } from "../../../utils/byte-ranges.js";
 import { firstWhere } from "./first-where.js";
 import { PacketExcerpt } from "./PacketExcerpt.js";
 import { PacketRecords } from "./PacketRecords.js";
@@ -9,6 +9,8 @@ import { isMp3Codec, mp3PacketFacts } from "./mp3-packet-dependencies.js";
 
 /** Keyframe times built before the thread is given back: 64 KiB of them, the largest block of the record tables. */
 const KEYFRAMES_A_SLICE = 65536 / 8;
+/** A gap of up to `RANGE_COST_BYTES` is inside a range: how far after the end of one the next may begin. */
+const INPUT_REACH = RANGE_COST_BYTES + 1;
 
 /** Exact packet addresses and decode order, owned by one immutable source file. */
 export class PacketIndex {
@@ -104,7 +106,7 @@ export class PacketIndex {
       // `inputFor` refuses them. A run of one packet has a record of its own.
       const long = spans.filter(([first, end]) => end - first > 1);
       if (long.reduce((sum, [first, end]) => sum + end - first, 0) >
-          bytesIn(unionInclusive(long.flatMap(([first, end]) => records.rangesOf(first, end - 1))))) continue;
+          bytesOfRuns(records, long)) continue;
       for (const [from, end] of spans) for (let position = from; position < end; position++) {
         const packet = records.at(position);
         if (!packet.decodeDependencyUnknown) continue;
@@ -253,7 +255,8 @@ export class PacketIndex {
    * torrent-tv/meta#239).
    *
    * The packets of a `result` are stated by their number and their ranges, and given by `packets` (`PacketExcerpt`), one at a
-   * time or by the runs of the table: no list of them is built.
+   * time or by the runs of the table: no list of them is built. The `ranges` and `packetRanges` hold every gap of at most
+   * `RANGE_COST_BYTES`; each packet keeps its own.
    */
   inputFor(request) {
     const { trackId, from, to, endsWithSource = false } = request;
@@ -262,7 +265,9 @@ export class PacketIndex {
     if (answer.kind !== "result") return answer;
     const packets = track.packets, empty = first === undefined;
     const packetCount = empty ? 0 : last - first + 1;
-    const packetRanges = empty ? [] : normalizeRanges(packets.rangesOf(first, last));
+    const union = new RangeUnion(INPUT_REACH);
+    if (!empty) packets.rangesOf(first, last, union);
+    const packetRanges = union.list();
     // A sample takes a byte at least: more of them than bytes means the same bytes are read again. Text is bounded for its
     // whole track instead (`refuseRepeatedText`), since several empty lines may point at one text of three bytes.
     if (track.type !== "subtitle" && packetCount > bytesIn(packetRanges)) {
@@ -272,7 +277,7 @@ export class PacketIndex {
     return {
       kind: "result",
       trackId,
-      ranges: empty || !track.codecRanges.length ? packetRanges : unionInclusive([...track.codecRanges, ...packetRanges]),
+      ranges: empty || !track.codecRanges.length ? packetRanges : unionInclusive([...track.codecRanges, ...packetRanges], INPUT_REACH),
       decodeFrom: empty ? from : packets.ptsAt(first),
       from,
       to,
@@ -475,6 +480,13 @@ function lastKeyframeBy(packets, index, seconds) {
 }
 
 const bytesIn = ranges => ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
+
+/** The bytes of the ranges of the runs `[first, end)`, as `inputFor` states ranges. */
+function bytesOfRuns(records, runs) {
+  const union = new RangeUnion(INPUT_REACH);
+  for (const [first, end] of runs) records.rangesOf(first, end - 1, union);
+  return bytesIn(union.list());
+}
 
 function validatePacket(packet) {
   if (!Number.isFinite(packet.pts) || !Number.isFinite(packet.duration) || packet.duration < 0) {

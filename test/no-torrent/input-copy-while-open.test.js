@@ -22,6 +22,7 @@ import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { settle, until } from "./helpers/wait.js";
 import { recordingLogger } from "./helpers/logger.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 
 // A file of 400 bytes whose byte n is n % 251; a header of ten bytes at 0 and
 // a stretch of film of 300 bytes at 100.
@@ -113,12 +114,12 @@ test("an input being prepared for a start the plan does not place is withdrawn, 
   let settle, changed = 0;
   const lines = [];
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
-    readRanges: () => new Promise(resolve => { settle = resolve; }), reviseBudget: async () => inputs.allow(100),
+    readRanges: () => new Promise(resolve => { settle = resolve; }), reviseBudget: async () => inputs.allow(1_000),
     changed: () => changed++, failed: error => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
   inputs.take(output, 7, 7);
   await setImmediate();
   inputs.withdrawUnplaced(output, new Set([7]));
-  assert.equal(inputs.held(), 2, "a start the plan places keeps its copy");
+  assert.equal(inputs.held(), 2 + RANGE_COST, "a start the plan places keeps its copy");
   inputs.withdrawUnplaced(output, new Set([30, 29]));
   assert.ok(lines.some(line => line.includes("withdrawn: the plan places no run there")));
   settle([Buffer.from("ab")]);
@@ -129,12 +130,12 @@ test("an input being prepared for a start the plan does not place is withdrawn, 
 
 test("an input held for a start the plan does not place goes back", async () => {
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: error => { throw error; } });
   inputs.take(output, 7, 7);
   await setImmediate();
   await setImmediate();
-  assert.equal(inputs.held(), 2);
+  assert.equal(inputs.held(), 2 + RANGE_COST);
   inputs.withdrawUnplaced(output, new Set([30]));
   assert.equal(inputs.held(), 0);
   assert.equal(inputs.take(output, 7, 7), null, "taken again, it is prepared afresh");

@@ -7,6 +7,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { joinedByBytes } from "./helpers/joined-ranges.js";
+import { numbersFrom } from "./helpers/mp4-samples.js";
 
 /** @returns {Promise<typeof import("../../utils/byte-ranges.js")>} */
 const loaded = () => import("../../utils/byte-ranges.js");
@@ -107,4 +109,71 @@ test("the range that holds a position is found as by a look at each range", asyn
 test("a run that begins in the first range ends where that range ends", async () => {
   const { runEndFrom } = await loaded();
   assert.equal(runEndFrom([[0, 9], [20, 29]], 5), 10);
+});
+
+// torrent-tv/meta#588, OpenSpec change `joined-input-ranges`: ranges closer than a reach are one.
+
+/** Lists of ranges drawn at random, every other one ascending, each with a reach. */
+function* drawnLists() {
+  for (let seed = 1; seed <= 400; seed++) {
+    const within = numbersFrom(seed);
+    const reach = [1, 2, 7, 64, 500][seed % 5];
+    const ranges = [];
+    for (let count = within(0, 80); count > 0; count--) {
+      const start = within(0, seed % 3 ? 3_000 : 60_000);
+      ranges.push([start, start + within(0, 90)]);
+    }
+    if (seed % 2) ranges.sort((left, right) => left[0] - right[0]);
+    yield { seed, reach, ranges };
+  }
+}
+
+test("ranges closer than the reach given are one, whatever order they come in", async () => {
+  const { unionInclusive } = await loaded();
+  for (const { seed, reach, ranges } of drawnLists()) {
+    assert.deepEqual(unionInclusive(ranges, reach), joinedByBytes(ranges, reach), `seed ${seed}, reach ${reach}`);
+  }
+});
+
+test("a union of ranges added one at a time is that of the whole list, asked for at any point", async () => {
+  const { RangeUnion } = await loaded();
+  for (const { seed, reach, ranges } of drawnLists()) {
+    const union = new RangeUnion(reach);
+    for (const [at, [start, end]] of ranges.entries()) {
+      union.add(start, end);
+      if (at === ranges.length >> 1) assert.deepEqual(union.list(), joinedByBytes(ranges.slice(0, at + 1), reach), `seed ${seed}, half`);
+    }
+    assert.deepEqual(union.list(), joinedByBytes(ranges, reach), `seed ${seed}, reach ${reach}`);
+  }
+});
+
+test("a union with no reach stated joins the ranges that touch and no others", async () => {
+  const { RangeUnion } = await loaded();
+  const union = new RangeUnion();
+  for (const [start, end] of [[20, 29], [0, 9], [10, 19], [31, 40]]) union.add(start, end);
+  assert.deepEqual(union.list(), [[0, 29], [31, 40]]);
+  assert.deepEqual(new RangeUnion().list(), []);
+});
+
+test("a union is sorted for a range that went back, and not again for ranges that ascend", async t => {
+  const { RangeUnion } = await loaded();
+  const sort = Array.prototype.sort;
+  let sorts = 0;
+  Array.prototype.sort = function (compare) {
+    sorts++;
+    return sort.call(this, compare);
+  };
+  t.after(() => { Array.prototype.sort = sort; });
+  const union = new RangeUnion();
+  for (const start of [100, 200, 300]) union.add(start, start + 9);
+  const ascending = [union.list().length, sorts];
+  union.add(0, 9);
+  const back = union.list().length;
+  const sortsForBack = sorts;
+  for (const start of [400, 500, 600, 700, 800]) union.add(start, start + 9);
+  const after = [union.list().length, sorts - sortsForBack];
+  Array.prototype.sort = sort;
+  assert.deepEqual(ascending, [3, 0]);
+  assert.ok(back === 4 && sortsForBack > 0);
+  assert.deepEqual(after, [9, 0]);
 });

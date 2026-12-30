@@ -7,6 +7,7 @@ import { IndexMemoryUnavailable } from "../../services/media/container/memory-un
 import { IndexMemory } from "../../services/storage/IndexMemory.js";
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
 import { ID, buildMatroska, clusterData, element, trackEntry, uintElement } from "./helpers/matroska-file.js";
+import { joinedByCost } from "./helpers/joined-ranges.js";
 
 // A film of SEGMENTS ten-second pieces in five-second clusters, each cluster
 // cued on its picture: 24 pictures and about 31 sound frames a second, as the
@@ -410,7 +411,7 @@ test("joined Matroska readings reuse an earlier closing sync once the later tail
   const firstFrameAt = walk.source.clusterAt[0] + element(ID.CLUSTER, Buffer.alloc(0)).length +
     uintElement(ID.TIMESTAMP, 0).length + element(ID.SIMPLE_BLOCK, Buffer.alloc(4)).length;
   const secondFrameAt = firstFrameAt + element(ID.SIMPLE_BLOCK, Buffer.alloc(5)).length;
-  assert.deepEqual(answer.ranges, [walk.source.trackEntryRange, [firstFrameAt, firstFrameAt], [secondFrameAt, secondFrameAt]]);
+  assert.deepEqual(answer.ranges, joinedByCost([walk.source.trackEntryRange, [firstFrameAt, firstFrameAt], [secondFrameAt, secondFrameAt]]));
   assert.deepEqual(answer.identities, [1, 2]);
   assert.equal(answer.complete, false);
   assert.ok(walk.reads.length > 0);

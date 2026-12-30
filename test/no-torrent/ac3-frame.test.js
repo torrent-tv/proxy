@@ -32,10 +32,10 @@ test("AC-3 split frames retain exact physical ranges and cannot complete inside 
   const bytes = Buffer.alloc(128);
   bytes.set([0x0b, 0x77, 0, 0, 0, 8 << 3, 0x40]);
   reader.push(1, bytes.subarray(0, 6), 100, { pts: 0 });
-  reader.push(1, bytes.subarray(6), 300);
+  reader.push(1, bytes.subarray(6), 1_000);
   const input = reader.complete().inputFor({ trackId: 1, from: 0, to: 1536 / 48000 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.ranges, [[100, 105], [300, 421]]);
+  assert.deepEqual(input.ranges, [[100, 105], [1_000, 1_121]]);
   const truncated = new MpegElementaryIndex([{ ...track }]);
   truncated.push(1, bytes.subarray(0, 127), 0, { pts: 0 });
   assert.throws(() => truncated.complete(), /inside a frame/);

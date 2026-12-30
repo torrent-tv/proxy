@@ -72,7 +72,7 @@ test("MP4 packet index uses real sample sizes, composition times and decode orde
   const input = index.inputFor({ trackId: 1, from: 1, to: 2 });
   assert.equal(input.kind, "result");
   assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 2, 1]);
-  assert.deepEqual(input.ranges.at(-1), [start, start + 44]);
+  assert.deepEqual(input.packetRanges.at(-1), [start, start + 44]);
   assert.equal(await container.readPacketIndex(), index);
 });
 

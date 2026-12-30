@@ -33,3 +33,33 @@ export async function requireCurrentTorrent(handles, sourceKey, pending = handle
   }
   return torrent;
 }
+
+/**
+ * The torrent of a source for one request: the one the thread already waits
+ * for, or a new add, known by its key from the moment it begins. A `.torrent`
+ * file is given to the pool even when the source is waited for: what is waited
+ * for may be a link's metadata, which the file has. The first promise stays the
+ * source's own, and the pool settles it with the torrent of either.
+ *
+ * @param {Map<string, Promise<object>>} handles
+ * @param {{ sourceKey: string, sourceType: "magnet" | "torrent" }} source
+ * @param {() => Promise<object>} add - Asks the pool for this request's source.
+ * @returns {Promise<object>}
+ */
+export function addOrJoin(handles, { sourceKey, sourceType }, add) {
+  const joined = handles.get(sourceKey);
+  if (joined) {
+    // A refusal that ends what is waited for reaches this request through `joined`.
+    if (sourceType === "torrent") add().catch(() => {});
+    return joined;
+  }
+  const pending = add();
+  handles.set(sourceKey, pending);
+  // A failed add must not be remembered, or every later attempt at this
+  // source replays the same failure. The handler also marks the rejection
+  // as observed, so it cannot surface as an unhandled one.
+  pending.catch(() => {
+    if (handles.get(sourceKey) === pending) handles.delete(sourceKey);
+  });
+  return pending;
+}

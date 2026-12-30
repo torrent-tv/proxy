@@ -118,7 +118,7 @@ const sourceAddJobs = createSourceAddJobs({
   usable: isUsableTorrentHandle,
   emit: record => parentPort.postMessage({ type: Event.WAIT_TRACE, record }),
   acquire: (sourceKey, params, opening) => pool.getTorrent(params.sourceType, params.source, {
-    sourceKey, trace: params.trace === true, emitWaitTrace, ...opening
+    sourceKey, trace: params.trace === true || waitTraceSources.has(sourceKey), emitWaitTrace, ...opening
   })
 });
 

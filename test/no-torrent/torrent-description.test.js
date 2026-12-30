@@ -223,10 +223,9 @@ test("an extension that does not say it is complete keeps what it holds", CHECK,
   assert.equal(wire.ut_metadata.metadata, held);
 });
 
-test("torrent-pool.js shares the description at both places a torrent is added", AC9, () => {
+test("torrent-pool.js shares the description at the one place a torrent is added", AC9, () => {
   const source = sourceOf("services/torrent/torrent-pool.js");
   assert.match(source, /import \{[^}]*\bshareDescription\b[^}]*\} from "\.\/worker\/WebTorrentTailRepeatAdapter\.js"/);
-  for (const added of ["added", "addedReplacement"]) {
-    assert.match(source, new RegExp(`\\bshareDescription\\(${added}\\)`), added);
-  }
+  assert.equal(source.match(/\bthis\.client\.add\(/g)?.length, 1);
+  assert.match(source, /\bshareDescription\(added\)/);
 });

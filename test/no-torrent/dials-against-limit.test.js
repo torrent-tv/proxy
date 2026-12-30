@@ -216,13 +216,13 @@ test("the dials clause of no torrent is dialling 0", { timeout: 10_000 }, () => 
 
 // WHY SOURCE-LEVEL: TorrentPool's private fields and its constructor (`new WebTorrent`, which the
 // refuse-torrent guard makes throw) leave no way to run `getTorrent` here without a production
-// change, so the two `client.add` sites are checked in the source: every `client.add(` result is
+// change, so the one `client.add` site is checked in the source: the result of `client.add(` is
 // bound to a name and that name is passed to limitDialsToConnectionLimit.
 test("every client.add in torrent-pool.js passes its torrent to limitDialsToConnectionLimit", { timeout: 10_000 }, () => {
   const source = readFileSync(new URL("../../services/torrent/torrent-pool.js", import.meta.url), "utf8");
   const adds = [...source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*this\.client\.add\(/g)].map((m) => m[1]);
   const calls = (source.match(/\bthis\.client\.add\(/g) ?? []).length;
-  assert.equal(adds.length, 2, "the ordinary add and the replacement add");
+  assert.equal(adds.length, 1, "one site adds a torrent, first or in the place of a link");
   assert.equal(calls, adds.length, "a client.add whose result is not bound cannot be limited");
   for (const name of adds) {
     assert.match(source, new RegExp(`\\blimitDialsToConnectionLimit\\(${name}\\)`), `${name} is not limited`);

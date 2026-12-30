@@ -894,40 +894,12 @@ function formatWarning(warning) {
 }
 
 /**
- * Decode a raw torrent source value into the format expected by WebTorrent.
+ * What a torrent is added from, and for a link how many of its parameters were kept and left out.
  *
  * @param {"magnet" | "torrent"} sourceType - How the source is encoded.
  * @param {string} source                   - Magnet URI or base64-encoded .torrent file.
- * @returns {string | Buffer}
+ * @returns {{ torrentId: string | Buffer, kept: number, leftOut: number }}
  */
-/**
- * What to do when WebTorrent refuses an add because that infohash is already
- * here: take the one that exists, replace it, or wait for it to be ready.
- *
- * The same content arrives as a `.torrent` and as a magnet — different pool
- * keys, one swarm — so a duplicate is ordinary. What is NOT ordinary is a
- * duplicate with no metadata: a magnet whose swarm has not answered has no file
- * list, and every request bound to it is answered 404 for as long as it lives.
- * If this add carries metadata — a `.torrent` holds the files, the piece hashes
- * and the trackers outright — waiting for the swarm to supply what is already
- * in our hands is waiting for nothing. Measured 2026-08-15: one magnet with no
- * reachable peers made the same film unplayable from its own `.torrent` until
- * the proxy was restarted.
- *
- * @param {{ existingIsReady: boolean, incomingHasMetadata: boolean }} params
- * @returns {"adopt" | "replace" | "wait"}
- */
-export function duplicateAddDecision({ existingIsReady, incomingHasMetadata }) {
-  if (existingIsReady) {
-    return "adopt";
-  }
-  return incomingHasMetadata ? "replace" : "wait";
-}
-
-/** What WebTorrent 2.8.5 ends an add with when it already has that infohash (`index.js`, `onInfoHash`). */
-const DUPLICATE_ADD = /duplicate torrent ([0-9a-f]{40})/i;
-
-/** What a torrent is added from, and for a link how many of its parameters were kept and left out. */
 function decodeTorrentSource(sourceType, source) {
   if (sourceType === "magnet") {
     const { link, kept, leftOut } = statedMagnet(source);
@@ -1260,11 +1232,12 @@ export function swarmDecisionFor({ wanted, everWanted }) {
 
 export class TorrentPool {
   /**
-   * In-flight `client.add()` promises keyed by the same key as `torrents`.
-   * Prevents duplicate `client.add()` calls when two requests arrive
-   * concurrently for the same torrent before the first one resolves.
+   * Adds whose torrent is not ready yet, by the key of `torrents`. Everyone who
+   * asks for the source meanwhile gets the one `promise`; `torrent` is what it
+   * waits for now, and a `.torrent` file puts its own in place of a link's.
    *
-   * @type {Map<string, Promise<import("webtorrent").Torrent>>}
+   * @type {Map<string, { promise: Promise<import("webtorrent").Torrent>, resolve: Function, reject: Function,
+   *   torrent: import("webtorrent").Torrent | null, fromFile: boolean }>}
    */
   #pending = new Map();
 
@@ -1385,11 +1358,9 @@ export class TorrentPool {
   /**
    * Everything a store of this pool is built with, in ONE place.
    *
-   * It was assembled at both `client.add` sites — the ordinary one and the one
-   * that replaces a torrent the client no longer has — and a store built by the
-   * second was missing whatever the first had gained. That is how a store came
-   * to exist without the whole-file reader it needs, and it is why this is a
-   * method rather than a literal.
+   * There were once two `client.add` sites, each with its own literal, and a
+   * store built by the second was missing whatever the first had gained. That is
+   * how a store came to exist without the whole-file reader it needs.
    *
    * @returns {object}
    */
@@ -1976,15 +1947,13 @@ export class TorrentPool {
         if (current) noteSwarmPeer(current, trace, Boolean(torrent.metadata));
       });
     }
-    // Attached ONCE per torrent. WebTorrent answers a duplicate add by handing
-    // back the torrent it already has, and this used to run again on it: a
+    // Attached ONCE per torrent. This is called again when the torrent is ready
+    // and whenever it is asked for, and once ran in full each time: a
     // torrent with twelve connections and a first peer five minutes old had its
     // timing record reset, so it began reporting "no peer yet" and the next
     // connection printed "first peer connected after 0.3s" — a false statement
-    // about a swarm that had been healthy for minutes. The same film opened
-    // once as a .torrent and once as a magnet is exactly that case, and the
-    // roadmap already records it happening. Trace hooks above are installed
-    // separately and only for an explicitly traced source.
+    // about a swarm that had been healthy for minutes. Trace hooks above are
+    // installed separately and only for an explicitly traced source.
     if (alreadyTracked) {
       return;
     }
@@ -2197,208 +2166,138 @@ export class TorrentPool {
       return existing;
     }
 
-    // In-flight — a concurrent request already called client.add() for the
-    // same torrent; join that promise instead of calling add() again.
-    const inFlight = this.#pending.get(key);
-    if (inFlight) {
-      return inFlight;
+    const waiting = this.#pending.get(key);
+    // A link's torrent has no metadata until its swarm gives it, and a swarm may
+    // never answer; a `.torrent` file has it. The file's add takes the place of
+    // the link's, and whoever waits for the link is answered with it. Metadata
+    // that has already arrived needs no file.
+    const fileOverLink = waiting && sourceType === "torrent" && !waiting.fromFile && !waiting.torrent.metadata;
+    if (waiting && !fileOverLink) {
+      return waiting.promise;
     }
 
     const { torrentId, kept, leftOut } = decodeTorrentSource(sourceType, source);
+    const label = key.slice("torrent:".length).slice(0, 8);
     // Counts, not names: the names are the link's own text. A link that got this
     // far names `xt`, so only a bare infohash or a `.torrent` has none kept.
     if (kept > 0) {
-      const infoHash = key.slice("torrent:".length);
-      logger.info(`torrent-pool: [${infoHash.slice(0, 8)}] link: ${kept} parameter(s) kept, ${leftOut} left out`);
+      logger.info(`torrent-pool: [${label}] link: ${kept} parameter(s) kept, ${leftOut} left out`);
     }
 
-    const promise = new Promise((resolve, reject) => {
-      const onError = (error) => {
-        this.client.off("error", onError);
-        // The same content can arrive as a .torrent AND as a magnet —
-        // different pool keys, one swarm. WebTorrent rejects the duplicate
-        // add; resolve with the already-loaded torrent instead of failing.
-        const message = error instanceof Error ? error.message : String(error);
-        const dupMatch = DUPLICATE_ADD.exec(message);
-        if (dupMatch) {
-          const existing = this.client.torrents.find((candidate) => candidate?.infoHash === dupMatch[1]);
-          // A torrent already here but WITHOUT metadata is not an answer to a
-          // request that carries metadata. A magnet whose swarm never answered
-          // leaves exactly that: an entry with the right infohash, no file
-          // list, and no way to get one. The same film opened from a .torrent
-          // then collides with it and is refused as a duplicate — measured
-          // 2026-08-15 in a browser, "File index was not found in torrent", and
-          // no reload could ever fix it because the poisoned entry outlives
-          // every attempt. The one that knows the files wins.
-          if (existing && !existing.ready && Buffer.isBuffer(torrentId)) {
-            logger.info(
-              `torrent-pool: replacing ${dupMatch[1].slice(0, 8)} — it was added from a magnet that never ` +
-              "found peers, and this source carries the metadata it lacks"
-            );
-            existing.destroy({ destroyStore: false }, () => {
-              this.#pending.delete(key);
-              resolve(this.getTorrent(sourceType, source, waitTrace));
-            });
-            return;
-          }
-          if (existing) {
-            const settle = () => {
-              this.torrents.set(key, existing);
-              this.#lastAccess.set(existing, Date.now());
-              this.#pending.delete(key);
-              resolve(existing);
-            };
-            const decision = duplicateAddDecision({
-              existingIsReady: existing.ready === true,
-              incomingHasMetadata: Buffer.isBuffer(torrentId)
-            });
-            if (decision === "adopt") {
-              settle();
-              return;
-            }
-            // The one already here has no metadata, and THIS add carries it —
-            // a `.torrent` holds the file list, the piece hashes and the
-            // trackers outright. Waiting for the other one to become ready is
-            // waiting on the swarm to supply what is already in our hands, and
-            // when the swarm cannot (a magnet with no reachable peers) it never
-            // arrives: measured 2026-08-15, a magnet added first left every
-            // later attempt at the same infohash — including the complete
-            // `.torrent` — bound to an empty torrent, `/stream` answering 404
-            // and playback impossible until the proxy was restarted.
-            if (decision === "replace") {
-              logger.info(
-                `torrent-pool: [${dupMatch[1].slice(0, 8)}] replacing a torrent with no metadata ` +
-                `with the .torrent just given, which has it`
-              );
-              // Everything this class remembers about the old one goes with it,
-              // or a later request finds it through a map and works with a
-              // torrent the client no longer has.
-              for (const [otherKey, value] of this.torrents) {
-                if (value === existing) {
-                  this.torrents.delete(otherKey);
-                }
-              }
-              this.#forgetBookkeeping(existing);
-              this.client.remove(existing, { destroyStore: true }, () => {
-                const addedReplacement = this.client.add(torrentId, {
-                  store: this.#pieceStore,
-                  storeCacheSlots: 0,
-                  storeOpts: this.#storeOptions(),
-                  deselect: true
-                }, (replacement) => {
-                  this.torrents.set(key, replacement);
-                  this.#lastAccess.set(replacement, Date.now());
-                  this.#pending.delete(key);
-                  this.#attachSwarmDiagnostics(replacement, waitTrace);
-                  resolve(replacement);
-                });
-                shareDescription(addedReplacement);
-                limitDialsToConnectionLimit(addedReplacement);
-                dropRemovedPeersFromQueue(addedReplacement);
-                measureDialQueue(addedReplacement, { logger, viewerWaits: () => anyUnmetDemand() });
-                // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
-                limitReAddRounds(addedReplacement);
-                this.#attachSwarmDiagnostics(addedReplacement, waitTrace);
-              });
-              return;
-            }
-            // Both are magnets: there is nothing here the other does not have,
-            // so wait for the swarm — the caller's own bound answers if it
-            // takes too long.
-            existing.once("ready", settle);
-            return;
-          }
-        }
-        this.#pending.delete(key);
-        reject(error);
-      };
-      this.client.once("error", onError);
-      // Our own store, and WebTorrent's piece cache switched off in front of it
-      // (`storeCacheSlots: 0`). That cache is what made the thread split fail:
-      // it hands out the buffer it keeps and re-slices it later, so moving a
-      // piece across threads detached memory still in use. Ours owns what it
-      // hands out, holds pieces in shared memory the main thread can read
-      // directly, and spills to disk instead of losing them.
-      const skipVerify = this.#wholeSources.has(key);
-      if (skipVerify && waitTrace?.trace === true) {
-        waitTrace.emitWaitTrace?.(waitTrace.sourceKey, "W5", "event", { outcome: "skipped" });
+    const add = waiting ?? { ...Promise.withResolvers(), torrent: null, fromFile: false };
+    this.#pending.set(key, add);
+    add.fromFile = sourceType === "torrent";
+    try {
+      if (fileOverLink) {
+        const link = add.torrent;
+        const waitedMs = performance.now() - this.#swarmTimingByTorrent.get(link).addedAtMonotonic;
+        logger.info(`torrent-pool: [${label}] a .torrent file came for a link without metadata after ` +
+          `${(waitedMs / 1000).toFixed(1)}s: the link's torrent is closed and the file is added`);
+        // No longer the one waited for, so its end answers nobody.
+        add.torrent = null;
+        // It leaves the client before this returns, so the file is no duplicate;
+        // without metadata it has no store.
+        link.destroy();
       }
-      const added = this.client.add(torrentId, {
-        store: this.#pieceStore,
-        storeCacheSlots: 0,
-        storeOpts: this.#storeOptions(),
-        // Nothing is fetched until somebody says they want it. WebTorrent's own
-        // default is `this.select(0, this.pieces.length - 1)` — the whole
-        // torrent — and this proxy used to undo that afterwards by deselecting
-        // the files nobody had opened. On a season pack that meant every
-        // episode was being fetched for as long as the viewer took to choose
-        // one. The download set is built up from stated needs instead.
-        deselect: true,
-        // Nothing to check when every file of this source is already here
-        // whole: what would be verified was written out of pieces this client
-        // had hashed, and the file's size was checked against what the torrent
-        // says. See `#wholeSources`.
-        skipVerify
-      }, (readyTorrent) => {
-        this.client.off("error", onError);
-        added.off("error", onEndedEarly);
-        this.torrents.set(key, readyTorrent);
-        this.#lastAccess.set(readyTorrent, Date.now());
-        this.#pending.delete(key);
-        // The torrent this call ends up with is not always the one it added:
-        // on a duplicate infohash WebTorrent destroys the new one and hands
-        // back the one it already had. Watching only what `add` returned would
-        // leave the survivor unwatched. Attaching twice costs nothing — the
-        // guard makes the second call a no-op when it is the same object.
-        this.#attachSwarmDiagnostics(readyTorrent, waitTrace);
-        // On the clock from the moment it exists. A torrent nobody ever states
-        // anything about — a file list fetched and never played — used to be
-        // held for the life of the process, because the only thing that ever
-        // started the idle timer was a reader letting go.
-        this.followTheDemand(readyTorrent);
-        resolve(readyTorrent);
-      });
-      // WebTorrent gives a torrent's error to the client only when nothing
-      // listens on the torrent, and the diagnostics below always do. So the one
-      // who waits listens on the torrent too, until it is ready.
-      const onEndedEarly = (error) => {
-        // Not an answer: WebTorrent calls back with the first torrent next.
-        if (DUPLICATE_ADD.test(error instanceof Error ? error.message : String(error))) return;
-        this.client.off("error", onError);
-        added.off("error", onEndedEarly);
-        this.#pending.delete(key);
-        // It never entered `torrents`, so `#forgetDeadTorrent` does not find it.
-        forgetTorrent(added);
-        dropTailRepeat(added);
-        reject(error);
-      };
-      added.on("error", onEndedEarly);
-      wrapOnMetadata(added);
-      // Before any peer is added: the peers come with discovery, after these lines.
-      refuseWrongDescriptions(added, ({ wire, stated, real, asksAgain }) => logger.warn(
-        `torrent-pool: [${stated.slice(0, 8)}] refused a description from peer ${escapeLogLine(wire.remoteAddress)}: ` +
-        `its infohash is ${real}, the link's is ${stated}; ${asksAgain ? "asked again" : "not asked again on this connection"}`
-      ));
-      shareDescription(added);
-      limitDialsToConnectionLimit(added);
-      dropRemovedPeersFromQueue(added);
-      // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).
-      measureDialQueue(added, { logger, viewerWaits: () => anyUnmetDemand() });
-      // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
-      limitReAddRounds(added);
-      // Attached to what `add` returns, NOT inside its callback. That callback
-      // is `torrent.once("ready")`, and for a magnet everything this watches
-      // has already happened by then: peer discovery starts before the metadata
-      // arrives, so the tracker's answers land before any listener exists, and
-      // the peer that DELIVERED the metadata connected before `ready` fired —
-      // `wire` is emitted at the moment of connection and never replayed. The
-      // torrent that waited minutes for its first peer would have been the one
-      // case this could not measure.
-      this.#attachSwarmDiagnostics(added, waitTrace, skipVerify);
-    });
+      this.#startAdd(key, add, torrentId, waitTrace);
+    } catch (error) {
+      this.#pending.delete(key);
+      add.reject(error);
+    }
+    return add.promise;
+  }
 
-    this.#pending.set(key, promise);
-    return promise;
+  /**
+   * Add a torrent for the requests that wait under `key`, and answer them when
+   * it is ready or has ended. Only the torrent itself is listened to: an error
+   * of the client is either not the end of any torrent (its uTP server) or
+   * closes every one of them.
+   *
+   * @param {string} key
+   * @param {{ resolve: Function, reject: Function, torrent: import("webtorrent").Torrent | null }} add
+   * @param {string | Buffer} torrentId
+   * @param {object | null} waitTrace
+   * @returns {void}
+   */
+  #startAdd(key, add, torrentId, waitTrace) {
+    // Our own store, and WebTorrent's piece cache switched off in front of it
+    // (`storeCacheSlots: 0`). That cache is what made the thread split fail:
+    // it hands out the buffer it keeps and re-slices it later, so moving a
+    // piece across threads detached memory still in use. Ours owns what it
+    // hands out, holds pieces in shared memory the main thread can read
+    // directly, and spills to disk instead of losing them.
+    const skipVerify = this.#wholeSources.has(key);
+    if (skipVerify && waitTrace?.trace === true) {
+      waitTrace.emitWaitTrace?.(waitTrace.sourceKey, "W5", "event", { outcome: "skipped" });
+    }
+    const added = this.client.add(torrentId, {
+      store: this.#pieceStore,
+      storeCacheSlots: 0,
+      storeOpts: this.#storeOptions(),
+      // Nothing is fetched until somebody says they want it. WebTorrent's own
+      // default is `this.select(0, this.pieces.length - 1)` — the whole
+      // torrent — and this proxy used to undo that afterwards by deselecting
+      // the files nobody had opened. On a season pack that meant every
+      // episode was being fetched for as long as the viewer took to choose
+      // one. The download set is built up from stated needs instead.
+      deselect: true,
+      // Nothing to check when every file of this source is already here
+      // whole: what would be verified was written out of pieces this client
+      // had hashed, and the file's size was checked against what the torrent
+      // says. See `#wholeSources`.
+      skipVerify
+    }, (ready) => {
+      if (add.torrent !== ready) return;
+      added.off("error", onEnded);
+      added.off("close", onEnded);
+      this.torrents.set(key, added);
+      this.#lastAccess.set(added, Date.now());
+      this.#pending.delete(key);
+      // Again, for a trace: the store exists only now.
+      this.#attachSwarmDiagnostics(added, waitTrace);
+      // On the clock from the moment it exists. A torrent nobody ever states
+      // anything about — a file list fetched and never played — used to be
+      // held for the life of the process, because the only thing that ever
+      // started the idle timer was a reader letting go.
+      this.followTheDemand(added);
+      add.resolve(added);
+    });
+    add.torrent = added;
+    const onEnded = (error) => {
+      added.off("error", onEnded);
+      added.off("close", onEnded);
+      // It never entered `torrents`, so `#forgetDeadTorrent` does not find it.
+      forgetTorrent(added);
+      dropTailRepeat(added);
+      if (add.torrent !== added) return;
+      add.torrent = null;
+      this.#pending.delete(key);
+      add.reject(error ?? new Error("The torrent was closed before it was ready."));
+    };
+    added.on("error", onEnded);
+    added.on("close", onEnded);
+    wrapOnMetadata(added);
+    // Before any peer is added: the peers come with discovery, after these lines.
+    refuseWrongDescriptions(added, ({ wire, stated, real, asksAgain }) => logger.warn(
+      `torrent-pool: [${stated.slice(0, 8)}] refused a description from peer ${escapeLogLine(wire.remoteAddress)}: ` +
+      `its infohash is ${real}, the link's is ${stated}; ${asksAgain ? "asked again" : "not asked again on this connection"}`
+    ));
+    shareDescription(added);
+    limitDialsToConnectionLimit(added);
+    dropRemovedPeersFromQueue(added);
+    // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).
+    measureDialQueue(added, { logger, viewerWaits: () => anyUnmetDemand() });
+    // Ends the endless re-add of a failed address (meta#498, OpenSpec change end-re-add-rounds).
+    limitReAddRounds(added);
+    // Attached to what `add` returns, NOT inside its callback. That callback
+    // is `torrent.once("ready")`, and for a magnet everything this watches
+    // has already happened by then: peer discovery starts before the metadata
+    // arrives, so the tracker's answers land before any listener exists, and
+    // the peer that DELIVERED the metadata connected before `ready` fired —
+    // `wire` is emitted at the moment of connection and never replayed. The
+    // torrent that waited minutes for its first peer would have been the one
+    // case this could not measure.
+    this.#attachSwarmDiagnostics(added, waitTrace, skipVerify);
   }
 
   /**

@@ -1,5 +1,6 @@
 import { createActualTrace, isOpeningId, OPENING_MAX_OPERATIONS, readActualContext, readOpeningContext } from "../../../contract/envelope.js";
 import { openingScope, openingScopeKey } from "../../../utils/wait-trace.js";
+import { addOrJoin } from "./handle-state.js";
 import { detachSwarmDemand, releaseSwarmDemands } from "./trace-swarm-lifecycle.js";
 
 const MAX_DEMANDS = 64;
@@ -191,6 +192,17 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
       // A production scope is accepted only from the actual command carrier.
       // Fake acquisitions can directly supply their scope at this owner seam.
       const openingContext = witness?.context ?? (params === undefined ? readOpeningContext(contexts[0]) : null);
+      const source = { sourceKey, sourceType: params?.sourceType };
+      const acquiring = options => () => {
+        try {
+          return Promise.resolve(acquire(sourceKey, params, options));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      };
+      // A file is acquired even while its source is pending, and its torrent is
+      // observed as the one of the pending acquisition.
+      if (promise) addOrJoin(pending, source, acquiring(job?.acquisition));
       if (!promise) {
         job = { job: crypto.randomUUID(), resource: contexts.length ? resourceOf(sourceKey) : null, demands: new Map(), started: false, startedAt: now() };
         jobs.set(sourceKey, job);
@@ -200,22 +212,17 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
           trace.write("opening-op", { ...opening.fields, phase: "start", lane: "worker", statement: "source-add" });
           openingEdge(opening, openingContext, "attach");
         }
+        const acquisition = opening ? {
+          openingTrace, openingContext, openingResource: opening.fields.resource, openingCurrent: opening.current,
+          openingDemands: opening.snapshot
+        } : undefined;
+        job.acquisition = acquisition;
         // Register synchronously even when acquire fails, then allow a later retry.
-        try {
-          promise = Promise.resolve(acquire(sourceKey, params, opening ? {
-            openingTrace, openingContext, openingResource: opening.fields.resource, openingCurrent: opening.current,
-            openingDemands: opening.snapshot
-          } : undefined));
-        } catch (error) {
-          promise = Promise.reject(error);
-        }
-        pending.set(sourceKey, promise);
+        promise = addOrJoin(pending, source, acquiring(acquisition));
         promise.then(value => retire(sourceKey, job, "success", value), () => {
           retire(sourceKey, job, "failed");
-          if (pending.get(sourceKey) === promise) {
-            pending.delete(sourceKey);
-            resources.delete(sourceKey);
-          }
+          // The failed promise has already left `pending` (`addOrJoin`).
+          if (!pending.has(sourceKey)) resources.delete(sourceKey);
         });
       } else if (openingContext && job?.opening) {
         const { fields } = job.opening;

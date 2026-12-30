@@ -81,7 +81,7 @@ removes the marks.
   checking `destroyed`; nothing closes that connection (`lib/peer.js:73,263-265,278`). The connection is owned by
   nobody.
 - `services/torrent/torrent-pool.js` exports `dropRemovedPeersFromQueue(torrent)`, installed beside
-  `limitDialsToConnectionLimit` at the same two sites (the ordinary add and the replacement add). It wraps the
+  `limitDialsToConnectionLimit` at the same `client.add` site. It wraps the
   torrent's own `removePeer` once. The wrapper resolves the peer as the original does (a peer, or an id looked up
   in `_peers`), removes that peer from `_queue` by identity, and only then calls the original, whose own `_drain`
   would otherwise dial a removed head of the queue. A second call on the same torrent changes nothing.

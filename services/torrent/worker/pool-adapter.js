@@ -32,6 +32,12 @@ export class WorkerTorrentPool {
   #client;
   /** Stand-ins by source key, so repeat calls return the same object. */
   #torrents = new Map();
+  /**
+   * Requests the worker has not answered yet, by source key: what everyone who
+   * asks meanwhile gets, and whether the worker has been sent a `.torrent` file.
+   *
+   * @type {Map<string, { answer: Promise<object> | null, fileSent: boolean }>}
+   */
   #pending = new Map();
   #observed;
   #isWaitTraced;
@@ -137,6 +143,8 @@ export class WorkerTorrentPool {
       observed("cached");
       return existing;
     }
+    const ask = (diagnostics) => this.#client.getTorrent({ sourceKey, sourceType, source,
+      trace: options.trace === true || this.#isWaitTraced(sourceKey), ...diagnostics });
     const joined = this.#pending.get(sourceKey);
     if (joined) {
       const owner = options.openingTrace && this.#openingOwner(joined);
@@ -145,15 +153,24 @@ export class WorkerTorrentPool {
       const contexts = this.#contextsOf(sourceKey);
       if (contexts.length || opening && owner.openingLink) this.#observeDemand(sourceKey, contexts, false,
         opening && owner.openingLink ? { link: owner.openingLink, context: opening.context } : undefined);
-      if (opening) joined.then(() => opening.finish("success"), () => opening.finish("failed"));
-      return joined.finally(() => observed("joined"));
+      let answer = joined.answer;
+      // The worker may be waiting for a link's metadata, which a file has.
+      if (sourceType === "torrent" && !joined.fileSent) {
+        joined.fileSent = true;
+        answer = ask().then(() => joined.answer, error => {
+          joined.fileSent = false;
+          throw error;
+        });
+      }
+      if (opening) answer.then(() => opening.finish("success"), () => opening.finish("failed"));
+      return answer.finally(() => observed("joined"));
     }
     const owner = options.openingTrace ? { resource: crypto.randomUUID() } : null;
     const opening = owner && this.#beginOpening(sourceKey, options, owner);
     opening?.cache("miss", "absent");
     const actualContexts = this.#contextsOf(sourceKey);
-    const pending = this.#client.getTorrent({ sourceKey, sourceType, source,
-      trace: options.trace === true || this.#isWaitTraced(sourceKey), ...(actualContexts.length ? { actualContexts } : {}),
+    const pending = { answer: null, fileSent: sourceType === "torrent" };
+    pending.answer = ask({ ...(actualContexts.length ? { actualContexts } : {}),
       ...(opening ? { opening: opening.ipc } : {}) }).then(torrent => {
       if (this.#pending.get(sourceKey) !== pending) {
         const error = new Error("Source was forgotten while its metadata was being read.");
@@ -172,7 +189,7 @@ export class WorkerTorrentPool {
     });
     this.#pending.set(sourceKey, pending);
     if (owner) this.#openingResources.set(pending, owner);
-    return pending;
+    return pending.answer;
   }
 
   detachTrace(sourceKey, context, opening = context?.generation !== undefined ? context : null) {

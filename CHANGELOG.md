@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.114.1
+
+### Patch Changes
+
+- A video opened from a magnet link that finds nobody to download from now opens as soon as its .torrent file is added, instead of waiting without end.
+
 ## 2.114.0
 
 ### Minor Changes

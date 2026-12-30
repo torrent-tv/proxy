@@ -273,16 +273,16 @@ The `_addPeer` wrapper SHALL call the original with the same arguments and retur
 - **WHEN** `limitReAddRounds` is called on a torrent without `measureDialQueue`
 - **THEN** its `_addPeer` is the original
 
-### Requirement: The pool limits re-add rounds on every torrent it adds
-At both `client.add` sites of `services/torrent/torrent-pool.js` the pool SHALL call `limitReAddRounds(torrent)` right after `measureDialQueue(torrent, ...)`, before any peer is added.
-
-#### Scenario: Both sites
-- **WHEN** the source of `torrent-pool.js` is read
-- **THEN** each `measureDialQueue(` call is followed by `limitReAddRounds(` on the same torrent
-
 ### Requirement: The round this rule ends is the one WebTorrent defines
 The rule SHALL rest on three properties of the installed WebTorrent: the close handler re-adds the TCP fallback with `retries = 0` and every other re-add with `retries + 1`, a `Peer` starts with `retries = 0`, and `retries` is reset to 0 only on a received handshake.
 
 #### Scenario: Installed WebTorrent read
 - **WHEN** `node_modules/webtorrent/lib/torrent.js` and `lib/peer.js` are read as text
 - **THEN** `torrent.js` has `if (newPeer) newPeer.retries = 0` inside the `retries >= RECONNECT_WAIT.length` branch and `newPeer.retries = peer.retries + 1` in the timer, and `peer.js` sets `this.retries = 0` in the constructor and after the handshake only
+
+### Requirement: The pool limits re-add rounds where it adds a torrent
+At the one `client.add` site of `services/torrent/torrent-pool.js` the pool SHALL call `limitReAddRounds(torrent)` right after `measureDialQueue(torrent, ...)`, before any peer is added.
+
+#### Scenario: The add site
+- **WHEN** the source of `torrent-pool.js` is read
+- **THEN** each `measureDialQueue(` call is followed by `limitReAddRounds(` on the same torrent

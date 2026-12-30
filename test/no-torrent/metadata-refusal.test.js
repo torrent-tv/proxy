@@ -2,15 +2,12 @@
  * @file The metadata a magnet receives is compared with its own hashes before anything is built from it, and a request
  * that waits for a torrent is answered when the torrent ends before it is ready (torrent-tv/meta#588).
  *
- * `TorrentPool` cannot be built here: its constructor creates a WebTorrent client. As in tracker-announce-log.test.js,
- * this process loads the pool's source with its private names made ordinary ones and calls `getTorrent` on a plain
- * object. The client and the torrent are stand-ins that copy the few lines of WebTorrent 2.8.5 named beside them; they
- * hold no socket, no peer and no store. No torrent client, tracker or torrent is created.
+ * `getTorrent` runs over the stand-in client of helpers/torrent-client.js: no torrent client, tracker or torrent is
+ * created.
  */
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { registerHooks } from "node:module";
 import test from "node:test";
 import parseTorrent from "parse-torrent";
 
@@ -20,17 +17,10 @@ import { demandFor } from "../../services/torrent/download/registry.js";
 import { createSourceAddJobs } from "../../services/torrent/worker/source-add-jobs.js";
 import { logger } from "../../utils/logger.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { ClientStandIn, TorrentStandIn, poolOver } from "./helpers/torrent-client.js";
 import { connectPeer, descriptionOf } from "./helpers/metadata-peer.js";
 import { fileEntry, hashes, torrentFile } from "./helpers/torrent-file.js";
-
-registerHooks({
-  load(url, context, nextLoad) {
-    const loaded = nextLoad(url, context);
-    if (!url.endsWith("/services/torrent/torrent-pool.js")) return loaded;
-    return { ...loaded, source: String(loaded.source).replace(/#(?=[A-Za-z_])/g, "private_") };
-  }
-});
-const { TorrentPool } = await import("../../services/torrent/torrent-pool.js");
+import { settle } from "./helpers/wait.js";
 
 /** A backstop: every check waits for an event, never for this time. */
 const BOUND = { timeout: 10_000 };
@@ -39,115 +29,6 @@ const AGREES = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2) });
 const DISAGREES = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(3) });
 const SAID = "states 100 bytes in pieces of 64, which is 2 pieces, and holds 3 piece hashes";
 const magnetOf = ({ infoHash }) => `magnet:?xt=urn:btih:${infoHash}`;
-
-class TorrentStandIn extends EventEmitter {
-  destroyed = false;
-  ready = false;
-  metadata = null;
-  files = [];
-  wires = [];
-  announce = [];
-  /** Every metadata this torrent was given to build itself from. */
-  builtFrom = [];
-
-  constructor(client, infoHash) {
-    super();
-    this.client = client;
-    this.infoHash = infoHash;
-  }
-
-  // `lib/torrent.js:555-576` and, for a torrent with nothing to verify, the `ready` at the end of `_onStore`.
-  async _onMetadata(metadata) {
-    if (this.metadata || this.destroyed) return;
-    this.builtFrom.push(metadata);
-    let parsed = metadata;
-    if (!metadata?.infoHash) {
-      try {
-        parsed = await parseTorrent(metadata);
-      } catch (error) {
-        this._destroy(error);
-        return;
-      }
-    }
-    this.metadata = parsed.info;
-    this.files = parsed.files;
-    this.emit("metadata");
-    this.ready = true;
-    this.emit("ready");
-  }
-
-  // `lib/torrent.js:947-951`
-  destroy(options, done) {
-    this._destroy(null, options, done);
-  }
-
-  // `lib/torrent.js:953-1025`: the error goes to the client only when nobody listens on the torrent.
-  _destroy(error, options, done) {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    this.client.torrents = this.client.torrents.filter((torrent) => torrent !== this);
-    if (error) (this.listenerCount("error") === 0 ? this.client : this).emit("error", error);
-    this.emit("close");
-    (typeof options === "function" ? options : done)?.();
-  }
-}
-
-class ClientStandIn extends EventEmitter {
-  torrents = [];
-  /** Every torrent added, in order. */
-  added = [];
-
-  /** @param {TorrentStandIn | null} [first] - A torrent the client already has. */
-  constructor(first = null, prepare = null) {
-    super();
-    this.prepare = prepare;
-    if (first) this.torrents.push(first);
-  }
-
-  // `index.js:255-306`, with the duplicate check of `_infoHash` run after `add` has returned, as the library's is.
-  add(torrentId, _options, ontorrent) {
-    const infoHash = typeof torrentId === "string" ? /btih:([0-9a-f]{40})/.exec(torrentId)[1] : AGREES.infoHash;
-    const torrent = new TorrentStandIn(this, infoHash);
-    this.prepare?.(torrent);
-    const first = this.torrents.find((other) => other.infoHash === infoHash);
-    this.torrents.push(torrent);
-    this.added.push(torrent);
-    torrent.once("ready", () => ontorrent(torrent));
-    queueMicrotask(() => {
-      if (first) {
-        torrent._destroy(new Error(`Cannot add duplicate torrent ${infoHash}`));
-        ontorrent(first);
-      }
-      this.emit("added", torrent);
-    });
-    return torrent;
-  }
-}
-
-/** The pool's methods on a plain object over a client stand-in, and the lines it logs. */
-function poolOver(t, client) {
-  const lines = [];
-  for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(line); });
-  const pool = Object.assign(Object.create(TorrentPool.prototype), {
-    client,
-    torrents: new Map(),
-    private_pending: new Map(),
-    private_idleTimers: new Map(),
-    private_lastAccess: new Map(),
-    private_stallSince: new Map(),
-    private_stallReportedAt: new Map(),
-    private_lastAnnounceByTorrent: new WeakMap(),
-    private_swarmTimingByTorrent: new WeakMap(),
-    private_waitTraceByTorrent: new WeakMap(),
-    private_waitTraceHooks: new WeakSet(),
-    private_wasWanted: new WeakSet(),
-    private_wholeSources: new Set(),
-    private_storeExtras: {},
-    private_pieceStore: class {}
-  });
-  t.after(() => { for (const timer of pool.private_idleTimers.values()) clearTimeout(timer); });
-  return { pool, lines };
-}
 
 /** The next torrent the client adds. */
 const nextAdded = (client) => new Promise((resolve) => { client.once("added", resolve); });
@@ -269,13 +150,8 @@ test("metadata received parsed is passed on as it is", BOUND, async (t) => {
 test("a torrent added from its file is built from itself", BOUND, async (t) => {
   const client = new ClientStandIn();
   const { pool } = poolOver(t, client);
-  const adding = nextAdded(client);
-  const request = pool.getTorrent("torrent", AGREES.source);
-  const torrent = await adding;
-  // `lib/torrent.js:367-373`: the parsed file is assigned to the torrent, which is then its own metadata.
-  Object.assign(torrent, await parseTorrent(AGREES.bytes));
-  torrent._onMetadata(torrent);
-  assert.equal(await request, torrent);
+  const torrent = await pool.getTorrent("torrent", AGREES.source);
+  assert.equal(torrent, client.added[0]);
   assert.equal(torrent.builtFrom[0], torrent);
 });
 
@@ -383,17 +259,20 @@ test("metadata that comes after the torrent has ended is not looked at", BOUND, 
   assert.deepEqual(torrent.builtFrom, []);
 });
 
-test("a second add of a torrent the client already has is answered with the first", BOUND, async (t) => {
-  const first = new TorrentStandIn(null, AGREES.infoHash);
-  const client = new ClientStandIn(first);
-  first.client = client;
-  await first._onMetadata(AGREES.bytes);
-  const { pool } = poolOver(t, client);
-  assert.equal(await pool.getTorrent("magnet", magnetOf(AGREES)), first);
-  assert.equal(client.added[0].destroyed, true);
-  assert.equal(await pool.getTorrent("magnet", magnetOf(AGREES)), first);
-  assert.equal(client.added.length, 1, "the first is kept, so nothing is added again");
-});
+test("a second request for a link that waits is answered with the torrent of the first, and nothing is added", BOUND,
+  async (t) => {
+    const client = new ClientStandIn();
+    const { pool } = poolOver(t, client);
+    const adding = nextAdded(client);
+    const first = pool.getTorrent("magnet", magnetOf(AGREES));
+    const torrent = await adding;
+    const second = pool.getTorrent("magnet", magnetOf(AGREES));
+    await settle();
+    torrent._onMetadata(AGREES.bytes);
+    assert.equal(await first, torrent);
+    assert.equal(await second, torrent);
+    assert.equal(client.added.length, 1);
+  });
 
 /** As long as the description of {@link AGREES}, with another name, so with another infohash. */
 const OTHER = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2), info: { name: "Fake" } });
@@ -488,7 +367,7 @@ test("accepted magnet metadata with no event argument counts the actual files wi
     pieceLength: 64, pieces: hashes(2) });
   const { events, at, waitTrace } = tracedWorker(file);
   let discovery = 0;
-  const client = new ClientStandIn(null, torrent => {
+  const client = new ClientStandIn(torrent => {
     torrent._startDiscovery = () => { discovery++; return true; };
   });
   const { pool } = poolOver(t, client);
@@ -523,7 +402,7 @@ test("startup bitfield verification observes the actual first batch and the late
   const { events, at, waitTrace } = tracedWorker(file);
   const checks = [];
   const calls = [];
-  const client = new ClientStandIn(null, torrent => {
+  const client = new ClientStandIn(torrent => {
     // The pinned library's bitfield path calls the sample hash batch; an
     // invalidated sample schedules a second, wider batch only in its callback.
     // These fakes expose when hashing callbacks are dispatched and settled.
@@ -598,7 +477,7 @@ test("same-request-text worker demands attach only to eligible physical phases",
   const second = Object.freeze({ ...first, page: "second-page", consumer: "second-viewer", revision: 2, generation: 2 });
   const checks = [];
   let discoveries = 0;
-  const client = new ClientStandIn(null, torrent => {
+  const client = new ClientStandIn(torrent => {
     torrent._startDiscovery = () => { discoveries++; return true; };
     torrent._verifyPieces = done => torrent._verifyPiecesUsingHash([0, 1], done);
     torrent._verifyPiecesUsingHash = (pieces, done) => {

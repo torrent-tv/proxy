@@ -2,28 +2,18 @@
  * @file The link a torrent is added from holds only the parameters the proxy uses, as they were written, and the log
  * counts them (torrent-tv/meta#588).
  *
- * As in metadata-refusal.test.js, the pool's source is loaded with its private names made ordinary ones and `getTorrent`
- * runs on a plain object. The client is a stand-in that keeps the text it is given and answers with an empty torrent.
- * No torrent client, tracker or torrent is created; the links are only parsed as text.
+ * `getTorrent` runs over a stand-in client (helpers/torrent-client.js) that keeps the text it is given and answers with an
+ * empty torrent. No torrent client, tracker or torrent is created; the links are only parsed as text.
  */
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { registerHooks } from "node:module";
 import test from "node:test";
 import parseTorrent from "parse-torrent";
 
-import { logger } from "../../utils/logger.js";
+import { ClientStandIn as WaitingClient, poolOver as poolOverClient } from "./helpers/torrent-client.js";
 import { hashes, torrentFile } from "./helpers/torrent-file.js";
-
-registerHooks({
-  load(url, context, nextLoad) {
-    const loaded = nextLoad(url, context);
-    if (!url.endsWith("/services/torrent/torrent-pool.js")) return loaded;
-    return { ...loaded, source: String(loaded.source).replace(/#(?=[A-Za-z_])/g, "private_") };
-  }
-});
-const { TorrentPool } = await import("../../services/torrent/torrent-pool.js");
+import { settle } from "./helpers/wait.js";
 
 /** A backstop: every check waits for the answer of `getTorrent`, never for this time. */
 const BOUND = { timeout: 10_000 };
@@ -62,51 +52,10 @@ class ClientStandIn extends EventEmitter {
   }
 }
 
-/**
- * A client that holds a torrent without metadata which the pool did not add. It reports an add of the same infohash on
- * itself, the event `getTorrent` answers there; WebTorrent 2.8.5 does so for a torrent nothing listens to
- * (`lib/torrent.js:1003-1018`).
- */
-class HoldingClient extends ClientStandIn {
-  constructor(infoHash) {
-    super();
-    this.held = Object.assign(new TorrentStandIn(), { infoHash, ready: false });
-    this.torrents.push(this.held);
-  }
-
-  add(torrentId, options, ontorrent) {
-    if (this.held.destroyed) return super.add(torrentId, options, ontorrent);
-    this.given.push(torrentId);
-    queueMicrotask(() => {
-      this.emit("error", new Error(`Cannot add duplicate torrent ${this.held.infoHash}`));
-      this.emit("refused");
-    });
-    return new TorrentStandIn();
-  }
-}
-
-/** The pool's methods on a plain object: `add` gives the text the client was given, `lines` is what is logged. */
-function poolOver(t, client = new ClientStandIn()) {
-  const lines = [];
-  for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(line); });
-  const pool = Object.assign(Object.create(TorrentPool.prototype), {
-    client,
-    torrents: new Map(),
-    private_pending: new Map(),
-    private_idleTimers: new Map(),
-    private_lastAccess: new Map(),
-    private_stallSince: new Map(),
-    private_stallReportedAt: new Map(),
-    private_lastAnnounceByTorrent: new WeakMap(),
-    private_swarmTimingByTorrent: new WeakMap(),
-    private_waitTraceByTorrent: new WeakMap(),
-    private_waitTraceHooks: new WeakSet(),
-    private_wasWanted: new WeakSet(),
-    private_wholeSources: new Set(),
-    private_storeExtras: {},
-    private_pieceStore: class {}
-  });
-  t.after(() => { for (const timer of pool.private_idleTimers.values()) clearTimeout(timer); });
+/** The pool over a client: `add` gives the text the client was given, `lines` is what is logged. */
+function poolOver(t) {
+  const client = new ClientStandIn();
+  const { pool, lines } = poolOverClient(t, client);
   const add = async (source) => {
     await pool.getTorrent("magnet", source);
     return client.given.at(-1);
@@ -313,25 +262,30 @@ for (const [name, source] of Object.entries({
   "a stream-magnet link": `stream-magnet:?xt=urn:btih:${FILE.infoHash}`,
   "a bare infohash": FILE.infoHash
 })) {
-  test(`${name} does not replace a torrent held without metadata, and is answered with it when it is ready`, BOUND,
-    async (t) => {
-      const client = new HoldingClient(FILE.infoHash);
-      const { pool } = poolOver(t, client);
-      const refused = new Promise((resolve) => { client.once("refused", resolve); });
-      const request = pool.getTorrent("magnet", source);
-      await refused;
-      assert.equal(client.held.destroyed, false);
-      client.held.emit("ready");
-      assert.equal(await request, client.held);
-      assert.deepEqual(client.given, [source]);
+  test(`${name} joins a link that waits for its metadata: nothing is destroyed or added`, BOUND, async (t) => {
+    const client = new WaitingClient();
+    const { pool } = poolOverClient(t, client);
+    const first = pool.getTorrent("magnet", `magnet:?xt=urn:btih:${FILE.infoHash}&dn=Film`);
+    await settle();
+    const second = pool.getTorrent("magnet", source);
+    await settle();
+    const [waiting] = client.added;
+    assert.equal(waiting.destroyed, false);
+    assert.equal(client.added.length, 1);
+    waiting._onMetadata(FILE.bytes);
+    assert.equal(await first, waiting);
+    assert.equal(await second, waiting);
+  });
+
+  test(`a torrent file replaces the torrent of ${name} that waits, and is added from its bytes`,
+    BOUND, async (t) => {
+      const client = new WaitingClient();
+      const { pool } = poolOverClient(t, client);
+      pool.getTorrent("magnet", source);
+      await settle();
+      pool.getTorrent("torrent", FILE.source);
+      await settle();
+      assert.deepEqual(client.added.map(({ from }) => from), [source, FILE.bytes]);
+      assert.deepEqual(client.added.map(({ destroyed }) => destroyed), [true, false]);
     });
 }
-
-test("a torrent file replaces a torrent held without metadata", BOUND, async (t) => {
-  const client = new HoldingClient(FILE.infoHash);
-  const { pool } = poolOver(t, client);
-  const answer = await pool.getTorrent("torrent", FILE.source);
-  assert.equal(client.held.destroyed, true);
-  assert.notEqual(answer, client.held);
-  assert.deepEqual(client.given, [FILE.bytes, FILE.bytes]);
-});

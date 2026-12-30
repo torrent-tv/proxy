@@ -179,7 +179,6 @@ export async function startBench(t, options = {}) {
     connection.socket.send(JSON.stringify(event));
     return event.id;
   };
-  let challenges = 0;
 
   const server = new WebSocketServer({
     port: 0,
@@ -373,17 +372,18 @@ export async function startBench(t, options = {}) {
     /** The proxy has read the registry's reply on a connection: its echo is back. */
     echoed: (connection, n) => waitFor(() => connection.echoes >= n, `${n} echo(es) on connection ${connection.index}`),
     /**
-     * Everything the proxy sent over a connection before now has reached the
-     * registry: asked a question that only a read answers, and waited for the answer.
+     * The proxy has read everything the registry sent over a connection before
+     * now, and what it sent in answer has reached the registry: a ping of the
+     * WebSocket, which is answered in its turn and is no message of the tunnel.
      */
     barrier: async (connection) => {
-      challenges += 1;
-      const requestId = `barrier-${challenges}`;
-      connection.socket.send(JSON.stringify({ type: "can-serve-request", requestId, mediaInfo: {} }));
-      await waitFor(
-        () => connection.received.some((message) => message.type === "can-serve-response" && message.requestId === requestId),
-        `the proxy's answer to ${requestId}`
-      );
+      let answered = false;
+      connection.socket.once("pong", () => {
+        answered = true;
+        changed.emit("change");
+      });
+      connection.socket.ping();
+      await waitFor(() => answered, `the pong of connection ${connection.index}`);
     },
     /** The registry has received the identity proof of a connection (held or not). */
     proved: (connection) => waitFor(() => connection.received.some((message) => typeOf(message) === "identity.proof"), `the identity proof on connection ${connection.index}`),

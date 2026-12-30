@@ -1000,6 +1000,13 @@
             "maxProperties": 32,
             "propertyNames": { "$ref": "#/components/schemas/uuid" },
             "additionalProperties": { "$ref": "#/components/schemas/offer" }
+          },
+          "questions": {
+            "type": "object",
+            "description": "The files this server process asks the proxy about, by the question's id. The JSON text of a question has at most the bytes that bounds.js states for a signal.",
+            "maxProperties": 32,
+            "propertyNames": { "$ref": "#/components/schemas/uuid" },
+            "additionalProperties": { "$ref": "#/components/schemas/question" }
           }
         }
       },
@@ -1015,6 +1022,13 @@
             "maxProperties": 32,
             "propertyNames": { "$ref": "#/components/schemas/uuid" },
             "additionalProperties": { "$ref": "#/components/schemas/answer" }
+          },
+          "verdicts": {
+            "type": "object",
+            "description": "What the proxy could serve of the file of each question, by the question's id; null when it cannot say.",
+            "maxProperties": 32,
+            "propertyNames": { "$ref": "#/components/schemas/uuid" },
+            "additionalProperties": { "$ref": "#/components/schemas/verdict" }
           }
         }
       },
@@ -1136,7 +1150,38 @@
             "sdpMid": { "$ref": "#/components/schemas/name" }
           }
         }
-      }
+      },
+      "question": {
+        "type": "object",
+        "description": "What a prediction of the heights reads of a file, as far as it is known.",
+        "additionalProperties": false,
+        "required": ["width", "height"],
+        "properties": {
+          "width": { "type": "number" },
+          "height": { "type": "number" },
+          "fps": { "type": ["number", "null"] },
+          "bitrateKbps": { "type": ["number", "null"] },
+          "codec": { "anyOf": [{ "$ref": "#/components/schemas/name" }, { "type": "null" }] },
+          "bitDepth": { "type": ["number", "null"] },
+          "sourceKey": { "anyOf": [{ "$ref": "#/components/schemas/name" }, { "type": "null" }] },
+          "fileIndex": { "anyOf": [{ "$ref": "#/components/schemas/index" }, { "type": "null" }] }
+        }
+      },
+      "verdict": {
+        "anyOf": [
+          { "type": "null" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["copy", "transcode"],
+            "properties": {
+              "copy": { "$ref": "#/components/schemas/heights" },
+              "transcode": { "$ref": "#/components/schemas/heights" }
+            }
+          }
+        ]
+      },
+      "heights": { "type": "array", "maxItems": 64, "items": { "type": "number" }, "description": "The bound is chosen." }
     }
   }
 }

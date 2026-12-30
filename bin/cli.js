@@ -277,6 +277,8 @@ let udpPortMapper = null;
 
 /** @type {ReturnType<typeof createWebRtcManager> | null} */
 let webRtcManager = null;
+/** The running server, once it is up: the stores ask it what this host can serve. */
+let startedServer = null;
 /**
  * The packet witness, so shutdown can stop the ring it owns.
  *
@@ -372,7 +374,10 @@ const serverStores = createServerStores({
   onLeaving: (connections) => tunnelClient?.moveFrom(connections),
   // The peer connections are made later, when the server has started.
   takeOffer: (offer) => webRtcManager?.takeOffer(offer) ?? null,
-  offerGone: (offerId) => webRtcManager?.offerGone(offerId)
+  offerGone: (offerId) => webRtcManager?.offerGone(offerId),
+  // Whether this host could sustain a file it has only been told about: the same arithmetic the first offer of a file
+  // uses, against this host's own startup benchmarks — no torrent, no bytes, no ffmpeg. The server is started later.
+  verdictOn: (mediaInfo) => startedServer?.outputParts?.quality?.predictOfferedHeights?.(mediaInfo) ?? null
 });
 
 // The state goes to the server when it changes rather than when it is asked
@@ -442,6 +447,7 @@ async function startProxy() {
   if (!started || proxyShutdown.isShuttingDown()) {
     return;
   }
+  startedServer = started;
   actualPort = started.port;
   describeSelf = async () => {
     // Which films this proxy holds: a viewer sent to a proxy that is
@@ -661,14 +667,6 @@ async function startProxy() {
     identity: proxyKey,
     token,
     baseUrl: directBaseUrl,
-    // Whether this host could sustain a file it has only been told about. The
-    // same arithmetic the first offer uses, against this host's own startup
-    // benchmarks — no torrent, no bytes, no ffmpeg — so the browser can ask
-    // every proxy in the pool and be sent to one that will work instead of
-    // being shown an error on the one it happened to land on.
-    onCanServeRequest(mediaInfo) {
-      return started?.outputParts?.quality?.predictOfferedHeights?.(mediaInfo) ?? null;
-    },
     onStoreEvent: (connection, event) => serverStores.receive(connection, event),
     onStoreClosed: (connection) => serverStores.disconnected(connection),
     logger

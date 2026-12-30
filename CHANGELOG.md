@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.0
+
+### Minor Changes
+
+- When the proxy that serves your film cannot serve a file, another proxy is also found while the server is being released or a connection is renewed, because the question and the answer are kept until they arrive.
+
 ## 2.119.0
 
 ### Minor Changes

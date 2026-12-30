@@ -59,12 +59,6 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   object that stands for the WebSocket it arrived on.
  * @property {(connection: StoreConnection) => void} [onStoreClosed]
  *   Called when such a WebSocket has closed.
- * @property {(mediaInfo: object) => { copy: number[], transcode: number[] } | null} [onCanServeRequest]
- *   Called when the server asks whether this host could sustain a file it has
- *   been DESCRIBED — height, rate, bitrate, codec — rather than one it holds.
- *   Answered from this host's startup benchmarks alone: no torrent is added, no
- *   bytes are fetched and ffmpeg is not run, so it costs milliseconds and can
- *   be asked of every proxy in the pool at once.
  * @property {{ id?: string, publicKey: string, sign: (text: string) => string }} [identity]
  *   The proxy's key. When the server sends an `identity.challenge`, the proxy
  *   answers with a proof signed with it, on the connection that was challenged.
@@ -101,9 +95,8 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   for the log). Starts a ping now; never replaces a connection by itself.
  */
 
-/** The types a server may send, and the kinds it still sends in their own form. */
+/** The types a server may send. */
 const INBOUND_TYPES = ["link.probe", "identity.challenge", "server.sync", "proxy.sync"];
-const INBOUND_LEGACY = ["can-serve-request"];
 
 const RECONNECT_DELAY_MS = 5_000;
 /** Send a keepalive ping every 30 s to prevent Cloudflare's idle WebSocket timeout (~100 s). */
@@ -164,7 +157,6 @@ export function createTunnelClient({
   baseUrl = "",
   onStoreEvent,
   onStoreClosed,
-  onCanServeRequest,
   identity,
   logger,
   connectionLifetimeMs = CONNECTION_LIFETIME_MS,
@@ -323,15 +315,13 @@ export function createTunnelClient({
       if (stopped) {
         return;
       }
-      const received = read(event.data, { source: sender, types: INBOUND_TYPES, legacy: INBOUND_LEGACY });
+      const received = read(event.data, { source: sender, types: INBOUND_TYPES });
       if (received.reason) {
         drops.dropped(received);
         return;
       }
-      if (received.event) {
-        sender = received.event.source;
-      }
-      const message = received.event ?? received.legacy;
+      const message = received.event;
+      sender = message.source;
 
       if (message.type === "server.sync" || message.type === "proxy.sync") {
         hasStore = true;
@@ -379,25 +369,6 @@ export function createTunnelClient({
         return;
       }
 
-      // Could this host serve a file it is only told ABOUT? Asked when the
-      // proxy a viewer landed on has refused the file, so the browser can be
-      // sent somewhere that will work instead of being shown an error. The
-      // description travels because the refusing proxy has already probed the
-      // file: the expensive half is done once, and every other proxy answers
-      // by arithmetic.
-      if (message.type === "can-serve-request") {
-        let offer = null;
-        try {
-          offer = typeof onCanServeRequest === "function"
-            ? onCanServeRequest(message.mediaInfo ?? {})
-            : null;
-        } catch {
-          // silent-ok: an unanswerable question is answered "no", which is what
-          // a null offer means to the caller.
-        }
-        send({ type: "can-serve-response", requestId: message.requestId, offer }, connection);
-        return;
-      }
     });
 
     connection.addEventListener("close", (event) => {
@@ -486,17 +457,6 @@ export function createTunnelClient({
       },
       close: () => connection.close(1008, "bad store")
     };
-  }
-
-  /**
-   * Serialise a message of a kind that still has its own form, and send it.
-   *
-   * @param {object} message
-   * @param {WebSocket | null} [over]
-   * @returns {void}
-   */
-  function send(message, over = null) {
-    sendText(JSON.stringify(message), over);
   }
 
   /**

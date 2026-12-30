@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 
 import { DAY_MS } from "./contract-stores.js";
-import { answerOf, byId, MISPLACED, offerOf } from "./offers.js";
+import { answerOf, byId, MISPLACED, offerOf, questionOf } from "./offers.js";
 import { fullReport, reportOf } from "./viewer-reports.js";
 import { SEEK_A } from "./viewer-seeks.js";
 
@@ -222,6 +222,9 @@ export const BAD_FACTS = [
     { what: "33 offers", type: "server.sync", fact: "offers", reason: "size", value: byId(Array.from({ length: 33 }, () => offerOf())) },
     { what: "33 answers", type: "proxy.sync", fact: "answers", reason: "size",
       value: Object.fromEntries(Array.from({ length: 33 }, () => randomUUID()).map((id) => [id, answerOf(id)])) },
+    { what: "a question with audioTracks", type: "server.sync", fact: "questions", value: { [randomUUID()]: questionOf({ audioTracks: [] }) } },
+    { what: "33 verdicts", type: "proxy.sync", fact: "verdicts", reason: "size",
+      value: Object.fromEntries(Array.from({ length: 33 }, () => [randomUUID(), null])) },
     ...MISPLACED.map((bad) => ({ ...bad, what: `${bad.fact} with ${bad.what}` }))
   ].map(({ what, type, fact, value, reason = "schema" }) => ({ what, type, reason, fact,
     spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) }))

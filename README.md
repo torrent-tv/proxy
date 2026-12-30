@@ -63,8 +63,7 @@ Handles these inbound messages from the server; any other is dropped with one `[
 |---|---|
 | `identity.challenge` | Answers with an `identity.proof` signed with its key |
 | `link.probe` | Counts it as the reply to its keepalive `link.ping` and answers with a `link.echo` |
-| `can-serve-request` | Answers from its startup benchmarks whether it could serve a described file |
-| `server.sync` | Reads the server's store: the offers of pages go to `WebRtcManager`, and when it says the server is leaving, a second connection is opened, which reaches the server's successor |
+| `server.sync` | Reads the server's store: the offers of pages go to `WebRtcManager`, each question about a described file is answered from the startup benchmarks, and when it says the server is leaving, a second connection is opened, which reaches the server's successor |
 | `proxy.sync` | Answers the server's questions about the proxy's own store |
 
 ### WebRtcManager

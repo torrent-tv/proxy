@@ -163,7 +163,7 @@ measurement gap instead of being presented as an atomic duration.
 | A6 | File list (`GET /api/sources/:key/files`, again every 2 s while the answer is pending); its answer waits for P1 | A4 | statement of the files | blocking |
 | A7 | Branch: several videos and none named → playlist; the choice is a new `t0` | A6 | choice | — |
 | A8 | Warm-up registration (`#warmSourceInBackground`) | A6; again before A12 | registered | start without waiting |
-| A9 | Filename capacity hint (`#preferProxyFromFilename`, `POST /api/proxy-clients/can-serve`; the server asks every proxy over its tunnel) | A6 or A7 | answer | blocking |
+| A9 | Filename capacity hint (`#preferProxyFromFilename`, `POST /api/proxy-clients/can-serve`; the server asks every proxy by a question in its store, and each answers by a verdict in its own) | A6 or A7 | answer | blocking |
 | A9r | Branch: other proxies report capacity → the pool is restricted and the connection closed; the connect at A10 is made within that pool | A9 | connected | blocking |
 | A10 | Acquire the current transport, record `t1`, then `registerSourceOnProxy` (cached unless the proxy changed) | A9 or A9r | source registered; registration after `t1` belongs to the coarse plan interval | blocking |
 | A11 | Source statistics poll, every 2 s while A12 runs | A10 | A12 ends | start without waiting |
@@ -1292,7 +1292,7 @@ flowchart TB
   end
 
   subgraph SERVER["Signalling server"]
-    S1["choose a proxy, can-serve over tunnels"]
+    S1["choose a proxy, can-serve through the stores"]
     S2["relay SDP and ICE"]
   end
 

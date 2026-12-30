@@ -108,7 +108,7 @@ const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
  * @property {string}  method    - HTTP method (GET, POST, …).
  * @property {string}  path      - Request path (e.g. "/api/sources").
  * @property {string}  query     - Raw query string without the leading "?".
- * @property {Record<string, string>} headers - Headers to forward.
+ * @property {Record<string, string>} headers - Headers of the page; those about a connection or the framing are not passed on.
  * @property {number}  bodyBytes - Length of the body that follows as frames, 0 for none.
  */
 
@@ -1374,7 +1374,8 @@ export function createDataChannelHandler({
    *
    * `forwardToLoopback` refuses paths outside the browser routes, and rewrites
    * the `Host` header to `127.0.0.1:{proxyPort}` so that Fastify routes the
-   * request correctly regardless of what the browser sent. What was promised
+   * request correctly regardless of what the browser sent. It leaves out the
+   * headers about a connection or the framing of a body. What was promised
    * for the body is given back when the request ends, however it ends.
    *
    * @param {DataChannel}        channel

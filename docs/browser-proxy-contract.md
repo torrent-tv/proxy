@@ -6,6 +6,16 @@ direct HTTP transport or the WebRTC data channel. It is a description of the
 current code. Source registration declares the map playback contract; the page
 requires that declaration before using event-driven preparation.
 
+## Requests over the data channel
+
+The proxy makes a new HTTP request to its local server from each relayed one. It
+does not pass on a header about a connection or about how a body is framed and
+sent: `Connection` and every name it lists, `Proxy-Connection`, `Keep-Alive`,
+`TE`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `Trailer` and `Expect`,
+in any letter case. The proxy states the length of the body itself. `Host` and
+`x-ttv-forwarded-request-id` have the proxy's value only. This rule leaves out
+no other header of the request.
+
 ## Source and file discovery
 
 | Request | Required input | Successful answer |

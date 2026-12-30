@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.8
+
+### Patch Changes
+
+- A film you open again now starts playing instead of waiting forever.
+
 ## 2.120.7
 
 ### Patch Changes

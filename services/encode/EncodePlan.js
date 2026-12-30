@@ -122,7 +122,15 @@ function roadEndOf(run) {
  * @param {number} params.maxRuns - How many encoders this machine can afford on
  *   this output. Comes from the same arithmetic that decides the quality offer;
  *   it is measured per host and never chosen here.
- * @param {number} params.segmentSeconds - How much film one segment holds.
+ * @param {(index: number) => number} [params.startOf] - The second of the film at
+ *   which piece `index` begins, as the output's timeline publishes it; for the
+ *   number of pieces, the second at which the last one ends. Every time the plan
+ *   computes is a difference of two of these: the pieces of a film cut at its
+ *   keyframes are not of one length, and counted as 4 s each a piece nobody
+ *   makes came before its own deadline (torrent-tv/meta#574).
+ * @param {number} [params.segmentSeconds] - For a caller whose pieces are all of
+ *   one length and that has no timeline: `startOf` is then their even grid. Read
+ *   for nothing else, and the proxy does not state it.
  * @param {number} [params.killCostSec] - How long stopping an encoder takes,
  *   measured on this host from its own runs. Zero until something has measured
  *   it, which makes moving one look cheaper than it is and is said here so the
@@ -160,7 +168,8 @@ export function planEncoders({
   windows,
   runs,
   maxRuns,
-  segmentSeconds,
+  segmentSeconds = 0,
+  startOf = (index) => index * segmentSeconds,
   killCostSec = 0,
   firstByteWaitSec = 0,
   now = Date.now(),
@@ -192,9 +201,12 @@ export function planEncoders({
     return stops;
   }
 
-  const untilNeeded = deadlineReaderFor(wanted, segmentSeconds);
-  // Segments produced per second, from the fastest measured encoder here.
-  // Seconds of film per second, divided by the film one piece holds.
+  const first = firstOf(wanted);
+  const last = lastOf(wanted);
+  const film = filmTableOf(coverage, startOf,
+    live.reduce((most, run) => Math.max(most, Number(run.head) || 0), Math.max(last, coverage.segmentCount - 1)));
+  const untilNeeded = deadlineReaderFor(wanted, startOf);
+  // Seconds of film made per second, from the fastest measured encoder here.
   //
   // A RUN WORKING ON THIS OUTPUT OUTRANKS THE BENCHMARK. The startup figure is
   // what this host does on reference clips; a run here is what it does on THIS
@@ -202,10 +214,10 @@ export function planEncoders({
   // — the larger of the two — an encoder reporting half realtime was scored as
   // though it ran at twice, and nothing was ever late.
   const working = live.reduce((best, run) => Math.max(best, run.speedX || 0), 0);
-  const rate = segmentSeconds > 0 ? (working > 0 ? working : speedX) / segmentSeconds : 0;
-  // How long one piece takes AT THE RATE ACTUALLY IN FORCE. Concurrent encoders
-  // slow each other — measured on this host — so an arrangement's own encoder count
-  // decides it, and the delays below are computed per arrangement for that
+  const rate = working > 0 ? working : speedX;
+  // How long the piece at `at` takes AT THE RATE ACTUALLY IN FORCE. Concurrent
+  // encoders slow each other — measured on this host — so an arrangement's own
+  // encoder count decides it, and the delays below are computed per arrangement for that
   // reason. Taken from the unpenalised rate instead, a piece looked cheaper the
   // more encoders there were, which made extra encoders look free: the plan bought a
   // second encoder where one served, and the arrivals it was compared on were
@@ -213,10 +225,8 @@ export function planEncoders({
   //
   // `Infinity` where nothing has been measured, which is what "no speed" means
   // and what makes every arrangement equally hopeless rather than equally free.
-  const pieceAt = (howManyEncoders) => {
-    const inForce = rate / contentionPenaltyFor(Math.max(0, howManyEncoders - 1));
-    return inForce > 0 ? 1 / inForce : Number.POSITIVE_INFINITY;
-  };
+  const rateAmong = (howManyEncoders) => rate / contentionPenaltyFor(Math.max(0, howManyEncoders - 1));
+  const pieceAt = (at, inForce) => inForce > 0 ? film.between(at, at + 1) / inForce : Number.POSITIVE_INFINITY;
   // What a encoder costs to take away from where it stands and put somewhere else:
   // its death, the start of another, and the wait for the first bytes there.
   // Taking an encoder somewhere else is stopping this one and waiting for the
@@ -227,6 +237,8 @@ export function planEncoders({
   // The measured `firstByteWaitSec` is spawn to first piece, so it already
   // contains one piece's encoding. Separated, because the two scale differently:
   // the piece costs more when encoders share the machine, the spawn does not.
+  // The piece taken out is the one the encoder is to start on: which piece the
+  // reading was taken over is not kept with it.
   //
   //   spawn overhead = measured first output - what one piece costs alone
   //   a fresh encoder owes    spawn overhead + the piece at the rate in force
@@ -239,8 +251,8 @@ export function planEncoders({
   // move, on the reasoning that an unmeasured price must not license an
   // irreversible act; it was an exception in a model that needs none, and this
   // is the same statement made by arithmetic.
-  const spawnOverheadSec = Math.max(0, firstByteWaitSec - (rate > 0 ? 1 / rate : 0));
-  const moveSec = killCostSec + spawnOverheadSec;
+  const spawnOverheadAt = (at) => Math.max(0, firstByteWaitSec - (rate > 0 ? film.between(at, at + 1) / rate : 0));
+  const moveTo = (at) => killCostSec + spawnOverheadAt(at);
 
   // WHAT A RUN STILL HAS TO GO BEFORE IT PRODUCES ANYTHING — the measured time
   // to a first piece, less the time it has already been alive.
@@ -297,8 +309,8 @@ export function planEncoders({
   // is why this is one pass over the encoders rather than a figure computed once
   // outside.
   const priced = (encoders) => {
-    const perPiece = pieceAt(encoders.length);
-    return encoders.map((encoder) => ({ at: encoder.at, delaySec: encoder.owes(perPiece),
+    const inForce = rateAmong(encoders.length);
+    return encoders.map((encoder) => ({ at: encoder.at, delaySec: encoder.owes(pieceAt(encoder.at, inForce)),
       through: encoder.through ?? Number.POSITIVE_INFINITY }));
   };
 
@@ -310,27 +322,29 @@ export function planEncoders({
   // stands at `from` and owes `w` before the piece under it exists; a fresh one
   // placed at `x` owes `d` — its start, and then a whole piece — and both then
   // work at the rate two encoders leave each other, which is measured on this
-  // host and is not half by assumption.
+  // host and is not half by assumption. `S(i)` is the second at which piece `i`
+  // begins, `r` the film made per second, `d = f + (S(x+1) - S(x)) / r` with `f`
+  // the measured wait of a start:
   //
-  //   the one already there closes [from, x-1]:  w + (x - 1 - from) / r
-  //   the fresh one closes         [x, to]:      d + (to - x) / r
+  //   the one already there closes [from, x-1]:  w + (S(x) - S(from+1)) / r
+  //   the fresh one closes         [x, to]:      f + (S(to+1) - S(x)) / r
   //
   // The first rises with `x` and the second falls, so the stretch is closed
   // soonest where they cross:
   //
-  //   x* = (from + to + 1) / 2  +  (d - w) * r / 2
+  //   S(x*) = (S(from+1) + S(to+1)) / 2  +  (f - w) * r / 2
   //
-  // The midpoint, shifted forward by half the difference of what the two owe,
-  // expressed in pieces. Halving is the special case `d = w`, which holds when
-  // both are fresh — and it was applied to every case, including the common one
-  // where `d` is a start plus a piece and `w` is the tail of a piece already
-  // being made.
+  // and the second encoder begins at the piece that starts nearest to it. Where
+  // nobody is on the stretch both are fresh, `w = f + (S(from+1) - S(from)) / r`,
+  // and that is the middle of the film between `from` and `to`. Halving is that
+  // case alone, and it was applied to every case, including the common one where
+  // `w` is the tail of a piece already being made.
   //
   // AND WHETHER TO SPLIT AT ALL, which halving never asked. Two encoders under
   // contention against one at full speed:
   //
-  //   one:  w + (to - from - 1) / rate
-  //   two:  w + (x* - 1 - from) / r
+  //   one:  w + (S(to+1) - S(from+1)) / rate
+  //   two:  w + (S(x*) - S(from+1)) / r
   //
   // Nothing back where the second does not win. On the addon host at 1920x1080
   // the measured penalty for a second encoder is 1.98 — it takes very nearly
@@ -345,7 +359,7 @@ export function planEncoders({
     if (!(together > 0)) {
       return null;
     }
-    const perPieceTogether = 1 / together;
+    const perPieceTogether = pieceAt(from, together);
     // What the one already on this stretch owes, or a fresh one's debt where
     // nobody is on it — and then both sides owe the same and the meeting point
     // is the middle, as it should be.
@@ -353,11 +367,12 @@ export function planEncoders({
     const owedThere = onIt
       ? finishesItsPieceIn(onIt, perPieceTogether)
       : firstByteWaitSec + perPieceTogether;
-    const owedFresh = firstByteWaitSec + perPieceTogether;
-    const meeting = (from + to + 1) / 2 + ((owedFresh - owedThere) * together) / 2;
-    const x = Math.min(to, Math.max(from + 1, Math.round(meeting)));
-    const withTwo = owedThere + (x - 1 - from) * perPieceTogether;
-    const withOne = owedThere + (pieces - 1) / rate;
+    const meeting = onIt
+      ? film.between(from, from + 1) + (film.between(from + 1, to + 1) + (firstByteWaitSec - owedThere) * together) / 2
+      : film.between(from, to + 1) / 2;
+    const x = Math.min(to, Math.max(from + 1, film.nearestStart(from, to, meeting)));
+    const withTwo = owedThere + film.between(from + 1, x) / together;
+    const withOne = owedThere + film.between(from + 1, to + 1) / rate;
     return withTwo < withOne ? x : null;
   };
 
@@ -408,9 +423,10 @@ export function planEncoders({
     // needs a encoder brought to it. There is no third case, and in particular no
     // separate question of whether an encoder should drive on or be moved:
     // driving is simply its arrival, and its arrival is priced in one place.
-    firstGap: gapFinderFor(coverage, new Set(live), rate, segmentSeconds * refetchSecPerFilmSecond, roadOfStart),
+    firstGap: gapFinderFor(film, new Set(live), rate, refetchSecPerFilmSecond, roadOfStart),
     deadlineAt: untilNeeded,
-    splitAt
+    splitAt,
+    filmOf: (from, pieces) => Number.isFinite(pieces) ? film.between(from, from + pieces) : Number.POSITIVE_INFINITY
   });
 
   // -------------------------------------------------------------------- WHO
@@ -431,26 +447,33 @@ export function planEncoders({
   /** One decision per live encoder, so none can be decided twice. @type {Map<object, PlanAction>} */
   const decided = new Map();
   const room = Math.max(0, maxRuns - live.length);
-  const refetchPerSegment = segmentSeconds * refetchSecPerFilmSecond;
   // WHAT "NEVER" IS, ONE FIGURE FOR EVERY ARRANGEMENT THIS PASS COMPARES: later
   // than any encoder here can reach the last wanted number — the film's length,
-  // a start and a stop, the whole wanted stretch at the slowest rate any
-  // arrangement can run at, and every piece fetched again. Capped at the film's
-  // length instead, a slow encoder's arrival scored as never; and worked out
-  // from each arrangement's own encoders, the arrangement without an encoder
-  // had a smaller never than the one with it. Either way an encoder making the
-  // film behind the viewer at 0.57x scored no better than none, and the plan
-  // stopped it before its first piece, then started it again when the speed
-  // read 1.9x — thirteen times in three minutes on Home Assistant, each start
-  // copying 108-122 MB of input (r37, torrent-tv/meta#178).
+  // a start and a stop, the film from the first encoder or want to the last want
+  // at the slowest rate any arrangement can run at, and all of it fetched again —
+  // and later than every deadline the windows state. Capped at the film's length
+  // instead, a slow encoder's arrival scored as never; and worked out from each
+  // arrangement's own encoders, the arrangement without an encoder had a smaller
+  // never than the one with it. Either way an encoder making the film behind the
+  // viewer at 0.57x scored no better than none, and the plan stopped it before
+  // its first piece, then started it again when the speed read 1.9x — thirteen
+  // times in three minutes on Home Assistant, each start copying 108-122 MB of
+  // input (r37, torrent-tv/meta#178).
+  //
+  // Before a deadline it says the piece nobody makes is in time, an arrangement
+  // with an encoder then scores as one without, and none is placed: field
+  // 2026-12-30, the picture of a film opened again (torrent-tv/meta#574).
   const neverSec = (() => {
-    const first = Math.min(...wanted.map((span) => span.from));
-    const last = Math.max(...wanted.map((span) => span.to));
-    const film = (last + 1) * segmentSeconds;
+    const whole = film.between(0, last + 1);
+    const longest = film.longest(first, last);
     const slowest = rate / contentionPenaltyFor(Math.max(maxRuns, live.length));
-    if (!(slowest > 0) || !Number.isFinite(film)) return film;
-    return film + firstByteWaitSec + killCostSec + (last - first + 2) / slowest +
-      (last - first + 1) * refetchPerSegment + segmentSeconds;
+    const behind = live.reduce((least, run) => Math.min(least, Number(run.head) || 0), first);
+    const road = film.between(behind, last + 1);
+    const reached = slowest > 0
+      ? whole + firstByteWaitSec + killCostSec + (road + longest) / slowest + road * refetchSecPerFilmSecond + longest
+      : whole;
+    const due = latestDeadlineOf(wanted, untilNeeded);
+    return reached > due ? reached : due + longest;
   })();
 
   let arrangements = [{ fill: [], used: new Set(), fresh: 0 }];
@@ -497,7 +520,7 @@ export function planEncoders({
         // A encoder that does not exist yet owes its own start and then the piece.
         encoders.push({
           at: positions[index],
-          owes: (piece) => spawnOverheadSec + piece,
+          owes: (piece) => spawnOverheadAt(positions[index]) + piece,
           through: roadOfStart(positions[index])
         });
         continue;
@@ -509,7 +532,7 @@ export function planEncoders({
         at: positions[index],
         owes: head === positions[index]
           ? (piece) => finishesItsPieceIn(filler, piece)
-          : (piece) => moveSec + piece,
+          : (piece) => moveTo(positions[index]) + piece,
         through: head === positions[index] ? roadEndOf(filler) : roadOfStart(positions[index])
       });
     }
@@ -532,12 +555,12 @@ export function planEncoders({
       encoders.push({
         at: head,
         owes: cutInFront
-          ? (piece) => moveSec + piece
+          ? (piece) => moveTo(head) + piece
           : (piece) => finishesItsPieceIn(run, piece),
         through: roadEndOf(run)
       });
     }
-    const scored = latenessOf(priced(encoders), coverage, wanted, untilNeeded, rate / contentionPenaltyFor(Math.max(0, encoders.length - 1)), refetchPerSegment, segmentSeconds, neverSec);
+    const scored = latenessOf(priced(encoders), film, wanted, untilNeeded, rateAmong(encoders.length), refetchSecPerFilmSecond, neverSec);
     if (bestScore === null || cheaperThan(scored, bestScore)) {
       bestScore = scored;
       best = arrangement;
@@ -575,7 +598,7 @@ export function planEncoders({
         at,
         owes: at === head
           ? (piece) => finishesItsPieceIn(run, piece)
-          : (piece) => moveSec + piece,
+          : (piece) => moveTo(at) + piece,
         through: at === head ? roadEndOf(run) : roadOfStart(at)
       });
     }
@@ -583,7 +606,7 @@ export function planEncoders({
       if ((best ? best.fill[index] : null) === "new") {
         encoders.push({
           at: positions[index],
-          owes: (piece) => spawnOverheadSec + piece,
+          owes: (piece) => spawnOverheadAt(positions[index]) + piece,
           through: roadOfStart(positions[index])
         });
       }
@@ -592,8 +615,8 @@ export function planEncoders({
   };
   const scoreOf = (override) => {
     const encoders = encodersOf(override);
-    return latenessOf(encoders, coverage, wanted, untilNeeded,
-      rate / contentionPenaltyFor(Math.max(0, encoders.length - 1)), refetchPerSegment, segmentSeconds, neverSec);
+    return latenessOf(encoders, film, wanted, untilNeeded,
+      rateAmong(encoders.length), refetchSecPerFilmSecond, neverSec);
   };
   for (const run of live) {
     if (placement.has(run)) {
@@ -619,8 +642,8 @@ export function planEncoders({
   const worseWithout = (run) => {
     const kept = encodersOf(new Map());
     const without = encodersOf(new Map([[run, null]]));
-    const scoreOf_ = (encoders) => latenessOf(encoders, coverage, wanted, untilNeeded,
-      rate / contentionPenaltyFor(Math.max(0, encoders.length - 1)), refetchPerSegment, segmentSeconds, neverSec);
+    const scoreOf_ = (encoders) => latenessOf(encoders, film, wanted, untilNeeded,
+      rateAmong(encoders.length), refetchSecPerFilmSecond, neverSec);
     return cheaperThan(scoreOf_(kept), scoreOf_(without));
   };
 
@@ -683,8 +706,8 @@ export function planEncoders({
       if (action.type !== "keep") {
         continue;
       }
-      const without = latenessOf(encodersOf(new Map([[run, null]])), coverage, wanted, untilNeeded,
-        rate / contentionPenaltyFor(Math.max(0, live.length - 2)), refetchPerSegment, segmentSeconds, neverSec);
+      const without = latenessOf(encodersOf(new Map([[run, null]])), film, wanted, untilNeeded,
+        rateAmong(live.length - 1), refetchSecPerFilmSecond, neverSec);
       if (cheapestScore === null || cheaperThan(without, cheapestScore)) {
         cheapestScore = without;
         cheapest = run;
@@ -812,15 +835,16 @@ export function planEncoders({
  * @param {{ at: number, delaySec: number }[]} encoders - Where each encoder would
  *   stand, and how long before it produces anything there: nothing where it is
  *   already standing, a move or a start otherwise.
- * @param {import("./CoverageMap.js").CoverageMap} coverage
+ * @param {ReturnType<typeof filmTableOf>} film
  * @param {WantedSpan[]} wanted
  * @param {(index: number) => number} untilNeeded
- * @param {number} rate - Segments per second. Always a real figure: this host
- *   measures what it encodes at on startup (or restores an earlier start's
- *   figure), before any viewer exists, and every
- *   run that works then refines it. There is no "unmeasured" case to answer.
- * @param {number} refetchSecPerSegment
- * @param {number} segmentSeconds
+ * @param {number} rate - Seconds of film per second, measured: on startup (or
+ *   restored from an earlier start), before any viewer exists, and then by every
+ *   run that works. Zero where the startup reading failed: every arrival is then
+ *   beyond reckoning.
+ * @param {number} refetchSecPerFilmSecond
+ * @param {number} never - What a number nobody reaches counts as (`neverSec` in
+ *   `planEncoders`): one figure for every arrangement the plan compares.
  * @returns {{ stall: number, ahead: number, whole: number }} Three counts of
  *   seconds, compared in that order by {@link cheaperThan}.
  */
@@ -855,15 +879,9 @@ function ranksOf(wanted, first, last) {
   return rankAt;
 }
 
-function latenessOf(encoders, coverage, wanted, untilNeeded, rate, refetchSecPerSegment, segmentSeconds, neverSec = null) {
-  const first = Math.min(...wanted.map((span) => span.from));
-  const last = Math.max(...wanted.map((span) => span.to));
-  // What a number nobody reaches at all counts as: one figure for every
-  // arrangement the plan compares, later than any arrival (`neverSec` in
-  // `planEncoders`), and finite, so two hopeless arrangements are still told
-  // apart by the rest of the sum. Without it, the film's own length.
-  const never = Number.isFinite(neverSec) ? neverSec : (last + 1) * segmentSeconds;
-
+function latenessOf(encoders, film, wanted, untilNeeded, rate, refetchSecPerFilmSecond, never) {
+  const first = firstOf(wanted);
+  const last = lastOf(wanted);
   // WHICH SIDE OF THE VIEWERS a piece is on. The map states it; nothing here
   // works it out from positions, and nothing here knows where a viewer stands.
   //
@@ -917,29 +935,31 @@ function latenessOf(encoders, coverage, wanted, untilNeeded, rate, refetchSecPer
   // clock forward makes that trade impossible: abandoning the near film delays
   // the far film by at least as much.
   let stalled = 0;
-  let wastedSwarm = 0;
+  let remade = 0;
   /** Seconds anybody waits past a deadline, per rank. @type {Map<number, number>} */
   const lateAt = new Map(ranks.map((rank) => [rank, 0]));
   /** When the last number of a rank is made, per rank. @type {Map<number, number>} */
   const doneAt = new Map(ranks.map((rank) => [rank, 0]));
-  // How many numbers each encoder has already passed over that are made, kept
-  // as the walk goes rather than counted again for every number: counted again,
-  // a film of two thousand pieces cost the plan four million steps, and the
-  // plan held the proxy's thread for most of every second (Home Assistant
-  // 2026-10-08, torrent-tv/meta#151). The same count `madeBetween` gives.
-  const passed = encoders.map((encoder) => coverage.madeBetween(encoder.at, first - 1));
+  // The made film an encoder passes over is read from the plan's table — what it
+  // makes a second time and the swarm fetches a second time, so an encoder with
+  // three hundred made pieces on its way is simply slower to arrive. Counted
+  // again for every number, the made film of two thousand pieces cost the plan
+  // four million steps, and the plan held the proxy's thread for most of every
+  // second (Home Assistant 2026-10-08, torrent-tv/meta#151).
   for (let index = first; index <= last; index += 1) {
-    const readyHere = coverage.isReady(index);
-    for (let at = 0; at < encoders.length; at += 1) {
-      if (readyHere && encoders[at].at <= index) passed[at] += 1;
+    if (film.isMade(index)) {
+      // It exists. Nobody waits for it and nothing is owed — but whoever passes
+      // over it makes it a second time, and the swarm fetches its bytes again.
+      if (rate > 0 && encoders.some((encoder) => encoder.at <= index && index <= encoder.through)) {
+        remade += film.between(index, index + 1);
+      }
+      continue;
     }
     // Which encoder gets to this piece first, and when. One standing on it is
     // already there; one behind it must work its way up, re-making anything
     // already made on the way, which costs its own time and the swarm's.
     let soonest = Number.POSITIVE_INFINITY;
-    let byWhom = null;
-    for (let at = 0; at < encoders.length; at += 1) {
-      const encoder = encoders[at];
+    for (const encoder of encoders) {
       // Behind it, or standing on a road that ends before it.
       if (encoder.at > index || index > encoder.through) {
         continue;
@@ -959,30 +979,17 @@ function latenessOf(encoders, coverage, wanted, untilNeeded, rate, refetchSecPer
       // session, 24 of them between three adjacent numbers, and the picture
       // stood still for 116.7 s.
       const arrival = encoder.delaySec
-        + (index - encoder.at) / rate
-        + passed[at] * refetchSecPerSegment;
+        + film.between(encoder.at + 1, index + 1) / rate
+        + film.madeBetween(encoder.at, index) * refetchSecPerFilmSecond;
       if (arrival < soonest) {
         soonest = arrival;
-        byWhom = encoder;
       }
     }
-    if (readyHere) {
-      // It exists. Nobody waits for it and nothing is owed — but whoever passes
-      // over it makes it a second time, and the swarm fetches its bytes again.
-      if (byWhom !== null) {
-        wastedSwarm += refetchSecPerSegment;
-      }
-      continue;
-    }
-    // A piece nobody is working towards arrives never. There is no third case:
-    // the host measures what it encodes at, and what it copies at, before any
-    // viewer exists, so a speed is always a real number and an arrival can
-    // always be computed.
-    // Nothing arrives later than never, which is the bound the film's own length
-    // gives. It is a definition rather than a guard: it also makes the score
+    // A piece nobody is working towards arrives never, and nothing arrives later
+    // than never. It is a definition rather than a guard: it also makes the score
     // total on a host whose startup measured nothing at all, where every arrival
     // is beyond reckoning and every arrangement is therefore equally hopeless.
-    const when = byWhom === null || !Number.isFinite(soonest) ? never : soonest;
+    const when = Number.isFinite(soonest) ? soonest : never;
     const rank = rankAt(index);
     doneAt.set(rank, Math.max(doneAt.get(rank) ?? 0, when));
     const deadline = untilNeeded(index);
@@ -1015,7 +1022,7 @@ function latenessOf(encoders, coverage, wanted, untilNeeded, rate, refetchSecPer
     // encoder for film nobody waits for.
     encoders: encoders.length,
     // WHAT THE SWARM PAYS for anything fetched twice, which delays everything.
-    wasted: wastedSwarm
+    wasted: remade * refetchSecPerFilmSecond
   };
 }
 
@@ -1063,6 +1070,92 @@ function cheaperThan(left, right) {
   return left.wasted < right.wasted;
 }
 
+/** @param {WantedSpan[]} windows */
+function firstOf(windows) {
+  return Math.min(...windows.map((span) => span.from));
+}
+
+/** @param {WantedSpan[]} windows */
+function lastOf(windows) {
+  return Math.max(...windows.map((span) => span.to));
+}
+
+/**
+ * The latest second at which the windows need anything, or 0 where nobody is
+ * coming to any of it.
+ *
+ * @param {WantedSpan[]} windows
+ * @param {(index: number) => number} untilNeeded
+ * @returns {number}
+ */
+function latestDeadlineOf(windows, untilNeeded) {
+  let latest = 0;
+  for (let index = Math.max(0, firstOf(windows)); index <= lastOf(windows); index += 1) {
+    const due = untilNeeded(index);
+    if (Number.isFinite(due) && due > latest) latest = due;
+  }
+  return latest;
+}
+
+/** The microseconds of a second: what the film's times are counted in. */
+const MICROSECONDS = 1e6;
+
+/**
+ * The film's times and what is made of it, read once for one plan and asked by
+ * every arrangement that plan scores.
+ *
+ * COUNTED IN WHOLE MICROSECONDS, so that two stretches of equal film are equal
+ * exactly, whichever pieces they are read from: the plan compares without a
+ * margin, and a difference of two decimal seconds is off in its last bit.
+ *
+ * @param {import("./CoverageMap.js").CoverageMap} coverage
+ * @param {(index: number) => number} startOf
+ * @param {number} last - The last piece asked about.
+ */
+function filmTableOf(coverage, startOf, last) {
+  const size = Math.max(0, last) + 2;
+  const starts = new Float64Array(size);
+  // How much film before each piece is made.
+  const made = new Float64Array(size);
+  const ready = new Uint8Array(size);
+  for (let index = 0; index < size; index += 1) {
+    starts[index] = Math.round(startOf(index) * MICROSECONDS);
+    ready[index] = coverage.isReady(index) ? 1 : 0;
+    if (index > 0) made[index] = made[index - 1] + (ready[index - 1] === 1 ? starts[index] - starts[index - 1] : 0);
+  }
+  // A piece past the table (an output whose number of pieces is not known) is
+  // read from its source.
+  const startAt = (index) => index < size ? starts[index] : Math.round(startOf(index) * MICROSECONDS);
+  return {
+    /** @param {number} index */
+    isMade: (index) => ready[index] === 1,
+    /** Seconds of film from where `from` begins to where `to` begins. @param {number} from @param {number} to */
+    between: (from, to) => (startAt(to) - startAt(from)) / MICROSECONDS,
+    /** Seconds of made film among `from`..`to`, `from` not after `to`. @param {number} from @param {number} to */
+    madeBetween: (from, to) => (made[to + 1] - made[from]) / MICROSECONDS,
+    /** The longest piece among `from`..`to`, seconds. @param {number} from @param {number} to */
+    longest(from, to) {
+      let most = 0;
+      for (let index = Math.max(0, from); index <= to; index += 1) most = Math.max(most, starts[index + 1] - starts[index]);
+      return most / MICROSECONDS;
+    },
+    /**
+     * The piece among `from`..`to + 1` that begins nearest to `seconds` after
+     * `from` begins, the later of two as near.
+     *
+     * @param {number} from
+     * @param {number} to
+     * @param {number} seconds
+     */
+    nearestStart(from, to, seconds) {
+      const target = startAt(from) + Math.round(seconds * MICROSECONDS);
+      let nearest = from;
+      while (nearest <= to && startAt(nearest) + startAt(nearest + 1) <= 2 * target) nearest += 1;
+      return nearest;
+    }
+  };
+}
+
 /**
  * How long until a number is needed, read off the map.
  *
@@ -1075,28 +1168,18 @@ function cheaperThan(left, right) {
  *
  * Inside a stretch the time GROWS with the distance, because a viewer covers a
  * second of film in a second: the number `n` places past the near edge is
- * reached `n` segments of film later. Taking the near edge's figure for every
- * number inside instead makes a whole stretch due at once — measured while
- * building this: the first stretch is as wide as the measured allowance, so its
- * far end was demanded instantly and an encoder was placed on a number another
- * one was already writing.
+ * reached when the film of the `n` pieces before it has been watched. Taking the
+ * near edge's figure for every number inside instead makes a whole stretch due
+ * at once — measured while building this: the first stretch is as wide as the
+ * measured allowance, so its far end was demanded instantly and an encoder was
+ * placed on a number another one was already writing.
  *
  * @param {WantedSpan[]} windows
- * @param {number} segmentSeconds - How much film one number holds.
+ * @param {(index: number) => number} startOf - The second of the film at which a
+ *   piece begins.
  * @returns {(index: number) => number}
  */
-/** @param {WantedSpan[]} windows */
-function firstOf(windows) {
-  return Math.min(...windows.map((span) => span.from));
-}
-
-/** @param {WantedSpan[]} windows */
-function lastOf(windows) {
-  return Math.max(...windows.map((span) => span.to));
-}
-
-export function deadlineReaderFor(windows, segmentSeconds) {
-  const perSegment = segmentSeconds > 0 ? segmentSeconds : 0;
+export function deadlineReaderFor(windows, startOf) {
   // A TABLE BY SEGMENT, filled once per plan. Read for every segment of every
   // arrangement the plan weighs, a search of every window for each index was
   // the plan's own walk times the windows (r26, torrent-tv/meta#178). Filled
@@ -1112,8 +1195,10 @@ export function deadlineReaderFor(windows, segmentSeconds) {
       // Stated as no time at all: nobody is coming here.
       continue;
     }
-    for (let index = Math.max(0, Math.ceil(span.from)); index <= span.to; index += 1) {
-      const here = within + (index - span.from) * perSegment;
+    const from = Math.max(0, Math.ceil(span.from));
+    const near = startOf(from);
+    for (let index = from; index <= span.to; index += 1) {
+      const here = within + startOf(index) - near;
       if (here < table[index]) {
         table[index] = here;
       }
@@ -1168,15 +1253,15 @@ function withinOf(span) {
  *   covers a second of film in a second, so the time until they are at `x` is
  *   the distance to it. `Infinity` where nobody is coming;
  * - an encoder is a SEQUENTIAL producer: placed at `a`, it delivers `a + j` at
- *   time `(j + 1) / r`, where `r` is segments per second, measured. It cannot
- *   skip, so its whole schedule follows from where it starts;
+ *   the time the film of `a`..`a + j` takes at `r`, seconds of film per second,
+ *   measured. It cannot skip, so its whole schedule follows from where it starts;
  * - the machine affords `k` of them, measured.
  *
  * Two consequences fall out and need no rule of their own. Placements
  * `a_1 < ... < a_k` PARTITION the line: encoder `i` is useful only on
  * `[a_i, a_{i+1})`, because past that its neighbour got there first. And a
- * segment served by encoder `i` arrives at `(x - a_i + 1) / r`, which is
- * therefore also the answer to "when would the encoder already placed before it
+ * segment served by encoder `i` arrives after the film of `a_i`..`x` at `r`,
+ * which is therefore also the answer to "when would the encoder already placed before it
  * get here" — the second half of the comparison, and the half that was missing.
  *
  * `x` is LATE when it arrives after `D(x)`. The objective is no late segments;
@@ -1186,7 +1271,7 @@ function withinOf(span) {
  * THE ALGORITHM is first-fit, left to right:
  *
  *     for each missing x with a finite deadline, ascending:
- *         if some encoder already placed at a satisfies (x - a + 1)/r <= D(x):
+ *         if some encoder already placed at a makes the film of a..x by D(x):
  *             it covers x
  *         else:
  *             place an encoder at x
@@ -1196,13 +1281,13 @@ function withinOf(span) {
  *
  * WHY IT IS OPTIMAL. The leftmost missing number with a finite deadline must be
  * covered by somebody. An encoder placed exactly on it delivers it at the
- * earliest time any placement can, `1/r`, and covers the longest suffix any
+ * earliest time any placement can, and covers the longest suffix any
  * placement can — starting further left only re-makes material and arrives
  * later, starting further right does not cover it at all. So the greedy choice
  * is never worse than any other, and the usual exchange argument carries it to
  * the whole line. This is the known result for FIXED-ORDER scheduling with
- * deadlines, where first-fit is optimal at unit processing times, and a segment
- * is one unit. General machine minimisation with release times and deadlines is
+ * deadlines: the order is forced, so the argument holds for pieces of any length.
+ * General machine minimisation with release times and deadlines is
  * NP-hard; this case is polynomial because the order is forced and each machine
  * covers a contiguous stretch.
  *
@@ -1219,18 +1304,18 @@ function withinOf(span) {
  *
  * Each was a case, not a model. The deadline is the model.
  *
- * @param {import("./CoverageMap.js").CoverageMap} coverage
+ * @param {ReturnType<typeof filmTableOf>} film
  * @param {Set<object>} surviving - Runs that will still be alive, as encoders
  *   already placed at their own heads.
- * @param {number} rate - Segments produced per second by one encoder, measured.
+ * @param {number} rate - Seconds of film made per second by one encoder, measured.
  *   Zero when nothing has measured it, and then no arrival time can be computed
  *   and every claimed number is left alone.
- * @param {number} [refetchSecPerSegment]
+ * @param {number} [refetchSecPerFilmSecond]
  * @param {(at: number) => number} [roadOfStart] - How far a start placed at
  *   `at` earlier in the pass reaches (the plan's `roadOfStart`).
  * @returns {(at: number, bound: number, deadlineAt: (index: number) => number, alsoPlaced?: number[]) => number | null}
  */
-function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0, roadOfStart = () => Number.POSITIVE_INFINITY) {
+function gapFinderFor(film, surviving, rate, refetchSecPerFilmSecond = 0, roadOfStart = () => Number.POSITIVE_INFINITY) {
   /** Encoders already placed: where each stands, and how far its road runs. */
   const placed = [];
   for (const run of surviving) {
@@ -1256,20 +1341,15 @@ function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0, roadO
     // the map happens to be in.
     let best = null;
     let bestDue = Number.POSITIVE_INFINITY;
-    // Where every encoder already placed stands, and how many made numbers lie
-    // between it and the number the walk is on — kept as the walk goes, because
-    // counted again for every number a two-hour film made this one walk
-    // millions of steps, and the plan held the proxy's thread for most of every
-    // second (Home Assistant 2026-10-08, torrent-tv/meta#151).
+    // Where every encoder already placed stands. The made film between it and
+    // the number the walk is on is read from the plan's table: counted again for
+    // every number, a two-hour film made this one walk millions of steps, and the
+    // plan held the proxy's thread for most of every second (Home Assistant
+    // 2026-10-08, torrent-tv/meta#151).
     const standing = [...placed.map((live) => live.at), ...(alsoPlaced ?? [])];
     const roadEnds = [...placed.map((live) => live.to), ...(alsoPlaced ?? []).map(roadOfStart)];
-    const passed = standing.map((a) => coverage.madeBetween(a, start - 1));
     for (let index = start; index <= last; index += 1) {
-      const readyHere = coverage.isReady(index);
-      for (let which = 0; which < standing.length; which += 1) {
-        if (readyHere && standing[which] <= index) passed[which] += 1;
-      }
-      if (readyHere) {
+      if (film.isMade(index)) {
         continue;
       }
       const deadline = deadlineAt(index);
@@ -1307,8 +1387,8 @@ function gapFinderFor(coverage, surviving, rate, refetchSecPerSegment = 0, roadO
         // encoder with three hundred made pieces in front of it is simply slow
         // to arrive, and the model compares arrivals. Asked separately it was a
         // second authority over the same encoder, and the two disagreed.
-        const arrival = (index - a + 1) / rate
-          + passed[which] * refetchSecPerSegment;
+        const arrival = film.between(a, index + 1) / rate
+          + film.madeBetween(a, index) * refetchSecPerFilmSecond;
         if (arrival < soonest) {
           soonest = arrival;
         }
@@ -1426,7 +1506,10 @@ function placeEncoders({
   // none of them. The default is the midpoint, which IS the answer when both are
   // fresh and owe the same, and is what a caller with nothing measured falls
   // back on.
-  splitAt = (from, to) => from + Math.floor((to - from + 1) / 2)
+  splitAt = (from, to) => from + Math.floor((to - from + 1) / 2),
+  // How much film `pieces` pieces from `from` hold: the widest run is the one
+  // with the most film in it. Absent, every piece counts the same.
+  filmOf = (_from, pieces) => pieces
 }) {
   if (!(howMany > 0) || windows.length === 0) {
     return [];
@@ -1499,7 +1582,8 @@ function placeEncoders({
       const from = index === 0 ? firstOf(windows) : edges[index - 1] + 1;
       const to = index === edges.length ? lastOf(windows) : edges[index] - 1;
       const room_ = coverage.unmadeRunFrom(from);
-      if (to >= from && room_ > widest) {
+      const wide = filmOf(from, room_);
+      if (to >= from && wide > widest) {
         // WHERE THE TWO OF THEM MEET, calculated rather than halved. Halving is
         // the answer only when both encoders are fresh and owe the same, and it
         // was applied to every case — one already working is partway through a
@@ -1509,7 +1593,7 @@ function placeEncoders({
         // contention against one at full speed, a comparison halving never made.
         const meet = splitAt(from, Math.min(from + room_ - 1, to));
         if (meet !== null) {
-          widest = room_;
+          widest = wide;
           widestFrom = meet;
         }
       }

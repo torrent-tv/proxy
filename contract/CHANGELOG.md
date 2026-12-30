@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.15.0
+
+### Minor Changes
+
+- The proxy and the player now share one form for telling an error.
+
 ## 0.14.4
 
 ### Patch Changes

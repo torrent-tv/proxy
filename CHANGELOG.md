@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.12
+
+### Patch Changes
+
+- The proxy now carries the common form in which an error is told to the player.
+
 ## 2.120.11
 
 ### Patch Changes

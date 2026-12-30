@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/contract",
-  "version": "0.14.4",
+  "version": "0.15.0",
   "description": "The messages between the page, the proxy and the server of Torrent TV, and their checks.",
   "license": "UNLICENSED",
   "repository": {
@@ -16,6 +16,7 @@
     "./asyncapi.json": "./asyncapi.json",
     "./bounds.js": "./bounds.js",
     "./envelope.js": "./envelope.js",
+    "./problem.js": "./problem.js",
     "./replica.js": "./replica.js",
     "./validators.js": "./validators.js",
     "./actual-trace.js": "./actual-trace.js",
@@ -28,6 +29,7 @@
     "asyncapi.json",
     "bounds.js",
     "envelope.js",
+    "problem.js",
     "replica.js",
     "validators.js",
     "actual-trace.js",

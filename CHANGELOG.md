@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.24
+
+### Patch Changes
+
+- A .ts or .m2ts video that has other data before its first packet now plays.
+
 ## 2.117.23
 
 ### Patch Changes

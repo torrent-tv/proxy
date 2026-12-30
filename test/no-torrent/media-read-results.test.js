@@ -148,11 +148,11 @@ test("a withdrawn format discovery cannot replace or clear a newer discovery", a
   let release, entered;
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
-  const first = reader.containerFor({ ...params, readRange: async () => { entered(); return held; } });
+  const first = reader.containerFor({ ...params, readRange: async (start, end) => { entered(); await held; return Buffer.alloc(end - start + 1); } });
   await started;
   reader.forget("source", 0);
-  const current = await reader.containerFor({ ...params, readRange: async () => Buffer.alloc(16) });
-  release(Buffer.alloc(16));
+  const current = await reader.containerFor({ ...params, readRange: async (start, end) => Buffer.alloc(end - start + 1) });
+  release();
   await assert.rejects(first, /withdrawn/);
   assert.equal(reader.known("source", 0), current);
 });

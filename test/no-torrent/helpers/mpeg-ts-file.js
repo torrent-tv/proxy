@@ -35,7 +35,7 @@ export function section(bytes) {
  * One 188-byte packet of `pid` whose payload is `payload`: a PES packet is stuffed to size by an adaptation field,
  * a section by 0xff bytes after it.
  */
-function transportPacket(pid, payload, counter, start, { section: isSection = false } = {}) {
+export function transportPacket(pid, payload, counter, start, { section: isSection = false } = {}) {
   const packet = Buffer.alloc(188, 0xff);
   const stuffing = isSection ? 0 : 184 - payload.length;
   packet.set([0x47, (start ? 0x40 : 0) | (pid >> 8), pid & 0xff, (stuffing > 0 ? 0x30 : 0x10) | (counter & 15)]);

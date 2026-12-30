@@ -635,7 +635,8 @@ export class ContainerOrchestrator {
         this.cache.set(key, c);
         if (c && current) this.#observeContainer(c, current, observeRead);
         operation?.finish(c ? "success" : "failed", c ? undefined : "unsupported");
-        if (c) logger.info(`container: ${c.formatName} for "${label}"`);
+        const from = c?.packetStart ? `, packets from byte ${c.packetStart}` : "";
+        if (c) logger.info(`container: ${c.formatName} for "${label}"${from}`);
         else logger.info(`container: unknown for "${label}"`);
         return c;
       })

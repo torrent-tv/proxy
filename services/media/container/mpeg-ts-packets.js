@@ -5,7 +5,7 @@ import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
 export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, state, interval, stopWhen, packetMemory }) {
   state.elementary ??= new MpegElementaryIndex(tracks, { packetMemory });
   state.pids ??= new Map();
-  state.offset ??= 0;
+  state.offset ??= layout.start ?? 0;
   state.elementary.index.flushPending();
   if (state.complete) return state.elementary.index;
   const asked = interval && askedTracks(tracks, interval);

@@ -8,8 +8,12 @@ are supplied by callers; container and track classes do not import torrent code.
 ## Source declarations and indexing
 
 `ContainerFactory` reads exact signature bytes and selects Matroska, MP4, AVI,
-MPEG-TS, MPEG-PS or ASF. Other formats use `FfprobeContainer` when a strict probe
-reader is supplied. A sidecar audio file uses the same container classes as an
+MPEG-PS or ASF. A file none of them takes is searched for the first packet of a
+transport stream (`mpeg-ts-start.js`): ten packets in a row of 188, 192 or 204
+bytes, with a sync position among the first 65,536 bytes. The search reads on from
+the signature bytes, at most 67,377 bytes and at most a portion a read;
+`MpegTsContainer` reads from the byte found. Other formats use `FfprobeContainer`
+when a strict probe reader is supplied. A sidecar audio file uses the same container classes as an
 embedded soundtrack. A plain subtitle document uses `SubtitleFileContainer`.
 
 `ContainerOrchestrator` retains one container per file and serializes parser

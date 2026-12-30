@@ -1,11 +1,9 @@
 /**
  * @file What a `.torrent` states, read off its bencoded text (BEP 3) in one pass that builds nothing of it: the number
- * of its values (strings, keys, integers, lists and dictionaries, and the separators inside its name and paths), of its
- * keys that are numbers, and the bytes of the names copied into its files. A path or name with `..` as a component,
- * and a name longer than a file system takes, are refused (torrent-tv/meta#588).
+ * of its values (strings, keys, integers, lists and dictionaries, and the separators inside its name and paths) and the
+ * bytes of the names copied into its files. A path or name with `..` as a component, and a name longer than a file
+ * system takes, are refused (torrent-tv/meta#588).
  */
-
-import { isUtf8 } from "node:buffer";
 
 const DICTIONARY = 0x64; // d
 const LIST = 0x6c; // l
@@ -26,12 +24,8 @@ const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
  */
 const LONGEST_NAME = 765;
 
-/** A key that V8 may keep in an array as long as the number it states. */
-const NUMBER = /^(0|[1-9][0-9]{0,9})$/;
-/** The bytes of the longest key looked at: ten digits, `name.utf-8` or `path.utf-8`. `__proto__` has nine. */
+/** The bytes of the longest key looked at: `name.utf-8` or `path.utf-8`. `__proto__` has nine. */
 const LONGEST_KEY = 10;
-/** The most bytes whose hexadecimal digits can be a number of ten digits. */
-const LONGEST_HEX_KEY = LONGEST_KEY / 2;
 
 /** @param {number} at */
 const unreadable = (at) => new Error(`Not bencoded text at byte ${at}`);
@@ -71,21 +65,6 @@ function stringAt(bytes, at) {
 }
 
 /**
- * Whether the parser reads a key as a number. It takes the text of the key, or its hexadecimal digits when the key is
- * not UTF-8.
- *
- * @param {Buffer} bytes
- * @param {number} start
- * @param {number} end - At most `LONGEST_KEY` past `start`.
- * @param {string} key - The bytes, one character for each.
- */
-function isNumberKey(bytes, start, end, key) {
-  if (NUMBER.test(key)) return true;
-  if (end - start > LONGEST_HEX_KEY || isUtf8(bytes.subarray(start, end))) return false;
-  return NUMBER.test(bytes.toString("hex", start, end));
-}
-
-/**
  * How many `/` and `\` stand in the bytes of a path or name, each of which ends a component. In UTF-8 neither byte is
  * part of a longer character. Decoding drops one leading byte order mark, puts U+FFFD for bytes that are no UTF-8 and
  * never consumes a `.`, `/` or `\`, so the components of the text are those of the bytes.
@@ -120,7 +99,7 @@ function separatorsIn(bytes, start, end) {
  * prototype of the dictionary it builds. BEP 3 has no such key.
  *
  * @param {Buffer} bytes
- * @returns {{ values: number, numberKeys: number, nameBytes: number }} `nameBytes`: the keys `path` and `path.utf-8`
+ * @returns {{ values: number, nameBytes: number }} `nameBytes`: the keys `path` and `path.utf-8`
  *   times the length of the longest string under a key `name` or `name.utf-8`.
  * @throws {Error} On an unknown byte, a length without digits or past the end, a missing end, a value in the place of
  *   a key, a key without its value and the key `__proto__`.
@@ -132,7 +111,6 @@ export function readStated(bytes) {
   const inDictionary = () => depth > 0 && (dictionaries[(depth - 1) >> 3] & (1 << ((depth - 1) & 7))) !== 0;
   let depth = 0;
   let values = 0;
-  let numberKeys = 0;
   let paths = 0;
   let longestName = 0;
   let nameSeparators = 0;
@@ -161,7 +139,6 @@ export function readStated(bytes) {
         pathNext = key === "path" || key === "path.utf-8";
         if (pathNext) paths += 1;
         nameNext = key === "name" || key === "name.utf-8";
-        if (isNumberKey(bytes, start, end, key)) numberKeys += 1;
       }
       keyNext = false;
       at = end;
@@ -199,5 +176,5 @@ export function readStated(bytes) {
     keyNext = inDictionary();
   } while (depth > 0);
   values += nameSeparators * Math.max(paths, 1);
-  return { values, numberKeys, nameBytes: paths * longestName };
+  return { values, nameBytes: paths * longestName };
 }

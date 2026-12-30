@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.19
+
+### Patch Changes
+
+- The proxy takes less memory to read torrent data that has numbers as the names of its fields.
+
 ## 2.117.18
 
 ### Patch Changes

@@ -1,6 +1,7 @@
 /**
  * @file One case of stated-strings.test.js, run in a process of its own: `node <this> <case> [arguments]`. It writes one
- * JSON object to a line for each answer as it has it.
+ * JSON object to a line for each answer as it has it. A case of a reader, given a word or number, instead gives the
+ * reader a message with many dictionaries, each with that key (number-keys.test.js).
  *
  * The libraries are loaded after `utils/torrent-source-key.js`, as the main thread loads them. Each reader is called
  * directly over a stand-in wire, response or socket: no torrent client, tracker, DHT node or torrent is created, and
@@ -46,8 +47,26 @@ const withNegative = (head) => [
   Buffer.concat([Buffer.from(head), Buffer.from("1:zd-3:ee")])
 ];
 
+/** The key given to a case of a reader. */
+const dictionaryKey = process.argv[3]?.includes(path.sep) ? undefined : process.argv[3];
+/** Without `e`: `ut_metadata` ends the dictionary of a message at the first `ee`. */
+const LETTERS = "abcdfghijklmnopqrstuvwxyz";
+/** The keys `kaaa`, `kaab` and so on, each with a dictionary of one key. */
+function dictionariesOf(count, key) {
+  const letters = (index) => [625, 25, 1].map((unit) => LETTERS[Math.floor(index / unit) % 25]).join("");
+  return Buffer.from(Array.from({ length: count }, (_, index) => `4:k${letters(index)}d${key.length}:${key}0:e`).join(""));
+}
+/** Chosen: a message of 285 KB with keys of four digits. */
+const DICTIONARIES = 15_000;
+
 /** Answers for a message the reader takes, bytes it cannot read and the same message with a negative length. */
 async function answers(head, read) {
+  if (dictionaryKey) {
+    const start = Buffer.from(head);
+    const message = [start.subarray(0, 1), dictionariesOf(DICTIONARIES, dictionaryKey), start.subarray(1)];
+    say({ read: await read(whole(Buffer.concat(message))) });
+    return;
+  }
   say({ taken: await read(whole(head)) });
   say({ unreadable: await read(Buffer.from("x")) });
   const refused = [];

@@ -321,10 +321,12 @@ with another version of them.
   `utils/stated-magnet.js` — a magnet link reduced to the parameters the proxy
   uses, asked where a source key is derived (`utils/torrent-source-key.js`) and
   where a torrent is added (`torrent/torrent-pool.js`).
-  `utils/bencoded-values.js` — how many values and keys that are numbers a `.torrent` states, and the bytes of the
-  names copied into its files, read without parsing it (`utils/torrent-source-key.js`).
+  `utils/bencoded-values.js` — how many values a `.torrent` states, and the bytes of the names copied into its files,
+  read without parsing it (`utils/torrent-source-key.js`).
   `utils/bencoded-strings.js` — a string with a negative stated length is refused by every copy of `bencode` the
   torrent libraries read with; imported by `utils/torrent-source-key.js` and the torrent thread.
+  `utils/bencoded-number-keys.js` — a dictionary with number keys takes memory in proportion to its text in the same
+  copies (`utils/bencoded-strings.js`).
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
   `utils/read-whole.js` — a file read whole with one request for its length (`storage/segment-store/SegmentStore.js`).

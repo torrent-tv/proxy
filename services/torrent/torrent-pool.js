@@ -33,7 +33,7 @@ import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
-  installWireRequestTiming, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
+  dropMalformedMetadata, installWireRequestTiming, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
   wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
@@ -2281,6 +2281,10 @@ export class TorrentPool {
     refuseWrongDescriptions(added, ({ wire, stated, real, asksAgain }) => logger.warn(
       `torrent-pool: [${stated.slice(0, 8)}] refused a description from peer ${escapeLogLine(wire.remoteAddress)}: ` +
       `its infohash is ${real}, the link's is ${stated}; ${asksAgain ? "asked again" : "not asked again on this connection"}`
+    ));
+    dropMalformedMetadata(added, ({ wire, stated, reason }) => logger.warn(
+      `torrent-pool: [${stated.slice(0, 8)}] dropped a metadata message from peer ${escapeLogLine(wire.remoteAddress)} ` +
+      `that cannot be processed: ${escapeLogLine(reason)}; more of them on this connection are not logged`
     ));
     shareDescription(added);
     limitDialsToConnectionLimit(added);

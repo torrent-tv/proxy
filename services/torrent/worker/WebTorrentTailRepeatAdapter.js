@@ -198,7 +198,15 @@ export function refuseWrongDescriptions(torrent, onRefused) {
     const exchange = wire.ut_metadata;
     if (typeof exchange?.setMetadata !== "function") return;
     const compare = exchange.setMetadata;
+    const askAgain = exchange._failedMetadata;
     let refusedBefore = false;
+    // Reported after the library has asked again, so that it says what was done.
+    let refusal = null;
+    const report = () => {
+      const told = refusal;
+      refusal = null;
+      if (told) onRefused(told);
+    };
     exchange.setMetadata = async function (metadata) {
       // The torrent's own description, given to the wire, is not the peer's.
       if (!this._fetching || metadata !== this.metadata) return compare.call(this, metadata);
@@ -212,8 +220,45 @@ export function refuseWrongDescriptions(torrent, onRefused) {
       if (asksAgain) this._fetching = true;
       else this.fetch = () => {}; // For good: `fetch()` would start it again.
       const real = createHash("sha1").update(metadata).digest("hex");
-      onRefused({ wire, stated: this._infoHash, real, asksAgain });
+      refusal = { wire, stated: this._infoHash, real, asksAgain };
+      if (typeof askAgain !== "function") report();
       return false;
+    };
+    if (typeof askAgain !== "function") return;
+    exchange._failedMetadata = function () {
+      try {
+        askAgain.call(this);
+      } catch {
+        // silent-ok: the peer's handshake withdrew `ut_metadata`, so no request can be sent to
+        // it. The refusal below says so, and nothing more is asked of this wire.
+        this.cancel();
+        this.fetch = () => {};
+        if (refusal) refusal.asksAgain = false;
+      }
+      report();
+    };
+  });
+}
+
+/**
+ * Drop a metadata message that `ut_metadata` cannot process, as it drops one it cannot
+ * decode. An error there would leave the wire's write open: the wire would neither read
+ * on nor close. Reported once for a wire. To be called before any peer is added.
+ */
+export function dropMalformedMetadata(torrent, onDropped) {
+  torrent.on("wire", (wire) => {
+    const exchange = wire.ut_metadata;
+    if (typeof exchange?.onMessage !== "function") return;
+    const read = exchange.onMessage;
+    let reported = false;
+    exchange.onMessage = function (message) {
+      try {
+        read.call(this, message);
+      } catch (error) {
+        if (reported) return;
+        reported = true;
+        onDropped({ wire, stated: this._infoHash, reason: error.message });
+      }
     };
   });
 }

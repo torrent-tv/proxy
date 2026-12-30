@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.7
+
+### Patch Changes
+
+- A peer that sends a damaged message about the video description no longer leaves its connection stuck.
+
 ## 2.117.6
 
 ### Patch Changes

@@ -307,9 +307,11 @@ below).
   WebTorrent would refuse itself (the address is already in its peers, the torrent is paused or
   destroyed) passes through and is not counted as refused. `F` rising while `queue` and `address records` stay flat shows the rule at work.
 - `torrent-pool: [<infohash8>] refused a description from peer <address>: its infohash is <real>, the link's is <stated>; asked again`
-  (or `not asked again on this connection`), a warning: a peer sent a torrent description whose
+  (or `not asked again on this connection`, also when the peer has withdrawn `ut_metadata`), a warning: a peer sent a torrent description whose
   SHA-1 is not the magnet link's infohash. The torrent goes on waiting for a description, and the
   peer's connection stays. At most two lines for a connection.
+- `torrent-pool: [<infohash8>] dropped a metadata message from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`,
+  a warning: the message changes nothing and the peer's connection stays. One line for a connection.
 - `memory: ... descriptions: held by N wire(s), C with a copy of their own`: peers
   whose metadata exchange holds the torrent's complete description, summed over the live
   torrents, and how many of them hold bytes of their own instead of the torrent's

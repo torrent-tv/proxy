@@ -29,6 +29,9 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
   const wire = Object.assign(new EventEmitter(), {
     extendedHandshake: {},
     remoteAddress: address,
+    // `bittorrent-protocol` 4.1.21 (`index.js:920-932`): what the peer's extended handshake leaves on the wire.
+    peerExtendedMapping: { ut_metadata: 1 },
+    peerExtendedHandshake: { m: { ut_metadata: 1 } },
     extended: (_name, message) => { sent.push(bencode.decode(Buffer.from(message), "utf8")); }
   });
   const Extension = utMetadata();
@@ -67,6 +70,8 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
     comparisons,
     /** The peer sends its extended handshake once more. */
     shake,
+    /** The peer sends a metadata message of these bytes, whatever they are. */
+    sendRaw: (bytes) => exchange.onMessage(bytes),
     /** The peer says it does not have a piece. */
     reject: (piece) => exchange.onMessage(bencode.encode({ msg_type: 2, piece })),
     /** The peer asks for a piece. */

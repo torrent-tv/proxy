@@ -6,6 +6,10 @@
  * address, so routes that trust loopback callers (`/encode-input/*`, `/media`)
  * would accept it. The path allowlist here keeps a relayed request to the routes
  * the browser uses, and it is checked before any connection is opened.
+ *
+ * The call is a new message: the headers about a connection or about the framing
+ * of a body are not passed on to it, and `host` and the request id are the
+ * proxy's own.
  */
 
 import diagnosticsChannel from "node:diagnostics_channel";
@@ -22,6 +26,48 @@ const PATH_ALLOWLIST_RE = /^(?:\/api\/|\/stream(?:$|\?)|\/?transcode\/|\/health(
 // a held segment request waits for ffmpeg as long as the route says, so undici
 // must not cut it off with its default 300 s header or body timeout.
 const loopbackDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
+// RFC 9110 section 7.6.1: an intermediary does not pass on what is about one
+// connection. The last three are about the body the page sent, which this call
+// states for itself.
+const NOT_FORWARDED_HEADERS = new Set([
+  "connection",
+  "proxy-connection",
+  "keep-alive",
+  "te",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "trailer",
+  "expect"
+]);
+
+/**
+ * The headers of a relayed request that go on to the local server. `host` and
+ * the request id are left out in any spelling: the proxy writes its own.
+ *
+ * @param {Record<string, string>} [headers]
+ * @returns {Record<string, string>}
+ */
+function endToEndHeaders(headers) {
+  const entries = Object.entries(headers ?? {});
+  const listed = new Set(
+    entries
+      .filter(([name]) => name.toLowerCase() === "connection")
+      .flatMap(([, value]) => value.split(",").map((part) => part.trim().toLowerCase()))
+  );
+  return Object.fromEntries(
+    entries.filter(([name]) => {
+      const lower = name.toLowerCase();
+      return !(
+        NOT_FORWARDED_HEADERS.has(lower) ||
+        listed.has(lower) ||
+        lower === "host" ||
+        lower === "x-ttv-forwarded-request-id"
+      );
+    })
+  );
+}
 
 /**
  * The calls in flight that asked what their connection had carried, by request id.
@@ -77,7 +123,8 @@ export class LoopbackRefusal extends Error {
  * @param {string} request.method
  * @param {string} request.path
  * @param {string} [request.query]     without the leading "?"
- * @param {Record<string, string>} [request.headers]
+ * @param {Record<string, string>} [request.headers]  passed on but for those about
+ *   a connection or the framing, `host` and the request id
  * @param {string | Buffer | null} [request.body]
  * @param {AbortSignal} request.signal
  * @param {(bytesBefore: number) => void} [request.onConnection] told the bytes the
@@ -86,16 +133,18 @@ export class LoopbackRefusal extends Error {
  */
 export async function forwardToLoopback({ port, requestId, method, path, query, headers, body, signal, onConnection }) {
   if (!isValidRequestPath(path)) throw new LoopbackRefusal("Invalid request path.");
+  const forwarded = endToEndHeaders(headers);
   if (onConnection) callsInFlight.set(requestId, onConnection);
   try {
     return await fetch(`http://127.0.0.1:${port}${path}${query ? `?${query}` : ""}`, {
       method,
       headers: {
-        ...(headers ?? {}),
+        ...forwarded,
         host: `127.0.0.1:${port}`,
         "x-ttv-forwarded-request-id": requestId
       },
-      body: body != null ? body : undefined,
+      // As bytes: for text `fetch` would add a Content-Type of its own.
+      body: typeof body === "string" ? Buffer.from(body) : (body ?? undefined),
       redirect: "manual",
       dispatcher: loopbackDispatcher,
       signal

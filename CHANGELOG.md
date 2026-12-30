@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.114.2
+
+### Patch Changes
+
+- A request from the player no longer gets stuck when it describes its own length wrongly.
+
 ## 2.114.1
 
 ### Patch Changes

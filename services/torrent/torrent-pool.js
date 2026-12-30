@@ -32,7 +32,7 @@ import { noteTorrentDestroyed } from "./destroyed-torrents.js";
 import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
-  WebTorrentTailRepeatAdapter, boundMessages, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer, wireClass,
+  WebTorrentTailRepeatAdapter, boundMessages, boundPexAddresses, boundPieceNumbers, holdDescriptionPieces, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer, wireClass,
   askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeDownloadVerification, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentOfFile, torrentPeers, wireRequestCount,
   wrapDrain, verifyHeldPieces, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
@@ -216,9 +216,46 @@ export function describeSwarmReach(torrent) {
  * @returns {string}
  */
 export function describeRefusedMessage({ wire, length, longest }) {
-  const peer = wire.remoteAddress ? `peer ${escapeLogLine(wire.remoteAddress)}` : "peer of unknown address";
-  return `torrent-pool: closed the connection to ${peer}: it states a message of ${length} bytes, ` +
+  return `torrent-pool: closed the connection to ${peerName(wire)}: it states a message of ${length} bytes, ` +
     `the longest read is ${longest}`;
+}
+
+/** How a line names the peer of a connection. */
+function peerName(wire) {
+  return wire.remoteAddress ? `peer ${escapeLogLine(wire.remoteAddress)}` : "peer of unknown address";
+}
+
+/**
+ * The line of an extended handshake that cannot be processed (`boundMessages`).
+ *
+ * @param {{ wire: { remoteAddress?: string }, reason: string }} unread
+ * @returns {string}
+ */
+export function describeUnreadHandshake({ wire, reason }) {
+  return `torrent-pool: dropped an extended handshake from ${peerName(wire)} that cannot be processed: ` +
+    `${escapeLogLine(reason)}; more of them on this connection are not logged`;
+}
+
+/**
+ * The line of a number that names no piece of the torrent (`boundPieceNumbers`).
+ *
+ * @param {{ wire: { remoteAddress?: string }, infoHash: string, message: string, number: number, pieces: number }} skipped
+ * @returns {string}
+ */
+export function describeSkippedPiece({ wire, infoHash, message, number, pieces }) {
+  return `torrent-pool: [${infoHash.slice(0, 8)}] ${peerName(wire)} states in ${message} what names no piece of the ` +
+    `torrent (pieces known: ${pieces}): ${number}; skipped, more of them on this connection are not logged`;
+}
+
+/**
+ * The line of a `ut_pex` message whose lists were cut (`boundPexAddresses`).
+ *
+ * @param {{ wire: { remoteAddress?: string }, infoHash: string, limit: number, added: number, dropped: number }} cut
+ * @returns {string}
+ */
+export function describeCutPeerList({ wire, infoHash, limit, added, dropped }) {
+  return `torrent-pool: [${infoHash.slice(0, 8)}] took at most ${limit} added and ${limit} dropped addresses of a ut_pex ` +
+    `message of ${peerName(wire)}, which states ${added} and ${dropped}; more of them on this connection are not logged`;
 }
 
 /**
@@ -1484,7 +1521,8 @@ export class TorrentPool {
     } else {
       logger.warn("torrent-pool: no DHT bootstrap nodes resolved; the library's own list is all there is");
     }
-    boundMessages(wireClass(), (refused) => logger.warn(describeRefusedMessage(refused)));
+    boundMessages(wireClass(), (refused) => logger.warn(describeRefusedMessage(refused)),
+      (unread) => logger.warn(describeUnreadHandshake(unread)));
     /** @type {import("webtorrent").WebTorrent} */
     this.client = new WebTorrent(bootstrap.length > 0 ? { dht: { bootstrap } } : undefined);
     // A bootstrap list rots, and it rots silently: the one the library ships
@@ -2397,7 +2435,11 @@ export class TorrentPool {
       `torrent-pool: [${stated.slice(0, 8)}] dropped a metadata message from peer ${escapeLogLine(wire.remoteAddress)} ` +
       `that cannot be processed: ${escapeLogLine(reason)}; more of them on this connection are not logged`
     ));
+    // After the two wrappers of the exchange above, on whose functions it stands.
+    holdDescriptionPieces(added);
     shareDescription(added);
+    boundPieceNumbers(added, (skipped) => logger.warn(describeSkippedPiece(skipped)));
+    boundPexAddresses(added, (cut) => logger.warn(describeCutPeerList(cut)));
     limitDialsToConnectionLimit(added);
     dropRemovedPeersFromQueue(added);
     // After the two wrappers above, so its dial loop wrapper is the outermost (torrent-tv/meta#498).

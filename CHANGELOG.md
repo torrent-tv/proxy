@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.25
+
+### Patch Changes
+
+- The proxy now checks the piece numbers, address lists and description sizes that other torrent users send, and takes only what fits the torrent and its own limits.
+
 ## 2.117.24
 
 ### Patch Changes

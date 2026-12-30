@@ -136,7 +136,10 @@ The request and response fields the page relies on:
   handshake does not restart a description that is being asked for. It drops a metadata
   message that `ut_metadata` cannot process, so that the wire reads on. It closes a connection that
   states a message longer than any it can be sent, before its bytes are kept, holds the bytes of a
-  message on its way in one piece of memory, and keeps of a peer's extended handshake only what is read later. It also points every
+  message on its way in one piece of memory, and keeps of a peer's extended handshake only what is read later. It drops an
+  extended handshake that cannot be processed, skips piece numbers that name no piece of the torrent, takes of a `ut_pex`
+  message and keeps for a connection at most 100 added and 100 dropped addresses, and holds the pieces of a description
+  as they come, taking no memory for the size a peer states. It also points every
   wire whose complete description equals the torrent's at the torrent's own
   bytes; a wire whose bytes differ keeps its own.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played

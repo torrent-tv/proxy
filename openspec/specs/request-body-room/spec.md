@@ -56,7 +56,7 @@ ends before it is whole, by a cancel, another length than stated or the time, SH
 ### Requirement: A direct request follows the same rule
 
 A request that the data channel did not forward SHALL be judged by the same promises and at the same moments. With no
-room it SHALL be answered `409` with `outcome: "no-capacity"`, `reason: "memory"` and `figures: null`; with a body of
+room it SHALL be answered `409` with the problem `no-capacity`, `reason: "memory"` and `figures: null`; with a body of
 no stated length, `411`. A body that is not complete within `PARTIAL_REQUEST_TTL_MS` SHALL end with its connection.
 
 #### Scenario: No room
@@ -172,7 +172,7 @@ a `[body]` line for its values.
 
 ### Requirement: A torrent without room is answered as a body without room
 
-A torrent refused for memory SHALL be answered `409` with `outcome: "no-capacity"`, `reason: "memory"` and
+A torrent refused for memory SHALL be answered `409` with the problem `no-capacity`, `reason: "memory"` and
 `figures: null`, and SHALL register nothing. The `[body]` line of its values, taken or refused, SHALL also name the
 heap they need and the heap that is left. A text that cannot be counted SHALL be answered as one that cannot be
 parsed.

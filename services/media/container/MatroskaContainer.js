@@ -65,6 +65,7 @@ import {
 import {
   COVER_TYPES, MAX_COVER_BYTES, OutsideReadableEdges, edgeReader, emptyWorkTags, imageTypeOf, isNumberingOnly, text, textList
 } from "./work-tags.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** MPEG-4 Part 2 (ISO/IEC 14496-2), not `V_MPEG4/ISO/AVC`. */
 const MPEG4_PART2_CODECS = new Set(["V_MPEG4/ISO/SP", "V_MPEG4/ISO/ASP", "V_MPEG4/ISO/AP"]);
@@ -348,9 +349,9 @@ export class MatroskaContainer extends Container {
     for (let at = 0; at < this.fileSize;) {
       const header = await reader.header(at, this.fileSize);
       if (!header || (at === 0 && header.id !== ID_EBML)) return null;
-      if (header.end !== null && header.end > this.fileSize) throw new Error("Matroska top-level element exceeds the file.");
+      if (header.end !== null && header.end > this.fileSize) throw new Statement("Matroska top-level element exceeds the file.");
       if (header.id === ID_SEGMENT) { segment = header; break; }
-      if (header.end === null || header.end <= at) throw new Error("Matroska top-level element has no bounded next position.");
+      if (header.end === null || header.end <= at) throw new Statement("Matroska top-level element has no bounded next position.");
       at = header.end;
     }
     if (!segment) {
@@ -947,7 +948,7 @@ export class MatroskaContainer extends Container {
   async readPacketIndex(interval, { isCurrent, readRange, holdsUntil, account } = {}) {
     if (this.#packets) return this.#packets;
     const layout = await this.#segmentLayout();
-    if (!layout) throw new Error("Matroska Segment is absent.");
+    if (!layout) throw new Statement("Matroska Segment is absent.");
     const tracks = await this.readTracks();
     const info = await this.readMediaInfo();
     const declared = new Map(tracks.filter(track => ["video", "audio", "subtitle"].includes(track.type))
@@ -1510,7 +1511,7 @@ export class MatroskaContainer extends Container {
     if (String(codecId).startsWith("D_WEBVTT/")) {
       // WebM blocks prefix the cue with its identifier and settings lines.
       const first = text.indexOf("\n"), second = text.indexOf("\n", first + 1);
-      if (first < 0 || second < 0) throw new Error("WebM subtitle cue prefixes are truncated.");
+      if (first < 0 || second < 0) throw new Statement("WebM subtitle cue prefixes are truncated.");
       return text.slice(second + 1);
     }
     if (!["S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA"].includes(codecId)) {

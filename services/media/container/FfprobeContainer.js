@@ -13,6 +13,7 @@ import { MatroskaContainer } from "./MatroskaContainer.js";
 import { Mp4Container } from "./Mp4Container.js";
 import { flvPacketRanges } from "./flv-packet-ranges.js";
 import { FPS_SOURCE } from "./picture-rate.js";
+import { Statement } from "../../../utils/own-words.js";
 
 const TEXT_CODECS = new Map([
   ["subrip", "S_TEXT/UTF8"], ["srt", "S_TEXT/UTF8"],
@@ -58,7 +59,10 @@ export class FfprobeContainer extends Container {
       const [start, end] = result.ranges[0];
       throw new BytesUnavailable(start, end, 0);
     }
-    if (result.kind !== "result") throw new Error(result.message ?? result.reason ?? "Packet probe was cancelled.");
+    if (result.kind !== "result") {
+      if (result.cause) throw result.cause;
+      throw result.message ? new Statement(result.message) : new Error(result.reason ?? "Packet probe was cancelled.");
+    }
     return result.value;
   }
 
@@ -83,7 +87,7 @@ export class FfprobeContainer extends Container {
       if (base.codecId === "alac" && privateSize) {
         const atom = Buffer.from(base.codecPrivateB64, "base64");
         if (atom.length < 36 || atom.readUInt32BE() !== atom.length || atom.toString("ascii", 4, 8) !== "alac") {
-          throw new Error("The ALAC probe did not supply a complete decoder atom.");
+          throw new Statement("The ALAC probe did not supply a complete decoder atom.");
         }
         base.codecPrivateB64 = atom.subarray(12).toString("base64");
       }
@@ -100,7 +104,7 @@ export class FfprobeContainer extends Container {
         track.prerollSeconds = track.codecId === "opus" ? 0.08 : 0;
         if (track.codecId === "opus") {
           const head = Buffer.from(track.codecPrivateB64, "base64");
-          if (head.length < 19 || head.toString("ascii", 0, 8) !== "OpusHead") throw new Error("Opus decoder configuration is absent.");
+          if (head.length < 19 || head.toString("ascii", 0, 8) !== "OpusHead") throw new Statement("Opus decoder configuration is absent.");
           track.codecDelaySeconds = head.readUInt16LE(10) / 48000;
           track.seekPrerollSeconds = 0.08;
         }
@@ -116,7 +120,7 @@ export class FfprobeContainer extends Container {
         trackStarts.push({ trackNumber: track.trackNumber, type: track.type, startSeconds, source: "probe-stream" });
       }
     }
-    if (!tracks.length) throw new Error("The packet probe found no declared media streams.");
+    if (!tracks.length) throw new Statement("The packet probe found no declared media streams.");
     const format = records.find(record => record.kind === "format");
     // `format.start_time` is the smallest start of any stream, which a sound
     // ahead of the picture makes earlier than the picture's first frame
@@ -156,13 +160,13 @@ export class FfprobeContainer extends Container {
       const track = this.#tracksByNumber.get(streamId);
       if (!track || !indexed(track)) return;
       const start = integer(record.pos, "packet address"), size = integer(record.size, "packet size");
-      if (!size || !Number.isSafeInteger(start + size) || start + size > this.fileSize) throw new Error("Packet bytes are outside the source file.");
+      if (!size || !Number.isSafeInteger(start + size) || start + size > this.fileSize) throw new Statement("Packet bytes are outside the source file.");
       const pts = number(record.pts_time), duration = number(record.duration_time);
       const dts = number(record.dts_time) ?? (track.type === "subtitle" ? pts : null);
       if (pts === null || dts === null || duration === null || duration < 0 ||
-          (duration === 0 && track.type !== "subtitle")) throw new Error("The demuxer cannot state complete packet timing.");
+          (duration === 0 && track.type !== "subtitle")) throw new Statement("The demuxer cannot state complete packet timing.");
       const expectedHash = /^SHA256:([a-fA-F0-9]{64})$/.exec(record.data_hash ?? "")?.[1]?.toLowerCase();
-      if (!expectedHash) throw new Error("The demuxer cannot verify packet byte addresses.");
+      if (!expectedHash) throw new Statement("The demuxer cannot verify packet byte addresses.");
       const packet = { pts, dts, duration, keyframe: record.flags?.includes("K") === true,
         ranges: [[start, start + size - 1]], expectedHash, streamId };
       const previous = this.#records.at(position++);
@@ -246,7 +250,7 @@ export class FfprobeContainer extends Container {
 function number(value) { return value !== undefined && value !== "N/A" && Number.isFinite(Number(value)) ? Number(value) : null; }
 function integer(value, field) {
   const result = number(value);
-  if (!Number.isSafeInteger(result) || result < 0) throw new Error(`The demuxer cannot state ${field}.`);
+  if (!Number.isSafeInteger(result) || result < 0) throw new Statement(`The demuxer cannot state ${field}.`);
   return result;
 }
 function ratio(value) {

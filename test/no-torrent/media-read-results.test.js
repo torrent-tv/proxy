@@ -222,7 +222,7 @@ test("an unreadable format and failed parsing carry terminal reasons", async () 
   reader.containerFor = async () => ({ readTracks: async () => { throw new Error("Invalid track header."); } });
   const result = await reader.inspect(params);
   assert.equal(result.kind, "terminal");
-  assert.equal(result.message, "Invalid track header.");
+  assert.equal(result.reason, "media-read-failed");
 });
 
 test("a read says how long it waited behind an earlier read of the same file", async () => {

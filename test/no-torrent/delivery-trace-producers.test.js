@@ -38,6 +38,7 @@ import { fullReport, reportOf } from "./helpers/viewer-reports.js";
 import { settle } from "./helpers/wait.js";
 import { adoptSeek, SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
 import { createWire, openPage } from "./support/viewer-page.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const BOUND = 5000;
 const SOURCE = "private-source-fixture";
@@ -1000,7 +1001,8 @@ test("a thrown actual segment read ends unsuccessfully without measured bytes", 
   const request = "thrown-actual-read";
   const reply = await run.get(run.picture, fmp4Format.segmentFileName(1), request);
   assert.equal(reply.statusCode, 500);
-  assert.match(reply.body, /fixture read failed/);
+  assertProblem(JSON.parse(reply.body), 500, { detail: "Could not serve segment-00001.mp4." });
+  assert.doesNotMatch(reply.body, /fixture read failed/);
   const read = delivery(run.rows, "FileRead", "read-file").find(row => row.request === request && row.phase !== "begin");
   assert.deepEqual([read?.outcome, read?.sizeBytes], ["failed", undefined]);
   assert.ok(!delivery(run.rows, "P12.v", "fragment-ready").some(row => row.request === request && row.outcome === "success"));
@@ -1307,8 +1309,8 @@ test("no-capacity refusal precedes allocation claim and does not change the rout
   const replies = await Promise.all([on, off].map(run => run.post("unclaimed")));
   for (const [run, reply] of [[on, replies[0]], [off, replies[1]]]) {
     assert.equal(reply.statusCode, 409);
-    assert.deepEqual(reply.json(), { error: "This proxy cannot take this video now: fixture-no-room.",
-      outcome: "no-capacity", reason: "fixture-no-room", figures: null });
+    assertProblem(reply.json(), 409, { name: "no-capacity", detail: "This proxy cannot take this video now: fixture-no-room.",
+      reason: "fixture-no-room", figures: null });
     assert.deepEqual(run.placements, []);
     assert.deepEqual(run.planned, plannedBefore, "refused allocation did not add a plan beyond the adopted seek");
   }
@@ -1689,7 +1691,7 @@ test("an actual HTTP retryable refusal measures the held local interval and not 
   run.app.get("/retry-fixture", async (_request, reply) => {
     entered.resolve();
     await finish.promise;
-    return reply.code(503).header("retry-after", "2").send("try again");
+    return reply.code(503).header("retry-after", "2").type("application/problem+json").send("try again");
   });
   const pending = run.app.inject({ url: `/retry-fixture?consumer=${VIEWER}`, headers: headerOf("local-503") });
   await Promise.race([entered.promise, pending.then(reply => assert.fail(reply.body))]);

@@ -6,6 +6,8 @@ import { admitInput } from "./AdmittedInput.js";
 import { admitClaim, releaseHold } from "./memory-ledger.js";
 import { admitOriginalInput, copySplitOf, originalInputBytes } from "./OriginalInput.js";
 import { OriginalInputStore } from "./OriginalInputStore.js";
+import { failureDetail } from "./output/index.js";
+import { escapeLogLine } from "../../utils/log-line.js";
 
 /**
  * How many recent readings a learned figure here is taken from: long enough
@@ -236,6 +238,30 @@ export class EncodeInputs {
     for (const request of this.#requests.values()) {
       if (!request.pending && request.result?.kind === "needs-memory") this.#prepare(request);
     }
+  }
+
+  /**
+   * A probe of this file that had ended unexpectedly has another answer: the inputs that met that end are prepared
+   * anew, and one being prepared is prepared again if it met it.
+   *
+   * @param {string} sourceKey
+   * @param {number} fileIndex
+   */
+  probeAnswered(sourceKey, fileIndex) {
+    for (const request of this.#requests.values()) {
+      const { file, spec } = request.output;
+      if (file?.sourceKey !== sourceKey || (spec?.video?.fileIndex !== fileIndex && spec?.audio?.fileIndex !== fileIndex)) continue;
+      if (request.pending) request.probeAnswered = true;
+      else if (request.result?.isUnexpected) this.#prepareAnew(request);
+    }
+  }
+
+  /** The request of this start made again, in place of one that had ended. */
+  #prepareAnew({ output, from, to, key, serves }) {
+    const request = { output, from, to, key, serves, traceStartedAt: performance.now() };
+    this.#observe(request, "begin", { request: key });
+    this.#requests.set(key, request);
+    this.#prepare(request);
   }
 
   /**
@@ -640,6 +666,7 @@ export class EncodeInputs {
     request.memoryRevision = this.#memoryRevision;
     request.arrivedMeanwhile = null;
     request.unnamedArrival = false;
+    request.probeAnswered = false;
     // Where the time from the request to its input goes, across every attempt:
     // field 2026-10-10, a picture's request took 38 s before its copy began and
     // nothing said on what (torrent-tv/meta#166).
@@ -718,7 +745,8 @@ export class EncodeInputs {
     })().catch(error => {
       if (this.#requests.get(request.key) === request) {
         request.work?.request.end("failed");
-        request.result = { kind: "terminal", reason: "input-preparation-failed", message: error.message };
+        request.result = { kind: "terminal", reason: "input-preparation-failed",
+          message: failureDetail("Could not prepare the input", error) };
         this.#observe(request, "end", { request: request.key, startedAt: request.traceStartedAt,
           endedAt: performance.now(), outcome: "error", reason: "input-preparation-failed", attempts: request.timing.attempts });
         this.#failed(request.output, error);
@@ -726,6 +754,10 @@ export class EncodeInputs {
     }).finally(() => {
       request.pending = false;
       if (request.result?.kind !== "needs-memory") this.#wanted.delete(request.key);
+      if (request.probeAnswered && request.result?.isUnexpected && this.#requests.get(request.key) === request) {
+        this.#prepareAnew(request);
+        return;
+      }
       const changed = request.result?.kind === "needs-memory"
         ? request.memoryRevision !== this.#memoryRevision : this.#arrivedFor(request);
       if (this.#requests.get(request.key) === request && changed &&
@@ -1026,7 +1058,7 @@ export class EncodeInputs {
       void copied.then(whole => {
         if (whole && result.copiedBytes + result.sharedBytes > 0) {
           try { this.#stretchCopied(output, from, end, result); }
-          catch (error) { this.#logger?.warn(`encode input #${from}..#${end} of ${addressOf(output)}: what was told of its copy failed: ${error?.message ?? error}`); }
+          catch (error) { this.#logger?.warn(`encode input #${from}..#${end} of ${addressOf(output)}: what was told of its copy failed: ${escapeLogLine(error?.message ?? error)}`); }
         }
         this.#logger?.info(`encode input #${from}..#${end} of ${addressOf(output)}: ` + (whole
           ? `stretch copied, ${result.bytes} bytes in ${result.copyMs}ms of copying since it was admitted, ` +

@@ -21,6 +21,8 @@
  * the same speed as anything else; producing them costs one allocation.
  */
 
+import { replyProblem } from "../../../services/server/http-responses.js";
+
 /**
  * The most this route will send for one ask.
  *
@@ -40,7 +42,7 @@ export const MAX_LINK_PROBE_BYTES = 2 * 1024 * 1024;
 export async function handleApiLinkProbeGet(req, reply) {
   const asked = Number(/** @type {{ bytes?: string }} */ (req.query)?.bytes);
   if (!Number.isFinite(asked) || asked <= 0) {
-    return reply.code(400).send({ error: "bytes (>0) is required." });
+    return replyProblem(reply, 400, { detail: "bytes (>0) is required." });
   }
   const bytes = Math.min(Math.floor(asked), MAX_LINK_PROBE_BYTES);
   return reply

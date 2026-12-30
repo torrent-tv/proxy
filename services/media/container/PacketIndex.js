@@ -6,6 +6,7 @@ import { PacketRecordsChain } from "./PacketRecordsChain.js";
 import { SampleRuns } from "./SampleRuns.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { isMp3Codec, mp3PacketFacts } from "./mp3-packet-dependencies.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** Keyframe times built before the thread is given back: 64 KiB of them, the largest block of the record tables. */
 const KEYFRAMES_A_SLICE = 65536 / 8;
@@ -116,7 +117,7 @@ export class PacketIndex {
           first--;
           required -= (await mp3PacketFacts(records.at(first), readRange)).capacity;
         }
-        if (required > 0) throw new Error("MP3 bit reservoir refers to bytes before the indexed source.");
+        if (required > 0) throw new Statement("MP3 bit reservoir refers to bytes before the indexed source.");
         records.setDecodeFromIndex(position, first);
       }
     }

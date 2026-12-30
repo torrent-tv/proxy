@@ -19,6 +19,7 @@ import { setImmediate } from "node:timers/promises";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { logger } from "../../utils/logger.js";
+import { isStated } from "../../utils/own-words.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { fakeEncodeInputs } from "./helpers/admitted-input.js";
@@ -40,7 +41,7 @@ const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) aw
  *
  * @param {object} t
  * @param {{ piece: number, sourceEndSeconds?: number }} closing
- * @returns {Promise<string[]>}
+ * @returns {Promise<{ said: string[], refusal: Error }>} Its warnings, and the error the run is given.
  */
 async function closePiece(t, { piece, sourceEndSeconds }) {
   const warnings = [];
@@ -64,19 +65,28 @@ async function closePiece(t, { piece, sourceEndSeconds }) {
   await turns();
   // Where the muxer counts this run's cuts from, as the field's run read it from its first piece.
   run.cutShiftSeconds = -1024 / 48000;
-  assert.throws(() => run.onClosed(`making-${piece}.mp4`, null, null), /incomplete media/);
-  return warnings.filter(line => line.startsWith("encode: not publishing piece "));
+  let refusal = null;
+  assert.throws(() => run.onClosed(`making-${piece}.mp4`, null, null), error => { refusal = error; return /incomplete media/.test(error.message); });
+  return { refusal, said: warnings.filter(line => line.startsWith("encode: not publishing piece ")) };
 }
 
 test("the warning of a last piece refused against a stated end of 3164.243 s ends with that end", { timeout: 10_000 }, async t => {
-  const said = await closePiece(t, { piece: 1, sourceEndSeconds: 3164.243 });
+  const { said } = await closePiece(t, { piece: 1, sourceEndSeconds: 3164.243 });
   assert.equal(said.length, 1, said.join("\n"));
   assert.ok(said[0].includes("segment-end-outside-interval-soun"), said[0]);
   assert.ok(said[0].endsWith(' sourceEnds={"soun":3164.243}'), said[0]);
 });
 
 test("the warning of a refused piece that is not the last ends with no ends", { timeout: 10_000 }, async t => {
-  const said = await closePiece(t, { piece: 0 });
+  const { said } = await closePiece(t, { piece: 0 });
   assert.equal(said.length, 1, said.join("\n"));
   assert.ok(said[0].endsWith(" sourceEnds={}"), said[0]);
+});
+
+// A run whose publication failed by a statement gives its words to the viewer (`words-of-the-proxy.test.js`).
+test("the refusal of a piece is the proxy's own statement, so its words reach the viewer", { timeout: 10_000 }, async t => {
+  const { refusal } = await closePiece(t, { piece: 0 });
+  assert.equal(refusal.message, "Closed piece #0 has incomplete media.");
+  assert.equal(refusal.code, "ERR_INCOMPLETE_MEDIA", "the input is not retried for it");
+  assert.equal(isStated(refusal), true);
 });

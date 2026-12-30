@@ -23,6 +23,7 @@ import { matroskaIdOf } from "./support/codec-lookup.js";
 import { settle, until } from "./helpers/wait.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { RANGE_COST } from "./helpers/joined-ranges.js";
+import { checkedReply } from "./helpers/problem-answers.js";
 
 // A file of 400 bytes whose byte n is n % 251; a header of ten bytes at 0 and
 // a stretch of film of 300 bytes at 100.
@@ -92,13 +93,13 @@ test("a stretch that cannot be copied fails the read waiting for it, and the rou
   const input = await admitting;
   const req = { raw: { socket: { remoteAddress: "127.0.0.1" } }, method: "GET",
     params: { token: "1", fileIndex: "0" }, headers: { range: "bytes=250-" } };
-  const reply = { status: 200, headers: {}, code(status) { this.status = status; return this; },
-    header(name, value) { this.headers[name] = value; return this; }, send(body) { this.body = body; return this; } };
+  const reply = checkedReply({ status: 200, headers: {}, code(status) { this.status = status; return this; },
+    header(name, value) { this.headers[name] = value; return this; }, send(body) { this.body = body; return this; } });
   const answering = handleEncodeInputGet(req, reply, { inputOf: () => input, refused: () => assert.fail("not a byte outside the input") });
   await reader.next();
   const answered = await answering;
   assert.equal(answered.status, 503);
-  assert.match(answered.body.error, /could not be copied/);
+  assert.match(answered.body.detail, /could not be copied/);
   assert.equal(input.copyFailed(), true);
   assert.equal(await input.whole, false);
   input.release();
@@ -180,6 +181,20 @@ test("a stretch copied whole is told about while its bytes are held, so a soundt
   assert.deepEqual(told, [{ copiedFor: output, from: 3, to: 3, bytes: [...FILE.subarray(200, 204)] }],
     "told once, with the stretch readable");
   ready.release();
+});
+
+test("a failure of whoever is told of a copied stretch is one line of the log", async () => {
+  const lines = [];
+  const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources }),
+    readRanges: async (_source, list) => list.map(([start, end]) => FILE.subarray(start, end + 1)),
+    reviseBudget: async () => inputs.allow(1000), changed: () => {}, failed: error => { throw error; },
+    stretchCopied: () => { throw new Error("told\nforged"); }, logger: recordingLogger(line => { lines.push(line); }) });
+  inputs.take(output, 3, 3);
+  await settle(8);
+  inputs.take(output, 3, 3)?.release();
+  const said = lines.filter(line => line.includes("told"));
+  assert.equal(said.length, 1, lines.join("\n"));
+  assert.match(said[0], /what was told of its copy failed: told\\u000aforged$/);
 });
 
 test("a stretch released before it is copied is not told about", async () => {

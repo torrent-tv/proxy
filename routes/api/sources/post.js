@@ -1,5 +1,5 @@
-import { replyNoCapacity } from "../../../services/server/http-responses.js";
-import { logger } from "../../../utils/logger.js";
+import { replyNoCapacity, replyProblem, statusOf } from "../../../services/server/http-responses.js";
+import { escapeLogLine, logger } from "../../../utils/logger.js";
 import { beginOpeningRegistration } from "../../../utils/wait-trace.js";
 
 /**
@@ -32,7 +32,7 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
   const sourceType = typeof payload.sourceType === "string" ? payload.sourceType : "";
   const source = typeof payload.source === "string" ? payload.source : "";
   if (!sourceType || !source) {
-    return reply.code(400).send({ error: "sourceType and source are required." });
+    return replyProblem(reply, 400, { detail: "sourceType and source are required." });
   }
 
   const consumerId = typeof payload.consumerId === "string" ? payload.consumerId.trim() : "";
@@ -45,8 +45,9 @@ export async function handleApiSourcesPost(req, reply, { sourceRegistry, viewers
     finishOpening?.("failed");
     // The `[body]` line has said why.
     if (error?.code === "NO_MEMORY") return replyNoCapacity(reply, { reason: "memory" });
-    logger.warn(`source refused: ${error instanceof Error ? error.message : String(error)}`);
-    throw error;
+    logger.warn(`source refused: ${escapeLogLine(error instanceof Error ? error.message : String(error))}`);
+    // Answered here: the line above is the one line of a refused source.
+    return replyProblem(reply, statusOf(error), { detail: "The source was refused." });
   }
   if (viewer && viewers.get(consumerId) === viewer) viewers.sourceRegistered(consumerId, sourceKey);
   // Deliver the original viewer even after replacement: the observation

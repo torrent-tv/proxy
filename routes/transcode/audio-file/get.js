@@ -14,6 +14,7 @@
 
 import { deliveryForRequest } from "../../../utils/delivery-observation.js";
 import { consumerOf, serveSessionFile } from "../../../services/server/transcode-session-files.js";
+import { replyProblem } from "../../../services/server/http-responses.js";
 
 /**
  * @param {import("fastify").FastifyRequest} req
@@ -48,10 +49,10 @@ export async function handleTranscodeAudioFileGet(req, reply, { renditions, serv
     // ready, whose request is held: a 500 for a rendition playlist would end
     // the stream over something the next attempt may well get past.
     reply.header("Retry-After", "1");
-    return reply.code(503).send({ error: `Could not prepare the audio rendition: ${resolved.error}` });
+    return replyProblem(reply, 503, { detail: resolved.error });
   }
   if (!resolved.sessionId) {
-    return reply.code(404).send({ error: "No such audio rendition for this transcode session." });
+    return replyProblem(reply, 404, { detail: "No such audio rendition for this transcode session." });
   }
 
   return serveSessionFile(req, reply, {

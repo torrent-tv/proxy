@@ -26,6 +26,7 @@ import fastifyCors from "@fastify/cors";
 import { handleStreamGet } from "../../routes/stream/get.js";
 import { handleMediaGet } from "../../routes/media/get.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
+import { PROBLEM_JSON, assertProblem } from "./helpers/problem-answers.js";
 
 const LENGTH = 1000;
 const BYTES = Buffer.from(Array.from({ length: LENGTH }, (_, index) => index % 251));
@@ -177,8 +178,9 @@ function assertAnswer(response, { status, contentRange, contentLength, body }) {
 function assertUnsatisfiable(response) {
   assert.equal(response.statusCode, 416, `status (body: ${response.payload.slice(0, 200)})`);
   assert.equal(response.headers["content-range"], `bytes */${LENGTH}`, "content-range");
-  assert.match(response.headers["content-type"] ?? "", /^application\/json/, "a JSON body");
-  assert.equal(typeof response.json().error, "string", "a JSON body saying why");
+  assertProblem(response.json(), 416);
+  assert.equal(typeof response.json().detail, "string", "a problem saying why");
+  assert.match(response.headers["content-type"], PROBLEM_JSON);
   assertHookHeaders(response);
 }
 

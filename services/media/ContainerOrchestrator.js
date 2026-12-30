@@ -22,8 +22,9 @@ import { OSHASH_EDGE_BYTES, hasOshash, oshash } from "./oshash.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 import { OutsideReadableEdges } from "./container/work-tags.js";
 import { ChapterUnsupported } from "./container/chapters.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { openingRead } from "../../utils/opening-owner.js";
+import { isStated } from "../../utils/own-words.js";
 import { observeDispatchedRead, openingReadOf, openingStrictRead } from "./opening-read-scope.js";
 
 /**
@@ -578,9 +579,11 @@ export class ContainerOrchestrator {
         logger.info(`media request=${requestId} needs bytes=${error.start}-${error.end}`);
         return result;
       }
-      const result = { kind: "terminal", reason: "media-read-failed", message: error?.message ?? String(error), requestId };
-      logger.warn(`media request=${requestId} terminal=${result.reason}: ${result.message}`);
-      return result;
+      const message = error?.message ?? String(error);
+      logger.warn(`media request=${escapeLogLine(requestId)} terminal=media-read-failed: ${escapeLogLine(message)}`);
+      // Only what a reader says of the file goes with the result; of any other error the code alone does.
+      return { kind: "terminal", reason: "media-read-failed", requestId,
+        ...(isStated(error) ? { message } : { isUnexpected: true }) };
     } finally {
       this.#activeReads--;
       this.#activityEpoch++;
@@ -644,7 +647,7 @@ export class ContainerOrchestrator {
         if (this.pending.get(key) !== p) operation?.finish("superseded", "stale-result", "discard");
         else operation?.finish(isUnavailable(e) ? "pending" : "failed", isUnavailable(e) ? "source-ranges-missing" : "invalid-result");
         if (!isUnavailable(e)) {
-          logger.warn(`container: failed for "${label}": ${e?.message ?? e}`);
+          logger.warn(`container: failed for "${escapeLogLine(label)}": ${escapeLogLine(e?.message ?? e)}`);
         }
         throw e;
       })

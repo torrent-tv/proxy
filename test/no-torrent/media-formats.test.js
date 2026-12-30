@@ -23,6 +23,7 @@ import { AUDIO_SIDECAR_EXTENSIONS, VIDEO_FILE_EXTENSIONS } from "../../services/
 import { logger } from "../../utils/logger.js";
 import { buildMatroska, clusterData, pictureBlock, trackEntry } from "./helpers/matroska-file.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const URL_OF_FILE = "http://127.0.0.1:9/media?sourceKey=source&fileIndex=0";
 
@@ -179,12 +180,19 @@ for (const format of ["NULL", "Srt", "a-b", "srt\u001b[31m", "srt\" x", "фор�
 
 for (const [what, stderr] of [
   ["damaged data", `${URL_OF_FILE}: Invalid data found when processing input`],
-  ["a film without its declarations", `[mov,mp4,m4a,3gp,3g2,mj2 @ 0x55d0c8a4e480] moov atom not found\n${URL_OF_FILE}: Invalid data found when processing input`],
+  ["a film without its declarations", `[mov,mp4,m4a,3gp,3g2,mj2 @ 0x55d0c8a4e480] moov atom not found\n${URL_OF_FILE}: Invalid data found when processing input`]
+]) {
+  test(`an ffprobe error about ${what} is said in the proxy's own words`, async () => {
+    assert.equal(await messageOf(`${stderr}\n`), "ffprobe could not read the file.");
+  });
+}
+
+for (const [what, stderr] of [
   ["a codec that is not in a list", "[h264 @ 0x55d0c8a4e480] Codec (h264) not on whitelist 'aac'"],
   ["an invalid argument", `${URL_OF_FILE}: Invalid argument`]
 ]) {
-  test(`an ffprobe error about ${what} keeps its message`, async () => {
-    assert.equal(await messageOf(`${stderr}\n`), `ffprobe refused the input (1): ${stderr}`);
+  test(`an ffprobe error about ${what} is not said to be of the file, and is for the log`, async () => {
+    assert.equal(await messageOf(`${stderr}\n`), `ffprobe did not read the file (1): ${stderr}`);
   });
 }
 
@@ -206,11 +214,11 @@ async function planOfRefusedFile() {
   return reply;
 }
 
-test("the playback plan of a file of another format answers media-read-failed with the format, not to be retried", async (t) => {
+test("the playback plan of a file of another format names the format, and is not to be retried", async (t) => {
   t.mock.method(logger, "warn", () => {});
   const { status, body } = await planOfRefusedFile();
-  assert.deepEqual({ status, ...body },
-    { status: 500, error: `Failed to prepare playback plan: ${NAMED("srt")}`, code: "media-read-failed", canRetry: false });
+  assert.equal(status, 500);
+  assertProblem(body, 500, { detail: `Failed to prepare playback plan: ${NAMED("srt")}`, canRetry: false });
 });
 
 test("the log line of a file of another format names the format and neither an address nor the list", async (t) => {

@@ -14,7 +14,7 @@
  */
 
 import { deliveryForRequest } from "../../../utils/delivery-observation.js";
-import { replyAssignmentLost, replyOutputUnavailable } from "../../../services/server/http-responses.js";
+import { replyAssignmentLost, replyOutputUnavailable, replyProblem } from "../../../services/server/http-responses.js";
 import {
   consumerOf,
   requestIdOf,
@@ -93,10 +93,10 @@ async function serveResolved(req, reply, { renditions, serving, viewerRequests, 
     // request is held: a 500 for a level playlist is fatal to hls.js,
     // which would end the stream over something the next attempt may well get past.
     reply.header("Retry-After", "1");
-    return reply.code(503).send({ error: `Could not prepare the quality variant: ${resolved.error}` });
+    return replyProblem(reply, 503, { detail: resolved.error });
   }
   if (!resolved.sessionId) {
-    return reply.code(404).send({ error: "No such quality variant for this transcode session." });
+    return replyProblem(reply, 404, { detail: "No such quality variant for this transcode session." });
   }
 
   return serveSessionFile(req, reply, {

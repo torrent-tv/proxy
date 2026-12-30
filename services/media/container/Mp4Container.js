@@ -42,6 +42,7 @@ import { mpegAudioFrame } from "./mpeg-audio-frame.js";
 import { readMp4Fragments } from "./mp4-fragments.js";
 import { workFromMoov } from "./mp4-work-tags.js";
 import { COVER_TYPES, MAX_COVER_BYTES, emptyWorkTags, imageTypeOf } from "./work-tags.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** A box header is eight bytes, or sixteen when the size field says 1 (§4.2). */
 const HEADER_BYTES = 8;
@@ -140,14 +141,14 @@ function readAudioSampleEntry(buf, entry) {
   let codecDelaySeconds = 0;
   let seekPrerollSeconds = 0;
   const childrenStart = base + 28 + (version === 1 ? 16 : version === 2 ? 36 : 0);
-  if (version > 2 || childrenStart > entry.end) throw new Error("QuickTime audio sample description is incomplete or unsupported.");
+  if (version > 2 || childrenStart > entry.end) throw new Statement("QuickTime audio sample description is incomplete or unsupported.");
   if (version === 2) {
     sampleRate = buf.readDoubleBE(base + 32);
     channels = buf.readUInt32BE(base + 40);
     bitDepth = buf.readUInt32BE(base + 48);
     if (entry.type === "lpcm") {
       const flags = buf.readUInt32BE(base + 52);
-      if ((flags & 32) || !(flags & 8)) throw new Error("QuickTime LPCM needs packed interleaved samples.");
+      if ((flags & 32) || !(flags & 8)) throw new Statement("QuickTime LPCM needs packed interleaved samples.");
       codecId = `pcm_${flags & 1 ? "f" : flags & 4 ? "s" : "u"}${bitDepth}${bitDepth === 8 ? "" : flags & 2 ? "be" : "le"}`;
     }
   } else {
@@ -159,9 +160,9 @@ function readAudioSampleEntry(buf, entry) {
     const endian = childOf(buf, childrenStart, entry.end, "enda") ??
       (wave && childOf(buf, wave.dataOffset, wave.end, "enda"));
     if (endian && /^pcm_[sf]\d+(?:be|le)$/.test(codecId)) {
-      if (endian.end - endian.dataOffset !== 2) throw new Error("QuickTime PCM byte-order declaration is invalid.");
+      if (endian.end - endian.dataOffset !== 2) throw new Statement("QuickTime PCM byte-order declaration is invalid.");
       const little = buf.readUInt16BE(endian.dataOffset);
-      if (little > 1) throw new Error("QuickTime PCM byte order is unsupported.");
+      if (little > 1) throw new Statement("QuickTime PCM byte order is unsupported.");
       codecId = codecId.replace(/(?:be|le)$/, little ? "le" : "be");
     }
   }
@@ -181,16 +182,16 @@ function readAudioSampleEntry(buf, entry) {
   }
   if (entry.type === "alac") {
     const config = childOf(buf, childrenStart, entry.end, "alac");
-    if (!config || config.end - config.dataOffset < 28) throw new Error("ALAC decoder configuration is absent or truncated.");
+    if (!config || config.end - config.dataOffset < 28) throw new Statement("ALAC decoder configuration is absent or truncated.");
     decoderConfig = buf.subarray(config.dataOffset + 4, config.end);
   }
   if (entry.type === "Opus") {
     const config = childOf(buf, childrenStart, entry.end, "dOps");
-    if (!config || config.end - config.dataOffset < 11) throw new Error("MP4 Opus decoder declaration is absent or truncated.");
+    if (!config || config.end - config.dataOffset < 11) throw new Statement("MP4 Opus decoder declaration is absent or truncated.");
     const data = buf.subarray(config.dataOffset, config.end);
     const family = data[10];
     if (data[0] !== 0 || !data[1] || (!family && data[1] > 2) || (family && data.length < 13 + data[1])) {
-      throw new Error("MP4 Opus channel mapping is invalid.");
+      throw new Statement("MP4 Opus channel mapping is invalid.");
     }
     const head = Buffer.alloc(19);
     head.write("OpusHead");
@@ -237,7 +238,7 @@ function decoderSpecificInfoOf(buf, start, end) {
       size = (size * 128) + (byte & 0x7f);
       if ((byte & 0x80) === 0) { complete = true; break; }
     }
-    if (!complete || cursor + size > limit) throw new Error("MP4 audio descriptor exceeds its declared parent.");
+    if (!complete || cursor + size > limit) throw new Statement("MP4 audio descriptor exceeds its declared parent.");
     return { tag, dataOffset: cursor, end: cursor + size };
   };
   const es = descriptorAt(start);
@@ -246,17 +247,17 @@ function decoderSpecificInfoOf(buf, start, end) {
   let cursor = es.dataOffset + 3;
   if (flags & 0x80) cursor += 2;
   if (flags & 0x40) {
-    if (cursor >= es.end) throw new Error("MP4 audio descriptor URL length is absent.");
+    if (cursor >= es.end) throw new Statement("MP4 audio descriptor URL length is absent.");
     cursor += 1 + buf[cursor];
   }
   if (flags & 0x20) cursor += 2;
-  if (cursor > es.end) throw new Error("MP4 audio descriptor flags exceed its declared size.");
+  if (cursor > es.end) throw new Statement("MP4 audio descriptor flags exceed its declared size.");
   while (cursor < es.end) {
     const descriptor = descriptorAt(cursor, es.end);
     if (!descriptor) return null;
     if (descriptor.tag === 0x04) {
       // objectTypeIndication, streamType, bufferSizeDB, maxBitrate, avgBitrate.
-      if (descriptor.dataOffset + 13 > descriptor.end) throw new Error("MP4 audio decoder descriptor is truncated.");
+      if (descriptor.dataOffset + 13 > descriptor.end) throw new Statement("MP4 audio decoder descriptor is truncated.");
       const objectType = buf[descriptor.dataOffset];
       let inner = descriptor.dataOffset + 13;
       while (inner < descriptor.end) {
@@ -495,7 +496,7 @@ export class Mp4Container extends Container {
         firstTrackIds: [...pendingAudio, ...(unrated ? [unrated] : [])].map(track => track.trackNumber) });
       for (const track of pendingAudio) {
         if (track.codecId !== "mpeg_audio") continue;
-        throw new Error("MP4 MPEG audio has no addressed sample declaring its codec.");
+        throw new Statement("MP4 MPEG audio has no addressed sample declaring its codec.");
       }
       if (unrated) Object.assign(unrated, firstFragmentRate(this.fragmentState.frames?.get(unrated.trackNumber)));
     } else if (unrated) {
@@ -612,7 +613,7 @@ export class Mp4Container extends Container {
   async readPacketIndex() {
     if (this.packetIndex) return this.packetIndex;
     const held = await this.#moovBuffer();
-    if (!held) throw new Error(this.moovRefused ? "MP4 metadata exceeds the configured read limit." : "MP4 has no sample tables.");
+    if (!held) throw new Statement(this.moovRefused ? "MP4 metadata exceeds the configured read limit." : "MP4 has no sample tables.");
     this.#noteNegativeOffsets(held.moov, held.header);
     const tracks = await this.readTracks();
     const fragmented = childOf(held.moov, held.header, held.moov.length, "mvex");
@@ -998,11 +999,11 @@ export class Mp4Container extends Container {
               const chunks = childOf(moov, stbl.dataOffset, stbl.end, "stco") ?? childOf(moov, stbl.dataOffset, stbl.end, "co64");
               const sizes = childOf(moov, stbl.dataOffset, stbl.end, "stsz");
               if (!chunks || !sizes || !moov.readUInt32BE(chunks.dataOffset + 4) || !moov.readUInt32BE(sizes.dataOffset + 8)) {
-                throw new Error("MP4 MPEG audio has no addressed first sample.");
+                throw new Statement("MP4 MPEG audio has no addressed first sample.");
               }
               const offset = chunks.type === "co64" ? Number(moov.readBigUInt64BE(chunks.dataOffset + 8)) : moov.readUInt32BE(chunks.dataOffset + 8);
               const size = moov.readUInt32BE(sizes.dataOffset + 4) || moov.readUInt32BE(sizes.dataOffset + 12);
-              if (!Number.isSafeInteger(offset) || size < 4 || offset + size > this.fileSize) throw new Error("MP4 MPEG audio sample address is invalid.");
+              if (!Number.isSafeInteger(offset) || size < 4 || offset + size > this.fileSize) throw new Statement("MP4 MPEG audio sample address is invalid.");
               const facts = mpegAudioFrame(await this.readRange(offset, offset + 3));
               codecId = facts.codecId;
               sampleEntry.channels = facts.channels;
@@ -1170,7 +1171,7 @@ function firstFragmentRate(frames) {
 
 function mediaTimescale(bytes, mdhd) {
   const scaleAt = mdhd.dataOffset + (bytes[mdhd.dataOffset] === 1 ? 20 : 12);
-  if (scaleAt + 4 > mdhd.end) throw new Error("MP4 video timescale is truncated.");
+  if (scaleAt + 4 > mdhd.end) throw new Statement("MP4 video timescale is truncated.");
   return bytes.readUInt32BE(scaleAt);
 }
 
@@ -1193,17 +1194,17 @@ function videoSampleRate(bytes, mdhd, stbl) {
   const scale = mediaTimescale(bytes, mdhd);
   const stts = childOf(bytes, stbl.dataOffset, stbl.end, "stts");
   if (!stts) return null;
-  if (stts.dataOffset + 8 > stts.end) throw new Error("MP4 video timing table is truncated.");
+  if (stts.dataOffset + 8 > stts.end) throw new Statement("MP4 video timing table is truncated.");
   const count = bytes.readUInt32BE(stts.dataOffset + 4);
   if (stts.dataOffset + 8 + count * 8 !== stts.end) {
-    throw new Error(`MP4 video timing count differs from its table size: ${count} entries stated, ${(stts.end - stts.dataOffset - 8) / 8} held.`);
+    throw new Statement(`MP4 video timing count differs from its table size: ${count} entries stated, ${(stts.end - stts.dataOffset - 8) / 8} held.`);
   }
   let samples = 0, ticks = 0;
   for (let at = stts.dataOffset + 8; at < stts.end; at += 8) {
     const n = bytes.readUInt32BE(at), duration = bytes.readUInt32BE(at + 4);
     samples += n;
     ticks += n * duration;
-    if (!Number.isSafeInteger(samples) || !Number.isSafeInteger(ticks)) throw new Error("MP4 video timing exceeds its integer range.");
+    if (!Number.isSafeInteger(samples) || !Number.isSafeInteger(ticks)) throw new Statement("MP4 video timing exceeds its integer range.");
   }
   return scale > 0 && samples > 0 && ticks > 0 ? samples * scale / ticks : null;
 }
@@ -1215,7 +1216,7 @@ function videoSampleRate(bytes, mdhd, stbl) {
 function trackDefaults(moov, header) {
   const mvex = childOf(moov, header, moov.length, "mvex");
   return new Map(mvex ? childrenOf(moov, mvex.dataOffset, mvex.end, "trex").map(trex => {
-    if (trex.dataOffset + 24 !== trex.end) throw new Error("MP4 fragment defaults are incomplete.");
+    if (trex.dataOffset + 24 !== trex.end) throw new Statement("MP4 fragment defaults are incomplete.");
     const at = trex.dataOffset;
     return [moov.readUInt32BE(at + 4), { description: moov.readUInt32BE(at + 8),
       duration: moov.readUInt32BE(at + 12), size: moov.readUInt32BE(at + 16), flags: moov.readUInt32BE(at + 20) }];
@@ -1235,29 +1236,29 @@ function fragmentTracks({ moov, header }, tracks) {
   return childrenOf(moov, header, moov.length, "trak").map(trak => {
     const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
-    if (!tkhd || !mdia) throw new Error("MP4 fragment track declaration is absent.");
+    if (!tkhd || !mdia) throw new Statement("MP4 fragment track declaration is absent.");
     const id = moov.readUInt32BE(tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12));
     const track = declared.get(id);
     const mdhd = childOf(moov, mdia.dataOffset, mdia.end, "mdhd");
     const scale = mdhd && moov.readUInt32BE(mdhd.dataOffset + (moov[mdhd.dataOffset] === 1 ? 20 : 12));
-    if (!track || !scale || !defaults.has(id)) throw new Error("MP4 fragment track settings are incomplete.");
+    if (!track || !scale || !defaults.has(id)) throw new Statement("MP4 fragment track settings are incomplete.");
     let shift = 0;
     const edts = childOf(moov, trak.dataOffset, trak.end, "edts");
     const elst = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
     if (elst) {
       const wide = moov[elst.dataOffset] === 1, count = moov.readUInt32BE(elst.dataOffset + 4);
       const width = wide ? 20 : 12;
-      if (moov[elst.dataOffset] > 1 || elst.dataOffset + 8 + count * width !== elst.end) throw new Error("MP4 fragment edits are incomplete.");
+      if (moov[elst.dataOffset] > 1 || elst.dataOffset + 8 + count * width !== elst.end) throw new Statement("MP4 fragment edits are incomplete.");
       let mediaEdit = false;
       for (let entry = 0, at = elst.dataOffset + 8; entry < count; entry++, at += width) {
         const duration = wide ? Number(moov.readBigUInt64BE(at)) : moov.readUInt32BE(at);
         const time = wide ? Number(moov.readBigInt64BE(at + 8)) : moov.readInt32BE(at + 4);
         const rate = at + (wide ? 16 : 8);
         if (!Number.isSafeInteger(duration) || !Number.isSafeInteger(time) ||
-            moov.readInt16BE(rate) !== 1 || moov.readInt16BE(rate + 2) !== 0 || mediaEdit) throw new Error("MP4 fragment edits require a different presentation mapping.");
+            moov.readInt16BE(rate) !== 1 || moov.readInt16BE(rate + 2) !== 0 || mediaEdit) throw new Statement("MP4 fragment edits require a different presentation mapping.");
         if (time === -1 && movieScale) shift += duration / movieScale;
         else if (time >= 0) { shift -= time / scale; mediaEdit = true; }
-        else throw new Error("MP4 fragment edit has no valid presentation time.");
+        else throw new Statement("MP4 fragment edit has no valid presentation time.");
       }
     }
     return { id, track, scale, shift, ...defaults.get(id) };
@@ -1331,26 +1332,26 @@ function classicTrackClock(moov, trak, scale, movieScale, { allowMissingClock = 
   const edits = edts && childOf(moov, edts.dataOffset, edts.end, "elst");
   if (edits) {
     const version = moov[edits.dataOffset], wide = version === 1;
-    if (version > 1) throw new Error("MP4 edit list version is invalid.");
-    if (edits.dataOffset + 8 > edits.end) throw new Error("MP4 edit list is truncated.");
+    if (version > 1) throw new Statement("MP4 edit list version is invalid.");
+    if (edits.dataOffset + 8 > edits.end) throw new Statement("MP4 edit list is truncated.");
     const entries = moov.readUInt32BE(edits.dataOffset + 4);
     const width = wide ? 20 : 12;
-    if (edits.dataOffset + 8 + entries * width > edits.end) throw new Error("MP4 edit list is truncated.");
+    if (edits.dataOffset + 8 + entries * width > edits.end) throw new Statement("MP4 edit list is truncated.");
     let emptySeconds = 0, mediaEdit = false;
     for (let entry = 0; entry < entries; entry++) {
       const at = edits.dataOffset + 8 + entry * width;
       const duration = wide ? Number(moov.readBigUInt64BE(at)) : moov.readUInt32BE(at);
       const mediaTime = wide ? Number(moov.readBigInt64BE(at + 8)) : moov.readInt32BE(at + 4);
       const rateAt = at + (wide ? 16 : 8);
-      if (moov.readInt16BE(rateAt) !== 1 || moov.readInt16BE(rateAt + 2) !== 0) throw new Error("MP4 non-unit edit rate requires a presentation mapping.");
+      if (moov.readInt16BE(rateAt) !== 1 || moov.readInt16BE(rateAt + 2) !== 0) throw new Statement("MP4 non-unit edit rate requires a presentation mapping.");
       if (mediaTime === -1 && !mediaEdit) {
         if (movieScale > 0) emptySeconds += duration / movieScale;
-        else if (!allowMissingClock) throw new Error("MP4 empty edit requires a movie timescale.");
+        else if (!allowMissingClock) throw new Statement("MP4 empty edit requires a movie timescale.");
       } else if (mediaTime >= 0 && !mediaEdit) {
         shift = emptySeconds;
         mediaShift = mediaTime;
         mediaEdit = true;
-      } else throw new Error("MP4 repeated edits require a presentation mapping.");
+      } else throw new Statement("MP4 repeated edits require a presentation mapping.");
     }
   }
   return { scale, mediaShift, shift };
@@ -1365,21 +1366,21 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
   for (const trak of childrenOf(moov, header, moov.length, "trak")) {
     const tkhd = childOf(moov, trak.dataOffset, trak.end, "tkhd");
     const mdia = childOf(moov, trak.dataOffset, trak.end, "mdia");
-    if (!tkhd || !mdia) throw new Error("MP4 track address is absent.");
+    if (!tkhd || !mdia) throw new Statement("MP4 track address is absent.");
     const id = moov.readUInt32BE(tkhd.dataOffset + (moov[tkhd.dataOffset] === 1 ? 20 : 12));
     const track = declared.get(id);
     if (!track || (!["video", "audio"].includes(track.type) &&
       !(track.type === "subtitle" && track.isTextBased()))) continue;
     const mdhd = childOf(moov, mdia.dataOffset, mdia.end, "mdhd");
     const scale = mdhd && moov.readUInt32BE(mdhd.dataOffset + (moov[mdhd.dataOffset] === 1 ? 20 : 12));
-    if (!(scale > 0)) throw new Error("MP4 media timescale is invalid.");
+    if (!(scale > 0)) throw new Statement("MP4 media timescale is invalid.");
     const minf = childOf(moov, mdia.dataOffset, mdia.end, "minf");
     const stbl = minf && childOf(moov, minf.dataOffset, minf.end, "stbl");
-    if (!stbl) throw new Error("MP4 track sample table is absent.");
+    if (!stbl) throw new Statement("MP4 track sample table is absent.");
     const table = name => childOf(moov, stbl.dataOffset, stbl.end, name);
     const stsz = table("stsz"), stts = table("stts"), stsc = table("stsc"), stsd = table("stsd");
     const chunks = table("stco") ?? table("co64");
-    if (!stsz || !stts || !stsc || !stsd || !chunks) throw new Error("MP4 track sample tables are incomplete.");
+    if (!stsz || !stts || !stsc || !stsd || !chunks) throw new Statement("MP4 track sample tables are incomplete.");
     const samples = readSampleTable(moov, { stsz, stts, ctts: table("ctts"), stsc, chunks, stss: table("stss") },
       track.type === "subtitle" ? undefined : fileSize);
     const clock = classicTrackClock(moov, trak, scale, movieScale);
@@ -1402,7 +1403,7 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
       for (const run of samples.runs()) {
         if (run.size === 0) continue;
         const end = run.address + run.count * run.size;
-        if (end > fileSize) throw new Error(`MP4 sample address exceeds the file: byte ${end} of ${fileSize}.`);
+        if (end > fileSize) throw new Statement(`MP4 sample address exceeds the file: byte ${end} of ${fileSize}.`);
         records.pushRun(run);
       }
     } catch (error) {

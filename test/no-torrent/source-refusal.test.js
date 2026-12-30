@@ -13,6 +13,7 @@ import { createSourceRegistry } from "../../store/source-registry.js";
 import { logger } from "../../utils/logger.js";
 import { roomFor } from "./helpers/body-room.js";
 import { hashes, torrentFile } from "./helpers/torrent-file.js";
+import { answersProblems, assertUnexpected } from "./helpers/problem-answers.js";
 
 const AGREES = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2) });
 const DISAGREES = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(3) });
@@ -20,39 +21,42 @@ const SAID = "states 100 bytes in pieces of 64, which is 2 pieces, and holds 3 p
 const UNREADABLE = Buffer.from("not a torrent").toString("base64");
 
 /** The route over a registry of its own: `post` sends a source, `lines` is what is logged. */
-function door(t) {
+async function door(t) {
   const lines = [];
   for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(line); });
   const registry = createSourceRegistry(200, { bodyRoom: roomFor() });
   const app = Fastify();
   t.after(() => app.close());
+  await answersProblems(app);
   app.post("/api/sources", (req, reply) => handleApiSourcesPost(req, reply, { sourceRegistry: registry }));
   const post = (source, sourceType = "torrent") =>
     app.inject({ method: "POST", url: "/api/sources", payload: { sourceType, source } });
   return { post, registry, lines };
 }
 
-test("a torrent that disagrees with its hashes is answered as one that cannot be read, with both numbers",
+test("a torrent that disagrees with its hashes is answered as one that cannot be read",
   async (t) => {
-    const { post } = door(t);
+    const { post } = await door(t);
     const unreadable = await post(UNREADABLE);
     const refused = await post(DISAGREES.source);
     assert.equal(refused.statusCode, unreadable.statusCode);
-    assert.deepEqual({ ...refused.json(), message: "" }, { ...unreadable.json(), message: "" });
-    assert.ok(refused.json().message.includes(SAID), refused.json().message);
+    assertUnexpected(refused);
+    assert.deepEqual(refused.json(), unreadable.json());
   });
 
 test("a refused torrent is not registered", async (t) => {
-  const { post, registry } = door(t);
+  const { post, registry } = await door(t);
   await post(DISAGREES.source);
   assert.equal(registry.get(`torrent:${DISAGREES.infoHash}`), null);
 });
 
-test("the log holds one line for a refused torrent, with the message of the answer", async (t) => {
-  const { post, lines } = door(t);
-  const { message } = (await post(DISAGREES.source)).json();
-  assert.deepEqual(lines, [`source refused: ${message}`]);
+test("the log holds one line for a refused torrent, with both numbers, which are not in the answer", async (t) => {
+  const { post, lines } = await door(t);
+  const answer = await post(DISAGREES.source);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].startsWith("source refused: "), lines[0]);
   assert.ok(lines[0].includes(SAID), lines[0]);
+  assert.equal(answer.payload.includes(SAID), false, answer.payload);
 });
 
 for (const [name, sourceType, source] of [
@@ -60,15 +64,16 @@ for (const [name, sourceType, source] of [
   ["a magnet without an infohash", "magnet", "magnet:?dn=Film"]
 ]) {
   test(`the log says why ${name} is refused`, async (t) => {
-    const { post, lines } = door(t);
+    const { post, lines } = await door(t);
     const answer = await post(source, sourceType);
-    assert.equal(answer.statusCode, 500);
-    assert.deepEqual(lines, [`source refused: ${answer.json().message}`]);
+    assertUnexpected(answer);
+    assert.deepEqual([lines.length, lines[0].startsWith("source refused: ")], [1, true]);
+    assert.equal(answer.payload.includes(lines[0].slice("source refused: ".length)), false, answer.payload);
   });
 }
 
 test("a torrent that agrees with its hashes is registered, and no refusal is logged", async (t) => {
-  const { post, registry, lines } = door(t);
+  const { post, registry, lines } = await door(t);
   const answer = await post(AGREES.source);
   assert.equal(answer.statusCode, 200);
   assert.equal(answer.json().sourceKey, `torrent:${AGREES.infoHash}`);
@@ -88,18 +93,18 @@ for (const [name, source, key, message, options] of [
   ["half of a surrogate pair in a used parameter", `magnet:?xt=urn:btih:${HASH}&dn=\ud800`, HASH,
     `${UNREAD}: URI malformed`, {}]
 ]) {
-  test(`a magnet with ${name} is answered that no infohash could be read, and is not registered`, { ...options },
+  test(`a magnet with ${name} is refused, the log says that no infohash could be read, and it is not registered`, { ...options },
     async (t) => {
-      const { post, registry } = door(t);
+      const { post, registry, lines } = await door(t);
       const answer = await post(source, "magnet");
-      assert.equal(answer.statusCode, 500);
-      assert.equal(answer.json().message, message);
+      assertUnexpected(answer);
+      assert.deepEqual(lines, [`source refused: ${message}`]);
       assert.equal(registry.get(`torrent:${key}`), null);
     });
 }
 
 test("a magnet is registered as it was written", async (t) => {
-  const { post, registry } = door(t);
+  const { post, registry } = await door(t);
   const source = `magnet:?xt=urn:btih:${HASH}&xl=100&dn=Film`;
   const answer = await post(source, "magnet");
   assert.equal(answer.statusCode, 200);

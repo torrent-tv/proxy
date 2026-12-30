@@ -24,3 +24,19 @@ export const OUTPUT_UNAVAILABLE = "OUTPUT_UNAVAILABLE";
  * plays. Its `details` say why, with the figures.
  */
 export const OUTPUT_NO_CAPACITY = "OUTPUT_NO_CAPACITY";
+
+/** The codes of the failures the proxy states itself: their messages are written for whoever asked. */
+const OWN_REFUSAL_CODES = new Set([OUTPUT_UNAVAILABLE, OUTPUT_NO_CAPACITY, "TRANSCODE_DISABLED", "MEDIA_BYTES_UNAVAILABLE"]);
+
+/**
+ * What an answer says of something that could not be made (OpenSpec `http-errors`). The error's message follows the
+ * sentence only when the error is the proxy's own refusal: one of the codes above, or a result that is not to be
+ * repeated. The message of any other error is for the log alone.
+ *
+ * @param {string} sentence - What could not be made, without the full stop.
+ * @param {unknown} error
+ * @returns {string}
+ */
+export function failureDetail(sentence, error) {
+  return error?.canRetry === false || OWN_REFUSAL_CODES.has(error?.code) ? `${sentence}: ${error.message}` : `${sentence}.`;
+}

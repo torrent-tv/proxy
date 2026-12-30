@@ -23,6 +23,7 @@ import { videoEntry } from "./helpers/matroska-tracks.js";
 import { movieFragment } from "./helpers/mp4-fragments.js";
 import { movieFile } from "./helpers/mp4-movie.js";
 import { fastifyReply } from "./support/fastify-reply.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 /** The largest number of microseconds up to which every whole one is exact in a double. */
 const LARGEST_MICROSECONDS = 2 ** 53;
@@ -205,10 +206,11 @@ async function planAnswerOf(file) {
   return reply;
 }
 
-test("the playback plan of a file whose length cannot be counted answers media-read-failed, not to be retried", async () => {
+test("the playback plan of a file whose length cannot be counted says so, and is not to be retried", async () => {
   const reply = await planAnswerOf(mp4(NEXT_MICROSECONDS));
-  assert.deepEqual({ status: reply.status, code: reply.body.code, canRetry: reply.body.canRetry },
-    { status: 500, code: "media-read-failed", canRetry: false });
+  assert.equal(reply.status, 500);
+  assertProblem(reply.body, 500, { canRetry: false });
+  assert.match(reply.body.detail, /^Failed to prepare playback plan: the file states a length /);
 });
 
 test("the playback plan of a film of 2^53 microseconds states that length", async () => {

@@ -22,6 +22,8 @@
  */
 
 import { waitForRequestedFile } from "../../../services/server/transcode-session-files.js";
+import { replyProblem, statusOf } from "../../../services/server/http-responses.js";
+import { escapeLogLine, logger } from "../../../utils/logger.js";
 
 /**
  * @param {import("fastify").FastifyRequest} req
@@ -39,7 +41,7 @@ export async function handleTranscodeAudioWarmGet(req, reply, { renditions, serv
     !Number.isFinite(positionSeconds) ||
     positionSeconds < 0
   ) {
-    return reply.code(400).send({ error: "A track index and a non-negative position are required." });
+    return replyProblem(reply, 400, { detail: "A track index and a non-negative position are required." });
   }
 
   // Whose track change this is. Another viewer of the same picture may be
@@ -47,7 +49,7 @@ export async function handleTranscodeAudioWarmGet(req, reply, { renditions, serv
   // everybody moving to it.
   const consumerId = typeof req.query?.consumer === "string" ? req.query.consumer : "";
   if (!consumerId) {
-    return reply.code(400).send({ error: "A consumer is required." });
+    return replyProblem(reply, 400, { detail: "A consumer is required." });
   }
 
   const statedNeed = req.query?.transcode;
@@ -64,10 +66,11 @@ export async function handleTranscodeAudioWarmGet(req, reply, { renditions, serv
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return reply.code(500).send({ canRetry: false, error: `Could not prepare the audio track: ${message}` });
+    logger.warn(`audio warm-up: ${escapeLogLine(baseSessionId)} track ${trackIndex} failed: ${escapeLogLine(message)}`);
+    return replyProblem(reply, statusOf(error), { detail: "Could not prepare the audio track.", canRetry: false });
   }
   if (!prepared) {
-    return reply.code(404).send({ error: "No such audio track for this transcode session." });
+    return replyProblem(reply, 404, { detail: "No such audio track for this transcode session." });
   }
 
   const result = await waitForRequestedFile(
@@ -86,7 +89,7 @@ export async function handleTranscodeAudioWarmGet(req, reply, { renditions, serv
     return reply.code(204).send();
   }
   if (result.kind === "failed") {
-    return reply.code(500).send({ error: result.message, canRetry: false });
+    return replyProblem(reply, 500, { detail: result.message, canRetry: false });
   }
-  return reply.code(404).send({ error: "The requested output is no longer wanted.", canRetry: false });
+  return replyProblem(reply, 404, { detail: "The requested output is no longer wanted.", canRetry: false });
 }

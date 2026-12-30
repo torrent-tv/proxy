@@ -39,6 +39,8 @@
 
 import { performance } from "node:perf_hooks";
 
+import { isStated } from "../../utils/own-words.js";
+
 import { ENCODE_RUN_EVENT, ENCODE_RUN_STATE, INITIAL_RUN_STATE, nextState } from "./encode-run-state.js";
 import { classifyEncodeExit, ENCODE_EXIT } from "./encode-exit.js";
 import { workDeltaBetween } from "./encoder-readings.js";
@@ -47,6 +49,9 @@ import { RunProgress } from "./RunProgress.js";
 
 /** Microseconds in a second, as ffmpeg's `out_time_ms` counts them. */
 const MICROSECONDS_PER_SECOND = 1_000_000;
+
+/** What an answer says of an encoder that did not start or ended with an error. What it printed is for the log. */
+export const ENCODER_FAILED = "ffmpeg failed for this transcode session.";
 
 
 /**
@@ -57,7 +62,9 @@ const MICROSECONDS_PER_SECOND = 1_000_000;
  * @property {string} address
  * @property {string} ending - One of {@link ENCODE_EXIT}.
  * @property {string | null} publicationCode - The closed-piece refusal category, separate from the process exit.
- * @property {string} because - Why, in words, including who asked when we did.
+ * @property {string} because - Why, in words, including who asked when we did. It may quote the process.
+ * @property {string | null} statement - What the proxy itself says of this ending, which an answer may repeat; null where
+ *   the words of the ending come from elsewhere.
  * @property {number | null} code
  * @property {string | null} signal
  * @property {number} from
@@ -137,6 +144,7 @@ export class EncodeRun {
   #closedAt = new Map();
   #publicationError = null;
   #publicationCode = null;
+  #publicationStatement = null;
   #inputTruncated = false;
   #stderrReadTail = "";
   #processExited = false;
@@ -842,6 +850,7 @@ export class EncodeRun {
         }
         this.#publicationError = error instanceof Error ? error.message : String(error);
         this.#publicationCode = error?.code ?? null;
+        this.#publicationStatement = isStated(error) ? this.#publicationError : null;
         this.lastError = this.#publicationError;
         // A refused closed piece must release this run's claim now, rather
         // than keep its viewer waiting until the rest of the film is encoded.
@@ -1105,7 +1114,7 @@ export class EncodeRun {
   }
 
   *#unstarted(message) {
-    this.#finish(ENCODE_EXIT.FAILED, `the process could not be started: ${message}`, null, null);
+    this.#finish(ENCODE_EXIT.FAILED, `the process could not be started: ${message}`, null, null, null);
   }
 
   /**
@@ -1114,7 +1123,7 @@ export class EncodeRun {
    */
   *#exited(code, signal) {
     if (this.#publicationError) {
-      this.#finish(ENCODE_EXIT.PUBLICATION_FAILED, this.#publicationError, code, signal);
+      this.#finish(ENCODE_EXIT.PUBLICATION_FAILED, this.#publicationError, code, signal, this.#publicationStatement);
       return;
     }
     if (this.#stopping) {
@@ -1144,8 +1153,10 @@ export class EncodeRun {
     if (outcome === ENCODE_EXIT.COMPLETE) {
       if (this.#pendingClosed !== null && !this.#inputTruncated) {
         if (!(yield* this.#publishClosed(this.#pendingClosed))) {
+          const unpublished = "its final file could not be published";
           this.#finish(this.#publicationError ? ENCODE_EXIT.PUBLICATION_FAILED : ENCODE_EXIT.SHORT,
-            this.#publicationError ?? "its final file could not be published", code, signal);
+            this.#publicationError ?? unpublished, code, signal,
+            this.#publicationError ? this.#publicationStatement : unpublished);
           return;
         }
         this.#pendingClosed = null;
@@ -1166,10 +1177,10 @@ export class EncodeRun {
       return;
     }
     if (outcome === ENCODE_EXIT.INPUT_LOST) {
-      this.#finish(ENCODE_EXIT.INPUT_LOST, `its input went away: ${this.lastError}`, code, signal);
+      this.#finish(ENCODE_EXIT.INPUT_LOST, `its input went away: ${this.lastError}`, code, signal, "its input went away");
       return;
     }
-    this.#finish(ENCODE_EXIT.FAILED, `it exited with code ${code ?? "?"}: ${this.lastError}`, code, signal);
+    this.#finish(ENCODE_EXIT.FAILED, `it exited with code ${code ?? "?"}: ${this.lastError}`, code, signal, null);
   }
 
   /**
@@ -1177,8 +1188,9 @@ export class EncodeRun {
    * @param {string} because
    * @param {number | null} code
    * @param {string | null} signal
+   * @param {string | null} [statement] - `RunEnded.statement`; `because` where those are the proxy's own words.
    */
-  #finish(ending, because, code, signal) {
+  #finish(ending, because, code, signal, statement = because) {
     if (this.#ended) {
       return;
     }
@@ -1206,6 +1218,7 @@ export class EncodeRun {
       ending,
       publicationCode: this.#publicationCode,
       because,
+      statement,
       code: code ?? null,
       signal: signal ?? null,
       from: this.from,

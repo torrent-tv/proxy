@@ -18,6 +18,9 @@
 // run and names the line that would have tried.
 const { registerHooks } = require("node:module");
 
+// The other rule every check runs under: an error is answered as a problem.
+require("./refuse-plain-errors.cjs");
+
 const REFUSAL = "a check in test/no-torrent/ tried to start a real torrent";
 
 // The static member is on the replacement class only, so a check can tell it from the library

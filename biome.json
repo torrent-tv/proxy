@@ -92,9 +92,11 @@
                 "patterns": [
                   {
                     "group": [
-                      "../**"
+                      "../**",
+                      "!../../utils/log-line.js",
+                      "!../../../utils/own-words.js"
                     ],
-                    "message": "This layer states facts and imports nothing above itself. Anything it needs from outside — a logger, a clock, a way to read bytes — is passed in."
+                    "message": "This layer states facts and imports nothing above itself. Anything it needs from outside — a logger, a clock, a way to read bytes — is passed in. The exceptions have no imports of their own: `utils/log-line.js`, a text as one line of the log, and `utils/own-words.js`, the mark of the proxy's own words."
                   }
                 ]
               }
@@ -150,7 +152,9 @@
                       "!../../utils/byte-ranges.js",
                       "!../../utils/copy-remaining.js",
                       "!../../utils/take-turns.js",
-                      "!../../utils/logged-value.js"
+                      "!../../utils/logged-value.js",
+                      "!../../utils/log-line.js",
+                      "!../../utils/own-words.js"
                     ],
                     "message": "THE ENCODING COMPONENT imports nothing outside itself: its outputs, cut tables, playlists, container formats and quality budget are directories of it. Anything else it needs — a logger, a viewer's position, a way to read bytes — is passed in."
                   }
@@ -292,9 +296,10 @@
                       "../**",
                       "!../container/**",
                       "!../tracks/**",
-                      "!../../../utils/byte-ranges.js"
+                      "!../../../utils/byte-ranges.js",
+                      "!../../../utils/own-words.js"
                     ],
-                    "message": "THE MEDIA DOMAIN. A container answers for itself and hands out tracks/; a track is one stream inside one. They know nothing of torrents, encoders, viewers or this proxy's own logger: the four functions a container is built with are its whole outside world, and one pure file, `utils/byte-ranges.js` (the union of inclusive byte ranges, no imports of its own, which would otherwise be a fifth function every container is built with). Written as an exception to `../**` rather than as a list of forbidden layers — a list only catches what somebody remembered to write in it, and the list that stood here let `../../utils/logger.js` straight through."
+                    "message": "THE MEDIA DOMAIN. A container answers for itself and hands out tracks/; a track is one stream inside one. They know nothing of torrents, encoders, viewers or this proxy's own logger: the four functions a container is built with are its whole outside world, and one pure file, `utils/byte-ranges.js` (the union of inclusive byte ranges, no imports of its own, which would otherwise be a fifth function every container is built with), and `utils/own-words.js`, the mark of the words a container states of a file, also without imports. Written as an exception to `../**` rather than as a list of forbidden layers — a list only catches what somebody remembered to write in it, and the list that stood here let `../../utils/logger.js` straight through."
                   }
                 ]
               }
@@ -427,10 +432,11 @@
                       "../**",
                       "!../encode/output/index.js",
                       "!../storage/keep.js",
+                      "!../../contract/problem.js",
                       "!../../utils/**",
                       "!../../../utils/**"
                     ],
-                    "message": "THE SERVER COMPONENT coordinates one request at a time through the narrow interfaces `wire-outputs.js` hands it. It imports no component's implementation: only the name of an output and of its playlist (`encode/output/index.js`) and the keeping period (`storage/keep.js`), which are definitions shared by both sides of an interface."
+                    "message": "THE SERVER COMPONENT coordinates one request at a time through the narrow interfaces `wire-outputs.js` hands it. It imports no component's implementation: only the name of an output and of its playlist (`encode/output/index.js`) and the keeping period (`storage/keep.js`), which are definitions shared by both sides of an interface, and `contract/problem.js`, the form of an error answer."
                   }
                 ]
               }
@@ -457,9 +463,10 @@
                       "!../../../utils/**",
                       "!../identity/proxy-key.js",
                       "!../../contract/envelope.js",
-                      "!../../contract/bounds.js"
+                      "!../../contract/bounds.js",
+                      "!../../contract/problem.js"
                     ],
-                    "message": "THE TRANSPORT COMPONENT delivers bytes to a peer and takes requests from it. It imports nothing of another component, except `contract/envelope.js`, the form of the messages it carries, `contract/bounds.js`, the bounds of its stores, and `proofText` from `services/identity/proxy-key.js`, the shared owner of the identity proof text, which lies outside the seven components: what it reports about the machine, and which files of evidence to keep, are handed in by `bin/cli.js`."
+                    "message": "THE TRANSPORT COMPONENT delivers bytes to a peer and takes requests from it. It imports nothing of another component, except `contract/envelope.js`, the form of the messages it carries, `contract/bounds.js`, the bounds of its stores, `contract/problem.js`, the form of an error answer, and `proofText` from `services/identity/proxy-key.js`, the shared owner of the identity proof text, which lies outside the seven components: what it reports about the machine, and which files of evidence to keep, are handed in by `bin/cli.js`."
                   }
                 ]
               }

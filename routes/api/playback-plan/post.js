@@ -1,4 +1,6 @@
 import { openingRead } from "../../../utils/opening-owner.js";
+import { replyProblem, statusOf } from "../../../services/server/http-responses.js";
+import { escapeLogLine, logger } from "../../../utils/logger.js";
 
 /**
  * Determine the best playback mode (direct stream or HLS transcode) for a
@@ -36,7 +38,7 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
   const userAgent = typeof payload.userAgent === "string" ? payload.userAgent : "";
 
   if (!sourceKey || !Number.isSafeInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and valid fileIndex are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and valid fileIndex are required." });
   }
   const opening = openingForRequest?.(req);
   const startedAt = performance.now();
@@ -74,13 +76,23 @@ export async function handleApiPlaybackPlanPost(req, reply, { playbackPlanner, s
       endedAt, durationMs: endedAt - startedAt, outcome: cancellation.signal.aborted ? "cancelled" : "error" });
     if (cancellation.signal.aborted) return;
     if (error instanceof Error && error.code === "SOURCE_NOT_FOUND") {
-      return reply.code(404).send({ error: error.message });
+      return replyProblem(reply, 404, { detail: error.message });
     }
     if (error instanceof Error && error.code === "FILE_NOT_FOUND") {
-      return reply.code(404).send({ error: error.message });
+      return replyProblem(reply, 404, { detail: error.message });
     }
     const message = error instanceof Error ? error.message : String(error);
-    return reply.code(500).send({ error: `Failed to prepare playback plan: ${message}`, code: error?.code, canRetry: error?.canRetry !== false });
+    // An error that is not to be repeated is a result the proxy states itself, and its words are the answer's; any
+    // other was not expected, and its message is for the log alone.
+    const canRetry = error?.canRetry !== false;
+    // A reading that failed has written its own line, with the words (`media request=… terminal=media-read-failed`).
+    if (error?.code !== "media-read-failed") {
+      logger.warn(`playback-plan: ${escapeLogLine(sourceKey)}:${fileIndex} failed: ${escapeLogLine(message)}`);
+    }
+    return replyProblem(reply, statusOf(error), {
+      detail: canRetry ? "Failed to prepare playback plan." : `Failed to prepare playback plan: ${message}`,
+      canRetry
+    });
   } finally {
     req.raw?.removeListener?.("aborted", aborted);
     reply.raw?.removeListener?.("close", closed);

@@ -45,7 +45,7 @@ import { loadProxyKey } from "../services/identity/proxy-key.js";
 import { PROXY_ROOT } from "../services/encode/LocalObservations.js";
 import { classifyNat } from "../services/transport/nat-classifier.js";
 import { DEFAULT_SEGMENT_FORMAT_ID, SEGMENT_FORMAT_IDS } from "../services/encode/segment-formats/index.js";
-import { logToFile, logger } from "../utils/logger.js";
+import { escapeLogLine, logToFile, logger } from "../utils/logger.js";
 
 const require = createRequire(import.meta.url);
 const { version: PROXY_VERSION } = require("../package.json");
@@ -701,7 +701,7 @@ async function startProxy() {
         started?.outputParts?.viewers?.present?.(consumerId);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`could not name viewer ${consumerId}: ${message}`);
+        logger.warn(`could not name viewer ${escapeLogLine(consumerId)}: ${escapeLogLine(message)}`);
       }
     },
     onViewerGone: (consumerId, because) => {
@@ -709,7 +709,7 @@ async function startProxy() {
       void started?.outputParts?.lifecycle?.viewerHasGone?.(consumerId, because)
         ?.catch?.((error) => {
           const message = error instanceof Error ? error.message : String(error);
-          logger.warn(`could not let go of viewer ${consumerId}: ${message}`);
+          logger.warn(`could not let go of viewer ${escapeLogLine(consumerId)}: ${escapeLogLine(message)}`);
         });
     },
     // A viewer's page found the server not listing this proxy: the tunnel

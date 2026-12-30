@@ -1,3 +1,5 @@
+import { replyProblem } from "../../../../services/server/http-responses.js";
+
 /**
  * The OpenSubtitles hash of one file of a registered source.
  *
@@ -21,11 +23,11 @@ export async function handleApiSourceFingerprintGet(req, reply, { sourceRegistry
   const sourceKey = typeof req.params?.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   const fileIndex = Number(req.params?.fileIndex);
   if (!sourceKey || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and a file index are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and a file index are required." });
   }
-  if (!sourceRegistry.get(sourceKey)) return reply.code(404).send({ error: "Source key was not found." });
+  if (!sourceRegistry.get(sourceKey)) return replyProblem(reply, 404, { detail: "Source key was not found." });
   const result = await inspectFingerprint({ sourceKey, fileIndex, requestId: req.id });
   if (result.kind === "result" && result.value) return reply.send({ hash: result.value.hash, size: result.value.size });
-  if (result.kind === "terminal") return reply.code(404).send({ error: `This file has no hash (${result.reason ?? "unavailable"}).` });
+  if (result.kind === "terminal") return replyProblem(reply, 404, { detail: `This file has no hash (${result.reason ?? "unavailable"}).` });
   return reply.code(202).send({ status: "pending" });
 }

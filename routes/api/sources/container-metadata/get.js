@@ -1,3 +1,5 @@
+import { replyProblem } from "../../../../services/server/http-responses.js";
+
 /**
  * What one file of a registered source states about the work it carries.
  *
@@ -22,11 +24,11 @@ export async function handleApiSourceContainerMetadataGet(req, reply, { sourceRe
   const sourceKey = typeof req.params?.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   const fileIndex = Number(req.params?.fileIndex);
   if (!sourceKey || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and a file index are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and a file index are required." });
   }
-  if (!sourceRegistry.get(sourceKey)) return reply.code(404).send({ error: "Source key was not found." });
+  if (!sourceRegistry.get(sourceKey)) return replyProblem(reply, 404, { detail: "Source key was not found." });
   const result = await inspectWorkTags({ sourceKey, fileIndex, requestId: req.id });
   if (result.kind === "result" && result.value) return reply.send(result.value);
-  if (result.kind === "terminal") return reply.code(404).send({ error: `This file states nothing about the work (${result.reason ?? "unavailable"}).` });
+  if (result.kind === "terminal") return replyProblem(reply, 404, { detail: `This file states nothing about the work (${result.reason ?? "unavailable"}).` });
   return reply.code(202).send({ status: "pending" });
 }

@@ -36,7 +36,7 @@ const ADDRESS_WITHOUT_OUTPUT = "torrent:gone:fmt=fmp4:grid=kf@0:video-only:v=0/c
  *
  * @param {object} t - The test context.
  * @param {object} options - Passed to the manager (`encodeInputs`).
- * @returns {{ manager: object, session: object, refusals: () => string[] }}
+ * @returns {{ manager: object, session: object, linesWith: (text: string) => string[], refusals: () => string[] }}
  */
 function waitingViewer(t, options) {
   const { manager, cleanup } = managerWithOwnStore(options);
@@ -58,7 +58,8 @@ function waitingViewer(t, options) {
   // measured it places none.
   manager.encodeOrchestrator.startingSpeedFor = () => 2;
   manager.viewers.of(session, "viewer-one").position = { segment: 0, seconds: 0, at: Date.now() };
-  return { manager, session, refusals: () => lines.filter((line) => line.includes("no encoder could be made")) };
+  const linesWith = (text) => lines.filter((line) => line.includes(text));
+  return { manager, session, linesWith, refusals: () => linesWith("no encoder could be made") };
 }
 
 test("a start whose input is still being prepared says so", { timeout: 10_000 }, (t) => {
@@ -102,6 +103,20 @@ test("a start at a position that has failed to start repeatedly says how many ti
   for (const line of said) {
     assert.ok(line.endsWith(` of ${KEY}: its input failed here 3 time(s)`), line);
   }
+});
+
+test("a start that fails says why in one line of the log", { timeout: 10_000 }, (t) => {
+  const { manager, refusals, linesWith } = waitingViewer(t, {
+    encodeInputs: { ...preparing, take() { throw new Error("spawn /path\nforged"); } }
+  });
+
+  manager.encodeRuns.planEncodersNow();
+
+  assert.ok(refusals().length > 0, "the refused start is said");
+  for (const line of refusals()) assert.ok(line.endsWith(` of ${KEY}: it could not be started: spawn /path\\u000aforged`), line);
+  const failed = linesWith("could not start a run");
+  assert.ok(failed.length > 0, "the failure is said");
+  for (const line of failed) assert.ok(line.endsWith(` of ${KEY}: spawn /path\\u000aforged`), line);
 });
 
 test("a start for an output no session serves says no session serves it", { timeout: 10_000 }, (t) => {

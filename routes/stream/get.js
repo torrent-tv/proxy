@@ -10,7 +10,8 @@ import { open } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { parseRange } from "../../utils/parse-range.js";
 import { rangeHeaders, replyHead, replyUnsatisfiable, writeRawHead } from "../../services/server/byte-range-reply.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
+import { replyProblem, statusOf } from "../../services/server/http-responses.js";
 
 /**
  * The same fragments, with every wait for the next one marked: `mark(true)`
@@ -236,9 +237,7 @@ export async function handleStreamGet(req, reply, { sourceRegistry, torrentPool,
   const { sourceType, source, sourceKey } = getSourceParams(req.query, sourceRegistry);
 
   if (!sourceType || !source || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply
-      .code(400)
-      .send({ error: "sourceKey or sourceType+source with fileIndex are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey or sourceType+source with fileIndex are required." });
   }
 
   // A FILE DOWNLOADED WHOLE IS A FILE, and reading it needs no torrent: no
@@ -287,12 +286,13 @@ export async function handleStreamGet(req, reply, { sourceRegistry, torrentPool,
   } catch (error) {
     if (error?.name === "AbortError") return;
     const message = error instanceof Error ? error.message : String(error);
-    return reply.code(500).send({ error: `Failed to load torrent source: ${message}` });
+    logger.warn(`stream: torrent not loaded for file ${fileIndex}: ${escapeLogLine(message)}`);
+    return replyProblem(reply, statusOf(error), { detail: "Failed to load torrent source." });
   }
 
   const file = torrent.files[fileIndex];
   if (!file) {
-    return reply.code(404).send({ error: "File index was not found in torrent." });
+    return replyProblem(reply, 404, { detail: "File index was not found in torrent." });
   }
 
   // HEAD asks what a GET would return, not for the bytes. Fastify serves HEAD
@@ -472,6 +472,5 @@ export async function handleStreamGet(req, reply, { sourceRegistry, torrentPool,
     return;
   }
 
-  return reply.code(500).send({ error: "The map-governed source reader is unavailable.",
-    code: "SOURCE_READER_UNAVAILABLE", canRetry: false });
+  return replyProblem(reply, 500, { detail: "The map-governed source reader is unavailable.", canRetry: false });
 }

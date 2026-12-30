@@ -4,6 +4,7 @@ import { CadencedPictureOrder } from "./CadencedPictureOrder.js";
 import { Bits, EmulationPrevention, rbsp } from "./bitstream.js";
 import { ElementaryAddresses } from "./ElementaryAddresses.js";
 import { FPS_SOURCE } from "./picture-rate.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** Incremental AVC access units, retaining addresses rather than frame payloads. */
 export class H264ElementaryIndex {
@@ -41,7 +42,7 @@ export class H264ElementaryIndex {
         this.#nal = { start, payloadStart: this.#position + 1, bytes: [], type: null, sei: null, seiZeroes: 0 };
       } else if (this.#nal) {
         if (this.#nal.type === null) {
-          if (byte & 128 || !(byte & 31)) throw new Error("AVC NAL header is invalid.");
+          if (byte & 128 || !(byte & 31)) throw new Statement("AVC NAL header is invalid.");
           this.#nal.type = byte & 31;
           if (this.#nal.type === 6) this.#nal.sei = new SeiTiming();
         } else if (this.#nal.sei) {
@@ -57,8 +58,8 @@ export class H264ElementaryIndex {
         // Retain only the slice prefix needed for macroblock and picture order.
         const limit = [7, 8].includes(this.#nal.type) ? 65535 : 64;
         if (this.#nal.bytes.length < limit) this.#nal.bytes.push(byte);
-        else if ([7, 8].includes(this.#nal.type)) throw new Error("AVC parameter set exceeds its decoder declaration.");
-      } else if (byte !== 0) throw new Error("AVC bytes precede their first start code.");
+        else if ([7, 8].includes(this.#nal.type)) throw new Statement("AVC parameter set exceeds its decoder declaration.");
+      } else if (byte !== 0) throw new Statement("AVC bytes precede their first start code.");
       this.#zeroes = byte === 0 ? this.#zeroes + 1 : 0;
       this.#position++;
     }
@@ -66,7 +67,7 @@ export class H264ElementaryIndex {
 
   complete() {
     if (this.#nal) this.#finishNal(this.#position - this.#zeroes);
-    if (this.#track.picStructPresent && this.#frame?.picStruct === null) throw new Error("AVC final access-unit duration requires its SEI picture structure.");
+    if (this.#track.picStructPresent && this.#frame?.picStruct === null) throw new Statement("AVC final access-unit duration requires its SEI picture structure.");
     const ticks = this.#frame?.picStruct === null ? this.#track.frameOnly ? 2 : null
       : [2, 1, 1, 2, 2, 3, 3, 4, 6][this.#frame?.picStruct];
     // With no clock tick and no rate declared, the last access unit lasts the decode step before it
@@ -81,8 +82,8 @@ export class H264ElementaryIndex {
 
   #finishNal(end) {
     const nal = this.#nal;
-    if (end <= nal.payloadStart || nal.type === null) throw new Error("AVC NAL unit is empty.");
-    if ([2, 3, 4, 19, 20, 21].includes(nal.type)) throw new Error("AVC partitioned or extended pictures require their own access-unit indexing.");
+    if (end <= nal.payloadStart || nal.type === null) throw new Statement("AVC NAL unit is empty.");
+    if ([2, 3, 4, 19, 20, 21].includes(nal.type)) throw new Statement("AVC partitioned or extended pictures require their own access-unit indexing.");
     const size = end - nal.payloadStart;
     const bytes = Buffer.from(nal.bytes.slice(0, size));
     if (nal.sei) {
@@ -91,7 +92,7 @@ export class H264ElementaryIndex {
     }
     if ([7, 8].includes(nal.type)) {
       const previous = this.#sets.get(nal.type);
-      if (previous && !previous.equals(bytes)) throw new Error("AVC parameter-set changes require packet-specific declarations.");
+      if (previous && !previous.equals(bytes)) throw new Statement("AVC parameter-set changes require packet-specific declarations.");
       this.#sets.set(nal.type, bytes);
       if (this.#sets.has(7) && this.#sets.has(8)) {
         Object.assign(this.#track, avcConfigurationFromUnits(this.#sets.get(7), this.#sets.get(8)));
@@ -114,7 +115,7 @@ export class H264ElementaryIndex {
       this.#frame.keyframe ||= nal.type === 5;
       return;
     }
-    if (!this.#track.codecPrivateB64) throw new Error("AVC picture precedes its decoder configuration.");
+    if (!this.#track.codecPrivateB64) throw new Statement("AVC picture precedes its decoder configuration.");
     const start = this.#prefix ?? nal.start;
     let stamp = this.#addresses.stampAt(nal.start);
     let pictureOrder = null;
@@ -125,18 +126,18 @@ export class H264ElementaryIndex {
     if (pictureOrder?.idr) this.#anchor = null;
     if (stamp && pictureOrder) this.#anchor = { count: pictureOrder.count, pts: stamp.pts };
     if (this.#cadenced) {
-      if (!pictureOrder) throw new Error("Cadenced AVC requires complete progressive picture order.");
+      if (!pictureOrder) throw new Statement("Cadenced AVC requires complete progressive picture order.");
       stamp = { pts: 0, dts: this.#frame ? this.#frame.dts + this.#track.presentationCadenceSeconds : this.#track.startTimeSeconds };
     } else if (!stamp) {
       if (!pictureOrder || !this.#orderUsesClockTicks || !this.#anchor || !this.#frame || !(this.#track.timingTickSeconds > 0)) {
-        throw new Error("AVC access unit has neither a PES timestamp nor complete timing declarations.");
+        throw new Statement("AVC access unit has neither a PES timestamp nor complete timing declarations.");
       }
       stamp = { pts: this.#anchor.pts + (pictureOrder.count - this.#anchor.count) * this.#track.timingTickSeconds,
         dts: this.#frame.dts + 2 * this.#track.timingTickSeconds };
     }
     if (this.#frame) {
       const duration = stamp.dts - this.#frame.dts;
-      if (!(duration > 0)) throw new Error("AVC decode timestamps do not advance.");
+      if (!(duration > 0)) throw new Statement("AVC decode timestamps do not advance.");
       this.#close(start, duration);
     }
     this.#frame = { start, pts: stamp.pts, dts: stamp.dts, keyframe: nal.type === 5, picStruct: this.#picStruct,
@@ -146,7 +147,7 @@ export class H264ElementaryIndex {
   }
 
   #close(end, duration) {
-    if (!(duration > 0)) throw new Error("AVC final access-unit duration is unavailable.");
+    if (!(duration > 0)) throw new Statement("AVC final access-unit duration is unavailable.");
     const { start, picStruct: _picStruct, pictureOrder, orderReset, ...timing } = this.#frame;
     const ranges = this.#addresses.ranges(start, end);
     const packet = { ...timing, duration, ranges };
@@ -202,7 +203,7 @@ class SeiTiming {
 
   finish() {
     if (!(this.#phase === "size" && this.#type === 128 && this.#size === 0)) {
-      throw new Error("AVC SEI payload or trailing bits are incomplete.");
+      throw new Statement("AVC SEI payload or trailing bits are incomplete.");
     }
     return this.#timing;
   }
@@ -210,11 +211,11 @@ class SeiTiming {
 
 /** The pic_struct of a picture timing SEI payload, which follows `offset` bits of HRD delays. */
 function pictureStructure(payload, offset) {
-  if (offset + 4 > payload.length * 8) throw new Error("AVC SEI picture timing is truncated.");
+  if (offset + 4 > payload.length * 8) throw new Statement("AVC SEI picture timing is truncated.");
   const bits = new Bits(payload, "AVC SEI picture timing");
   bits.skip(offset);
   const value = bits.uint(4);
-  if (value > 8) throw new Error("AVC SEI picture structure is reserved.");
+  if (value > 8) throw new Statement("AVC SEI picture structure is reserved.");
   return value;
 }
 
@@ -222,6 +223,6 @@ function pictureStructure(payload, offset) {
 function firstMacroblockOf(nal) {
   try { return new Bits(rbsp(nal, 1), "AVC slice header").ue(); }
   catch (error) {
-    throw new Error(error.message.includes("Exp-Golomb") ? "AVC first macroblock is invalid." : "AVC slice header is truncated.");
+    throw new Statement(error.message.includes("Exp-Golomb") ? "AVC first macroblock is invalid." : "AVC slice header is truncated.");
   }
 }

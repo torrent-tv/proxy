@@ -8,6 +8,7 @@ import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.j
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourceWaitTrace, openingForRequest } from "../../utils/wait-trace.js";
 import { adoptSeek, SEEK_A, SEEK_B } from "./helpers/viewer-seeks.js";
+import { answersProblems, assertUnexpected } from "./helpers/problem-answers.js";
 
 const sourceKey = "fixture-source";
 const scope = Object.freeze({ page: "page", action: "opening", revision: 1, consumer: "viewer", generation: 2 });
@@ -48,6 +49,7 @@ async function requestStats({ adopted = null, seekId = SEEK_A, traceOn = true, g
       if (fail) throw new Error("fixture read failed");
       return stats;
     } } };
+  await answersProblems(app);
   trace.install(app);
   app.get("/api/sources/:sourceKey/stats", (req, reply) => {
     actualRequest = req;
@@ -84,7 +86,7 @@ async function requestStats({ adopted = null, seekId = SEEK_A, traceOn = true, g
     if (!fail && endpoint === "stats") {
       assert.deepEqual(ordinary, stats);
       assert.ok(sourceSnapshotTransport.responsePreparedAtProxyMs >= sourceSnapshotTransport.requestReceivedAtProxyMs);
-    } else if (fail) assert.equal(body.message, "fixture read failed");
+    } else if (fail) assertUnexpected(response);
     else assert.deepEqual(body, { files: [] });
     return { atIntake, beforeReply, records: records.slice(), ordinary };
   } finally {

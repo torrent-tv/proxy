@@ -14,9 +14,9 @@ import { createReadStream } from "node:fs";
 import { access, readFile, stat, unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
 import path from "node:path";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
-import { cutsAtGivenTimes, isOutputName, PLAYLIST_FILE_NAME } from "../encode/output/index.js";
+import { cutsAtGivenTimes, failureDetail, isOutputName, PLAYLIST_FILE_NAME } from "../encode/output/index.js";
 // The index of variants. Served from the same route as the media playlist, so
 // it needs no path of its own.
 const MASTER_PLAYLIST_FILE_NAME = "master.m3u8";
@@ -374,12 +374,12 @@ export class SegmentServing {
           return this.#failedOrWarming(session, "the header is not written yet");
         }
         logger.error(
-          `transcode ${session.id} could not serve ${initFileName}: ${error?.message ?? error}` +
+          `transcode ${session.id} could not serve ${escapeLogLine(initFileName)}: ${escapeLogLine(error?.message ?? error)}` +
           (error?.stack ? `\n${error.stack}` : "")
         );
         return {
           kind: "failed",
-          message: `Could not serve ${initFileName}: ${error?.message ?? String(error)}`
+          message: failureDetail(`Could not serve ${initFileName}`, error)
         };
       }
     }
@@ -636,12 +636,12 @@ export class SegmentServing {
       // answered "wait" for ever tells the viewer nothing and leaves no trace
       // of what actually happened.
       logger.error(
-        `transcode ${session.id} could not serve ${fileName}: ${error?.message ?? error}` +
+        `transcode ${session.id} could not serve ${escapeLogLine(fileName)}: ${escapeLogLine(error?.message ?? error)}` +
         (error?.stack ? `\n${error.stack}` : "")
       );
       return {
         kind: "failed",
-        message: `Could not serve ${fileName}: ${error?.message ?? String(error)}`
+        message: failureDetail(`Could not serve ${fileName}`, error)
       };
     }
   }

@@ -550,14 +550,15 @@ test("a body that has not arrived in its time is answered 408, not before", { ti
   assert.equal(fetches.mock.callCount(), 0, "the rest of the body comes too late");
 });
 
-test("a local server that cannot be reached is answered 502 with the error's message", { timeout: BOUND }, async (t) => {
-  t.mock.method(globalThis, "fetch", async () => { throw new Error("fixture: connection refused"); });
-  const { open } = startHandler(t);
+test("a local server that cannot be reached is answered 502, and the error's message is in the log alone", { timeout: BOUND }, async (t) => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("fixture: connection\nrefused"); });
+  const { lines, open } = startHandler(t);
   const channel = open();
   const request = requestOf();
   channel.say(request);
   await answered(channel, request.id);
-  assertProblem(channel, request.id, 502, "fixture: connection refused");
+  assertProblem(channel, request.id, 502, "The proxy's own server did not answer.");
+  assert.equal(lines.filter((line) => String(line.line ?? line).endsWith("→ error: fixture: connection\\u000arefused")).length, 1);
 });
 
 test("a request that was answered, or that failed, is forgotten: its id may be used again", { timeout: BOUND }, async (t) => {

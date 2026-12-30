@@ -10,7 +10,7 @@
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { deliveryOutcome, deliveryOutput, deliveryRef } from "../../utils/delivery-observation.js";
 import { statsTraceContext } from "../../utils/wait-trace.js";
 import { cutsAtGivenTimes, isOutputName, OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
@@ -754,7 +754,7 @@ export class ViewerRequests {
           // key exists to answer is which of the two happened.
           if (joined) {
             logger.info(
-              `transcode ${output.id} joined by ${consumerId} ` +
+              `transcode ${output.id} joined by ${escapeLogLine(consumerId)} ` +
               `(${this.#host.viewers.forOutput(output).size} viewer(s)) key=${output.outputKey}`
             );
           }
@@ -1058,7 +1058,7 @@ export class ViewerRequests {
     // another proxy. The proxy does not let the viewer go: the page may find no other proxy and keep waiting
     // here, which needs the viewer's output, its stock reserve and its run state (torrent-tv/meta#539).
     if (playbackReadiness?.reason === "cushion-exceeds-storage") {
-      logger.info(`progress refused ${session.id} consumer=${consumerId}: no-capacity, the start's stock does not ` +
+      logger.info(`progress refused ${session.id} consumer=${escapeLogLine(consumerId)}: no-capacity, the start's stock does not ` +
         "fit the room; the viewer stays on the output until the page releases it");
       return noCapacityRefusal();
     }
@@ -1222,7 +1222,7 @@ export class ViewerRequests {
       ...(servingVerdict === null ? {} : { servingVerdict: { verdict: servingVerdict.verdict } })
     });
     if (!isNew) return;
-    logger.info(`viewing advice ${named.id} consumer=${consumerId}: requested ${requestedHeight}p ` +
+    logger.info(`viewing advice ${named.id} consumer=${escapeLogLine(consumerId)}: requested ${requestedHeight}p ` +
       `urgent=${requestedUrgent}, cushion ${minimumBufferSeconds ?? "none"}s, ` +
       `verdict ${servingVerdict?.verdict ?? "none"}`);
   }
@@ -1281,7 +1281,7 @@ export class ViewerRequests {
     const last = this.#subtitleWaits.get(viewer);
     const wait = last?.of === of ? last : null;
     const secondsOf = seconds => seconds === null ? "unknown" : seconds.toFixed(3);
-    const prefix = `subtitle prerequisite ${session.id} consumer=${viewer.id} track=${term.fileIndex}:${term.trackIndex}:`;
+    const prefix = `subtitle prerequisite ${session.id} consumer=${escapeLogLine(viewer.id)} track=${term.fileIndex}:${term.trackIndex}:`;
     if (term.ready) {
       this.#subtitleWaits.delete(viewer);
       if (wait) logger.info(`${prefix} met after ${Math.round(performance.now() - wait.foundAt)}ms, ` +
@@ -1311,7 +1311,7 @@ export class ViewerRequests {
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
     if (begun.running) {
       if (begun.running.told === 1) {
-        logger.info(`forecast run ${session.id} consumer=${consumerId}: running for ` +
+        logger.info(`forecast run ${session.id} consumer=${escapeLogLine(consumerId)}: running for ` +
           `${Math.round(performance.now() - begun.running.beganAt)}ms; a progress request that arrives meanwhile ` +
           'is answered "forecast-running" and starts no run');
       }
@@ -1330,19 +1330,19 @@ export class ViewerRequests {
   /** The end of a run that told requests to wait, said once. */
   #sayRunEnded(session, consumerId, ended) {
     if (!ended?.told) return;
-    logger.info(`forecast run ${session.id} consumer=${consumerId}: ended after ${Math.round(ended.durationMs)}ms; ` +
+    logger.info(`forecast run ${session.id} consumer=${escapeLogLine(consumerId)}: ended after ${Math.round(ended.durationMs)}ms; ` +
       `${ended.told} progress request(s) were told to wait while it ran`);
   }
 
   /** The end of the service of a kept result that answered requests, said once with its cause. */
   #sayKeptEnded(session, consumerId, ended, cause) {
-    logger.info(`forecast kept ${session.id} consumer=${consumerId}: ended after ${Math.round(ended.lifeMs)}ms and ` +
+    logger.info(`forecast kept ${session.id} consumer=${escapeLogLine(consumerId)}: ended after ${Math.round(ended.lifeMs)}ms and ` +
       `${ended.served} request(s) answered from it; ${cause}`);
   }
 
   /** The end of a run that told requests to wait and ends with no result of its own, said once with its cause. */
   #sayRunDropped(session, consumerId, dropped, cause) {
-    logger.info(`forecast run ${session.id} consumer=${consumerId}: dropped after ${Math.round(dropped.durationMs)}ms; ` +
+    logger.info(`forecast run ${session.id} consumer=${escapeLogLine(consumerId)}: dropped after ${Math.round(dropped.durationMs)}ms; ` +
       `${dropped.told} progress request(s) were told to wait while it ran; ${cause}`);
   }
 
@@ -1690,7 +1690,7 @@ export class ViewerRequests {
     let predictMs = 0;
     if (served) {
       if (kept.served === 1) {
-        logger.info(`forecast kept ${session.id} consumer=${consumerId}: answered from the run of ` +
+        logger.info(`forecast kept ${session.id} consumer=${escapeLogLine(consumerId)}: answered from the run of ` +
           `${Math.round(kept.ageMs)}ms ago (reason ${served.reason}, wait ${kept.remainingSeconds.toFixed(1)}s)`);
       }
     } else {
@@ -1706,7 +1706,7 @@ export class ViewerRequests {
       this.#sayRunEnded(session, consumerId, this.#host.viewerPlaybackState.finishForecast(viewer, session, run,
         { marks, predicted: withoutDiskFigures, stockBytes: cushionBytes }));
     }
-    logger.info(`readiness parts ${session.id} consumer=${consumerId}${addressField}: source stats ${Math.round(parts.statsMs)}ms ` +
+    logger.info(`readiness parts ${session.id} consumer=${escapeLogLine(consumerId)}${addressField}: source stats ${Math.round(parts.statsMs)}ms ` +
       `(the torrent thread's arrival forecast ${Math.round(parts.workerForecastMs)}ms), stream rate ${Math.round(parts.qualityMs)}ms, ` +
       `start forecast ${served ? "0ms (kept)" : `${Math.round(predictMs)}ms`}, marks ${Math.round(marksMs)}ms, in all ${Math.round(performance.now() - parts.enteredAt)}ms`);
     // The moment the answer's delays count from: a fresh one's is the start of its calculation, where `now` was taken,
@@ -1831,7 +1831,7 @@ export class ViewerRequests {
         finishSeconds: forecast.subtitles.finishSeconds ?? null, unknown: forecast.subtitles.unknown ?? null,
         reason: forecast.reason, consumerId
       });
-      logger.info(`playback readiness ${session.id} consumer=${consumerId}${addressField} ${JSON.stringify({
+      logger.info(`playback readiness ${session.id} consumer=${escapeLogLine(consumerId)}${addressField} ${JSON.stringify({
         ...forecast,
         startupWork,
         ...(openingWorkObservations.length > 0 ? { openingWorkObservations } : {}),
@@ -1958,11 +1958,11 @@ export class ViewerRequests {
       if (scenarios === 0 && measurement.completionKey === completionKey) return;
       // Null after a line with scenarios: the next one without any is written.
       measurement.completionKey = scenarios === 0 ? completionKey : null;
-      logger.info(`completion support ${session.id} consumer=${consumerId}: ${scenarios} scenarios in ` +
+      logger.info(`completion support ${session.id} consumer=${escapeLogLine(consumerId)}: ${scenarios} scenarios in ` +
         `${Math.round(performance.now() - startedAt)}ms ${JSON.stringify(completion)}`);
     } catch (error) {
-      logger.warn(`completion support failed ${session.id} consumer=${consumerId}: ` +
-        `${error instanceof Error ? error.message : String(error)}`);
+      logger.warn(`completion support failed ${session.id} consumer=${escapeLogLine(consumerId)}: ` +
+        escapeLogLine(error instanceof Error ? error.message : String(error)));
     } finally {
       measurement.completionSupportRunning = false;
     }
@@ -2131,7 +2131,7 @@ export class ViewerRequests {
       const rate = this.#host.playbackReadiness.forecastRate(source.downloadRateReadings, now, 0, "time");
       return megabytesPerSecond(rate);
     });
-    logger.info(`playback held ${session.id} consumer=${consumerId}: delay ${seconds(delay)}s by ` +
+    logger.info(`playback held ${session.id} consumer=${escapeLogLine(consumerId)}: delay ${seconds(delay)}s by ` +
       (holding.kind === "position-not-held" ? "the position, which nothing buffered covers" :
         // A hold by the tail is said as the tail's, from its first piece not
         // made, never as a piece of the window (torrent-tv/meta#257 round 3).

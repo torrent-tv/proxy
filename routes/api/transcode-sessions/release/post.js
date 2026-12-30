@@ -10,6 +10,8 @@
  * @returns {Promise<void>}
  */
 
+import { replyProblem } from "../../../../services/server/http-responses.js";
+
 /**
  * Extract a plain object from the request body, guarding against
  * non-object payloads (arrays, primitives, null).
@@ -30,12 +32,12 @@ export async function handleApiTranscodeSessionReleasePost(req, reply, { lifecyc
   const consumerId = typeof payload.consumerId === "string" ? payload.consumerId.trim() : "";
   const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
   if (!sessionId || !consumerId) {
-    return reply.code(400).send({ error: "sessionId and consumerId are required." });
+    return replyProblem(reply, 400, { detail: "sessionId and consumerId are required." });
   }
 
   const released = await lifecycle.releaseSessionConsumer(sessionId, consumerId, reason);
   if (!released) {
-    return reply.code(404).send({ error: "Transcode session was not found." });
+    return replyProblem(reply, 404, { detail: "Transcode session was not found." });
   }
   return reply.send({ ok: true });
 }

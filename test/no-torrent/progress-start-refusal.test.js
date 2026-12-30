@@ -1,7 +1,7 @@
 /**
  * @file A wait whose start stock does not fit the room is refused as `no-capacity` (torrent-tv/meta#539, AC-22; spec "A wait whose start stock
  * does not fit the room is refused as no-capacity", and AC-20 for what the refusal carries): a progress request answered from a forecast that
- * finds the stock larger than the room gets `409` `{ error, outcome: "no-capacity", reason, figures: null }` and no `playbackReadiness`, in every wait
+ * finds the stock larger than the room gets `409` with the problem `no-capacity`, `reason`, `figures: null` and no `playbackReadiness`, in every wait
  * of a viewer the proxy holds; the proxy does not let the viewer go; the same finding is refused on every request and no result is kept for
  * it; a viewer that is not waiting gets the stub, never the refusal; a viewer that stalls while it plays is refused and its output stays. A request
  * that names no viewer, or one the proxy does not hold, is not refused: its forecast has no link reading of a viewer and ends at
@@ -17,6 +17,7 @@ import test from "node:test";
 import { logger } from "../../utils/logger.js";
 import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, waitingViewer } from "./support/room-scene.js";
 import { SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
+import { typeOf } from "./helpers/problem-answers.js";
 
 const AC = {};
 
@@ -27,11 +28,11 @@ const STALLED = { playing: false, waiting: true };
 /** The refusal as the route's `replyNoCapacity` sends it. */
 function assertRefusal({ status, body }, what) {
   assert.equal(status, 409, `${what}: a stock that does not fit is refused (status ${status})`);
-  assert.deepEqual(Object.keys(body).sort(), ["error", "figures", "outcome", "reason"], `${what}: the body of the refusal`);
-  assert.equal(body.outcome, "no-capacity", what);
+  assert.deepEqual(Object.keys(body).sort(), ["detail", "figures", "reason", "status", "title", "type"], `${what}: the body of the refusal`);
+  assert.equal(body.type, typeOf("no-capacity"), what);
   assert.equal(body.figures, null, `${what}: no figures`);
   assert.match(body.reason, /downloads slower than it plays/, what);
-  assert.match(body.error, /^This proxy cannot take this video now: /, what);
+  assert.match(body.detail, /^This proxy cannot take this video now: /, what);
 }
 
 /** What each of these would do to the viewer if the proxy let it go at the refusal. */
@@ -150,7 +151,7 @@ test("the refusal carries none of the room's numbers, keys or words, and the res
   const { body } = await ask();
   const text = JSON.stringify(body);
   assert.equal(/storage|disk|room|stock|space|hold|cushion/i.test(text), false, `the refusal says a word of the room: ${text}`);
-  assert.equal(/\d{4,}/.test(text), false, `the refusal has a number: ${text}`);
+  assert.equal(/\d{4,}/.test(JSON.stringify({ ...body, type: null })), false, `the refusal has a number: ${text}`);
   assert.equal(manager.playbackStorageDemand.bytesExcept(OTHER_OUTPUT), DOES_NOT_FIT.stock);
 });
 

@@ -1,23 +1,24 @@
 import { Readable } from "node:stream";
 import { parseRange } from "../../utils/parse-range.js";
 import { rangeHeaders, replyHead, replyUnsatisfiable } from "../../services/server/byte-range-reply.js";
+import { replyProblem } from "../../services/server/http-responses.js";
 
 /** Serve existing downloaded bytes without creating source demand. */
 export async function handleMediaGet(req, reply, { torrentPool, onMissing = () => {}, observeProbeRead }) {
   const sourceKey = typeof req.query?.sourceKey === "string" ? req.query.sourceKey : "";
   const rawIndex = String(req.query?.fileIndex ?? "");
   if (!sourceKey || !/^\d+$/.test(rawIndex)) {
-    return reply.code(400).send({ error: "A source and file index are required." });
+    return replyProblem(reply, 400, { detail: "A source and file index are required." });
   }
   const fileIndex = Number(rawIndex);
   const torrent = torrentPool.knownTorrent(sourceKey);
   const file = torrent?.files?.[fileIndex];
   if (!file || !(file.length > 0)) {
-    return reply.code(404).send({ error: "Media file is not available." });
+    return replyProblem(reply, 404, { detail: "Media file is not available." });
   }
   const portion = Number(torrent.pieceLength);
   if (!Number.isSafeInteger(portion) || portion <= 0) {
-    return reply.code(500).send({ error: "Source piece length is unavailable." });
+    return replyProblem(reply, 500, { detail: "Source piece length is unavailable." });
   }
   if (req.method === "HEAD") {
     return replyHead(reply, {
@@ -47,7 +48,8 @@ export async function handleMediaGet(req, reply, { torrentPool, onMissing = () =
   observedFirst?.(fullyHeld);
   if (!fullyHeld) {
     const error = missing(range.start, firstEnd);
-    return reply.code(409).send({ kind: "needs-ranges", ranges: [[range.start, firstEnd]], error: error.message });
+    // The reader is ffprobe, which reads the status alone; the range it lacks has been told to the proxy above.
+    return replyProblem(reply, 409, { detail: error.message });
   }
   reply.header("Accept-Ranges", "bytes");
   reply.header("Content-Type", "application/octet-stream");

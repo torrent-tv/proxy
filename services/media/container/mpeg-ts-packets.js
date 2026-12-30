@@ -1,5 +1,6 @@
 import { pesPayload } from "./pes-header.js";
 import { MpegElementaryIndex } from "./mpeg-elementary-index.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** Incremental TS demultiplexing with exact elementary-payload addresses. */
 export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, state, interval, stopWhen, packetMemory }) {
@@ -15,22 +16,22 @@ export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, s
   while (state.offset + width <= fileSize) {
     const sourceStart = state.offset + sync;
     const packet = await readRange(sourceStart, sourceStart + 187);
-    if (packet[0] !== 0x47 || packet[1] & 0x80) throw new Error("MPEG-TS media packet is damaged.");
+    if (packet[0] !== 0x47 || packet[1] & 0x80) throw new Statement("MPEG-TS media packet is damaged.");
     const pid = ((packet[1] & 31) << 8) | packet[2];
     const control = (packet[3] >> 4) & 3;
-    if (!control) throw new Error("MPEG-TS adaptation control is invalid.");
+    if (!control) throw new Statement("MPEG-TS adaptation control is invalid.");
     const offset = control === 3 ? 5 + packet[4] : 4;
-    if (offset > 188 || (control === 2 && packet[4] > 183)) throw new Error("MPEG-TS adaptation field exceeds its packet.");
+    if (offset > 188 || (control === 2 && packet[4] > 183)) throw new Statement("MPEG-TS adaptation field exceeds its packet.");
     if (wanted.has(pid) && control !== 2 && offset < 188) {
-      if (packet[3] & 0xc0) throw new Error("MPEG-TS media is scrambled.");
+      if (packet[3] & 0xc0) throw new Statement("MPEG-TS media is scrambled.");
       let pes = state.pids.get(pid);
       const counter = packet[3] & 15;
       const duplicate = pes?.counter === counter;
       const discontinuity = control === 3 && packet[4] > 0 && (packet[5] & 0x80) !== 0;
       if (!duplicate) {
-        if (pes && !discontinuity && counter !== ((pes.counter + 1) & 15)) throw new Error("MPEG-TS media has missing packets.");
+        if (pes && !discontinuity && counter !== ((pes.counter + 1) & 15)) throw new Statement("MPEG-TS media has missing packets.");
         if (packet[1] & 0x40) {
-          if (pes?.remaining > 0) throw new Error("MPEG-TS PES ended before its declared length.");
+          if (pes?.remaining > 0) throw new Statement("MPEG-TS PES ended before its declared length.");
           pes = { counter, parts: [], header: null, remaining: null, timestampGiven: false };
           state.pids.set(pid, pes);
         }
@@ -45,9 +46,9 @@ export async function readMpegTsPackets({ readRange, fileSize, layout, tracks, s
     if (stopWhen?.(state.elementary.index)) return state.elementary.index;
     if (asked && allReady(state.elementary.index, asked, interval)) return state.elementary.index;
   }
-  if (state.offset !== fileSize) throw new Error("MPEG-TS ends inside a transport packet.");
+  if (state.offset !== fileSize) throw new Statement("MPEG-TS ends inside a transport packet.");
   for (const pes of state.pids.values()) {
-    if (!pes.header || pes.remaining > 0) throw new Error("MPEG-TS ends inside a PES packet.");
+    if (!pes.header || pes.remaining > 0) throw new Statement("MPEG-TS ends inside a PES packet.");
   }
   const index = state.elementary.complete();
   state.complete = true;
@@ -60,13 +61,13 @@ function feed(index, pid, pes, bytes, sourceStart) {
   pes.parts.push({ bytes, sourceStart });
   const header = Buffer.concat(pes.parts.map(part => part.bytes));
   if (header.length < 9) return;
-  if (header[0] !== 0 || header[1] !== 0 || header[2] !== 1 || (header[6] & 0xc0) !== 0x80) throw new Error("MPEG-TS PES header is invalid.");
+  if (header[0] !== 0 || header[1] !== 0 || header[2] !== 1 || (header[6] & 0xc0) !== 0x80) throw new Statement("MPEG-TS PES header is invalid.");
   const size = 9 + header[8];
   if (header.length < size) return;
   const optional = pesPayload(header.subarray(6, size));
   const declared = header.readUInt16BE(4);
-  if (!declared && (header[3] < 0xe0 || header[3] > 0xef)) throw new Error("Only MPEG-TS video PES may omit its length.");
-  if (declared && declared < size - 6) throw new Error("MPEG-TS PES length excludes its header.");
+  if (!declared && (header[3] < 0xe0 || header[3] > 0xef)) throw new Statement("Only MPEG-TS video PES may omit its length.");
+  if (declared && declared < size - 6) throw new Statement("MPEG-TS PES length excludes its header.");
   pes.header = optional;
   pes.remaining = declared ? declared - (size - 6) : null;
   let skip = size;

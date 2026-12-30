@@ -26,7 +26,7 @@
 import { CoverageMap } from "./CoverageMap.js";
 import { deadlineReaderFor, firstUnmetWant, planEncoders } from "./EncodePlan.js";
 import { PauseRule } from "./PauseRule.js";
-import { endOfRun } from "./EncodeRun.js";
+import { ENCODER_FAILED, endOfRun } from "./EncodeRun.js";
 import { ENCODE_EXIT } from "./encode-exit.js";
 import { affordableRuns } from "./run-budget.js";
 import { RunCosts } from "./run-costs.js";
@@ -1543,10 +1543,9 @@ export class EncodeOrchestrator {
    */
   noteEnded(ended) {
     this.#lastState.set(ended.address, ended.run?.state ?? "IDLE");
-    if (ended.lastError) {
-      this.#lastError.set(ended.address, ended.lastError);
-    } else if (ended.because && ended.ending !== ENCODE_EXIT.COMPLETE) {
-      this.#lastError.set(ended.address, ended.because);
+    // What is kept here is repeated to viewers, so it is the proxy's own words; the process's are in the log.
+    if (ended.ending !== ENCODE_EXIT.COMPLETE && (ended.because || ended.lastError)) {
+      this.#lastError.set(ended.address, ended.statement ?? ENCODER_FAILED);
     }
     const progress = ended.run?.progress?.snapshot?.();
     if (progress) {

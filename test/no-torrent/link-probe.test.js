@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleApiLinkProbeGet, MAX_LINK_PROBE_BYTES } from "../../routes/api/link-probe/get.js";
+import { assertProblem, checkedReply } from "./helpers/problem-answers.js";
 
 /**
  * A reply that records what it was given.
@@ -33,7 +34,7 @@ function fakeReply() {
       return reply;
     }
   };
-  return reply;
+  return checkedReply(reply);
 }
 
 
@@ -53,4 +54,5 @@ test("the route refuses an ask that is not a size", async () => {
   const reply = fakeReply();
   await handleApiLinkProbeGet({ query: { bytes: "none" } }, reply);
   assert.equal(reply.status, 400);
+  assertProblem(reply.body, 400, { detail: "bytes (>0) is required." });
 });

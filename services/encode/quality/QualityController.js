@@ -7,7 +7,7 @@
  * rest of the proxy is the host object it is built with, and nothing else.
  */
 
-import { logger } from "../../../utils/logger.js";
+import { escapeLogLine, logger } from "../../../utils/logger.js";
 import { linkCouldCarry, loadOf } from "./link-budget.js";
 import { qualityStateOf } from "./OutputQualityState.js";
 import { drainThreat } from "./drain-threat.js";
@@ -306,7 +306,7 @@ export class QualityController {
     // Refused because the MACHINE holds no more encoders: a higher height costs
     // more than the limit that was just refused, so it is not asked for.
     if (move.noPlace) {
-      logger.info(`[budget] transcode ${session.id} no step up for ${consumerId}: ${move.reason}`);
+      logger.info(`[budget] transcode ${session.id} no step up for ${escapeLogLine(consumerId)}: ${move.reason}`);
       return;
     }
     // Then a better speed setting of the same size, the way back from a move
@@ -437,7 +437,7 @@ export class QualityController {
       if (unchanged && !this.#affirmed.has(consumerId) && machineRecovered) {
         this.#host.dropAskOf(base, consumerId);
         logger.info(
-          `[budget] transcode ${base.id} no longer asks ${consumerId} for ${standing.height}p: ` +
+          `[budget] transcode ${base.id} no longer asks ${escapeLogLine(consumerId)} for ${standing.height}p: ` +
             `the conditions it was asked under (${standing.reason}) no longer hold`
         );
       }
@@ -538,7 +538,7 @@ export class QualityController {
       (linkShort ? `link=${report.linkMbps.toFixed(2)}Mbps stream=${observed.toFixed(2)}Mbps ` : "") +
       (machineShort ? `CPU-bound speed=${speed.toFixed(2)}x ` : "") +
       `buffer=${(buffer?.bufferedSec ?? 0).toFixed(1)}s empty in ${secondsToEmpty === null ? "?" : secondsToEmpty.toFixed(1)}s ` +
-      `for ${consumerId}`;
+      `for ${escapeLogLine(consumerId)}`;
     if (linkShort) {
       const move = await this.#host.prepareSameHeightSwitch(session, consumerId, "down", `viewer-link-bound ${reasonText}`);
       if (move.started || move.isInAnotherFile) {
@@ -641,7 +641,7 @@ export class QualityController {
     const current = this.#host.outputs.variantHeightOf((onScreen ? this.#host.outputs.get(onScreen) : null) ?? base);
     if (ask && ask.height > current) {
       this.#host.dropAskOf(base, consumerId);
-      logger.info(`[budget] transcode ${base.id} no longer asks ${consumerId} for ${ask.height}p: ${because}`);
+      logger.info(`[budget] transcode ${base.id} no longer asks ${escapeLogLine(consumerId)} for ${ask.height}p: ${because}`);
     }
   }
 

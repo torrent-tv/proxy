@@ -11,6 +11,7 @@ import { createTunnelClient } from "../../services/transport/tunnel-client.js";
 import { fakePool } from "./helpers/fake-torrent-worker.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { proxyStores, serve, serverProcess } from "./helpers/server-process.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 const REASON = "torrent-worker-ended";
 const VERSION = "test-version";
@@ -44,8 +45,7 @@ function healthApp(t, getHealthReason) {
 
 for (const [path] of HEALTH_ROUTES) {
   test(`${path} reports an unavailable proxy while retaining the current version`, {
-    timeout: SHUTDOWN_TIMEOUT_MS
-  }, async (t) => {
+    timeout: SHUTDOWN_TIMEOUT_MS }, async (t) => {
     let healthReason = null;
     const app = healthApp(t, () => healthReason);
 
@@ -56,13 +56,12 @@ for (const [path] of HEALTH_ROUTES) {
     healthReason = REASON;
     const failed = await app.inject({ method: "GET", url: path });
     assert.equal(failed.statusCode, 503);
-    assert.deepEqual(failed.json(), { ok: false, reason: REASON, version: VERSION });
+    assertProblem(failed.json(), 503, { ok: false, reason: REASON, version: VERSION });
   });
 }
 
 test("an unplanned worker exit makes both health endpoints unavailable during shutdown", {
-  timeout: SHUTDOWN_TIMEOUT_MS
-}, async (t) => {
+  timeout: SHUTDOWN_TIMEOUT_MS }, async (t) => {
   const disconnection = Promise.withResolvers();
   const controller = await shutdownController({
     disconnectTunnel: () => disconnection.promise,
@@ -78,7 +77,7 @@ test("an unplanned worker exit makes both health endpoints unavailable during sh
     for (const [path] of HEALTH_ROUTES) {
       const response = await app.inject({ method: "GET", url: path });
       assert.equal(response.statusCode, 503, path);
-      assert.deepEqual(response.json(), { ok: false, reason: REASON, version: VERSION }, path);
+      assertProblem(response.json(), 503, { ok: false, reason: REASON, version: VERSION });
     }
   } finally {
     disconnection.resolve();

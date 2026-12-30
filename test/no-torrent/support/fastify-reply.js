@@ -5,8 +5,12 @@
  * Fastify (Reply, `send`): a string is the body as it is, with the content type the route set and `text/plain` without
  * one; any other payload is serialized as JSON with `application/json`.
  *
+ * An error answer that is no problem is refused, as in `helpers/problem-answers.js`.
+ *
  * Plain values only; nothing here reaches a torrent.
  */
+
+import { checkedReply } from "../helpers/problem-answers.js";
 
 /**
  * @returns {{ status: number, headers: Record<string, string>, text: string | undefined, body: unknown, bytes: number,
@@ -19,6 +23,7 @@ export function fastifyReply() {
     /** The body as sent: the text on the wire. */
     text: undefined,
     code(status) { reply.status = status; return reply; },
+    header(name, value) { reply.headers[name.toLowerCase()] = value; return reply; },
     type(value) { reply.headers["content-type"] = value; return reply; },
     send(payload) {
       if (typeof payload === "string") {
@@ -32,10 +37,10 @@ export function fastifyReply() {
     },
     /** What the page reads: the JSON the wire holds, or the text when the route did not say JSON. */
     get body() {
-      return String(reply.headers["content-type"] ?? "").startsWith("application/json") ? JSON.parse(reply.text) : reply.text;
+      return /^application\/(problem\+)?json/.test(reply.headers["content-type"] ?? "") ? JSON.parse(reply.text) : reply.text;
     },
     /** The length of the body on the wire, in bytes. */
     get bytes() { return Buffer.byteLength(reply.text ?? ""); }
   };
-  return reply;
+  return checkedReply(reply);
 }

@@ -1,4 +1,5 @@
 import { Bits, rbsp } from "./bitstream.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** AVC frame picture-order counts, retaining reference and frame-number wraps. */
 export class AvcPictureOrder {
@@ -13,7 +14,7 @@ export class AvcPictureOrder {
     if (![0, 1, 2].includes(params.type) || params.separateColourPlane || params.frameNumberBits > 16 ||
         (params.type === 0 && params.pocBits > 16) ||
         (params.type === 1 && !Array.isArray(params.referenceOffsets))) {
-      throw new Error("AVC missing timestamps require supported frame picture-order declarations.");
+      throw new Statement("AVC missing timestamps require supported frame picture-order declarations.");
     }
     const bits = new Bits(rbsp(nal, 1), "AVC slice header");
     bits.ue(); bits.ue(); bits.ue();

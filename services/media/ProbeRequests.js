@@ -1,12 +1,18 @@
 import { openingPort, openingRead } from "../../utils/opening-owner.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
+import { isStated } from "../../utils/own-words.js";
 
-/** Probes repeat only after the resource they need changes. */
+/**
+ * Probes repeat only after the resource they need changes. An unexpected end of a probe says nothing of the file: it
+ * answers every reader until a plan of the file is asked for or bytes of it arrive (OpenSpec `read-media-formats`,
+ * "An unexpected end of a probe answers until something changes").
+ */
 export class ProbeRequests {
   #files = new Map();
   #ids = new Map();
   #publish;
   #failed;
+  #answered;
   #next = 0;
   #listeners = new Map();
   #memoryRevision = 0;
@@ -14,9 +20,17 @@ export class ProbeRequests {
   #openingTraceFor;
   #observations = new WeakMap();
 
-  constructor({ publish, failed, openingTrace, openingTraceFor }) {
+  /**
+   * @param {object} ports
+   * @param {(result: object) => unknown} ports.publish
+   * @param {(request: object, error: Error) => void} ports.failed
+   * @param {(file: { sourceKey: string, fileIndex: number }) => void} [ports.answered] - A probe that had ended
+   *   unexpectedly has another answer: whoever was answered with that end asks again.
+   */
+  constructor({ publish, failed, answered, openingTrace, openingTraceFor }) {
     this.#publish = publish;
     this.#failed = failed;
+    this.#answered = answered;
     this.#openingTrace = openingTrace;
     this.#openingTraceFor = openingTraceFor;
   }
@@ -115,8 +129,18 @@ export class ProbeRequests {
     for (const request of this.#files.values()) {
       if (request.sourceKey !== sourceKey || request.fileIndex !== fileIndex) continue;
       request.revision++;
-      if (!request.pending && request.result?.kind === "needs-ranges") {
+      if (!request.pending && waitsForBytes(request.result)) {
         void this.#start(request, null, "resource-changed").catch(error => this.#failed?.(request, error));
+      }
+    }
+  }
+
+  /** A plan of this file is asked for: each probe of it that ended unexpectedly is started once. */
+  planAsked(sourceKey, fileIndex) {
+    for (const request of this.#files.values()) {
+      if (request.sourceKey !== sourceKey || request.fileIndex !== fileIndex) continue;
+      if (!request.pending && request.result?.cause) {
+        void this.#start(request, null).catch(error => this.#failed?.(request, error));
       }
     }
   }
@@ -174,7 +198,10 @@ export class ProbeRequests {
         if (error instanceof IndexMemoryUnavailable) {
           value = { kind: "needs-memory", bytes: error.bytes };
         } else if (request.ranges.length === 0) {
-          value = { kind: "terminal", reason: "media-probe-failed", message: error?.message ?? String(error) };
+          // A statement of the file goes on as words. An unexpected error goes on as itself, for the log of the
+          // reader that asked (`FfprobeContainer`), and in no words.
+          value = { kind: "terminal", reason: "media-probe-failed",
+            ...(isStated(error) ? { message: error.message } : { cause: error }) };
         }
       }
       if (this.#files.get(request.key) !== request) return { kind: "cancelled", requestId };
@@ -192,7 +219,14 @@ export class ProbeRequests {
       } else if (kind === "result") operation?.finish("success");
       else operation?.finish("failed", "invalid-result");
       await this.#publish({ sourceKey: request.sourceKey, fileIndex: request.fileIndex, statement: request.statement, result: request.result });
-      if (this.#files.get(request.key) === request) this.#notify(request, request.result);
+      if (this.#files.get(request.key) === request) {
+        this.#notify(request, request.result);
+        if (request.result.cause) request.unexpected = true;
+        else if (request.unexpected) {
+          request.unexpected = false;
+          this.#answered?.({ sourceKey: request.sourceKey, fileIndex: request.fileIndex });
+        }
+      }
       return request.result;
     }).finally(() => {
       operation?.finish(this.#files.get(request.key) !== request ? "superseded" : "failed",
@@ -201,7 +235,7 @@ export class ProbeRequests {
       request.pending = null;
       const changed = request.result?.kind === "needs-memory"
         ? this.#memoryRevision !== request.readMemoryRevision
-        : request.result?.kind === "needs-ranges" && request.revision !== request.readRevision;
+        : waitsForBytes(request.result) && request.revision !== request.readRevision;
       if (this.#files.get(request.key) === request && changed) {
         queueMicrotask(() => {
           if (!request.pending) void this.#start(request, null,
@@ -212,6 +246,11 @@ export class ProbeRequests {
     request.pending = pending;
     return pending;
   }
+}
+
+/** Whether bytes of the file can change what a probe answered: it lacked some, or it ended for no reason of the file. */
+function waitsForBytes(result) {
+  return result?.kind === "needs-ranges" || Boolean(result?.cause);
 }
 
 function makeProbeOperation(request, captured, role = captured?.openingRole) {

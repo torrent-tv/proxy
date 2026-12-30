@@ -1,6 +1,7 @@
 /** File chapter declarations and bounded, non-fetching byte access. */
 import { byFurthestEnd, runEndFrom } from "../../../utils/byte-ranges.js";
 import { BytesUnavailable, strictReader } from "./unavailable.js";
+import { Statement } from "../../../utils/own-words.js";
 
 export class ChapterUnsupported extends Error {
   constructor(reason) { super(reason); this.name = "ChapterUnsupported"; }
@@ -29,7 +30,7 @@ export class ChapterBytes {
   async bytes(start, length) {
     if (this.held.isCurrent?.() === false) throw new Error("Chapter request was withdrawn");
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0 || start + length > this.size) {
-      throw new Error("Chapter byte range is outside the file");
+      throw new Statement("Chapter byte range is outside the file");
     }
     if (length === 0) return Buffer.alloc(0);
     if (this.window && start >= this.windowAt && start + length <= this.windowAt + this.window.length) {
@@ -64,7 +65,7 @@ export class ChapterBytes {
 
 export function chapterSeconds(value, units) {
   const seconds = Number(value / BigInt(units)) + Number(value % BigInt(units)) / units;
-  if (!Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER) throw new Error("Chapter time is outside the supported numeric range");
+  if (!Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER) throw new Statement("Chapter time is outside the supported numeric range");
   return seconds;
 }
 

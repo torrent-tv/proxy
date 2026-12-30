@@ -216,7 +216,8 @@ the map once per container when its table is built.
 `source-file-unavailable`; step `navigation` SHALL end
 `source-navigation-${kind}` and hold the output for `needs-ranges` and
 `needs-memory`; step `packets` SHALL end `source-packets-${kind}` and hold it
-for `needs-memory`; step `input` SHALL end `segment-input-${kind}`.
+for `needs-memory` and for a `terminal` that is unexpected (`isUnexpected`); step
+`input` SHALL end `segment-input-${kind}`.
 
 #### Scenario: Memory refused
 
@@ -224,6 +225,12 @@ for `needs-memory`; step `input` SHALL end `segment-input-${kind}`.
 - **THEN** the zone ends `source-packets-needs-memory`, the output's later
   zones end `waiting-for-output-input`, and another output's zones are still
   resolved
+
+#### Scenario: Packets that could not be read
+
+- **WHEN** `packets` is answered `terminal` with `isUnexpected`
+- **THEN** the zone ends `source-packets-terminal` and the output's later zones
+  end `waiting-for-output-input`; without `isUnexpected` each zone is asked for
 
 #### Scenario: The file is gone
 

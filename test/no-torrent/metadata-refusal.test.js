@@ -21,6 +21,7 @@ import { ClientStandIn, TorrentStandIn, poolOver } from "./helpers/torrent-clien
 import { connectPeer, descriptionOf } from "./helpers/metadata-peer.js";
 import { fileEntry, hashes, torrentFile } from "./helpers/torrent-file.js";
 import { settle } from "./helpers/wait.js";
+import { assertProblem } from "./helpers/problem-answers.js";
 
 /** A backstop: every check waits for an event, never for this time. */
 const BOUND = { timeout: 10_000 };
@@ -102,7 +103,7 @@ test("the log names the torrent whose metadata is refused, and both numbers", { 
 });
 
 test("a file list whose metadata is refused is answered that it could not be loaded, with the reason",
-  { ...BOUND }, async (t) => {
+  BOUND, async (t) => {
     const client = new ClientStandIn();
     const { pool } = poolOver(t, client);
     const reply = fastifyReply();
@@ -116,8 +117,9 @@ test("a file list whose metadata is refused is answered that it could not be loa
     torrent._onMetadata(DISAGREES.bytes);
     await answering;
     assert.equal(reply.status, 502);
-    assert.ok(reply.body.error.startsWith("Could not load torrent metadata: "), reply.body.error);
-    assert.ok(reply.body.error.includes(SAID), reply.body.error);
+    assertProblem(reply.body, 502);
+    assert.ok(reply.body.detail.startsWith("Could not load torrent metadata: "), reply.body.detail);
+    assert.ok(reply.body.detail.includes(SAID), reply.body.detail);
   });
 
 test("a magnet asked for again after a refusal is added again and answered the same", { ...BOUND }, async (t) => {

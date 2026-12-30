@@ -1,3 +1,5 @@
+import { replyProblem } from "../../../../services/server/http-responses.js";
+
 /**
  * The cover image one file of a registered source carries inside it.
  *
@@ -20,11 +22,11 @@ export async function handleApiSourceCoverGet(req, reply, { sourceRegistry, insp
   const sourceKey = typeof req.params?.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   const fileIndex = Number(req.params?.fileIndex);
   if (!sourceKey || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and a file index are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and a file index are required." });
   }
-  if (!sourceRegistry.get(sourceKey)) return reply.code(404).send({ error: "Source key was not found." });
+  if (!sourceRegistry.get(sourceKey)) return replyProblem(reply, 404, { detail: "Source key was not found." });
   const result = await inspectCover({ sourceKey, fileIndex, requestId: req.id });
   if (result.kind === "result" && result.value) return reply.type(result.value.type).send(result.value.bytes);
-  if (result.kind === "terminal") return reply.code(404).send({ error: `This file carries no cover (${result.reason ?? "unavailable"}).` });
+  if (result.kind === "terminal") return replyProblem(reply, 404, { detail: `This file carries no cover (${result.reason ?? "unavailable"}).` });
   return reply.code(202).send({ status: "pending" });
 }

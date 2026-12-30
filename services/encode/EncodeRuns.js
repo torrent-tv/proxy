@@ -16,7 +16,7 @@ import { nextInputAtFirstPiece } from "./next-input.js";
 import { openSpeedOf, runOpenOf } from "./run-open.js";
 import { ENCODE_RUN_STATE, liveRunsOf, runStateOf, wireState } from "./encode-run-state.js";
 import { ENCODE_EXIT } from "./encode-exit.js";
-import { EncodeRun, endOfRun } from "./EncodeRun.js";
+import { ENCODER_FAILED, EncodeRun, endOfRun } from "./EncodeRun.js";
 import { computeOutputDimensions } from "./args.js";
 import { buildAdmittedCommand } from "./admitted-command.js";
 import { buildOriginalCommand } from "./source-command.js";
@@ -28,6 +28,8 @@ import { copiedPictureEvidence } from "./copied-picture-evidence.js";
 import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksOnlyItsLeadingPictures } from "./piece-completeness.js";
 import { leadingPictureSteps, presentationSegmentSteps } from "./segment-formats/presentation-segment.js";
 import { inTurns, takeTurns } from "../../utils/take-turns.js";
+import { escapeLogLine } from "../../utils/log-line.js";
+import { Statement } from "../../utils/own-words.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
 import { readProcessCpuSeconds } from "./host-load.js";
 import { EncoderWorkScope, observeRun, selectedEncoding } from "./run-work.js";
@@ -452,7 +454,7 @@ export class EncodeRuns {
 
   lastErrorOf(output) {
     const failedInput = this.#host.encodeInputs?.failureOf(output);
-    if (failedInput) return `${failedInput.reason}: ${failedInput.message ?? ""}`;
+    if (failedInput) return failedInput.message ? `${failedInput.reason}: ${failedInput.message}` : failedInput.reason;
     const failed = output && this.#inputFailures.reason(output.outputKey);
     if (failed) return failed;
     return output ? this.#host.encodeOrchestrator.errorOf(output.outputKey) : "";
@@ -1000,8 +1002,8 @@ export class EncodeRuns {
       return this.#startEncodeRun(base, from, because, { to }) ?? { refused: this.#whyNoRun };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.#host.logger.warn(`transcode could not start a run at #${from} of ${address}: ${message}`);
-      return { refused: `it could not be started: ${message}` };
+      this.#host.logger.warn(`transcode could not start a run at #${from} of ${address}: ${escapeLogLine(message)}`);
+      return { refused: `it could not be started: ${escapeLogLine(message)}` };
     }
   }
 
@@ -1456,7 +1458,7 @@ export class EncodeRuns {
             { tentative, audioOnPublishedGrid });
           // Tried on its own line and not proved whole: it waits for the next file.
           if (mediaRanges === false && tentative) return null;
-          if (mediaRanges === false) throw Object.assign(new Error(`Closed piece #${index} has incomplete media.`),
+          if (mediaRanges === false) throw Object.assign(new Statement(`Closed piece #${index} has incomplete media.`),
             { code: "ERR_INCOMPLETE_MEDIA" });
           if (index === safeIndex) run.work?.opening();
           if (run.work?.job && stretchSeconds > 0 && Number.isInteger(index)) {
@@ -1903,10 +1905,11 @@ export class EncodeRuns {
       const key = run.admittedInputKeys.get(index);
       if (key) {
         const pieces = [...run.admittedInputKeys.values()].filter(held => held === key).length;
-        this.#inputFailures.note(session.outputKey, index, key, ended.because, { pieces });
+        this.#inputFailures.note(session.outputKey, index, key, ended.statement ?? ENCODER_FAILED, { pieces });
         this.#host.logger.warn(pieces > 1
-          ? `encode: piece ${index} will be made again from an input holding it alone output=${session.outputKey} input=${key} (held ${pieces} pieces) reason=${ended.because}`
-          : `encode: unchanged input will not be retried output=${session.outputKey} segment=${index} input=${key} reason=${ended.because}`);
+          ? `encode: piece ${index} will be made again from an input holding it alone output=${session.outputKey} input=${key} (held ${pieces} pieces) reason=${escapeLogLine(ended.because)}`
+          : `encode: unchanged input will not be retried output=${session.outputKey} segment=${index} input=${key} ` +
+            `reason=${escapeLogLine(ended.because)}`);
       }
     }
     this.#host.encodeOrchestrator.noteEnded(ended);
@@ -1914,7 +1917,7 @@ export class EncodeRuns {
     // run makes its pieces, and requests for them are held (torrent-tv/meta#341).
     if (ended.run?.state === ENCODE_RUN_STATE.ENDED_FAILED && !this.hasFailed(session)) {
       this.#host.logger.info(`encode: run #${ended.from}..#${ended.to} of ${session.outputKey} ended ` +
-        `${ENCODE_RUN_STATE.ENDED_FAILED} (${ended.because}); production goes on — no input failure ends it, ` +
+        `${ENCODE_RUN_STATE.ENDED_FAILED} (${escapeLogLine(ended.because)}); production goes on — no input failure ends it, ` +
         "so requests for its pieces stay held");
     }
     // What this admitted encode was seen to do, kept for the next time this
@@ -1956,7 +1959,8 @@ export class EncodeRuns {
       // nothing about the session follows from it.
       return;
     }
-    const lastError = this.lastErrorOf(session) || ended.because;
+    // For the lines below: what happened, in whatever words it came.
+    const lastError = ended.lastError || ended.because;
     if (ended.ending === ENCODE_EXIT.STOPPED || ended.ending === ENCODE_EXIT.GONE) {
       return;
     }

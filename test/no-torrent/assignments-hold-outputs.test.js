@@ -29,6 +29,7 @@ import { ViewerRequests } from "../../services/server/ViewerRequests.js";
 import { OutputRetention } from "../../services/encode/output/OutputRetention.js";
 import { OutputLifecycle } from "../../services/server/OutputLifecycle.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { checkedReply, typeOf } from "./helpers/problem-answers.js";
 
 const OUTPUT_ID = "1111111122223333";
 const OTHER_ID = "4444444455556666";
@@ -57,7 +58,7 @@ function recordingReply() {
       return reply;
     }
   };
-  return { reply, sent };
+  return { reply: checkedReply(reply), sent };
 }
 
 /**
@@ -298,12 +299,12 @@ test("the step route answers what the rule decided: unavailable, lost, or the st
 
   const unavailable = await route({ sessionId: null, unavailable: { reason: "no limit fits", figures: { verdict: "does not fit" } } });
   assert.equal(unavailable.code, 409);
-  assert.equal(unavailable.body.outcome, "output-unavailable");
+  assert.equal(unavailable.body.type, typeOf("output-unavailable"));
   assert.equal(unavailable.body.figures.verdict, "does not fit", "the figures travel to the page");
 
   const lost = await route({ sessionId: null, lost: { reason: "the output that answered it has gone" } });
   assert.equal(lost.code, 409);
-  assert.equal(lost.body.outcome, "assignment-lost", "not a retry: the same request would be answered the same way");
+  assert.equal(lost.body.type, typeOf("assignment-lost"), "not a retry: the same request would be answered the same way");
 
   const stored = await route(
     { sessionId: null, recover: { key: "gone-key", likeId: OUTPUT_ID } },
@@ -316,5 +317,5 @@ test("the step route answers what the rule decided: unavailable, lost, or the st
     { sessionId: null, recover: { key: "gone-key", likeId: OUTPUT_ID } },
     { storedPieceOf: async () => null }
   );
-  assert.equal(vanished.body.outcome, "assignment-lost", "a stored piece that went meanwhile is a lost address");
+  assert.equal(vanished.body.type, typeOf("assignment-lost"), "a stored piece that went meanwhile is a lost address");
 });

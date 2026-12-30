@@ -214,6 +214,8 @@ export function createPlaybackPlanner({
   declaredTracksOf = null,
   readDeclarations = null,
   subscribeSource = null,
+  // Optional. Called when a plan of a file is asked for, known before or not: what could not be probed is probed again.
+  onPlanAsked = null,
   openingTrace,
   openingTraceFor,
   // Optional. Called once the file's edges are downloaded, so the keyframe
@@ -538,7 +540,8 @@ export function createPlaybackPlanner({
       const openingOperation = observed?.();
       openingOperation?.mark("demand");
       const retries = observed && openingRetries(observed, current);
-      return waitForPlan({ read: () => this.getPlan(params), signal, openingOperation, retries,
+      onPlanAsked?.(params.sourceKey, params.fileIndex);
+      return waitForPlan({ read: () => this.getPlan({ ...params, asked: false }), signal, openingOperation, retries,
         subscribe: listener => subscribeSource(params.sourceKey, params.fileIndex, listener) });
     },
     /**
@@ -586,9 +589,12 @@ export function createPlaybackPlanner({
      * @param {string} params.sourceKey
      * @param {number} params.fileIndex
      * @param {string} [params.userAgent=""]
+     * @param {boolean} [params.asked=true] - False for a read nobody asked anew: a waited plan read again, or the
+     *   proxy's own reading of a file's declarations.
      * @returns {Promise<PlaybackPlan & { pending?: boolean }>}
      */
-    async getPlan({ sourceKey, fileIndex, background = false, openingTrace: supplied, openingContext, openingIsCurrent, openingSignal }) {
+    async getPlan({ sourceKey, fileIndex, background = false, asked = true, openingTrace: supplied, openingContext, openingIsCurrent, openingSignal }) {
+      if (asked) onPlanAsked?.(sourceKey, fileIndex);
       const cacheKey = `${sourceKey}:${fileIndex}`;
       let lifetime = lifetimes.get(cacheKey);
       if (!lifetime) lifetimes.set(cacheKey, lifetime = {});
@@ -677,7 +683,8 @@ export function createPlaybackPlanner({
         if (probeResult.kind === "terminal") {
           const error = new Error(probeResult.message || probeResult.reason);
           error.code = probeResult.reason;
-          error.canRetry = false;
+          // A reading that failed unexpectedly states nothing of the file: it may be asked for again.
+          if (!probeResult.isUnexpected) error.canRetry = false;
           throw error;
         }
         if (probeResult.kind === "cancelled") {

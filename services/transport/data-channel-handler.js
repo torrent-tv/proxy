@@ -60,10 +60,9 @@
 
 /** @import { DataChannel } from 'node-datachannel' */
 
-import { STATUS_CODES } from "node:http";
-
 import { ACTUAL_TRACE_HEADER, createDropLog, FRAME_EVENT, FRAME_LAST, MAX_MESSAGE_BYTES, OPENING_GENERATION_HEADER, read, readActualContext, readOpeningGeneration,
   isOpeningId, sourceOf, write } from "../../contract/envelope.js";
+import { PROBLEM_CONTENT_TYPE, problem } from "../../contract/problem.js";
 import { deliveryOutcome, observeDelivery } from "../../utils/delivery-observation.js";
 import { deliveryTraffic, nativeDelivery } from "./delivery-observation.js";
 import { escapeLogLine } from "../../utils/logger.js";
@@ -72,8 +71,8 @@ import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
 import { forwardToLoopback, isValidRequestPath } from "./loopback-forward.js";
 
-/** The members a body that has no room adds to its problem body (RFC 9457, section 3.2); no figure of the proxy. */
-const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
+/** What the problem of a body that has no room says beyond its `detail`; no figure of the proxy. */
+const NO_MEMORY = { type: "no-capacity", reason: "memory", figures: null };
 
 /**
  * The most body bytes of one message: a read of the local connection gives at
@@ -1509,7 +1508,8 @@ export function createDataChannelHandler({
       if (isStatusSent) {
         sendEvent(channel, write("http.cancel", source, { reason: message }, { causationid: requestId }));
       } else {
-        sendProblem(channel, requestId, 502, message);
+        // The error's message is in the line above and not in the answer.
+        sendProblem(channel, requestId, 502, "The proxy's own server did not answer.");
       }
     }
     const bodyInfo = body ? ` body=${body.length} bytes` : "";
@@ -1681,10 +1681,10 @@ export function createDataChannelHandler({
    * @returns {void}
    */
   function sendProblem(channel, requestId, status, detail, extensions) {
-    const problem = { type: "about:blank", title: STATUS_CODES[status], status, detail, ...extensions };
+    const body = problem(status, { detail, ...extensions });
     try {
-      channel.sendMessage(write("http.response", source, { status, headers: { "content-type": "application/problem+json" } }, { causationid: requestId }).text);
-      sendChunk(channel, requestId, Buffer.from(JSON.stringify(problem)), false);
+      channel.sendMessage(write("http.response", source, { status, headers: { "content-type": PROBLEM_CONTENT_TYPE } }, { causationid: requestId }).text);
+      sendChunk(channel, requestId, Buffer.from(JSON.stringify(body)), false);
       sendChunk(channel, requestId, null, true);
     } catch {
       // The channel closed first: there is nobody left to answer.

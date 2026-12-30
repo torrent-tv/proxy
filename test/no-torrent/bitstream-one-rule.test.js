@@ -30,12 +30,22 @@ function outsideBitstream(matches) {
     lines.flatMap((line, at) => (matches.test(line) ? [`${file}:${at + 1}: ${line.trim()}`] : [])));
 }
 
-test("bitstream.js exists in media/container and imports only its own layer", () => {
+/** @returns {string[]} what the file imports, as it writes it */
+function importsOf(file) {
+  return [...sourceOf(file).matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)].map((match) => match[1]);
+}
+
+/** A file of `utils/` without imports brings no other layer with it, and `biome.json` lets this layer take such files. */
+function isPure(specifier) {
+  const [, file] = /^(?:\.\.\/){3}(utils\/[\w-]+\.js)$/.exec(specifier) ?? [];
+  return file !== undefined && importsOf(file).length === 0;
+}
+
+test("bitstream.js exists in media/container and imports only its own layer and files without imports", () => {
   const found = sources().find(({ file }) => file === BITSTREAM);
   assert.ok(found, `${BITSTREAM} does not exist`);
-  const specifiers = [...found.lines.join("\n").matchAll(/(?:from\s+|import\s*\(\s*)["']([^"']+)["']/g)].map((match) => match[1]);
-  const outside = specifiers.filter((specifier) => !specifier.startsWith("node:") && !/^\.\/[\w-]+\.js$/.test(specifier));
-  assert.deepEqual(outside, [], "media/container imports only its own layer");
+  const outside = importsOf(BITSTREAM).filter((specifier) => !specifier.startsWith("node:") && !/^\.\/[\w-]+\.js$/.test(specifier) && !isPure(specifier));
+  assert.deepEqual(outside, [], "media/container imports only its own layer and files without imports");
 });
 
 test("the emulation-prevention rule is written only in bitstream.js", () => {

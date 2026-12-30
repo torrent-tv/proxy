@@ -8,6 +8,7 @@ import { dtsFrame } from "./dts-frame.js";
 import { MpegAudioReservoir } from "./mpeg-audio-reservoir.js";
 import { AAC_SAMPLE_RATES } from "./bitstream.js";
 import { ElementaryAddresses } from "./ElementaryAddresses.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /** Preserve elementary-frame addresses while transport packets are discarded. */
 export class MpegElementaryIndex {
@@ -71,7 +72,7 @@ export class MpegElementaryIndex {
     for (const state of this.#states.values()) {
       if (state.nalIndex) { state.nalIndex.complete(); continue; }
       if (state.track.type === "video" && state.picture) this.#closePicture(state, state.offset);
-      if (state.track.type === "audio" && state.audioBytes.length) throw new Error("MPEG audio ends inside a frame.");
+      if (state.track.type === "audio" && state.audioBytes.length) throw new Statement("MPEG audio ends inside a frame.");
       this.index.complete(state.track.trackNumber);
     }
     this.#completed = true;
@@ -86,12 +87,12 @@ export class MpegElementaryIndex {
       const offset = base + at, code = bytes[at + 3];
       if (code === 0xb5 && at + 9 <= bytes.length && bytes[at + 4] >> 4 === 8 &&
         state.picture && offset > state.lastExtension) {
-        if ((bytes[at + 6] & 3) !== 3) throw new Error("MPEG field pictures require field-specific packet timing.");
+        if ((bytes[at + 6] & 3) !== 3) throw new Statement("MPEG field pictures require field-specific packet timing.");
         const repeat = (bytes[at + 7] & 2) !== 0;
         const top = (bytes[at + 7] & 128) !== 0;
         const progressiveFrame = (bytes[at + 8] & 128) !== 0;
         if (repeat) {
-          if (!progressiveFrame) throw new Error("MPEG repeated fields require field-specific packet timing.");
+          if (!progressiveFrame) throw new Statement("MPEG repeated fields require field-specific packet timing.");
           state.picture.duration *= state.track.progressiveSequence ? top ? 3 : 2 : 1.5;
           state.requiresStamp = true;
         }
@@ -105,14 +106,14 @@ export class MpegElementaryIndex {
         state.groupBegins = true;
       }
       if (code !== 0 || at + 6 > bytes.length || offset <= state.lastPicture) continue;
-      if (!(state.track.fps > 0)) throw new Error("MPEG video cadence is not declared.");
+      if (!(state.track.fps > 0)) throw new Statement("MPEG video cadence is not declared.");
       const reference = (bytes[at + 4] << 2) | (bytes[at + 5] >> 6);
       const type = (bytes[at + 5] >> 3) & 7;
-      if (type < 1 || type > 3) throw new Error("MPEG picture type is invalid.");
+      if (type < 1 || type > 3) throw new Statement("MPEG picture type is invalid.");
       const start = state.pendingStart ?? offset;
       if (state.picture) this.#closePicture(state, start);
       const stamp = state.addresses.stampAt(offset);
-      if (state.requiresStamp && !stamp) throw new Error("MPEG repeated frames require an explicit following timestamp.");
+      if (state.requiresStamp && !stamp) throw new Statement("MPEG repeated frames require an explicit following timestamp.");
       state.requiresStamp = false;
       // `temporal_reference` counts the pictures of one group of pictures in
       // the order they are shown, from 0 (ISO/IEC 13818-2, 6.3.9), so a new
@@ -124,7 +125,7 @@ export class MpegElementaryIndex {
       if (stamp) state.presentationBase = stamp.pts - reference / state.track.fps;
       else if (state.groupBegins && state.shownUntil !== null) state.presentationBase = state.shownUntil;
       state.groupBegins = false;
-      if (state.presentationBase === null) throw new Error("MPEG picture has no presentation timestamp.");
+      if (state.presentationBase === null) throw new Statement("MPEG picture has no presentation timestamp.");
       const pts = stamp?.pts ?? state.presentationBase + reference / state.track.fps;
       const dts = stamp?.dts ?? (state.lastDts === null ? pts : state.lastDts + 1 / state.track.fps);
       state.picture = { start, pts, dts, duration: 1 / state.track.fps, keyframe: type === 1 };
@@ -143,7 +144,7 @@ export class MpegElementaryIndex {
 
   #closePicture(state, end) {
     const { start, ...packet } = state.picture;
-    if (!(end > start)) throw new Error("MPEG picture has no bytes.");
+    if (!(end > start)) throw new Statement("MPEG picture has no bytes.");
     this.index.append(state.track.trackNumber, { ...packet, ranges: state.addresses.ranges(start, end) });
     state.shownUntil = Math.max(state.shownUntil ?? -Infinity, packet.pts + packet.duration);
     state.addresses.release(end);
@@ -158,9 +159,9 @@ export class MpegElementaryIndex {
       if (state.audioBytes.length < frame.size) break;
       const stamp = state.addresses.stampAt(state.audioStart);
       if (stamp) state.audioPts = stamp.pts;
-      if (state.audioPts === null) throw new Error("MPEG audio frame has no presentation timestamp.");
+      if (state.audioPts === null) throw new Statement("MPEG audio frame has no presentation timestamp.");
       if (frame.codecPrivateB64) {
-        if (state.track.codecPrivateB64 && state.track.codecPrivateB64 !== frame.codecPrivateB64) throw new Error("AAC configuration changes require packet-specific declarations.");
+        if (state.track.codecPrivateB64 && state.track.codecPrivateB64 !== frame.codecPrivateB64) throw new Statement("AAC configuration changes require packet-specific declarations.");
         state.track.codecPrivateB64 = frame.codecPrivateB64;
       }
       Object.assign(state.track, { codecId: frame.codecId, samplingFrequency: frame.sampleRate, channels: frame.channels });
@@ -182,16 +183,16 @@ export class MpegElementaryIndex {
 }
 
 function adtsFrame(bytes) {
-  if (bytes[0] !== 0xff || (bytes[1] & 0xf6) !== 0xf0) throw new Error("AAC ADTS header is invalid.");
+  if (bytes[0] !== 0xff || (bytes[1] & 0xf6) !== 0xf0) throw new Statement("AAC ADTS header is invalid.");
   const objectType = (bytes[2] >> 6) + 1;
   const frequencyIndex = (bytes[2] >> 2) & 15;
   const sampleRate = AAC_SAMPLE_RATES[frequencyIndex];
   const channelConfiguration = ((bytes[2] & 1) << 2) | (bytes[3] >> 6);
-  if (!sampleRate || !channelConfiguration) throw new Error("AAC ADTS requires a declared sample rate and channel configuration.");
-  if (bytes[6] & 3) throw new Error("AAC ADTS multiple raw blocks require block-specific addresses.");
+  if (!sampleRate || !channelConfiguration) throw new Statement("AAC ADTS requires a declared sample rate and channel configuration.");
+  if (bytes[6] & 3) throw new Statement("AAC ADTS multiple raw blocks require block-specific addresses.");
   const headerBytes = bytes[1] & 1 ? 7 : 9;
   const size = ((bytes[3] & 3) << 11) | (bytes[4] << 3) | (bytes[5] >> 5);
-  if (size <= headerBytes) throw new Error("AAC ADTS frame excludes its payload.");
+  if (size <= headerBytes) throw new Statement("AAC ADTS frame excludes its payload.");
   const configuration = Buffer.from([(objectType << 3) | (frequencyIndex >> 1), ((frequencyIndex & 1) << 7) | (channelConfiguration << 3)]);
   return { size, headerBytes, sampleRate, channels: channelConfiguration === 7 ? 8 : channelConfiguration,
     duration: 1024 / sampleRate, codecId: "aac", codecPrivateB64: configuration.toString("base64") };

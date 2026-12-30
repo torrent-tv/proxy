@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { serveSessionFile, waitForSessionFile, waitForRequestedFile } from "../../services/server/transcode-session-files.js";
 import { bandOf, WaitLedger } from "../../services/encode/OutputWaitLedger.js";
+import { assertProblem, checkedReply } from "./helpers/problem-answers.js";
 
 function servingState() {
   const listeners = new Set();
@@ -74,11 +75,11 @@ test("a request for what is in nobody's zone is refused as obsolete, not held (A
   const sent = { code: 200, body: undefined };
   const reply = { raw: new EventEmitter(), code(status) { sent.code = status; return reply; }, header: () => reply,
     send(body) { sent.body = body; return reply; } };
+  checkedReply(reply);
   await serveSessionFile({ id: "r", query: {}, headers: {}, raw: new EventEmitter() }, reply,
     { serving, viewerRequests: { viewerPositionOf: () => 0 }, sessionId: "output", fileName: "segment-00001.mp4" });
   assert.equal(sent.code, 409);
-  assert.equal(sent.body.reason, "request-obsolete");
-  assert.equal(sent.body.canRetry, false);
+  assertProblem(sent.body, 409, { detail: "Nobody is watching this part.", reason: "request-obsolete", canRetry: false });
 });
 
 test("cancellation releases the subscription and cannot report warming or success", async () => {

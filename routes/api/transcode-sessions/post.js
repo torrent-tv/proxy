@@ -13,10 +13,10 @@
  * @returns {Promise<void>}
  */
 
-import { logger } from "../../../utils/logger.js";
+import { escapeLogLine, logger } from "../../../utils/logger.js";
 import { performance } from "node:perf_hooks";
 import { OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE } from "../../../services/encode/output/index.js";
-import { replyNoCapacity, replyOutputUnavailable } from "../../../services/server/http-responses.js";
+import { replyNoCapacity, replyOutputUnavailable, replyProblem, statusOf } from "../../../services/server/http-responses.js";
 import { REQUEST_OBSOLETE } from "../../../services/server/ViewerRequests.js";
 import { deliveryForRequest } from "../../../utils/delivery-observation.js";
 import { waitForPlan } from "../../../services/media/await-plan.js";
@@ -73,11 +73,11 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     typeof payload.segmentFormat === "string" ? payload.segmentFormat.trim() : "";
 
   if (!sourceKey || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and valid fileIndex are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and valid fileIndex are required." });
   }
   // The output is opened FOR somebody, and a viewer always has a name.
   if (!consumerId) {
-    return reply.code(400).send({ error: "consumerId is required." });
+    return replyProblem(reply, 400, { detail: "consumerId is required." });
   }
 
   const delivery = deliveryForRequest(req);
@@ -183,14 +183,14 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
   } catch (error) {
     if (cancellation.signal.aborted || error?.name === "AbortError") return;
     if (error?.code === "SOURCE_FORGOTTEN") {
-      return reply.code(410).send({ error: error.message, retryable: false, terminal: true });
+      return replyProblem(reply, 410, { detail: error.message, canRetry: false });
     }
     if (error instanceof Error && error.code === "TRANSCODE_DISABLED") {
-      return reply.code(409).send({ error: error.message });
+      return replyProblem(reply, 409, { detail: error.message });
     }
     // The viewer has no adopted seek in this file, so nothing says where to begin.
     if (error?.code === REQUEST_OBSOLETE) {
-      return reply.code(409).send({ code: REQUEST_OBSOLETE, error: error.message, canRetry: false });
+      return replyProblem(reply, 409, { detail: error.message, canRetry: false });
     }
     if (error?.code === OUTPUT_UNAVAILABLE) {
       return replyOutputUnavailable(reply, error.details);
@@ -207,10 +207,10 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     // programming error here is invisible to the viewer, who only sees that
     // nothing plays.
     logger.error(
-      `transcode-sessions: ${sourceKey}:${fileIndex} failed to prepare: ${message}\n` +
+      `transcode-sessions: ${escapeLogLine(sourceKey)}:${fileIndex} failed to prepare: ${escapeLogLine(message)}\n` +
         `${error instanceof Error ? (error.stack ?? "") : ""}`
     );
-    return reply.code(500).send({ error: `Failed to prepare transcode session: ${message}` });
+    return replyProblem(reply, statusOf(error), { detail: "Failed to prepare transcode session." });
   } finally {
     reply.raw?.removeListener?.("close", cancelled);
     const handlerReturnAt = performance.now();

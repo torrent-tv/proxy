@@ -114,7 +114,7 @@ export class ChapterOrchestrator {
       if (this.files.get(keyOf(entry.sourceKey, entry.fileIndex)) === entry) {
         entry.requested = false;
         entry.hasThrown = true;
-        this.update(entry, { kind: "terminal", reason: "chapter-request-failed", message: error.message });
+        this.update(entry, { kind: "terminal", reason: "chapter-request-failed" });
       }
     }).finally(() => { entry.reading = null; });
   }

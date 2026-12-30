@@ -3,6 +3,7 @@ import { stripTrailingNuls } from "./container-text.js";
 import { isUnavailable } from "./unavailable.js";
 import { compositionOffsetOf } from "./composition-offset.js";
 import { ChapterBytes, ChapterUnsupported, CHAPTER_LIMITS, chapterResult, chapterSeconds, navigationSections } from "./chapters.js";
+import { Statement } from "../../../utils/own-words.js";
 
 async function box(reader, at, end) {
   reader.step();
@@ -10,14 +11,14 @@ async function box(reader, at, end) {
   let size = bytes.readUInt32BE(0), header = 8;
   if (size === 1) { size = Number((await reader.bytes(at + 8, 8)).readBigUInt64BE()); header = 16; }
   if (size === 0) size = end - at;
-  if (!Number.isSafeInteger(size) || size < header || at + size > end) throw new Error("Chapter box exceeds its parent");
+  if (!Number.isSafeInteger(size) || size < header || at + size > end) throw new Statement("Chapter box exceeds its parent");
   return { type: bytes.toString("latin1", 4, 8), at, dataOffset: at + header, end: at + size };
 }
 
 async function boxes(reader, start, end) {
   const result = [];
   for (let at = start; at < end;) {
-    if (end - at < 8) throw new Error("Truncated chapter box header");
+    if (end - at < 8) throw new Statement("Truncated chapter box header");
     const child = await box(reader, at, end);
     result.push(child);
     at = child.end;
@@ -28,14 +29,14 @@ async function boxes(reader, start, end) {
 const one = (list, type) => list.find((field) => field.type === type);
 async function inside(reader, parent) { return parent ? boxes(reader, parent.dataOffset, parent.end) : []; }
 async function payload(reader, field, count) {
-  if (!field || field.dataOffset + count > field.end) throw new Error("Truncated chapter field");
+  if (!field || field.dataOffset + count > field.end) throw new Statement("Truncated chapter field");
   return reader.bytes(field.dataOffset, count);
 }
 async function table(reader, field, width, prefix = 8) {
   const head = await payload(reader, field, prefix);
   const count = head.readUInt32BE(prefix - 4);
   if (count > CHAPTER_LIMITS.entries) throw new ChapterUnsupported("chapter-sample-table-budget");
-  if (field.dataOffset + prefix + width * count !== field.end) throw new Error("Chapter sample table size mismatch");
+  if (field.dataOffset + prefix + width * count !== field.end) throw new Statement("Chapter sample table size mismatch");
   return { head, count, bytes: await reader.bytes(field.dataOffset + prefix, count * width) };
 }
 
@@ -71,16 +72,16 @@ async function nero(reader, field) {
   let at = field.dataOffset + prefix;
   const chapters = [];
   for (let index = 0; index < count; index++) {
-    if (at + 9 > field.end) throw new Error("Truncated chpl entry");
+    if (at + 9 > field.end) throw new Statement("Truncated chpl entry");
     const head = await reader.bytes(at, 9);
     const time = head.readBigUInt64BE(0), length = head[8];
     at += 9;
-    if (at + length > field.end) throw new Error("Truncated chpl title");
+    if (at + length > field.end) throw new Statement("Truncated chpl title");
     chapters.push({ ...chapter(`mp4:chpl:${index}`, chapterSeconds(time, 10000000), null,
       titleOf(await reader.bytes(at, length)), "und", index), timeTicks: String(time), timeScale: 10000000 });
     at += length;
   }
-  if (at !== field.end) throw new Error("Unexpected bytes after chpl entries");
+  if (at !== field.end) throw new Statement("Unexpected bytes after chpl entries");
   return { id: "mp4:chpl", source: "chpl", ordered: false, chapters };
 }
 
@@ -91,7 +92,7 @@ async function timedHeader(reader, field) {
   const data = await payload(reader, field, wide ? 32 : 20);
   const scale = data.readUInt32BE(wide ? 20 : 12);
   const duration = wide ? data.readBigUInt64BE(24) : BigInt(data.readUInt32BE(16));
-  if (scale === 0) throw new Error("Zero chapter time scale");
+  if (scale === 0) throw new Statement("Zero chapter time scale");
   return { scale, duration, wide };
 }
 
@@ -107,7 +108,7 @@ async function trackInfo(reader, field) {
   const refs = [];
   for (const ref of references.filter((item) => item.type === "chap")) {
     const size = ref.end - ref.dataOffset;
-    if (size % 4 || size / 4 > CHAPTER_LIMITS.entries) throw new Error("Invalid chap references");
+    if (size % 4 || size / 4 > CHAPTER_LIMITS.entries) throw new Statement("Invalid chap references");
     const values = await payload(reader, ref, size);
     for (let at = 0; at < size; at += 4) refs.push(values.readUInt32BE(at));
   }
@@ -120,17 +121,17 @@ async function sizesOf(reader, fields) {
     const head = await payload(reader, stsz, 12);
     const uniform = head.readUInt32BE(4), count = head.readUInt32BE(8);
     if (count > CHAPTER_LIMITS.entries) throw new ChapterUnsupported("chapter-sample-count");
-    if (stsz.dataOffset + 12 + (uniform ? 0 : 4 * count) !== stsz.end) throw new Error("Invalid chapter stsz");
+    if (stsz.dataOffset + 12 + (uniform ? 0 : 4 * count) !== stsz.end) throw new Statement("Invalid chapter stsz");
     const values = uniform ? null : await reader.bytes(stsz.dataOffset + 12, count * 4);
     return Array.from({ length: count }, (_, index) => uniform || values.readUInt32BE(index * 4));
   }
   const compact = one(fields, "stz2");
   const head = await payload(reader, compact, 12);
   const width = head[7], count = head.readUInt32BE(8);
-  if (![4, 8, 16].includes(width)) throw new Error("Invalid stz2 field size");
+  if (![4, 8, 16].includes(width)) throw new Statement("Invalid stz2 field size");
   if (count > CHAPTER_LIMITS.entries) throw new ChapterUnsupported("chapter-sample-count");
   const length = Math.ceil(width * count / 8);
-  if (compact.dataOffset + 12 + length !== compact.end) throw new Error("Invalid chapter stz2");
+  if (compact.dataOffset + 12 + length !== compact.end) throw new Statement("Invalid chapter stz2");
   const values = await reader.bytes(compact.dataOffset + 12, length);
   return Array.from({ length: count }, (_, index) => width === 16 ? values.readUInt16BE(index * 2)
     : width === 8 ? values[index] : index % 2 ? values[index >> 1] & 15 : values[index >> 1] >> 4);
@@ -152,7 +153,7 @@ async function editMap(reader, parts, movieScale, trackScale, trackDuration) {
     const media = version === 1 ? entries.bytes.readBigInt64BE(at + 8) : BigInt(entries.bytes.readInt32BE(at + 4));
     const rate = version === 1 ? at + 16 : at + 8;
     if (entries.bytes.readInt16BE(rate) !== 1 || entries.bytes.readInt16BE(rate + 2) !== 0) throw new ChapterUnsupported("chapter-edit-rate");
-    if (media < -1n) throw new Error("Invalid chapter edit media time");
+    if (media < -1n) throw new Statement("Invalid chapter edit media time");
     if (media !== -1n) result.push({ media: chapterSeconds(media, trackScale), movie, duration, index });
     movie += duration;
   }
@@ -176,13 +177,13 @@ async function quicktime(reader, track, movieScale) {
   const dinf = await inside(reader, one(minf, "dinf"));
   const dref = one(dinf, "dref");
   const dataRefs = dref ? await boxes(reader, dref.dataOffset + 8, dref.end) : [];
-  if (dref && (await payload(reader, dref, 8)).readUInt32BE(4) !== dataRefs.length) throw new Error("Chapter data reference count mismatch");
+  if (dref && (await payload(reader, dref, 8)).readUInt32BE(4) !== dataRefs.length) throw new Statement("Chapter data reference count mismatch");
   const fields = await inside(reader, one(minf, "stbl"));
   const stsd = one(fields, "stsd");
-  if (!stsd) throw new Error("Chapter track has no sample descriptions");
+  if (!stsd) throw new Statement("Chapter track has no sample descriptions");
   const descriptions = await boxes(reader, stsd.dataOffset + 8, stsd.end);
-  if ((await payload(reader, stsd, 8)).readUInt32BE(4) !== descriptions.length) throw new Error("Chapter sample description count mismatch");
-  if (!descriptions.length) throw new Error("Chapter track has no sample description");
+  if ((await payload(reader, stsd, 8)).readUInt32BE(4) !== descriptions.length) throw new Statement("Chapter sample description count mismatch");
+  if (!descriptions.length) throw new Statement("Chapter track has no sample description");
   for (const description of descriptions) {
     if (!["text", "tx3g"].includes(description.type)) throw new ChapterUnsupported(`chapter-sample-format:${description.type}`);
     const reference = (await payload(reader, description, 8)).readUInt16BE(6);
@@ -197,10 +198,10 @@ async function quicktime(reader, track, movieScale) {
   let ticks = 0n;
   for (let index = 0; index < durations.count; index++) {
     const count = durations.bytes.readUInt32BE(index * 8), delta = BigInt(durations.bytes.readUInt32BE(index * 8 + 4));
-    if (times.length + count > sizes.length) throw new Error("stts exceeds chapter sample count");
+    if (times.length + count > sizes.length) throw new Statement("stts exceeds chapter sample count");
     for (let sample = 0; sample < count; sample++) { times.push({ start: ticks, end: ticks + delta }); ticks += delta; }
   }
-  if (times.length !== sizes.length) throw new Error("stts does not cover chapter samples");
+  if (times.length !== sizes.length) throw new Statement("stts does not cover chapter samples");
   const ctts = one(fields, "ctts");
   if (ctts) {
     const offsets = await table(reader, ctts, 8);
@@ -209,10 +210,10 @@ async function quicktime(reader, track, movieScale) {
     for (let index = 0; index < offsets.count; index++) {
       const count = offsets.bytes.readUInt32BE(index * 8);
       const offset = BigInt(compositionOffsetOf(offsets.bytes, index * 8));
-      if (sample + count > times.length) throw new Error("ctts exceeds chapter samples");
+      if (sample + count > times.length) throw new Statement("ctts exceeds chapter samples");
       for (let n = 0; n < count; n++, sample++) { times[sample].start += offset; times[sample].end += offset; }
     }
-    if (sample !== times.length) throw new Error("ctts does not cover chapter samples");
+    if (sample !== times.length) throw new Statement("ctts does not cover chapter samples");
   }
   const chunksField = one(fields, "stco") ?? one(fields, "co64");
   const wide = chunksField?.type === "co64";
@@ -222,27 +223,27 @@ async function quicktime(reader, track, movieScale) {
   const formats = [];
   let run = 0, sample = 0;
   const runAt = (index) => ({ first: runs.bytes.readUInt32BE(index * 12), count: runs.bytes.readUInt32BE(index * 12 + 4), description: runs.bytes.readUInt32BE(index * 12 + 8) });
-  if (chunks.count && (!runs.count || runAt(0).first !== 1)) throw new Error("Invalid first chapter chunk mapping");
+  if (chunks.count && (!runs.count || runAt(0).first !== 1)) throw new Statement("Invalid first chapter chunk mapping");
   for (let index = 0; index < runs.count; index++) {
     const current = runAt(index);
-    if (!current.count || current.description < 1 || current.description > descriptions.length || current.first > chunks.count || (index && current.first <= runAt(index - 1).first)) throw new Error("Invalid chapter chunk mapping");
+    if (!current.count || current.description < 1 || current.description > descriptions.length || current.first > chunks.count || (index && current.first <= runAt(index - 1).first)) throw new Statement("Invalid chapter chunk mapping");
   }
   for (let index = 0; index < chunks.count; index++) {
     if (run + 1 < runs.count && runAt(run + 1).first === index + 1) run++;
     let at = wide ? Number(chunks.bytes.readBigUInt64BE(index * 8)) : chunks.bytes.readUInt32BE(index * 4);
     for (let n = 0; n < runAt(run).count; n++, sample++) {
-      if (sample >= sizes.length || !Number.isSafeInteger(at) || at < 0 || at + sizes[sample] > reader.size) throw new Error("Chapter sample outside file or count");
+      if (sample >= sizes.length || !Number.isSafeInteger(at) || at < 0 || at + sizes[sample] > reader.size) throw new Statement("Chapter sample outside file or count");
       locations.push(at); formats.push(descriptions[runAt(run).description - 1].type); at += sizes[sample];
     }
   }
-  if (locations.length !== sizes.length) throw new Error("Chunk table does not cover chapter samples");
+  if (locations.length !== sizes.length) throw new Statement("Chunk table does not cover chapter samples");
   const edits = await editMap(reader, track.parts, movieScale, timing.scale, timing.duration);
   const chapters = [];
   for (let index = 0; index < sizes.length; index++) {
     if (sizes[index] < 2 || sizes[index] > CHAPTER_LIMITS.textBytes + 65536) throw new ChapterUnsupported("chapter-text-sample-size");
     const head = await reader.bytes(locations[index], 2);
     const length = head.readUInt16BE();
-    if (length + 2 > sizes[index]) throw new Error("Chapter text exceeds sample");
+    if (length + 2 > sizes[index]) throw new Statement("Chapter text exceeds sample");
     const title = trackTitle(await reader.bytes(locations[index] + 2, length), formats[index], lang);
     const start = chapterSeconds(times[index].start, timing.scale), end = chapterSeconds(times[index].end, timing.scale);
     for (const edit of edits) {
@@ -282,7 +283,7 @@ export async function readMp4Chapters(container, held) {
     const referrer = tracks.find((track) => track.enabled && track.refs.length);
     if (referrer) {
       const track = tracks.find((item) => item.id === referrer.refs[0]);
-      if (!track) throw new Error("Referenced chapter track is missing");
+      if (!track) throw new Statement("Referenced chapter track is missing");
       const extensions = await inside(reader, one(parts, "mvex"));
       for (const defaults of extensions.filter((item) => item.type === "trex")) {
         if ((await payload(reader, defaults, 8)).readUInt32BE(4) === track.id) {

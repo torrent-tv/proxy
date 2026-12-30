@@ -29,7 +29,7 @@
 
 import { isUnavailable, strictReader } from "./container/unavailable.js";
 import { runEndFrom } from "../../utils/byte-ranges.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { megabytes } from "../../utils/units.js";
 
 /**
@@ -468,7 +468,7 @@ function noteFailure(source, state, track, error) {
   state.failuresSaid.add(said);
   // The name is a torrent's: untrusted, escaped for a log line.
   const name = JSON.stringify(String(source.name).slice(0, 40)).slice(1, -1);
-  logger.warn(`subtitles: the cues of track ${track.trackNumber} of "${name}" could not be read: ${reason}`);
+  logger.warn(`subtitles: the cues of track ${track.trackNumber} of "${name}" could not be read: ${escapeLogLine(reason)}`);
 }
 
 /**

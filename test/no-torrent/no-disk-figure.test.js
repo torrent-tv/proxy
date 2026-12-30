@@ -22,6 +22,7 @@ import { replyNoCapacity, replyOutputUnavailable } from "../../services/server/h
 import { collectHealthMetrics } from "../../services/transport/health-collector.js";
 import { BodyRoom } from "../../services/transport/body-room.js";
 import { DOES_NOT_FIT, FITS, OTHER_OUTPUT, R, ROOM, S, numbersOf, waitingViewer } from "./support/room-scene.js";
+import { checkedReply, typeOf } from "./helpers/problem-answers.js";
 
 /** The keys the spec names: the disk room, the stock that bounds it, and the two names a figure of the room is given elsewhere. */
 const DISK_KEYS = ["storageBytes", "sourceStorageBytes", "cushionBytes", "tail", "freeBytes", "capacityBytes"];
@@ -107,7 +108,7 @@ for (const [name, film] of [["normal answer", FITS], ["start stock that does not
   const fits = film === FITS;
 
   // Holds today for both films: the forecast reads the stock and the room and notes the stock reserve.
-  test(`AC-20 the forecast still reads the film's stock and the room: ${name}`, async t => {
+  test(`AC-20 the forecast still reads the film's stock and the room: ${name}`, AC, async t => {
     const { manager, ask } = waitingViewer(t, film);
     await ask();
     // PlaybackStorageDemand.bytes() holds the stock C for the viewer and R for the other output, as before.
@@ -147,10 +148,10 @@ test("AC-20 the refusal of a start whose stock does not fit has none of the word
   const { ask } = waitingViewer(t, DOES_NOT_FIT);
   const { status, body } = await ask();
   assert.equal(status, 409, "a stock that does not fit is refused");
-  assert.equal(body.outcome, "no-capacity");
+  assert.equal(body.type, typeOf("no-capacity"));
   assert.equal(body.figures, null);
   assertNoDiskFigure(body, numbersOf(DOES_NOT_FIT.stock), "the refusal");
-  for (const [field, value] of [["error", body.error], ["reason", body.reason]]) {
+  for (const [field, value] of [["detail", body.detail], ["reason", body.reason]]) {
     assert.equal(typeof value, "string", `${field} is a text`);
     assert.equal(ROOM_WORDS.exec(value)?.[0] ?? null, null, `the ${field} of the refusal names the room: "${value}"`);
     assert.equal(/\d/.test(value), false, `the ${field} of the refusal has a number: "${value}"`);
@@ -193,7 +194,7 @@ test("AC-20 the 409 refusals have no key and no number of the disk room (hold to
     soundtracks: [{ index: 0, codec: "ac3" }] };
   for (const [reply, refuse] of [["replyOutputUnavailable", replyOutputUnavailable], ["replyNoCapacity", replyNoCapacity]]) {
     let sent;
-    const answer = { code() { return this; }, send(value) { sent = value; return value; } };
+    const answer = checkedReply({ code() { return this; }, send(value) { sent = value; return value; } });
     refuse(answer, { reason: "speed-below-realtime", figures });
     assert.ok(sent, `${reply} sent nothing`);
     assertNoDiskFigure(sent, numbersOf(DOES_NOT_FIT.stock), `the body of ${reply}`);
@@ -204,7 +205,7 @@ test("AC-20 /health and /healthz have no key and no number of the disk room (hol
   for (const [route, handle] of [["/health", handleHealthGet], ["/healthz", handleHealthzGet]]) {
     for (const getHealthReason of [() => null, () => "no-disk"]) {
       let sent;
-      const reply = { code() { return this; }, send(value) { sent = value; return value; } };
+      const reply = checkedReply({ code() { return this; }, send(value) { sent = value; return value; } });
       await handle({}, reply, { version: "1.2.3", getHealthReason });
       assertNoDiskFigure(sent, numbersOf(DOES_NOT_FIT.stock), `the body of ${route}`);
     }

@@ -2,8 +2,9 @@
  * @file What an encoder run reads: the input of a piece's run and the sound's
  * packets walked from the picture's copy. Moved from the composition root
  * (torrent-tv/meta#275, step 5 of #270); every collaborator is a port, so this
- * file imports nothing.
+ * file imports nothing but the escaping of a log line.
  */
+import { escapeLogLine } from "../../utils/log-line.js";
 
 export class EncodeInputResolution {
   #paramsFor;
@@ -157,7 +158,7 @@ export class EncodeInputResolution {
           `over ${source.input.from.toFixed(3)}-${source.input.to.toFixed(3)}s ` +
           (learned === "walked" ? "walked" : `not all walked (${learned === "memory" ? "memory refused" : "the copy does not hold the rest"})`) +
           ` from its copy in ${this.#now() - startedAt}ms`),
-      error => this.#logger?.warn(`encode input #${from}..#${to} of ${output.outputKey}: walking the soundtrack from its copy failed: ${error?.message ?? error}`))
+      error => this.#logger?.warn(`encode input #${from}..#${to} of ${output.outputKey}: walking the soundtrack from its copy failed: ${escapeLogLine(error?.message ?? error)}`))
         .finally(() => releaseInput?.());
     }
   }

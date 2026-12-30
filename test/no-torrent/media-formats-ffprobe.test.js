@@ -154,10 +154,10 @@ test("a subtitle text under a film's name is refused as format srt", LIMIT, asyn
     { message: 'the file\'s bytes are of format "srt", which is none of the picture and sound formats this proxy reads' });
 });
 
-test("a film cut before its declarations keeps ffprobe's own error", LIMIT, async (t) => {
+test("a film cut before its declarations is said to be one that ffprobe could not read", LIMIT, async (t) => {
   if (ffprobe.skip) return t.skip(ffprobe.skip);
   const whole = await film("mp4", ...H264, "-c:a", "aac")();
-  await assert.rejects(recordsOf(t, whole.subarray(0, whole.lastIndexOf("moov")), "film.mp4"), /^Error: ffprobe refused the input \(1\): .*moov atom not found/s);
+  await assert.rejects(recordsOf(t, whole.subarray(0, whole.lastIndexOf("moov")), "film.mp4"), { message: "ffprobe could not read the file." });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

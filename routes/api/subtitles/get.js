@@ -22,6 +22,7 @@
  */
 
 import { SubtitleController } from "../../../services/server/controllers/SubtitleController.js";
+import { replyProblem } from "../../../services/server/http-responses.js";
 
 /** Set the detected-language response headers (no-op when detection failed). */
 function setLanguageHeaders(reply, lang) {
@@ -41,10 +42,10 @@ export async function handleApiSubtitlesGet(req, reply, { sourceRegistry, torren
   const fileIndex = Number(query.fileIndex);
 
   if (!sourceKey || !Number.isInteger(fileIndex) || fileIndex < 0) {
-    return reply.code(400).send({ error: "sourceKey and fileIndex are required." });
+    return replyProblem(reply, 400, { detail: "sourceKey and fileIndex are required." });
   }
   if (query.trackIndex !== undefined) {
-    return reply.code(400).send({ error: "The lines of a track are sent in its store, not by this request.", canRetry: false });
+    return replyProblem(reply, 400, { detail: "The lines of a track are sent in its store, not by this request.", canRetry: false });
   }
 
   // Interface layer delegates to SubtitleController (orchestrator + domain).
@@ -61,7 +62,7 @@ export async function handleApiSubtitlesGet(req, reply, { sourceRegistry, torren
   } finally { reply.raw.removeListener("close", closed); }
 
   if (result.error) {
-    return reply.code(result.status ?? 400).send({ error: result.error });
+    return replyProblem(reply, result.status ?? 400, { detail: result.error });
   }
   if (result.vtt !== undefined && result.vtt !== null) {
     const lang = result.language ?? null;

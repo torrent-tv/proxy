@@ -325,6 +325,21 @@ test("memory refused for one output's packets holds that output only", async () 
   assert.deepEqual(windows.map(window => [window.byteStart, window.byteEnd]), [[2020, 2119], [6020, 6119], [10_020, 10_119]]);
 });
 
+test("packets that could not be read for an unexpected reason hold their output only, and a statement of the file holds none", async () => {
+  const outcomesOf = async (answer) => {
+    const r = rig({
+      outputs: [{ source: "src", name: "out-a", choices: copyVideo }, { source: "src", name: "out-b", choices: [{ type: "audio", index: 0, mode: "copy" }] }],
+      answers: { packets: params => params.packetInterval.trackIds.includes(1) ? { kind: "terminal", reason: "media-read-failed", requestId: "r", ...answer } : result(packetIndex()) }
+    });
+    await r.resolution.resolve(r.map());
+    return r.outcomes().filter(outcome => outcome.startsWith("out-a"));
+  };
+  assert.deepEqual(await outcomesOf({ message: "The film is damaged." }),
+    [0, 1, 2].map(index => `out-a#${index} source-packets-terminal container-index-fallback`));
+  assert.deepEqual(await outcomesOf({ isUnexpected: true }),
+    ["out-a#0 source-packets-terminal container-index-fallback", "out-a#1 waiting-for-output-input null", "out-a#2 waiting-for-output-input null"]);
+});
+
 test("the answers of the navigation hold an output when they wait for ranges or memory, not for anything else", async () => {
   const cases = [
     ["needs-ranges", { kind: "needs-ranges", ranges: [[0, 9]], requestId: "r" }, true],

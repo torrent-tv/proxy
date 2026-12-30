@@ -32,6 +32,7 @@ import { MediaReadParams } from "./services/server/MediaReadParams.js";
 import { torrentPoolPorts } from "./services/server/torrent-pool-ports.js";
 import { installForwardedResponseLog } from "./services/server/forwarded-response-log.js";
 import { installDirectBodyRoom } from "./services/server/direct-body-room.js";
+import { answerFrameworkError, installProblemAnswers } from "./services/server/http-responses.js";
 import { handleHealthzGet } from "./routes/healthz/get.js";
 import { handleApiDeliverySinkGet } from "./routes/api/delivery-sink/get.js";
 import { handleApiLinkProbeGet } from "./routes/api/link-probe/get.js";
@@ -86,7 +87,7 @@ import { pauseCoefficient, viewerStartsOn } from "./services/viewer/PriorityMap.
 import { measureHost } from "./services/encode/measure-host.js";
 import { HostCalibrationStore } from "./services/encode/HostCalibrationStore.js";
 import { writeJsonAtomic } from "./utils/atomic-json.js";
-import { logger } from "./utils/logger.js";
+import { escapeLogLine, logger } from "./utils/logger.js";
 import { completedFilesRoot } from "./services/storage/files/CompletedFiles.js";
 import { startPlayback } from "./services/server/start-playback.js";
 import { installFatalHttpClose } from "./services/server/proxy-shutdown.js";
@@ -164,8 +165,10 @@ export async function startProxyServer({
   const app = Fastify({
     // The body becomes one string, and above this length that throws outside any
     // `try` of Fastify. Whether a body is taken is `bodyRoom`'s to say.
-    bodyLimit: constants.MAX_STRING_LENGTH
+    bodyLimit: constants.MAX_STRING_LENGTH,
+    frameworkErrors: answerFrameworkError
   });
+  installProblemAnswers(app, { logger });
   installFatalHttpClose(app, getHealthReason);
   const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });
   waitTrace.install(app);
@@ -313,7 +316,7 @@ export async function startProxyServer({
       mediaReads.retain(sourceKey, fileIndex, (_params, statement) => statement !== "chapters");
       void downloadMaps.withdrawMetadata(sourceKey, fileIndex, "chapters").catch(error => logger.warn(`chapter demand withdrawal failed: ${error.message}`));
     },
-    failed: (error) => logger.warn(`chapter request failed: ${error.message}`),
+    failed: (error) => logger.warn(`chapter request failed: ${escapeLogLine(error?.message ?? error)}`),
     onChanged: ({ sourceKey, fileIndex, result }) => materialStores.chapters({ sourceKey, fileIndex }, result),
     log: line => logger.info(line),
     fileFor: async (sourceKey, fileIndex) => {
@@ -363,7 +366,7 @@ export async function startProxyServer({
     openingTraceFor,
     read: (params, statement) => statement === "subtitle-file" ? subtitleWalk.subtitles.inspectFile(params)
       : statement === "subtitle-cues" ? subtitleWalk.subtitles.inspectPackets(params) : containerOrchestrator.inspect(params, statement),
-    failed: (params, statement, error) => logger.warn(`media source=${params.sourceKey} file=${params.fileIndex} statement=${statement} retry failed: ${error?.message ?? error}`)
+    failed: (params, statement, error) => logger.warn(`media source=${escapeLogLine(params.sourceKey)} file=${params.fileIndex} statement=${statement} retry failed: ${escapeLogLine(error?.message ?? error)}`)
   });
   const probeReads = new ProbeRequests({
     openingTraceFor,
@@ -372,7 +375,13 @@ export async function startProxyServer({
       await downloadMaps.metadata(result);
       if (result.result.kind === "result") await downloadMaps.refresh(result.sourceKey, result.fileIndex);
     },
-    failed: (request, error) => logger.warn(`media request=${request.key} probe failed: ${error?.message ?? error}`)
+    failed: (request, error) => logger.warn(`media request=${escapeLogLine(request.key)} probe failed: ${escapeLogLine(error?.message ?? error)}`),
+    // The pieces of the download map and the encoder's inputs that met the unexpected end are worked out again.
+    answered: ({ sourceKey, fileIndex }) => {
+      void downloadMaps.refresh(sourceKey, fileIndex).catch(error =>
+        logger.warn(`download map source=${escapeLogLine(sourceKey)} file=${fileIndex} refresh after a probe failed: ${escapeLogLine(error?.message ?? error)}`));
+      encodeInputs?.probeAnswered(sourceKey, fileIndex);
+    }
   });
   const indexMemory = new IndexMemory({
     growthBytes: LARGEST_GROWTH_BYTES,
@@ -452,7 +461,7 @@ export async function startProxyServer({
     onEncodersChanged: () => onStateChanged(),
     sourceInputsFor: (output, index) => segmentInputs.inputsFor(output.file.sourceKey, output.outputKey, index),
     readSourceMedia: async (params) => {
-      await playbackPlanner.getPlan(params);
+      await playbackPlanner.getPlan({ ...params, asked: false });
       const media = playbackPlanner.getCachedMediaInfo(params);
       if (media) return media;
       const error = new Error("Source media declarations require more available bytes.");
@@ -512,7 +521,7 @@ export async function startProxyServer({
         mediaReads.retain(sourceKey, fileIndex, params => !params.requestId?.startsWith("download:") ||
           zones.some(zone => zone.from === params.downloadInterval?.from && zone.to === params.downloadInterval?.to));
       } catch (error) {
-        logger.warn(`download map source=${sourceKey} file=${fileIndex} publication failed: ${error?.message ?? error}`);
+        logger.warn(`download map source=${escapeLogLine(sourceKey)} file=${fileIndex} publication failed: ${escapeLogLine(error?.message ?? error)}`);
       }
     },
     // Reuse the media info the planner already probed for this file (same
@@ -688,8 +697,8 @@ export async function startProxyServer({
       output.file?.sourceKey === sourceKey && output.file?.fileIndex === fileIndex &&
       viewers.forOutput(output).size > 0),
     playbackAppliedFor: (sourceKey, fileIndex) => downloadMaps.hasAppliedPlayback(sourceKey, fileIndex),
-    readyChanged: (work, ready) => logger.info(`source urgent request=${work.requestId} viewer=${work.ownerId} ` +
-      `source=${work.sourceKey} file=${work.fileIndex} inputReady=${ready}`),
+    readyChanged: (work, ready) => logger.info(`source urgent request=${work.requestId} viewer=${escapeLogLine(work.ownerId)} ` +
+      `source=${escapeLogLine(work.sourceKey)} file=${work.fileIndex} inputReady=${ready}`),
     inspect: work => preparationReads.inspect(work, sourcePreparation),
     withdraw: work => {
       if (work.role === "source-rest" && work.statement === "packets") {
@@ -728,6 +737,7 @@ export async function startProxyServer({
     sourceRegistry,
     torrentPool,
     subscribeSource: (sourceKey, fileIndex, listener) => mediaReads.subscribe(sourceKey, fileIndex, listener),
+    onPlanAsked: (sourceKey, fileIndex) => probeReads.planAsked(sourceKey, fileIndex),
     readDeclarations: async (request) => {
       const params = await mediaParams.paramsFor(request);
       if (!params) return { kind: "terminal", reason: "source-forgotten" };
@@ -755,7 +765,7 @@ export async function startProxyServer({
     torrentPool,
     observeProbeRead: params => probeReads.observeRead(params),
     onMissing: ({ sourceKey, fileIndex, start, end, requestId }) => {
-      logger.info(`media request=${requestId} ${sourceKey}:${fileIndex} needs bytes ${start}-${end}`);
+      logger.info(`media request=${escapeLogLine(requestId)} ${sourceKey}:${fileIndex} needs bytes ${start}-${end}`);
       probeReads.needs(requestId, start, end);
     }
   }));

@@ -1,3 +1,5 @@
+import { replyProblem } from "../../services/server/http-responses.js";
+
 /**
  * Basic liveness check for load balancers and container orchestrators.
  *
@@ -11,7 +13,7 @@
 export async function handleHealthGet(_req, reply, { version, getHealthReason } = {}) {
   const reason = getHealthReason?.();
   if (reason) {
-    return reply.code(503).send({ ok: false, reason, version });
+    return replyProblem(reply, 503, { ok: false, reason, version });
   }
   return reply.send({ ok: true, version });
 }

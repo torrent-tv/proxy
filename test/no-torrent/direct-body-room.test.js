@@ -16,6 +16,7 @@ import Fastify from "fastify";
 
 import { JUDGED_BYTES, roomFor } from "./helpers/body-room.js";
 import { settle, turnsUntil } from "./helpers/wait.js";
+import { answersProblems, assertProblem } from "./helpers/problem-answers.js";
 
 /** Loaded per check: the modules under test. */
 const hookModule = () => import("../../services/server/direct-body-room.js");
@@ -36,6 +37,7 @@ async function startServer(t, bodyRoom, { route = () => "done", beforeHook, afte
   const ran = [];
   app.addContentTypeParser(types, { parseAs: "buffer" }, (_req, body, done) => { done(null, body); });
   if (beforeHook) app.addHook("onRequest", beforeHook);
+  await answersProblems(app);
   installDirectBodyRoom(app, { bodyRoom });
   if (afterHook) app.addHook("preParsing", afterHook);
   if (beforeAnswer) app.addHook("onSend", beforeAnswer);
@@ -95,7 +97,7 @@ function watchJoins(t) {
   return joined;
 }
 
-test("a body without room is answered 409 with the outcome and the reason before it is sent, and no route runs",
+test("a body without room is answered 409 with the problem and the reason before it is sent, and no route runs",
   { timeout: BOUND }, async (t) => {
     const { ran, port } = await startServer(t, roomFor({ bodies: 0 }));
     const client = connect(t, port, { headers: { "content-length": 50_000_000 } });
@@ -104,8 +106,8 @@ test("a body without room is answered 409 with the outcome and the reason before
     const { status, headers, json } = answerOf(client);
     assert.equal(status, 409);
     assert.ok(headers.includes("connection: close"), headers.join("\n"));
-    assert.deepEqual([json.outcome, json.reason, json.figures], ["no-capacity", "memory", null]);
-    assert.doesNotMatch(json.error, /\d/);
+    assertProblem(json, 409, { name: "no-capacity", reason: "memory", figures: null });
+    assert.doesNotMatch(json.detail, /\d/);
     assert.deepEqual(ran, []);
   });
 
@@ -129,7 +131,8 @@ async function assertRefused(client, { ran, joined }) {
   await turnsUntil(() => client.closed || ran.length > 0, "the end of the connection");
   assert.deepEqual(ran, []);
   const { status, headers, json } = answerOf(client);
-  assert.deepEqual([status, json.outcome, json.reason, json.figures], [409, "no-capacity", "memory", null]);
+  assert.equal(status, 409);
+  assertProblem(json, 409, { name: "no-capacity", reason: "memory", figures: null });
   assert.ok(headers.includes("connection: close"), headers.join("\n"));
   await settle(5);
   assert.deepEqual([ran, joined], [[], []]);
@@ -170,7 +173,8 @@ test("a body of no stated length is answered 411, and no route runs", { timeout:
   const client = connect(t, port, { headers: { "transfer-encoding": "chunked" } });
   await turnsUntil(() => client.closed, "the end of the connection");
   const { status, headers, json } = answerOf(client);
-  assert.deepEqual([status, json], [411, { error: "The length of the body must be stated." }]);
+  assert.equal(status, 411);
+  assertProblem(json, 411, { detail: "The length of the body must be stated." });
   assert.ok(headers.includes("connection: close"), headers.join("\n"));
   assert.deepEqual([ran, askedOf(bodyRoom)], [[], 0]);
 });

@@ -1,3 +1,5 @@
+import { replyProblem } from "../../../services/server/http-responses.js";
+
 /**
  * A stream of bytes with no torrent behind it, for measuring delivery alone.
  *
@@ -25,7 +27,7 @@
  */
 export async function handleApiDeliverySinkGet(req, reply, { enabled } = {}) {
   if (enabled !== true) {
-    return reply.code(404).send({ error: "Not found." });
+    return replyProblem(reply, 404, { detail: "Not found." });
   }
 
   const requested = Number((req.query ?? {}).bytes);

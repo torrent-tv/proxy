@@ -1,5 +1,6 @@
 import { deliveryForRequest } from "../../utils/delivery-observation.js";
 import { logger } from "../../utils/logger.js";
+import { replyProblem } from "./http-responses.js";
 /**
  * Which viewer is asking, or an empty string where the transport names nobody.
  *
@@ -117,7 +118,7 @@ export async function serveSessionFile(req, reply, { serving, viewerRequests, se
   }
 
   if (result.kind === "not-found") {
-    return reply.code(404).send({ error: "Transcode session file was not found." });
+    return replyProblem(reply, 404, { detail: "Transcode session file was not found." });
   }
   if (result.kind === "superseded") {
     // The segment is in nobody's zone of the map (`SegmentServing`,
@@ -132,10 +133,10 @@ export async function serveSessionFile(req, reply, { serving, viewerRequests, se
       `[hold] ${fileName} refused: the viewer is at ` +
       `${viewerRequests.viewerPositionOf(sessionId, consumerId).toFixed(1)}s and the segment is in nobody's zone`
     );
-    return reply.code(409).send({ error: "Nobody is watching this part.", reason: "request-obsolete", canRetry: false });
+    return replyProblem(reply, 409, { detail: "Nobody is watching this part.", reason: "request-obsolete", canRetry: false });
   }
   if (result.kind === "failed") {
-    return reply.code(500).send({ error: result.message, canRetry: false });
+    return replyProblem(reply, 500, { detail: result.message, canRetry: false });
   }
 
   if (result.isPlaylist) {

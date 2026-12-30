@@ -320,6 +320,31 @@ failed call to the local server writes `[dc] <method> <path> requestId=<id> → 
 For a body with no room see "Request body lines"; for a message that is dropped
 unanswered see the `[contract] dropped` lines above.
 
+## Error answer lines
+
+The message of an error the proxy did not expect is written here and not in its answer. Only words the proxy stated
+itself and marked where it made them (`utils/own-words.js`) reach an answer or a store of the page. `<url>` includes the
+query; control characters of a message and of the page's text are written as escapes.
+
+- `[http] <method> <url> → <status>: <message>`: an error no route answered, a body Fastify refused among them. A
+  status of 500 or more is an `error` line followed by the stack.
+- `source refused: <message>`: `POST /api/sources`, the source could not be registered.
+- `source <source>: metadata not loaded: <message>`: the files of a source were asked for and its metadata could not be
+  loaded.
+- `playback-plan: <source>:<file> failed: <message>` and
+  `playback-plan audio tracks: <source>:<file> failed: <message>`. A plan whose reading of the file failed writes no
+  such line: its line is `media request=<id> terminal=media-read-failed: <message>`, also written for every other reading
+  of a file that failed.
+- `audio warm-up: <session> track <n> failed: <message>` and `quality warm-up: <session> <height>p failed: <message>`.
+- `stream: torrent not loaded for file <n>: <message>`.
+- `transcode-sessions: <source>:<file> failed to prepare: <message>`, followed by the stack.
+- `transcode <id> could not prepare <quality, track or file>: <message>` and
+  `transcode <id> could not serve <file>: <message>`, followed by the stack.
+- `subtitle cues <source>:<file> track <n> could not be read: <message>` and
+  `subtitle file <source>:<file> could not be read: <message>`.
+- An encoder that failed is answered as `ffmpeg failed for this transcode session.`; what it printed is in the lines
+  `ffmpeg #<first>..#<last> of <output>: <text>` and in the line of its end, `encode-run <ending> #<first>..#<last> ...`.
+
 ## Request body lines
 
 Written by `BodyRoom` (`services/transport/body-room.js`) for a body longer than one data-channel message (262 144
@@ -751,13 +776,26 @@ Written once when such a grid of the file is made:
 there are segment names, so <n> pieces of <s> s are made`. The first count is the length over the asked segment
 length; keyframes closer than a piece can make the cuts outnumber it.
 
-## Where a file of another format is refused
+## Where a file of another format, or one ffprobe cannot read, is refused
 
 A file that has no native reader is read through `ffprobe`, which is given a list of picture and sound formats
 (`services/media/ffprobe-formats.js`, torrent-tv/meta#588). A file whose bytes are of a format outside it:
 `media request=<id> terminal=media-read-failed: the file's bytes are of format "<name>", which is none of the picture
 and sound formats this proxy reads`. `<name>` is FFmpeg's name of the format; `of another format` stands in place of
 `of format "<name>"` when the name holds anything but lower-case letters, digits, `_` and `,`.
+
+Two other ends of ffprobe are statements about the file: it ended with an error and printed `Invalid data found when
+processing input` after the address, or it read to the end (exit 0) and printed errors. Each is written twice:
+`ffprobe could not read <url> (exit <code>): <what ffprobe printed>`, where `<url>` is the proxy's own address of the
+file's bytes, and `media request=<id> terminal=media-read-failed: ffprobe could not read the file.`, whose sentence is
+what the viewer is answered. The result is kept.
+
+Any other end says nothing about the file: a signal, a start that failed, any other text after the address, an error
+without a line of the address, and `Stream ends prematurely at <n>, should be <m>`, whatever is printed beside it.
+Each reader that is answered with such an end writes `media request=<id> terminal=media-read-failed: <message>`, where
+the message of an ffprobe that ran is `ffprobe did not read the file (<signal or exit code>): <what ffprobe printed>`.
+That end answers every reader of the probe until a playback plan of the file is asked for or bytes of the file arrive;
+each of the two begins one new ffprobe.
 
 ## Where a version 0 `ctts` holds negative composition offsets
 

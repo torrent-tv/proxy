@@ -1,4 +1,5 @@
 import { Queue } from "./Queue.js";
+import { Statement } from "../../../utils/own-words.js";
 
 /**
  * Where the bytes of one elementary stream came from, and the PES stamps that arrived with them. A transport
@@ -37,7 +38,7 @@ export class ElementaryAddresses {
     const ranges = this.#mappings.filter(mapping => mapping.from < to && mapping.to > from).map(mapping => [
       mapping.sourceStart + Math.max(from, mapping.from) - mapping.from,
       mapping.sourceStart + Math.min(to, mapping.to) - mapping.from - 1]);
-    if (ranges.reduce((sum, [a, b]) => sum + b - a + 1, 0) !== to - from) throw new Error(this.#incomplete);
+    if (ranges.reduce((sum, [a, b]) => sum + b - a + 1, 0) !== to - from) throw new Statement(this.#incomplete);
     return ranges;
   }
 

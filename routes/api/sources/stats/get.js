@@ -1,5 +1,6 @@
-import { logger } from "../../../../utils/logger.js";
+import { escapeLogLine, logger } from "../../../../utils/logger.js";
 import { performance } from "node:perf_hooks";
+import { replyProblem, statusOf } from "../../../../services/server/http-responses.js";
 
 /**
  * Return download statistics for a registered torrent source.
@@ -23,12 +24,12 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   const requestReceivedAtProxyMs = performance.now();
   const sourceKey = typeof req.params.sourceKey === "string" ? req.params.sourceKey.trim() : "";
   if (!sourceKey) {
-    return reply.code(400).send({ error: "sourceKey is required." });
+    return replyProblem(reply, 400, { detail: "sourceKey is required." });
   }
 
   const sourceRecord = sourceRegistry.get(sourceKey);
   if (!sourceRecord) {
-    return reply.code(404).send({ error: "Source key was not found." });
+    return replyProblem(reply, 404, { detail: "Source key was not found." });
   }
 
   const fileIndexRaw = typeof req.query.fileIndex === "string" ? req.query.fileIndex : "";
@@ -64,13 +65,15 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
       ...(capture ? { sourceCapture: capture } : {}), sourceSnapshotTransport: transportOf(capture) } : {}) });
   };
 
+  // The key as the lines of this request write it: cut, then escaped.
+  const keyInLine = escapeLogLine(sourceKey.slice(0, 8));
   let torrent;
   try {
     torrent = torrentPool.knownTorrent(sourceKey);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    logger.warn(`stats: getTorrent failed for ${sourceKey.slice(0, 8)}: ${message} stack=${error instanceof Error ? error.stack?.split("\n")[1]?.trim() ?? "" : ""}`);
-    return reply.code(500).send({ error: `Failed to load torrent: ${message}` });
+    logger.warn(`stats: getTorrent failed for ${keyInLine}: ${escapeLogLine(message)} stack=${escapeLogLine(error instanceof Error ? error.stack?.split("\n")[1]?.trim() ?? "" : "")}`);
+    return replyProblem(reply, statusOf(error), { detail: "Failed to load torrent." });
   }
   if (!torrent) {
     noteInitialSnapshot();
@@ -85,7 +88,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   try {
     stats = await torrentPool.getFileStats(torrent, fileIndex);
   } finally {
-    logger.info(`[stats] ${sourceKey.slice(0, 8)} getFileStatsMs=${(performance.now() - statsStartedAt).toFixed(1)}`);
+    logger.info(`[stats] ${keyInLine} getFileStatsMs=${(performance.now() - statsStartedAt).toFixed(1)}`);
   }
   if (stats?.pending || !stats) {
     noteInitialSnapshot();
@@ -156,7 +159,7 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
   const uploaded = Number.isFinite(torrent.uploaded) ? Math.round(torrent.uploaded / 1048576) : "?";
   const upKbps = Number.isFinite(torrent.uploadSpeed) ? Math.round(torrent.uploadSpeed / 1024) : "?";
   logger.info(
-    `[stats] ${sourceKey.slice(0, 8)} ${String(torrent.infoHash).slice(0, 8)} ` +
+    `[stats] ${keyInLine} ${String(torrent.infoHash).slice(0, 8)} ` +
     `peers=${stats.connectedPeers ?? stats.numPeers} connected of ${known} known ` +
     `(${stats.deliveringPeers ?? "?"} delivering, ${queued} queued, ${offered})` +
     `${firstPeer} down=${downKbps}KB/s up=${upKbps}KB/s gave=${uploaded}MB ` +

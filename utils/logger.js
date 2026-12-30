@@ -32,6 +32,9 @@
 
 import chalk from "chalk";
 import { rotatingAppender } from "./rotating-appender.js";
+import { escapeLogLine, UNSAFE_CHARACTER } from "./log-line.js";
+
+export { escapeLogLine };
 
 const PREFIX = "[proxy-client]";
 /**
@@ -97,19 +100,6 @@ export function forwardLogsTo(sink) {
  */
 function ts() {
   return new Date().toISOString().slice(11, 23); // "HH:MM:SS.mmm" (UTC)
-}
-
-/**
- * What the logger refuses to write as it is: control characters (C0, DEL, C1),
- * line and paragraph separators, and the bidirectional controls, which
- * reorder how a line reads. Tab and line feed are kept (below).
- */
-const UNSAFE_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
-
-/** Escape external values in diagnostics that occupy a single physical line. */
-export function escapeLogLine(value) {
-  return String(value).replace(UNSAFE_CHARACTER,
-    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /**

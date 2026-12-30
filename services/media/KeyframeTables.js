@@ -3,7 +3,7 @@
 import { KeyframeTable } from "./container/KeyframeTable.js";
 import { isUnavailable } from "./container/unavailable.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
-import { logger as defaultLogger } from "../../utils/logger.js";
+import { escapeLogLine, logger as defaultLogger } from "../../utils/logger.js";
 import { openingPort, openingRead } from "../../utils/opening-owner.js";
 
 export class KeyframeTables {
@@ -131,6 +131,8 @@ export class KeyframeTables {
     // reading the two lines as one figure is what led to a wrong conclusion on
     // 2026-09-04 — they differ by up to sixty seconds on a thin swarm.
     const startedMs = Date.now();
+    // The name is a torrent's: untrusted, escaped for a log line.
+    const name = escapeLogLine(logName);
     // Called here and not inside a `.then`, so that "one read per file" is true
     // at the instant the second asker arrives rather than one microtask later.
     // A reader that throws synchronously is a failed read like any other.
@@ -156,7 +158,7 @@ export class KeyframeTables {
         if (table.readable) operation?.work("items", "measured", { total: table.count, done: table.count, remaining: 0 });
         operation?.finish("success", table.readable ? undefined : "no-index");
         this.#logger.info(
-          `keyframe index "${logName}": ${table.readable ? `${table.count} times` : "none"} from the ` +
+          `keyframe index "${name}": ${table.readable ? `${table.count} times` : "none"} from the ` +
             `${table.format} container, waited ${Date.now() - startedMs}ms`
         );
         return table;
@@ -166,18 +168,18 @@ export class KeyframeTables {
           operation?.range("missing", [[error.start, error.end]]);
           operation?.finish("pending", "source-ranges-missing");
           this.#logger.info(
-            `keyframe index "${logName}": not downloaded yet after ${Date.now() - startedMs}ms — ` +
+            `keyframe index "${name}": not downloaded yet after ${Date.now() - startedMs}ms — ` +
               "read again when pieces of the file arrive"
           );
         } else if (error instanceof IndexMemoryUnavailable) {
           operation?.finish("pending", "memory-blocked");
-          this.#logger.info(`keyframe index "${logName}": waiting for ${error.bytes} additional allocation bytes`);
+          this.#logger.info(`keyframe index "${name}": waiting for ${error.bytes} additional allocation bytes`);
         } else {
           if (this.#byFile.get(key) !== table) operation?.finish("superseded", "stale-result", "discard");
           else operation?.finish("failed", "invalid-result");
           this.#logger.warn(
-            `keyframe index "${logName}": the read failed after ${Date.now() - startedMs}ms — ` +
-              `${error?.message ?? error}`
+            `keyframe index "${name}": the read failed after ${Date.now() - startedMs}ms — ` +
+              escapeLogLine(error?.message ?? error)
           );
         }
         throw error;

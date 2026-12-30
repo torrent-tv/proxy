@@ -7,7 +7,7 @@
  * behind are adopted where their address still names what they hold.
  */
 
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { isOutputName, PLAYLIST_FILE_NAME, leastNeededSegments } from "../encode/output/index.js";
 import { IDLE_KEEP_MS } from "../storage/keep.js";
 // The keeping period starts when absence of demand is confirmed, not on a file read.
@@ -334,7 +334,7 @@ export class OutputLifecycle {
     const remaining = this.#host.viewers.forOutput(session).size;
     const logReason = typeof reason === "string" && reason.length > 0 ? reason : "unspecified";
     logger.info(
-      `consumer released (${logReason}) session=${session.id} consumer=${consumerId} ` +
+      `consumer released (${escapeLogLine(logReason)}) session=${session.id} consumer=${escapeLogLine(consumerId)} ` +
         `remaining=${remaining}`
     );
     if (remaining > 0) {

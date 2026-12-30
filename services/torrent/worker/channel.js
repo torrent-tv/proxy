@@ -10,13 +10,14 @@
  * from a measurement, not a preference.
  */
 
+import { stated } from "../../../utils/own-words.js";
 import { Event, STREAM_HIGH_WATER_CHUNKS } from "./protocol.js";
 
 /** Preserve terminal source state when a failure crosses the thread boundary. */
 export function workerReplyError(message, fallback = "Torrent worker request failed.") {
   const error = new Error(message.error ?? fallback);
   if (typeof message.code === "string") error.code = message.code;
-  return error;
+  return message.isStated === true ? stated(error) : error;
 }
 
 /**

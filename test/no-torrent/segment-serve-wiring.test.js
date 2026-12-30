@@ -27,6 +27,7 @@ import { outputSpec } from "./helpers/output-spec.js";
 import { box } from "./helpers/mp4-file.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
+import { linesOf } from "./helpers/unexpected-error.js";
 
 const MOVIE_TIMESCALE = 1000;
 const VIDEO_TIMESCALE = 90_000;
@@ -285,7 +286,8 @@ test("a segment requested before its init is served with its real timeline posit
   );
 });
 
-test("a fault while preparing an existing segment is named, not turned into a wait", async (t) => {
+test("a fault while preparing an existing segment is named in the log, not turned into a wait", async (t) => {
+  const lines = linesOf(t);
   const broken = {
     ...fmp4Format,
     readSegmentStartSeconds() {
@@ -305,7 +307,9 @@ test("a fault while preparing an existing segment is named, not turned into a wa
     "failed",
     "answering 'warming-up' hides the fault and holds every request until the viewer gives up"
   );
-  assert.match(result.message, /readSelfContainedStartSeconds is not defined/);
+  assert.equal(result.message, "Could not serve segment-00000.mp4.");
+  assert.equal(lines.filter((line) => line.includes("could not serve segment-00000.mp4: readSelfContainedStartSeconds is not defined")).length, 1,
+    lines.join("\n"));
 });
 
 test("a run's FIRST segment is served once the encoder has passed it, without waiting for a next one", async (t) => {

@@ -7,6 +7,8 @@
  * it is built after this owner.
  */
 
+import { escapeLogLine } from "../../utils/logger.js";
+
 export class PreparationReads {
   #paramsFor;
   #containers;
@@ -82,7 +84,7 @@ export class PreparationReads {
    */
   #noteWindow(work, { from, to }, start) {
     if (to <= this.#preparationInterval(work.role, from, this.#segmentSeconds).to) return;
-    this.#logger.info(`subtitle window ${work.fileIndex}:${work.trackIndex} viewer=${work.ownerId}: ` +
+    this.#logger.info(`subtitle window ${work.fileIndex}:${work.trackIndex} viewer=${escapeLogLine(work.ownerId)}: ` +
       `${(from - start).toFixed(1)}-${(to - start).toFixed(1)} s, the viewer's piece ends at ${work.pieceEnd.toFixed(1)} s`);
   }
 

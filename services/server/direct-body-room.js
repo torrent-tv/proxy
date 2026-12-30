@@ -7,7 +7,7 @@ import { Transform } from "node:stream";
 
 import { escapeLogLine } from "../../utils/logger.js";
 import { isLoopbackAddress } from "../../utils/loopback-address.js";
-import { replyNoCapacity } from "./http-responses.js";
+import { replyNoCapacity, replyProblem } from "./http-responses.js";
 
 /**
  * Destroys `request` when `ms` have passed, unless its body has been read to the end or its connection has gone by
@@ -45,7 +45,8 @@ export function installDirectBodyRoom(app, { bodyRoom }) {
       return payload;
     }
     if (req.headers["transfer-encoding"] !== undefined) {
-      return reply.code(411).header("connection", "close").send({ error: "The length of the body must be stated." });
+      reply.header("connection", "close");
+      return replyProblem(reply, 411, { detail: "The length of the body must be stated." });
     }
     const length = Number(req.headers["content-length"] ?? 0);
     if (length === 0) return payload;

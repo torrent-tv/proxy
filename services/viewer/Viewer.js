@@ -40,6 +40,7 @@
  * question, and it reads a union of viewers rather than any one of them.
  */
 
+import { escapeLogLine } from "../../utils/log-line.js";
 import { Assignments } from "./Assignments.js";
 import { bufferTrend, trendRunStart } from "./buffer-trend.js";
 import { LinkTransfers } from "./link-transfers.js";
@@ -95,7 +96,7 @@ function sayRequestDemandEdges(logger, sessionId, consumerId, before, page, curr
   const earlier = before?.page === page ? before : null;
   const wasOpen = earlier?.open ?? new Set();
   const wasClosed = earlier?.closed ?? new Set();
-  const prefix = `request demand ${sessionId} consumer=${consumerId}:`;
+  const prefix = `request demand ${sessionId} consumer=${escapeLogLine(consumerId)}:`;
   for (const { id, releasedAgeMs } of current.open) {
     if (!wasOpen.has(id) && !wasClosed.has(id)) logger?.info(`${prefix} opened ${id} releasedAgeMs=${releasedAgeMs}`);
   }
@@ -734,7 +735,7 @@ export class Viewer {
     const droppedReason = stated && requestDemand === null ? "invalid" : null;
     if (droppedReason === this.#droppedReason) return;
     this.#droppedReason = droppedReason;
-    if (droppedReason !== null) this.#logger?.info(`request demand ${sessionId} consumer=${this.id}: dropped reason=${droppedReason}`);
+    if (droppedReason !== null) this.#logger?.info(`request demand ${sessionId} consumer=${escapeLogLine(this.id)}: dropped reason=${droppedReason}`);
   }
 
   /**

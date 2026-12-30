@@ -10,7 +10,7 @@
 
 import { EventEmitter } from "node:events";
 import { writeJsonAtomic } from "../../utils/atomic-json.js";
-import { logger } from "../../utils/logger.js";
+import { escapeLogLine, logger } from "../../utils/logger.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { KeyframeTables } from "../media/KeyframeTables.js";
 import { audioCodecName, matroskaIdOf, videoCodecName } from "../media/tracks/codec-names.js";
@@ -1224,14 +1224,15 @@ export function wireOutputs({
     observeWait,
     changed: (output, result) => {
       if (result.kind === "terminal") {
-        logger.warn(`encode input output=${output.outputKey} terminal=${result.reason}: ${result.message ?? ""}` +
+        logger.warn(`encode input output=${escapeLogLine(output.outputKey)} terminal=${result.reason}: ` +
+          escapeLogLine(result.message ?? "") +
           (Number.isFinite(result.bytes) ? ` bytes=${result.bytes} capacity=${result.capacity}` : ""));
         parts.serving.invalidateWaits(output);
       }
       parts.encodeRuns.planEncodersSoon();
     },
     failed: (output, error) => {
-      logger.warn(`encode input output=${output.outputKey} failed: ${error.message}`);
+      logger.warn(`encode input output=${output.outputKey} failed: ${escapeLogLine(error.message)}`);
       parts.serving.invalidateWaits(output);
     }
   }) : null);

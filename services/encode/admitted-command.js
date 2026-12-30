@@ -18,7 +18,7 @@ export function buildAdmittedCommand({ admittedInput, timeline, output, segmentF
   // Copied audio can start after the published boundary; price cuts from its
   // actual first packet rather than adding that delay to every segment end.
   const firstAudio = audioOnly && !transcodeAudio
-    ? admittedInput.tracks.find(input => input.track.type === "audio")?.packets[0]?.pts : null;
+    ? admittedInput.tracks.find(input => input.track.type === "audio")?.packets.at(0)?.pts : null;
   const cutOrigin = Number.isFinite(firstAudio) ? firstAudio : startSeconds;
   const cutTimes = grid.slice(safeIndex + 1, endIndex + 1).map(time => time - cutOrigin);
   const args = ["-hide_banner", "-nostats", "-loglevel", "error", "-progress", "pipe:1"];
@@ -52,7 +52,7 @@ export function buildAdmittedCommand({ admittedInput, timeline, output, segmentF
   // time is kept, so a timestamp gap in the track keeps its length (a count alone would close it). The expression is
   // quoted because of its comma.
   const startDelay = transcodeAudio ? decoderStartDelaySamples(audioTrack) : 0;
-  const firstAudioPts = admittedInput.tracks?.find(input => input.track.type === "audio")?.packets?.[0]?.pts;
+  const firstAudioPts = admittedInput.tracks?.find(input => input.track.type === "audio")?.packets?.at(0)?.pts;
   const labelsByCount = startDelay > 0 && Number.isFinite(firstAudioPts)
     ? `asetpts='max(PTS,${ffmpegSeconds(firstAudioPts - origin)}/TB+(N+${startDelay})/SR/TB)',` : "";
   const audio = transcodeAudio ? ["-c:a", "aac", "-ac", "2", "-b:a", `${AUDIO_TRANSCODE_KBPS}k`,

@@ -14,16 +14,22 @@ export function expectedCopyBoundary(admitted, { from, to, origin, index, addres
   const video = admitted.tracks?.find(input => input.track.type === "video");
   if (!video?.packets?.length) return null;
   const fromMicros = micros(from), toMicros = micros(to);
-  const excursions = video.packets.map(packet => ({
+  const excursionOf = packet => ({
     before: index > 0 && micros(packet.pts) < fromMicros,
     after: hasNextCut && micros(packet.pts + packet.duration) > toMicros
-  }));
-  if (!excursions.some(({ before, after }) => before || after)) return null;
+  });
+  let exceptional = false;
+  for (const packet of video.packets) {
+    const { before, after } = excursionOf(packet);
+    exceptional = before || after;
+    if (exceptional) break;
+  }
+  if (!exceptional) return null;
   const expected = { address, index, run, fromMicros, toMicros,
     originMicros: micros(Number(ffmpegSeconds(origin))), count: video.packets.length };
   try {
-    expected.samples = video.packets.map((packet, i) => ({
-      ...excursions[i],
+    expected.samples = Array.from(video.packets, packet => ({
+      ...excursionOf(packet),
       stamp: packetStamp(video, packet, origin),
       duration: packetDuration(packet),
       durationFloor: Math.floor(packet.duration * Number(MICROS)),

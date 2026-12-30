@@ -12,6 +12,7 @@
  * is a fake; nothing here reaches a torrent.
  */
 
+import { asView } from "./helpers/packet-views.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
@@ -104,7 +105,7 @@ test("a stretch that cannot be copied fails the read waiting for it, and the rou
 
 const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
   track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-  packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
 }] } };
 const output = { id: "output" };
 

@@ -273,13 +273,12 @@ it cannot.
   charged 0
 
 #### Scenario: A claim that cannot be stated is named (AC-2, AC-4)
-- **GIVEN** a `packets` output whose last input converted a PCM track
-  (`pcmNormalization`), and an `original-copy` output whose sources state no
-  common ranges
-- **THEN** `claimOf` answers `{ unavailable: "pcm-normalization" }` and
+- **GIVEN** an output that has no resolved input, and an `original-copy` output
+  whose sources state no common ranges
+- **THEN** `claimOf` answers `{ unavailable: "input-path" }` and
   `{ unavailable: "common-ranges" }`; the forecast of the first, its new run due,
   is `encoder-memory-charge-unavailable` with `unavailableResource`
-  `{ resource: "memory", term: "pcm-normalization", trackId: "video" }`
+  `{ resource: "memory", term: "input-path", trackId: "video" }`
 
 #### Scenario: The ledger answers as the store admits (AC-2)
 - **GIVEN** `EncodeInputs` with fake reads and clock, allowance 100 bytes, and

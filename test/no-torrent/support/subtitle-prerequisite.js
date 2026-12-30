@@ -35,8 +35,8 @@ export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }
   // As `PreparationReads` keeps them: how many, where they lie, and their runs.
   const packetsOf = (trackIndex, from, to) => {
     const input = index.inputFor({ trackId: trackNumberOf(trackIndex), from, to });
-    assert.equal(typeof input.packetRuns, "function", "the input of an interval does not give its packets by runs");
-    return { count: input.packetCount, ranges: input.ranges, runs: input.packetRuns };
+    assert.equal(typeof input.packets.runs, "function", "the packets of an interval are not given by runs");
+    return { count: input.packetCount, ranges: input.ranges, runs: () => input.packets.runs() };
   };
   return {
     subtitles,

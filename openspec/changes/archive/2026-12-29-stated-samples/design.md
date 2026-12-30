@@ -225,7 +225,8 @@ is the one already made for samples of one stated size.
 The most a track of the first row states is 0.9999 of its file, a file of sound alone.
 ISO/IEC 14496-12 lets chunks name the same bytes, so a film may do it; the third row is
 that case. A bound by the bytes an interval covers would refuse those 10 151 intervals and
-is not used.
+is not used. What an interval that shares bytes may take is the reservation's
+(`encoder-input`, "The reservation covers the bytes given to the encoder").
 
 `firstFragmentRate` multiplies a run's duration by its count. The sum of the same
 doubles added one by one differs in the last bits; the tests compare with a

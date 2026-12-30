@@ -1,6 +1,7 @@
 // Fixed-width packet facts and exact range addresses, outside the object heap.
 // Allocation size is a storage block size, not an admission allowance.
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
+import { PacketExcerpt } from "./PacketExcerpt.js";
 
 const BLOCK_BYTES = 65536;
 // A table's first blocks, of records and of their addresses, and each block
@@ -23,30 +24,23 @@ export class SingleRecords {
   runEnd(index) { return index + 1; }
   forEachRunInTimeRange(from, to, visit) { this.forEachInTimeRange(from, to, index => visit(index, index + 1)); }
 
-  /** The first packet that decoding `first`..`last` needs, by the dependencies known. */
-  decodeStart(first, last) {
-    let start = first;
-    for (let index = first; index <= last; index++) start = Math.min(start, this.at(index).decodeFromIndex ?? index);
-    return start;
+  /** As `SampleRuns.runs`. */
+  *runs(first, last) {
+    for (let index = first; index <= last; index++) {
+      const packet = this.at(index);
+      yield { count: 1, address: packet.ranges[0][0], size: 0, at: () => packet };
+    }
   }
 
-  /** Where packets `first`..`last` lie. */
-  rangesOf(first, last) {
-    const ranges = [];
-    for (let index = first; index <= last; index++) for (const range of this.at(index).ranges) ranges.push(range);
-    return ranges;
-  }
-
-  /** Packets `first`..`last`, read out: the table may be let go of before they are asked for. */
-  excerpt(first, last) { return excerptOf(this.slice(first, last + 1)); }
+  /** Packets `first`..`last`: the table may be let go of before they are asked for. */
+  excerpt(first, last) { return new PacketExcerpt(this.snapshot(), first, last); }
 }
 
-/** A list of packets as `SampleRuns.excerpt` gives its samples: one after another, and by runs. */
-export function excerptOf(packets) {
-  return {
-    [Symbol.iterator]: () => packets[Symbol.iterator](),
-    *runs() { for (const packet of packets) yield { count: 1, address: packet.ranges[0][0], size: 0, at: () => packet }; }
-  };
+/** Add a range to a list, to its last one where it goes on from there. */
+export function joinRange(ranges, start, end) {
+  const previous = ranges.at(-1);
+  if (previous && previous[1] + 1 === start) previous[1] = end;
+  else ranges.push([start, end]);
 }
 
 export class PacketRecords extends SingleRecords {
@@ -90,6 +84,18 @@ export class PacketRecords extends SingleRecords {
 
   get length() { return this.#length; }
   get allocatedBytes() { return this.#bytes; }
+
+  /**
+   * The table as it stands, for a reader that may outlast it. The blocks are shared: this table writes no record it holds a
+   * second time but for a duration worked out later, and one let go of leaves its blocks to those who read them.
+   */
+  snapshot() {
+    const table = new PacketRecords();
+    table.#blocks = this.#blocks;
+    table.#addresses = this.#addresses;
+    table.#length = this.#length;
+    return table;
+  }
 
   /** Admit a declared table's complete allocation before reconstructing it. */
   reserveCapacity(count, recordBytes) {
@@ -339,6 +345,39 @@ export class PacketRecords extends SingleRecords {
     if (flags & 16) packet.decodeFromIndex = block.readUInt32LE(at + HEADER_BYTES + count * 16 + ((flags & 2) ? 32 : 0) + ((flags & 8) ? 4 : 0));
     if ((flags & 16) && !(flags & 32)) packet.decodeDependencyUnknown = true;
     return packet;
+  }
+
+  /** The first packet that decoding `first`..`last` needs, by the dependencies known. */
+  decodeStart(first, last) {
+    let start = first;
+    for (let index = first; index <= last; index++) {
+      const [block, at] = this.#address(index), flags = block.readUInt32LE(at + 48);
+      if (flags & 16) start = Math.min(start, block.readUInt32LE(at + HEADER_BYTES + block.readUInt32LE(at + 52) * 16 + ((flags & 2) ? 32 : 0) + ((flags & 8) ? 4 : 0)));
+    }
+    return start;
+  }
+
+  /** Where packets `first`..`last` lie, those that follow one another in the file as one range. */
+  rangesOf(first, last, ranges = []) {
+    for (let index = first; index <= last; index++) {
+      const [block, at] = this.#address(index), count = block.readUInt32LE(at + 52);
+      for (let range = 0; range < count; range++) {
+        joinRange(ranges, block.readDoubleLE(at + HEADER_BYTES + range * 16), block.readDoubleLE(at + HEADER_BYTES + range * 16 + 8));
+      }
+    }
+    return ranges;
+  }
+
+  /** The bytes of records `first`..`last` together. */
+  bytesOf(first, last) {
+    let bytes = 0;
+    for (let index = first; index <= last; index++) {
+      const [block, at] = this.#address(index), count = block.readUInt32LE(at + 52);
+      for (let range = 0; range < count; range++) {
+        bytes += block.readDoubleLE(at + HEADER_BYTES + range * 16 + 8) - block.readDoubleLE(at + HEADER_BYTES + range * 16) + 1;
+      }
+    }
+    return bytes;
   }
 
   setDecodeFromIndex(index, first) {

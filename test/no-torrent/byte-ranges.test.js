@@ -83,3 +83,28 @@ test("what is left of ranges without others is every byte of the first in none o
     assert.deepEqual([ranges, taken], before);
   }
 });
+
+test("the range that holds a position is found as by a look at each range", async () => {
+  const { rangeAt } = await loaded();
+  assert.equal(typeof rangeAt, "function", "utils/byte-ranges.js gives no rangeAt");
+  const { numbersFrom, upTo } = await import("./helpers/mp4-samples.js");
+  const holds = (range, position) => range !== undefined && range[0] <= position && position <= range[1];
+  for (let seed = 1; seed <= 300; seed++) {
+    const within = numbersFrom(seed), ranges = [];
+    let end = within(0, 3);
+    for (let count = within(0, 9); count > 0; count--) {
+      const start = end + within(1, 4);
+      ranges.push([start, end = start + within(0, 5)]);
+    }
+    for (const position of upTo(end + 5)) {
+      const place = ranges.findIndex(range => holds(range, position)), found = rangeAt(ranges, position);
+      if (place >= 0) assert.equal(found, place, `${position} in ${JSON.stringify(ranges)}`);
+      else assert.equal(holds(ranges[found], position), false, `${position} is in none of ${JSON.stringify(ranges)}`);
+    }
+  }
+});
+
+test("a run that begins in the first range ends where that range ends", async () => {
+  const { runEndFrom } = await loaded();
+  assert.equal(runEndFrom([[0, 9], [20, 29]], 5), 10);
+});

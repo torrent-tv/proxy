@@ -303,7 +303,7 @@ async function progressiveCopy(closingSync, options) {
         const input = index.inputFor(request);
         assert.equal(index.kindFor(request), input.kind);
         return { kind: input.kind, reason: input.reason, complete: index.isComplete(),
-          identities: input.packets?.map(packet => source.file[packet.ranges[0][0]]), ranges: input.ranges,
+          identities: input.packets && [...input.packets].map(packet => source.file[packet.ranges[0][0]]), ranges: input.ranges,
           kindsAt: probeCuts.map(to => index.kindFor({ ...request, to })) };
       } catch (error) {
         if (!(error instanceof BytesUnavailable)) throw error;
@@ -401,7 +401,7 @@ test("joined Matroska readings reuse an earlier closing sync once the later tail
   const later = { from: 2.5, to: 3, trackId: 1, mode: "copy" };
   const laterIndex = await walk.container.readPacketIndex({ ...later, trackIds: [1], modes: { 1: "copy" } });
   assert.equal(laterIndex.kindFor(later), "result");
-  assert.deepEqual(laterIndex.inputFor(later).packets.map(packet => walk.source.file[packet.ranges[0][0]]), [10, 11]);
+  assert.deepEqual([...laterIndex.inputFor(later).packets].map(packet => walk.source.file[packet.ranges[0][0]]), [10, 11]);
   walk.holdClusters(7);
   const probes = [2, 2.5, 3];
   const answer = await walk.answer("copy", true, probes);

@@ -102,7 +102,7 @@ async function copyRun(directory, { bytes }) {
       startIndex: 0, endIndex: GRID.length - 2, videoEncoder: softwareDescriptor(), segmentDurationSec: SEGMENT_SECONDS });
     assert.deepEqual(command.args.slice(command.args.indexOf("-map"), command.args.indexOf("-map") + 4), ["-map", "0:v:0", "-c:v", "copy"]);
     const encoded = run(FFMPEG, command.args, { cwd: directory, input: Buffer.concat(chunks), stdio: ["pipe", "pipe", "pipe", "pipe"] });
-    return { encoded, packets: input.tracks[0].packets,
+    return { encoded, packets: [...input.tracks[0].packets],
       segments: (await fs.readdir(directory)).filter((name) => name.startsWith("making-")).sort() };
   } finally {
     admitted.release();

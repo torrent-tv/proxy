@@ -9,6 +9,7 @@
  * torrent.
  */
 
+import { asView } from "./helpers/packet-views.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
@@ -111,7 +112,7 @@ test("reading the admission creates no request, prepares nothing, reserves nothi
 test("a packet input is a packet path with no copy", async () => {
   const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
     readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
@@ -127,7 +128,7 @@ test("a packet input is a packet path with no copy", async () => {
 test("a prepared packets input has no end: the run that takes it reads packets on from its first piece", async () => {
   const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
     readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
@@ -424,7 +425,7 @@ test("a stretch naming a source the input does not read has no split", async () 
 test("a packet input has no split: nothing is copied", async () => {
   const packetSource = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
     readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
@@ -518,7 +519,7 @@ test("the ledger's rule is the store's: the rule frees what the real release fre
 // A packets input holds its piece's bytes as one whole reservation, under the hold it names.
 const packetSource = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
   track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-  packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
 }] } };
 const packetInputs = (source = packetSource) => {
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
@@ -546,16 +547,16 @@ test("the claim of a packets stretch is its piece's source bytes, as one whole c
   inputs.forget(picture);
 });
 
-test("the claim of a packets stretch whose last input converted a PCM track cannot be stated: the converted packets' bytes are not known before the input is resolved", async () => {
+test("the claim of a packets stretch whose last input converted a PCM track is its piece's source bytes, as one whole claim", async () => {
   const pcm = { sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "audio", codecId: "pcm_u16le", channels: 1, sampleRate: 48_000, trackNumber: 1 },
-    packetBytes: 2, packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputs = packetInputs(pcm);
   inputs.take(picture, 3, 3);
   await pump();
   assert.equal(inputs.admissionOf(picture).path, "packets");
-  assert.deepEqual(inputs.admissionOf(picture).claimOf([{ sourceId: "film:0", first: 0, last: 1 }], 2), { unavailable: "pcm-normalization" });
+  assert.deepEqual(inputs.admissionOf(picture).claimOf([{ sourceId: "film:0", first: 0, last: 1 }], 2_000), { kind: "whole", bytes: 2_000 });
   inputs.forget(picture);
 });
 
@@ -697,7 +698,7 @@ test("a stretch shared in the store is refused over a grantable room too: only t
 test("a packet input is refused over a grantable room too: only the bytes last allowed admit it", async () => {
   const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const inputsWith = grantable => new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
     readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => {}, ...(grantable === null ? {} : { grantable }),

@@ -58,12 +58,14 @@ for (const [format, video, audio, removeAud = false] of [["mpegts", "libx264", "
           const picture = partialTracks.find(track => track.type === "video");
           const earlyInput = earlyIndex.inputFor({ trackId: picture.trackNumber, ...interval });
           assert.equal(earlyInput.kind, "result");
+          const earlyPackets = [...earlyInput.packets];
           await assert.rejects(partial.readPacketIndex(), { name: "BytesUnavailable" });
           complete = true;
           const fullIndex = await partial.readPacketIndex();
           assert.equal(fullIndex, earlyIndex);
           assert.equal(fullIndex.isComplete(), true);
-          assert.deepEqual(fullIndex.inputFor({ trackId: picture.trackNumber, ...interval }), earlyInput);
+          const fullInput = fullIndex.inputFor({ trackId: picture.trackNumber, ...interval });
+          assert.deepEqual({ ...fullInput, packets: [...fullInput.packets] }, { ...earlyInput, packets: earlyPackets });
         }
       }
       const earlyInfo = format === "asf" ? await container.readMediaInfo() : null;
@@ -83,14 +85,14 @@ for (const [format, video, audio, removeAud = false] of [["mpegts", "libx264", "
           const actual = index.inputFor({ trackId: picture.trackNumber, from: bounds.start, to: bounds.end });
           assert.equal(actual.kind, "result");
           assert.equal(actual.packets.length, expected.length);
-          actual.packets.forEach((packet, position) => {
+          [...actual.packets].forEach((packet, position) => {
             if (expected[position].pts_time !== undefined) assert.ok(Math.abs(packet.pts - Number(expected[position].pts_time)) < 1e-6);
             if (expected[position].dts_time !== undefined) assert.ok(Math.abs(packet.dts - Number(expected[position].dts_time)) < 1e-6);
             assert.ok(Math.abs(packet.duration - Number(expected[position].duration_time)) < 1e-6);
             assert.equal(packet.keyframe, expected[position].flags.includes("K"));
           });
           if (format === "mpeg") {
-            const presented = actual.packets.map(packet => packet.pts).sort((a, b) => a - b);
+            const presented = [...actual.packets].map(packet => packet.pts).sort((a, b) => a - b);
             presented.forEach((time, position) => assert.ok(Math.abs(time - bounds.start - position / 10) < 1e-6));
           }
         }
@@ -103,7 +105,7 @@ for (const [format, video, audio, removeAud = false] of [["mpegts", "libx264", "
           assert.ok(input.ranges.every(([start, end]) => start >= 0 && end < bytes.length));
           inputs.push({ track, ...input });
         }
-        const originSeconds = inputs.reduce((origin, input) => input.packets.reduce((value, packet) => Math.min(value, packet.pts), origin), 0);
+        const originSeconds = inputs.reduce((origin, input) => [...input.packets].reduce((value, packet) => Math.min(value, packet.pts), origin), 0);
         const chunks = [];
         for await (const chunk of matroskaInput({ matroskaIdOf, tracks: inputs, originSeconds,
           readPacket: async (_input, packet) => Buffer.concat(packet.ranges.map(([a, b]) => bytes.subarray(a, b + 1))) })) chunks.push(chunk);

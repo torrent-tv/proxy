@@ -35,6 +35,13 @@ export class PacketRecordsChain extends SingleRecords {
     this.#fixed = this.#offsets.at(-1);
   }
 
+  /** As `PacketRecords.snapshot`, of every table. */
+  snapshot() {
+    const chain = new PacketRecordsChain(this.#parts.map(part => part.snapshot()));
+    chain.#dependencies = this.#dependencies;
+    return chain;
+  }
+
   get length() { return this.#fixed + this.#parts.at(-1).length; }
   get allocatedBytes() { return 0; }
 
@@ -97,6 +104,34 @@ export class PacketRecordsChain extends SingleRecords {
       packet.decodeFromIndex += this.#offsets[part];
     }
     return packet;
+  }
+
+  /** The tables that hold some of `first`..`last`, each with where it begins here and the first and last of them in it. */
+  *#partsOf(first, last) {
+    for (const [part, records] of this.#parts.entries()) {
+      const offset = this.#offsets[part], from = Math.max(first - offset, 0), to = Math.min(last - offset, records.length - 1);
+      if (from <= to) yield { records, offset, from, to };
+    }
+  }
+
+  decodeStart(first, last) {
+    let start = first;
+    for (const { records, offset, from, to } of this.#partsOf(first, last)) start = Math.min(start, offset + records.decodeStart(from, to));
+    for (const [index, needed] of this.#dependencies) if (index >= first && index <= last) start = Math.min(start, needed);
+    return start;
+  }
+
+  rangesOf(first, last) {
+    const ranges = [];
+    for (const { records, from, to } of this.#partsOf(first, last)) records.rangesOf(from, to, ranges);
+    return ranges;
+  }
+
+  /** The bytes of records `first`..`last` together. */
+  bytesOf(first, last) {
+    let bytes = 0;
+    for (const { records, from, to } of this.#partsOf(first, last)) bytes += records.bytesOf(from, to);
+    return bytes;
   }
 
   firstAtOrAfter(seconds) {

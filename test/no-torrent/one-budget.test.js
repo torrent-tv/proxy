@@ -14,6 +14,7 @@
  * of a disk it does not write to.
  */
 
+import { asView } from "./helpers/packet-views.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -377,7 +378,7 @@ test("the assembled encoder inputs are given the room the budget would grant the
   t.mock.method(logger, "info", line => lines.push(String(line)));
   const packetSource = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
     track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-    packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+    packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
   }] } };
   const { manager, cleanup } = managerWithOwnStore({ encodeInputs: null, budgetPolicy: { kind: "fixed", bytes: 64 * MEGABYTE },
     encodeInputResolution: { resolve: async () => ({ kind: "result", sources: [packetSource] }), stretchCopied: () => {} },

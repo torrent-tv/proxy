@@ -19,7 +19,7 @@ test("a final copied interval retains all video packets when the movie ends afte
   const final = index.inputFor({ trackId: 1, from: 2, to: 4.064, mode: "copy" });
   assert.equal(final.kind, "result");
   assert.equal(final.sourceEndSeconds, 4);
-  assert.deepEqual(final.packets.map(packet => packet.pts), [2, 3]);
+  assert.deepEqual([...final.packets].map(packet => packet.pts), [2, 3]);
   assert.equal(index.inputFor({ trackId: 1, from: 2, to: 3.5, mode: "copy" }).reason,
     "video-copy-cut-is-not-a-keyframe", "an interior non-keyframe cut still fails");
 });
@@ -38,7 +38,7 @@ test("a completed transport read retains its packet facts until memory admits th
   index.flushPending();
   const input = index.inputFor({ trackId: 1, from: 0, to: 2 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 1]);
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 1]);
   assert.deepEqual(input.ranges, [[10, 19], [30, 39]]);
 });
 
@@ -63,7 +63,7 @@ test("an empty subtitle interval is a fact only after its index covers that inte
   const result = index.inputFor({ trackId: 1, from: 2, to: 4 });
   assert.equal(result.kind, "result");
   assert.deepEqual(result.ranges, []);
-  assert.deepEqual(result.packets, []);
+  assert.deepEqual([...result.packets], []);
 });
 
 test("an empty subtitle interval asked for a copy is not a fact before its index covers it", () => {
@@ -123,9 +123,9 @@ test("audio transcoding includes one packet after the cut to flush the final dec
     pts, duration: 1, ranges: [[pts * 10, pts * 10 + 9]]
   });
   index.complete(1);
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 1, to: 2, mode: "transcode" }).packets.map(packet => packet.pts),
+  assert.deepEqual([...index.inputFor({ trackId: 1, from: 1, to: 2, mode: "transcode" }).packets].map(packet => packet.pts),
     [1, 2], "the following packet is available to the decoder, then the output filter trims it at the cut");
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 1, to: 2, mode: "copy" }).packets.map(packet => packet.pts),
+  assert.deepEqual([...index.inputFor({ trackId: 1, from: 1, to: 2, mode: "copy" }).packets].map(packet => packet.pts),
     [1], "copied audio does not need decoder lookahead");
 });
 
@@ -226,7 +226,7 @@ test("a decoder dependency counts its own track's records, written and held back
   for (const [id, expected] of [[1, [0, 1, 2, 3, 4]], [2, [0, 1, 2]]]) {
     index.complete(id);
     const input = index.inputFor({ trackId: id, from: 0, to: 8, mode: "copy" });
-    assert.deepEqual(input.packets.map(packet => packet.decodeFromIndex), expected, `track ${id}`);
+    assert.deepEqual([...input.packets].map(packet => packet.decodeFromIndex), expected, `track ${id}`);
   }
 });
 
@@ -554,10 +554,11 @@ function assertCopy(index, request, expected) {
   assert.equal(index.kindFor(request), "result", `kind of copy ${request.from}..${request.to}`);
   const actual = index.inputFor(request);
   assert.equal(actual.kind, "result", actual.message);
-  assert.deepEqual(actual.packets, expected, `decode records of copy ${request.from}..${request.to}`);
+  const packets = [...actual.packets];
+  assert.deepEqual(packets, expected, `decode records of copy ${request.from}..${request.to}`);
   assert.deepEqual(actual.ranges, [[0, 3], ...expected.flatMap(packet => packet.ranges)], "only the codec and selected packet bytes");
   assert.equal(actual.decodeFrom, request.from);
-  return actual.packets;
+  return packets;
 }
 
 for (const [shape, parts] of [
@@ -717,7 +718,7 @@ test("copied audio with sync packets retains its packet that crosses the opening
   assert.equal(index.kindFor(request), "result");
   const actual = index.inputFor(request);
   assert.equal(actual.kind, "result");
-  assert.deepEqual(actual.packets, packets.slice(0, 2));
+  assert.deepEqual([...actual.packets], packets.slice(0, 2));
 });
 
 test("the boolean time lookup finds the first record and rejects an absent time in both table views", () => {

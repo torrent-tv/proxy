@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.14
+
+### Patch Changes
+
+- Playing a film takes less of the proxy's memory, the proxy stays responsive while it prepares the next part, and the wait before playback can now be estimated for more films.
+
 ## 2.117.13
 
 ### Patch Changes

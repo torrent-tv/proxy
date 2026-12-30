@@ -6,7 +6,6 @@ import { admitInput } from "./AdmittedInput.js";
 import { admitClaim, releaseHold } from "./memory-ledger.js";
 import { admitOriginalInput, copySplitOf, originalInputBytes } from "./OriginalInput.js";
 import { OriginalInputStore } from "./OriginalInputStore.js";
-import { pcmNormalization } from "./pcm-normalization.js";
 
 /**
  * How many recent readings a learned figure here is taken from: long enough
@@ -41,12 +40,10 @@ export class EncodeInputs {
    * its path; for a copied original file, the ranges its container states of
    * its layout, per source (`copySplitAt`, null where any source states none,
    * and `sourceCommon`, each source's or null), and the sources opened whole
-   * from disk; for packets, whether a track's packets are converted
-   * (`pcmNormalized`), which makes the input's bytes unknown before it is
-   * resolved.
+   * from disk.
    *
    * @type {WeakMap<object, { path: string, commonRanges: Map<string, Array<[number, number]>> | null,
-   *   sourceCommon: Map<string, Array<[number, number]> | null>, diskSources: Set<string>, pcmNormalized: boolean }>}
+   *   sourceCommon: Map<string, Array<[number, number]> | null>, diskSources: Set<string> }>}
    */
   #terms = new WeakMap();
   #revision = 0;
@@ -651,8 +648,7 @@ export class EncodeInputs {
         const original = resolved.sources?.every(source => source.input.original === true) === true;
         this.#original.set(request.output, original);
         if (!original) this.#terms.set(request.output, { path: "packets", commonRanges: null, sourceCommon: new Map(),
-          diskSources: new Set(), pcmNormalized: resolved.sources.some(source =>
-            (source.input.tracks ?? []).some(input => pcmNormalization(input.track))) });
+          diskSources: new Set() });
       }
       if (this.#requests.get(request.key) !== request) return;
       let result;
@@ -1115,7 +1111,7 @@ function originalTermsOf(sources, files) {
     commonRanges: known ? new Map(sources.map(source => [nameOf(source), source.input.commonRanges])) : null,
     sourceCommon: new Map(sources.map(source => [nameOf(source),
       Array.isArray(source.input.commonRanges) ? source.input.commonRanges : null])),
-    diskSources: new Set(sources.filter(source => files.has(source.fileIndex)).map(nameOf)), pcmNormalized: false };
+    diskSources: new Set(sources.filter(source => files.has(source.fileIndex)).map(nameOf)) };
 }
 
 /**
@@ -1124,17 +1120,17 @@ function originalTermsOf(sources, files) {
  * bytes as one whole reservation; a copied original, per source not opened
  * from disk, the stretch's range joined with the container's common ranges,
  * charged by the shared store only where no part holds it. A term that cannot
- * be stated is named: the converted packets' bytes, a source's common ranges,
+ * be stated is named: a source's common ranges,
  * or an input not resolved yet.
  *
  * @param {ReturnType<typeof originalTermsOf> | { path: "packets" } | undefined} terms
  * @param {Array<{ sourceId: string, first: number, last: number }>} stretch - Inclusive, per source.
  * @param {number} sourceBytes - The bytes the stretch's pieces read.
- * @returns {import("./memory-ledger.js").MemoryClaim | { unavailable: "common-ranges" | "pcm-normalization" | "input-path" }}
+ * @returns {import("./memory-ledger.js").MemoryClaim | { unavailable: "common-ranges" | "input-path" }}
  */
 function claimOf(terms, stretch, sourceBytes) {
   if (!terms) return { unavailable: "input-path" };
-  if (terms.path === "packets") return terms.pcmNormalized ? { unavailable: "pcm-normalization" } : { kind: "whole", bytes: sourceBytes };
+  if (terms.path === "packets") return { kind: "whole", bytes: sourceBytes };
   const bySource = new Map();
   for (const { sourceId, first, last } of stretch) {
     if (terms.diskSources.has(sourceId)) continue;
@@ -1194,7 +1190,7 @@ function describePacketInput(output, sources) {
     fileIndex, from: input.from, to: input.to,
     ...(copiedVideo ? { copiedVideo: input.tracks.filter(each => each.track.type === "video").map(each => ({
       trackId: each.track.trackNumber, count: each.packets.length,
-      firstPts: each.packets[0]?.pts ?? null, lastPts: each.packets.at(-1)?.pts ?? null
+      firstPts: each.packets.at(0)?.pts ?? null, lastPts: each.packets.at(each.packets.length - 1)?.pts ?? null
     })) } : {})
   })))}`;
 }

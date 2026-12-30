@@ -383,7 +383,7 @@ test("interleaved tracks, gaps, chunks out of file order, samples of two tracks 
   const index = await container.readPacketIndex();
   assert.deepEqual([1, 2, 3, 4].map(id => index.inputFor({ trackId: id, from: 0, to: 100, endsWithSource: true }).kind),
     ["result", "result", "result", "result"]);
-  assert.deepEqual(index.inputFor({ trackId: 3, from: 0, to: 100 }).packets.map(packet => packet.pts), [0.5, 1.5, 2.5, 3.5]);
+  assert.deepEqual([...index.inputFor({ trackId: 3, from: 0, to: 100 }).packets].map(packet => packet.pts), [0.5, 1.5, 2.5, 3.5]);
   assert.deepEqual((await walkOf(container)).cues.map(cue => cue.text), ["ddd", "bbb", "aaa", "ccc"]);
   assert.deepEqual((await walkOf(container, { trackNumber: 4 })).cues.map(cue => cue.text), ["aaa", "bbb"]);
 });

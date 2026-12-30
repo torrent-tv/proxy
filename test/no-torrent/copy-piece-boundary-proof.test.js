@@ -31,9 +31,11 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { box, u32 } from "./helpers/mp4-file.js";
+import { asView } from "./helpers/packet-views.js";
 import { movieFile } from "./helpers/mp4-movie.js";
 import { settle, until } from "./helpers/wait.js";
 import { fakeEncodeInputs } from "./helpers/admitted-input.js";
+import { countedPackets } from "./helpers/packet-tables.js";
 
 const FFMPEG = process.env.FFMPEG_BIN || ffmpegStatic;
 const FFPROBE = process.env.FFPROBE_BIN || ffprobe.path;
@@ -151,10 +153,14 @@ async function movie(t, { leading = false, ordered = false } = {}) {
     const input = inputs.forInterval({ from: GRID[from], to: GRID[to], mode: "copy" });
     assert.equal(input.kind, "result", input.reason);
     if (!ordered && from === 1) {
-      assert.equal(Math.round(input.tracks[0].packets[123].pts * CLOCK), 121600);
-      assert.equal(Math.round(input.tracks[0].packets[123].duration * CLOCK), 1);
+      assert.equal(Math.round(input.tracks[0].packets.at(123).pts * CLOCK), 121600);
+      assert.equal(Math.round(input.tracks[0].packets.at(123).duration * CLOCK), 1);
     }
-    alter?.(input.tracks[0].packets);
+    if (alter) {
+      const packets = [...input.tracks[0].packets];
+      alter(packets);
+      input.tracks[0] = { ...input.tracks[0], packets: asView(packets) };
+    }
     const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source-1", fileIndex: 0, input }], reserve: () => () => {},
       readRanges: async (_source, ranges) => ranges.map(([a, b]) => Buffer.from(bytes.subarray(a, b + 1))) });
     assert.equal(admitted.kind, "result", admitted.reason);
@@ -578,6 +584,16 @@ test("canonical framing matches ordered admitted payloads across slice boundarie
   assert.equal(result.count, 4);
   assert.equal(result.proof.before, "50000");
   assert.equal(result.proof.after, "20001");
+});
+
+test("the evidence of a copied piece is taken from a view of its packets, with no list made of them", () => {
+  const { admitted } = proofFixture();
+  const [video] = admitted.tracks;
+  const options = { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true };
+  const { view, asked } = countedPackets(video.packets);
+  assert.deepEqual(expectedCopyBoundary({ ...admitted, tracks: [{ ...video, packets: view }] }, options),
+    expectedCopyBoundary(admitted, options));
+  assert.equal(asked.listed, 0, "lists made of the view");
 });
 
 test("sample count rejects an extra final record even when every expected record still matches", () => {

@@ -95,7 +95,7 @@ export class SubtitleOrchestrator {
         const pending = [];
         let readBytes = 0;
         const startedAt = performance.now();
-        for (const packet of input.eachPacket()) {
+        for (const packet of input.packets) {
           const identity = packetIdentity(packet);
           if (state.packets.has(identity)) continue;
           const portions = [];

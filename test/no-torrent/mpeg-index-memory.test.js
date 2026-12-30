@@ -24,7 +24,7 @@ test("TS resumes after a completed transport packet when its index allocation wa
   assert.equal(reads, 1);
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.04 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 1024 / 44100]);
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 1024 / 44100]);
   assert.equal(input.packets.length, 2);
   assert.equal(index.isComplete(), true);
 });

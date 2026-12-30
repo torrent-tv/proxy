@@ -64,8 +64,8 @@ test("an AVC slice containing 00 00 03 04 passes through H264ElementaryIndex", (
     [slice(0x65, [0x80, 0, 0, 3, 4]), { pts: 0, dts: 0 }],
     [slice(0x41, [0x80, 0, 0, 3, 4, 1]), { pts: 0.04, dts: 0.04 }]]);
   assert.equal(result.kind, "result");
-  assert.deepEqual(result.packets.map((packet) => packet.keyframe), [true, false]);
-  assert.deepEqual(result.packets.map((packet) => Math.round(packet.duration * 1000)), [40, 40]);
+  assert.deepEqual([...result.packets].map((packet) => packet.keyframe), [true, false]);
+  assert.deepEqual([...result.packets].map((packet) => Math.round(packet.duration * 1000)), [40, 40]);
 });
 
 test("AVC indexing of ordinary slices is the same in any chunking and keeps exact ranges", () => {
@@ -75,8 +75,8 @@ test("AVC indexing of ordinary slices is the same in any chunking and keeps exac
   assert.equal(whole.packets.length, 2);
   for (const piece of [1, 2, 5]) {
     const split = indexAvc({}, stream, piece);
-    assert.deepEqual(split.packets.map(({ pts, dts, duration, keyframe }) => ({ pts, dts, duration, keyframe })),
-      whole.packets.map(({ pts, dts, duration, keyframe }) => ({ pts, dts, duration, keyframe })));
+    assert.deepEqual([...split.packets].map(({ pts, dts, duration, keyframe }) => ({ pts, dts, duration, keyframe })),
+      [...whole.packets].map(({ pts, dts, duration, keyframe }) => ({ pts, dts, duration, keyframe })));
     assert.equal(split.ranges.length, 1, "contiguous bytes make one range whatever the chunking");
   }
 });
@@ -89,22 +89,22 @@ test("SEI timing is streamed per byte: chunking does not change what is read", (
   const stream = [[slice(0x65, [0x80]), { pts: 0, dts: 0 }], [seiPlain, undefined], [slice(0x41, [0x80]), { pts: 0.04, dts: 0.04 }]];
   const options = { picStruct: true };
   const whole = indexAvc(options, stream);
-  assert.deepEqual(whole.packets.map((packet) => packet.duration), [0.04, 0.12]);
+  assert.deepEqual([...whole.packets].map((packet) => packet.duration), [0.04, 0.12]);
   for (const piece of [1, 2, 3]) {
-    assert.deepEqual(indexAvc(options, stream, piece).packets.map((packet) => packet.duration), [0.04, 0.12]);
+    assert.deepEqual([...indexAvc(options, stream, piece).packets].map((packet) => packet.duration), [0.04, 0.12]);
   }
 });
 
 test("a large unrelated SEI payload is skipped without disturbing the timing SEI that follows it", () => {
   const big = unit([6, 5, 255, 255, 40, ...new Array(550).fill(7), 0x80]);
   const stream = [[slice(0x65, [0x80]), { pts: 0, dts: 0 }], [big, undefined], [seiPlain, undefined], [slice(0x41, [0x80]), { pts: 0.04, dts: 0.04 }]];
-  assert.deepEqual(indexAvc({ picStruct: true }, stream, 7).packets.map((packet) => packet.duration), [0.04, 0.12]);
+  assert.deepEqual([...indexAvc({ picStruct: true }, stream, 7).packets].map((packet) => packet.duration), [0.04, 0.12]);
 });
 
 test("an SEI carrying 00 00 03 05 is read with the same lenient rule as the slice", () => {
   const stream = [[slice(0x65, [0x80]), { pts: 0, dts: 0 }], [seiEscaped, undefined], [slice(0x41, [0x80]), { pts: 0.04, dts: 0.04 }]];
   for (const piece of [Infinity, 1]) {
-    assert.deepEqual(indexAvc({ picStruct: true }, stream, piece).packets.map((packet) => packet.duration), [0.04, 0.04]);
+    assert.deepEqual([...indexAvc({ picStruct: true }, stream, piece).packets].map((packet) => packet.duration), [0.04, 0.04]);
   }
 });
 

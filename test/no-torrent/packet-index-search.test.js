@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
+import { PacketRecordsChain } from "../../services/media/container/PacketRecordsChain.js";
+import { SampleRuns } from "../../services/media/container/SampleRuns.js";
 
 // No file, no torrent: packet facts only.
 //
@@ -51,7 +53,7 @@ test("an audio interval is found by search and holds exactly the packets the rul
         continue;
       }
       assert.equal(input.kind, "result", `seed ${seed}: [${from}, ${to})`);
-      assert.deepEqual(input.packets.map(packet => packet.ranges[0][0] / 10),
+      assert.deepEqual([...input.packets].map(packet => packet.ranges[0][0] / 10),
         Array.from({ length: expected.at(-1) - expected[0] + 1 }, (_, offset) => expected[0] + offset),
         `seed ${seed}: [${from}, ${to})`);
     }
@@ -80,7 +82,7 @@ test("records whose times go back use block bounds and retain exact interval inp
   for (const pts of [0, 2, 1, 3]) index.append(1, { pts, duration: 0.5, keyframe: true, ranges: [[pts * 10, pts * 10 + 9]] });
   index.complete(1);
   const input = index.inputFor({ trackId: 1, from: 0.9, to: 1.6, mode: "copy" });
-  assert.deepEqual(input.packets.map(packet => packet.pts), [1], "reordered records retain decode order");
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [1], "reordered records retain decode order");
 });
 
 test("time bounds remain a safe superset after duration changes and truncation", () => {
@@ -135,7 +137,7 @@ test("a narrow interval reads fewer timestamp entries than the reordered table c
   const selected = ordered.flatMap((pts, position) =>
     pts < to && (pts >= from || pts + records.durationAt(position) > from) ? [position] : []);
   assert.equal(result.kind, "result");
-  assert.deepEqual(result.packets.map(packet => packet.pts),
+  assert.deepEqual([...result.packets].map(packet => packet.pts),
     ordered.slice(selected[0], selected.at(-1) + 1));
   assert.ok(reads < records.length, `${reads} timestamp reads for ${records.length} records`);
 });
@@ -162,4 +164,74 @@ test("decoding a stretch of records begins at the earliest record that one of th
   [0, 0, 1, 0, 4].forEach((decodeFromIndex, at) => records.push({ pts: at, duration: 1, keyframe: true, ranges: [[at * 10, at * 10 + 9]], decodeFromIndex }));
   records.push({ pts: 5, duration: 1, keyframe: true, ranges: [[50, 59]] });
   assert.deepEqual([[1, 1], [2, 2], [2, 3], [4, 5], [5, 5]].map(([first, last]) => records.decodeStart(first, last)), [0, 1, 0, 4, 5]);
+});
+
+for (const [kind, tableOf] of Object.entries({
+  "single records": packets => recordsWith(packets),
+  // The second table begins in the middle of what adjoins.
+  "joined readings": packets => new PacketRecordsChain([recordsWith(packets.slice(0, 2)), recordsWith(packets.slice(2))]),
+  "runs of samples": packets => {
+    const table = new SampleRuns({}, { scale: 1, mediaShift: 0, shift: 0 });
+    for (const [at, { ranges: [[start, end]] }] of packets.entries()) {
+      table.pushRun({ count: 1, ticks: at, duration: 1, composition: 0, address: start, size: end - start + 1, keyframe: true, restKeyframe: true });
+    }
+    return table;
+  }
+})) test(`packets that adjoin in the file leave one range, and those apart keep theirs: ${kind}`, () => {
+  const packetsAt = ranges => ranges.map((range, pts) => ({ pts, duration: 1, keyframe: true, ranges: [range] }));
+  // One byte is left out after 29; one after 56; 50 lies before what was read last.
+  const ranges = [[10, 14], [15, 19], [20, 24], [25, 29], [31, 34], [70, 74], [50, 54], [55, 56], [58, 59]];
+  const table = tableOf(packetsAt(ranges));
+  assert.deepEqual(table.rangesOf(0, 3), [[10, 29]]);
+  assert.deepEqual(table.rangesOf(1, 4), [[15, 29], [31, 34]]);
+  assert.deepEqual(table.rangesOf(4, 6), [[31, 34], [70, 74], [50, 54]]);
+  assert.deepEqual(table.rangesOf(6, 8), [[50, 56], [58, 59]]);
+  assert.deepEqual(table.rangesOf(2, 2), [[20, 24]]);
+  assert.deepEqual([...table].map(packet => packet.ranges[0]), ranges, "the table keeps the range of each packet");
+});
+
+test("the parts of one packet that adjoin the packets around them are joined with them", () => {
+  const table = recordsWith([{ pts: 0, duration: 1, ranges: [[0, 9], [20, 29]] }, { pts: 1, duration: 1, ranges: [[30, 39], [40, 49], [60, 69]] },
+    { pts: 2, duration: 1, ranges: [[70, 79]] }]);
+  assert.deepEqual(table.rangesOf(0, 2), [[0, 9], [20, 49], [60, 79]]);
+});
+
+function recordsWith(packets) {
+  const records = new PacketRecords();
+  for (const packet of packets) records.push(packet);
+  return records;
+}
+
+test("an interval without text asks for no bytes, those of its codec included", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "subtitle", codecRanges: [[5, 9]] });
+  index.coverThrough(1, 4);
+  const input = index.inputFor({ trackId: 1, from: 2, to: 4 });
+  assert.deepEqual([input.kind, input.packetCount, input.ranges], ["result", 0, []]);
+});
+
+test("the decode start is read where a record states a hash, a stream or both before it", () => {
+  const stated = [{ expectedHash: "a".repeat(64) }, { streamId: 7 }, { expectedHash: "b".repeat(64), streamId: 7 }];
+  for (const facts of stated) {
+    const records = new PacketRecords();
+    for (let at = 0; at < 6; at++) {
+      records.push({ pts: at, duration: 1, ranges: [[at, at]], ...facts, ...(at === 4 ? { decodeFromIndex: 2 } : {}) });
+    }
+    assert.equal(records.decodeStart(4, 5), 2, Object.keys(facts).join());
+    assert.equal(records.decodeStart(3, 3), 3, `no dependency stated: ${Object.keys(facts).join()}`);
+  }
+});
+
+test("a dependency of a later reading on an earlier one bounds the decode start of the stretches that hold it", () => {
+  const readingOf = first => {
+    const records = new PacketRecords();
+    for (let at = 0; at < 4; at++) records.push({ pts: first + at, duration: 1, ranges: [[first + at, first + at]], decodeFromIndex: at });
+    return records;
+  };
+  const chain = new PacketRecordsChain([readingOf(0), readingOf(4)]);
+  chain.setDecodeFromIndex(6, 1);
+  for (const [first, last, start] of [[5, 7, 1], [6, 6, 1], [6, 7, 1], [5, 6, 1], [4, 5, 4], [7, 7, 7]]) {
+    assert.equal(chain.decodeStart(first, last), start, `${first}..${last}`);
+  }
+  assert.equal(chain.excerpt(4, 7).at(2).decodeFromIndex, 1);
 });

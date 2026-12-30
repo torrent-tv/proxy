@@ -7,8 +7,31 @@ import path from "node:path";
 import ffmpegBin from "ffmpeg-static";
 import { ContainerFactory } from "../../services/media/container/ContainerFactory.js";
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
+import { streamOf } from "./helpers/packet-views.js";
 import { admitInput } from "../../services/encode/AdmittedInput.js";
+import { Mp4Container } from "../../services/media/container/Mp4Container.js";
+import { movieHead, sparseFile, upTo } from "./helpers/mp4-samples.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+
+// A movie whose sample table states two frames of 32-bit big-endian float in each sample.
+test("an fl32 soundtrack whose samples hold two frames is admitted and written converted", async () => {
+  const media = 2 ** 20, count = 100, size = 16;
+  const samples = Buffer.from(upTo(count * size).map(at => (at * 7) & 255));
+  const file = sparseFile([[0, movieHead([{ id: 1, kind: "audio", codec: "fl32", timescale: 48000, times: [[count, 2]], size,
+    perChunk: [[1, count]], chunks: [media] }])], [media, samples]], media + samples.length);
+  const container = new Mp4Container({ readRange: file.readRange, fileSize: file.fileSize });
+  const tracks = await container.readTracks();
+  assert.equal(tracks[0].codecId, "pcm_f32be");
+  const index = await container.readPacketIndex();
+  const input = new SegmentInputs({ tracks, index }).forInterval({ from: 0, to: 1, mode: "copy" });
+  const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "local", fileIndex: 0, input }], reserve: () => () => {},
+    readRanges: async (_source, ranges) => Promise.all(ranges.map(([a, b]) => file.readRange(a, b))) });
+  assert.equal(admitted.kind, "result");
+  const written = Buffer.concat(await Array.fromAsync(streamOf(admitted)));
+  const little = Buffer.from(samples).swap32();
+  for (let at = 0; at < count; at++) assert.ok(written.includes(little.subarray(at * size, (at + 1) * size)), `sample ${at}`);
+  admitted.release();
+});
 
 // Synthetic local audio only. The packet reader returns bytes from this file.
 for (const mode of ["transcode", "copy"]) {
@@ -34,7 +57,7 @@ for (const [format, codec, bitDepth] of [["mkv", "pcm_s24le", 24], ["mkv", "pcm_
     const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "local", fileIndex: 0, input }],
       reserve: () => () => {}, readRanges: async (_source, ranges) => ranges.map(([a, b]) => bytes.subarray(a, b + 1)) });
     assert.equal(admitted.kind, "result");
-    const chunks = await Array.fromAsync(admitted.stream());
+    const chunks = await Array.fromAsync(streamOf(admitted));
     const emitted = Buffer.concat(chunks);
     const replay = await ContainerFactory.create({ fileSize: emitted.length,
       readRange: async (a, b) => emitted.subarray(a, b + 1) });
@@ -45,8 +68,8 @@ for (const [format, codec, bitDepth] of [["mkv", "pcm_s24le", 24], ["mkv", "pcm_
     assert.equal(replayInput.kind, "result");
     assert.equal(replayTracks[0].codecDelaySeconds, tracks[0].codecDelaySeconds ?? 0);
     assert.equal(replayInput.packets.length, input.tracks[0].packets.length);
-    for (const [position, packet] of replayInput.packets.entries()) {
-      const original = input.tracks[0].packets[position];
+    for (const [position, packet] of [...replayInput.packets].entries()) {
+      const original = input.tracks[0].packets.at(position);
       assert.ok(Math.abs(packet.pts - (original.pts - admitted.originSeconds)) < 0.000001);
       assert.equal(packet.discardPaddingSeconds, original.discardPaddingSeconds);
     }

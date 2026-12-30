@@ -32,14 +32,15 @@ test("a missing index does not return partial input from other tracks", () => {
 
 test("planning an interval builds none of its packets, and a reader of its input is given them", () => {
   let built = 0;
-  const packets = [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 9]] }];
-  const index = { inputFor: () => ({ kind: "result", ranges: [[0, 9]], packetCount: 1, get packets() { built++; return packets; } }) };
+  const packet = { pts: 0, duration: 1, keyframe: true, ranges: [[0, 9]] };
+  const packets = { length: 1, at: () => { built++; return packet; }, *[Symbol.iterator]() { built++; yield packet; } };
+  const index = { inputFor: () => ({ kind: "result", ranges: [[0, 9]], packetCount: 1, packets }) };
   const picture = { type: "video", trackNumber: 1 };
   const inputs = new SegmentInputs({ index, tracks: [picture] });
   assert.deepEqual(inputs.downloadZones([{ from: 0, to: 1 }]).zones.map(zone => [zone.byteStart, zone.byteEnd]), [[0, 9]]);
   const { ranges, tracks } = inputs.forInterval({ from: 0, to: 1 });
   assert.equal(built, 0);
-  assert.deepEqual([ranges, tracks[0].track, tracks[0].packetCount, tracks[0].packets], [[[0, 9]], picture, 1, packets]);
+  assert.deepEqual([ranges, tracks[0].track, tracks[0].packetCount, [...tracks[0].packets]], [[[0, 9]], picture, 1, [packet]]);
 });
 
 test("the index is asked for each track in the mode that track was planned in", () => {

@@ -71,7 +71,7 @@ test("MP4 packet index uses real sample sizes, composition times and decode orde
   const index = await container.readPacketIndex();
   const input = index.inputFor({ trackId: 1, from: 1, to: 2 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 2, 1]);
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 2, 1]);
   assert.deepEqual(input.ranges.at(-1), [start, start + 44]);
   assert.equal(await container.readPacketIndex(), index);
 });
@@ -206,6 +206,6 @@ test("an MP4 sound track that begins within its media: each packet has its times
   ] }));
   const index = await container.readPacketIndex();
   const { packets } = index.inputFor({ trackId: 1, from: 0, to: 2.5 });
-  assert.deepEqual(packets.map(({ pts, dts, duration, discardPaddingSeconds = 0 }) => [pts, dts, duration, discardPaddingSeconds]),
+  assert.deepEqual([...packets].map(({ pts, dts, duration, discardPaddingSeconds = 0 }) => [pts, dts, duration, discardPaddingSeconds]),
     [[-1.5, -1.5, 1, -1], [-0.5, -0.5, 1, -0.5], [0.5, 0.5, 1, 0], [1.5, 1.5, 1, 0]]);
 });

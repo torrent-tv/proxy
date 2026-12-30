@@ -81,8 +81,8 @@ test("additional containers retain every previously offered text subtitle codec"
     const input = (await container.readPacketIndex()).inputFor({ trackId: track.trackNumber, from: 0, to: 4 });
     assert.equal(input.kind, "result", codec);
     assert.deepEqual(input.ranges, [[20, bytes.length - 1]], codec);
-    assert.equal(input.packets[0].pts, 1, codec);
-    assert.equal(input.packets[0].duration, 2, codec);
+    assert.equal(input.packets.at(0).pts, 1, codec);
+    assert.equal(input.packets.at(0).duration, 2, codec);
     assert.equal(container.cueTextOf(payload, track.codecId), text, codec);
   }
 });
@@ -103,7 +103,7 @@ test("unknown formats expose declared facts and verified packet geometry", async
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.2 });
   assert.equal(input.kind, "result");
   assert.deepEqual(input.ranges, [[20, 23]]);
-  assert.equal(input.packets[0].expectedHash, packets[0].data_hash.slice(7));
+  assert.equal(input.packets.at(0).expectedHash, packets[0].data_hash.slice(7));
 });
 
 test("automatic byte retries preserve a partial packet scan without treating missing bytes as EOF", async () => {

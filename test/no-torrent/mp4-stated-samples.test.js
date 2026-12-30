@@ -71,7 +71,7 @@ test("ten million samples of one size in one chunk are indexed in the memory of 
   assert.equal(index.frameCountOf(1), MANY);
   // 100 s is sample 4,800,000 at 48,000 a second; a soundtrack gets one packet past its interval.
   const { packets, ranges } = index.inputFor({ trackId: 1, from: 100, to: 100.001 });
-  assert.deepEqual(packets.map(packet => packet.pts), upTo(49).map(at => (4_800_000 + at) / 48000));
+  assert.deepEqual([...packets].map(packet => packet.pts), upTo(49).map(at => (4_800_000 + at) / 48000));
   assert.deepEqual(ranges.at(-1), [MEDIA + 19_200_000, MEDIA + 19_200_000 + 49 * 4 - 1]);
 });
 
@@ -153,7 +153,7 @@ test("the decoder dependencies of an MP3 soundtrack take memory only around the 
     Buffer.from(upTo(end - start + 1).map(at => frame[(start - MEDIA + at) % size])));
   const taken = memory.held - before - blocksOf(1);
   assert.ok(taken > 0 && taken <= 1024 * 8, `one page of 1024 numbers: ${taken} bytes`);
-  const played = index.inputFor({ trackId: 1, ...interval }).packets.filter(packet => packet.pts >= interval.from && packet.pts < interval.to);
+  const played = [...index.inputFor({ trackId: 1, ...interval }).packets].filter(packet => packet.pts >= interval.from && packet.pts < interval.to);
   assert.deepEqual(played.map(packet => [packet.decodeFromIndex, packet.decodeDependencyUnknown]),
     upTo(10).map(at => [524_388 + at, undefined]), "each refers to the bytes of the frame before it");
 });
@@ -199,7 +199,7 @@ test("the decoder dependencies of an interval are those of its packets and of th
     const expected = samples.map((sample, at) => sample.begins < to && (reaches(sample) || (samples[at + 1]?.ends > from))
       ? [at - Math.ceil(before[at] / MP3_SOUND), undefined] : [at, true]);
     const packets = index.inputFor({ trackId: 1, from: 0, to: 1e6, mode: "copy" }).packets;
-    assert.deepEqual(packets.map(packet => [packet.decodeFromIndex, packet.decodeDependencyUnknown]), expected, `soundtrack ${seed}`);
+    assert.deepEqual([...packets].map(packet => [packet.decodeFromIndex, packet.decodeDependencyUnknown]), expected, `soundtrack ${seed}`);
     asked += expected.filter(([, unknown]) => !unknown).length;
     const inside = expected.filter((_, at) => samples[at].begins < to && reaches(samples[at]));
     if (!inside.length) continue;
@@ -209,7 +209,7 @@ test("the decoder dependencies of an interval are those of its packets and of th
     const selected = [samples.findIndex(sample => sample.begins < to && reaches(sample)), samples.findLastIndex(sample => sample.begins < to && reaches(sample))];
     const givenFrom = played < 0 ? selected[0] : Math.min(selected[0], Math.max(0, played - 1));
     const needed = Math.min(...expected.slice(givenFrom, selected[1] + 1).map(([depends]) => depends));
-    assert.equal(given[0].ranges[0][0], MEDIA + needed * MP3_BYTES, `soundtrack ${seed}: the first frame given`);
+    assert.equal(given.at(0).ranges[0][0], MEDIA + needed * MP3_BYTES, `soundtrack ${seed}: the first frame given`);
   }
   assert.ok(asked > 200, `${asked} dependencies`);
 });
@@ -238,7 +238,7 @@ test("an MP3 interval with more packets than bytes is refused without a read for
 test("an MP3 interval with as many packets as bytes has the decoder dependency of each", async () => {
   const { input } = await repeatedMp3(417);
   assert.equal(input.packetCount, 4170);
-  assert.equal(input.packets.some(packet => packet.decodeDependencyUnknown), false);
+  assert.equal([...input.packets].some(packet => packet.decodeDependencyUnknown), false);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -300,7 +300,7 @@ test("a fragment run without an address follows the samples of the run before it
     return [{ id: 1, runs: [{ address: first, count: 10 }, { count: 5 }] }];
   } }]);
   const { packets } = (await container.readPacketIndex()).inputFor({ trackId: 1, from: 0, to: 1 });
-  assert.deepEqual(packets.map(packet => packet.ranges[0][0] - media), upTo(15).map(at => at * 4));
+  assert.deepEqual([...packets].map(packet => packet.ranges[0][0] - media), upTo(15).map(at => at * 4));
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -503,7 +503,7 @@ for (const kind of ["video", "audio"]) {
   test(`a repeated ${kind} chunk with as many packets as bytes gives its packets`, async () => {
     const input = await repeatedChunk(kind, 0);
     assert.equal(input.kind, "result");
-    assert.deepEqual(input.packets.map(packet => packet.ranges[0][0] - MEDIA), [0, 2, 4, 6, 8, 0, 2, 4, 6, 8]);
+    assert.deepEqual([...input.packets].map(packet => packet.ranges[0][0] - MEDIA), [0, 2, 4, 6, 8, 0, 2, 4, 6, 8]);
   });
 
   test(`one ${kind} packet more than the bytes of its interval is refused with both numbers`, async () => {
@@ -574,11 +574,11 @@ test("the packets of an interval are given after its index was let go of", async
   const track = { ...SOUND, times: [[1000, 1]], size: 4, perChunk: [[1, 100]], chunks: upTo(10).map(chunk => MEDIA + chunk * 500) };
   const read = async () => (await tablesRead(track, MEDIA + 5000)).container.readPacketIndex();
   const request = { trackId: 1, from: 0.001, to: 0.01 };
-  const expected = (await read()).inputFor(request).packets;
+  const expected = [...(await read()).inputFor(request).packets];
   const index = await read();
   const input = index.inputFor(request);
   index.dispose();
-  assert.deepEqual(input.packets, expected);
+  assert.deepEqual([...input.packets], expected);
   assert.ok(expected.length > 400);
 });
 

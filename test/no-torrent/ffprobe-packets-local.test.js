@@ -1,4 +1,5 @@
 import test from "node:test";
+import { streamOf } from "./helpers/packet-views.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
@@ -40,7 +41,7 @@ for (const format of ["mp4", "flv"]) test(`ffprobe reads synthetic ${format} pac
       reserve: () => () => { released = true; }, readRanges: async (_source, ranges) => ranges.map(([a, b]) => bytes.subarray(a, b + 1)) });
     assert.equal(admitted.kind, "result");
     const chunks = [];
-    for await (const chunk of admitted.stream()) chunks.push(chunk);
+    for await (const chunk of streamOf(admitted)) chunks.push(chunk);
     const decoded = spawnSync(ffmpegBin, ["-v", "error", "-i", "pipe:0", "-f", "null", "-"],
       { input: Buffer.concat(chunks), encoding: "utf8", windowsHide: true });
     assert.equal(decoded.status, 0, decoded.stderr);

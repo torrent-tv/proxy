@@ -190,7 +190,7 @@ const MP3 = { ...CLOCK, hasDependencies: () => true };
 const steady = count => [{ count, ticks: 0, duration: 26, composition: 0, address: 0, size: 417, keyframe: true, restKeyframe: true }];
 const dependencyOf = ({ decodeFromIndex, decodeDependencyUnknown }) => [decodeFromIndex, decodeDependencyUnknown];
 
-test("the dependencies of samples are held by pages of 1024, in an excerpt under the numbers of the whole table", () => {
+test("the dependencies of samples are held by pages of 1024, and an excerpt reads them under the numbers of the whole table", () => {
   const memory = countedMemory(), table = tableOf(steady(5000), memory, MP3);
   for (const at of [0, 1023, 1024, 3000]) table.setDecodeFromIndex(at, Math.max(0, at - 2));
   // One page for the first 1024 samples, one for the next, one for that of sample 3000; four bytes a sample.
@@ -201,7 +201,7 @@ test("the dependencies of samples are held by pages of 1024, in an excerpt under
   const part = table.excerpt(1023, 3001);
   table.setDecodeFromIndex(1024, 0);
   assert.deepEqual([0, 1, 2, 1977, 1978].map(at => dependencyOf(part.at(at))),
-    [[1021, undefined], [1022, undefined], [1025, true], [2998, undefined], [3001, true]]);
+    [[1021, undefined], [0, undefined], [1025, true], [2998, undefined], [3001, true]], "one set later is seen");
   table.dispose();
   assert.equal(memory.held, 0);
 });

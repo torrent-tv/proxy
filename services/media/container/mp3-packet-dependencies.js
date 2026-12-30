@@ -1,6 +1,6 @@
 import { mpegAudioFrame } from "./mpeg-audio-frame.js";
 
-export function isMp3Codec(codecId) { return ["mp3", "A_MPEG/L3", ".mp3"].includes(codecId); }
+export function isMp3Codec(codecId) { return ["mp3", "A_MPEG/L3"].includes(codecId); }
 
 /** Inspect frame headers and side information, never their compressed bodies. */
 export async function mp3PacketFacts(packet, readRange) {

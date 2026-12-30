@@ -306,7 +306,7 @@ function assertIndexed(index, { tracks, samples }, seed, seen) {
     for (const interval of intervalsOf(within, packets)) {
       const expected = expectedInput(packets, track, interval);
       const { kind, reason, ranges, packets: given, decodeFrom, sourceEndSeconds } = index.inputFor({ trackId: track.id, ...interval });
-      assert.deepEqual(kind === "result" ? { kind, ranges, packets: given, decodeFrom, ...(sourceEndSeconds === undefined ? {} : { sourceEndSeconds }) }
+      assert.deepEqual(kind === "result" ? { kind, ranges, packets: [...given], decodeFrom, ...(sourceEndSeconds === undefined ? {} : { sourceEndSeconds }) }
         : { kind, reason }, expected, `${at}, ${JSON.stringify(interval)}`);
       const answer = reason ?? (given.length ? "packets" : "no packet");
       for (const met of [answer, ...(track.kind === "video" ? copyCases(packets, interval) : [])]) seen[met] = (seen[met] ?? 0) + 1;
@@ -415,14 +415,12 @@ test("the walks of generated text tracks that share their text give a cue for ea
 // The other forms of an interval's packets
 // ---------------------------------------------------------------------------------------------------------------
 
-/** The count, the bytes, the packets one at a time and the packets by runs agree with the list. */
+/** The count, the packets by their places and the packets by runs agree with the packets one at a time. */
 function assertForms(input) {
-  const { packets } = input;
-  assert.equal(input.packets, packets, "the list is built once");
-  assert.equal(input.packetCount, packets.length);
-  assert.equal(input.packetBytes, sum(packets.flatMap(packet => packet.ranges.map(([start, end]) => end - start + 1))));
-  assert.deepEqual([...input.eachPacket()], packets);
-  const runs = [...input.packetRuns()];
+  const packets = [...input.packets];
+  assert.deepEqual([input.packetCount, input.packets.length], [packets.length, packets.length]);
+  assert.deepEqual(upTo(packets.length).map(at => input.packets.at(at)), packets);
+  const runs = [...input.packets.runs()];
   assert.equal(sum(runs.map(run => run.count)), packets.length);
   assert.deepEqual(runs.flatMap(run => upTo(run.count).map(offset => run.at(offset))), packets);
   for (const run of runs) for (const offset of upTo(run.count)) {
@@ -430,7 +428,7 @@ function assertForms(input) {
   }
 }
 
-test("the input of an interval states its packets' count and bytes, and gives them one at a time and by runs", async () => {
+test("the input of an interval states its packets' count, and gives them one at a time, by place and by runs", async () => {
   for (let seed = 1; seed <= 20; seed++) {
     for (const film of [tableFile(seed, true), fragmentFile(seed)]) {
       const index = await new Mp4Container(film.file).readPacketIndex();

@@ -31,9 +31,10 @@ import { activeOutputFor } from "./active-output.js";
  * @param {object} params.report - What they said about themselves.
  * @param {number} [params.now]
  * @param {number | null} [params.receivedAt] - When it arrived; null when that says nothing of its age.
+ * @param {Function} [params.observe] - Observe the actual current report and demand result.
  * @returns {boolean} False when the session or its viewer has gone.
  */
-export function recordViewerReport({ outputs, viewers, sessionId, consumerId, report, now = Date.now(), receivedAt = now }) {
+export function recordViewerReport({ outputs, viewers, sessionId, consumerId, report, now = Date.now(), receivedAt = now, observe }) {
   const named = outputs.get(sessionId);
   if (!named) {
     return false;
@@ -45,6 +46,11 @@ export function recordViewerReport({ outputs, viewers, sessionId, consumerId, re
   if (!viewer) return false;
   // A viewer who was let go of and returns has their session again by this.
   viewers.addresses(named, consumerId, true);
-  viewer.report(report, now, receivedAt);
+  const matchesSource = output => Boolean(viewer.source && output.file?.sourceKey === viewer.source.sourceKey);
+  const matchesFile = output => output.file?.fileIndex === viewer.source.selectedFileIndex;
+  const reason = !observe ? undefined : ![named, session].every(matchesSource) ? "wrong-source" :
+    ![named, session].every(matchesFile) ? "wrong-file" : undefined;
+  viewer.report(report, now, receivedAt, ...(observe && !reason ? [observe] : []));
+  if (reason) observe({ reason });
   return true;
 }

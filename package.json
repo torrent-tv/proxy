@@ -24,6 +24,8 @@
     "contract/LICENSE",
     "contract/asyncapi.json",
     "contract/actual-trace.js",
+    "contract/delivery-trace.js",
+    "contract/delivery-trace-replay.js",
     "contract/envelope.js",
     "contract/opening-trace-replay.js",
     "contract/replica.js",
@@ -34,7 +36,8 @@
     "utils/",
     "server.js",
     "scripts/install-native.sh",
-    "scripts/replay-opening-trace.mjs"
+    "scripts/replay-opening-trace.mjs",
+    "scripts/replay-delivery-trace.mjs"
   ],
   "scripts": {
     "start": "node ./bin/cli.js",

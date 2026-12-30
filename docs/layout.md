@@ -289,7 +289,8 @@ server through `loopback-forward.js`, a `GET` under `/transcode/` without a conn
 torrent states, the latter also against the room left in the heap; one object, made in `bin/cli.js`, owns what the requests in progress were promised; a body is
 asked for while it arrives and promised its memory when it is whole; it also states the largest body and the most values it would take now), `port-mapper.js` (UPnP/NAT-PMP mapping of the TCP and UDP port,
 `--no-port-mapping` opts out), `nat-classifier.js`, `health-collector.js`,
-`packet-witness.js`. Every text it receives is checked by `contract/envelope.js` before anything uses
+`packet-witness.js`, `delivery-observation.js` (observes application frames and native
+queue boundaries without owning send policy). Every text it receives is checked by `contract/envelope.js` before anything uses
 it. It imports nothing of another component.
 
 ## `contract/`
@@ -305,11 +306,15 @@ with another version of them.
   lines of refused ones.
 - `actual-trace.js` — the bounded observation-only first-frame action evidence contract, emitter and replay reader.
 - `opening-trace-replay.js` — causal replay for one opening cut, separate from the closed-window reader. Both packages ship this file; the contract exports `./opening-trace-replay.js` to itself. The proxy separately ships the explicit offline `scripts/replay-opening-trace.mjs` command, not the scripts directory or a new installation hook.
+- `delivery-trace.js` — validates the delivery observation records under the actual trace.
+- `delivery-trace-replay.js` — projects one exact delivery cut offline. Both packages ship
+  the validation and replay modules; the proxy also ships `scripts/replay-delivery-trace.mjs`.
 - `replica.js` — a store with one writer and its read-only replica. The only file that imports TinyBase.
 
 ## Other folders
 
 - `utils/work-trace.js` — owner-local shared job lifecycle and service records, used with `utils/wait-trace.js` and the worker emitter.
+- `utils/delivery-observation.js` — request-local observation and exact loopback forwarding references for delivery tracing.
 
 - `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).

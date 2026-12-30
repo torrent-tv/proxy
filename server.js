@@ -921,7 +921,8 @@ export async function startProxyServer({
       void subtitleWalk.pushFreshCues(sourceKey, fileIndex);
     } });
   const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
-    sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), material: materialStores, intents: viewerIntents });
+    sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), material: materialStores, intents: viewerIntents,
+    openingTrace: waitTrace.openingTrace });
   outputParts.viewerChanges.on("change", () => viewerStores.sessionsChanged());
 
   await app.listen({ host, port: selectedPort }).catch(async error => {

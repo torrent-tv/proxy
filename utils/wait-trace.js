@@ -3,6 +3,7 @@ import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, read
 import { PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
 
 import { startWork } from "./work-trace.js";
+import { bindDeliveryRequest, deliveryForwarding, deliveryOutcome, deliveryReplica, deliveryStatus } from "./delivery-observation.js";
 
 const MAX_SOURCES = 64;
 const MAX_DEMANDS = 64;
@@ -55,7 +56,7 @@ export class SourceWaitTrace {
   constructor({ emit, now = () => performance.now(), incarnation, ownsContext = () => true }) {
     Object.assign(this, { emit, now, sources: new Map(), requests: new WeakMap(), ownsContext });
     this.actual = createActualTrace({ producer: "proxy", incarnation, now, emit });
-    this.openingTrace = Object.freeze({ stream: this.actual, now });
+    this.openingTrace = Object.freeze({ stream: this.actual, now, deliveryForwarding: deliveryForwarding(), deliveryReplica: deliveryReplica() });
   }
 
   close() {
@@ -273,6 +274,18 @@ export class SourceWaitTrace {
       return false;
     }
     context.scope = typeof scope === "object" ? scope : {};
+    const native = this.openingTrace.deliveryForwarding.of(request, context.transport);
+    if (context.openingGeneration !== undefined && context.scope.viewer && !context.closed &&
+        request.routeOptions?.url !== "/api/client-logs" &&
+        (context.scope.viewer.seek?.id ?? null) === context.actual.seekId && (!context.transport || native)) {
+      if (!context.delivery) {
+        context.delivery = bindDeliveryRequest(request, this.openingTrace, context.actual, context.openingGeneration, native);
+        if (context.delivery) {
+          context.markHttp = context.delivery.operation("HTTP", native?.kind ?? "direct-http");
+          context.markHttp("begin", { startedAt: context.startedAt });
+        }
+      }
+    }
     if (context.openingGeneration === undefined || !context.scope.viewer || context.closed || rejectedIntakes.has(request)) return true;
     // The generation belongs only to the same accepted request, and the seek
     // remains the separately verified viewer-intent owner.
@@ -590,6 +603,17 @@ export class SourceWaitTrace {
         if (finished) return;
         finished = true;
         context.closed = true;
+        if (context.delivery) {
+          const finished = outcome === "finished";
+          const status = reply.statusCode;
+          const state = finished ? deliveryStatus(status) : deliveryOutcome("cancelled", "aborted");
+          const terminal = { ...state,
+            ...(finished || reply.raw.headersSent ? { status } : {}) };
+          context.delivery.operation("HTTP", "local-eof")("end", {
+            startedAt: context.startedAt, endedAt: this.now(), ...terminal
+          });
+          context.markHttp(finished ? "end" : "discard", terminal);
+        }
         if (outcome === "closed" && context.actual) {
           for (const [sourceKey, entry] of this.sources) {
             const saved = entry.demands.get(this.#demandKey(context));
@@ -636,6 +660,7 @@ export class SourceWaitTrace {
       this.remember(acceptedSource, context);
       this.acceptOpening(req, context, acceptedSource);
       this.write(context, "http-handler", { sourceKey });
+      if (context.delivery) context.delivery.operation("HTTP", "handler")("dispatch");
     });
     app.addHook("preSerialization", async (req, _reply, payload) => {
       const context = this.requests.get(req);
@@ -644,6 +669,12 @@ export class SourceWaitTrace {
         // associates after checking the captured viewer. Never rebind in serialization.
         if (!context.actual) this.remember(payload?.sourceKey, context);
         this.write(context, "http-serialize");
+        if (context.delivery) {
+          const mark = context.delivery.operation("HTTP", "serialize");
+          const startedAt = this.now();
+          context.serialization = { mark, startedAt };
+          mark("begin", { startedAt });
+        }
       }
       return payload;
     });
@@ -652,6 +683,14 @@ export class SourceWaitTrace {
       const context = this.requests.get(req);
       if (context) {
         this.write(context, "http-send");
+        if (context.delivery) {
+          const serialized = context.serialization;
+          if (serialized) {
+            context.serialization = null;
+            serialized.mark("end", { startedAt: serialized.startedAt, endedAt: this.now(), outcome: "success", reason: "native-internals" });
+          }
+          context.delivery.operation("HTTP", "headers")("ready", { status: _reply.statusCode });
+        }
         if (Number(_reply.statusCode) < 300) this.openingWitness(req, "prepare");
       }
       return payload;

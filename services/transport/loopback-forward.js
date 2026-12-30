@@ -233,17 +233,19 @@ async function answerInProcess({ address, headers, signal, callInProcess }) {
  *   the answer, unread
  */
 export async function forwardToLoopback({
-  port, requestId, method, path, query, headers, body, signal, onConnection, callInProcess
+  port, requestId, method, path, query, headers, body, signal, onConnection, callInProcess, delivery, deliveryForwarding
 }) {
   const address = resolveAddress(path, query);
   if (address === null) throw new LoopbackRefusal("Invalid request path.");
   const sent = headersOfCall({ port, requestId, headers });
-  if (callInProcess && method === "GET" && body == null && address.startsWith("/transcode/")) {
-    return answerInProcess({ address, headers: sent, signal, callInProcess });
-  }
+  const inProcess = callInProcess && method === "GET" && body == null && address.startsWith("/transcode/");
+  const routed = forward => delivery && deliveryForwarding ?
+    deliveryForwarding.with(requestId, { address, method, kind: inProcess ? "in-process" : "loopback",
+      observation: delivery.observation }, forward) : forward();
+  if (inProcess) return routed(() => answerInProcess({ address, headers: sent, signal, callInProcess }));
   if (onConnection) callsInFlight.set(requestId, onConnection);
   try {
-    return await fetch(`http://127.0.0.1:${port}${address}`, {
+    return await routed(() => fetch(`http://127.0.0.1:${port}${address}`, {
       method,
       headers: sent,
       // As bytes: for text `fetch` would add a Content-Type of its own.
@@ -251,7 +253,7 @@ export async function forwardToLoopback({
       redirect: "manual",
       dispatcher: loopbackDispatcher,
       signal
-    });
+    }));
   } finally {
     if (callsInFlight.get(requestId) === onConnection) callsInFlight.delete(requestId);
   }

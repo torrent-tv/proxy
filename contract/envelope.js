@@ -158,3 +158,6 @@ export {
   isOpeningId, readActualContext, readOpeningContext, readOpeningGeneration, reconstructActualTrace, validateActualTrace
 } from "./actual-trace.js";
 export { reconstructOpeningCut } from "./opening-trace-replay.js";
+
+export { DELIVERY_CUT_KINDS, DELIVERY_ROW_IDS } from "./delivery-trace.js";
+export { reconstructDeliveryCut } from "./delivery-trace-replay.js";

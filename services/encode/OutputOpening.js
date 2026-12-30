@@ -125,6 +125,7 @@ export class OutputOpening {
    * @returns {Promise<{ output: EncodedOutput, existed: boolean, audio: { trackIndex: number, transcode: boolean }, verdict: object | null }>}
    */
   async open({
+    delivery,
     sourceKey,
     fileIndex,
     transcodeVideo = false,
@@ -693,6 +694,9 @@ export class OutputOpening {
       applyTonemap: spec.video?.encode?.tonemap === true
     });
 
+    const listStartedAt = delivery && hasDuration ? delivery.now() : undefined;
+    const playlistText = hasDuration ? mediaPlaylistText({ boundaries: publishedGrid, segmentFormat }) : "";
+    const listEndedAt = listStartedAt === undefined ? undefined : delivery.now();
     const session = new EncodedOutput({
       id: sessionId,
       spec,
@@ -702,9 +706,13 @@ export class OutputOpening {
       segmentFormat,
       output,
       useSyntheticPlaylist: hasDuration,
-      playlistText: hasDuration ? mediaPlaylistText({ boundaries: publishedGrid, segmentFormat }) : "",
+      playlistText,
       variantHeight: forceExactSize && height > 0 ? height : undefined
     });
+    if (listStartedAt !== undefined) {
+      delivery.operation("MediaList", "build-media", { output: delivery.output(session) })("end",
+        { outcome: "success", sizeBytes: Buffer.byteLength(playlistText), startedAt: listStartedAt, endedAt: listEndedAt });
+    }
     this.#host.outputs.set(sessionId, session);
     // THE PLACE ON THIS MACHINE, taken in the same synchronous stretch as the
     // registration: priced as registered, and withdrawn whole if refused, so a

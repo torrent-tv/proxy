@@ -63,7 +63,9 @@
 import { STATUS_CODES } from "node:http";
 
 import { ACTUAL_TRACE_HEADER, createDropLog, FRAME_EVENT, FRAME_LAST, MAX_MESSAGE_BYTES, OPENING_GENERATION_HEADER, read, readActualContext, readOpeningGeneration,
-  sourceOf, write } from "../../contract/envelope.js";
+  isOpeningId, sourceOf, write } from "../../contract/envelope.js";
+import { deliveryOutcome, observeDelivery } from "../../utils/delivery-observation.js";
+import { deliveryTraffic, nativeDelivery } from "./delivery-observation.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
@@ -204,7 +206,7 @@ export function wedgeIsCertain({ queuedBytes, bytesPerSecond, flatForMs, longest
  * @param {DataChannel} channel
  * @returns {() => void} Stops the watch.
  */
-function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpState, onConnectionGone }) {
+function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpState, onConnectionGone, observeTransport }) {
   // Every channel of one connection reads the SAME transport counters — the
   // snapshot describes the peer connection, not the channel — so the heartbeat
   // belongs to the connection and is printed once for it. Printed per channel
@@ -434,6 +436,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
           return;
         }
         if (snapshot) {
+          observeTransport?.(sessionId, snapshot);
           const sent = connection.previous ? snapshot.bytesSent - connection.previous.bytesSent : null;
           const received = connection.previous
             ? snapshot.bytesReceived - connection.previous.bytesReceived
@@ -769,6 +772,7 @@ export function createDataChannelHandler({
   // without a connection (`loopback-forward.js`). Without it every request
   // uses one.
   callInProcess = null,
+  openingTrace,
   // The size of one data-channel message carrying body bytes. Zero keeps the
   // parts the send loop hands over, at most 64 KiB; the field's reads of a
   // connection came as 65 382 bytes — 10 657 210 over 163 chunks, measured
@@ -1061,6 +1065,23 @@ export function createDataChannelHandler({
   /** The ids of every request that is open, on any channel; see `isRequestOpen`. */
   const openRequests = new Set();
 
+  // This consumes the watcher's existing association heartbeat; it starts
+  // no timer and observes no unrelated connection or per-request native bytes.
+  function observeTransport(sessionId, snapshot) {
+    const peer = peers.get(sessionId);
+    if (!peer?.tracedRequests) return;
+    const association = peer.deliveryAssociation;
+    for (const [direction, bytes] of [["up", snapshot.bytesReceived], ["down", snapshot.bytesSent]]) {
+      if (!Number.isSafeInteger(bytes) || bytes < 0) continue;
+      const counters = peer.deliveryCounters ??= new Map();
+      const prior = counters.get(direction);
+      const counter = prior ?? crypto.randomUUID();
+      openingTrace.stream.write("delivery-counter", { layer: "native-aggregate", direction, bytes, association, counter,
+        mark: prior ? "sample" : "first", traffic: "unassigned" });
+      counters.set(direction, counter);
+    }
+  }
+
   // Transport delivery observations used to report link quality.
   const { watchSendQueue, readDelivery, noteBrowserReport } = makeSendQueueWatcher({
     logger,
@@ -1070,7 +1091,8 @@ export function createDataChannelHandler({
     // The watcher is where a connection's death is noticed when no close event
     // arrives, so it is the second door presence leaves by. Given rather than
     // reached for: it is a module-level function and cannot see this closure.
-    onConnectionGone: connectionGone
+    onConnectionGone: connectionGone,
+    observeTransport: openingTrace ? observeTransport : undefined
   });
   // Numbered probes on every channel, and the browser's echo of what it saw.
   // The proxy's own counters cannot say whether bytes it handed to usrsctp were
@@ -1115,6 +1137,17 @@ export function createDataChannelHandler({
       peers.set(sessionId, peer);
     }
 
+    // Endpoint-local aliases are formed only when an accepted context opts in.
+    let lane;
+    let reportOptIn;
+    const currentReportOptIn = () => {
+      if (reportOptIn && (peers.get(sessionId) !== peer || !peer.endings.has(endRequests) ||
+          openingTrace.deliveryReplica.owner(reportOptIn.viewer, reportOptIn.seek) !== reportOptIn.store)) {
+        reportOptIn = undefined;
+      }
+      return reportOptIn;
+    };
+    const aliases = () => ({ association: peer.deliveryAssociation ??= crypto.randomUUID(), lane: lane ??= crypto.randomUUID() });
     // Requests on THIS channel whose body is still arriving, by their id. Each
     // entry buffers frames until the done frame, then the request is run.
     /** @type {Map<string, { request: DataChannelRequest, chunks: Buffer[], receivedBytes: number,
@@ -1135,6 +1168,7 @@ export function createDataChannelHandler({
 
     /** End every request of this channel, its body here or not. A second call finds none. */
     const endRequests = () => {
+      reportOptIn = undefined;
       for (const requestId of partials.keys()) {
         dropPartial(requestId);
         openRequests.delete(requestId);
@@ -1170,7 +1204,11 @@ export function createDataChannelHandler({
      */
     const run = (request, chunks, giveBack) => {
       openRequests.add(request.requestId);
-      void handleRequest(channel, request, chunks, giveBack).catch((error) => {
+      const traced = Boolean(request.delivery);
+      if (traced) peer.tracedRequests = (peer.tracedRequests ?? 0) + 1;
+      const processing = handleRequest(channel, request, chunks, giveBack);
+      if (traced) void processing.then(() => { peer.tracedRequests--; }, () => { peer.tracedRequests--; });
+      void processing.catch((error) => {
         logger?.warn(`[dc] Session ${tag}: request error: ${escapeLogLine(error?.message ?? error)}`);
       });
     };
@@ -1192,6 +1230,12 @@ export function createDataChannelHandler({
         refuseRequest(request, "Invalid request path.");
         return;
       }
+      if (request.delivery) {
+        const { consumer, seekId } = request.delivery.observation.scope;
+        const store = openingTrace.deliveryReplica?.owner(consumer, seekId);
+        reportOptIn = store ? { viewer: consumer, seek: seekId, store } : undefined;
+      }
+      request.delivery?.intake(request.wireBytes, bodyBytes === 0);
       if (bodyBytes === 0) {
         run(request, null, null);
         return;
@@ -1236,6 +1280,7 @@ export function createDataChannelHandler({
         entry.receivedBytes += payload.length;
       }
       const isLast = buf[0] === FRAME_LAST;
+      entry.request.delivery?.receive(buf.length, isLast);
       const { bodyBytes } = entry.request;
       if (entry.receivedBytes > bodyBytes || (isLast && entry.receivedBytes < bodyBytes)) {
         dropPartial(requestId);
@@ -1275,6 +1320,7 @@ export function createDataChannelHandler({
       noteViewer(sessionId, viewerId);
       switch (type) {
         case "http.request": {
+          let delivery;
           const headers = data.headers;
           const actualHeaders = [];
           let generation, generationCount = 0;
@@ -1297,12 +1343,17 @@ export function createDataChannelHandler({
               logger?.info("[wait-trace-loss] reason=invalid-context");
             } else {
               headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
-              if (generationCount === 1 && readOpeningGeneration(generation) !== null) {
+              const statedGeneration = generationCount === 1 ? readOpeningGeneration(generation) : null;
+              if (statedGeneration !== null) {
                 headers[OPENING_GENERATION_HEADER] = generation;
+                if (openingTrace?.deliveryForwarding && data.path !== "/api/client-logs" && isValidRequestPath(data.path)) {
+                  const { association, lane } = aliases();
+                  delivery = nativeDelivery(openingTrace, context, statedGeneration, id, association, lane, deliveryTraffic(data.method, data.path));
+                }
               }
             }
           }
-          startRequest({ requestId: id, ...data });
+          startRequest({ requestId: id, ...data, ...(delivery ? { delivery, wireBytes: Buffer.byteLength(raw) } : {}) });
           return;
         }
 
@@ -1314,6 +1365,17 @@ export function createDataChannelHandler({
           return;
 
         case "viewer.sync":
+          if (currentReportOptIn() && reportOptIn.viewer === viewerId &&
+              viewersOnConnection.get(sessionId) === viewerId && isOpeningId(viewerId) && isOpeningId(id)) {
+            // A packed replica can itself replace the seek or store. Check the
+            // actual owner again at report intake, before making trace aliases.
+            const opted = reportOptIn;
+            openingTrace.deliveryReplica.set(message.event, () => currentReportOptIn() === opted &&
+              observeDelivery(openingTrace, undefined, { ...aliases(), consumer: viewerId, wire: id, direction: "up", traffic: "report",
+                sizeBytes: Buffer.byteLength(raw) }));
+          }
+          onStoreEvent(storesOn(sessionId, peer, channel), message.event);
+          return;
         case "viewing.sync":
         case "material.sync":
           onStoreEvent(storesOn(sessionId, peer, channel), message.event);
@@ -1404,7 +1466,15 @@ export function createDataChannelHandler({
   }
 
   async function forwardRequest(channel, request, body, signal) {
-    const { requestId, method, path, query, headers: forwardedHeaders } = request;
+    const { requestId, method, path, query, headers: forwardedHeaders, delivery } = request;
+    const backlog = () => {
+      try { return channel.bufferedAmount?.(); } catch { return undefined; }
+    };
+    const sendBody = (bytes, done) => sendChunk(channel, requestId, bytes, done, delivery, backlog);
+    const sendHeaders = (event, status) => delivery ? delivery.sendControl(event, status, backlog, () => channel.sendMessage(event.text)) :
+      channel.sendMessage(event.text);
+    const pendingSince = delivery?.now();
+    delivery?.mark("producer-wait", "block", { startedAt: pendingSince, reason: "producer-pending" });
 
     const logPath = escapeLogLine(query ? `${path}?${query}` : path);
     const logRequest = `${escapeLogLine(method)} ${logPath}`;
@@ -1448,9 +1518,16 @@ export function createDataChannelHandler({
         body,
         signal,
         onConnection: (bytesBefore) => { connBytes = bytesBefore; },
-        callInProcess
+        callInProcess,
+        delivery,
+        deliveryForwarding: openingTrace?.deliveryForwarding
       });
     } catch (fetchError) {
+      if (delivery) {
+        delivery.mark("producer-wait", "discard", { startedAt: pendingSince, endedAt: delivery.now(),
+          ...deliveryOutcome(signal.aborted ? "cancelled" : "failed", signal.aborted ? "aborted" : "failed") });
+        delivery.end(signal.aborted);
+      }
       reportFailure(fetchError);
       return;
     }
@@ -1473,15 +1550,18 @@ export function createDataChannelHandler({
 
     let reader;
     try {
+      delivery?.mark("response-ready", "ready", { startedAt: pendingSince, endedAt: delivery.now(),
+        ...(response.status >= 400 || response.status === 202 ? { reason: response.status === 503 || response.status === 202 ? "retryable-response" : "terminal-response" } : {}) });
       if (signal.aborted) return;
-      // The response header and each binary frame belong to the same transfer.
-      channel.sendMessage(write("http.response", source, { status: response.status, headers: responseHeaders }, { causationid: requestId }).text);
+      // The response header and binary frames share a wire attempt, not a counter epoch.
+      sendHeaders(write("http.response", source, { status: response.status, headers: responseHeaders }, { causationid: requestId }), response.status);
       isStatusSent = true;
       if (!response.body) {
-        sendChunk(channel, requestId, null, true);
+        sendBody(null, true);
         return;
       }
       reader = response.body.getReader();
+      delivery?.startBody();
       // [net-debug] TEMPORARY: measure transfer size/time and channel buffering.
       // fetchMs = time waiting for the route (incl. ffmpeg segment finalization).
       // ttfbMs  = time from body-read start to the first chunk with data.
@@ -1500,16 +1580,18 @@ export function createDataChannelHandler({
       let drainTurns = 0;
       let sendMs2 = 0;
       let drainMs = 0;
-      const body = bodySender((bytes) => sendChunk(channel, requestId, bytes, false), sendChunkBytes);
+      const body = bodySender(bytes => sendBody(bytes, false), sendChunkBytes);
       while (true) {
         if (signal.aborted) return;
         const beforeRead = threadTime.read();
+        const readingSince = delivery?.now();
         const { done, value } = await reader.read();
+        delivery?.read(value, done, readingSince);
         if (signal.aborted) return;
         reads.add(beforeRead, threadTime.read());
         if (done) {
           chunks += body.flush();
-          sendChunk(channel, requestId, null, true);
+          sendBody(null, true);
           const elapsedMs = Date.now() - sendStartedAt;
           let bufferedNow = 0;
           try { bufferedNow = typeof channel.bufferedAmount === "function" ? channel.bufferedAmount() : 0; } catch { /* ignore */ }
@@ -1547,7 +1629,7 @@ export function createDataChannelHandler({
           // from ballooning, which stalls throughput.
           const drainStepAt = performance.now();
           const turnsBeforeDrain = threadTime.turns();
-          await waitForBufferDrain(channel, signal);
+          await waitForBufferDrain(channel, signal, delivery);
           drainTurns += threadTime.turns() - turnsBeforeDrain;
           drainMs += performance.now() - drainStepAt;
         }
@@ -1561,6 +1643,7 @@ export function createDataChannelHandler({
         await body?.cancel?.().catch(() => {});
       }
     } finally {
+      delivery?.end(signal.aborted);
       if (signal.aborted) await reader?.cancel().catch(() => {});
       reader?.releaseLock();
     }
@@ -1635,12 +1718,13 @@ export function createDataChannelHandler({
    * @param {boolean}                done
    * @returns {void}
    */
-  function sendChunk(channel, requestId, bytes, done) {
+  function sendChunk(channel, requestId, bytes, done, delivery, backlog) {
     const frame = encodeFrame(requestIdBytes(requestId), bytes, done);
     // libdatachannel returns false both for queuing a frame and for rejecting
     // it after transport disconnection. Read queue and transport state
     // separately, and let the request report native exceptions.
-    channel.sendMessageBinary(frame);
+    if (delivery) delivery.send(frame.length, backlog, () => channel.sendMessageBinary(frame), done);
+    else channel.sendMessageBinary(frame);
   }
 
   /**
@@ -1696,7 +1780,7 @@ export function createDataChannelHandler({
    * @param {AbortSignal} signal
    * @returns {Promise<void>}
    */
-  function waitForBufferDrain(channel, signal) {
+  function waitForBufferDrain(channel, signal, delivery) {
     return new Promise((resolve) => {
       try {
         if (signal.aborted || typeof channel.bufferedAmount !== "function" || channel.bufferedAmount() <= 0) {
@@ -1704,6 +1788,7 @@ export function createDataChannelHandler({
           return;
         }
         const waiters = drainWaitersOf(channel);
+        const lowWater = delivery?.beginWait();
         let settled = false;
         const done = () => {
           if (settled) return;
@@ -1714,7 +1799,10 @@ export function createDataChannelHandler({
         };
         const wake = () => {
           try {
-            if (channel.bufferedAmount() <= 0) done();
+            if (channel.bufferedAmount() <= 0) {
+              if (!signal.aborted && !settled) lowWater?.();
+              done();
+            }
           } catch {
             done();
           }

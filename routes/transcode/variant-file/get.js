@@ -13,6 +13,7 @@
  * no variant is ever asked for unless the viewer picked it.
  */
 
+import { deliveryForRequest } from "../../../utils/delivery-observation.js";
 import { replyAssignmentLost, replyOutputUnavailable } from "../../../services/server/http-responses.js";
 import {
   consumerOf,
@@ -71,7 +72,7 @@ async function serveResolved(req, reply, { renditions, serving, viewerRequests, 
   if (resolved.recover) {
     // The very piece that was given, from what its gone output left in the
     // store — held for as long as it is being sent, like any other answer.
-    const stored = await serving.storedPieceOf(resolved.recover.key, resolved.recover.likeId, fileName);
+    const stored = await serving.storedPieceOf(resolved.recover.key, resolved.recover.likeId, fileName, deliveryForRequest(req));
     if (!stored) {
       return replyAssignmentLost(reply, { reason: "the stored piece went while it was being fetched" });
     }

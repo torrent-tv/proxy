@@ -18,7 +18,9 @@
     "./replica.js": "./replica.js",
     "./validators.js": "./validators.js",
     "./actual-trace.js": "./actual-trace.js",
-    "./opening-trace-replay.js": "./opening-trace-replay.js"
+    "./opening-trace-replay.js": "./opening-trace-replay.js",
+    "./delivery-trace.js": "./delivery-trace.js",
+    "./delivery-trace-replay.js": "./delivery-trace-replay.js"
   },
   "files": [
     "LICENSE",
@@ -27,7 +29,9 @@
     "replica.js",
     "validators.js",
     "actual-trace.js",
-    "opening-trace-replay.js"
+    "opening-trace-replay.js",
+    "delivery-trace.js",
+    "delivery-trace-replay.js"
   ],
   "dependencies": {
     "tinybase": "10.1.0"

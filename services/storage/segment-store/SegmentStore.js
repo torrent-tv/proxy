@@ -216,6 +216,21 @@ export class SegmentStore {
   #waiters = new Map();
   #changeListeners = new Map();
 
+  #publicationAliases = new WeakMap();
+
+  /** An opaque identity for the currently reconciled bytes, with no file access. */
+  observedPublicationOf(key, index) {
+    const contents = this.#held.get(key);
+    if (!contents?.byNumber.has(index)) return undefined;
+    const physical = contents.physical.get(index);
+    let alias = this.#publicationAliases.get(physical);
+    if (!alias) {
+      alias = Symbol();
+      this.#publicationAliases.set(physical, alias);
+    }
+    return alias;
+  }
+
   /** Register before inspecting files; changes include playlists, init and segments. */
   subscribeChanges(key, listener) {
     const listeners = this.#changeListeners.get(key) ?? new Set();
@@ -228,8 +243,8 @@ export class SegmentStore {
     };
   }
 
-  #changed(key) {
-    for (const listener of [...(this.#changeListeners.get(key) ?? [])]) listener();
+  #changed(key, published) {
+    for (const listener of [...(this.#changeListeners.get(key) ?? [])]) listener(published);
   }
 
   /** Output key → the watch on its directory. @type {Map<string, import("node:fs").FSWatcher>} */
@@ -1155,7 +1170,7 @@ export class SegmentStore {
    * @param {boolean} [reconciled] - The store has just reconciled availability.
    */
   announce(key, index, reconciled = false) {
-    this.#changed(key);
+    this.#changed(key, reconciled ? index : undefined);
     const byIndex = this.#waiters.get(key);
     const waiting = byIndex?.get(index);
     if (!waiting) return;

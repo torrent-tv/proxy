@@ -161,13 +161,14 @@ export class Viewers {
    * @param {object} report
    * @param {number} [now]
    * @param {number | null} [receivedAt] - When it arrived; null when that says nothing of its age.
+   * @param {Function} [observe] - Observe the actual current report and demand result.
    * @returns {boolean} Whether it was taken.
    */
-  reportSource(consumerId, sourceKey, fileIndex, report, now = Date.now(), receivedAt = now) {
+  reportSource(consumerId, sourceKey, fileIndex, report, now = Date.now(), receivedAt = now, observe) {
     const viewer = this.get(consumerId);
     if (!viewer || viewer.gone || viewer.outputs.size !== 0 ||
         viewer.source?.sourceKey !== sourceKey || viewer.source.selectedFileIndex !== fileIndex) return false;
-    viewer.report(report, now, receivedAt);
+    viewer.report(report, now, receivedAt, ...(observe ? [observe] : []));
     this.#onChange();
     return true;
   }

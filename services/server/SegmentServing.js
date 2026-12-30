@@ -9,6 +9,7 @@
  * request is told to its viewer (`noteHeld`), and the map reads it from there.
  */
 
+import { deliveryCall, deliveryOutcome, deliveryOutput, deliveryRef, deliverySize } from "../../utils/delivery-observation.js";
 import { createReadStream } from "node:fs";
 import { access, readFile, stat, unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -47,11 +48,17 @@ function isSafeFileName(fileName, segmentFormat) {
     segmentFormat.isSegmentFileName(fileName)
   );
 }
+const readBytes = bytes => bytes?.length ? deliverySize(bytes.length) :
+  { ...deliverySize(bytes?.length), ...deliveryOutcome("failed", "unavailable") };
+
 export class SegmentServing {
   /** Serving state keyed by the output object it belongs to. */
   #states = new WeakMap();
   /** The header derivation of each output in progress, so concurrent requests share it. @type {Map<string, Promise<Buffer | null>>} */
   #derivations = new Map();
+  #derivationEvidence = new WeakMap();
+  /** Origin of exact bytes already read or kept, not evidence of a store wake. */
+  #initOrigins = new WeakMap();
   /** The pieces of each output waiting for their turn to keep its header. @type {Map<string, Promise<void>>} */
   #headerTurns = new Map();
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
@@ -108,15 +115,84 @@ export class SegmentServing {
   }
 
   /** Observe storage and lifecycle before a request checks file availability. */
-  subscribeFileChange(sessionId) {
+  subscribeFileChange(sessionId, publication) {
     const output = isOutputName(sessionId) ? this.#host.outputs.get(sessionId) : null;
     if (!output) return { changed: Promise.resolve(), release: () => {} };
     const state = this.#stateFor(output);
     let wake;
     const changed = new Promise((resolve) => { wake = resolve; });
     state.waitListeners.add(wake);
-    const stop = this.#host.segmentStore.subscribeChanges(output.outputKey ?? "", wake);
+    const stop = this.#host.segmentStore.subscribeChanges(output.outputKey ?? "", publication ? index => wake(publication(index)) : wake);
     return { changed, release: () => { state.waitListeners.delete(wake); stop(); } };
+  }
+
+  /** A live output object's alias cannot survive disposal/recreation of its address. */
+  observeFile(sessionId, fileName, delivery) {
+    const session = this.#host.outputs.get(sessionId);
+    if (!session || !isSafeFileName(fileName, session.segmentFormat)) return null;
+    const { segmentFormat, spec } = session;
+    const index = segmentFormat.segmentIndexFromName(fileName);
+    const init = fileName === segmentFormat.initFileName;
+    const audio = spec.carries === "audio-only";
+    const output = deliveryOutput(session);
+    const sn = init ? "init" : index;
+    const coords = { output, item: index >= 0 || init ? `${output}-${sn}` : `${output}-list`,
+      stream: audio ? "alt-audio" : spec.carries === "muxed" ? "muxed" : "main",
+      ...(index >= 0 || init ? { sn } : {}) };
+    const row = init ? (audio ? "P13.a" : "P13.v") : (audio ? "P12.a" : "P12.v");
+    const begin = init ? "init-lookup" : "fragment-route";
+    const isMaterial = index >= 0 || init;
+    const route = isMaterial ? crypto.randomUUID() : null;
+    if (route) delivery.mark(row, route, begin, "begin", coords);
+    let waitingSince;
+    let bytes;
+    let origin;
+    return {
+      delivery, session, coords, row,
+      setBytes(value) { bytes = value; },
+      setInit: buffer => {
+        bytes = buffer.length;
+        const source = this.#initOrigins.get(buffer);
+        origin = source?.session === session ? source.publication : undefined;
+      },
+      published: publishedIndex => {
+        if (this.#host.outputs.get(sessionId) !== session || !Number.isInteger(publishedIndex)) return undefined;
+        if (init ? !cutsAtGivenTimes(session) : index < 0 || publishedIndex !== index) return undefined;
+        const publication = init ? this.#host.segmentStore.observedPublicationOf(session.outputKey ?? "", publishedIndex) : undefined;
+        if (init && !publication) return undefined;
+        const record = delivery.operation(row, init ? begin : "fragment-ready", coords)("observe", { reason: "file-published" });
+        return { record, publication };
+      },
+      hold() {
+        if (!route) return;
+        const recheck = waitingSince !== undefined;
+        waitingSince ??= delivery.now();
+        delivery.mark(row, route, init ? begin : "fragment-held", "block", { ...coords, startedAt: waitingSince,
+          ...(init ? { initMode: "pending-unknown", reason: "size-unknown" } :
+            { reason: recheck ? "generic-notification" : "producer-pending" }) });
+      },
+      finish: (kind, publication) => {
+        if (!route) return;
+        if (kind === "file" && this.#host.outputs.get(sessionId) !== session) kind = "reassigned";
+        if (kind === "file") {
+          if (waitingSince !== undefined) {
+            // For init, a published piece can wake the request without being
+            // the piece whose header it actually served.
+            const matching = publication?.record && (!init || publication.publication === origin);
+            delivery.mark(row, route, init ? begin : "file-released", "release", { ...coords,
+              startedAt: waitingSince, endedAt: delivery.now(),
+              ...(matching ? { reason: "file-published", predecessor: deliveryRef(publication.record) } :
+                { reason: "missing-publication" }) });
+          }
+          delivery.mark(row, route, init ? begin : "fragment-ready", "end", { ...coords, ...deliverySize(bytes), outcome: "success" });
+        } else {
+          const outcome = kind === "cancelled" ? deliveryOutcome("cancelled", "aborted") :
+            ["superseded", "reassigned"].includes(kind) ? deliveryOutcome("superseded", "replaced") :
+              deliveryOutcome("failed", kind === "not-found" ? "refused" : "failed");
+          delivery.mark(row, route, begin, "discard", { ...coords, ...outcome });
+        }
+      }
+    };
   }
 
   /**
@@ -171,6 +247,7 @@ export class SegmentServing {
   }
 
   async #getFileStream(sessionId, fileName, options = {}) {
+    let observation = options.observation;
     const consumerId = typeof options.consumerId === "string" ? options.consumerId : "";
     if (!isOutputName(sessionId)) {
       return { kind: "not-found" };
@@ -192,11 +269,17 @@ export class SegmentServing {
     // where the file is not there (`#holdForProduction`, and the init's own
     // absent branch).
     this.#host.outputs.touch(session);
+    if (observation?.session !== session) observation = undefined;
+    const delivery = observation?.delivery;
+    const coords = observation?.coords;
+    const measure = (row, kind, run, describe) => deliveryCall(delivery, row, kind, coords, run, describe);
+    const readInit = () => measure("FileRead", "read-file", () =>
+      readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), session.segmentFormat.initFileName)), readBytes);
 
     // The index of variants. Served from here rather than a route of its own,
     // because to a player it is simply another playlist under the session.
     if (fileName === MASTER_PLAYLIST_FILE_NAME) {
-      const masterText = this.#host.buildMasterPlaylist(sessionId, consumerId);
+      const masterText = this.#host.buildMasterPlaylist(sessionId, consumerId, delivery);
       if (!masterText) {
         return { kind: "not-found" };
       }
@@ -212,6 +295,8 @@ export class SegmentServing {
     // #EXT-X-ENDLIST) so the player gets the correct total length and a fully
     // seekable timeline up-front, independent of how far ffmpeg has encoded.
     if (fileName === PLAYLIST_FILE_NAME && session.useSyntheticPlaylist) {
+      delivery?.operation("MediaList", "list-retained", coords)("end",
+        { outcome: "success", ...deliverySize(Buffer.byteLength(session.playlistText)) });
       return {
         kind: "file",
         stream: Readable.from([session.playlistText]),
@@ -243,6 +328,9 @@ export class SegmentServing {
     if (initFileName !== null && fileName === initFileName) {
       const kept = this.#host.segmentStore.initOf(session.outputKey ?? "");
       if (kept) {
+        delivery?.operation(observation.row, "init-retained", coords)("end",
+          { outcome: "success", initMode: "proxy-retained", sizeBytes: kept.length, reason: "retained-proxy" });
+        observation?.setInit(kept);
         return {
           kind: "file",
           stream: Readable.from([kept]),
@@ -254,9 +342,8 @@ export class SegmentServing {
         // With explicit cut times there is no init file: that muxer writes each
         // piece self-contained, header and all. The header is identical in every
         // piece, so the first one to exist supplies it.
-        const bytes = cutsAtGivenTimes(session)
-          ? await this.#initFromFirstSegment(session)
-          : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), initFileName));
+        const derived = cutsAtGivenTimes(session);
+        const bytes = derived ? await this.#initFromFirstSegment(session, observation) : await readInit();
         const standing = this.#standingInit(session, bytes);
         if (!standing) {
           // Nothing usable yet. On the branch that lifts the header out of the
@@ -266,6 +353,11 @@ export class SegmentServing {
           // ended in an error is not going to produce one either, and saying
           // "still warming up" to that holds the request until the requester goes.
           return this.#failedOrWarming(session, "no published piece carries the header yet");
+        }
+        if (observation) {
+          observation.setInit(standing);
+          if (!derived) delivery.operation(observation.row, "init-file", coords)("end",
+            { outcome: "success", initMode: "opening-file", sizeBytes: standing.length });
         }
         return {
           kind: "file",
@@ -324,7 +416,8 @@ export class SegmentServing {
     try {
       const beforeLook = this.#threadTime.read();
       if (!filePath) return this.#holdForProduction(session, fileName, isPlaylist, options);
-      await access(filePath);
+      if (delivery) await measure("FileRead", "locate", () => access(filePath));
+      else await access(filePath);
       look.add(beforeLook, this.#threadTime.read());
     } catch {
       // Not produced yet.
@@ -366,8 +459,8 @@ export class SegmentServing {
         const keptInit = this.#host.segmentStore.initOf(session.outputKey ?? "");
         if (!keptInit) {
           const init = cutsAtGivenTimes(session)
-            ? await this.#initFromFirstSegment(session)
-            : await readFile(path.join(this.#host.segmentStore.pathFor(session.outputKey ?? ""), session.segmentFormat.initFileName));
+            ? await this.#initFromFirstSegment(session, observation)
+            : await readInit();
           derivedInit = this.#standingInit(session, init);
           if (!derivedInit) {
             return this.#failedOrWarming(session, "no published piece carries the header yet");
@@ -375,12 +468,14 @@ export class SegmentServing {
         }
         const read = createReadParts();
         const beforeRead = this.#threadTime.read();
-        const raw = await this.#host.segmentStore.readSegmentBytes(session.outputKey ?? "", index, filePath);
+        const raw = delivery ? await measure("FileRead", "read-file", () =>
+          this.#host.segmentStore.readSegmentBytes(session.outputKey ?? "", index, filePath), readBytes) :
+          await this.#host.segmentStore.readSegmentBytes(session.outputKey ?? "", index, filePath);
         if (!raw) return this.#holdForProduction(session, fileName, isPlaylist, options);
         read.add(beforeRead, this.#threadTime.read());
         // Self-contained pieces carry the init header; a media segment must not.
         const bytes = cutsAtGivenTimes(session) && session.segmentFormat.stripInit
-          ? session.segmentFormat.stripInit(raw)
+          ? measure("Rewrite", "strip-init", () => session.segmentFormat.stripInit(raw), bytes => deliverySize(bytes?.length))
           : raw;
         // The header both the judgement and the rewrite use: the kept one, or
         // the one derived for this request when none is kept (computed once).
@@ -389,7 +484,9 @@ export class SegmentServing {
         // knows how to read them makes it (`judgeTracks`). What is done about
         // the answer is this path's business and stays here: a whole piece is
         // served, a short one is removed so it can be made again.
-        const verdict = session.segmentFormat.judgeTracks?.(raw, bytes, initBytes) ?? null;
+        const verdict = session.segmentFormat.judgeTracks ? measure("Rewrite", "judge",
+          () => session.segmentFormat.judgeTracks(raw, bytes, initBytes), result => result?.whole ? {} :
+            deliveryOutcome("failed", !result ? "unavailable" : result.serve ? "non-whole" : "non-servable")) : null;
         if (verdict && !verdict.whole) {
           logger.warn(
             `transcode ${session.id} segment #${index} is short of a track — ` +
@@ -482,11 +579,12 @@ export class SegmentServing {
         if (trueStart !== null) {
           this.#host.outputTimes.notePlaylistDisagreement(session, index, trueStart, publishedStart);
         }
-        const prepared = session.segmentFormat.prepareSegmentBytes(bytes, {
+        const prepared = measure("Rewrite", "rewrite", () => session.segmentFormat.prepareSegmentBytes(bytes, {
           startSeconds: stampStart,
           rawBytes: raw,
           initBytes
-        });
+        }), value => deliverySize(value?.length));
+        observation?.setBytes(prepared.length);
         this.#noteSegmentServed(session);
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
         logger.info(
@@ -507,11 +605,21 @@ export class SegmentServing {
         this.#noteSegmentServed(session);
         this.#host.encodeRuns.noteRunProducedSegment(session, filePath);
       }
+      const stream = isPlaylist ? createReadStream(filePath) :
+        createReadStream(filePath, { highWaterMark: SEGMENT_READ_HIGH_WATER_MARK });
+      if (delivery) {
+        const mark = delivery.operation(isPlaylist ? "MediaList" : "FileRead", isPlaylist ? "list-physical" : "read-stream", coords);
+        const startedAt = delivery.now();
+        mark("begin", { startedAt });
+        stream.once("end", () => mark("end", { startedAt, endedAt: delivery.now(), outcome: "success", sizeBytes: stream.bytesRead }));
+        stream.once("close", () => {
+          if (!stream.readableEnded) mark("discard", { startedAt, endedAt: delivery.now(), ...deliverySize(stream.bytesRead),
+            ...deliveryOutcome("cancelled", "aborted") });
+        });
+      }
       return {
         kind: "file",
-        stream: isPlaylist
-          ? createReadStream(filePath)
-          : createReadStream(filePath, { highWaterMark: SEGMENT_READ_HIGH_WATER_MARK }),
+        stream,
         contentType: isPlaylist
           ? "application/vnd.apple.mpegurl"
           : session.segmentFormat.segmentContentType,
@@ -596,30 +704,33 @@ export class SegmentServing {
    * @param {string} fileName
    * @returns {Promise<{ kind: "file", stream: Readable, contentType: string, isPlaylist: false } | null>}
    */
-  async storedPieceOf(goneKey, likeId, fileName) {
-    return this.#withMaterialRead(goneKey, () => this.#storedPieceOf(goneKey, likeId, fileName));
+  async storedPieceOf(goneKey, likeId, fileName, delivery) {
+    return this.#withMaterialRead(goneKey, () => this.#storedPieceOf(goneKey, likeId, fileName, delivery));
   }
 
-  async #storedPieceOf(goneKey, likeId, fileName) {
+  async #storedPieceOf(goneKey, likeId, fileName, delivery) {
     const like = isOutputName(likeId) ? this.#host.outputs.get(likeId) : null;
     const format = this.#host.segmentFormatOfKey(goneKey);
     const spec = this.#host.specOfKey(goneKey);
     if (!format || !spec || !like || !this.hasStoredPiece(goneKey, fileName)) {
       return null;
     }
-    const answer = (bytes, contentType) => ({
-      kind: "file",
-      stream: Readable.from([bytes]),
-      contentType,
-      isPlaylist: false
-    });
+    const retained = delivery?.operation("HTTP", "handler");
+    const answer = (bytes, contentType) => {
+      // The former output is not the live output used for its geometry.
+      // Retain the actual reads, without giving that output's alias to these bytes.
+      retained?.("end", { ...deliverySize(bytes?.length), outcome: "success", reason: "missing-identity" });
+      return { kind: "file", stream: Readable.from([bytes]), contentType, isPlaylist: false };
+    };
     if (format.initFileName !== null && fileName === format.initFileName) {
       return answer(this.#host.segmentStore.initOf(goneKey), format.initContentType);
     }
     const index = format.segmentIndexFromName(fileName);
     let raw;
     try {
-      raw = await this.#host.segmentStore.readSegmentBytes(goneKey, index);
+      raw = delivery ? await deliveryCall(delivery, "FileRead", "read-held", { sn: index },
+        () => this.#host.segmentStore.readSegmentBytes(goneKey, index), readBytes) :
+        await this.#host.segmentStore.readSegmentBytes(goneKey, index);
       if (!raw) return null;
     } catch {
       return null;
@@ -629,13 +740,14 @@ export class SegmentServing {
     }
     const view = { segmentFormat: format, spec, timeline: like.timeline };
     const selfContained = cutsAtGivenTimes(view);
-    const bytes = selfContained && format.stripInit ? format.stripInit(raw) : raw;
+    const bytes = selfContained && format.stripInit ? deliveryCall(delivery, "Rewrite", "strip-init", { sn: index },
+      () => format.stripInit(raw), value => deliverySize(value?.length)) : raw;
     const trueStart = selfContained ? format.readSegmentStartSeconds?.(raw) ?? null : null;
-    const prepared = format.prepareSegmentBytes(bytes, {
+    const prepared = deliveryCall(delivery, "Rewrite", "rewrite", { sn: index }, () => format.prepareSegmentBytes(bytes, {
       startSeconds: trueStart ?? this.#host.outputTimes.publishedStartTime(like, index),
       rawBytes: raw,
       initBytes: this.#host.segmentStore.initOf(goneKey)
-    });
+    }), value => deliverySize(value?.length));
     logger.info(`[hold] ${fileName} served from the stored pieces of ${goneKey}, the output that first answered it`);
     return answer(prepared, format.segmentContentType);
   }
@@ -869,12 +981,44 @@ export class SegmentServing {
    * @param {HlsSession} session
    * @returns {Promise<Buffer | null>}
    */
-  #initFromFirstSegment(session) {
+  #initFromFirstSegment(session, observation) {
     const key = session.outputKey ?? "";
     let pending = this.#derivations.get(key);
+    const joined = pending !== undefined;
     if (!pending) {
-      pending = this.#deriveInitFromPieces(session).finally(() => this.#derivations.delete(key));
+      const delivery = observation?.delivery;
+      const mark = delivery?.operation(session.spec.carries === "audio-only" ? "P13.a" : "P13.v", "init-derived",
+        observation.coords.sn === "init" ? observation.coords : { ...observation.coords, sn: "init", item: `${observation.coords.output}-init` });
+      const startedAt = delivery?.now();
+      mark?.("begin", { startedAt, initMode: "first-piece" });
+      const evidence = mark ? {} : null;
+      pending = this.#deriveInitFromPieces(session, observation);
+      if (mark) pending = pending.then(bytes => {
+        evidence.result = mark("end", { startedAt, endedAt: delivery.now(), initMode: "first-piece", ...(bytes?.length ?
+          { outcome: "success", sizeBytes: bytes.length } : deliveryOutcome("failed", "missing-publication")) });
+        return bytes;
+      }, error => {
+        mark("end", { startedAt, endedAt: delivery.now(), initMode: "first-piece", ...deliveryOutcome("failed", "failed") });
+        throw error;
+      });
+      pending = pending.finally(() => this.#derivations.delete(key));
+      if (evidence) this.#derivationEvidence.set(pending, evidence);
       this.#derivations.set(key, pending);
+    }
+    if (joined && observation?.coords.sn === "init") {
+      const evidence = this.#derivationEvidence.get(pending);
+      const { delivery } = observation;
+      const mark = delivery.operation(observation.row, "init-lookup", observation.coords);
+      return pending.then(bytes => {
+        if (bytes?.length) {
+          const result = evidence?.result;
+          const exact = result && ["page", "action", "revision", "consumer", "seekId", "generation"]
+            .every(key => result.scope[key] === delivery.scope[key]) && observation.coords.output === result.output;
+          mark("ready", { sizeBytes: bytes.length, ...(exact ?
+            { predecessor: deliveryRef(result) } : { reason: "missing-predecessor" }) });
+        }
+        return bytes;
+      });
     }
     return pending;
   }
@@ -947,7 +1091,7 @@ export class SegmentServing {
     };
   }
 
-  async #deriveInitFromPieces(session) {
+  async #deriveInitFromPieces(session, observation) {
     if (typeof session.segmentFormat.extractInit !== "function") {
       return null;
     }
@@ -972,7 +1116,11 @@ export class SegmentServing {
         if (!found) {
           continue;
         }
-        const bytes = await this.#host.segmentStore.readSegmentBytes(key, index, found);
+        const publication = observation || this.#host.openingTraceFor?.(session.file.sourceKey) ?
+          this.#host.segmentStore.observedPublicationOf(key, index) : undefined;
+        const bytes = observation ? await deliveryCall(observation.delivery, "FileRead", "read-file", observation.coords,
+          () => this.#host.segmentStore.readSegmentBytes(key, index, found), readBytes) :
+          await this.#host.segmentStore.readSegmentBytes(key, index, found);
         if (!bytes) continue;
         if (typeof session.segmentFormat.countSegmentTracks === "function") {
           expectedTracks = Math.max(expectedTracks, session.segmentFormat.countSegmentTracks(bytes));
@@ -988,6 +1136,9 @@ export class SegmentServing {
         // 2026-08-11: `videoWidth=0`, `totalVideoFrames=0`, `readyState=4` —
         // sound playing and no picture, for as long as the session lasted.
         const tracks = derived.tracks ?? expectedTracks;
+        if (publication && this.#host.segmentStore.observedPublicationOf(key, index) === publication) {
+          this.#initOrigins.set(derived.init, { session, publication });
+        }
         if (declaredCount > 0 && tracks >= expectedTracks) {
           return this.#host.segmentStore.keepInit(key, derived.init);
         }
@@ -1053,6 +1204,8 @@ export class SegmentServing {
     if (!found) {
       return;
     }
+    const publication = this.#host.openingTraceFor?.(session.file.sourceKey) ?
+      this.#host.segmentStore.observedPublicationOf(key, index) : undefined;
     const bytes = await this.#host.segmentStore.readSegmentBytes(key, index, found);
     if (!bytes) return;
     const derived = this.initFromPiece(session, bytes);
@@ -1071,6 +1224,9 @@ export class SegmentServing {
     }
     const standing = this.#host.segmentStore.keepInit(key, derived.init);
     if (standing === derived.init) {
+      if (publication && this.#host.segmentStore.observedPublicationOf(key, index) === publication) {
+        this.#initOrigins.set(standing, { session, publication });
+      }
       logger.info(
         `segment store: header of ${key} kept from #${index} ` +
         `(${derived.tracks ?? expectedTracks} track(s))`

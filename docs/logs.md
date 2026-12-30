@@ -1170,3 +1170,68 @@ flowchart LR
   schedule's effective, intrinsic or mixed (`both`) choice. Use interval union
   only where the required boundaries are observed. Apply no further contention
   charge to a usable effective reading.
+
+#### Delivery and browser processing in the actual trace
+
+The version 2, opt-in `delivery-*` records distinguish which material is
+ready, which bytes were actually read and sent, and which selected browser
+buffers were updated. They do not feed the forecast, continuity gate or
+transport policy. The shared dictionary is linked from the
+[delivery evidence design](../openspec/changes/archive/2026-12-30-ttv-600-delivery-trace/design.md).
+
+| Event | Measurement and proof |
+| --- | --- |
+| `delivery-edge` | A named owner and operation in an immutable viewing scope. Media and init serving distinguish the selected output's lifetime, retained header, actual file read/derive, matching publication or unproved recheck, local work, and response completion. Allocation/master checks are not production or delivery. Browser processing distinguishes accepted body, picture timing availability and consumption, parse bounds, and append queue, execution and acknowledgement. |
+| `delivery-counter` | Cumulative bytes in one layer, direction and epoch. Local body bytes, application frame attempts, positively admitted frames, observed payload and accepted payload are alternatives, not amounts to add. A false native send is ambiguous; a true native return proves application admission, not a browser acknowledgement. A native association reading is aggregate and unassigned even if the channel carried one item. Queue backlog is a gauge, not payload or throughput. |
+| `delivery-range` | Actual half-open media-second ranges of a matching browser buffer lifetime. Every declared slice is required. Missing range evidence is not an empty range. |
+| `delivery-cut` | Exact browser operation, observation order and original input time. Cross-owner evidence is admitted through the actual request and response occurrence, not through equal timestamps, endpoint labels or apparent byte counts. |
+
+Proxy `HTTP` distinguishes direct HTTP, in-process and loopback. Local
+EOF measures the observed interval from request arrival to finish or early
+close, not network delivery. The enclosing terminal records the outcome
+without duplicating that interval. An early close cannot report an unseen
+status. `Drain` records dispatch before entering native code and observes a
+successful ordinary handoff only after a true return. The sampled
+`native-send` edges distinguish the encoded header and ordinary binary
+frames by `frameKind`; binary prefixes include exact framing overhead.
+A browser receipt can prove the actual lane and causal dispatch prefix,
+not a later native return. Transfer completion still needs the matching
+final marker and the browser's accepted body. A cumulative sample at the full
+byte count does not replace the final marker. Binary body frames and the
+textual CloudEvent header have distinct counter epochs on the same lane.
+The initial upstream receipt counts the actual encoded request. Body and
+reader counters use initial, final and geometrically spaced samples;
+intermediate callbacks are not a packet tape. A per-request cap records
+overflow. Existing association heartbeat observations remain aggregate.
+No separate sampling schedule is started.
+
+An authenticated viewer report names one actual replica envelope and local
+operation. It is observed only after the same native lane independently opts
+in with a valid authenticated request for the replica owner's adopted seek.
+Closure or replacement of the lane, store or seek retires that opt-in; the
+report is still applied normally without it. The proxy does not borrow page scope from a preceding request,
+infer full/reduced publication from the wire value, or send a per-report HTTP
+acknowledgement. The actual report and demand dispositions are independent.
+Allocation likewise distinguishes an observed current sound choice from an
+unknown inventory or merely configurable route. A null read has no byte
+quantity; a format judge can reject wholeness even when the product serves
+that material. A previously held init releases when the owner actually
+rechecks and obtains bytes, naming the matching publication when available
+and otherwise marking it missing. Rejected or late traffic does not satisfy
+a replacement body. Raw URLs, paths, labels, headers and payloads are not fields.
+
+Use paired, sanitized NDJSON logs (also accepts the existing `[wait-trace]`
+line form). The replay command does not load the proxy, browser or media:
+
+```sh
+node scripts/replay-delivery-trace.mjs --browser browser.ndjson --proxy proxy.ndjson \
+  --page PAGE --action ACTION --revision 1 --generation 0 --cut CUT
+```
+
+The result separates required item and buffer proof from physical competition
+and unavailable internals. An accepted body can have zero link remainder and
+still wait on the matching picture clock or be queued to append. Unknown
+init size and unfinished parse work stay unknown. Same-clock wall envelopes,
+queue spans, execution observations and contention have separate sum and union
+figures; those figures are not processor time. Exit 1 is incomplete coverage;
+exit 2 is an invalid input/selector.

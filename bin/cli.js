@@ -665,6 +665,7 @@ async function startProxy() {
   });
 
   dataChannelHandler = createDataChannelHandler({
+    openingTrace: started.openingTrace,
     proxyPort: actualPort,
     proxyId: clientId,
     logger,

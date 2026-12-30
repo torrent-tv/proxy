@@ -1,3 +1,4 @@
+import { deliveryForRequest, deliveryOutcome } from "../../../../utils/delivery-observation.js";
 import { replyNoCapacity } from "../../../../services/server/http-responses.js";
 
 /**
@@ -22,13 +23,18 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   // for each viewer who changed.
   const consumerId = typeof req.query?.consumer === "string" ? req.query.consumer : "";
   const observation = openingForRequest?.(req);
+  const delivery = deliveryForRequest(req);
+  const poll = delivery?.operation("B2", "progress-poll");
+  poll?.("begin");
   const progress = await (observation
     ? viewerRequests.getSessionProgress(sessionId, consumerId, req.query, observation)
     : viewerRequests.getSessionProgress(sessionId, consumerId, req.query));
   if (progress?.noCapacity) {
+    poll?.("end", deliveryOutcome("refused", "retryable-response"));
     return replyNoCapacity(reply, { reason: progress.noCapacity.reason, figures: null });
   }
   if (!progress) {
+    poll?.("end", deliveryOutcome("refused", "terminal-response"));
     return reply.code(404).send({ error: "Transcode session was not found." });
   }
 
@@ -45,6 +51,8 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   // Serialized here so that the size noted is the size of the body written (torrent-tv/meta#239).
   const body = JSON.stringify(progress);
   reply.type("application/json; charset=utf-8");
-  viewerRequests.noteProgressAnswer(consumerId, Buffer.byteLength(body));
+  const sizeBytes = Buffer.byteLength(body);
+  viewerRequests.noteProgressAnswer(consumerId, sizeBytes);
+  if (poll) poll("end", { outcome: "success", sizeBytes });
   return reply.send(body);
 }

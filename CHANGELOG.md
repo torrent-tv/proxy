@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.22
+
+### Patch Changes
+
+- The proxy spends less time checking each new part of a film before it is played.
+
 ## 2.117.21
 
 ### Patch Changes

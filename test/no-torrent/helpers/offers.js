@@ -40,3 +40,7 @@ export const MISPLACED = [["server.sync", "offers", "id", () => offerOf()], ["pr
       { what: "two entries each under the id of the other", value: { [first[own]]: second, [second[own]]: first } }
     ].map((bad) => ({ type, fact, ...bad }));
   });
+
+/** A question of a server as `predictOfferedHeights` reads it (OpenSpec change `questions-in-stores`). */
+export const questionOf = (over = {}) =>
+  ({ width: 1920, height: 1080, fps: 24, bitrateKbps: 8_000, codec: "h264", bitDepth: 8, sourceKey: "a".repeat(40), fileIndex: 0, ...over });

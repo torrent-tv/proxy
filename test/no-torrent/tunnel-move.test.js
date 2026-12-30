@@ -99,7 +99,6 @@ test("a move opens a second connection and answers each request where it arrived
     baseUrl: "http://192.168.1.5:9090",
     ...tunnelLogOptions(lines),
     ...options,
-    onCanServeRequest: () => ({ copy: [1080], transcode: [] }),
     connectionLifetimeMs: 60_000
   });
   holder.client = client;
@@ -125,25 +124,20 @@ test("a move opens a second connection and answers each request where it arrived
   const fresh = registry.accepted[1];
 
   // Both open now. A late request on the old connection is answered there.
-  old.socket.send(JSON.stringify({ type: "can-serve-request", requestId: "h-old", mediaInfo: {} }));
-  fresh.socket.send(JSON.stringify({ type: "can-serve-request", requestId: "h-new", mediaInfo: {} }));
-  await until(() => old.received.some((m) => m.requestId === "h-old"), "the old answer");
-  await until(() => fresh.received.some((m) => m.requestId === "h-new"), "the new answer");
-  assert.equal(fresh.received.some((m) => m.requestId === "h-old"), false);
-  assert.equal(old.received.some((m) => m.requestId === "h-new"), false);
+  const [atOld, atNew] = [old, fresh].map((_, index) => eventOf("link.probe", processes[index].source, { sentAt: index + 1 }));
+  old.socket.send(JSON.stringify(atOld));
+  fresh.socket.send(JSON.stringify(atNew));
+  const echoes = (connection, probe) => connection.received.some((message) => typeOf(message) === "link.echo" && message.causationid === probe.id);
+  await until(() => echoes(old, atOld), "the echo on the old connection");
+  await until(() => echoes(fresh, atNew), "the echo on the new connection");
+  assert.equal(echoes(fresh, atOld), false);
+  assert.equal(echoes(old, atNew), false);
 
   // The page's offer reaches the successor too, and both servers get what the peer says next.
   processes[1].writer.set("offers", byId([offer]));
   await until(() => answerAt(processes[1]) === "answer-sdp", "the answer at the successor");
   stores.setAnswer(offer.id, answerOf(offer.id, "grown"));
   await until(() => answerAt(processes[0]) === "grown" && answerAt(processes[1]) === "grown", "the grown answer at both servers");
-
-  // So is a probe of the old server.
-  const probe = eventOf("link.probe", processes[0].source, { sentAt: 1234 });
-  old.socket.send(JSON.stringify(probe));
-  const isEcho = (message) => typeOf(message) === "link.echo" && message.causationid === probe.id;
-  await until(() => [old, fresh].some(({ received }) => received.some(isEcho)), "the echo");
-  assert.equal(old.received.some(isEcho), true, "the echo went to the other server");
 
   // The old server finishes and closes. Nothing is reconnected: the tunnel
   // never went down.

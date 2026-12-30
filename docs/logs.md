@@ -254,6 +254,8 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 - `[sync] first store=<id> type=server.sync ms=<n> messages=<n> bytes=<n> rows=<n>`: the proxy has caught up with a
   server's store, which is the end of the wait for the server's facts after a connection. The server writes the same
   line with `type=proxy.sync` for the proxy's.
+- `[sync] question failed id=<id8> error=<message>`: computing what this host could serve of a file a server asks
+  about failed; the verdict written is null, which the server reads as "cannot say". `id8` is of the question.
 - `[sync] refused type=server.sync source=<source> fact=<fact> reason=<reason>`: the server's store held a fact the
   contract does not take; every connection to that server is closed with 1008 and opened again.
 - `Tunnel disconnected (code=1013 reason=<text>)`, and the other lines about a closed connection with that code: the

@@ -2,13 +2,15 @@
  * @file What the proxy says of itself to each server process, written to a store of its own, and what each server
  * process says to the proxy, read from the server's store.
  *
- * A server process is the one writer of `server.sync`: `leaving`, that it is being replaced, and `offers`, the offers of
- * the pages that connect to this proxy through it. The proxy is the only writer of `proxy.sync`: `state`, what it says of
- * itself, `endpoint`, the address its router mapped, and `answers`, the answer to each of those offers. What is in the
- * store is what was last said, so nothing remembers it beside, and a connection that comes back gets what changed.
+ * A server process is the one writer of `server.sync`: `leaving`, that it is being replaced, `offers`, the offers of the
+ * pages that connect to this proxy through it, and `questions`, the files it asks about. The proxy is the only writer of
+ * `proxy.sync`: `state`, what it says of itself, `endpoint`, the address its router mapped, `answers`, the answer to each
+ * of those offers, and `verdicts`, the answer to each question. What is in the store is what was last said, so nothing
+ * remembers it beside, and a connection that comes back gets what changed.
  *
  * The peer connections are not made here: an offer is handed to whoever owns them (`takeOffer`), which also owns the
- * answer, and is told when no server lists an offer any more (`offerGone`).
+ * answer, and is told when no server lists an offer any more (`offerGone`). A question is put once to whoever knows
+ * what this host can serve (`verdictOn`), and its verdict stands while the question does.
  *
  * AN ANSWER THAT THE STORE WOULD NOT TAKE IS LEFT OUT ALONE. The page chooses what the library writes into the answer
  * to its offer (`a=mid`, the media lines), and `answers` is written whole, so one such answer would keep the answers
@@ -25,6 +27,7 @@
 
 import { MAX_SIGNAL_BYTES, MAX_STATE_BYTES } from "../../contract/bounds.js";
 import { bytesOf } from "../../contract/envelope.js";
+import { escapeLogLine } from "../../utils/logger.js";
 
 /**
  * @param {{
@@ -34,10 +37,11 @@ import { bytesOf } from "../../contract/envelope.js";
  *   now: () => number,
  *   onLeaving: (connections: object[]) => void,
  *   takeOffer: (offer: import("./webrtc-manager.js").Offer) => import("./webrtc-manager.js").Answer | null,
- *   offerGone: (offerId: string) => void
+ *   offerGone: (offerId: string) => void,
+ *   verdictOn: (mediaInfo: object) => { copy: number[], transcode: number[] } | null
  * }} parts - `onLeaving` gets the connections of a server process that is being replaced.
  */
-export function createServerStores({ createReader, createWriter, log, now, onLeaving, takeOffer, offerGone }) {
+export function createServerStores({ createReader, createWriter, log, now, onLeaving, takeOffer, offerGone, verdictOn }) {
   /**
    * @typedef {object} Pair
    * @property {object} reader - The replica of the server's store.
@@ -93,10 +97,11 @@ export function createServerStores({ createReader, createWriter, log, now, onLea
       onChange: (facts) => {
         if (facts.includes("leaving") && isLeaving(pair)) onLeaving([...pair.connections]);
         if (facts.includes("offers")) reconcile(pair, pair.reader.replica.getValue("offers"));
+        if (facts.includes("questions")) answerQuestions(pair, pair.reader.replica.getValue("questions"));
       },
-      // A store that another replaces, or that is refused, lists nothing any more.
-      onReplaced: () => reconcile(pair, {}),
-      onRefused: () => reconcile(pair, {}),
+      // A store that another replaces, or that is refused, lists nothing and asks nothing any more.
+      onReplaced: () => forget(pair),
+      onRefused: () => forget(pair),
       onSynchronized: (connection) => {
         if (isLeaving(pair)) onLeaving([connection]);
       }
@@ -145,6 +150,39 @@ export function createServerStores({ createReader, createWriter, log, now, onLea
       if (answer && isTaken(pair, id, answer)) answers[id] = answer;
     }
     say(pair, "answers", answers);
+  }
+
+  /** @param {Pair} pair */
+  function forget(pair) {
+    reconcile(pair, {});
+    answerQuestions(pair, {});
+  }
+
+  /**
+   * What this host can serve of a file it is told about, or null when it cannot say.
+   *
+   * @param {string} id - The question's.
+   * @param {object} question
+   */
+  function verdictFor(id, question) {
+    try {
+      return verdictOn(question) ?? null;
+    } catch (error) {
+      log(`[sync] question failed id=${id.slice(0, 8)} error=${escapeLogLine(error?.message ?? error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * A server's questions as they are now: a verdict for each, computed for the new ones only.
+   *
+   * @param {Pair} pair
+   * @param {Record<string, object> | undefined} questions
+   */
+  function answerQuestions(pair, questions = {}) {
+    const known = pair.writer.store.getValue("verdicts") ?? {};
+    say(pair, "verdicts", Object.fromEntries(Object.entries(questions)
+      .map(([id, question]) => [id, Object.hasOwn(known, id) ? known[id] : verdictFor(id, question)])));
   }
 
   /** One write of `answers` for all that came in one turn: the fact is written whole, and candidates come in groups. */

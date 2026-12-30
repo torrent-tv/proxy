@@ -51,6 +51,15 @@ test("a payload that is a view into a larger buffer is copied correctly", () => 
   assert.deepEqual(frame.subarray(2 + requestId.length), Buffer.alloc(16, 42));
 });
 
+test("a frame of an event says so beside whether it is the last, and is otherwise a body's (AC 4.1)", () => {
+  const payload = Buffer.from([1, 2, 3]);
+  for (const [done, flags] of [[false, 2], [true, 3]]) {
+    const frame = encodeFrame(requestId, payload, done, true);
+    assert.equal(frame[0], flags);
+    assert.deepEqual(frame.subarray(1), encodeFrame(requestId, payload, done).subarray(1));
+  }
+});
+
 test("a large payload survives framing byte for byte", () => {
   const payload = Buffer.allocUnsafeSlow(64 * 1024);
   for (let at = 0; at < payload.length; at += 1) {

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.115.1
+
+### Patch Changes
+
+- The proxy can now send the page a list longer than one message, such as all the subtitle lines of a long film, without holding up a seek.
+
 ## 2.115.0
 
 ### Minor Changes

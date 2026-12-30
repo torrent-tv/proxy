@@ -14,6 +14,10 @@ const PREFIX = "courses.webauth.";
 export const MAX_MESSAGE_BYTES = 262_144;
 /** The longest event sent as frames. Chosen; `[sync] first store= bytes=` measures it. */
 export const MAX_FRAMED_EVENT_BYTES = 4_194_304;
+/** The flags of a binary frame: it is the last of its id. */
+export const FRAME_LAST = 1;
+/** The flags of a binary frame: its bytes are those of an event, not of a body. */
+export const FRAME_EVENT = 2;
 /** Lines about dropped messages for one connection. Chosen. */
 export const MAX_DROP_LINES = 20;
 /**
@@ -97,16 +101,17 @@ function hasLongId([requestId, message]) {
  * Check a message before anything uses it. Never throws.
  *
  * @param {unknown} text
- * @param {{ source: string, types: string[], legacy?: string[] }} expected - `source`: the sender this
- *   connection belongs to, or its kind while no event has named it. `legacy`: the kinds still read in
- *   their form without `specversion`.
+ * @param {{ source: string, types: string[], legacy?: string[], framed?: boolean }} expected - `source`: the sender
+ *   this connection belongs to, or its kind while no event has named it. `legacy`: the kinds still read in
+ *   their form without `specversion`. `framed`: the text was joined from frames, so it may be longer than one message.
  * @returns {{ event: object } | { legacy: object } | { reason: "size" | "json" | "type" | "source" | "schema" | "id", type: string, path: string }}
  *   The `type` of an event is without the prefix.
  */
-export function read(text, { source, types, legacy = [] }) {
+export function read(text, { source, types, legacy = [], framed = false }) {
   if (typeof text !== "string") return { reason: "json", type: "", path: "" };
   // UTF-8 takes at least one byte for each character, so a long text is refused without encoding it.
-  if (text.length > MAX_MESSAGE_BYTES || bytesOf(text) > MAX_MESSAGE_BYTES) return { reason: "size", type: "", path: "" };
+  const limit = framed ? MAX_FRAMED_EVENT_BYTES : MAX_MESSAGE_BYTES;
+  if (text.length > limit || bytesOf(text) > limit) return { reason: "size", type: "", path: "" };
   let event;
   try {
     event = JSON.parse(text);

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.7.0
+
+### Minor Changes
+
+- The shared check of messages now also reads a long message that was sent in pieces.
+
 ## 0.6.0
 
 ### Minor Changes

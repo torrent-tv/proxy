@@ -285,6 +285,29 @@ control connection preparation. Sent actions are never replayed automatically.
 Old proxies that omit the capability keep control on the media peer; old pages
 continue to work without sending `connectionId`.
 
+## Frames
+
+A binary message of a data channel is `[flags][length of the id][id][bytes]`.
+
+| Bit of `flags` | Name in `contract/envelope.js` | Meaning | Who may send it |
+|---|---|---|---|
+| 0 | `FRAME_LAST` | the last frame of this id | page and proxy |
+| 1 | `FRAME_EVENT` | the bytes are those of an event, not of a body | the proxy only; a page's frame with it is dropped |
+
+A body's frames have the id of the `http.request`. A `material.sync` event above 262 144 bytes goes as frames under the
+event's own id, at most 65 536 bytes of it in each (chosen): the bytes of all frames of the id, joined, are the UTF-8
+text of the event, which the page reads with `read(text, { framed: true })`, bounded by 4 194 304 bytes.
+
+The `material.sync` events of one channel go one after another, in the order they were made, so a page holds one
+unfinished event for each channel. Each message of them, a whole event or a frame, is sent when the channel's queue is
+empty. Messages of other types do not wait for them.
+
+A question of a page to a file's store waits in the same queue and is answered when its turn comes, from the store as it
+is then, so of the answers a page asks for at most one is in memory for a connection. For one connection and one store two
+questions wait at the most, as many as a page that keeps to the library has open at once (`MAX_PAGE_QUESTIONS`,
+`contract/replica.js`); one above that is dropped, with one `[sync] left out` line. A question for the hashes is the first of
+a page's replica: the questions of that store that still wait are of a replica the page has closed, and are dropped for it.
+
 ## The viewer's store
 
 The page is the only writer of the store `viewer.sync`, and the proxy the only

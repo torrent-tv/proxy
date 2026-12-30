@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.10.0
+
+### Minor Changes
+
+- Add validated delivery observations and offline replay for a selected playback cut.
+
 ## 0.9.2
 
 ### Patch Changes

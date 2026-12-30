@@ -83,22 +83,41 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
      * @param {string} viewerId
      * @param {object} report - One of the adopted seek.
      * @param {number | null} receivedAt - When it arrived, wall clock ms; null when that says nothing of its age.
+     * @param {{ file: object | null, observe: Function }} [evidence] - Report owner evidence, not an intake decision.
      */
-    report(viewerId, report, receivedAt) {
+    report(viewerId, report, receivedAt, evidence) {
       const viewer = here(viewerId);
-      if (!viewer) return;
+      if (!viewer) {
+        evidence?.observe({ reason: "missing-viewer" });
+        return;
+      }
       const now = Date.now();
       // Once their picture plays, so that reading them delays no start.
       const { sourceKey, selectedFileIndex } = viewer.source ?? {};
       if (report.playing === true && Number.isInteger(selectedFileIndex)) readsChapters(sourceKey, selectedFileIndex);
       const { sessionId } = report;
+      // A file or seek difference cannot prove admission for the replica's
+      // reported viewing, even if existing product intake still uses it.
+      const reason = !evidence ? undefined : viewer.seek?.id !== report.seekId ? "stale" :
+        !sourceKey || evidence.file?.sourceKey !== sourceKey ? "wrong-source" :
+        evidence.file.fileIndex !== selectedFileIndex ? "wrong-file" : undefined;
+      const observe = reason ? undefined : evidence?.observe;
       const was = { seconds: viewer.position?.seconds ?? null, playing: viewer.playing, waiting: viewer.waiting };
       const isOnOutput = sessionId !== undefined &&
-        viewers.reportOutput({ outputs, sessionId, consumerId: viewerId, report, now, receivedAt });
+        viewers.reportOutput({ outputs, sessionId, consumerId: viewerId, report, now, receivedAt, ...(observe ? { observe } : {}) });
       if (!isOnOutput) {
-        if (viewer.source) viewers.reportSource(viewerId, viewer.source.sourceKey, viewer.source.selectedFileIndex, report, now, receivedAt);
+        // The existing fallback still runs. A report that names an output
+        // cannot use a fallback side effect as proof of that named viewing.
+        if (viewer.source) {
+          const direct = sessionId === undefined && observe;
+          const source = viewers.reportSource(viewerId, viewer.source.sourceKey, viewer.source.selectedFileIndex, report, now, receivedAt,
+            ...(direct ? [direct] : []));
+          if (direct && source) return;
+        }
+        evidence?.observe({ reason: reason ?? (sessionId !== undefined ? "missing-output" : "unavailable") });
         return;
       }
+      if (reason) evidence.observe({ reason });
       if (movedForThePlan(was, viewer, outputs.get(sessionId), segmentAt)) planSoon();
       for (const id of [viewer.warmingVariantId, viewer.warmingAudioId]) {
         const prepared = id && outputs.get(id);

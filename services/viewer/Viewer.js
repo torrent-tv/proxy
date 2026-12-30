@@ -631,8 +631,9 @@ export class Viewer {
    *   streams ({@link requestDemandSnapshot}).
    * @param {number} [now]
    * @param {number | null} [receivedAt] - When the report arrived, wall clock ms; null when that says nothing of its age.
+   * @param {Function} [observe] - Observe the disposition of the report and independently of its demand.
    */
-  report(report, now = Date.now(), receivedAt = now) {
+  report(report, now = Date.now(), receivedAt = now, observe) {
     const { seekId, positionSeconds, bufferedAheadSec, bufferLimitSeconds } = report;
     const held = bufferedAheadSec > 0 ? bufferedAheadSec : 0;
     const bufferCapture = browserCaptureOf(report);
@@ -691,6 +692,9 @@ export class Viewer {
     this.onScreen = report.onScreen !== false;
     this.seen(now);
     if (neededBefore && !this.forecastNeeded(seekId)) this.#onLeftWaiting(this);
+    observe?.({ admitted: true,
+      demandReason: !report.requestDemand ? "omitted-demand" : !hasCapture ? "invalid-capture" :
+        !requestDemand ? "invalid-demand" : requestDemand.available ? undefined : "demand-unavailable" });
   }
 
   /**

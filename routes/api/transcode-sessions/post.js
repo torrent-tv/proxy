@@ -18,6 +18,7 @@ import { performance } from "node:perf_hooks";
 import { OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE } from "../../../services/encode/output/index.js";
 import { replyNoCapacity, replyOutputUnavailable } from "../../../services/server/http-responses.js";
 import { REQUEST_OBSOLETE } from "../../../services/server/ViewerRequests.js";
+import { deliveryForRequest } from "../../../utils/delivery-observation.js";
 import { waitForPlan } from "../../../services/media/await-plan.js";
 
 /**
@@ -79,6 +80,7 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     return reply.code(400).send({ error: "consumerId is required." });
   }
 
+  const delivery = deliveryForRequest(req);
   const cancellation = new AbortController();
   const timing = { startedAt: performance.now(), openMs: 0, openCalls: 0,
     planWaitInclusiveMs: null, masterMs: null, offerMs: null, tracksMs: null };
@@ -94,6 +96,7 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
       try {
         return await viewerRequests.createOrGetSession({
           signal: cancellation.signal,
+          ...(delivery ? { delivery } : {}),
           sourceKey,
           fileIndex,
           transcodeVideo,
@@ -132,7 +135,7 @@ export async function handleApiTranscodeSessionsPost(req, reply, { viewerRequest
     // segments are cut at the source's own keyframes and so cannot be spliced
     // with a re-encoded rung.
     let stageStartedAt = performance.now();
-    const hasVariants = renditions.buildMasterPlaylist(session.id) !== null;
+    const hasVariants = renditions.buildMasterPlaylist(session.id, undefined, delivery, "master-check") !== null;
     timing.masterMs = performance.now() - stageStartedAt;
     stageStartedAt = performance.now();
     const offeredHeights = quality.offeredHeights(session);

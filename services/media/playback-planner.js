@@ -554,11 +554,15 @@ export function createPlaybackPlanner({
      * already here — probing again for it would be a second scan of a file the
      * proxy is in the middle of serving.
      *
-     * @param {{ sourceKey: string, fileIndex: number }} params
-     * @returns {object[]}
+     * With `requireKnown`, an absent, unprobed or incomplete inventory is
+     * null, not the empty list used by the playlist's existing fallback.
+     *
+     * @param {{ sourceKey: string, fileIndex: number, requireKnown?: boolean }} params
+     * @returns {object[] | null}
      */
-    getCachedAudioTracks({ sourceKey, fileIndex }) {
+    getCachedAudioTracks({ sourceKey, fileIndex, requireKnown = false }) {
       const plan = cache.get(`${sourceKey}:${fileIndex}`);
+      if (requireKnown && (!Array.isArray(plan?.audioTracks) || plan.audioTracksPending || plan.reason === "transcode-disabled")) return null;
       return Array.isArray(plan?.audioTracks) ? plan.audioTracks : [];
     },
 

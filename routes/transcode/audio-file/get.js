@@ -12,6 +12,7 @@
  * instead of it: both encoders run, one for the rung and one for the audio.
  */
 
+import { deliveryForRequest } from "../../../utils/delivery-observation.js";
 import { consumerOf, serveSessionFile } from "../../../services/server/transcode-session-files.js";
 
 /**
@@ -39,7 +40,8 @@ export async function handleTranscodeAudioFileGet(req, reply, { renditions, serv
     baseSessionId,
     trackIndex,
     fileName,
-    consumerId
+    consumerId,
+    deliveryForRequest(req)
   );
   if (resolved.error) {
     // Preparing the rendition failed. Retryable, unlike a file that is only not

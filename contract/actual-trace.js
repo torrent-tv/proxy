@@ -1,3 +1,5 @@
+import { isDeliveryEvent, validateDeliveryRecord } from "./delivery-trace.js";
+
 /** Observation-only first-frame evidence; never an input to playback decisions. */
 export const ACTUAL_TRACE_HEADER = "x-ttv-actual-context";
 export const OPENING_GENERATION_HEADER = "x-ttv-opening-generation";
@@ -387,6 +389,7 @@ function acceptWorkAttempt(attempts, row) {
 }
 
 function validateVariant(record) {
+  if (isDeliveryEvent(record.event)) return validateDeliveryRecord(record);
   if (OPENING_EVENTS.has(record.event)) return validateOpening(record);
   if (record.producer === "relay" && !oneOf(record.event, ["stream", "loss", "discontinuity"])) return false;
   const { event, phase, outcome } = record;
@@ -491,8 +494,10 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
   const deliver = record => {
     try {
       emit(record);
+      return true;
     } catch {
       // The allocated sequence remains a gap if the sink fails.
+      return false;
     }
   };
   return {
@@ -508,8 +513,11 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
       const earlier = captureAt !== undefined && captureAt !== observedAt;
       const { observedAt: _claimedObservation, ...details } = fields;
       const record = make(event, earlier ? { ...details, observedAt } : details, at);
-      if (!validateActualTrace(record)) deliver(record);
-      else deliver({ version: 2, producer, incarnation, sequence, at: observedAt, event: "loss", reason: "invalid-context", count: 1 });
+      if (!validateActualTrace(record)) {
+        if (deliver(record) && isDeliveryEvent(event)) return record;
+      } else {
+        deliver({ version: 2, producer, incarnation, sequence, at: observedAt, event: "loss", reason: "invalid-context", count: 1 });
+      }
     },
     close() {
       if (closed) return;

@@ -1,7 +1,7 @@
 /**
  * @file `scripts/install-native.sh` ships in the npm package with LF line
  * endings and the executable bit (torrent-tv/meta#302, design Decision 2: AC-3).
- * The only other shipped script is the on-demand opening trace replayer (#597).
+ * The other shipped scripts are the on-demand opening and delivery trace replayers.
  *
  * The add-on installs the proxy from npm and runs the script from the
  * installed package, so the package must carry it. `package.json` and the
@@ -20,8 +20,9 @@ import { sourceOf } from "./helpers/source-text.js";
 const PROXY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = "scripts/install-native.sh";
 const REPLAY = "scripts/replay-opening-trace.mjs";
+const DELIVERY_REPLAY = "scripts/replay-delivery-trace.mjs";
 /** The files of the message contract, each by its name and never their folder (torrent-tv/meta#574). */
-const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/envelope.js", "contract/opening-trace-replay.js", "contract/replica.js", "contract/validators.js"];
+const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/delivery-trace-replay.js", "contract/delivery-trace.js", "contract/envelope.js", "contract/opening-trace-replay.js", "contract/replica.js", "contract/validators.js"];
 const BEFORE = ["assets/", "bin/", "routes/", "services/", "store/", "utils/", "server.js"];
 
 /** @returns {string[]} */
@@ -40,15 +41,15 @@ test("package.json files lists scripts/install-native.sh", () => {
   assert.ok(files().includes(SCRIPT), `files: ${JSON.stringify(files())}`);
 });
 
-test("the installer, replayer and seven files of the contract are the only entries added to files", () => {
+test("the installer, two replayers and nine files of the contract are the only entries added to files", () => {
   const added = files().filter((entry) => !BEFORE.includes(entry));
-  assert.deepEqual(added.sort(), [...CONTRACT, SCRIPT, REPLAY].sort(), `files: ${JSON.stringify(files())}`);
+  assert.deepEqual(added.sort(), [...CONTRACT, SCRIPT, REPLAY, DELIVERY_REPLAY].sort(), `files: ${JSON.stringify(files())}`);
   for (const entry of BEFORE) assert.ok(files().includes(entry), `files lost ${entry}`);
 });
 
-test("files ships no scripts/ folder and only the explicitly named installer and replayer", () => {
+test("files ships no scripts/ folder and only the explicitly named installer and replayers", () => {
   const scripts = files().filter((entry) => entry === "scripts" || entry.startsWith("scripts/"));
-  assert.deepEqual(scripts.sort(), [SCRIPT, REPLAY].sort(), `files: ${JSON.stringify(files())}`);
+  assert.deepEqual(scripts.sort(), [SCRIPT, REPLAY, DELIVERY_REPLAY].sort(), `files: ${JSON.stringify(files())}`);
   const manifest = JSON.parse(sourceOf("package.json"));
   for (const hook of ["preinstall", "install", "postinstall", "prepare"]) {
     assert.ok(!Object.hasOwn(manifest.scripts, hook), `unexpected installation lifecycle script: ${hook}`);

@@ -1,0 +1,2114 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { MAX_ACTUAL_TRACE_BYTES } from "../../contract/actual-trace.js";
+import * as contract from "../../contract/envelope.js";
+
+const ROWS = ["B1", "B2", "B3", "B4.alloc", "B5", "B6.v", "B6.a.p", "B6.a.i", "B7.v", "B7.a", "B8.v", "B8.a",
+  "B9", "B10.v", "B10.a", "B11", "B12.v", "B12.a", "C2", "R6", "P13.v", "P13.a", "P12.v", "P12.a", "AudioList",
+  "AudioChange", "Quality", "SessionRetry", "PlaylistRetry", "Demand", "HTTP", "FileRead", "Rewrite", "Drain", "HlsCancel",
+  "MediaList", "MasterList", "AudioClock"];
+const common = { page: "page-replay", action: "open", revision: 1, consumer: "viewer-a", seekId: "seek-a", generation: 0 };
+const bPath = { association: "browser-association", lane: "browser-media" };
+const pPath = { association: "proxy-association", lane: "proxy-media" };
+const currentMedia = { player: "hls-a", selection: "selection-a", stream: "alt-audio", track: "audio-track", sn: 0, level: 0, cc: 0, part: 0 };
+const ref = row => ({ owner: row.incarnation, sequence: row.sequence });
+const point = row => ({ ...ref(row), op: row.op, phase: row.phase });
+
+function tape(scope = common, originAt = 1, inputKind = "open", provisional = false) {
+  const records = [];
+  const endOf = {};
+  const seq = {};
+  const bOwner = scope.page;
+  const pOwner = "proxy-observer";
+  function record(producer, incarnation, at, event, fields = {}) {
+    const sequence = (seq[incarnation] ?? 0) + 1;
+    seq[incarnation] = sequence;
+    endOf[incarnation] = at;
+    const row = { version: 2, producer, incarnation, sequence, at, event, ...fields };
+    records.push(row);
+    return row;
+  }
+  const b = (at, event, fields) => record("browser", bOwner, at, event, fields);
+  const p = (at, event, fields) => record("proxy", pOwner, at, event, fields);
+  const edge = (write, at, row, op, kind, phase, fields = {}) =>
+    write(at, "delivery-edge", { scope, row, op, kind, phase, ...fields });
+  const be = edge.bind(null, b);
+  const pe = edge.bind(null, p);
+  const locate = (at, cut, kind, witness, fields = {}) =>
+    b(at, "delivery-cut", { scope, cut, kind, originAt, op: witness.op, ...fields });
+  const close = () => {
+    for (const [write, owner] of [[b, bOwner], [p, pOwner]]) {
+      if (seq[owner]) write(endOf[owner], "stream", { phase: "end", highWater: seq[owner] + 1 });
+    }
+  };
+  b(originAt, "stream", { phase: "begin" });
+  const input = b(originAt, "input", { page: scope.page, input: provisional ? scope.action : "user-gesture",
+    kind: inputKind, phase: "begin", originAt });
+  function canonical(at, canonicalScope) {
+    const { page, action, revision } = canonicalScope;
+    const begin = b(at, "action", { page, action, revision, phase: "begin", originAt });
+    const link = b(at, "identity", { page, action, revision, input: input.input });
+    return { begin, link };
+  }
+  if (!provisional) canonical(originAt, scope);
+  return { b, p, be, pe, locate, close, canonical, input, records, scope, bOwner, pOwner };
+}
+
+function replay(records, cut, scope = common) {
+  assert.equal(typeof contract.reconstructDeliveryCut, "function", `the shared delivery reducer reconstructs the ${cut} witness and its scoped projection`);
+  return contract.reconstructDeliveryCut(records, { page: scope.page, action: scope.action, revision: scope.revision,
+    generation: scope.generation, cut });
+}
+function item(result, id) {
+  const found = result.items.find(item => item.item === id);
+  assert.ok(found, `cut must reconstruct the logical item ${id}`);
+  return found;
+}
+function envelope(t, begin, end, op, itemName, { request = "request-a", wire = "wire-a",
+  row = "B7.a", proxyRow = "P12.a", bLane = bPath, pLane = pPath, bReturn = bLane, pReturn = pLane,
+  remoteAt = 90000, size = 17, media = currentMedia, receiveKind = "done-marker", localHttp, independent = false, attempt } = {}) {
+  const bw = { request, wire, ...bReturn, traffic: "media", direction: "down" };
+  const pw = { request, wire, ...pReturn, traffic: "media", direction: "down" };
+  const info = { ...media, item: itemName, ...(attempt === undefined ? {} : { attempt }) };
+  const dispatch = t.be(begin, "Drain", op, "request-dispatch", "dispatch", { ...bw, ...bLane, ...info, direction: "up" });
+  const asked = t.be(begin, row, `load-${op}`, "fragment", "begin", { ...bw, ...info, direction: "down" });
+  if (t.records.filter(row => row.producer === "proxy").length === 0) t.p(remoteAt, "stream", { phase: "begin" });
+  // Receiver and sender clocks deliberately differ. The repeated request and
+  // the exact native boundary, not timestamps or alias equality, join them.
+  const intake = t.pe(remoteAt, "Drain", `intake-${op}`, "request-intake", "receive", { ...pw, ...pLane, direction: "up" });
+  t.pe(remoteAt + 1, proxyRow, `file-${op}`, "fragment-route", "begin", { ...pw, output: "actual-output", item: itemName });
+  const ready = t.pe(remoteAt + 2, proxyRow, `file-${op}`, "fragment-ready", "end", { ...pw, output: "actual-output",
+    item: itemName, sizeBytes: size, outcome: "success" });
+  t.p(remoteAt + 2, "delivery-counter", { scope: t.scope, ...pw, direction: "down", op: `intake-${op}`,
+    layer: "body-read", counter: `read-${op}`, mark: "first", bytes: 0, totalBytes: size });
+  t.p(remoteAt + 3, "delivery-counter", { scope: t.scope, ...pw, direction: "down", op: `intake-${op}`,
+    layer: "body-read", counter: `read-${op}`, mark: "last", bytes: size, totalBytes: size });
+  localHttp?.(t, pw, remoteAt);
+  const done = t.pe(remoteAt + 4, "Drain", `intake-${op}`, "done-marker", "dispatch", pw);
+  const header = t.be(end, "Drain", op, "response-receive", "receive",
+    { ...bw, ...info, frameKind: "header", status: 200, sizeBytes: 31 });
+  const receipt = t.be(end, "Drain", op, receiveKind, "receive", {
+    ...bw, ...info, ...(independent ? {} : { predecessor: point(done) }), startedAt: begin, endedAt: end
+  });
+  const arrived = t.b(end, "delivery-counter", { scope: t.scope, ...bw, direction: "down", op, layer: "body-received",
+    counter: `received-${op}`, mark: "last", bytes: size, totalBytes: size });
+  const accepted = t.be(end, row, `load-${op}`, "body-validated", "end",
+    { ...bw, ...info, sizeBytes: size, outcome: "success" });
+  const admission = nativeAcceptance(t, end, op, bw, info, size);
+  return { dispatch, asked, intake, ready, done, header, receipt, arrived, accepted, ...admission, bw, pw, info };
+}
+
+function nativeAcceptance(t, at, op, wire, media, bytes) {
+  const admission = t.be(at, "Drain", op, "transfer-accepted", "end",
+    { ...wire, ...media, direction: "down", sizeBytes: bytes, outcome: "success" });
+  const acceptedCount = t.b(at, "delivery-counter", { scope: t.scope, ...wire, direction: "down", op,
+    layer: "body-accepted", counter: `accepted-${op}`, mark: "terminal", bytes, totalBytes: bytes });
+  return { admission, acceptedCount };
+}
+
+function mainClock(t, at, op, picture) {
+  const media = { ...picture, chunk: picture.chunk ?? `${op}-chunk` };
+  const dispatch = t.be(at, "B8.v", `parse-${op}`, "parse-dispatch", "dispatch", media);
+  const parsed = t.be(at, "B8.v", dispatch.op, "parse-result", "end",
+    { ...media, predecessor: point(dispatch), outcome: "success" });
+  return t.be(at, "AudioClock", op, "clock-available", "ready", { ...media, predecessor: point(parsed) });
+}
+
+function audioTape({ finish = true, failed = false, sliced = false, legacyClock = false } = {}) {
+  const t = tape();
+  const audio = envelope(t, 5, 10, "send-audio", "audio-piece");
+  const audioItem = { ...audio.info, chunk: "audio-chunk" };
+  const clockWait = t.be(11, "AudioClock", "needs-picture-clock", "missing-picture-clock", "block",
+    { ...audioItem, reason: "clock-pending", startedAt: 10 });
+  const blocked = t.locate(11, "blocked-after-body", "page-blocked", clockWait, { item: audioItem.item });
+  const picture = { ...currentMedia, stream: "main", track: "picture-track", item: "video-piece" };
+  const clock = (at, op, media) => legacyClock
+    ? t.be(at, "AudioClock", op, "clock-available", "ready", { ...media, chunk: `${op}-chunk` })
+    : mainClock(t, at, op, media);
+  clock(14, "bad-clock", { ...picture, cc: 1 });
+  const available = clock(15, "correct-clock", picture);
+  t.locate(15, "available-not-consumed", "page-blocked", clockWait, { item: audioItem.item });
+  const consumed = t.be(16, "AudioClock", "needs-picture-clock", "clock-consumed", "release",
+    { ...audioItem, predecessor: point(available), startedAt: 11, endedAt: 16 });
+  t.be(16, "AudioClock", consumed.op, "clock-consumed", "end",
+    { ...audioItem, predecessor: point(consumed), outcome: "success" });
+  const dispatch = t.be(17, "B8.a", "parse-audio", "parse-dispatch", "dispatch", {
+    ...audioItem, request: audio.bw.request, wire: audio.bw.wire, predecessor: point(consumed)
+  });
+  const parsed = t.be(19, "B8.a", dispatch.op, "parse-result", "end",
+    { ...audioItem, predecessor: point(dispatch), outcome: "success", startedAt: 17, endedAt: 19 });
+  const buffer = { ...audioItem, buffer: "audio-buffer-current", trackType: "audio" };
+  t.be(20, "B9", "audio-buffer", "buffer-created", "end", { ...buffer, outcome: "success" });
+  const queued = t.be(20, "B12.a", "append-audio", "append-media", "queue",
+    { ...buffer, reason: "preceding-append", predecessor: point(parsed) });
+  t.locate(21, "parse-done-append-queued", "append-queued", queued, { item: audioItem.item });
+  const execute = t.be(23, "B12.a", queued.op, "append-media", "dispatch", { ...buffer, attempt: 0, predecessor: point(queued) });
+  if (failed) t.be(24, "B12.a", queued.op, "append-media", "discard",
+    { ...buffer, attempt: 0, outcome: "failed", reason: "append-error", predecessor: point(execute) });
+  const ack = t.be(25, "B12.a", queued.op, "append-media", "ack",
+    { ...buffer, attempt: 0, outcome: "success", startedAt: 23, endedAt: 25, predecessor: point(execute) });
+  const range = t.b(25, "delivery-range", { scope: t.scope, op: ack.op, player: audioItem.player,
+    selection: audioItem.selection, item: audioItem.item, chunk: audioItem.chunk, track: audioItem.track,
+    trackType: "audio", buffer: buffer.buffer, attempt: 0, snapshot: "audio-ack-range", phase: "ack",
+    ...(sliced ? { ranges: [[0, 1.25]], slice: 0, slices: 2 } : { ranges: [[0, 1.25], [2, 4]] }) });
+  if (sliced) {
+    const fields = Object.fromEntries(Object.entries(range).filter(([key]) =>
+      !["version", "producer", "incarnation", "sequence", "at", "event"].includes(key)));
+    t.b(25, "delivery-range", { ...fields, ranges: [[2, 4]], slice: 1 });
+  }
+  t.be(25, "B12.a", queued.op, "append-media", "end", { ...buffer, attempt: 0, outcome: "success" });
+  t.locate(26, "buffer-current", "buffer-observed", ack, { item: audioItem.item });
+  if (finish) t.close();
+  return { ...t, audio, blocked, clockWait, available, consumed, parsed, queued, execute, ack, range };
+}
+
+test("the selected audio body may have no network remainder while picture timing is unresolved", () => {
+  const t = audioTape();
+  for (const cut of ["blocked-after-body", "available-not-consumed"]) {
+    const result = replay(t.records, cut);
+    const audio = item(result, "audio-piece");
+    assert.equal(audio.transfer.state, "completed");
+    assert.equal(audio.transfer.acceptedBytes, 17);
+    assert.equal(audio.transfer.remainingBytes, 0);
+    assert.equal(audio.page.state, "blocked");
+    assert.equal(audio.page.reason, "clock-pending");
+    assert.equal(audio.page.remainingWork, null);
+    assert.ok(audio.page.evidence.some(ref => ref.owner === t.bOwner && ref.sequence === t.clockWait.sequence));
+    assert.notEqual(result.rows["B8.a"].state, "completed");
+    assert.ok(!audio.buffers.some(buffer => buffer.state === "completed"));
+  }
+});
+
+test("parse completion followed by a queued append is not execution or a later buffer range", () => {
+  const t = audioTape();
+  const result = replay(t.records, "parse-done-append-queued");
+  const audio = item(result, "audio-piece");
+  assert.equal(result.rows["B8.a"].state, "completed");
+  assert.ok(["queued", "blocked"].includes(audio.page.state));
+  assert.equal(audio.page.remainingWork, null);
+  assert.equal(audio.transfer.remainingBytes, 0);
+  assert.ok(!audio.buffers.some(buffer => buffer.state === "completed" || buffer.ranges !== null));
+  assert.ok(!result.intervals.spans.some(span => span.group === "page-execution" && span.op === t.queued.op && span.endAt !== null));
+  assert.ok(audio.page.predecessors.some(ref => ref.owner === t.bOwner && ref.sequence === t.parsed.sequence));
+  const current = item(replay(t.records, "buffer-current"), "audio-piece");
+  assert.ok(current.buffers.some(value => value.buffer === t.range.buffer && value.state === "completed" &&
+    JSON.stringify(value.ranges) === JSON.stringify(t.range.ranges)));
+});
+
+test("wrong buffer incarnation, track selection, chunk, and incomplete snapshots cannot fulfill current audio", () => {
+  const t = audioTape();
+  assert.ok(item(replay(t.records, "buffer-current"), "audio-piece").buffers.some(buffer => buffer.state === "completed"),
+    "control uses the actual matched acknowledged snapshot");
+  for (const [patch, what] of [
+    [{ player: "retired-hls" }, "player"],
+    [{ selection: "old-selection" }, "selection"],
+    [{ chunk: "adjacent-chunk" }, "chunk"],
+    [{ track: "old-audio-track" }, "track"],
+    [{ buffer: "retired-buffer" }, "physical buffer"],
+    [{ attempt: 1 }, "a different execution retry"],
+    [{ slices: 2, slice: 0 }, "missing range slice"]
+  ]) {
+    const bad = t.records.map(row => row === t.range ? { ...row, ...patch } : row);
+    const result = replay(bad, "buffer-current");
+    assert.equal(result.coverage, false, what);
+    assert.ok(!item(result, "audio-piece").buffers.some(value => value.state === "completed"), what);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" &&
+      (gap.item === "audio-piece" || gap.op === t.range.op)), what);
+  }
+});
+
+test("an unknown required init size stays unknown and a proxy cache hit does not satisfy a page", () => {
+  const t = tape();
+  const logical = { ...currentMedia, sn: "init", item: "audio-init" };
+  const bw = { ...bPath, request: "map-a", wire: "request-native", direction: "up", traffic: "init" };
+  const pw = { ...pPath, request: "map-a", wire: "request-native", direction: "down", traffic: "init" };
+  t.be(2, "Drain", "dispatch-init", "request-dispatch", "dispatch", { ...bw, ...logical });
+  const ask = t.be(2, "B6.a.i", "load-init", "init-map", "begin", { ...logical, ...bw, direction: "down" });
+  t.p(8200, "stream", { phase: "begin" });
+  t.pe(8201, "Drain", "proxy-init", "request-intake", "receive", { ...pw, direction: "up" });
+  t.pe(8202, "P13.a", "look-up-init", "init-retained", "end", { ...pw, output: "sound-output", item: logical.item,
+    initMode: "proxy-retained", sizeBytes: 73, outcome: "success" });
+  const wait = t.be(3, "B6.a.i", "pending-init", "loader-gate", "block",
+    { ...logical, ...bw, direction: "down", reason: "producer-pending", predecessor: point(ask) });
+  t.locate(3, "before-response", "page-blocked", wait, { item: logical.item });
+  t.close();
+  const result = replay(t.records, "before-response");
+  const init = item(result, logical.item);
+  assert.equal(init.required, true);
+  assert.equal(init.transfer.totalBytes, null);
+  assert.equal(init.transfer.remainingBytes, null);
+  assert.equal(init.transfer.acceptedBytes, null);
+  assert.ok(["missing-bound", "size-unknown", "missing-peer", "unobserved", "producer-pending"].includes(init.transfer.reason));
+  assert.notEqual(init.page.state, "completed");
+  const remote = result.physical.prefixes.find(prefix => prefix.owner === t.pOwner);
+  if (remote) assert.deepEqual(remote, { owner: t.pOwner, through: null, evidence: [] },
+    "dispatch alone leaves a remote prefix unproved and exposes no remote evidence");
+  assert.deepEqual(result.physical.lanePairs, [], "browser dispatch alone is not a causal lane pairing at this cut");
+  assert.deepEqual(result.rows["P13.a"].operations, [], "later proxy retention is outside the admitted prefix");
+});
+
+test("replay matches actual endpoint aliases at causal cuts, not the collector order or network names", () => {
+  const t = audioTape();
+  const result = replay(t.records, "blocked-after-body");
+  assert.equal(result.cut.sequence, t.blocked.sequence);
+  assert.equal(result.cut.originAt, 1);
+  assert.deepEqual(Object.keys(result.rows).sort(), ROWS.slice().sort());
+  assert.deepEqual(result, replay([...t.records, t.audio.intake, t.blocked].reverse(), "blocked-after-body"));
+  const pair = result.physical.lanePairs.find(value => value.browser.lane === bPath.lane && value.proxy.lane === pPath.lane);
+  assert.ok(pair, "different endpoint-local aliases pair through the exact native attempt");
+  assert.deepEqual(pair.directions, ["up", "down"]);
+  assert.deepEqual(result.physical.prefixes.find(prefix => prefix.owner === t.pOwner)?.through, t.audio.done.sequence);
+  assert.ok(result.rows["P12.a"].operations.some(op => op.evidence.some(ref => ref.owner === t.pOwner && ref.sequence === t.audio.ready.sequence)));
+  const restamped = t.records.map(row => row.producer === "proxy" ? { ...row, at: row.at - 89_999 } : row);
+  const shifted = replay(restamped, "blocked-after-body");
+  assert.deepEqual(shifted.physical, result.physical, "only causality determines ownership and quantities across independent clocks");
+  assert.deepEqual(shifted.items, result.items);
+});
+
+test("late remote send, wrong scope, missing sequence and conflict never certify an earlier receiving cut", () => {
+  const t = audioTape();
+  const original = replay(t.records, "blocked-after-body");
+  assert.ok(original.physical.prefixes.some(row => row.owner === t.pOwner && row.through === t.audio.done.sequence),
+    "the successful fixture has an admitted remote prefix");
+  const ready = t.audio.ready;
+  const loss = ({ version, producer, incarnation, at, sequence }) =>
+    ({ version, producer, incarnation, at, sequence, event: "loss", reason: "capture-gap" });
+  const cases = [
+    { reason: "missing-sequence", tape: t.records.filter(row => row !== ready) },
+    { reason: "conflicting-duplicate", tape: [...t.records, { ...ready, sizeBytes: 18 }] },
+    { reason: "capture-gap", tape: t.records.map(row => row === ready ? loss(row) : row) },
+    { reason: "missing-peer", tape: t.records.map(row => row.producer === "proxy" && row.scope ?
+      { ...row, scope: { ...row.scope, seekId: "wrong-seek" } } : row) }
+  ];
+  for (const bad of cases) {
+    const result = replay(bad.tape, "blocked-after-body");
+    assert.equal(result.coverage, false, bad.reason);
+    assert.ok(result.gaps.some(gap => gap.reason === bad.reason || bad.reason === "missing-peer" &&
+      ["missing-predecessor", "ambiguous-peer", "wrong-epoch"].includes(gap.reason)), bad.reason);
+  }
+  const future = { ...t.audio.ready, op: "future-only", sequence: t.audio.done.sequence + 1, at: t.audio.done.at + 1 };
+  const later = t.records.map(row => row.producer === "proxy" && row.sequence === future.sequence ?
+    { ...row, sequence: row.sequence + 1, highWater: row.highWater + 1, at: future.at } : row);
+  assert.deepEqual(replay([...later, future], "blocked-after-body"), original, "later owner suffix does not repair or enlarge that cut");
+});
+
+test("proxy owner traces with the same wire on a second authenticated lane are ambiguous, not interchangeable", () => {
+  const t = audioTape();
+  const original = replay(t.records, "blocked-after-body");
+  assert.equal(original.physical.lanePairs.length, 1);
+  const other = t.records.filter(row => row.producer === "proxy").map(row => ({
+    ...row, incarnation: "reconnected-proxy", ...(row.lane === undefined ? {} : { lane: "other-lane" })
+  }));
+  const result = replay([...t.records, ...other], "blocked-after-body");
+  assert.equal(result.coverage, false);
+  assert.ok(result.gaps.some(gap => gap.reason === "ambiguous-peer"));
+  assert.ok(!result.physical.lanePairs.some(pair => pair.browser.lane === bPath.lane && pair.directions.includes("up")),
+    "a browser dispatch is not proof of both competing lifetimes");
+});
+
+test("counter duplicates and regressions stay in their own epoch, never inflating measured service", () => {
+  const t = tape();
+  const sample = (at, epoch, bytes, mark) => t.b(at, "delivery-counter", {
+    ...bPath, layer: "native-aggregate", direction: "down", counter: epoch, mark, bytes
+  });
+  sample(10, "counter-good", 0, "first");
+  const equal = sample(12, "counter-good", 12, "sample");
+  sample(13, "counter-good", 12, "sample");
+  sample(14, "counter-good", 20, "terminal");
+  sample(15, "counter-bad", 0, "first");
+  sample(16, "counter-bad", 21, "sample");
+  sample(17, "counter-bad", 3, "sample");
+  sample(18, "counter-bad", 26, "terminal");
+  sample(19, "counter-reset", 0, "first");
+  sample(20, "counter-reset", 7, "terminal");
+  const timer = t.be(22, "R6", "event-loop", "long-task", "end", { startedAt: 20, endedAt: 21, outcome: "success" });
+  const position = t.be(timer.at, "B4.alloc", "counter-known-position", "position", "end", { value: 0, outcome: "success" });
+  t.locate(23, "counter-cut", "allocation-ready", position);
+  t.close();
+  const result = replay([...t.records, { ...equal }].reverse(), "counter-cut");
+  const counters = result.physical.counters.filter(counter => counter.layer === "native-aggregate");
+  assert.equal(counters.find(counter => counter.counter === "counter-good")?.deltaBytes, 20);
+  const bad = counters.find(counter => counter.counter === "counter-bad");
+  assert.equal(bad?.reason, "counter-regressed");
+  assert.notEqual(bad?.status, "known");
+  assert.ok(bad?.deltaBytes === null || bad.deltaBytes <= 21, "do not rebaseline a decreased counter");
+  assert.equal(counters.find(counter => counter.counter === "counter-reset")?.deltaBytes, 7);
+  assert.ok(counters.every(counter => counter.scope === undefined), "native aggregate stays unassigned");
+});
+
+test("same-item retry gets no useful credit from its cancelled and late old payload", () => {
+  const t = tape();
+  const itemName = "retry-audio";
+  const coordinates = { ...currentMedia, item: itemName };
+  const old = { ...bPath, request: "old-request", wire: "old-wire", traffic: "media" };
+  const current = { ...bPath, request: "new-request", wire: "new-wire", traffic: "media" };
+  const counter = (at, wire, op, mark, bytes) =>
+    t.b(at, "delivery-counter", { scope: t.scope, ...wire, direction: "down", op, mark, bytes, totalBytes: 17,
+      layer: "body-received", counter: `epoch-${op}` });
+  t.be(2, "Drain", "old", "request-dispatch", "dispatch", { ...old, ...coordinates, direction: "up", attempt: 0 });
+  t.be(2, "B7.a", "old", "fragment", "begin", { ...old, ...coordinates, direction: "down", attempt: 0 });
+  t.be(3, "Drain", "old", "response-receive", "receive", { ...old, ...coordinates, direction: "down", sizeBytes: 6, attempt: 0 });
+  counter(3, old, "old", "first", 0);
+  counter(3, old, "old", "sample", 6);
+  t.be(4, "HlsCancel", "old", "loader-cancel", "discard", { ...old, ...coordinates, direction: "down", outcome: "cancelled", reason: "aborted", attempt: 0 });
+  t.be(5, "Drain", "new", "request-dispatch", "dispatch", { ...current, ...coordinates, direction: "up", attempt: 1 });
+  const retry = t.be(5, "B7.a", "new", "fragment", "begin", { ...current, ...coordinates, direction: "down", attempt: 1 });
+  counter(5, current, "new", "first", 0);
+  const late = t.be(6, "Drain", "old", "response-receive", "receive",
+    { ...old, ...coordinates, direction: "down", sizeBytes: 6, reason: "post-cancel", attempt: 0 });
+  counter(6, old, "old", "sample", 12);
+  const waiting = t.be(6, "B7.a", "pending-retry", "loader-gate", "block", { ...current, ...coordinates, direction: "down",
+    reason: "producer-pending", predecessor: point(retry) });
+  t.locate(6, "retry-in-flight", "page-blocked", waiting, { item: itemName });
+  t.p(900, "stream", { phase: "begin" });
+  const remote = { ...current, ...pPath };
+  t.pe(901, "Drain", "native-retry", "request-intake", "receive", { ...remote, direction: "up" });
+  const sent = t.pe(902, "Drain", "native-retry", "done-marker", "dispatch", { ...remote, direction: "down" });
+  t.be(8, "Drain", "new", "response-receive", "receive",
+    { ...current, ...coordinates, direction: "down", attempt: 1, frameKind: "header", status: 200, sizeBytes: 31 });
+  t.be(8, "Drain", "new", "done-marker", "receive",
+    { ...current, ...coordinates, direction: "down", attempt: 1, predecessor: point(sent) });
+  counter(8, current, "new", "last", 17);
+  t.be(8, "B7.a", "new", "body-validated", "end",
+    { ...current, ...coordinates, direction: "down", sizeBytes: 17, outcome: "success", attempt: 1 });
+  const { admission } = nativeAcceptance(t, 8, "new", current, { ...coordinates, attempt: 1 }, 17);
+  t.locate(9, "retry-accepted", "body-accepted", admission, { item: itemName });
+  t.close();
+  const firstResult = replay(t.records, "retry-in-flight");
+  const before = item(firstResult, itemName).transfer;
+  assert.equal(before.currentAttempt?.op, "new");
+  assert.equal(before.receivedBytes, 0, "zero is observed at the new attempt's first marker");
+  assert.equal(before.remainingBytes, 17, "the abandoned 12 bytes never shrink the new attempt");
+  assert.equal(before.acceptedBytes, null);
+  assert.ok(firstResult.physical.counters.some(record => record.wire === old.wire && record.layer === "body-received" &&
+    record.deltaBytes === 12 && record.evidence.some(ref => ref.sequence > late.sequence)));
+  const after = item(replay(t.records, "retry-accepted"), itemName).transfer;
+  assert.equal(after.acceptedBytes, 17);
+  assert.equal(after.remainingBytes, 0);
+  const abandoned = after.attempts.find(operation => operation.wire === old.wire);
+  assert.equal(abandoned?.outcome, "cancelled");
+  assert.ok(["historical", "competing"].includes(abandoned?.relation));
+  assert.notEqual(abandoned.acceptedBytes, 12);
+});
+
+test("independently released #259 transfers occupy only their named shared-path intervals", () => {
+  const t = tape(common, 0);
+  envelope(t, 1000, 2000, "audio-first", "audio-piece", { request: "audio-r", wire: "audio-w", remoteAt: 5000 });
+  const picture = envelope(t, 10_000, 11_000, "video-second", "video-piece", { request: "video-r", wire: "video-w",
+    row: "B7.v", proxyRow: "P12.v", remoteAt: 5100, media: { ...currentMedia, stream: "main", track: "picture-track" } });
+  t.locate(11_000, "both-delivered", "body-accepted", picture.admission, { item: "video-piece" });
+  t.close();
+  const result = replay(t.records, "both-delivered");
+  const spans = result.intervals.spans.filter(span => span.owner === t.bOwner && span.group === "link-observed" && span.endAt !== null);
+  assert.deepEqual(spans.map(span => [span.item, span.startAt, span.endAt]), [
+    ["audio-piece", 1000, 2000], ["video-piece", 10_000, 11_000]
+  ]);
+  assert.equal(Math.max(...spans.map(span => span.endAt)), 11_000);
+  const link = result.intervals.totals.find(total => total.owner === t.bOwner && total.group === "link-observed");
+  assert.deepEqual([link?.sumMs, link?.unionMs], [2000, 2000], "do not charge idle time between independent releases");
+  assert.equal(result.physical.lanePairs.length, 1);
+});
+
+test("#260 wall time keeps serial and overlapping transfer and page observations in independent domains", () => {
+  for (const parseStart of [2000, 1500]) {
+    const t = tape(common, 0);
+    const transfer = envelope(t, 0, 2000, "audio-a", "audio-piece");
+    const parse = t.be(parseStart + 1000, "B8.a", "parse", "parse-bound", "end", { ...transfer.info, chunk: "chunk-a",
+      outcome: "success", startedAt: parseStart, endedAt: parseStart + 1000, reason: "native-internals" });
+    const position = t.be(parse.at, "B4.alloc", "known-position", "position", "end", { value: 0, outcome: "success" });
+    t.locate(parse.at, "parsed", "allocation-ready", position);
+    t.close();
+    const result = replay(t.records, "parsed");
+    const spans = result.intervals.spans.filter(span => span.owner === t.bOwner && ["link-observed", "page-envelope"].includes(span.group));
+    const link = spans.find(span => span.group === "link-observed");
+    const page = spans.find(span => span.group === "page-envelope");
+    assert.equal(link?.durationMs, 2000);
+    assert.equal(page?.durationMs, 1000);
+    const overlap = Math.max(0, Math.min(link.endAt, page.endAt) - Math.max(link.startAt, page.startAt));
+    assert.equal(link.durationMs + page.durationMs - overlap, parseStart === 2000 ? 3000 : 2500);
+    assert.ok(!result.intervals.spans.some(span => span.group === "page-execution" && span.op === "parse"),
+      "a parser's enclosure is not measured active time");
+  }
+});
+
+test("#262 reproduces the historical 72.7 ms sum and 45.6 ms union without claiming processor time", () => {
+  const t = tape();
+  const geometry = { ...currentMedia, stream: "main", track: "picture-track", item: "video-zero", trackType: "video" };
+  const scope = { ...geometry, buffer: "picture-sb", attempt: 0 };
+  // ttv262-synthetic-client.log 385/394, 389/409, 392/437 in the evidence
+  // attached to #262. Values are the printed decimal millisecond marks, not
+  // browser CPU readings. Only the six structural boundaries are carried over.
+  t.be(9898.8, "B8.v", "parse-zero", "parse-bound", "begin", { ...geometry, startedAt: 9898.8 });
+  t.be(9904.2, "B12.v", "append-a", "append-media", "queue", { ...scope, chunk: "chunk1", startedAt: 9904.2 });
+  t.be(9904.6, "B12.v", "append-b", "append-media", "queue", { ...scope, chunk: "chunk2", startedAt: 9904.6 });
+  t.be(9905.2, "B8.v", "parse-zero", "parse-bound", "end",
+    { ...geometry, startedAt: 9898.8, endedAt: 9905.2, outcome: "success", reason: "native-internals" });
+  t.be(9930.7, "B12.v", "append-a", "append-media", "ack",
+    { ...scope, chunk: "chunk1", startedAt: 9904.2, endedAt: 9930.7, outcome: "success", reason: "native-internals" });
+  t.be(9944.4, "B12.v", "append-b", "append-media", "ack",
+    { ...scope, chunk: "chunk2", startedAt: 9904.6, endedAt: 9944.4, outcome: "success", reason: "native-internals" });
+  const position = t.be(9944.4, "B4.alloc", "position-for-legacy-intervals", "position", "end", { value: 0, outcome: "success" });
+  t.locate(9944.4, "intervals-262", "allocation-ready", position);
+  t.close();
+  const result = replay(t.records, "intervals-262");
+  const total = result.intervals.totals.find(total => total.owner === t.bOwner && total.group === "page-envelope");
+  assert.equal(total?.sumMs?.toFixed(1), "72.7");
+  assert.equal(total?.unionMs?.toFixed(1), "45.6");
+  assert.equal((total.sumMs - total.unionMs).toFixed(1), "27.1");
+  assert.ok(!result.intervals.totals.some(total => total.group === "page-execution" && total.sumMs !== null));
+  assert.ok(!result.intervals.spans.some(span => !["page-envelope", "page-queue"].includes(span.group) &&
+    ["append-a", "append-b", "parse-zero"].includes(span.op) && span.durationMs !== null));
+});
+
+test("captured long task time does not insert a later callback into an earlier cut", () => {
+  const t = tape();
+  const operation = t.be(15, "B4.alloc", "adopt-position-before-task", "position", "end", { value: 0, outcome: "success" });
+  t.locate(16, "before-task-callback", "allocation-ready", operation);
+  const delayed = t.be(29, "R6", "late-task", "long-task", "end", { startedAt: 2, endedAt: 14, outcome: "success" });
+  const after = t.be(delayed.at, "B4.alloc", "adopt-position-after-task", "position", "end", { value: 0, outcome: "success" });
+  t.locate(30, "observed-task", "allocation-ready", after);
+  t.close();
+  assert.ok(!replay(t.records, "before-task-callback").intervals.spans.some(span => span.op === "late-task"));
+  const later = replay(t.records, "observed-task");
+  const span = later.intervals.spans.find(span => span.op === "late-task");
+  assert.deepEqual([span?.group, span?.startAt, span?.endAt, span?.durationMs], ["contention", 2, 14, 12]);
+  assert.ok(!later.intervals.totals.some(total => total.group === "page-execution" && total.sumMs === 12));
+});
+
+function replace(t, target, patch) {
+  return t.records.map(row => row === target ? { ...row, ...patch } : row);
+}
+
+function assertGap(result, reason, details = {}) {
+  assert.equal(result.coverage, false, `coverage must fail for ${reason}`);
+  assert.ok(result.gaps.some(gap => gap.kind === "gap" && gap.reason === reason &&
+    Object.entries(details).every(([key, value]) => gap[key] === value)), `expected ${reason} with ${JSON.stringify(details)}`);
+}
+
+function closedTransfer(options = {}) {
+  const t = tape();
+  const pair = envelope(t, 5, 9, "actual-attempt", "fragment", options);
+  const cut = t.locate(10, "actual-body", "body-accepted", pair.admission, { item: pair.info.item });
+  return { ...t, ...pair, cut };
+}
+
+test("the original input proves a provisional cut without a canonical action", () => {
+  const earlyScope = { ...common, action: "original-input", revision: 0 };
+  const t = tape(earlyScope, 1, "open", true);
+  const notice = t.be(2, "B4.alloc", "allocate-early", "position", "end", { value: 0, outcome: "success" });
+  const early = t.locate(3, "provisional", "allocation-ready", notice);
+  t.canonical(5, common);
+  const canonical = t.be(6, "B4.alloc", "allocate-current", "position", "end", { scope: common, value: 0, outcome: "success" });
+  const late = t.locate(7, "canonical", "allocation-ready", canonical, { scope: common });
+  t.close();
+  const initial = replay([...t.records].reverse(), early.cut, earlyScope);
+  assert.deepEqual(initial.cut, early);
+  assert.equal(initial.coverage, true, "original input already proves its provisional cut");
+  assert.deepEqual(initial, replay(t.records.filter(row => row.sequence <= early.sequence), early.cut, earlyScope));
+  assertGap(replay(replace(t, early, { originAt: 2 }), early.cut, earlyScope), "unverified-origin");
+  assertGap(replay(replace(t, t.input, { input: "different-input" }), early.cut, earlyScope), "unverified-origin");
+  const final = replay(t.records, late.cut);
+  assert.deepEqual(final.cut, late);
+  assert.equal(final.coverage, true, "later action still uses the original input mark, not the action publication time");
+  const link = t.records.find(row => row.event === "identity");
+  assertGap(replay(replace(t, link, { input: "unrelated-input" }), late.cut), "unverified-origin");
+  assertGap(replay(replace(t, link, { action: "other-action" }), late.cut), "unverified-origin");
+  const borrowed = t.records.map(row => row === link ? { ...link, sequence: late.sequence, at: late.at } :
+    row === late ? { ...late, sequence: link.sequence, at: link.at } : row);
+  assertGap(replay(borrowed, late.cut), "unverified-origin");
+});
+
+test("a cut selector must distinguish generation even when every other coordinate is reused", () => {
+  const t = tape();
+  const witness = t.be(3, "B4.alloc", "allocation-position", "position", "end", { value: 2.25, outcome: "success" });
+  const first = t.locate(4, "reused-cut", "allocation-ready", witness);
+  const secondScope = { ...t.scope, generation: 1 };
+  const secondWitness = t.be(5, "B4.alloc", "next-position", "position", "end", { scope: secondScope, value: 3.25, outcome: "success" });
+  const second = t.locate(6, first.cut, "allocation-ready", secondWitness, { scope: secondScope });
+  t.close();
+  for (const [cut, edge] of [[first, witness], [second, secondWitness]]) {
+    const result = replay([...t.records].reverse(), cut.cut, cut.scope);
+    assert.deepEqual(result.cut, cut);
+    assert.equal(result.coverage, true);
+    const operation = result.rows["B4.alloc"].operations.find(value => value.relation === "current");
+    assert.deepEqual(operation?.scope, cut.scope);
+    assert.deepEqual(operation?.evidence, [ref(edge)]);
+    assert.equal(operation?.op, edge.op);
+  }
+  const absent = replay(t.records, first.cut, { ...t.scope, generation: 2 });
+  assert.equal(absent.cut, null);
+  assertGap(absent, "missing-cut");
+  const invalid = replay(t.records, first.cut, { ...t.scope, generation: -1 });
+  assert.equal(invalid.cut, null);
+  assertGap(invalid, "invalid-cut-selector");
+});
+
+test("a prior native final dispatch and its done receipt give an exact causal proof", () => {
+  const t = closedTransfer({ receiveKind: "done-marker" });
+  const original = replay(t.records, t.cut.cut);
+  assert.deepEqual(original.cut, t.cut);
+  assert.equal(original.coverage, true, "a done receive may reference the actual opposite-owner final dispatch");
+  assert.deepEqual(original.gaps, []);
+  const received = original.physical.prefixes.find(prefix => prefix.owner === t.pOwner);
+  assert.equal(received?.through, t.done.sequence);
+  assert.ok(received.evidence.some(value => value.owner === t.pOwner && value.sequence === t.done.sequence));
+  const [pair] = original.physical.lanePairs;
+  assert.deepEqual(pair?.directions, ["up", "down"]);
+  for (const record of [t.dispatch, t.intake, t.done, t.receipt]) {
+    assert.ok(pair.evidence.some(value => value.owner === record.incarnation && value.sequence === record.sequence));
+  }
+  assert.equal(item(original, t.info.item).output, t.ready.output, "the admitted selected output survives projection");
+  assert.ok(original.rows["P12.a"].operations.some(operation => operation.output === t.ready.output &&
+    operation.evidence.some(value => value.owner === t.pOwner && value.sequence === t.ready.sequence)));
+
+  t.pe(t.done.at + 1, "Drain", "future-intake", "request-intake", "receive",
+    { ...t.pw, lane: "other-proxy-lane", direction: "up" });
+  t.pe(t.done.at + 2, "Drain", t.done.op, "done-marker", "end",
+    { ...t.pw, outcome: "success" });
+  t.close();
+  assert.deepEqual(replay([...t.records].reverse(), t.cut.cut), original,
+    "later same-owner intake on a different lane and final return cannot invalidate or enlarge the earlier prefix");
+});
+
+test("mismatched accepted scope, locator, wire and predecessor cannot certify a native delivery", () => {
+  const t = closedTransfer();
+  const original = replay(t.records, t.cut.cut);
+  assert.equal(original.coverage, true);
+  assert.equal(item(original, t.info.item).transfer.remainingBytes, 0);
+  const held = [
+    ...Object.entries({ page: "other-page", action: "other-action", revision: 2, consumer: "other-viewer",
+      seekId: "other-seek", generation: 1 }).map(([key, value]) =>
+      [key, replace(t, t.intake, { scope: { ...t.scope, [key]: value } })]),
+    ["request", replace(t, t.intake, { request: "other-request" })],
+    ["wire", replace(t, t.intake, { wire: "other-wire" })],
+    ["predecessor owner", replace(t, t.receipt, { predecessor: { ...point(t.done), owner: "proxy-other" } })],
+    ["predecessor operation", replace(t, t.receipt, { predecessor: { ...point(t.done), op: "other-op" } })],
+    ["predecessor phase", replace(t, t.receipt, { predecessor: { ...point(t.done), phase: "end" } })],
+    ["predecessor sequence", replace(t, t.receipt, { predecessor: { ...point(t.done), sequence: t.ready.sequence } })],
+    ["receipt before dispatch", t.records.map(row => row === t.dispatch ?
+      { ...row, sequence: t.receipt.sequence, at: t.receipt.at } :
+      row === t.receipt ? { ...row, sequence: t.dispatch.sequence, at: t.dispatch.at,
+        startedAt: undefined, endedAt: undefined } : row)]
+  ];
+  for (const [field, records] of held) {
+    const result = replay(records, t.cut.cut);
+    assert.equal(result.coverage, false, field);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" && ["missing-predecessor", "missing-peer", "wrong-epoch", "missing-row-evidence"]
+      .includes(gap.reason)), field);
+    assert.ok(!result.physical.prefixes.some(prefix => prefix.owner === t.pOwner && prefix.through !== null), field);
+    assert.ok(!result.physical.lanePairs.some(pair => pair.directions.includes("down")), field);
+    assert.equal(item(result, t.info.item).output, undefined, field);
+    assert.notEqual(item(result, t.info.item).transfer.state, "completed", field);
+  }
+});
+
+test("up and down lane pairs each refer to their own actual endpoint aliases", () => {
+  const br = { ...bPath, lane: "browser-return" };
+  const pr = { ...pPath, lane: "proxy-return" };
+  const t = closedTransfer({ bReturn: br, pReturn: pr });
+  const result = replay(t.records, t.cut.cut);
+  const byDirection = direction => result.physical.lanePairs.find(pair => pair.directions.includes(direction));
+  const expected = (browser, proxy, direction, left, right) => ({
+    browser: { owner: t.bOwner, ...browser }, proxy: { owner: t.pOwner, ...proxy }, directions: [direction],
+    evidence: [ref(left), ref(right)]
+  });
+  assert.equal(result.coverage, true);
+  assert.equal(result.physical.lanePairs.length, 2);
+  assert.deepEqual(byDirection("up"), expected(bPath, pPath, "up", t.dispatch, t.intake));
+  assert.deepEqual(byDirection("down"), expected(br, pr, "down", t.receipt, t.done));
+});
+
+test("an admitted proxy lane cannot map to two browser lanes in one incarnation", () => {
+  const t = tape();
+  envelope(t, 5, 9, "first", "first-fragment", { request: "first-r", wire: "first-w" });
+  const second = envelope(t, 10, 14, "second", "second-fragment", { request: "second-r", wire: "second-w",
+    remoteAt: 90100, bLane: { ...bPath, lane: "browser-other" } });
+  const cut = t.locate(15, "conflicting-lanes", "body-accepted", second.admission);
+  t.close();
+  const result = replay(t.records, cut.cut);
+  assertGap(result, "ambiguous-peer");
+  assert.ok(!result.physical.lanePairs.some(pair => pair.proxy.owner === t.pOwner && pair.proxy.lane === pPath.lane),
+    "the same proxy endpoint cannot claim either ambiguous mapping");
+});
+
+test("native B7 acceptance without actual receipt does not prove eligible delivery", () => {
+  const t = closedTransfer();
+  const result = replay(t.records, t.cut.cut);
+  const control = item(result, t.info.item);
+  assert.deepEqual([control.transfer.state, control.transfer.receivedBytes, control.transfer.acceptedBytes,
+    control.transfer.remainingBytes], ["completed", 17, 17, 0]);
+  const neutral = row => ({ version: row.version, producer: row.producer, incarnation: row.incarnation, sequence: row.sequence,
+    at: row.at, event: "delivery-edge", scope: t.scope, row: "B11", op: `metadata-${row.sequence}`, kind: "metadata",
+    phase: "end", player: t.info.player, readyState: 1, outcome: "success" });
+  for (const keepBytes of [false, true]) {
+    const records = t.records.map(row => row === t.receipt ? neutral(row) : row === t.arrived ?
+      keepBytes ? { ...row, mark: "sample", bytes: 6 } : neutral(row) : row);
+    const gap = replay(records, t.cut.cut);
+    const transfer = item(gap, t.info.item).transfer;
+    assert.equal(gap.coverage, false, "native B7 never certifies the wire receipt");
+    assert.ok(gap.gaps.some(value => value.kind === "gap" &&
+      (value.item === t.info.item || value.request === t.bw.request || value.wire === t.bw.wire)));
+    assert.notEqual(transfer.state, "completed");
+    assert.equal(transfer.receivedBytes, keepBytes ? 6 : null, "arrival remains a separate physical quantity");
+    assert.notEqual(transfer.remainingBytes, 0, "no eligible native completion or valid page-held bypass was proved");
+    assert.ok(!gap.physical.lanePairs.some(pair => pair.directions.includes("down")));
+  }
+});
+
+test("actual body acceptance without player/selection remains physical and not selected work", () => {
+  const t = closedTransfer();
+  const witness = replay(t.records, t.cut.cut);
+  assert.equal(item(witness, t.info.item).transfer.state, "completed");
+  const unowned = replace(t, t.accepted, { player: undefined, selection: undefined, reason: "missing-identity" });
+  const result = replay(unowned, t.cut.cut);
+  const physical = result.physical.counters.find(counter => counter.layer === "body-received" && counter.wire === t.bw.wire);
+  assert.equal(physical?.lastBytes, 17, "keep the actual received bytes");
+  const row = result.rows["B7.a"].operations.find(value => value.op === t.accepted.op);
+  assert.ok(row?.evidence.some(value => value.owner === t.bOwner && value.sequence === t.accepted.sequence),
+    "actual acceptance is still diagnostic evidence");
+  assert.ok(!result.items.some(value => value.item === t.info.item && value.transfer.state === "completed"),
+    "missing player/selection cannot satisfy the logical body");
+  assert.ok(!result.items.some(value => value.buffers.some(buffer => buffer.state === "completed")));
+});
+
+test("only an explicit prior same-player init proof can certify a page-held bypass", () => {
+  const t = tape();
+  const init = { ...currentMedia, item: "audio-init", sn: "init" };
+  const bw = { ...bPath, request: "init-r", wire: "init-wire", traffic: "init" };
+  const pw = { ...bw, ...pPath };
+  t.be(2, "Drain", "init-wire-attempt", "request-dispatch", "dispatch", { ...bw, ...init, direction: "up" });
+  t.be(2, "B6.a.i", "init-load", "init-map", "begin", { ...bw, ...init, direction: "down" });
+  t.p(8000, "stream", { phase: "begin" });
+  t.pe(8001, "Drain", "remote-init", "request-intake", "receive", { ...pw, direction: "up" });
+  const retained = t.pe(8002, "P13.a", "init-out", "init-retained", "end",
+    { request: bw.request, output: "output-sound", item: init.item, sizeBytes: 21, outcome: "success", initMode: "proxy-retained" });
+  const sent = t.pe(8003, "Drain", "remote-init", "done-marker", "dispatch", { ...pw, direction: "down" });
+  t.be(3, "Drain", "init-wire-attempt", "response-receive", "receive",
+    { ...bw, ...init, direction: "down", frameKind: "header", status: 200, sizeBytes: 31 });
+  t.be(3, "Drain", "init-wire-attempt", "done-marker", "receive",
+    { ...bw, ...init, direction: "down", predecessor: point(sent) });
+  t.b(3, "delivery-counter", { scope: t.scope, ...bw, direction: "down", op: "init-wire-attempt", layer: "body-received",
+    counter: "init-arrived", mark: "last", bytes: 21, totalBytes: 21 });
+  const previous = t.be(4, "B6.a.i", "init-load", "body-validated", "end",
+    { ...bw, ...init, direction: "down", sizeBytes: 21, outcome: "success" });
+  nativeAcceptance(t, 4, "init-wire-attempt", bw, init, 21);
+  const next = { ...t.scope, generation: 1 };
+  const held = t.be(5, "B6.a.i", "reuse-init-current", "page-retained", "end",
+    { ...init, scope: next, initMode: "page-retained", sizeBytes: 21, outcome: "success", reason: "retained-page", predecessor: point(previous) });
+  const position = t.be(5, "B4.alloc", "position-after-held-init", "position", "end", { scope: next, value: 0, outcome: "success" });
+  const cut = t.locate(6, "held-init", "allocation-ready", position, { scope: next });
+  t.close();
+  const positive = replay(t.records, cut.cut, next);
+  const bypass = item(positive, init.item).transfer;
+  assert.equal(positive.coverage, true);
+  assert.equal(bypass.state, "held");
+  assert.equal(bypass.currentAttempt, null, "reuse does not invent a new native request");
+  assert.equal(bypass.remainingBytes, 0);
+  assert.ok(bypass.evidence.some(value => value.owner === previous.incarnation && value.sequence === previous.sequence),
+    "the retained byte proof must point back to the original page observation");
+
+  for (const [name, patch] of [
+    ["no prior proof", { predecessor: undefined }],
+    ["proxy-only retention", { predecessor: point(retained) }],
+    ["claimed proxy rather than page retention", { reason: "retained-proxy" }],
+    ["recreated player", { player: "other-player" }],
+    ["recreated selection", { selection: "other-selection" }],
+    ["another item", { item: "other-init" }]
+  ]) {
+    const result = replay(replace(t, held, patch), cut.cut, next);
+    const transfer = result.items.find(value => value.item === (patch.item ?? init.item))?.transfer;
+    assert.equal(result.coverage, false, name);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" && (gap.op === held.op || gap.item === init.item)), name);
+    assert.notEqual(transfer?.state, "held", name);
+    assert.notEqual(transfer?.remainingBytes, 0, name);
+  }
+});
+
+test("retryable 503 remains the physical attempt's terminal despite a late success callback", () => {
+  const t = tape();
+  const info = { ...currentMedia, item: "refused-audio" };
+  const native = { ...bPath, request: "refused-r", wire: "refused-w", traffic: "media", direction: "down" };
+  t.be(2, "Drain", "attempt", "request-dispatch", "dispatch", { ...native, ...info, direction: "up" });
+  t.be(2, "B7.a", "loader", "fragment", "begin", { ...native, ...info, attempt: 0 });
+  t.p(1000, "stream", { phase: "begin" });
+  const proxy = { ...native, ...pPath };
+  t.pe(1001, "Drain", "refusal-wire", "request-intake", "receive", { ...proxy, direction: "up" });
+  const sent = t.pe(1002, "Drain", "refusal-wire", "done-marker", "dispatch", proxy);
+  t.be(3, "Drain", "attempt", "response-receive", "receive", { ...native, ...info, predecessor: point(sent), sizeBytes: 3 });
+  t.b(3, "delivery-counter", { scope: t.scope, ...native, op: "attempt", layer: "body-received", counter: "refusal-arrival",
+    mark: "sample", bytes: 3 });
+  const failed = t.be(4, "HlsCancel", "loader", "loader-refusal", "discard",
+    { ...native, ...info, attempt: 0, status: 503, outcome: "refused", reason: "retryable-response" });
+  const cut = t.locate(5, "refused", "terminal", failed, { item: info.item });
+  const late = t.be(6, "B7.a", "loader", "body-validated", "end",
+    { ...native, ...info, attempt: 0, sizeBytes: 3, outcome: "success" });
+  t.b(6, "delivery-counter", { scope: t.scope, ...native, op: "attempt", layer: "body-accepted", counter: "late-accept",
+    mark: "terminal", bytes: 3, totalBytes: 3 });
+  const after = t.locate(7, "late-after-refusal", "terminal", failed, { item: info.item });
+  t.close();
+  for (const name of [cut.cut, after.cut]) {
+    const result = replay(t.records, name);
+    const { transfer } = item(result, info.item);
+    const attempt = transfer.attempts.find(value => value.wire === native.wire);
+    assert.ok(attempt, "the refused occurrence is not erased");
+    assert.deepEqual([attempt.state, attempt.reason, attempt.outcome, attempt.receivedBytes, attempt.acceptedBytes],
+      ["failed", "retryable-response", "refused", 3, null]);
+    assert.ok(attempt.evidence.some(value => value.owner === t.bOwner && value.sequence === failed.sequence));
+    assert.notEqual(transfer.state, "completed");
+    assert.notEqual(transfer.remainingBytes, 0);
+    const cancellation = result.rows.HlsCancel.operations.find(value => value.op === failed.op);
+    assert.equal(cancellation?.outcome, "refused");
+  }
+  assert.equal(replay(t.records, cut.cut).physical.counters.some(value =>
+    value.evidence.some(value => value.owner === t.bOwner && value.sequence > late.sequence)), false);
+});
+
+test("available and consumed audio clocks must match the exact discontinuity", () => {
+  const t = tape();
+  const audio = envelope(t, 2, 4, "audio-native", "audio-clock-piece");
+  const waiting = t.be(5, "AudioClock", "audio-clock", "missing-picture-clock", "block", { ...audio.info, reason: "clock-pending" });
+  const clock = mainClock(t, 6, "main-clock",
+    { ...audio.info, item: "picture-clock-piece", stream: "main", track: "picture" });
+  const audible = t.be(7, "AudioClock", waiting.op, "clock-consumed", "release",
+    { ...audio.info, predecessor: point(clock) });
+  t.be(7, "AudioClock", audible.op, "clock-consumed", "end",
+    { ...audio.info, predecessor: point(audible), outcome: "success" });
+  const position = t.be(audible.at, "B4.alloc", "position-after-clock-take", "position", "end", { value: 0, outcome: "success" });
+  const cut = t.locate(8, "audio-wake", "allocation-ready", position);
+  t.close();
+  const positive = replay(t.records, cut.cut);
+  const after = item(positive, audio.info.item);
+  assert.notEqual(after.page.reason, "clock-pending");
+  assert.ok(after.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === clock.sequence));
+  for (const patch of [{ cc: 1 }, { player: "other-player" }, { selection: "other-selection" }, { stream: "alt-audio" }]) {
+    const result = replay(replace(t, clock, patch), cut.cut);
+    assert.equal(result.coverage, false);
+    const current = item(result, audio.info.item);
+    assert.equal(current.transfer.remainingBytes, 0, "bad clock does not undo actual body delivery");
+    assert.equal(current.page.state, "blocked");
+    assert.equal(current.page.reason, "clock-pending");
+    assert.ok(!current.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === clock.sequence));
+  }
+});
+
+test("successful updateend after an append error is not proof of that attempt", () => {
+  const positive = audioTape();
+  const current = item(replay(positive.records, "buffer-current"), positive.range.item);
+  assert.ok(current.buffers.some(value => value.state === "completed"));
+  const errored = audioTape({ failed: true });
+  const result = replay(errored.records, "buffer-current");
+  const failed = result.rows["B12.a"].operations.find(value => value.op === errored.ack.op && value.attempt === 0);
+  assert.equal(failed?.outcome, "failed");
+  assert.equal(failed?.reason, "append-error");
+  assert.notEqual(item(result, errored.range.item).page.state, "completed");
+  assert.ok(!item(result, errored.range.item).buffers.some(value => value.state === "completed"));
+});
+
+test("an observed range cannot substitute for an unobserved append request and execution", () => {
+  const t = audioTape();
+  const control = item(replay(t.records, "buffer-current"), t.range.item);
+  assert.ok(control.buffers.some(value => value.state === "completed"));
+  const omitted = new Set([t.parsed, t.queued, t.execute]);
+  const records = t.records.map(row => {
+    if (row === t.ack) return { ...row, predecessor: undefined, startedAt: undefined, endedAt: undefined };
+    if (!omitted.has(row)) return row;
+    return { version: row.version, producer: row.producer, incarnation: row.incarnation, sequence: row.sequence, at: row.at,
+      event: "delivery-edge", scope: t.scope, row: "B11", op: `metadata-${row.sequence}`, kind: "metadata",
+      phase: "end", player: t.range.player, readyState: 1, outcome: "success" };
+  });
+  const result = replay(records, "buffer-current");
+  const displaced = item(result, t.range.item);
+  assertGap(result, "missing-row-evidence", { item: t.range.item });
+  assert.notEqual(displaced.page.state, "completed");
+  assert.ok(!displaced.buffers.some(value => value.state === "completed"));
+  assert.ok(displaced.buffers.some(value => value.evidence.some(value => value.owner === t.bOwner && value.sequence === t.range.sequence)),
+    "the exact snapshot remains an observation, not an execution proof");
+});
+
+test("range slices assemble for one execution and removal or retirement supersedes that current proof", () => {
+  for (const retire of [false, true]) {
+    const t = audioTape({ finish: false, sliced: true });
+    const before = item(replay(t.records, "buffer-current"), t.range.item);
+    const current = before.buffers.find(value => value.buffer === t.range.buffer);
+    assert.equal(current?.state, "completed", "two exact current snapshot parts prove the append");
+    assert.deepEqual(current.ranges, [[0, 1.25], [2, 4]]);
+    assert.equal(current.snapshot, t.range.snapshot);
+
+    const { player, selection, buffer, trackType, item: itemName, track } = t.range;
+    const transition = retire ? t.be(27, "B9", "retire-audio", "buffer-retired", "end",
+      { player, selection, buffer, trackType, item: itemName, track, outcome: "success" }) :
+      t.b(27, "delivery-range", { scope: t.scope, op: "observed-range-removal", player, selection, buffer, trackType,
+        item: itemName, track, snapshot: "after-removal", phase: "removed", ranges: [] });
+    const position = t.be(transition.at, "B4.alloc", "position-after-buffer-transition", "position", "end", { value: 0, outcome: "success" });
+    t.locate(28, "after-buffer-transition", "allocation-ready", position);
+    t.close();
+    const result = replay(t.records, "after-buffer-transition");
+    const after = item(result, itemName).buffers;
+    assert.ok(!after.some(value => value.buffer === buffer && value.state === "completed" && value.snapshot === current.snapshot),
+      retire ? "a retired SourceBuffer is not current" : "removed ranges cannot still be current");
+    assert.ok(!after.some(value => value.buffer === buffer && value.state === "completed" && value.ranges?.length),
+      "no remaining ranges were witnessed on the old current buffer");
+  }
+});
+
+test("queue, execution and enclosing append spans preserve explicit ACK endpoints and separate unions", () => {
+  const t = tape();
+  const a = { ...currentMedia, item: "append-audio", chunk: "audio-chunk", buffer: "audio-buffer", trackType: "audio", attempt: 0 };
+  const v = { ...a, item: "append-video", chunk: "video-chunk", stream: "main", track: "picture", buffer: "video-buffer", trackType: "video" };
+  const qa = t.be(10, "B12.a", "sound-append", "append-media", "queue", a);
+  const qv = t.be(12, "B12.v", "picture-append", "append-media", "queue", v);
+  const ea = t.be(14, "B12.a", qa.op, "append-media", "dispatch", { ...a, predecessor: point(qa) });
+  const ev = t.be(18, "B12.v", qv.op, "append-media", "dispatch", { ...v, predecessor: point(qv) });
+  t.be(24, "B12.a", qa.op, "append-media", "ack", { ...a, startedAt: 14, endedAt: 20, outcome: "success", predecessor: point(ea) });
+  const ack = t.be(26, "B12.v", qv.op, "append-media", "ack",
+    { ...v, startedAt: 18, endedAt: 22, outcome: "success", predecessor: point(ev) });
+  const position = t.be(ack.at, "B4.alloc", "position-after-append-spans", "position", "end", { value: 0, outcome: "success" });
+  const cut = t.locate(27, "observed-append-spans", "allocation-ready", position);
+  t.close();
+  const result = replay(t.records, cut.cut);
+  for (const [group, bounds, totals] of [
+    ["page-envelope", [[10, 20, 10], [12, 22, 10]], [20, 12]],
+    ["page-queue", [[10, 14, 4], [12, 18, 6]], [10, 8]],
+    ["page-execution", [[14, 20, 6], [18, 22, 4]], [10, 8]]
+  ]) {
+    const spans = result.intervals.spans.filter(value => value.owner === t.bOwner && value.group === group);
+    assert.deepEqual(spans.map(value => [value.startAt, value.endAt, value.durationMs]), bounds, group);
+    const total = result.intervals.totals.find(value => value.owner === t.bOwner && value.group === group);
+    assert.deepEqual([total?.sumMs, total?.unionMs], totals, group);
+  }
+});
+
+test("opaque parser internals remain explicit unavailable evidence, not execution or required loss", () => {
+  const t = tape();
+  const bound = t.be(8, "B8.v", "opaque-parse", "parse-bound", "end", {
+    player: "hls-a", selection: "selection-a", stream: "main", reason: "native-internals", startedAt: 4, endedAt: 7
+  });
+  const reported = t.be(9, "B8.v", "opaque-parse-details", "parse-bound", "observe",
+    { player: "hls-a", selection: "selection-a", stream: "main", reason: "native-internals" });
+  const position = t.be(9, "B4.alloc", "real-position", "position", "end", { value: 0, outcome: "success" });
+  const cut = t.locate(10, "opaque-cut", "allocation-ready", position);
+  t.close();
+  const result = replay(t.records, cut.cut);
+  assert.equal(result.coverage, true, "opaque internals alone do not invalidate an observed enclosing span");
+  const unavailable = result.gaps.find(value => value.kind === "unavailable" && value.reason === "native-internals" &&
+    value.op === reported.op);
+  assert.equal(unavailable?.row, reported.row);
+  assert.deepEqual(unavailable.evidence, [ref(reported)]);
+  const spans = result.intervals.spans.filter(value => value.op === bound.op);
+  assert.deepEqual(spans.map(value => [value.group, value.status, value.startAt, value.endAt, value.durationMs]),
+    [["page-envelope", "bounded", 4, 7, 3]]);
+});
+
+test("same-name counter epochs stay separate by layer and direction and reject contradictory scope", () => {
+  const t = tape();
+  const fields = { scope: t.scope, ...bPath, request: "counter-request", wire: "counter-wire", op: "counter-op", traffic: "media" };
+  const sample = (at, counter, layer, direction, mark, bytes, scope = t.scope) =>
+    t.b(at, "delivery-counter", { ...fields, scope, counter, layer, direction, mark, bytes });
+  for (const [layer, direction, bytes] of [
+    ["body-received", "down", 17], ["application-received", "down", 31], ["application-received", "up", 5]
+  ]) {
+    sample(2, "reused-key", layer, direction, "first", 0);
+    sample(2, "reused-key", layer, direction, "terminal", bytes);
+  }
+  const healthy = sample(3, "contradictory", "body-received", "down", "first", 0);
+  const conflict = sample(4, "contradictory", "body-received", "down", "terminal", 11, { ...t.scope, consumer: "foreign-consumer" });
+  const marker = t.be(5, "B11", "metadata", "metadata", "end", { player: "hls-a", readyState: 1, outcome: "success" });
+  t.locate(6, "counter-key-cut", "terminal", marker);
+  t.close();
+  const result = replay([...t.records].reverse(), "counter-key-cut");
+  const counter = (result, key) => result.physical.counters.filter(value => value.counter === key);
+  const observed = counter(result, "reused-key");
+  assert.deepEqual(observed.map(value => [value.layer, value.direction, value.status, value.firstBytes,
+    value.lastBytes, value.deltaBytes, value.terminal]), [
+    ["application-received", "down", "known", 0, 31, 31, true],
+    ["application-received", "up", "known", 0, 5, 5, true],
+    ["body-received", "down", "known", 0, 17, 17, true]
+  ]);
+  const bad = counter(result, "contradictory").find(value => value.scope?.consumer === t.scope.consumer);
+  assert.ok(bad, "keep the uncontroversial owner sample instead of silently dropping its epoch");
+  assert.notEqual(bad.status, "known");
+  assert.ok(bad.deltaBytes === null || bad.deltaBytes === 0, "the conflicting scope adds no verified service");
+  assert.ok(bad.evidence.some(value => value.owner === t.bOwner && value.sequence === healthy.sequence));
+  const control = counter(replay(replace(t, conflict, { scope: t.scope }), "counter-key-cut"), "contradictory");
+  assert.equal(control[0]?.status, "known");
+  assert.equal(control[0]?.deltaBytes, 11);
+});
+
+test("explicit capture loss between cumulative samples cannot certify a complete counter", () => {
+  const t = tape();
+  const sample = (at, bytes, mark) => t.b(at, "delivery-counter", {
+    ...bPath, direction: "down", layer: "native-aggregate", counter: "native-loss", bytes, mark
+  });
+  const first = sample(2, 0, "first");
+  sample(3, 7, "sample");
+  const middle = sample(4, 11, "sample");
+  sample(5, 19, "terminal");
+  const marker = t.be(6, "B11", "metadata", "metadata", "end", { player: "hls-a", readyState: 1, outcome: "success" });
+  t.locate(7, "counter-loss-cut", "terminal", marker);
+  t.close();
+  const counter = result => result.physical.counters.find(value => value.counter === first.counter);
+  assert.deepEqual([counter(replay(t.records, "counter-loss-cut"))?.status,
+    counter(replay(t.records, "counter-loss-cut"))?.deltaBytes], ["known", 19]);
+  const { version, producer, incarnation, sequence, at } = middle;
+  const records = t.records.map(row => row === middle ?
+    { version, producer, incarnation, sequence, at, event: "loss", reason: "capture-gap", count: 1 } : row);
+  const result = replay(records, "counter-loss-cut");
+  assertGap(result, "capture-gap", { owner: t.bOwner });
+  const incomplete = counter(result);
+  assert.ok(incomplete, "keep the measurements before the loss");
+  assert.notEqual(incomplete.status, "known", "monotonic endpoints cannot bridge explicit loss");
+  assert.ok(incomplete.deltaBytes === null || incomplete.deltaBytes <= 7, "only the uncontroversial prefix is bounded");
+});
+
+test("foreign-generation and foreign-consumer observations cannot confer current owner evidence", () => {
+  const t = closedTransfer();
+  for (const [key, value] of [["generation", 1], ["consumer", "foreign-viewer"]]) {
+    const foreign = { ...t.scope, [key]: value };
+    const records = replace(t, t.ready, { scope: foreign });
+    const result = replay(records, t.cut.cut);
+    assert.equal(item(result, t.info.item).output, undefined, key);
+    assert.ok(!result.rows["P12.a"].operations.some(operation => operation.relation === "current" &&
+      operation.evidence.some(value => value.owner === t.pOwner && value.sequence === t.ready.sequence)), key);
+    const anachronism = { ...t.accepted, scope: foreign, outcome: "refused", reason: "retryable-response" };
+    const replaced = t.records.map(row => row === t.accepted ? anachronism : row);
+    const foreignB7 = replay(replaced, t.cut.cut);
+    assert.ok(!foreignB7.rows["B7.a"].operations.some(operation => operation.relation === "current" &&
+      operation.evidence.some(value => value.owner === t.bOwner && value.sequence === anachronism.sequence)), key);
+    assert.notEqual(foreignB7.coverage, true, key);
+  }
+});
+
+test("the offline reader retains the final NDJSON line, checks file roles and exits on unproved coverage", { timeout: 5000 }, () => {
+  const cli = fileURLToPath(new URL("../../scripts/replay-delivery-trace.mjs", import.meta.url));
+  assert.ok(existsSync(cli), "the delivery package provides a guarded offline paired-capture replay entry point");
+  const guard = fileURLToPath(new URL("./support/refuse-torrent.cjs", import.meta.url));
+  const tmp = mkdtempSync(join(tmpdir(), "delivery-replay-"));
+  try {
+    const t = closedTransfer();
+    const bFile = join(tmp, "browser.ndjson");
+    const pFile = join(tmp, "proxy.ndjson");
+    const bTape = t.records.filter(row => row.producer === "browser");
+    const pTape = t.records.filter(row => row.producer === "proxy");
+    const plain = rows => rows.map(row => JSON.stringify(row)).join("\n");
+    const wrapped = rows => rows.map(row => JSON.stringify({ msg: `[wait-trace] ${JSON.stringify(row)}` })).join("\r\n");
+    const run = ({ browser: b = bFile, proxy: p = pFile, generation = "0" } = {}) => {
+      const invoked = spawnSync(process.execPath, ["--require", guard, cli, "--browser", b, "--proxy", p, "--page", t.scope.page,
+        "--action", t.scope.action, "--revision", String(t.scope.revision), "--generation", generation, "--cut", t.cut.cut],
+      { encoding: "utf8", timeout: 750, maxBuffer: 262_144 });
+      assert.ifError(invoked.error);
+      assert.equal(invoked.signal, null);
+      return invoked;
+    };
+    writeFileSync(bFile, plain(bTape));
+    writeFileSync(pFile, wrapped(pTape));
+    const positive = run();
+    assert.equal(positive.status, 0, positive.stderr);
+    const output = JSON.parse(positive.stdout);
+    assert.deepEqual(output.cut, t.cut, "the final unterminated browser line is still a validated cut");
+    assert.equal(output.coverage, true);
+    assert.equal(output.physical.prefixes.find(value => value.owner === t.pOwner)?.through, t.done.sequence,
+      "the final unterminated wrapped proxy line is the actual send boundary");
+    assert.deepEqual(output, replay(t.records, t.cut.cut));
+    assert.equal(run({ browser: pFile, proxy: bFile }).status, 2, "a named role cannot accept records from the other file");
+    assert.equal(run({ generation: "-1" }).status, 2, "invalid generation is an input/selection error");
+    writeFileSync(pFile, `\n${"x".repeat(2 * MAX_ACTUAL_TRACE_BYTES + 1)}`);
+    assert.equal(run().status, 2, "reject a line beyond the bounded wrapper limit");
+    writeFileSync(pFile, wrapped(pTape.filter(row => row !== t.done)));
+    const gap = run();
+    assert.equal(gap.status, 1, "unproved observable coverage must fail the command");
+    const parsed = JSON.parse(gap.stdout);
+    assert.equal(parsed.coverage, false);
+    assert.ok(parsed.gaps.some(value => value.kind === "gap" && ["missing-predecessor", "missing-peer"].includes(value.reason)));
+  } finally {
+    rmSync(tmp, { force: true, recursive: true });
+  }
+});
+
+test("a missing stream cannot certify an otherwise identified selected body", () => {
+  const t = tape();
+  const pair = envelope(t, 5, 9, "actual-attempt", "fragment");
+  const cut = t.locate(10, "actual-body", "body-accepted", pair.admission, { item: pair.info.item });
+  const records = t.records.map(row => row === pair.accepted ? { ...row, stream: undefined, reason: "missing-identity" } : row);
+  for (const row of records) assert.equal(contract.validateActualTrace(row), null);
+  assert.equal(item(replay(t.records, cut.cut), "fragment").transfer.state, "completed");
+  const result = replay(records, cut.cut);
+  const transfer = item(result, "fragment").transfer;
+  assert.equal(transfer.receivedBytes, 17);
+  assert.notEqual(transfer.state, "completed");
+  assert.equal(transfer.remainingBytes, null);
+});
+
+test("proxy retention cannot certify same-scope page-held reuse", () => {
+  const t = tape();
+  const init = { ...currentMedia, item: "same-lifetime-init", sn: "init" };
+  const original = t.be(2, "B6.a.i", "prior-init", "body-validated", "end",
+    { ...init, request: "init-request", sizeBytes: 21, outcome: "success" });
+  const held = t.be(3, "B6.a.i", "would-bypass", "page-retained", "end",
+    { ...init, initMode: "page-retained", sizeBytes: 21, outcome: "success", reason: "retained-page", predecessor: point(original) });
+  const position = t.be(3, "B4.alloc", "position-after-held-init", "position", "end", { value: 0, outcome: "success" });
+  const cut = t.locate(4, "held-init", "allocation-ready", position);
+  const records = replace(t, held, { reason: "retained-proxy" });
+  for (const row of records) assert.equal(contract.validateActualTrace(row), null);
+  assert.equal(item(replay(t.records, cut.cut), init.item).transfer.state, "held");
+  const result = replay(records, cut.cut);
+  assert.notEqual(item(result, init.item).transfer.state, "held");
+  assert.equal(result.coverage, false);
+  assertGap(result, "missing-row-evidence");
+});
+
+test("an ordinary payload frame cannot certify final native delivery", () => {
+  const t = tape();
+  const pair = envelope(t, 5, 9, "done-witness", "fragment");
+  const cut = t.locate(10, "actual-body", "body-accepted", pair.admission, { item: pair.info.item });
+  const positive = replay(t.records, cut.cut);
+  assert.equal(item(positive, "fragment").transfer.state, "completed");
+  assert.equal(positive.coverage, true);
+  const records = t.records.map(row => row === pair.done ? { ...row, kind: "native-send" } :
+    row === pair.arrived ? { ...row, mark: "sample" } :
+    row === pair.receipt ? { ...row, startedAt: undefined, endedAt: undefined } : row);
+  for (const row of records) assert.equal(contract.validateActualTrace(row), null);
+  const result = replay(records, cut.cut);
+  assert.ok(!result.physical.lanePairs.some(lane => lane.directions.includes("down") &&
+    lane.evidence.some(value => value.owner === pair.done.incarnation && value.sequence === pair.done.sequence)),
+  "an ordinary send is not the claimed final receive counterpart");
+  assert.notEqual(item(result, "fragment").transfer.state, "completed");
+  assert.equal(result.coverage, false);
+});
+
+function assertTape(records) {
+  for (const row of records) {
+    assert.equal(contract.validateActualTrace(row), null,
+      `${row.producer} ${row.sequence}: ${row.row ?? row.event}/${row.kind ?? ""}/${row.phase ?? ""}`);
+  }
+}
+
+function withNeutralObservation(row) {
+  return {
+    version: row.version, producer: row.producer, incarnation: row.incarnation, sequence: row.sequence, at: row.at,
+    event: "delivery-edge", scope: row.scope, row: "B11", op: `unrelated-${row.sequence}`, kind: "metadata",
+    phase: "end", player: "other-metadata-player", readyState: 1, outcome: "success"
+  };
+}
+
+function swapBrowserObservation(left, right) {
+  return {
+    ...left, sequence: right.sequence, at: right.at,
+    ...(left.startedAt === undefined ? {} : { startedAt: undefined, endedAt: undefined })
+  };
+}
+
+test("RC11 an allocation begin cannot serve as a buffer-observed cut", () => {
+  const t = tape();
+  const allocating = t.be(2, "B1", "pending-allocation", "allocation", "begin", { request: "open-r" });
+  const cut = t.locate(3, "unrelated-buffer-cut", "buffer-observed", allocating);
+  t.close();
+  assertTape(t.records);
+  const result = replay(t.records, cut.cut);
+  assertGap(result, "missing-cut-witness");
+  assert.ok(!result.items.some(value => value.page.state === "completed" ||
+    value.buffers.some(buffer => buffer.state === "completed")));
+});
+
+test("RC11 unrelated edges cannot acquire the meaning of a cut by changing its label", () => {
+  const t = tape();
+  const config = t.be(2, "B4.alloc", "adopted-position", "position", "end", { value: 3.5, outcome: "success" });
+  const cut = t.locate(3, "position-cut", "allocation-ready", config);
+  t.close();
+  assertTape(t.records);
+  const valid = replay(t.records, cut.cut);
+  assert.deepEqual(valid.cut, cut);
+  assert.ok(!valid.gaps.some(gap => gap.reason === "missing-cut-witness"), "the observed adopted allocation position anchors this cut");
+  for (const kind of ["body-accepted", "page-blocked", "parsed", "append-queued", "buffer-observed", "terminal"]) {
+    const records = replace(t, cut, { kind });
+    assertTape(records);
+    assertGap(replay(records, cut.cut), "missing-cut-witness");
+  }
+  for (const patch of [{ op: "nonexistent-op" }, { scope: { ...t.scope, consumer: "other-viewer" } }]) {
+    const records = replace(t, config, patch);
+    assertTape(records);
+    assertGap(replay(records, cut.cut), "missing-cut-witness");
+  }
+  const tooLate = t.records.map(row => row === config ? swapBrowserObservation(row, cut) :
+    row === cut ? swapBrowserObservation(row, config) : row);
+  assertTape(tooLate);
+  assertGap(replay(tooLate, cut.cut), "missing-cut-witness");
+});
+
+test("RC11 a real queued append cannot witness a cut for another item, player or selection", () => {
+  const t = tape();
+  const coordinates = { player: "current-player", selection: "current-selection", item: "queued-fragment" };
+  const queued = t.be(2, "B12.a", "actual-queue", "append-media", "queue",
+    { ...coordinates, stream: "alt-audio", track: "sound-track", trackType: "audio", chunk: "queued-chunk" });
+  const cut = t.locate(3, "actual-queue-cut", "append-queued", queued, coordinates);
+  t.close();
+  assertTape(t.records);
+  const valid = replay(t.records, cut.cut);
+  assert.ok(!valid.gaps.some(gap => gap.reason === "missing-cut-witness"));
+  for (const patch of [{ item: "stale-item" }, { player: "old-player" }, { selection: "old-selection" }]) {
+    const records = replace(t, cut, patch);
+    assertTape(records);
+    assertGap(replay(records, cut.cut), "missing-cut-witness");
+  }
+});
+
+test("RC7 a body, an actual append and ranges do not replace the matching parse result", () => {
+  const t = audioTape({ finish: false });
+  const cut = t.records.find(row => row.cut === "buffer-current");
+  const afterCut = t.be(27, "B11", "late-publication-slot", "metadata", "end",
+    { player: "other-metadata-player", readyState: 1, outcome: "success" });
+  t.close();
+  assertTape(t.records);
+  const positive = item(replay(t.records, cut.cut), t.range.item);
+  assert.equal(positive.transfer.state, "completed");
+  assert.equal(positive.page.state, "completed", "the fully witnessed current parse and append path completes Page");
+  const tooLate = t.records.map(row => row === t.parsed ? withNeutralObservation(row) :
+    row === afterCut ? { ...t.parsed, sequence: afterCut.sequence, at: afterCut.at } : row);
+  for (const [name, records] of [
+    ["missing parse result", t.records.map(row => row === t.parsed ? withNeutralObservation(row) : row)],
+    ["unsupported parser surface", replace(t, t.parsed, { kind: "parse-bound", outcome: undefined, reason: "unsupported" })],
+    ["another chunk", replace(t, t.parsed, { chunk: "flush-created-other-chunk" })],
+    ["another part", replace(t, t.parsed, { part: t.parsed.part + 1 })],
+    ["another player", replace(t, t.parsed, { player: "retired-parser-instance" })],
+    ["another selection", replace(t, t.parsed, { selection: "retired-selection" })]
+  ]) {
+    assertTape(records);
+    const result = replay(records, cut.cut);
+    const current = item(result, t.range.item);
+    assert.equal(current.transfer.state, "completed", name);
+    assert.notEqual(current.page.state, "completed", name);
+    assert.ok(current.buffers.some(buffer => buffer.evidence.some(value =>
+      value.owner === t.bOwner && value.sequence === t.range.sequence)), `${name}: keep the actual sampled range`);
+    assert.ok(result.rows["B12.a"].operations.some(operation => operation.evidence.some(value =>
+      value.owner === t.bOwner && value.sequence === t.ack.sequence)), `${name}: keep the actual ack`);
+    assert.equal(result.coverage, false, name);
+  }
+  assertTape(tooLate);
+  const early = item(replay(tooLate, cut.cut), t.range.item);
+  assert.ok(early.buffers.some(buffer => buffer.evidence.some(value => value.sequence === t.range.sequence)));
+  assert.notEqual(early.page.state, "completed", "the later parse result cannot complete this earlier cut");
+});
+
+test("RC12 ordinary frame receipt bounds a partial owner prefix without claiming final delivery", () => {
+  const t = tape();
+  const info = { ...currentMedia, item: "partial-fragment" };
+  const native = { request: "partial-r", wire: "partial-wire", traffic: "media" };
+  const bw = { ...native, ...bPath, direction: "down" };
+  const pw = { ...native, ...pPath, direction: "down" };
+  const op = "browser-partial";
+  const proxyOp = "proxy-partial";
+  t.be(2, "Drain", op, "request-dispatch", "dispatch", { ...bw, ...info, direction: "up" });
+  t.be(2, "B7.a", "partial-loader", "fragment", "begin", { ...bw, ...info });
+  t.p(8000, "stream", { phase: "begin" });
+  t.pe(8001, "Drain", proxyOp, "request-intake", "receive", { ...pw, direction: "up" });
+
+  const proxyFrame = (at, cumulative, phase = "observe") => {
+    const send = t.pe(at, "Drain", proxyOp, "native-send", phase, { ...pw, frameKind: "body", sizeBytes: 41 });
+    t.p(at, "delivery-counter", { scope: t.scope, ...pw, op: proxyOp, layer: phase === "observe" ?
+      "application-admitted" : "application-attempted", counter: "send-frame-bytes", mark: "sample", bytes: cumulative });
+    return send;
+  };
+  const browserFrame = (at, cumulative, payload, reason) => {
+    const receipt = t.be(at, "Drain", op, "response-receive", "receive",
+      { ...bw, ...info, frameKind: "body", sizeBytes: 41, ...(reason ? { reason } : {}) });
+    const counter = t.b(at, "delivery-counter", { scope: t.scope, ...bw, op, layer: "application-received",
+      counter: "received-frame-bytes", mark: "sample", bytes: cumulative });
+    t.b(at, "delivery-counter", { scope: t.scope, ...bw, op, layer: "body-received",
+      counter: "received-payload", mark: "sample", bytes: payload, totalBytes: 17 });
+    return { receipt, counter };
+  };
+  const firstDispatch = proxyFrame(8002, 41, "dispatch");
+  const firstSend = proxyFrame(8003, 41);
+  const attempted = t.records.find(row => row.layer === "application-attempted");
+  const admitted = t.records.find(row => row.layer === "application-admitted");
+  proxyFrame(8004, 82, "dispatch");
+  const secondSend = proxyFrame(8005, 82);
+  t.be(2.5, "Drain", op, "response-receive", "receive", { ...bw, ...info, frameKind: "header", status: 200, sizeBytes: 31 });
+  t.b(2.5, "delivery-counter", { scope: t.scope, ...bw, op, layer: "application-received",
+    counter: "received-frame-bytes", mark: "sample", bytes: 31 });
+  const first = browserFrame(3, 72, 6);
+  const cancelled = t.be(4, "HlsCancel", "partial-loader", "loader-cancel", "discard",
+    { ...bw, ...info, outcome: "cancelled", reason: "aborted" });
+  const early = t.locate(4, "partial-after-abort", "terminal", cancelled, { item: info.item });
+  browserFrame(5, 113, 12, "post-cancel");
+  const late = t.locate(6, "partial-late-bytes", "terminal", cancelled, { item: info.item });
+  t.close();
+  assertTape(t.records);
+
+  const earlyResult = replay(t.records, early.cut);
+  const pair = earlyResult.physical.lanePairs.find(pair => pair.directions.includes("down"));
+  assert.deepEqual([pair?.browser.lane, pair?.proxy.lane], [bw.lane, pw.lane],
+    "real scopes and lane occurrences pair, despite intentionally different native aliases");
+  assert.ok(pair.evidence.some(value => value.owner === t.bOwner && value.sequence === first.receipt.sequence),
+    "the browser owns receipt without a reference to a remote private op or sequence");
+  assert.ok(pair.evidence.some(value => value.owner === t.pOwner && value.sequence === firstDispatch.sequence));
+  const through = result => result.physical.prefixes.find(prefix => prefix.owner === t.pOwner)?.through;
+  assert.ok(through(earlyResult) >= firstDispatch.sequence && through(earlyResult) <= firstSend.sequence &&
+    through(earlyResult) < secondSend.sequence, "the later equal-size frame is not part of the first receiving cut");
+  const lateResult = replay(t.records, late.cut);
+  for (const [result, bytes] of [[earlyResult, 6], [lateResult, 12]]) {
+    const attempt = item(result, info.item).transfer.attempts.find(value => value.wire === native.wire);
+    assert.deepEqual([attempt?.receivedBytes, attempt?.acceptedBytes, attempt?.outcome], [bytes, null, "cancelled"]);
+    assert.notEqual(item(result, info.item).transfer.state, "completed");
+    assert.notEqual(item(result, info.item).transfer.remainingBytes, 0);
+  }
+  assert.deepEqual(replay([...t.records, { ...first.receipt }].reverse(), early.cut), earlyResult);
+  for (const [name, records] of [
+    ["wrong attempted prefix alone", replace(t, attempted, { bytes: 42 })],
+    ["unobserved successful admission quantity", replace(t, admitted, { reason: "unobserved" })],
+    ["counter on another lane", replace(t, first.counter, { lane: "counter-only-other-lane" })],
+    ["counter cannot be compared", replace(t, first.counter, { bytes: 73 })],
+    ["equal size on unrelated wire", replace(t, first.receipt, { request: "other-r", wire: "other-body-wire" })],
+    ["equal size on unrelated scope", replace(t, first.receipt, { scope: { ...t.scope, generation: 2 } })],
+    ["same-size header is not an ordinary body receipt", replace(t, first.receipt, { frameKind: "header", status: 200 })],
+    ["no successful native handoff", replace(t, firstSend, { kind: "native-ambiguous", frameKind: undefined, reason: "unobserved" })],
+    ["missing receiving application sample", t.records.map(row => row === first.counter ? withNeutralObservation(row) : row)]
+  ]) {
+    assertTape(records);
+    const moved = replay(records, early.cut);
+    assert.ok(!moved.physical.lanePairs.some(pair => pair.directions.includes("down")), name);
+    assert.ok(through(moved) == null || through(moved) < firstDispatch.sequence, name);
+  }
+});
+
+test("RC15 a same-page historical action cannot inflate the current cut's intervals", () => {
+  const t = tape();
+  const past = { ...t.scope, action: "historical-open", revision: 2, generation: 7 };
+  const oldTransport = { ...t, scope: past,
+    be: (at, row, op, kind, phase, fields) => t.be(at, row, op, kind, phase, { ...fields, scope: past }),
+    pe: (at, row, op, kind, phase, fields) => t.pe(at, row, op, kind, phase, { ...fields, scope: past })
+  };
+  envelope(oldTransport, 3, 86, "old-native-envelope", "old-fragment", { request: "old-r", wire: "old-w", remoteAt: 7000 });
+  const old = t.be(90, "R6", "historical-long-task", "long-task", "end",
+    { scope: past, startedAt: 2, endedAt: 87, outcome: "success" });
+  t.be(90, "B8.v", "old-page-envelope", "parse-bound", "end",
+    { scope: past, reason: "native-internals", startedAt: 20, endedAt: 80 });
+  envelope(t, 91, 99, "current-native-envelope", "current-fragment", { request: "current-r", wire: "current-w" });
+  t.be(99.5, "B8.v", "current-page-envelope", "parse-bound", "end",
+    { reason: "native-internals", startedAt: 96, endedAt: 98 });
+  const current = t.be(100, "R6", "current-long-task", "long-task", "end",
+    { startedAt: 96, endedAt: 99, outcome: "success" });
+  const position = t.be(100, "B4.alloc", "position-for-current-cut", "position", "end", { value: 2, outcome: "success" });
+  const cut = t.locate(101, "scope-isolation-cut", "allocation-ready", position);
+  t.close();
+  assertTape(t.records);
+  const result = replay(t.records, cut.cut);
+  assert.ok(result.intervals.spans.some(span => span.op === current.op && span.durationMs === 3));
+  assert.ok(!result.intervals.spans.some(span => span.op === old.op));
+  for (const [group, duration] of [["contention", 3], ["page-envelope", 2], ["link-observed", 8]]) {
+    const total = result.intervals.totals.find(value => value.owner === t.bOwner && value.group === group);
+    assert.deepEqual([total?.sumMs, total?.unionMs], [duration, duration], group);
+  }
+});
+
+test("RC15 one proxy HTTP request has one envelope despite nested completion and duplicate EOF", () => {
+  for (const kind of ["in-process", "loopback"]) {
+    const t = closedTransfer({ localHttp(t, wire, origin) {
+      const bounds = { ...wire, startedAt: origin + 0.25, endedAt: origin + 3.25, outcome: "success" };
+      const end = t.pe(origin + 3.25, "HTTP", "native-http-path", kind, "end", bounds);
+      const eof = t.pe(origin + 3.5, "HTTP", "actual-http-eof", "local-eof", "end",
+        { ...bounds, predecessor: point(end) });
+      t.records.push({ ...eof });
+    } });
+    assertTape(t.records);
+    const result = replay(t.records, t.cut.cut);
+    const spans = result.intervals.spans.filter(span =>
+      span.owner === t.pOwner && span.row === "HTTP" && span.group === "request-envelope" && span.durationMs !== null);
+    assert.deepEqual(spans.map(span => span.durationMs), [3], `${kind}: one HTTP request envelope`);
+    const total = result.intervals.totals.find(value => value.owner === t.pOwner && value.group === "request-envelope");
+    assert.deepEqual([total?.sumMs, total?.unionMs], [3, 3], `${kind}: EOF is not additive request work`);
+  }
+});
+
+test("RC5 native header, byte count, admission and final are independent of semantic body validity", () => {
+  const t = closedTransfer({ independent: true });
+  const late = t.be(11, "B11", "after-body-cut", "metadata", "end", { player: "other-player", readyState: 1, outcome: "success" });
+  t.close();
+  assertTape(t.records);
+  const valid = replay(t.records, t.cut.cut);
+  const transfer = item(valid, t.info.item).transfer;
+  assert.deepEqual([transfer.state, transfer.receivedBytes, transfer.acceptedBytes, transfer.remainingBytes],
+    ["completed", 17, 17, 0]);
+  assert.equal(valid.coverage, true);
+  assert.deepEqual(replay([...t.records, { ...t.admission }, { ...t.acceptedCount }], t.cut.cut), valid,
+    "duplicate reports of the identical native event do not charge bytes again");
+  const markTooLate = t.records.map(row => row === t.admission ? withNeutralObservation(row) :
+    row === late ? { ...t.admission, at: late.at, sequence: late.sequence } : row);
+  const cases = [
+    ["missing header", t.records.map(row => row === t.header ? withNeutralObservation(row) : row), 17],
+    ["header status does not admit the body", replace(t, t.header, { status: 503 }), 17],
+    ["header on other endpoint", replace(t, t.header, { lane: "old-header-lane" }), 17],
+    ["different observed finite body amount", replace(t, t.arrived, { bytes: 16, totalBytes: 16 }), 16],
+    ["physical receipt and native accepted counter disagree with semantic and admission lengths",
+      t.records.map(row => row === t.arrived || row === t.acceptedCount ? { ...row, bytes: 16, totalBytes: 16 } : row), 16],
+    ["no native admission", t.records.map(row => row === t.admission ? withNeutralObservation(row) : row), 17],
+    ["wrong native admission attempt", replace(t, t.admission, { attempt: 1 }), 17],
+    ["wrong native admission scope", replace(t, t.admission, { scope: { ...t.scope, generation: 9 } }), 17],
+    ["native admission after the cut", markTooLate, 17],
+    ["no native final receipt", t.records.map(row => row === t.receipt ? withNeutralObservation(row) : row), 17]
+  ];
+  for (const [name, records, received] of cases) {
+    assertTape(records);
+    const result = replay(records, t.cut.cut);
+    assertGap(result, "missing-cut-witness");
+    const value = item(result, t.info.item).transfer;
+    assert.equal(value.receivedBytes, received, name);
+    assert.equal(value.acceptedBytes, null, name);
+    assert.notEqual(value.remainingBytes, 0, name);
+    assert.notEqual(value.state, "completed", name);
+    assert.ok(result.rows["B7.a"].operations.some(operation => operation.evidence.some(ref =>
+      ref.owner === t.bOwner && ref.sequence === t.accepted.sequence)), `${name}: semantic observation survives`);
+  }
+});
+
+function declaredAppend(t, transfer, {
+  at = 12, physicalType = "video", logicalTracks, progressive = false, quota = false, muxedMembership = false, physicalBuffer = "physical-media-buffer", suffix = ""
+} = {}) {
+  const media = { ...transfer.info, chunk: "exact-media-chunk" };
+  const visual = { ...media, buffer: physicalBuffer, trackType: physicalType, attempt: quota ? 1 : 0 };
+  const parseRow = media.stream === "alt-audio" ? "B8.a" : "B8.v";
+  const appendRow = media.stream === "alt-audio" ? "B12.a" : "B12.v";
+  const parse = t.be(at, parseRow, `media-parse${suffix}`, "parse-dispatch", "dispatch",
+    { ...media, request: transfer.bw.request, wire: transfer.bw.wire, predecessor: point(transfer.accepted) });
+  const result = t.be(at + 1, parseRow, parse.op, "parse-result", "end",
+    { ...media, ...(progressive ? {} : { predecessor: point(parse) }), outcome: "success" });
+  const earlyQueue = progressive ? t.be(at + 2, appendRow, `media-append${suffix}`, "append-media", "queue",
+    { ...visual, buffer: undefined, attempt: undefined, predecessor: point(result) }) : undefined;
+  const created = t.be(at + 2, "B9", `create-media-buffer${suffix}`, "buffer-created", "end",
+    { player: visual.player, selection: visual.selection, buffer: visual.buffer, trackType: physicalType, outcome: "success" });
+  const nativeMembership = muxedMembership ? t.be(at + 2, "B9", `attach-native-av${suffix}`, "buffer-attached", "end", {
+    player: visual.player, selection: visual.selection, stream: "main", item: visual.item, buffer: visual.buffer,
+    trackType: "audiovideo", predecessor: point(created), outcome: "success"
+  }) : created;
+  const memberships = logicalTracks.map(([trackType, track]) =>
+    t.be(at + 2, "B9", `attach-${trackType}${suffix}`, "buffer-attached", "end", {
+      player: visual.player, selection: visual.selection, stream: muxedMembership ? "muxed" : visual.stream,
+      item: visual.item, buffer: visual.buffer, trackType, track, predecessor: point(nativeMembership), outcome: "success"
+    }));
+  const queued = earlyQueue ?? t.be(at + 3, appendRow, `media-append${suffix}`, "append-media", "queue",
+    { ...visual, predecessor: point(result) });
+  const failed = quota ? t.be(at + 3, appendRow, queued.op, "append-media", "dispatch",
+    { ...visual, attempt: 0, predecessor: point(queued) }) : undefined;
+  if (failed) t.be(at + 3, appendRow, queued.op, "append-media", "discard",
+    { ...visual, attempt: 0, predecessor: point(failed), outcome: "failed", reason: "quota-retry" });
+  const dispatch = t.be(at + 4, appendRow, queued.op, "append-media", "dispatch", { ...visual, predecessor: point(queued) });
+  const ack = t.be(at + 5, appendRow, queued.op, "append-media", "ack",
+    { ...visual, ...(progressive ? {} : { predecessor: point(dispatch) }), outcome: "success" });
+  const { player, selection, item, chunk, track, trackType, buffer, attempt } = visual;
+  const range = t.b(at + 5, "delivery-range", { scope: t.scope, op: ack.op, player, selection, item, chunk,
+    track, trackType, buffer, attempt, snapshot: `native-append-snapshot${suffix}`, phase: "ack", ranges: [[2, 4]] });
+  return { media, visual, parse, result, created, memberships, queued, dispatch, ack, range };
+}
+
+function muxedTape({ nativeMain = false } = {}) {
+  const t = tape();
+  const media = { ...currentMedia, selection: "current-muxed-selection", stream: nativeMain ? "main" : "muxed", track: undefined };
+  const inventory = t.be(2, "AudioList", "inventory", "inventory", "observe",
+    { player: media.player, selection: media.selection, audioState: "muxed", trackCount: 1 });
+  const transfer = envelope(t, 5, 9, "muxed-attempt", "muxed-av", { media, row: "B7.v", proxyRow: "P12.v" });
+  const append = declaredAppend(t, transfer, { physicalType: "audiovideo", muxedMembership: nativeMain, logicalTracks: [
+    ["video", "logical-picture"], ["audio", "logical-sound"]
+  ] });
+  const cut = t.locate(18, "muxed-buffer", "buffer-observed", append.ack,
+    { item: append.media.item, player: media.player, selection: media.selection });
+  t.close();
+  return { ...t, ...append, transfer, inventory, cut };
+}
+
+test("RC6 one actual muxed transfer and buffer prove two independently declared logical tracks", () => {
+  const t = muxedTape();
+  assertTape(t.records);
+  const result = replay(t.records, t.cut.cut);
+  const av = item(result, t.media.item);
+  const logical = av.buffers.filter(value => value.required === true);
+  assert.equal(result.coverage, true);
+  assert.deepEqual(logical.map(value => [value.trackType, value.track, value.buffer, value.state, value.ranges]).sort(), [
+    ["audio", "logical-sound", t.visual.buffer, "completed", [[2, 4]]],
+    ["video", "logical-picture", t.visual.buffer, "completed", [[2, 4]]]
+  ]);
+  assert.ok(logical.every(buffer => !("acceptedBytes" in buffer)));
+  assert.equal(av.transfer.attempts.length, 1);
+  assert.deepEqual([av.transfer.attempts[0]?.wire, av.transfer.acceptedBytes], [t.transfer.bw.wire, 17]);
+  assert.equal(result.items.filter(value => value.transfer.currentAttempt !== null).length, 1,
+    "a muxed audio membership does not manufacture a second request");
+  const sound = t.memberships.find(row => row.trackType === "audio");
+  assert.ok(sound);
+  for (const [name, records] of [
+    ["no sound membership", t.records.map(row => row === sound ? withNeutralObservation(row) : row)],
+    ["no owner memberships", t.records.map(row => t.memberships.includes(row) ? withNeutralObservation(row) : row)],
+    ["old sound selection", replace(t, sound, { selection: "previous-sound-group" })],
+    ["different physical sound buffer", replace(t, sound, { buffer: "retired-audio-buffer" })]
+  ]) {
+    assertTape(records);
+    const result = replay(records, t.cut.cut);
+    const av = item(result, t.media.item);
+    assert.equal(av.transfer.acceptedBytes, 17, name);
+    assert.equal(result.coverage, false, name);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" &&
+      (gap.item === av.item || ["B9", "AudioList"].includes(gap.row))), name);
+    assert.ok(!av.buffers.some(buffer => buffer.trackType === "audio" && buffer.state === "completed"), name);
+    if (name !== "no owner memberships") {
+      assert.ok(av.buffers.some(buffer => buffer.trackType === "video" && buffer.state === "completed"), name);
+    }
+  }
+});
+
+function retainedTape({ target = 2, sample = [[2, 4]], retire = false, remove = false } = {}) {
+  const t = tape();
+  const media = { ...currentMedia, stream: "main", track: "picture-track" };
+  t.be(2, "AudioList", "authoritative-absence", "inventory", "observe",
+    { player: media.player, selection: media.selection, audioState: "absent", trackCount: 0 });
+  const transfer = envelope(t, 5, 9, "prior-picture", "retained-picture", { media, row: "B7.v", proxyRow: "P12.v" });
+  const earlier = declaredAppend(t, transfer, { logicalTracks: [["video", media.track]] });
+  const next = { ...t.scope, generation: 1, seekId: "seek-new" };
+  t.be(19, "AudioList", "current-authoritative-absence", "inventory", "observe",
+    { scope: next, player: media.player, selection: media.selection, audioState: "absent", trackCount: 0 });
+  if (retire) t.be(19, "B9", "detach-old-buffer", "buffer-retired", "end",
+    { scope: next, ...earlier.visual, outcome: "success" });
+  const { player, selection, item, track, trackType, buffer } = earlier.visual;
+  const membership = { scope: next, player, selection, item, track, trackType, buffer };
+  const retained = t.be(20, "B9", "still-selected-buffer", "buffer-attached", "end",
+    { ...membership, outcome: "success", reason: "retained-page", predecessor: point(earlier.memberships[0]) });
+  const range = t.b(20, "delivery-range", { ...membership, op: retained.op, snapshot: "current-seek-sample",
+    phase: "retained", ranges: sample, targetPosition: target });
+  if (remove) t.b(20.5, "delivery-range", { ...membership, op: "actual-removal",
+    snapshot: "after-covered-seconds-removal", phase: "removed", ranges: [] });
+  const cut = t.locate(21, "seek-retains-picture", "buffer-observed", retained, { scope: next, item, player, selection });
+  t.close();
+  return { ...t, earlier, retained, range, next, cut };
+}
+
+test("RC3 a seek can use a current exact retained range without new fetch, parse or append", () => {
+  const t = retainedTape();
+  assertTape(t.records);
+  const result = replay(t.records, t.cut.cut, t.next);
+  const current = result.items.find(value => value.scope.generation === t.next.generation && value.item === t.range.item);
+  assert.ok(current);
+  assert.equal(result.coverage, true);
+  assert.equal(current.transfer.currentAttempt, null);
+  assert.equal(current.transfer.acceptedBytes, null);
+  assert.equal(current.page.state, "completed");
+  const range = current.buffers.find(value => value.required === true);
+  assert.deepEqual([range?.state, range?.buffer, range?.track, range?.snapshot, range?.ranges], [
+    "completed", t.range.buffer, t.range.track, t.range.snapshot, [[2, 4]]
+  ]);
+  for (const row of [t.earlier.memberships[0], t.retained, t.range]) {
+    assert.ok(range.evidence.some(value => value.owner === row.incarnation && value.sequence === row.sequence));
+  }
+  assert.ok(!["B7.v", "B8.v", "B12.v"].some(row =>
+    result.rows[row].operations.some(operation => operation.scope.generation === t.next.generation)),
+  "the old completed network and processing work does not become a new seek operation");
+});
+
+test("RC3 retained coverage rejects stale, evicted, empty and out-of-range current samples", () => {
+  const t = retainedTape();
+  const detached = retainedTape({ retire: true });
+  const evicted = retainedTape({ remove: true });
+  const empty = retainedTape({ sample: [] });
+  const outside = retainedTape({ target: 1.99 });
+  const endpoint = retainedTape({ target: 4 });
+  for (const [name, records] of [
+    ["no current membership", t.records.map(row => row === t.retained ? withNeutralObservation(row) : row)],
+    ["no current sample", t.records.map(row => row === t.range ? withNeutralObservation(row) : row)],
+    ["no current target", replace(t, t.range, { targetPosition: undefined, reason: "unobserved" })],
+    ["wrong current logical track", replace(t, t.range, { track: "stale-track" })],
+    ["wrong physical buffer", replace(t, t.range, { buffer: "abandoned-buffer" })],
+    ["prior generation snapshot", replace(t, t.range, { scope: t.scope })],
+    ["old ack relabelled against the retained operation", replace(t, t.range, { phase: "ack", targetPosition: undefined })],
+    ["detachment", detached.records],
+    ["sample covering target was superseded by an actual removal", evicted.records],
+    ["observed empty", empty.records],
+    ["outside first endpoint", outside.records],
+    ["at excluded end", endpoint.records]
+  ]) {
+    assertTape(records);
+    const result = replay(records, t.cut.cut, t.next);
+    const current = result.items.find(value => value.scope.generation === t.next.generation && value.item === t.range.item);
+    assert.equal(result.coverage, false, name);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" &&
+      (gap.item === t.range.item || gap.op === t.range.op || gap.reason === "missing-cut-witness")), name);
+    assert.ok(!current?.buffers.some(value => value.state === "completed"), name);
+    if (name === "observed empty") {
+      assert.ok(current?.buffers.some(value => Array.isArray(value.ranges) && value.ranges.length === 0), name);
+    }
+  }
+});
+
+function progressiveTape({ retry = false, quota = false } = {}) {
+  const t = tape();
+  const media = { ...currentMedia, stream: "main", track: "picture-track" };
+  const itemName = "progressive-picture";
+  const inventory = t.be(2, "AudioList", "picture-sound-inventory", "inventory", "observe",
+    { player: media.player, selection: media.selection, trackCount: 0, audioState: "absent" });
+  if (retry) {
+    const cancelled = { ...bPath, request: "cancelled-r", wire: "cancelled-wire", direction: "up", traffic: "media",
+      ...media, item: itemName, attempt: 0 };
+    t.be(3, "Drain", "old-media", "request-dispatch", "dispatch", cancelled);
+    t.be(3, "B7.v", "old-load", "fragment", "begin", { ...cancelled, direction: "down" });
+    t.be(4, "HlsCancel", "old-load", "loader-cancel", "discard",
+      { ...cancelled, direction: "down", outcome: "cancelled", reason: "replaced" });
+  }
+  const attempt = retry ? 1 : 0;
+  const transfer = envelope(t, 5, 9, "current-load", itemName, { media, row: "B7.v", proxyRow: "P12.v",
+    request: "current-r", wire: "current-wire", attempt });
+  const append = declaredAppend(t, transfer, { logicalTracks: [["video", media.track]], progressive: true, quota });
+  const cut = t.locate(18, "progressive-buffer", "buffer-observed", append.ack,
+    { item: itemName, player: media.player, selection: media.selection });
+  t.close();
+  return { ...t, ...append, transfer, inventory, cut };
+}
+
+test("RC17 queue-before-buffer and same-operation sparse results prove the actual execution", () => {
+  for (const [retry, quota] of [[false, false], [true, false], [true, true]]) {
+    const t = progressiveTape({ retry, quota });
+    assertTape(t.records);
+    assert.equal(t.queued.buffer, undefined);
+    assert.equal(t.queued.attempt, undefined);
+    assert.ok(t.queued.sequence < t.created.sequence);
+    assert.equal(t.result.wire, undefined);
+    assert.equal(t.result.predecessor, undefined);
+    assert.equal(t.ack.wire, undefined);
+    assert.equal(t.ack.predecessor, undefined);
+    const result = replay(t.records, t.cut.cut);
+    const current = item(result, t.media.item);
+    assert.equal(result.coverage, true);
+    assert.equal(current.transfer.currentAttempt?.op, t.transfer.dispatch.op);
+    assert.equal(current.page.state, "completed");
+    assert.deepEqual(current.buffers.filter(value => value.required === true).map(value =>
+      [value.buffer, value.track, value.state]), [[t.visual.buffer, t.visual.track, "completed"]]);
+    const attempts = result.rows["B12.v"].operations.filter(value => value.op === t.ack.op);
+    assert.ok(!attempts.some(value => value.attempt === undefined), "the first queue is not a phantom execution");
+    const actual = attempts.find(value => value.attempt === t.ack.attempt);
+    assert.equal(actual?.state, "completed");
+    assert.ok(attempts.some(value => value.evidence.some(entry => entry.sequence === t.queued.sequence)),
+      "the same operation keeps its actual pre-creation queue observation");
+    if (quota) assert.equal(attempts.find(value => value.attempt === 0)?.outcome, "failed");
+  }
+});
+
+test("RC17 sparse completion does not inherit proof from another operation or attempt", () => {
+  const t = progressiveTape({ retry: true, quota: true });
+  for (const [name, old, patch] of [
+    ["different parse operation", t.result, { op: "old-parse" }],
+    ["earlier dispatch with a different operation", t.parse, { op: "old-parse-dispatch" }],
+    ["different parse attempt", t.result, { attempt: 0 }],
+    ["different chunk", t.result, { chunk: "old-parse-chunk" }],
+    ["earlier parse missing the current request relation", t.parse, { request: undefined, wire: undefined, predecessor: undefined }],
+    ["different append operation", t.ack, { op: "old-append" }],
+    ["stale quota attempt completion", t.ack, { attempt: 0 }],
+    ["old selection's callback", t.ack, { selection: "old-group-slot-zero" }]
+  ]) {
+    const records = replace(t, old, patch);
+    assertTape(records);
+    const result = replay(records, t.cut.cut);
+    const current = item(result, t.media.item);
+    assert.equal(current.transfer.acceptedBytes, 17, name);
+    assert.equal(result.coverage, false, name);
+    assert.notEqual(current.page.state, "completed", name);
+    assert.ok(!current.buffers.some(value => value.buffer === undefined && value.required === true), name);
+  }
+});
+
+test("RC6 empty pending audio inventory cannot be substituted for known audio absence", () => {
+  const t = progressiveTape();
+  const valid = replay(t.records, t.cut.cut);
+  const picture = item(valid, t.media.item);
+  assert.equal(valid.coverage, true);
+  assert.ok(!picture.buffers.some(value => value.trackType === "audio" && value.required !== false));
+  const pending = replace(t, t.inventory, { audioState: "unknown", trackCount: undefined, reason: "audio-unknown" });
+  const missing = t.records.map(row => row === t.inventory ? withNeutralObservation(row) : row);
+  for (const rows of [pending, missing]) {
+    assertTape(rows);
+    const result = replay(rows, t.cut.cut);
+    assert.equal(result.coverage, false);
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" &&
+      (gap.reason === "audio-unknown" || gap.row === "AudioList" || gap.item === t.media.item)));
+    assert.equal(item(result, t.media.item).transfer.acceptedBytes, 17,
+      "unknown audio leaves proof open, but does not undo proven physical delivery");
+  }
+});
+
+test("RC2 current MAIN clock identity is distinct from the waiting audio selection", () => {
+  for (const part of [undefined, 0]) {
+    const t = tape();
+    const audio = envelope(t, 2, 4, "actual-audio", "waiting-audio",
+      { media: { ...currentMedia, selection: "audio-group-b-slot-zero", part } });
+    t.be(5, "AudioList", "separate-audio", "inventory", "observe", {
+      player: audio.info.player, selection: audio.info.selection, audioState: "separate", trackCount: 1
+    });
+    const main = { ...audio.info, selection: "current-main-level", stream: "main", track: "main-picture",
+      item: "actual-main-fragment", chunk: part === undefined ? "whole-main-fragment" : "main-part-zero" };
+    t.be(5, "Quality", "applied-main-selection", "picture-quality", "end",
+      { player: main.player, selection: main.selection, change: "current-quality-intent", outcome: "success" });
+    const wait = t.be(6, "AudioClock", "waiting-clock", "missing-picture-clock", "block",
+      { ...audio.info, reason: "clock-pending" });
+    const available = mainClock(t, 7, "available-main-clock", main);
+    const waiting = t.locate(8, "available-not-taken", "page-blocked", wait, { item: audio.info.item });
+    const take = t.be(9, "AudioClock", wait.op, "clock-consumed", "release",
+      { ...audio.info, predecessor: point(available) });
+    t.be(9, "AudioClock", take.op, "clock-consumed", "end",
+      { ...audio.info, predecessor: point(take), outcome: "success" });
+    const parse = t.be(10, "B8.a", "audio-after-exact-clock", "parse-dispatch", "dispatch",
+      { ...audio.info, chunk: "audio-chunk", predecessor: point(take) });
+    const done = t.be(11, "B8.a", parse.op, "parse-result", "end",
+      { ...audio.info, chunk: parse.chunk, outcome: "success" });
+    const consumed = t.locate(12, "taken-clock", "parsed", done, { item: audio.info.item });
+    t.close();
+    assertTape(t.records);
+    const early = item(replay(t.records, waiting.cut), audio.info.item);
+    assert.equal(early.page.state, "blocked");
+    assert.equal(early.page.reason, "clock-pending");
+    const valid = item(replay(t.records, consumed.cut), audio.info.item);
+    assert.notEqual(valid.page.reason, "clock-pending");
+    assert.ok(valid.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === available.sequence));
+    for (const patch of [{ selection: "old-main-level" }, { player: "obsolete-hls-owner" },
+      { part: part === undefined ? 0 : 1 }, { scope: { ...t.scope, generation: 1 } }]) {
+      const records = replace(t, available, patch);
+      assertTape(records);
+      const invalid = item(replay(records, consumed.cut), audio.info.item);
+      assert.equal(invalid.page.state, "blocked");
+      assert.equal(invalid.page.reason, "clock-pending");
+      assert.ok(!invalid.page.predecessors.some(value => value.sequence === available.sequence));
+    }
+  }
+});
+
+test("RC17 actual demand release and disposition cannot be inferred from a loader or generic report", () => {
+  const t = tape();
+  const coords = { ...currentMedia, item: "current-demanded-audio", request: "current-demand-r", attempt: 1 };
+  t.be(2, "B7.a", "current-loader", "fragment", "begin", coords);
+  const unrelated = t.be(3, "Demand", "generic-report-demand", "demand-snapshot", "observe", { reason: "unobserved" });
+  const before = t.be(4, "B4.alloc", "position-before-release", "position", "end", { value: 0, outcome: "success" });
+  const early = t.locate(4, "before-demand-release", "allocation-ready", before);
+  const release = t.be(5, "Demand", "current-ledger-request", "demand-release", "release", coords);
+  const afterRelease = t.be(6, "B4.alloc", "position-after-release", "position", "end", { value: 0, outcome: "success" });
+  const active = t.locate(6, "after-demand-release", "allocation-ready", afterRelease);
+  const disposition = t.be(7, "Demand", release.op, "demand-release", "end",
+    { ...coords, outcome: "success", predecessor: point(release) });
+  const closed = t.locate(8, "ledger-terminal", "terminal", disposition, { item: coords.item });
+  t.close();
+  assertTape(t.records);
+  const earlyDemand = item(replay(t.records, early.cut), coords.item).demand;
+  assert.ok(!["active", "completed"].includes(earlyDemand.state));
+  assert.ok(!earlyDemand.evidence.some(value => value.sequence === unrelated.sequence));
+  const precise = item(replay(t.records, active.cut), coords.item).demand;
+  assert.equal(precise.state, "active");
+  assert.ok(precise.evidence.some(value => value.sequence === release.sequence));
+  const current = item(replay(t.records, closed.cut), coords.item).demand;
+  assert.equal(current.state, "completed");
+  assert.ok(current.evidence.some(value => value.sequence === disposition.sequence));
+  for (const patch of [{ attempt: 0 }, { request: "other-demand-r" }]) {
+    const records = replace(t, disposition, patch);
+    assertTape(records);
+    const retry = item(replay(records, closed.cut), coords.item).demand;
+    assert.notEqual(retry.state, "completed");
+    assert.ok(!retry.evidence.some(value => value.sequence === disposition.sequence));
+  }
+});
+
+test("RC2 an old audio group's slot zero cannot satisfy the current selection on the same buffer", () => {
+  const t = tape();
+  const media = { ...currentMedia, selection: "real-group-b", track: "audio-slot-zero" };
+  t.be(2, "AudioChange", "applied-old-a", "soundtrack", "end", {
+    player: media.player, selection: "real-group-a", track: media.track, stream: "alt-audio",
+    change: "apply-a", outcome: "success"
+  });
+  t.be(3, "AudioChange", "applied-current-b", "soundtrack", "end", {
+    player: media.player, selection: media.selection, track: media.track, stream: "alt-audio",
+    change: "apply-b", outcome: "success"
+  });
+  t.be(4, "AudioList", "actual-audio-group", "inventory", "observe",
+    { player: media.player, selection: media.selection, audioState: "separate", trackCount: 1 });
+  const wire = envelope(t, 5, 9, "current-audio-group", "audio-group-b-body", { media });
+  const append = declaredAppend(t, wire, { physicalType: "audio", logicalTracks: [["audio", media.track]] });
+  const cut = t.locate(18, "same-slot-current-group", "buffer-observed", append.ack,
+    { item: wire.info.item, player: media.player, selection: media.selection });
+  t.close();
+  assertTape(t.records);
+  const valid = item(replay(t.records, cut.cut), wire.info.item);
+  assert.ok(valid.buffers.some(value => value.buffer === append.visual.buffer && value.track === media.track &&
+    value.selection === media.selection && value.state === "completed"));
+  const late = replace(t, append.ack, { selection: "real-group-a" });
+  assertTape(late);
+  const result = replay(late, cut.cut);
+  const current = item(result, wire.info.item);
+  assert.equal(current.transfer.acceptedBytes, 17);
+  assert.equal(result.coverage, false);
+  assert.notEqual(current.page.state, "completed");
+  assert.ok(!current.buffers.some(value => value.selection === media.selection && value.state === "completed"));
+});
+
+function pairedReport({ scoped = true, consumer = common.consumer, adoption = {}, demand = {} } = {}) {
+  const t = tape();
+  const reportWire = { wire: "report-wire", direction: "up", traffic: "report" };
+  const proxy = { ...pPath, ...reportWire, consumer, scope: scoped ? { ...t.scope, consumer } : undefined };
+  const capture = t.be(2, "C2", "browser-report", "report-capture", "begin");
+  const published = t.be(3, "C2", capture.op, "report-published", "end", { outcome: "success", reportMode: "full" });
+  t.be(4, "C2", capture.op, "replica-wire", "end", {
+    ...bPath, ...reportWire, sizeBytes: 71, reportMode: "full", predecessor: point(published)
+  });
+  t.p(8000, "stream", { phase: "begin" });
+  const receipt = t.pe(8001, "C2", "proxy-report", "replica-wire", "receive", { ...proxy, sizeBytes: 71 });
+  const disposition = t.pe(8002, "C2", receipt.op, "report-adopted", "end", {
+    ...proxy, predecessor: point(receipt), outcome: "success", ...adoption
+  });
+  t.pe(8003, "Demand", receipt.op, "demand-snapshot", "end", {
+    ...proxy, predecessor: point(disposition), outcome: "success", ...demand
+  });
+  const body = envelope(t, 5, 9, "later-native-body", "media-prefix-anchor", { independent: true });
+  const cut = t.locate(10, "current-report", "body-accepted", body.admission);
+  t.close();
+  assertTape(t.records);
+  const result = replay(t.records, cut.cut);
+  assert.equal(result.physical.prefixes.find(prefix => prefix.owner === t.pOwner)?.through, body.done.sequence);
+  const report = result.rows.C2.reports[0];
+  assert.equal(report?.disposition, "sent");
+  return [report.adoption.state, report.demand.state];
+}
+
+for (const [coordinate, options, expected] of [
+  ["adoption operation", { adoption: { op: "other-report-operation" } }, ["unknown", "unknown"]],
+  ["adoption wire", { adoption: { wire: "other-report-wire" } }, ["unknown", "unknown"]],
+  ["adoption lane", { adoption: { lane: "other-report-lane" } }, ["unknown", "unknown"]],
+  ["adoption association", { adoption: { association: "other-association" } }, ["unknown", "unknown"]],
+  ["Demand lane", { demand: { lane: "other-demand-lane" } }, ["completed", "unknown"]]
+]) {
+  test(`R5.6 exact report pairing rejects the wrong ${coordinate} even with a matching scope`, () => {
+    for (const scoped of [false, true]) {
+      assert.deepEqual(pairedReport({ scoped }), ["completed", "completed"], `exact relation, scoped=${scoped}`);
+      assert.deepEqual(pairedReport({ scoped, ...options }), expected, `wrong ${coordinate}, scoped=${scoped}`);
+    }
+  });
+}
+
+test("R5.6 the same report wire does not prove adoption by a different authenticated consumer", () => {
+  for (const scoped of [false, true]) {
+    assert.deepEqual(pairedReport({ scoped }), ["completed", "completed"]);
+    assert.deepEqual(pairedReport({ scoped, consumer: "independently-authenticated-other-viewer" }), ["unknown", "unknown"]);
+  }
+});
+
+test("R5.4 a completed picture cut still requires the explicitly released separate audio item", () => {
+  const t = tape();
+  const picture = { ...currentMedia, stream: "main", track: "picture-track" };
+  const soundSelection = "required-audio-group";
+  t.be(2, "AudioList", "actual-inventory", "inventory", "end",
+    { player: picture.player, selection: soundSelection, audioState: "separate", trackCount: 1, outcome: "success" });
+  const transfer = envelope(t, 5, 9, "picture-wire", "finished-picture", { media: picture, row: "B7.v", proxyRow: "P12.v" });
+  const append = declaredAppend(t, transfer, { logicalTracks: [["video", picture.track]] });
+  const audio = { ...currentMedia, selection: soundSelection, item: "required-sound",
+    buffer: "current-separate-audio", trackType: "audio", request: "still-pending-audio-request", attempt: 0 };
+  const release = t.be(17.5, "Demand", "required-sound-ledger", "demand-release", "release", audio);
+  const cut = t.locate(18, "picture-buffer-cut", "buffer-observed", append.ack,
+    { item: transfer.info.item, player: picture.player, selection: picture.selection });
+  t.close();
+  assertTape(t.records);
+  const result = replay(t.records, cut.cut);
+  assert.equal(item(result, transfer.info.item).page.state, "completed");
+  assert.equal(item(result, audio.item).demand.state, "active");
+  assert.ok(result.gaps.some(gap => gap.reason === "missing-row-evidence" && gap.kind === "gap" &&
+    gap.item === audio.item && gap.evidence.some(value => value.sequence === release.sequence)),
+    "the separate selected audio must have its own named gap");
+  assert.equal(result.coverage, false);
+});
+
+test("R5.2 replacing a same-slot audio selection removes the observed old group from current items", () => {
+  const t = tape();
+  const old = { ...currentMedia, selection: "applied-a", track: "same-slot" };
+  const current = { ...old, selection: "applied-b" };
+  t.be(2, "AudioChange", "choose-old-group", "soundtrack", "end",
+    { player: old.player, selection: old.selection, track: old.track, stream: "alt-audio", change: "choose-a", outcome: "success" });
+  const previous = envelope(t, 3, 5, "old-delivered", "observed-old-audio",
+    { media: old, request: "old-request", wire: "old-wire" });
+  const oldCut = t.locate(5.5, "old-group-before-switch", "body-accepted", previous.admission);
+  t.be(6, "AudioChange", "choose-new-group", "soundtrack", "end", {
+    player: current.player, selection: current.selection, track: current.track, stream: "alt-audio", change: "choose-b", outcome: "success"
+  });
+  const delivery = envelope(t, 8, 10, "new-delivered", "observed-current-audio",
+    { media: current, request: "new-request", wire: "new-wire", remoteAt: 90010 });
+  const newCut = t.locate(11, "new-group-after-switch", "body-accepted", delivery.admission);
+  t.close();
+  assertTape(t.records);
+  assert.equal(item(replay(t.records, oldCut.cut), previous.info.item).transfer.acceptedBytes, 17);
+  const result = replay(t.records, newCut.cut);
+  assert.equal(item(result, delivery.info.item).transfer.acceptedBytes, 17);
+  assert.ok(!result.items.some(value => value.item === previous.info.item), "old group is not a current item");
+});
+
+test("R5.3 one MAIN transfer and physical append prove both separately emitted muxed logical memberships", () => {
+  const t = muxedTape({ nativeMain: true });
+  assertTape(t.records);
+  const project = records => item(replay(records, t.cut.cut), t.media.item);
+  const av = project(t.records);
+  assert.equal(t.dispatch.stream, "main", "the physical append must keep the stream the owner observed");
+  assert.deepEqual([av.transfer.attempts.length, av.transfer.acceptedBytes], [1, 17]);
+  assert.deepEqual(av.buffers.filter(buffer => buffer.required).map(buffer =>
+    [buffer.trackType, buffer.track, buffer.buffer, buffer.state, buffer.ranges]).sort(), [
+    ["audio", "logical-sound", t.visual.buffer, "completed", [[2, 4]]],
+    ["video", "logical-picture", t.visual.buffer, "completed", [[2, 4]]]
+  ]);
+  const sound = t.memberships.find(row => row.trackType === "audio");
+  const missing = replace(t, sound, withNeutralObservation(sound));
+  assertTape(missing);
+  const result = replay(missing, t.cut.cut);
+  const partial = item(result, t.media.item);
+  assert.equal(result.coverage, false);
+  assert.equal(partial.transfer.acceptedBytes, 17);
+  assert.ok(partial.buffers.some(buffer => buffer.trackType === "video" && buffer.state === "completed"));
+  assert.ok(!partial.buffers.some(buffer => buffer.trackType === "audio" && buffer.state === "completed"));
+});
+
+test("R5.4 request-owned ledger rows do not need the HLS item's owner coordinates", () => {
+  const t = tape();
+  const info = { ...currentMedia, item: "retried-audio" };
+  const stale = { request: "previous-request", attempt: 0 };
+  const live = { request: "current-request", attempt: 1 };
+  t.be(2, "B7.a", "previous-loader", "fragment", "begin", { ...info, ...stale });
+  t.be(3, "HlsCancel", "previous-loader", "loader-cancel", "discard",
+    { ...info, ...stale, outcome: "cancelled", reason: "replaced" });
+  const cancelled = t.be(4, "Demand", "previous-ledger", "demand-release", "release", stale);
+  t.be(5, "Demand", cancelled.op, "demand-release", "discard", { ...stale, outcome: "cancelled", reason: "aborted" });
+  t.be(6, "B7.a", "current-loader", "fragment", "begin", { ...info, ...live, wire: "current-native-wire" });
+  const pending = t.be(7, "B4.alloc", "before-ledger", "position", "end", { value: 0, outcome: "success" });
+  const early = t.locate(7, "before-current-release", "allocation-ready", pending);
+  const release = t.be(8, "Demand", "current-ledger", "demand-release", "release", live);
+  const activePosition = t.be(9, "B4.alloc", "after-ledger", "position", "end", { value: 0, outcome: "success" });
+  const active = t.locate(9, "after-current-release", "allocation-ready", activePosition);
+  const terminal = t.be(10, "Demand", release.op, "demand-release", "end", { ...live, outcome: "success" });
+  const closedPosition = t.be(11, "B4.alloc", "after-current-disposition", "position", "end", { value: 0, outcome: "success" });
+  const closed = t.locate(11, "after-current-disposition", "allocation-ready", closedPosition);
+  t.close();
+  assertTape(t.records);
+  const demandAt = (cut, rows = t.records) => item(replay(rows, cut.cut), info.item).demand;
+  assert.ok(!["active", "completed"].includes(demandAt(early).state));
+  const demand = demandAt(active);
+  assert.equal(demand.state, "active");
+  assert.ok(demand.evidence.some(value => value.sequence === release.sequence));
+  assert.ok(!demand.evidence.some(value => value.sequence === cancelled.sequence || value.sequence === terminal.sequence));
+  const complete = demandAt(closed);
+  assert.equal(complete.state, "completed");
+  assert.ok(complete.evidence.some(value => value.sequence === terminal.sequence));
+  const wrongAttempt = replace(t, terminal, { attempt: stale.attempt });
+  assertTape(wrongAttempt);
+  assert.notEqual(demandAt(closed, wrongAttempt).state, "completed");
+});
+
+test("R5.5 an allocation cut can locate the adopted position terminal at media zero", () => {
+  const t = tape();
+  const begun = t.be(2, "B4.alloc", "adopt-position", "position", "begin");
+  const premature = t.locate(2, "before-position-adoption", "allocation-ready", begun);
+  const observed = t.be(3, "B4.alloc", begun.op, "position", "end", { value: 0, outcome: "success" });
+  const ready = t.locate(4, "position-adopted", "allocation-ready", observed);
+  t.close();
+  assertTape(t.records);
+  const result = replay(t.records, ready.cut);
+  assert.ok(!result.gaps.some(gap => gap.reason === "missing-cut-witness"), "the position terminal is the exact witness");
+  assertGap(replay(t.records, premature.cut), "missing-cut-witness");
+  const wrongOperation = replace(t, observed, { op: "unrelated-position-op" });
+  assertTape(wrongOperation);
+  assertGap(replay(wrongOperation, ready.cut), "missing-cut-witness");
+});
+
+for (const retained of [false, true]) {
+  test(`R5.1 ${retained ? "retained" : "new"} MAIN clock proves the dependency with independent audio coordinates`, () => {
+    const t = tape();
+    const main = envelope(t, 2, 4, "native-main", "current-main-item", {
+      media: { ...currentMedia, stream: "main", selection: "main-quality", track: "main-video", sn: 3, part: 2, cc: 4 },
+      request: "main-request", wire: "main-wire", row: "B7.v", proxyRow: "P12.v"
+    });
+    const receiveAudio = (begin, end) => envelope(t, begin, end, "native-sound", "current-audio-item", {
+      media: { ...currentMedia, selection: "audio-group", sn: 8, part: 0, cc: 4 },
+      request: "audio-request", wire: "audio-wire", remoteAt: 90010
+    });
+    const picture = { ...main.info, chunk: "main-chunk" };
+    const cached = retained ? undefined : receiveAudio(5, 7);
+    const wait = cached ? t.be(8, "AudioClock", "audio-clock-use", "missing-picture-clock", "block", {
+      ...cached.info, reason: "clock-pending"
+    }) : undefined;
+    const startingAt = retained ? 5 : 9;
+    const dispatch = t.be(startingAt, "B8.v", "main-native-parse", "parse-dispatch", "dispatch",
+      { ...picture, predecessor: point(main.accepted), request: main.bw.request, wire: main.bw.wire });
+    const parsed = t.be(startingAt + 1, "B8.v", dispatch.op, "parse-result", "end", { ...picture, outcome: "success" });
+    const available = t.be(startingAt + 2, "AudioClock", "main-clock-available", "clock-available", "ready",
+      { ...picture, predecessor: point(parsed) });
+    const audio = cached ?? receiveAudio(8, 11);
+    const sound = { ...audio.info, chunk: "audio-chunk" };
+    const beforeTake = wait ? t.locate(12, "awaiting-audio-consume", "page-blocked", wait, { item: sound.item }) : undefined;
+    const ready = retained ? t.be(13, "AudioClock", available.op, "clock-retained", "ready",
+      { ...picture, predecessor: point(available) }) : available;
+    const consume = t.be(14, "AudioClock", "audio-clock-use", "clock-consumed", "release", { ...sound, predecessor: point(ready) });
+    t.be(15, "AudioClock", consume.op, "clock-consumed", "end", { ...sound, outcome: "success", predecessor: point(consume) });
+    const audioParse = t.be(16, "B8.a", "actual-audio-parse", "parse-dispatch", "dispatch",
+      { ...sound, request: audio.bw.request, wire: audio.bw.wire, predecessor: point(consume) });
+    const result = t.be(17, "B8.a", audioParse.op, "parse-result", "end", { ...sound, outcome: "success" });
+    const cut = t.locate(18, "actual-audio-parsed", "parsed", result, { item: sound.item });
+    t.close();
+    assertTape(t.records);
+    if (beforeTake) {
+      const waiting = item(replay(t.records, beforeTake.cut), sound.item);
+      assert.deepEqual([waiting.page.state, waiting.page.reason], ["blocked", "clock-pending"]);
+    }
+    const used = item(replay(t.records, cut.cut), sound.item);
+    assert.notEqual(used.page.reason, "clock-pending");
+    assert.ok(used.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === ready.sequence));
+    const wrong = replace(t, ready, { item: "other-main-item", selection: "other-main-owner" });
+    assertTape(wrong);
+    const unproved = item(replay(wrong, cut.cut), sound.item);
+    if (wait) assert.equal(unproved.page.reason, "clock-pending");
+    assert.ok(!unproved.page.predecessors.some(value => value.sequence === ready.sequence));
+  });
+}
+
+test("R5.9 timed HTTP EOF closes the one real envelope without leaving an open begin", () => {
+  const t = tape();
+  const startedAt = 90003.25;
+  const endedAt = startedAt + 10;
+  const httpOp = "actual-http-invocation";
+  const first = envelope(t, 5, 9, "early-native", "earlier-prefix", {
+    localHttp(tape, wire) {
+      tape.pe(startedAt, "HTTP", httpOp, "in-process", "begin", { ...wire, startedAt });
+    }
+  });
+  const opened = t.locate(10, "http-still-open", "body-accepted", first.admission);
+  t.pe(endedAt, "HTTP", "actual-local-eof", "local-eof", "end", {
+    ...first.pw, startedAt, endedAt, outcome: "success"
+  });
+  t.pe(endedAt, "HTTP", httpOp, "in-process", "end", { ...first.pw, outcome: "success" });
+  const later = envelope(t, 11, 15, "late-native", "later-prefix", {
+    request: "later-request", wire: "later-wire", remoteAt: 90020
+  });
+  const closed = t.locate(16, "http-really-closed", "body-accepted", later.admission);
+  t.close();
+  assertTape(t.records);
+  const spans = result => result.intervals.spans.filter(interval =>
+    interval.owner === t.pOwner && interval.group === "request-envelope" && interval.row === "HTTP");
+  const totals = result => result.intervals.totals.find(total =>
+    total.owner === t.pOwner && total.group === "request-envelope");
+  const open = replay(t.records, opened.cut);
+  assert.deepEqual(spans(open).map(span => [span.startAt, span.endAt, span.durationMs]), [[startedAt, null, null]]);
+  assert.equal(totals(open)?.complete, false);
+  const done = replay(t.records, closed.cut);
+  assert.deepEqual(spans(done).map(span => [span.startAt, span.endAt, span.durationMs]), [[startedAt, endedAt, 10]]);
+  assert.deepEqual([totals(done)?.sumMs, totals(done)?.unionMs, totals(done)?.complete], [10, 10, true]);
+});
+
+test("R5.1 same-coordinate MAIN readiness without its parse predecessor cannot release cached audio", () => {
+  const t = audioTape();
+  assertTape(t.records);
+  const cut = "parse-done-append-queued";
+  const valid = item(replay(t.records, cut), t.audio.info.item);
+  assert.notEqual(valid.page.reason, "clock-pending");
+  assert.ok(valid.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === t.available.sequence));
+  const legacy = audioTape({ legacyClock: true });
+  assertTape(legacy.records);
+  const invalid = item(replay(legacy.records, cut), legacy.audio.info.item);
+  assert.deepEqual([invalid.page.state, invalid.page.reason], ["blocked", "clock-pending"]);
+  assert.ok(!invalid.page.predecessors.some(value => value.owner === t.bOwner && value.sequence === legacy.available.sequence));
+  assert.equal(invalid.transfer.acceptedBytes, 17, "missing MAIN proof does not undo physical audio delivery");
+});
+
+test("R5.5 a standalone position observation cannot certify allocation readiness", () => {
+  const t = tape();
+  const generic = t.be(2, "B4.alloc", "unconsumed-position", "position", "observe", { value: 0 });
+  const early = t.locate(3, "position-only-observed", "allocation-ready", generic);
+  const adopted = t.be(4, "B4.alloc", generic.op, "position", "end", { value: 0, outcome: "success" });
+  const ready = t.locate(5, "position-really-adopted", "allocation-ready", adopted);
+  t.close();
+  assertTape(t.records);
+  assert.ok(!replay(t.records, ready.cut).gaps.some(gap => gap.reason === "missing-cut-witness"));
+  assertGap(replay(t.records, early.cut), "missing-cut-witness");
+});
+
+for (const [status, phase, outcome, reason] of [
+  [202, "end", "failed", "retryable-response"],
+  [503, "end", "failed", "retryable-response"],
+  [undefined, "discard", "cancelled", "aborted"]
+]) {
+  test(`R5.9 timed HTTP EOF and consistent enclosing ${status ?? "socket discard"} close exactly one measured envelope`, () => {
+      const t = tape();
+      const startedAt = 90003.25;
+      const endedAt = startedAt + 10;
+      const httpOp = "actual-http-invocation";
+      const request = "closed-local-request";
+      t.p(90000, "stream", { phase: "begin" });
+      t.pe(startedAt, "HTTP", httpOp, "direct-http", "begin", { request, startedAt });
+      const first = envelope(t, 5, 9, "early-native", "earlier-prefix", { remoteAt: 90004 });
+      const opened = t.locate(10, "failed-http-still-open", "body-accepted", first.admission);
+      const details = { request, ...(status === undefined ? {} : { status }), outcome, reason };
+      const eof = t.pe(endedAt, "HTTP", "actual-local-eof", "local-eof", "end", { ...details, startedAt, endedAt });
+      const terminal = t.pe(endedAt, "HTTP", httpOp, "direct-http", phase, details);
+      const later = envelope(t, 11, 15, "later-native", "later-prefix", {
+        request: "later-request", wire: "later-wire", remoteAt: 90020
+      });
+      const closed = t.locate(16, "failed-http-really-closed", "body-accepted", later.admission);
+      t.close();
+      assertTape(t.records);
+      const spans = result => result.intervals.spans.filter(span =>
+        span.owner === t.pOwner && span.row === "HTTP" && span.group === "request-envelope");
+      const totals = result => result.intervals.totals.find(total =>
+        total.owner === t.pOwner && total.group === "request-envelope");
+      const open = replay(t.records, opened.cut);
+      assert.deepEqual(spans(open).map(span => [span.startAt, span.endAt, span.durationMs]), [[startedAt, null, null]]);
+      assert.equal(totals(open)?.complete, false);
+      const missing = replace(t, terminal, { op: "unrelated-invocation", request: "other-request" });
+      const contrary = replace(t, terminal, { outcome: outcome === "failed" ? "cancelled" : "failed" });
+      for (const records of [missing, contrary]) {
+        assertTape(records);
+        assert.equal(totals(replay(records, closed.cut))?.complete, false,
+          "a timed EOF alone does not fill an independent missing or contradictory terminal");
+      }
+      const done = replay(t.records, closed.cut);
+      assert.equal(done.rows.HTTP.operations.find(operation => operation.op === eof.op)?.outcome, outcome);
+      assert.equal(done.rows.HTTP.operations.find(operation => operation.op === terminal.op)?.outcome, outcome);
+      assert.deepEqual(spans(done).map(span => [span.startAt, span.endAt, span.durationMs]), [[startedAt, endedAt, 10]]);
+      assert.deepEqual([totals(done)?.sumMs, totals(done)?.unionMs, totals(done)?.complete], [10, 10, true]);
+    });
+}
+
+test("RC6 actual separate audio inventory belongs to the audio selection, not the MAIN cut selection", () => {
+  const t = tape();
+  const picture = { ...currentMedia, stream: "main", selection: "current-picture-selection", track: "picture-track" };
+  const sound = { ...currentMedia, selection: "current-sound-selection", track: "separate-audio-track" };
+  const inventory = t.be(2, "AudioList", "owned-audio-inventory", "inventory", "end",
+    { player: sound.player, selection: sound.selection, audioState: "separate", trackCount: 1, outcome: "success" });
+  const videoTransfer = envelope(t, 3, 5, "picture-native", "current-picture",
+    { media: picture, row: "B7.v", proxyRow: "P12.v" });
+  const pictureBuffer = declaredAppend(t, videoTransfer, { at: 6, logicalTracks: [["video", picture.track]] });
+  const cutFields = { item: videoTransfer.info.item, player: picture.player, selection: picture.selection };
+  const pictureOnly = t.locate(12, "picture-before-sound-request", "buffer-observed", pictureBuffer.ack, cutFields);
+  const audioTransfer = envelope(t, 13, 15, "sound-native", "current-sound",
+    { media: sound, request: "sound-request", wire: "sound-wire", remoteAt: 90010, attempt: 0 });
+  t.be(16, "Demand", "sound-release", "demand-release", "release",
+    { request: audioTransfer.bw.request, attempt: 0 });
+  const audioBuffer = declaredAppend(t, audioTransfer, {
+    at: 17, physicalType: "audio", logicalTracks: [["audio", sound.track]],
+    physicalBuffer: "physical-audio-buffer", suffix: "-audio"
+  });
+  const complete = t.locate(23, "picture-with-sound-range", "buffer-observed", pictureBuffer.ack, cutFields);
+  t.close();
+  assertTape(t.records);
+  const videoCompleted = result => item(result, videoTransfer.info.item).buffers
+    .some(buffer => buffer.trackType === "video" && buffer.state === "completed");
+  const audioCompleted = result => item(result, audioTransfer.info.item).buffers
+    .some(buffer => buffer.required && buffer.trackType === "audio" && buffer.state === "completed");
+  const alone = replay(t.records, pictureOnly.cut);
+  assert.equal(videoCompleted(alone), true);
+  assert.equal(alone.coverage, false, "picture alone cannot fulfill separate sound");
+  assert.ok(alone.gaps.some(gap => gap.kind === "gap" &&
+    gap.evidence.some(value => value.owner === t.bOwner && value.sequence === inventory.sequence)),
+  "the missing separate sound obligation cites the current owner's real inventory");
+  const both = replay(t.records, complete.cut);
+  assert.equal(videoCompleted(both), true);
+  assert.equal(audioCompleted(both), true);
+  assert.equal(both.coverage, true);
+  const wrongAudioRange = replace(t, audioBuffer.range, { selection: "replaced-sound-selection" });
+  assertTape(wrongAudioRange);
+  const stale = replay(wrongAudioRange, complete.cut);
+  assert.equal(videoCompleted(stale), true);
+  assert.equal(audioCompleted(stale), false);
+  assertGap(stale, "missing-row-evidence", { item: audioTransfer.info.item });
+});

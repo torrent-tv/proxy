@@ -1,3 +1,4 @@
+import { deliveryForRequest } from "../../utils/delivery-observation.js";
 import { logger } from "../../utils/logger.js";
 /**
  * Which viewer is asking, or an empty string where the transport names nobody.
@@ -77,7 +78,8 @@ export async function serveSessionFile(req, reply, { serving, viewerRequests, se
       until: clientGone,
       consumerId,
       seekId,
-      stillGiven
+      stillGiven,
+      ...(deliveryForRequest(req) ? { delivery: deliveryForRequest(req) } : {})
     });
   } finally {
     req.raw.off("aborted", onClientAbort);
@@ -236,7 +238,7 @@ export async function waitForRequestedFile(req, reply, serving, sessionId, fileN
  * @returns {Promise<Awaited<ReturnType<import("./SegmentServing.js").SegmentServing["getFileStream"]>>>}
  */
 export async function waitForSessionFile(serving, sessionId, fileName, { until = null, consumerId = "",
-  seekId = serving.seekIdOf?.(consumerId) ?? null, stillGiven = null, warmUp = false, nameNow = null } = {}) {
+  seekId = serving.seekIdOf?.(consumerId) ?? null, stillGiven = null, warmUp = false, nameNow = null, delivery } = {}) {
   // A request made for a place the viewer has left since ranks nothing, which its seek says.
   const request = { sessionId, fileName, consumerId, seekId };
   let kept = false;
@@ -246,7 +248,7 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
     serving.noteHeld(request);
   };
   try {
-    return await holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow });
+    return await holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow, delivery });
   } finally {
     if (kept) serving.noteReleased(request);
   }
@@ -261,7 +263,7 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
  *   nameNow: (() => string | null) | null }} hold
  * @returns {ReturnType<typeof waitForSessionFile>}
  */
-async function holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow }) {
+async function holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow, delivery }) {
   const { sessionId, consumerId } = request;
   let gone = false;
   const requesterGone = until ? until.then(() => { gone = true; }) : new Promise(() => {});
@@ -270,22 +272,28 @@ async function holdUntilAnswered(serving, request, { until, stillGiven, held, na
   // What this request last said it waits for, the file and the reason: said when
   // the wait begins and each time either changes, so a held request is never silent.
   let lastSaid = null;
+  const file = !nameNow && delivery ? serving.observeFile?.(sessionId, request.fileName, delivery) : undefined;
+  let publication;
   while (!gone) {
-    const change = serving.subscribeFileChange(sessionId);
+    const change = file ? serving.subscribeFileChange(sessionId, file.published) : serving.subscribeFileChange(sessionId);
     try {
     if (stillGiven && !stillGiven()) {
+      file?.finish("reassigned");
       return { kind: "reassigned" };
     }
     // Asked after the subscription, so that a move between the two still wakes this look.
     request.fileName = nameNow?.() ?? request.fileName;
-    const result = await serving.getFileStream(sessionId, request.fileName, { consumerId });
+    const result = await serving.getFileStream(sessionId, request.fileName, file ? { consumerId, observation: file } : { consumerId });
     if (gone) {
       result.stream?.destroy?.();
+      file?.finish("cancelled");
       return { kind: "cancelled" };
     }
     if (result.kind !== "warming-up") {
+      file?.finish(result.kind, publication);
       return result;
     }
+    file?.hold();
     held();
     // The rank the map last gave this segment, returned with the "cancelled"
     // ending, which has no result of its own. `serveSessionFile` does not count
@@ -296,10 +304,12 @@ async function holdUntilAnswered(serving, request, { until, stillGiven, held, na
       lastSaid = waits;
       logger.info(waits);
     }
-    await Promise.race([change.changed, requesterGone]);
+    const reason = await Promise.race([change.changed, requesterGone]);
+    if (file) publication = reason;
     } finally {
       change.release();
     }
   }
+  file?.finish("cancelled");
   return { kind: "cancelled", ranked: lastRanked };
 }

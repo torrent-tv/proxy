@@ -36,12 +36,12 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *     adoptSeek: (viewerId: string, change: { file: object, seek: object, paused?: boolean, report?: object }, arrivedAt: number) => { adopted: boolean },
  *     soundtrack: (viewerId: string, wish: { trackIndex: number, browserPlays: boolean }) => void,
  *     picture: (viewerId: string, picture: object) => void,
- *     report: (viewerId: string, report: object, receivedAt: number | null) => void,
+ *     report: (viewerId: string, report: object, receivedAt: number | null, evidence?: object) => void,
  *     subtitles: (viewerId: string, choice: object) => void
  *   }
  * }} parts
  */
-export function createViewerStores({ createReader, createWriter, log, now, sessionsOf, material, intents }) {
+export function createViewerStores({ createReader, createWriter, log, now, sessionsOf, material, intents, openingTrace }) {
   /**
    * @typedef {object} Entry
    * @property {string} id - The viewer's.
@@ -57,6 +57,11 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
    */
   /** @type {Map<string, Entry>} */
   const viewers = new Map();
+  const arriving = openingTrace ? new WeakMap() : null;
+  openingTrace?.deliveryReplica?.bindOwner((viewerId, seek) => {
+    const viewer = viewers.get(viewerId);
+    return viewer && viewer.adopted === seek ? viewer.reader.subject : undefined;
+  });
 
   function begin(viewerId) {
     /** @type {Entry} */
@@ -126,7 +131,38 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     // A step stated before its output exists has no effect then, and its value does not change afterwards: so each
     // report that is acted on states it again, before the report is read.
     if (picture && (facts.includes("picture") || isReportActed)) act(viewer, "picture", picture);
-    if (isReportActed) act(viewer, "report", report, viewer.reportedAt);
+    const observation = facts.includes("report") && arriving?.get(viewer)?.();
+    if (observation) {
+      const op = crypto.randomUUID();
+      const receipt = observation.mark("C2", op, "replica-wire", "receive");
+      let result;
+      if (isReportActed) {
+        const acted = act(viewer, "report", report, viewer.reportedAt, {
+          file: viewer.file,
+          observe: value => { result = value; }
+        });
+        result ??= { reason: acted ? "unobserved" : "failed" };
+      } else {
+        result = { reason: "stale" };
+      }
+      const accepted = result.admitted === true;
+      const predecessor = observation.reference(receipt);
+      const terminal = observation.mark("C2", op, "report-adopted", accepted && predecessor ? "end" : "discard", {
+        sizeBytes: undefined, predecessor,
+        outcome: accepted && predecessor ? "success" : "refused",
+        ...(predecessor ? (accepted ? {} : { reason: result.reason }) : { reason: "missing-predecessor" })
+      });
+      if (accepted) {
+        const reportProof = observation.reference(terminal) ?? predecessor;
+        observation.mark("Demand", op, "demand-snapshot", "end", {
+          sizeBytes: undefined, predecessor: reportProof,
+          ...(reportProof && !result.demandReason ? { outcome: "success" } :
+            { outcome: "refused", reason: reportProof ? result.demandReason : "missing-predecessor" })
+        });
+      }
+    } else if (isReportActed) {
+      act(viewer, "report", report, viewer.reportedAt);
+    }
     if (subtitles && (isInAnotherFile || facts.includes("subtitles"))) act(viewer, "subtitles", subtitles);
     if (isInAnotherFile) {
       detachFile({ file: before, connections: viewer.connections });
@@ -144,8 +180,10 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
   function act(viewer, fact, ...said) {
     try {
       intents[fact](viewer.id, ...said);
+      return true;
     } catch (error) {
       log(`[viewing] fact failed fact=${fact} viewer=${escaped(viewer.id)} error=${escaped(error?.message ?? error)}`);
+      return false;
     }
   }
 
@@ -189,7 +227,15 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
         return;
       }
       viewer.arrivedAt = now();
-      viewer.reader.receive(connection, event);
+      const observation = openingTrace?.deliveryReplica?.get(event);
+      const earlier = observation && arriving.get(viewer);
+      if (observation) arriving.set(viewer, observation);
+      try {
+        viewer.reader.receive(connection, event);
+      } finally {
+        if (earlier) arriving.set(viewer, earlier);
+        else if (observation) arriving.delete(viewer);
+      }
       answersOf(viewer);
     },
 

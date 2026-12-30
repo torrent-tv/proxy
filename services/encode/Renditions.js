@@ -208,6 +208,23 @@ export class Renditions {
     return { trackIndex: choice.trackIndex, transcode: choice.transcode === true };
   }
 
+  /** Read only the admitted inventory and recorded selection; never resolve a soundtrack wish for diagnostics. */
+  observedAudioState(base, consumerId) {
+    const { sourceKey, fileIndex } = base.file;
+    const tracks = this.#host.getCachedAudioTracks?.({ sourceKey, fileIndex, requireKnown: true });
+    if (!Array.isArray(tracks)) return "unknown";
+    if (tracks.length === 0) return "absent";
+    const { spec } = base;
+    if (spec.carriesAudioSeparately) {
+      const selected = this.#host.audioChoiceOf(base, consumerId);
+      return selected && tracks.some(track => track.index === selected.trackIndex &&
+        Number.isInteger(track.fileIndex) && Number.isInteger(track.sourceTrackIndex)) ? "separate" : "unknown";
+    }
+    const { audio } = spec;
+    if (!audio || !tracks.some(track => track.fileIndex === audio.fileIndex && track.sourceTrackIndex === audio.trackIndex)) return "unknown";
+    return spec.carries === "muxed" ? "muxed" : "separate";
+  }
+
   /**
    * How many soundtracks a viewer of this file can choose between: the
    * inventory's tracks, less those the container marks unusable, which the
@@ -1946,15 +1963,13 @@ export class Renditions {
    * @returns {string | null} The playlist text, or null when there is nothing
    *   to choose between, or nothing to align to.
    */
-  buildMasterPlaylist(sessionId, consumerId = "") {
-    if (!isOutputName(sessionId)) {
-      return null;
-    }
-    const session = this.#host.outputs.get(sessionId);
-    if (!session) {
-      return null;
-    }
-    if (!this.#host.outputs.publishesVariants(session)) {
+  buildMasterPlaylist(sessionId, consumerId = "", delivery, kind = "build-master") {
+    const session = isOutputName(sessionId) ? this.#host.outputs.get(sessionId) : null;
+    const mark = delivery?.operation("MasterList", kind, session ? { output: delivery.output(session) } : {});
+    const startedAt = delivery?.now();
+    mark?.("begin", { startedAt });
+    if (!session || !this.#host.outputs.publishesVariants(session)) {
+      mark?.("end", { startedAt, endedAt: delivery.now(), outcome: "no-change", reason: "not-required" });
       return null;
     }
     // The audio tracks, published once for the whole file rather than muxed
@@ -1973,7 +1988,7 @@ export class Renditions {
       // field would start the second viewer in the first viewer's language.
       ? this.#audioRenditionsOf(session, this.#audioChoiceOf(session, consumerId).trackIndex)
       : [];
-    return masterPlaylistText({
+    const text = masterPlaylistText({
       // The shape of the film and the rates it carries, asked of the layer that
       // holds both. What CAN be spliced, not what is worth offering this second:
       // the live judgement travels in `offeredHeights` and in every progress
@@ -1983,6 +1998,9 @@ export class Renditions {
       renditions,
       playlistFileName: PLAYLIST_FILE_NAME
     });
+    mark?.("end", { startedAt, endedAt: delivery.now(), outcome: "success",
+      ...(kind === "build-master" ? { sizeBytes: Buffer.byteLength(text) } : {}) });
+    return text;
   }
 
   /**
@@ -2077,7 +2095,7 @@ export class Renditions {
    *   watching it, and which soundtrack they are listening to is theirs alone.
    * @returns {Promise<{ sessionId: string | null, error?: string }>}
    */
-  async resolveAudioRenditionFile(baseSessionId, trackIndex, fileName, consumerId = "") {
+  async resolveAudioRenditionFile(baseSessionId, trackIndex, fileName, consumerId = "", delivery) {
     if (!isOutputName(baseSessionId) || !Number.isInteger(trackIndex) || trackIndex < 0) {
       return { sessionId: null };
     }
@@ -2100,6 +2118,8 @@ export class Renditions {
     // of tracks it may never select. Starting an encoder for each would put as
     // many encoders on the host as the file has languages.
     if (isPlaylist) {
+      if (delivery) delivery.operation("MediaList", "list-retained", { output: delivery.output(base), stream: "alt-audio" })("observe",
+        { reason: "retained-proxy" });
       return { sessionId: base.id };
     }
     let rendition;

@@ -11,8 +11,9 @@ import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
+import { deliveryOutcome, deliveryOutput, deliveryRef } from "../../utils/delivery-observation.js";
 import { statsTraceContext } from "../../utils/wait-trace.js";
-import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
+import { cutsAtGivenTimes, isOutputName, OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
 import { activeFrameReason, frameRequestScope, projectFrameForecast } from "./frame-forecast.js";
 
@@ -647,7 +648,12 @@ export class ViewerRequests {
    *   places nobody on it.
    * @returns {Promise<import("../encode/output/EncodedOutput.js").EncodedOutput>}
    */
-  async createOrGetSession({ consumerId = "", ...request }) {
+  async createOrGetSession({ consumerId = "", delivery, ...request }) {
+    const allocation = delivery ? crypto.randomUUID() : undefined;
+    const record = allocation ? (kind, phase, fields) => delivery.mark("B1", allocation, kind, phase, fields) : null;
+    const position = delivery?.operation("B4.alloc", "position");
+    record?.("allocation", "begin");
+    let initialPosition;
     const opening = !request.audioOnly && this.#host.observeWait?.(request.sourceKey, "work", {
       boundary: "P6.v", resource: "picture-output", fileIndex: request.fileIndex, consumerId });
     const work = opening?.job ? opening : null;
@@ -668,6 +674,7 @@ export class ViewerRequests {
       // no viewer here, and says whose link it is judged by.
       const viewerLinkMbps = (known ? known.linkReading()?.linkMbps : request.viewerLinkMbps) ?? null;
       const startPositionSeconds = consumerId ? known.positionSeconds() ?? 0 : request.startPositionSeconds ?? 0;
+      if (position) initialPosition = position("observe", { value: startPositionSeconds });
       // Whether they were already on the output this request lands on, read at
       // the moment they are put on it.
       let alreadyOn = false;
@@ -704,6 +711,7 @@ export class ViewerRequests {
           ...request,
           startPositionSeconds,
           viewerLinkMbps,
+          ...(delivery ? { delivery } : {}),
           claim
         });
         work?.bindOutput(output.id);
@@ -720,7 +728,20 @@ export class ViewerRequests {
           this.#host.viewers.addresses(output, consumerId, true);
           this.#host.chooseAudioTrack(output, consumerId, audio);
           if (admitted) {
-            this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
+            const seconds = viewer.positionSeconds() ?? 0;
+            if (position) {
+              // The request keeps its accepted seek, even if the viewer's
+              // current placement changed while the output was opening.
+              const adopted = viewer.seek?.id ?? null;
+              const changed = delivery.scope.seekId !== adopted;
+              const scope = { ...delivery.scope, seekId: adopted };
+              const adoption = delivery.operation("B4.alloc", "allocation-seek")("observe", { scope,
+                ...(changed ? { reason: "seek-changed" } : {}),
+                ...(initialPosition ? { predecessor: deliveryRef(initialPosition) } : {}) });
+              delivery.operation("B4.alloc", "position")("observe", { scope, value: seconds,
+                ...(adoption ? { predecessor: deliveryRef(adoption) } : { reason: "missing-predecessor" }) });
+            }
+            this.#openSoundtrackWith(output, consumerId, seconds);
           }
           // The picture as their page sees it bounds the height made for them (roadmap
           // item 98). A size their page has stated in its store is the newer one.
@@ -751,12 +772,28 @@ export class ViewerRequests {
         // wait loop handle output that is still being prepared, and the progress
         // route reports a terminal encoder failure.
         work?.end();
+        if (record) {
+          const kind = !existed ? "output-new" : alreadyOn ? "output-reused" : "output-joined";
+          const matchesSource = admitted && known?.source?.sourceKey === output.file.sourceKey &&
+            known.source.selectedFileIndex === output.file.fileIndex;
+          const audioState = (matchesSource && this.#host.renditions.observedAudioState?.(output, consumerId)) || "unknown";
+          record(kind, "end", { output: deliveryOutput(output), outcome: "success", audioState,
+            ...(audioState === "unknown" ? { reason: "audio-unknown" } : {}) });
+        }
         return output;
       } catch (error) {
         if (claimedId !== null) this.#host.viewers.startUnanswered(claimedId, consumerId);
         throw error;
       }
     } catch (error) {
+      if (record) {
+        const cancelled = request.signal?.aborted || error?.name === "AbortError";
+        const refused = error?.code === REQUEST_OBSOLETE || [OUTPUT_NO_CAPACITY, OUTPUT_UNAVAILABLE].includes(error?.code);
+        const disposition = cancelled ? deliveryOutcome("cancelled", "aborted") :
+          refused ? deliveryOutcome("refused", "refused") : deliveryOutcome("failed", "failed");
+        record("allocation", cancelled ? "discard" : "end", disposition);
+        position?.("discard", disposition);
+      }
       work?.end(error?.code === REQUEST_OBSOLETE ? "superseded" : error?.name === "AbortError" ? "cancelled" : "failed");
       throw error;
     }

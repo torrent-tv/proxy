@@ -48,6 +48,8 @@ export class DemandRegister {
     if (previous?.equals(window) && previous.requestId === window.requestId) return previous;
     this.#windows.set(window.claimant, window);
     this.#revision++;
+    if (previous) this.observeWindow?.(previous, false);
+    this.observeWindow?.(window, true);
     return window;
   }
 
@@ -63,8 +65,12 @@ export class DemandRegister {
    * @returns {boolean} Whether there was anything to withdraw.
    */
   withdraw(claimant) {
+    const previous = this.#windows.get(claimant);
     const removed = this.#windows.delete(claimant);
-    if (removed) this.#revision++;
+    if (removed) {
+      this.#revision++;
+      this.observeWindow?.(previous, false);
+    }
     return removed;
   }
 
@@ -204,6 +210,7 @@ export class DemandRegister {
   /** Forget everything. The torrent is going. */
   clear() {
     if (this.#windows.size) this.#revision++;
+    if (this.observeWindow) for (const window of this.#windows.values()) this.observeWindow(window, false);
     this.#windows.clear();
   }
 }

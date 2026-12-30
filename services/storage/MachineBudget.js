@@ -103,6 +103,9 @@ export class MachineBudget {
   #policy;
 
   #logger;
+  #observeWait;
+  #observations = new WeakMap();
+  #diskAliases = new WeakMap();
 
   /** The last division, for the reading. @type {Map<string, { freeBytes: number, allowanceBytes: number, measured: boolean, shares: { name: string, held: number, wanted: number, allowed: number, short: boolean }[] }>} */
   #last = new Map();
@@ -112,7 +115,8 @@ export class MachineBudget {
    * @param {BudgetPolicy} [params.policy]
    * @param {import("../../utils/logger.js").ProxyLogger} [params.logger]
    */
-  constructor({ policy = {}, logger = null } = {}) {
+  constructor({ policy = {}, logger = null, observeWait } = {}) {
+    this.#observeWait = observeWait;
     this.#policy = { kind: "adaptive", ...policy };
     this.#logger = logger;
   }
@@ -141,7 +145,7 @@ export class MachineBudget {
    * @returns {void}
    */
   register(claimant) {
-    this.#claimants = this.#claimants.filter((one) => one.name !== claimant.name);
+    this.forget(claimant.name);
     this.#claimants.push(claimant);
   }
 
@@ -150,7 +154,41 @@ export class MachineBudget {
    * @returns {void}
    */
   forget(name) {
+    const previous = this.#claimants.find(one => one.name === name);
+    this.#observations.get(previous)?.release();
+    if (previous) this.#observations.delete(previous);
     this.#claimants = this.#claimants.filter((one) => one.name !== name);
+  }
+
+  // A budget share is an allowance. Its resource is distinct from the bytes
+  // actually occupied by any input lease, and a device path never leaves here.
+  #observeShare(resource, claimant, { wanted, allowed }, measured) {
+    if (!this.#claimants.includes(claimant)) return; // It may have left while the reading was awaited.
+    const previous = this.#observations.get(claimant);
+    if (previous && previous.allowed === allowed && previous.measured === measured) {
+      if (previous.wanted !== wanted) previous.request(wanted);
+      return;
+    }
+    previous?.release();
+    this.#observations.delete(claimant);
+    const memory = claimant.resource === "memory";
+    if (!memory && !this.#diskAliases.has(resource)) this.#diskAliases.set(resource, crypto.randomUUID());
+    const id = memory ? "machine-memory" : this.#diskAliases.get(resource);
+    const work = this.#observeWait(null, "allowance", { resource: id });
+    if (!work?.job) return;
+    const edge = (phase, amount, reason) => work.write("work-claim", { claim: work.job,
+      resource: id, kind: memory ? "memory" : "storage", phase,
+      ...(Number.isSafeInteger(amount) ? { amount, unit: "bytes" } : {}), ...(reason ? { reason } : {}) });
+    edge("requested", wanted);
+    if (measured) edge("granted", allowed);
+    else edge("unknown", undefined, "device-unavailable");
+    this.#observations.set(claimant, { wanted, allowed, measured, request(amount) {
+      edge("requested", amount);
+      this.wanted = amount;
+    }, release() {
+      if (measured) edge("released", allowed);
+      work.end();
+    } });
   }
 
   /**
@@ -264,6 +302,7 @@ export class MachineBudget {
       this.#last.set(name, { freeBytes, allowanceBytes, measured: Number.isFinite(free) && free !== null, shares: reading });
       for (const [position, one] of claimants.entries()) {
         one.allow(shares[position]);
+        if (this.#observeWait) this.#observeShare(resource, one, reading[position], Number.isFinite(free));
       }
       for (const share of reading.filter((one) => one.short)) {
         // SAID, because a claimant working below what it needs is a fault of

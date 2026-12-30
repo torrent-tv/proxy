@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import parseTorrent from "parse-torrent";
 
+import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
 
@@ -59,7 +60,20 @@ export function installWireRequestTiming(wire, onQueued, now = Date.now) {
       const [index, offset, length] = args;
       const askedAt = now();
       this.requests[queued].askedAt = askedAt;
-      onQueued(index, offset, length, askedAt);
+      const finish = onQueued(index, offset, length, askedAt);
+      const pending = this.requests[queued];
+      if (typeof finish === "function" && typeof pending.callback === "function") {
+        const deliver = pending.callback;
+        let observed = false;
+        pending.callback = function (error, bytes) {
+          if (observed) return deliver.apply(this, arguments);
+          observed = true;
+          const phase = error ? error.message === "request was cancelled" ? "cancelled" : "failed" : "arrived";
+          const accepted = finish(phase, bytes?.length);
+          return phase === "arrived" && accepted !== false && finish.deliver
+            ? finish.deliver(deliver, this, arguments) : deliver.apply(this, arguments);
+        };
+      }
     }
     return answer;
   };
@@ -67,9 +81,74 @@ export function installWireRequestTiming(wire, onQueued, now = Date.now) {
   return true;
 }
 
+/**
+ * WebTorrent 2.8.5's _request calls store.put only after the assembled
+ * piece matches its hash. Bind that exact continuation to the last arrival;
+ * an arbitrary store put or WebTorrent's later bitfield event proves no hash.
+ */
+export function observeDownloadVerification(torrent, verified) {
+  const incoming = new AsyncLocalStorage();
+  const wrapped = new WeakSet();
+  return {
+    deliver(piece, attempt, callback, owner, args) {
+      return incoming.run({ piece, attempt }, () => callback.apply(owner, args));
+    },
+    attach(store) {
+      if (typeof store?.put !== "function" || wrapped.has(store)) return;
+      const put = store.put;
+      store.put = function (piece, bytes, ...args) {
+        const delivery = incoming.getStore();
+        if (store === torrent.store && delivery?.piece === piece && !delivery.observed) {
+          delivery.observed = true;
+          // Do not propagate the proof into code called from the write.
+          return incoming.exit(() => {
+            verified(piece, bytes?.byteLength, delivery.attempt);
+            return put.call(this, piece, bytes, ...args);
+          });
+        }
+        return put.call(this, piece, bytes, ...args);
+      };
+      wrapped.add(store);
+    }
+  };
+}
+
 export function selectionItems(torrent) {
   const items = torrent?._selections?._items;
   return Array.isArray(items) ? items : [];
+}
+
+/** Effective non-stream pieces, not the original selection or the scheduler's intent. */
+export function observedSwarmSelections(torrent) {
+  const items = torrent?._selections?._items;
+  if (!Array.isArray(items)) return;
+  const ranges = [];
+  for (const item of items) {
+    if (item?.isStreamSelection) continue;
+    const { from, to, offset = 0 } = item ?? {};
+    const first = from + offset;
+    if (![from, to, offset, first].every(Number.isSafeInteger) || from < 0 || to < from || offset < 0) return;
+    if (first <= to) ranges.push([first, to]);
+  }
+  return unionInclusive(ranges);
+}
+
+const selectionCollectors = new WeakMap();
+
+/** WebTorrent advances offsets and removes finished selections inside this call. */
+export function observeSwarmSelectionCollection(torrent, observe) {
+  if (!selectionCollectors.has(torrent) && !wrapTorrentMethod(torrent, "_gcSelections", collect => function (...args) {
+    let finish;
+    try { finish = selectionCollectors.get(this)?.(); }
+    catch { /* An observer cannot delay or refuse the native collection. */ }
+    try {
+      return collect.apply(this, args);
+    } finally {
+      try { finish?.(); }
+      catch { /* Preserve the library's return or throw. */ }
+    }
+  })) return;
+  selectionCollectors.set(torrent, observe);
 }
 
 export function criticalPieceCount(torrent) {

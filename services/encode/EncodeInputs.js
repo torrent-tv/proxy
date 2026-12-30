@@ -1,3 +1,4 @@
+import { inputWork } from "./input-work.js";
 import { unionInclusive } from "../../utils/byte-ranges.js";
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { medianOf } from "../../utils/median.js";
@@ -13,6 +14,8 @@ import { pcmNormalization } from "./pcm-normalization.js";
  * still follows the host. The same count as `run-costs.js`.
  */
 const RECENT_READINGS = 20;
+// Bound the distinct trace references to the copy-sample contract limit.
+const COPY_SAMPLE_PARTICIPANTS = 128;
 
 /**
  * The one copy service every copy of an original input is made on: each reads
@@ -68,6 +71,8 @@ export class EncodeInputs {
   #copies = new Set();
   /** The busy period the copies in flight make: since when, the bytes copied whole in it, and whether every copy in it settled whole. */
   #busy = null;
+  // Physical reads can outlive an admission that failed or was released.
+  #pendingCopyReads = 0;
   /**
    * How long an encoder takes to open an output's original input: asked of
    * the one owner of start readings (`RunCosts`, torrent-tv/meta#184).
@@ -170,12 +175,24 @@ export class EncodeInputs {
   }
 
   /** `work`'s time added to one field of the request's account. */
-  async #spent(timing, field, work) {
+  async #spent(timing, field, work, request) {
+    const wait = field === "budgetMs" ? request?.work?.child("Memory", "machine-memory") : undefined;
     const startedAt = this.#now();
+    let answered = false;
     try {
-      return await work();
+      const result = await work();
+      answered = true;
+      return result;
     } finally {
       timing[field] += this.#now() - startedAt;
+      if (wait) {
+        const capacity = answered ? this.#capacity() : null;
+        // The applied allowance can be zero even when free-space visibility
+        // is absent. Only the machine's measurement states capacity.
+        wait.observation("availability", Number.isFinite(capacity) && capacity >= 0
+          ? { capacity, capacityUnit: "bytes" } : { reason: "device-unavailable" });
+        wait.end(answered ? "success" : "failed");
+      }
     }
   }
 
@@ -386,6 +403,7 @@ export class EncodeInputs {
         : "withdrawn: no wanted window covers it");
       this.#requests.delete(key);
       this.#wanted.delete(key);
+      request.work?.request.end("cancelled", "stopped");
       request.controller?.abort();
       request.result?.release?.();
     }
@@ -412,6 +430,7 @@ export class EncodeInputs {
       this.#note(request, "withdrawn: the plan places no run there");
       this.#requests.delete(key);
       this.#wanted.delete(key);
+      request.work?.request.end("cancelled", "stopped");
       request.controller?.abort();
       // A copy already answered may still be copying its stretch; released,
       // the stretch is dropped when its read returns.
@@ -533,6 +552,7 @@ export class EncodeInputs {
       if (request.output !== output) continue;
       this.#requests.delete(key);
       this.#wanted.delete(key);
+      request.work?.request.end("cancelled", "stopped");
       request.controller?.abort();
       request.result?.release?.();
     }
@@ -603,6 +623,8 @@ export class EncodeInputs {
   }
 
   #prepare(request) {
+    if (!request.work || request.result === null) request.work = inputWork(this.#observeWait, request.output, request.from, COPY_SERVICE);
+    request.work?.request.resume();
     request.controller ??= new AbortController();
     request.pending = true;
     request.readPriority = this.#readPriority(request, request.from, request.from);
@@ -615,6 +637,7 @@ export class EncodeInputs {
     // nothing said on what (torrent-tv/meta#166).
     request.timing ??= { askedAt: this.#now(), attempts: 0, resolutions: 0, resolveMs: 0,
       reads: 0, queuedMs: 0, readMs: 0, readsByStatement: {}, heldMs: 0, budgetMs: 0 };
+    request.timing.work = request.work;
     request.timing.attempts += 1;
     this.#observe(request, "attempt", { request: request.key, attempt: request.timing.attempts });
     request.promise = (async () => {
@@ -674,16 +697,20 @@ export class EncodeInputs {
         (result.kind === "result" && !resolved.sources.every(source => source.input.original === true)
           ? describePacketInput(request.output, resolved.sources) : ""));
       if (result.kind === "result" || result.kind === "terminal") {
+        if (request.work && result.kind === "result") result.inputWork = { job: request.work.request.job };
+        request.work?.request.end(result.kind === "result" ? "success" : "failed");
         this.#observe(request, "end", { request: request.key, startedAt: request.traceStartedAt,
           endedAt: performance.now(), outcome: result.kind, reason: result.reason ?? null,
           bytes: result.bytes ?? null, attempts: request.timing.attempts });
       } else {
+        request.work?.request.suspend(result.kind === "needs-memory" ? "capacity" : "starved");
         this.#observe(request, "waiting", { request: request.key, reason: result.kind,
           bytes: result.bytes ?? null, attempts: request.timing.attempts });
       }
       if (result.kind === "result" || result.kind === "terminal") this.#changed(request.output, result);
     })().catch(error => {
       if (this.#requests.get(request.key) === request) {
+        request.work?.request.end("failed");
         request.result = { kind: "terminal", reason: "input-preparation-failed", message: error.message };
         this.#observe(request, "end", { request: request.key, startedAt: request.traceStartedAt,
           endedAt: performance.now(), outcome: "error", reason: "input-preparation-failed", attempts: request.timing.attempts });
@@ -739,11 +766,12 @@ export class EncodeInputs {
   #reserveFor(request) {
     return async bytes => {
       this.#wanted.set(request.key, { wanted: bytes, required: bytes });
-      await this.#spent(request.timing, "budgetMs", () => this.#revise());
+      await this.#spent(request.timing, "budgetMs", () => this.#revise(), request);
       const capacity = this.#capacity();
-      if (capacity !== null && bytes > capacity && this.#urgent(request.output, request.from)) return {
-        kind: "terminal", reason: "source-input-exceeds-memory-capacity", bytes, capacity
-      };
+      if (capacity !== null && bytes > capacity && this.#urgent(request.output, request.from)) {
+        request.work?.memory(bytes)?.refuse();
+        return { kind: "terminal", reason: "source-input-exceeds-memory-capacity", bytes, capacity };
+      }
       return this.#hold(request, bytes);
     };
   }
@@ -756,7 +784,12 @@ export class EncodeInputs {
   #hold(request, bytes) {
     if (this.#requests.get(request.key) !== request) return null;
     this.#shared.trim(this.#allowed - this.#wholeBytes() - bytes);
-    if (this.#allowed - this.held() < bytes) return null;
+    const claim = request.work?.memory(bytes);
+    if (this.#allowed - this.held() < bytes) {
+      claim?.refuse();
+      return null;
+    }
+    claim?.grant();
     this.#wanted.delete(request.key);
     this.#holds += 1;
     const hold = `hold:${this.#holds}`;
@@ -766,6 +799,7 @@ export class EncodeInputs {
       if (!released) {
         released = true;
         this.#wholes.delete(hold);
+        claim?.release();
         queueMicrotask(() => this.memoryChanged());
       }
     }, { hold });
@@ -864,11 +898,12 @@ export class EncodeInputs {
     if (this.#requests.get(request.key) !== request) return undefined;
     const minimumMemory = () => memoryBytes(stretches.get(floor).sources);
     this.#wanted.set(request.key, { wanted: memoryBytes(stretches.get(end).sources), required: minimumMemory() });
-    await this.#spent(request.timing, "budgetMs", () => this.#revise());
+    await this.#spent(request.timing, "budgetMs", () => this.#revise(), request);
     if (this.#requests.get(request.key) !== request) return undefined;
     const capacity = this.#capacity();
     const minimumCapacity = originalInputBytes(inMemory(stretches.get(floor).sources));
     if (capacity !== null && minimumCapacity > capacity && this.#urgent(output, from)) {
+      request.work?.memory(minimumCapacity)?.refuse();
       return { kind: "terminal", reason: "source-input-exceeds-memory-capacity", bytes: minimumCapacity, capacity };
     }
     const roomNow = () => Math.min(capacity ?? Number.POSITIVE_INFINITY, this.#allowed - this.held());
@@ -879,6 +914,7 @@ export class EncodeInputs {
       if (minimumMemory() > room) {
         // Wait for memory with the least it can run with, not the larger stretch.
         this.#wanted.set(request.key, { wanted: minimumMemory(), required: minimumMemory() });
+        request.work?.memory(minimumMemory())?.refuse();
         return { kind: "needs-memory", bytes: minimumMemory() };
       }
       if (memoryBytes(stretches.get(end).sources) > room) {
@@ -901,17 +937,20 @@ export class EncodeInputs {
       if (this.#requests.get(request.key) !== request) return undefined;
       const needed = memoryBytes(chosen.sources);
       this.#wanted.set(request.key, { wanted: needed, required: needed });
+      const { work } = request;
       if (sharing) {
         const reservation = { bytes: needed, minimumMemoryBytes: minimumMemory(), allowed: this.#allowed, held: this.held(), capacity, room: roomNow(), end };
-        const storage = this.#shared.acquire(inMemory(chosen.sources), roomNow(), { readRanges: this.#read, now: this.#now });
+        const storage = this.#shared.acquire(inMemory(chosen.sources), roomNow(), {
+          readRanges: this.#read, now: this.#now, work, observeCopy: this.#observeCopyRead
+        });
         reservations.push({ ...reservation, admitted: storage !== null });
         if (storage) {
           this.#wanted.delete(request.key);
-          ({ result, copy } = await this.#onCopyService(() =>
+          ({ result, copy } = await this.#onCopyService(work?.request, () =>
             admitOriginalInput({ sources: chosen.sources, storage, files, now: this.#now })));
         } else result = { kind: "needs-memory", bytes: needed };
-      } else ({ result, copy } = await this.#onCopyService(() => admitOriginalInput({ sources: chosen.sources,
-        readRanges: this.#read, now: this.#now,
+      } else ({ result, copy } = await this.#onCopyService(work?.request, () => admitOriginalInput({ sources: chosen.sources,
+        readRanges: this.#read, now: this.#now, work, observeCopy: this.#observeCopyRead,
         reserve: async bytes => {
           const reservation = { bytes, allowed: this.#allowed, held: this.held(), capacity,
             room: roomNow(), end };
@@ -953,6 +992,24 @@ export class EncodeInputs {
     return result;
   }
 
+  #finishCopyRead = () => { this.#pendingCopyReads -= 1; };
+
+  /** Observe physical contention, independently of which admissions earn byte credit. */
+  #observeCopyRead = work => {
+    this.#pendingCopyReads += 1;
+    const trace = this.#busy?.trace;
+    if (trace && !trace.overflow) {
+      if (!work || work.owner !== trace.observer.owner) trace.incomplete = true;
+      else if (!trace.participants.has(work.job)) {
+        if (trace.participants.size === COPY_SAMPLE_PARTICIPANTS) {
+          trace.overflow = true;
+          trace.participants.clear();
+        } else trace.participants.set(work.job, work);
+      }
+    }
+    return this.#finishCopyRead;
+  };
+
   /**
    * Make one copy on the copy service: it is in flight from now until its
    * input's `whole` settles, or until `admit` answers anything but an input.
@@ -961,13 +1018,19 @@ export class EncodeInputs {
    * service's capacity, kept only when every copy in it settled whole. Alone, a
    * copy's sample is its own rate (torrent-tv/meta#257).
    *
+   * @param {object | undefined} observer - The traced admission, if observed.
    * @param {() => Promise<object>} admit
    * @returns {Promise<{ result: object, copy: { beside: number } }>} `copy.beside` is the most copies in flight
    *   during this one, itself included.
    */
-  async #onCopyService(admit) {
+  async #onCopyService(observer, admit) {
     const copy = { beside: 0 };
-    if (this.#copies.size === 0) this.#busy = { startedAt: this.#now(), bytes: 0, copies: 0, whole: true };
+    const startsPeriod = this.#copies.size === 0;
+    if (startsPeriod) this.#busy = { startedAt: this.#now(), bytes: 0, copies: 0, whole: true };
+    if (observer && !this.#busy.trace) {
+      this.#busy.trace = { observer, sampleStart: observer.now(), participants: new Map(), overflow: false,
+        incomplete: !startsPeriod || this.#pendingCopyReads > 0 };
+    }
     this.#copies.add(copy);
     for (const each of this.#copies) each.beside = Math.max(each.beside, this.#copies.size);
     let result = null;
@@ -997,7 +1060,21 @@ export class EncodeInputs {
     if (this.#copies.size > 0) return;
     this.#busy = null;
     const periodMs = this.#now() - busy.startedAt;
-    if (busy.whole && busy.copies > 0 && periodMs > 0) keep(this.#copyRates, busy.bytes / periodMs);
+    const measured = busy.whole && busy.copies > 0 && periodMs > 0;
+    if (!measured) return;
+    keep(this.#copyRates, busy.bytes / periodMs);
+    if (busy.trace) {
+      const { observer, sampleStart, participants, incomplete, overflow } = busy.trace;
+      const sampleEnd = observer.now();
+      // The estimator alone owns the credited bytes and sizing elapsed time.
+      // The monotonic bracket identifies when peers contended, not active time.
+      const sample = observer.resourceObservation(COPY_SERVICE, "stretch-copy", { sampleStart, sampleEnd,
+        ...(!overflow && !incomplete && participants.size > 0 && Number.isFinite(periodMs) ? {
+          unit: "bytes", total: busy.bytes, done: busy.bytes, remaining: 0, periodMs,
+          participantCount: participants.size, calibration: "copy-busy-period"
+        } : { reason: overflow ? "overflow" : "not-observed" }) });
+      for (const participant of participants.values()) participant.link("sample", sample);
+    }
   }
 
   /** Whether every range of these sources is downloaded whole now. */

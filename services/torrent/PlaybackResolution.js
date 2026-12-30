@@ -172,6 +172,12 @@ export class PlaybackResolution {
     this.#openingPasses.delete(`${sourceKey}:${fileIndex}`);
   }
 
+  /** Inspect only the source ranges already resolved for the stated windows. */
+  demandsOf(sourceKey, fileIndex, purposes, windows) {
+    const projection = this.#projections.get(`${sourceKey}:${fileIndex}`);
+    return projection?.demandRangesOf(purposes, windows, projection.fileSize);
+  }
+
   /** The source is forgotten: its projections, records and made rates go. */
   forget(sourceKey) {
     for (const key of this.#segmentReadings.keys()) if (key.startsWith(`${sourceKey}:`)) this.#segmentReadings.delete(key);
@@ -383,6 +389,7 @@ export class PlaybackResolution {
       Object.assign(projection, { trackList: tracks.trackList, shift, pieceLength });
       this.#projections.set(fileKey, projection);
     }
+    projection.fileSize = params.fileSize;
     // Every output of this file somebody is watching, with what decides how
     // long its segments take to make and deliver, what it has made, and what
     // its next run would copy.
@@ -567,7 +574,7 @@ export class PlaybackResolution {
             this.#noteSegmentInput(map.sourceKey, map.fileIndex, zone.outputKey, zone.index, joined);
             record.registered = joined;
           }
-          projection.setRanges(zone.outputKey, zone.index, joined);
+          projection.setRanges(zone.outputKey, zone.index, joined, ranges);
           if (trace) projection.noteRangeProof(zone.outputKey, zone.index, currentProof);
           resolution.outcome = "resolved";
           resolved += 1;

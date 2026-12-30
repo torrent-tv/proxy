@@ -108,6 +108,7 @@ The request and response fields the page relies on:
 
 ## `services/torrent/`
 
+- `torrent/worker/download-work.js` — observed demand, selection and source capture evidence for the actual trace.
 - `torrent/demand/` — what anybody wants, in bytes: `Window` (claimant, file,
   byte range, urgency), `Urgency` (BLOCKED / NEAR / AHEAD / TAIL / BEHIND),
   `DemandRegister` (live windows by claimant), `pieces.js` (the one place bytes
@@ -140,6 +141,12 @@ The request and response fields the page relies on:
 
 ## `services/encode/`
 
+- `encode/input-work.js` — request, memory and physical range copy observations;
+  `EncodeInputs` supplies the one completed shared copy-service busy period.
+- `encode/run-work.js` — trace-only run membership, input waits, finite stretch
+  progress and processing evidence for the selected codec. `OriginalInput`
+  observes when `/encode-input` actually has to wait for a deferred range;
+  neither this observer nor the overlap evidence feeds `RunClock`.
 - `encode/output/` — domain: `OutputSpec`, `VideoOutput`, `AudioOutput`,
   `CutGrid` (all in `OutputSpec.js`), `OutputRetention` (unused period and
   removal order), playlists and the ladder. What a session produces — which
@@ -294,6 +301,8 @@ with another version of them.
 - `replica.js` — a store with one writer and its read-only replica. The only file that imports TinyBase.
 
 ## Other folders
+
+- `utils/work-trace.js` — owner-local shared job lifecycle and service records, used with `utils/wait-trace.js` and the worker emitter.
 
 - `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).

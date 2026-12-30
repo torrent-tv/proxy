@@ -314,6 +314,7 @@ export class EncodeRun {
     now,
     onEnded,
     onSpeedMeasured,
+    onWorkReading,
     onFirstPieceClosed,
     audioOpenSeconds,
     onClosed,
@@ -352,6 +353,7 @@ export class EncodeRun {
     this.onProgress = typeof onProgress === "function" ? onProgress : () => {};
     this.onProduced = typeof onProduced === "function" ? onProduced : () => {};
     this.onSpeedMeasured = typeof onSpeedMeasured === "function" ? onSpeedMeasured : () => {};
+    this.onWorkReading = onWorkReading;
     this.onFirstPieceClosed = typeof onFirstPieceClosed === "function" ? onFirstPieceClosed : () => {};
     this.audioOpenSeconds = typeof audioOpenSeconds === "function" ? audioOpenSeconds : () => null;
     // Told the NAME of every piece the encoder has closed. The name is the
@@ -497,14 +499,22 @@ export class EncodeRun {
     return this.#stopping && !this.#ended;
   }
 
+  /** Install the trace observer at spawn, before the first child event. */
+  observeWork(work, running) {
+    this.work = work;
+    this.#lastReadingEnd.scope = work.capture(running);
+  }
+
   /** An input read of this run starts waiting for bytes; see {@link RunClock}. */
   inputWaitBegins() {
     this.clock.inputWaitBegins();
+    this.work?.block("starved");
   }
 
   /** An input read of this run has its bytes. */
   inputWaitEnds() {
     this.clock.inputWaitEnds();
+    if (!this.clock.waitingForInput) this.work?.unblock("starved");
   }
 
   /** @returns {boolean} Whether an input read of this run is waiting for bytes now. */
@@ -601,7 +611,7 @@ export class EncodeRun {
       this.#finish(ENCODE_EXIT.FAILED, `the process could not be started: ${message}`, null, null);
     });
     // `close` follows drained stdio; `exit` can precede the final filename.
-    process.on("exit", () => { this.#processExited = true; });
+    process.on("exit", () => { this.#processExited = true; this.work?.exited(); });
     process.on("close", (code, signal) => this.#onExit(code, signal));
   }
 
@@ -678,7 +688,8 @@ export class EncodeRun {
       }
       const namedAt = this.now();
       this.#namedAt.set(name, namedAt);
-      this.#closedAt.set(name, { at: namedAt, workingMs: this.clock.workingMs(namedAt), monotonicAt: this.monotonicNow() });
+      this.#closedAt.set(name, { at: namedAt, workingMs: this.clock.workingMs(namedAt), monotonicAt: this.monotonicNow(),
+        scope: this.work?.capture() });
       if (this.#publicationError) continue;
       if (this.#stopping) {
         // Flushed by our stop. Never published; it tells where the piece closed
@@ -823,12 +834,14 @@ export class EncodeRun {
     if (work === null) {
       return;
     }
-    this.#lastReadingEnd = { filmEndSeconds, workingMs: closedAt.workingMs, monotonicAt: closedAt.monotonicAt, atRunStart: false };
+    this.#lastReadingEnd = { filmEndSeconds, workingMs: closedAt.workingMs, monotonicAt: closedAt.monotonicAt,
+      scope: closedAt.scope, atRunStart: false };
     const capture = { captureOwner: "proxy-encoder", captureClock: "performance", captureClockEpoch: performance.timeOrigin,
       captureStartedAtMonotonic: last.monotonicAt, captureCompletedAtMonotonic: closedAt.monotonicAt };
     if (!last.atRunStart) {
       this.#speedReading = { speed: work.workSeconds / work.workingSeconds, at: closedAt.at, ...work,
         fromClosedPiece: true, ...capture };
+      this.onWorkReading?.(this.speedReading, last.scope, closedAt.scope);
       this.onSpeedMeasured(this.speedReading);
       return;
     }
@@ -843,6 +856,7 @@ export class EncodeRun {
       this.logger.info(
         `${lead} ${this.#speedReading.speed.toFixed(2)}x — ${work.workSeconds.toFixed(3)}s of film over ` +
         `${work.workingSeconds.toFixed(3)}s of its own work less the run's open of ${open.toFixed(3)}s; ${left}`);
+      this.onWorkReading?.(this.speedReading, last.scope, closedAt.scope);
       this.onSpeedMeasured(this.speedReading);
       return;
     }
@@ -883,6 +897,7 @@ export class EncodeRun {
     this.#stopping = true;
     this.#stopReason = because;
     this.#stopOrderedAt = this.now();
+    this.work?.block("stopped");
     // A suspended process does not act on SIGTERM until it is continued, so the
     // wait for its exit would never end. Let it run before asking it to stop —
     // and before the state leaves SUSPENDED, because the state is what
@@ -953,6 +968,7 @@ export class EncodeRun {
     }
     this.#transition(ENCODE_RUN_EVENT.SUSPEND_ORDERED);
     this.clock.stopped();
+    this.work?.block("paused");
     this.logger.info(`encode-run #${this.from}..#${this.to} suspended — ${reason}`);
     return true;
   }
@@ -994,6 +1010,7 @@ export class EncodeRun {
     const continued = this.#signal("SIGCONT");
     this.#transition(ENCODE_RUN_EVENT.RESUME_ORDERED);
     this.clock.continued();
+    if (continued) this.work?.unblock("paused");
     return continued;
   }
 

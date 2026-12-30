@@ -288,6 +288,8 @@ class Segment {
     this.told = null;
     /** Its source ranges as the torrent fetches them, once worked out. @type {Array<[number, number]> | null} */
     this.ranges = null;
+    /** The source reader's existing ranges, not the scheduler's joined windows. */
+    this.rawRanges = null;
     /** @type {RangeEntry[]} */
     this.entries = [];
     /** Whether it is in its ranges' entries now. */
@@ -454,9 +456,11 @@ export class PlaybackProjection {
    * @param {Array<[number, number]>} ranges - Inclusive, as the torrent fetches them.
    * @returns {void}
    */
-  setRanges(outputKey, index, ranges) {
+  setRanges(outputKey, index, ranges, rawRanges = null) {
     const segment = this.#outputs.get(outputKey)?.segments[index];
-    if (!segment || segment.ranges === ranges) return;
+    if (!segment) return;
+    segment.rawRanges = rawRanges;
+    if (segment.ranges === ranges) return;
     this.#deactivate(segment);
     segment.ranges = ranges;
     segment.entries = [];
@@ -560,6 +564,60 @@ export class PlaybackProjection {
     }
     this.#told = told;
     return told;
+  }
+
+  /**
+   * Observational only. Read the already resolved geometry of the published
+   * windows, before any newer segment or band changes that projection. Every
+   * viewer's own pre-merge map determines which of their output's segments
+   * they want; the merged map's winning zone does not name the viewers.
+   *
+   * The raw tuples are the reader's existing inclusive file ranges, not
+   * the gaps joined for piece scheduling or the packed priority bands.
+   */
+  demandRangesOf(purposes, windows, fileSize) {
+    if (windows !== this.#told || this.#dirty.size || this.#raiseAgain.size ||
+      !Number.isSafeInteger(fileSize) || fileSize < 0) return undefined;
+    const demands = [];
+    let reason;
+    let remaining = 512;
+    for (const { job, owner, outputKey, map } of purposes) {
+      const output = this.#outputs.get(outputKey);
+      if (!output) {
+        reason ??= "capture-gap";
+        continue;
+      }
+      const ranges = [];
+      segments: for (const segment of output.segments) {
+        if (!segment.demanded || segment.ready || !(map.on(segment.from, segment.reach).priority > 0)) continue;
+        if (segment.rawRanges === null) {
+          reason ??= "capture-gap";
+          continue;
+        }
+        for (const [from, end] of segment.rawRanges) {
+          if (ranges.length >= 8192) {
+            reason = "capacity";
+            break segments;
+          }
+          if (!Number.isSafeInteger(from) || !Number.isSafeInteger(end) ||
+            from < 0 || end < from || end >= fileSize) {
+            reason ??= "capture-gap";
+            continue;
+          }
+          ranges.push([from, end]);
+        }
+      }
+      if (!ranges.length) continue;
+      const merged = unionInclusive(ranges);
+      if (merged.length > remaining) reason = "capacity";
+      demands.push({ job, owner, ranges: merged.slice(0, remaining).map(([from, end]) => ({ from, to: end + 1 })) });
+      remaining -= Math.min(merged.length, remaining);
+      if (remaining <= 0) {
+        reason = "capacity";
+        break;
+      }
+    }
+    return { demands: demands.length || !reason ? demands : undefined, reason };
   }
 
   /** The demand of one segment, read off the map again; whether anything about it changed. */

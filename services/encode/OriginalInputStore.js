@@ -79,8 +79,13 @@ export class OriginalInputStore {
   }
 
   #discard(part) {
-    part.charged = false;
+    const readable = Boolean(part.buffer);
     part.buffer = null;
+    if (part.charged && part.claim) {
+      if (readable) part.claim.residence("withdrawn");
+      part.claim.release();
+    }
+    part.charged = false;
     part.ensure = null;
     this.#parts.delete(part);
     const position = part.file.parts.indexOf(part);
@@ -136,14 +141,18 @@ export class OriginalInputStore {
   bytesNeeded(sources) { return sources.reduce((sum, source) => sum + this.#missing(source).reduce((n, [start, end]) => n + end - start + 1, 0), 0); }
 
   /** Reserve missing ranges synchronously; a second admission sees them pending. */
-  acquire(sources, room, { readRanges, now = Date.now }) {
+  acquire(sources, room, { readRanges, now = Date.now, work, observeCopy }) {
     const additionalBytes = this.bytesNeeded(sources);
-    if (additionalBytes > room) return null;
+    if (additionalBytes > room) {
+      work?.memory(additionalBytes)?.refuse();
+      return null;
+    }
     this.#leases += 1;
     const id = `lease:${this.#leases}`;
     const parts = new Set();
     const owned = new Set();
     const stats = { copiedBytes: 0, sharedBytes: 0, copyMs: 0 };
+    const demands = work ? new Map() : null;
     for (const source of sources) {
       const file = this.#file(source);
       for (const [start, end] of this.#missing(source)) {
@@ -151,6 +160,8 @@ export class OriginalInputStore {
         for (const { first, last, common } of partsOfRange(start, end, source.input.commonRanges ?? [])) {
           const part = { file, source, start: first, end: last, pins: [], charged: true, common,
             buffer: null, loading: false, failed: false, promise: null, ensure: null };
+          part.claim = work?.memory(sizeOf(part), source, first);
+          part.claim?.grant();
           file.parts.push(part);
           this.#parts.add(part);
           owned.add(part);
@@ -162,20 +173,43 @@ export class OriginalInputStore {
           const bytes = Math.max(0, Math.min(end, part.end) - Math.max(start, part.start) + 1);
           if (!bytes) continue;
           parts.add(part);
+          if (demands) {
+            const requested = demands.get(part) ?? [];
+            requested.push([Math.max(start, part.start), Math.min(end, part.end)]);
+            demands.set(part, requested);
+          }
           if (!owned.has(part)) stats.sharedBytes += bytes;
         }
       }
     }
+    if (work) for (const [part, ranges] of demands) {
+      if (!owned.has(part)) {
+        if (!part.claim) {
+          part.claim = work.memory(sizeOf(part), part.source, part.start, true);
+          if (part.buffer) part.claim?.residence("retained");
+        }
+        part.claim?.reuse(work.request);
+      }
+      if (part.claim) {
+        work.request.link("claim", part.claim.claim);
+        part.claim.demand(work.request, "demand-add", ranges);
+      }
+    }
+    if (work) for (const copy of new Set([...parts].filter(part => !owned.has(part)).map(part => part.copyWork).filter(Boolean))) {
+      work.request.relate("envelope", copy);
+    }
     this.#pin(parts, id);
     let released = false;
     const unpin = this.#unpin(parts, id);
-    const copy = async (source, ranges) => {
+    const copy = async (source, ranges, deferred = false) => {
       const selected = [...parts].filter(part => part.file.key === JSON.stringify([source.sourceKey, source.fileIndex]) &&
         ranges.some(([start, end]) => start <= part.end && end >= part.start));
       const fresh = selected.filter(part => owned.has(part) && !part.promise);
       if (fresh.length) {
         for (const part of fresh) part.loading = true;
+        const copyWork = work?.copy(source, fresh.map(part => [part.start, part.end]), deferred);
         const startedAt = now();
+        const finishRead = observeCopy?.(copyWork?.work);
         // Defer the read until every part names the same pending operation.
         const operation = Promise.resolve().then(() => readRanges(source, fresh.map(part => [part.start, part.end]), additionalBytes))
           .then(buffers => {
@@ -183,10 +217,15 @@ export class OriginalInputStore {
             if (!Array.isArray(buffers) || buffers.length !== fresh.length || buffers.some((buffer, i) => !Buffer.isBuffer(buffer) || buffer.length !== sizeOf(fresh[i]))) {
               throw new Error("Original input reader returned incomplete ranges.");
             }
-            for (let i = 0; i < fresh.length; i++) fresh[i].buffer = buffers[i];
+            for (let i = 0; i < fresh.length; i++) {
+              fresh[i].buffer = buffers[i];
+              fresh[i].claim?.residence("readable");
+            }
             stats.copiedBytes += fresh.reduce((sum, part) => sum + sizeOf(part), 0);
             return true;
           }).catch(error => { for (const part of fresh) part.error = error; return false; }).then(ok => {
+            copyWork?.finish(ok);
+            finishRead?.();
             stats.copyMs += Math.max(0, now() - startedAt);
             for (const part of fresh) {
               part.loading = false;
@@ -195,7 +234,11 @@ export class OriginalInputStore {
             }
             return ok;
           });
-        for (const part of fresh) { part.promise = operation; part.ensure = null; }
+        for (const part of fresh) {
+          part.promise = operation;
+          part.ensure = null;
+          if (copyWork) part.copyWork = copyWork.work;
+        }
       }
       for (const part of selected) if (!part.promise) part.ensure();
       const answers = await Promise.all(selected.map(part => part.promise));
@@ -228,7 +271,15 @@ export class OriginalInputStore {
       // Bound separately because slices' `this` is the lease, not the store.
       pinParts: selected => this.#pin(selected, TRANSIENT),
       releaseParts: selected => this.#unpin(selected, TRANSIENT),
-      release() { if (!released) { released = true; unpin(); } }
+      release() {
+        if (released) return;
+        released = true;
+        if (work) for (const [part, ranges] of demands) {
+          part.claim?.demand(work.request, "demand-remove", ranges);
+          if (part.charged) part.claim?.withdraw(work.request);
+        }
+        unpin();
+      }
     };
   }
 }

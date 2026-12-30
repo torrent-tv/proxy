@@ -13,7 +13,7 @@ import { writeJsonAtomic } from "../../utils/atomic-json.js";
 import { logger } from "../../utils/logger.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { KeyframeTables } from "../media/KeyframeTables.js";
-import { matroskaIdOf } from "../media/tracks/codec-names.js";
+import { audioCodecName, matroskaIdOf, videoCodecName } from "../media/tracks/codec-names.js";
 import { bandOf, WaitLedger } from "../encode/OutputWaitLedger.js";
 import { readEndedChildrenCpuSeconds, readMachineState, readProcessCpuSeconds, readProxyCpuSeconds, readSystemCpu, shareOfMachine } from "../encode/host-load.js";
 import { unknownRangeMergeWork } from "../torrent/PlaybackResolution.js";
@@ -352,7 +352,7 @@ export function wireOutputs({
   });
   // The encoders of this proxy: built where the plan places them, followed while they run, accounted when they end.
   parts.encodeRuns = new EncodeRuns({
-    logger,
+    logger, audioCodecName, videoCodecName,
     // What this host is doing with an encode is learned each time a run has
     // measured its processing speed, on every host.
     noteRunSpeedMeasured: (session, run) => {
@@ -1081,6 +1081,7 @@ export function wireOutputs({
   // both sides that act on it. The downloading lives in another thread, so its
   // copy travels over the worker channel.
   parts.priority = new PriorityOrchestrator({
+    observeWait,
     publish: map => {
       void Promise.resolve(
         parts.setPriorityMap?.(map)
@@ -1130,6 +1131,7 @@ export function wireOutputs({
     availability: () => parts.processor.availability()
   });
   parts.encodeOrchestrator = new EncodeOrchestrator({
+    observeSlot: (...args) => parts.encodeRuns.observeSlot(...args),
     inputDemandChanged: (address, windows) => {
       for (const output of parts.outputs.outputsOn(address)) parts.encodeInputs?.retain(output, windows);
     },
@@ -1226,6 +1228,7 @@ export function wireOutputs({
   }) : null);
   // One owner of the disk, and the list of what takes it lives with the owner.
   parts.machineBudget = wireMachineBudget({
+    observeWait,
     segmentStore: parts.segmentStore,
     spill: parts.spillDisk,
     wholeFiles: parts.wholeFiles,

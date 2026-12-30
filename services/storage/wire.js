@@ -66,6 +66,7 @@ export const ENCODE_INPUTS_CLAIMANT = "admitted encode inputs";
  *   first revision, then the measured allowance, including a measured zero.
  */
 export function wireMachineBudget({
+  observeWait,
   segmentStore,
   spill,
   memory,
@@ -86,7 +87,7 @@ export function wireMachineBudget({
   const floors = { ...(policy?.floors ?? {}) };
   const diskFloorBytes = Math.max(0, Number(policy?.diskFloorBytes) || 0);
   const effective = { ...(policy ?? {}), floors };
-  const budget = new MachineBudget({ policy: effective, logger });
+  const budget = new MachineBudget({ policy: effective, logger, observeWait });
   /**
    * @param {string} name
    * @param {string} directory

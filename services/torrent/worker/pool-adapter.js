@@ -42,6 +42,8 @@ export class WorkerTorrentPool {
   #observed;
   #isWaitTraced;
   #actualContexts;
+  #traceSource;
+  #observeWait;
   #onActualCache;
   #openingResources = new WeakMap();
   #openingLookups = new Map();
@@ -55,6 +57,8 @@ export class WorkerTorrentPool {
   constructor(options = {}, client = null) {
     this.#observed = options.onObserved;
     this.#isWaitTraced = options.isWaitTraced ?? (() => false);
+    this.#traceSource = options.traceSource;
+    this.#observeWait = options.observeWait;
     this.#actualContexts = options.actualContexts ?? (() => []);
     this.#onActualCache = options.onActualCache;
     this.#client = client ?? new TorrentWorkerClient({ ...options, onSourceForgotten: event => {
@@ -69,7 +73,7 @@ export class WorkerTorrentPool {
 
   #observeDemand(sourceKey, contexts, detach = false, opening) {
     try {
-      this.#client.traceDemand?.(sourceKey, contexts, detach, opening)?.catch(() => {});
+      this.#client.traceDemand?.(sourceKey, contexts, detach, opening, detach ? undefined : this.#traceSource?.(sourceKey))?.catch(() => {});
     } catch { /* Diagnostics cannot alter the acquisition. */ }
   }
 
@@ -138,6 +142,7 @@ export class WorkerTorrentPool {
       opening?.finish("success");
       const contexts = this.#contextsOf(sourceKey);
       if (contexts.length) {
+        if (this.#traceSource) this.#observeDemand(sourceKey, contexts);
         try { this.#onActualCache?.(sourceKey, contexts); } catch { /* Observation-only. */ }
       }
       observed("cached");
@@ -170,7 +175,7 @@ export class WorkerTorrentPool {
     opening?.cache("miss", "absent");
     const actualContexts = this.#contextsOf(sourceKey);
     const pending = { answer: null, fileSent: sourceType === "torrent" };
-    pending.answer = ask({ ...(actualContexts.length ? { actualContexts } : {}),
+    pending.answer = ask({ ...(actualContexts.length ? { actualContexts, traceSource: this.#traceSource?.(sourceKey) } : {}),
       ...(opening ? { opening: opening.ipc } : {}) }).then(torrent => {
       if (this.#pending.get(sourceKey) !== pending) {
         const error = new Error("Source was forgotten while its metadata was being read.");
@@ -322,11 +327,26 @@ export class WorkerTorrentPool {
     return this.#client.setSpeculativeHold(held, because);
   }
 
-  async setPriorityMap({ sourceKey, fileIndex, durationSeconds, zones, postedAt }) {
+  async setPriorityMap({ sourceKey, fileIndex, durationSeconds, zones, postedAt, priorityWork, mapDemands, observeOnly }) {
     if (!sourceKey) {
       return;
     }
-    return this.#client.setPriorityMap({ sourceKey, fileIndex, durationSeconds, zones, postedAt });
+    const params = { sourceKey, fileIndex, durationSeconds, zones, postedAt,
+      ...(priorityWork ? { mapWork: { relatedJob: priorityWork.job, relatedJobOwner: priorityWork.owner } } : {}),
+      ...(mapDemands === undefined ? {} : { mapDemands }),
+      ...(observeOnly ? { observeOnly: true } : {}) };
+    if (observeOnly) return this.#client.setPriorityMap(params);
+    const work = this.#observeWait?.(sourceKey, "work", { boundary: "W7", resource: "worker-channel", fileIndex });
+    if (!work?.job) return this.#client.setPriorityMap(params);
+    work.relate("envelope", priorityWork);
+    try {
+      const reply = await this.#client.setPriorityMap(params);
+      work.end(reply?.appliedMs === null ? "failed" : "success");
+      return reply;
+    } catch (error) {
+      work.end("failed");
+      throw error;
+    }
   }
 
   /**

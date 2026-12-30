@@ -975,3 +975,182 @@ same current browser operation. Its unused proxy plan and probe prerequisites
 are off-path; any separately observed real work remains evidence. A detached
 native offer is not current Signal evidence. Overflow or capture loss in the
 applicable prefix is a gap even if the remaining rows appear complete.
+
+
+#### Shared work in the actual trace
+
+Use the same opt-in, envelope, size limit, loss records and clock rules above.
+`reconstructActualTrace(records).work` contains validated work events, ordered
+inside each producer incarnation. A job reference is `job` and the optional
+`jobOwner`, defaulting to the emitting incarnation. Only the proxy and worker
+emit authoritative work records, and the primary job cannot name a foreign
+incarnation. Related jobs and samples may be explicitly referenced across
+owners. A sample belongs to its emitting incarnation too. Repeated delivery
+of the same reading contributes once. Conflicting readings are compared even
+if they use the same owner sequence. If they agree on the observation's
+identity and bracket, replay keeps only an unavailable reading for that
+bracket; otherwise it reports the conflict and omits the sample. Conflicting
+duplicates and unresolved references make replay incomplete without discarding
+independent observations.
+Choose each owner's inclusive sequence cut before replay. For a time cut on one
+clock, use `observedAt ?? at`. A later derived opening or measured rate cannot
+supply an earlier cut. The same reader returns `quantities` separately from
+`work`: validated job quantity snapshots in owner sequence order. Known
+done and remaining amounts balance the known total, and their sample interval
+and active duration fit the producer's own observation clock.
+
+| Event | Fields and units |
+| --- | --- |
+| work-link | Job reference and `relation`. The `value` for source, output, run, claim, resource and sample is an opaque handle, for file, track and segment a nonnegative ordinal, for label a process code. A sample in another stream includes `sampleOwner`. Predecessor and envelope use `relatedJobOwner` and `relatedJob` instead of value. |
+| work-range | Job reference, source, coordinate (file or piece), corresponding file or piece ordinal and half-open byte offsets `[from,to)`. Demand-add and demand-remove require `demand`. Worker W8 owns piece-coordinate requested, arrived, failed and cancelled with one `attempt` per accepted block request, and piece-coordinate verified. A block result fits its earlier request and precedes that job's terminal edge; a live cut can still have an open attempt. Worker W9 owns piece-coordinate written and write-failed, and gives readable or withdrawn edges in piece and file coordinates. W10 reports worker residence in file coordinates; proxy input-copy residence is separate. Only worker W7 file coordinates can report selected or deselected, which refer to the effective library coverage. The remaining phase is retained. Worker W10 may add `arrival-projected` on file byte ranges, with a finite nonnegative `availableAt` in Unix milliseconds, including fractions. |
+| work-claim | Job reference, claim, resource, kind (memory, storage or slot), phase (requested, granted, held, refused, unknown, reused, withdrawn or released). An observed amount has a unit (bytes or count). Refused, unknown and withdrawn carry a bounded reason. |
+| work-member | Job reference, resource, scope, kind (active or competing), phase (join or leave). Each edge changes membership at its own sequence. |
+| work-service | Optional job reference, sample, resource, kind, provenance and `sampleStart` through `sampleEnd` in owner-local monotonic milliseconds. Measured and derived readings include scope, calibration and model (effective or intrinsic). Measured readings report observed work and timing. Derived or projected quantities retain their own provenance instead of claiming measurement. Include total, done, remaining, activeMs and blockedMs only when supported by that evidence, and name the unit for any work quantities. Omit unknown active or blocked timing and unobserved capacity rather than infer them from unrelated fields. Known progress must balance and known active or blocked durations must fit the sample interval. A measured proxy resource-only stretch-copy sample calibrated as `copy-busy-period` requires `unit: bytes`, finite positive and equal `total` and `done`, zero `remaining`, a positive `periodMs` (the original sizing elapsed time, not active time or the trace bracket) and an integer `participantCount` from 1 to 128. No other sample carries these fields. Capacity is paired with capacityUnit. Output readings identify the output and any known path (copy or encode), codec class and configuration. Unavailable carries an interval and reason. Inapplicable carries the interval alone. Projected W10 availability carries the bracket and optional comparable `ageMs`, not a service rate. |
+
+`job` accepts a bounded reason, including paused, starved and stopped, and
+the additional processes W10, Memory, Header, Stretch, Open, Stopped and
+PacketWalk. Work identifiers exclude paths and raw hexadecimal torrent hashes.
+Service kinds are download, storage-write, availability, header-copy,
+stretch-copy, packet-lock, packet-walk, packet-read, open, processing,
+publication and reconcile.
+
+W7 keeps each output's resolved consumer ranges separate from the merged
+swarm selection. A change in attribution alone does not reapply the map.
+W8 queues one identity for each accepted request, including each retry; the
+arrival is separate from the library's positive hash check. If a selection
+call dispatches synchronously, W7 observes effective non-stream selection
+(including the library's current piece offset) or reports a bounded gap.
+Native collection can retire a prefix or the last, possibly short, piece.
+Report the changed file bytes at observation; do not wait for a later no-op
+deselect or infer a withdrawal of demand or readability. A conflicting
+producer, process or resource for a job leaves its work and quantities out
+of replay, without discarding independent jobs.
+
+W9 separates the store callback from readable residence. A pending first
+write establishes neither readability nor active storage membership.
+Success records written bytes; a failure records a bounded outcome and
+keeps the original error for the caller, not either trace. The callback
+brackets the operation but does not measure active storage service. W10
+links `capture-<revision>` to the same file. A requested forecast with no
+usable arrival ranges is unavailable over its original bracket unless
+the file is already observed readable. The typed subscription does not
+turn on the worker's raw legacy logs.
+A `capture-gap` marks missed or unavailable range attribution, including
+a reattachment across a gap or native-map ranges already merged upstream.
+
+```mermaid
+flowchart LR
+  Map[Priority map] --> Register[Worker demand] --> Selection[W7 effective selection]
+  Collection[Native offset advance or removal] --> Selection
+  Selection --> Ask[Block attempt] --> Arrival[Block result]
+  Arrival --> Verified[Observed hash verification] --> Store[W9 write callback]
+  Store -. Separately observed .-> Resident[Store reports readable bytes]
+  Resident --> Stats[W10 file statistics]
+  Stats --> Forecast[File arrival dates or unavailable]
+  Resident --> Header[Header copy]
+  Header --> Stretch[Deferred copy]
+  Header --> Open[Run starts]
+  Open --> Read[HTTP input read]
+  Read -->|Already readable| Answer[Input answer]
+  Read -->|Deferred range unresolved| Wait[Reader wait]
+  Stretch --> Readable[Deferred range becomes readable]
+  Wait --> Answer
+  Readable --> Answer
+  Open -. First-output bracket only .-> Safe[First safe closure]
+  Answer --> Safe --> Publication[Segment publication]
+```
+
+- PriorityOrchestrator records changed publications. WorkerTorrentPool passes
+  the actual posted W7 job reference to the worker. DownloadMaps carries the
+  originating job through byte resolution and queued publication. The envelope
+  links connect the viewer and output to the post, worker application, window
+  changes and selection. DemandRegister records replacement, withdrawal and
+  clear. Selection links each overlapping window to its original addition,
+  including those added in earlier register revisions. Reattaching to a
+  resident torrent snapshots the live windows under the current source alias.
+  The worker's `revision-*` link names the source's register revision.
+- W8 observes accepted wire queue entries and their callbacks. An attempt is
+  a separate physical request even when its range overlaps another. Sum the
+  requested lengths per attempt for traffic. For useful bytes, union the live
+  W7 demand intervals per source and file and subtract readable file spans.
+  A W9 put callback reports only the write. The worker observes verification
+  and consults store location for readability. Withdrawal removes coverage.
+  Piece and file coordinates describe the same bytes in different projections.
+- W10 links `capture-*` to the source snapshot revision. Its quantities
+  describe current resident bytes and, when known, supply sample count and
+  worst wait in seconds. Projected dates keep the worker's sub-millisecond
+  value for this file's byte ranges. That is not a byte counter for delivery.
+  The speed counter exposes
+  no service start, so the download interval is marked not-measured. Use W8
+  for observed delivery. Repeated status is a snapshot, never new traffic.
+- ViewerRequests and Renditions record P6 allocation and reuse. EncodeRuns
+  links P7 picture and sound to one reconcile and labels each participant.
+  P8 covers resolution retries, admission and preparation. PacketWalk keeps
+  the lock wait, read byte counts and packet-table coverage separate. A table
+  count can include previously retained packets; no active walk/read duration
+  is inferred from asynchronous call time.
+- Header and Stretch record requests for half-open file ranges and known byte
+  counts at the batch boundaries. Pending reader calls are competing work, not
+  measured active transfer. A complete batch records copied bytes and a
+  separate unavailable service bracket. When the sizing busy period ends,
+  `EncodeInputs` records one resource-only `stretch-copy` sample on
+  `torrent-thread-reads` if the existing sizing reading qualifies: every
+  admitted input's whole copy succeeded, the credited byte count is positive,
+  and the sizing clock measured positive elapsed time. The observed
+  `periodMs` is that sizing elapsed time; derive the effective rate as
+  `done / periodMs` in bytes per millisecond. The separate monotonic
+  `sampleStart`/`sampleEnd` bracket observes the period, not active or
+  blocked time. The declared `participantCount` counts the distinct
+  physical original-input jobs in the period, including header reads and
+  failed or partial work that contributes nothing to the sizing byte count.
+  If the observation misses contenders or exceeds the scope limit, the
+  producer reports the aggregate unavailable. A replay cut exposes the rate
+  only when its distinct authoritative Header and Stretch links on the same
+  resource and proxy incarnation match the declared count. Cross-owner
+  references do not count. A participant's lifecycle owner is omitted or
+  matches the emitting incarnation. Its actual start `at` is no later than
+  `sampleEnd` and its end `at`, if known, no earlier than `sampleStart`.
+  Neither link time nor `observedAt` establishes participation. Missing links
+  or contradictory participant evidence leave the bracket unavailable;
+  later valid links can complete a genuine live prefix. A period the sizing
+  policy did not use emits no aggregate.
+  Neither a batch bracket nor that shared rate establishes exact overlap
+  with the encoder's opening. OriginalInputStore
+  traces the physical allocation once: an existing part first seen after
+  opt-in is held (not newly granted), reuse and withdrawal name each lease's
+  covered ranges, and the last release only withdraws readable coverage at
+  actual discard.
+- MachineBudget keeps a measured allowance claim open until replaced or
+  withdrawn. Measured zero is a grant of zero; a missing free-space reading
+  cannot turn the conservative applied limit into a measured allowance.
+  A scheduler refusal is recorded at the capacity gate, even if nothing
+  reaches the builder. Pending input under an allowed plan is not a refusal
+  by that gate. The committed run-place claim ends when the scheduler no
+  longer counts the run. Device slot visibility can remain unknown.
+- The run token joins first input (F1), first safe closure (F2), and successful
+  segment publication (P11). Open brackets the proxy's first safe output or
+  the end without one; the decoder-ready instant remains unavailable. A
+  derived opening residual carries milliseconds as a quantity and identifies
+  its run/output/startup calibration, not as an observed service interval.
+  An `/encode-input` read awaiting its original input's deferred lease starts
+  its own `Stopped` job on `encode-input-read` with reason `starved`, linked
+  to the run. This includes a read of a resident suffix when its lease still
+  awaits adjoining bytes. It ends when the read can answer or the wait is
+  abandoned. A read not awaiting a lease adds no blocker. These are known
+  reader wait intervals, not active copy time or periods of device inactivity.
+- A closed-piece processing sample reports produced media seconds in the slice,
+  proxy-observed active and blocked milliseconds, and the commanded reference
+  track's codec and bounded configuration. Copy uses the selected track
+  (including sidecar audio); encoding uses the output codec in the command.
+  These samples are effective, not intrinsic. An intervening competitor change,
+  even a join followed by a leave or a same-output replacement, makes the
+  slice's scope unavailable. Overlapping read waits, pause, starvation and
+  stopping are separate blocker jobs. Their union removes the run from
+  trace membership once without changing the run clock. A processing slice
+  overlapping a deferred HTTP read has unavailable device timing.
+  Instantaneous quantities for a finite original-input stretch track its safe
+  prefix and remaining commanded media, not the service of the latest slice.
+  At a changed readiness observation, the processor model link preserves the
+  schedule's effective, intrinsic or mixed (`both`) choice. Use interval union
+  only where the required boundaries are observed. Apply no further contention
+  charge to a usable effective reading.

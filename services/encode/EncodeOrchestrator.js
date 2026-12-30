@@ -271,6 +271,7 @@ export class EncodeOrchestrator {
    *   with it. Default `() => +Infinity`: an unbounded road.
    */
   constructor({
+    observeSlot,
     maxRunsFor,
     makeRun,
     segmentSeconds,
@@ -300,6 +301,7 @@ export class EncodeOrchestrator {
     // Only the segment facts and operations this planner needs cross the
     // storage boundary; the concrete storage remains in the server assembly.
     this.#segmentCoverage = segmentCoverage;
+    this.observeSlot = observeSlot;
     this.maxRunsFor = maxRunsFor;
     // Seconds of swarm time per second of film: what re-encoding material that
     // already exists costs the download, over and above the encoder's own time.
@@ -477,6 +479,7 @@ export class EncodeOrchestrator {
   forgetOutput(address) {
     // The output no longer exists. Its last map must not remain an input to
     // later plans while stopped child processes finish exiting.
+    this.observeSlot?.(address, null, { gate: true });
     this.notePriorityMap(address, []);
     if (this.runsOn(address).length > 0) {
       return;
@@ -1038,6 +1041,7 @@ export class EncodeOrchestrator {
     // output is proof the input can be read, whatever a run beside it met, so
     // the wait must not silence an output that is working.
     if (this.#isQuiet(address) && this.runsOn(address).every((run) => !run.isAlive)) {
+      this.observeSlot?.(address, null, { gate: true });
       return;
     }
     // ONE MAP, NOT ONE WINDOW PER VIEWER PER ZONE.
@@ -1059,6 +1063,7 @@ export class EncodeOrchestrator {
     // when the reason it cuts the budget changes, so asking it three times in
     // one pass is three chances to say a thing that happened once.
     const maxRuns = this.#withinMachine(address, live, this.#affordableOn(address, live));
+    if (maxRuns > 0) this.observeSlot?.(address, null, { gate: true });
     // THE TERMS EVERY ARRIVAL IS COMPUTED FROM, named here so the line below can
     // print them. A decision of this plan is `delay + (index - at) / rate +
     // madeBetween * refetch` against a deadline, so without the rate and the two
@@ -1233,6 +1238,7 @@ export class EncodeOrchestrator {
     // lasts is what buried the last one: 49 295 copies of `send queue stuck` in
     // a 159 090-line file, 31 % of the log, all of one wedge.
     const wanting = firstUnmetWant(coverage, windows);
+    if (maxRuns === 0) this.observeSlot?.(address, wanting, { gate: true });
     const stillRunning = this.runsOn(address).filter((run) => run.isAlive);
     if (heldBack) this.#heldBack.set(address, { ...this.#bandAt(address, heldBack.from), from: heldBack.from });
     else this.#heldBack.delete(address);
@@ -1281,8 +1287,16 @@ export class EncodeOrchestrator {
     //
     // The run names itself: identity is a property of the thing, and two
     // places minting names is how one stops being unique.
-    const made = this.makeRun({ address, from, to, because });
+    const slot = this.observeSlot?.(address, from);
+    let made;
+    try {
+      made = this.makeRun({ address, from, to, because });
+    } catch (error) {
+      slot?.();
+      throw error;
+    }
     if (!made || made.refused !== undefined) {
+      slot?.();
       // Not made now, and the reason says whether it is a wait or a fault: its
       // input is still being prepared (the next pass asks again), its input
       // failed for good (`its input failed: <reason>`), or no session
@@ -1316,6 +1330,7 @@ export class EncodeOrchestrator {
     // it (torrent-tv/meta#184).
     const through = run.originalInput ? run.to : to;
     this.coverageOf(address).claim(run, from, endOfRun({ from, to: through }));
+    slot?.(run);
   }
 
   /**

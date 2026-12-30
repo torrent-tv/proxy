@@ -8,11 +8,10 @@ The proxy log says where the time of a local read goes: in a sent answer's line 
 
 ### Requirement: A sent answer's line says where its read time went
 
-The `[net-debug] sent` line SHALL state, for the time in `readMs`: the number of reads, the reads during which the event
-loop turned, the turns, the main thread's processor time, its time waiting on a run queue, the event loop's idle time,
-and the rest, which is `readMs` less the three. It SHALL state the turns spent waiting for the channel's queue and the
-bytes the local connection had carried before the answer. The fields the line had before SHALL keep their names,
-meaning and order.
+The `[net-debug] sent` line SHALL state, for `readMs`: the reads, those during which the loop turned, the turns, the
+main thread's processor and run queue times, the loop's idle time, and the rest of `readMs`. It SHALL state the turns
+waiting for the channel's queue and the bytes the local connection had carried before the answer, `n/a` after an
+in-process call of the web server. Earlier fields SHALL keep their names, meaning and order.
 
 #### Scenario: The parts add up
 - **GIVEN** fake sources that advance by known amounts during each read
@@ -35,6 +34,10 @@ meaning and order.
 #### Scenario: A call that fails leaves nothing behind
 - **WHEN** a forwarded call is refused, aborted or fails before its headers
 - **THEN** nothing of it stays in the table of calls in flight, and a later call with another id is reported its own bytes
+
+#### Scenario: A made fragment
+- **WHEN** a made fragment is answered by an in-process call
+- **THEN** its line has `connBytes=n/a` and `turns=0`
 
 ### Requirement: A fragment read whole says what its file operations waited for
 

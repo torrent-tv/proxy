@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.4
+
+### Patch Changes
+
+- Parts of a film that are already made reach the viewer faster when the proxy's computer is busy.
+
 ## 2.117.3
 
 ### Patch Changes

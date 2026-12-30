@@ -1,18 +1,29 @@
 /**
  * @file The one place a relayed request becomes an HTTP call to the proxy's own
- * Fastify server on 127.0.0.1.
+ * Fastify server.
  *
  * Every forwarded request arrives at the local server from the loopback
  * address, so routes that trust loopback callers (`/encode-input/*`, `/media`)
  * would accept it. The path allowlist here keeps a relayed request to the routes
- * the browser uses, and it is checked before any connection is opened.
+ * the browser uses, and it is checked before the server is called.
+ *
+ * A request is resolved and its headers are checked once, before the way of the
+ * call is chosen, and both ways are given the same address and headers.
  *
  * The call is a new message: the headers about a connection or about the framing
  * of a body are not passed on to it, and `host` and the request id are the
  * proxy's own.
+ *
+ * A `GET` under `/transcode/` may cross no connection: given `callInProcess`,
+ * the server's own in-process call answers it, so bytes this thread already
+ * holds are not sent through the kernel to the same thread. `/stream` keeps the
+ * connection: it writes views of shared piece memory and frees a piece when the
+ * write's callback comes, and an in-process response passes a view on without a
+ * copy and calls back at once.
  */
 
 import diagnosticsChannel from "node:diagnostics_channel";
+import { validateHeaderValue } from "node:http";
 
 import { Agent } from "undici";
 
@@ -70,6 +81,23 @@ function endToEndHeaders(headers) {
 }
 
 /**
+ * The headers the local server is given, whichever way the call goes. Throws for
+ * a name or a value HTTP does not allow: `Headers` refuses names and joins two
+ * spellings, `validateHeaderValue` also refuses the control characters that
+ * `Headers` lets through and `fetch` refuses only when it sends.
+ *
+ * @param {{ port: number, requestId: string, headers?: Record<string, string> }} request
+ * @returns {Headers}
+ */
+function headersOfCall({ port, requestId, headers }) {
+  const sent = new Headers(endToEndHeaders(headers));
+  sent.set("host", `127.0.0.1:${port}`);
+  sent.set("x-ttv-forwarded-request-id", requestId);
+  for (const [name, value] of sent) validateHeaderValue(name, value);
+  return sent;
+}
+
+/**
  * The calls in flight that asked what their connection had carried, by request id.
  *
  * @type {Map<string, (bytesBefore: number) => void>}
@@ -88,21 +116,31 @@ diagnosticsChannel.subscribe("undici:client:sendHeaders", ({ headers, socket }) 
 });
 
 /**
- * True when `path` is an absolute, traversal-free path on a browser route. It is
- * checked as written and as `fetch` resolves it: the URL parser reads `%2e` as a
- * dot, so the server can get another path than the text names.
+ * The path and query the local server is given, or null when the path is
+ * refused. The path is checked as written and as the URL parser resolves it: the
+ * parser reads `%2e` as a dot, so the server can get another path than the text
+ * names. The way of the call is chosen by this address, and both ways are given it.
+ *
+ * @param {unknown} path
+ * @param {string} [query] without the leading "?"
+ * @returns {string | null}
+ */
+function resolveAddress(path, query) {
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("..") || !PATH_ALLOWLIST_RE.test(path)) {
+    return null;
+  }
+  const { pathname, search } = new URL(`http://127.0.0.1${path}${query ? `?${query}` : ""}`);
+  return PATH_ALLOWLIST_RE.test(pathname) ? pathname + search : null;
+}
+
+/**
+ * True when `path` is an absolute, traversal-free path on a browser route.
  *
  * @param {unknown} path
  * @returns {boolean}
  */
 export function isValidRequestPath(path) {
-  return (
-    typeof path === "string" &&
-    path.startsWith("/") &&
-    !path.includes("..") &&
-    PATH_ALLOWLIST_RE.test(path) &&
-    PATH_ALLOWLIST_RE.test(new URL(`http://127.0.0.1${path}`).pathname)
-  );
+  return resolveAddress(path) !== null;
 }
 
 /** Thrown before any connection is opened when a request is refused. */
@@ -112,6 +150,64 @@ export class LoopbackRefusal extends Error {
     super(message);
     this.name = "LoopbackRefusal";
   }
+}
+
+// The statuses for which `fetch` gives no body.
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+/**
+ * The body of an in-process answer: the route's own chunks, without a copy, read
+ * only when asked for. A cancellation destroys the route's stream, also before
+ * the first read and while a read waits.
+ *
+ * @param {import("node:stream").Readable} stream
+ * @returns {ReadableStream}
+ */
+function bodyOf(stream) {
+  stream.on("error", () => {}); // the reader is told by its read; an error before the first read has no other listener
+  const chunks = stream[Symbol.asyncIterator]();
+  return new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await chunks.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() { stream.destroy(); }
+  }, { highWaterMark: 0 });
+}
+
+/**
+ * Answer one `GET` by the web server's own in-process call.
+ *
+ * @param {object} request
+ * @param {string} request.address    the resolved path and query
+ * @param {Headers} request.headers
+ * @param {AbortSignal} request.signal
+ * @param {(options: object) => Promise<any>} request.callInProcess
+ * @returns {Promise<{ status: number, headers: Headers, body: ReadableStream | null }>}
+ */
+async function answerInProcess({ address, headers, signal, callInProcess }) {
+  signal.throwIfAborted(); // light-my-request throws outside the call for a signal already aborted
+  const left = new AbortController();
+  const answer = await callInProcess({
+    method: "GET",
+    url: address,
+    headers: Object.fromEntries(headers),
+    payloadAsStream: true,
+    signal: AbortSignal.any([signal, left.signal])
+  });
+  const stream = answer.stream();
+  // Tells the route that the reader stopped: without it a cancelled body leaves the route's stream open.
+  stream.once("close", () => { if (!stream.readableEnded) left.abort(); });
+  const answered = new Headers();
+  for (const [name, value] of Object.entries(answer.headers)) {
+    for (const one of [value].flat()) answered.append(name, one);
+  }
+  return {
+    status: answer.statusCode,
+    headers: answered,
+    body: NULL_BODY_STATUSES.has(answer.statusCode) ? null : bodyOf(stream)
+  };
 }
 
 /**
@@ -128,21 +224,28 @@ export class LoopbackRefusal extends Error {
  * @param {string | Buffer | null} [request.body]
  * @param {AbortSignal} request.signal
  * @param {(bytesBefore: number) => void} [request.onConnection] told the bytes the
- *   call's connection had carried before its answer
- * @returns {Promise<Response>}        the undici fetch Response, unread
+ *   call's connection had carried before its answer; not called for an answer
+ *   that crossed no connection
+ * @param {(options: object) => Promise<any>} [request.callInProcess] the web
+ *   server's in-process call (Fastify `inject`), used for a `GET` under
+ *   `/transcode/`
+ * @returns {Promise<{ status: number, headers: Headers, body: ReadableStream | null }>}
+ *   the answer, unread
  */
-export async function forwardToLoopback({ port, requestId, method, path, query, headers, body, signal, onConnection }) {
-  if (!isValidRequestPath(path)) throw new LoopbackRefusal("Invalid request path.");
-  const forwarded = endToEndHeaders(headers);
+export async function forwardToLoopback({
+  port, requestId, method, path, query, headers, body, signal, onConnection, callInProcess
+}) {
+  const address = resolveAddress(path, query);
+  if (address === null) throw new LoopbackRefusal("Invalid request path.");
+  const sent = headersOfCall({ port, requestId, headers });
+  if (callInProcess && method === "GET" && body == null && address.startsWith("/transcode/")) {
+    return answerInProcess({ address, headers: sent, signal, callInProcess });
+  }
   if (onConnection) callsInFlight.set(requestId, onConnection);
   try {
-    return await fetch(`http://127.0.0.1:${port}${path}${query ? `?${query}` : ""}`, {
+    return await fetch(`http://127.0.0.1:${port}${address}`, {
       method,
-      headers: {
-        ...forwarded,
-        host: `127.0.0.1:${port}`,
-        "x-ttv-forwarded-request-id": requestId
-      },
+      headers: sent,
       // As bytes: for text `fetch` would add a Content-Type of its own.
       body: typeof body === "string" ? Buffer.from(body) : (body ?? undefined),
       redirect: "manual",

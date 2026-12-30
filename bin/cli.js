@@ -669,6 +669,9 @@ async function startProxy() {
     proxyId: clientId,
     logger,
     bodyRoom,
+    // Answers a relayed `GET` under `/transcode/` without a local connection.
+    // The app is the one `startProxyServer` returned.
+    callInProcess: (request) => started.app.inject(request),
     // Lets a stuck send queue ask the transport what it is doing. Late-bound:
     // the manager is created below, with this handler already in hand.
     getTransportSnapshot: (sessionId) => webRtcManager?.getTransportSnapshot(sessionId) ?? null,

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.27
+
+### Patch Changes
+
+- A page that opens connection channels without end can no longer take the memory of the proxy that serves your film.
+
 ## 2.117.26
 
 ### Patch Changes

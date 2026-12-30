@@ -128,7 +128,7 @@ const LONGEST_BODY_MESSAGE_BYTES = 64 * 1024;
  * The object returned by {@link createDataChannelHandler}.
  *
  * @typedef {Object} DataChannelHandler
- * @property {(sessionId: string, channel: DataChannel) => void} handleChannel
+ * @property {(sessionId: string, channel: DataChannel, onEnded?: () => void) => void} handleChannel
  *   Wire message handlers onto a freshly opened data channel.
  * @property {(requestId: string) => boolean} isRequestOpen
  *   Whether a request has arrived and has neither been answered whole, nor
@@ -833,7 +833,7 @@ export function createDataChannelHandler({
     const peer = peers.get(sessionId);
     // No close event may ever come for its channels, and a request that waits
     // for one of them to drain would keep the memory promised to its body.
-    for (const endRequests of peer?.endings ?? []) endRequests();
+    for (const endChannel of peer?.endings ?? []) endChannel();
     for (const channel of [...(peer?.stores.keys() ?? [])]) endStores(peer, channel);
     peer?.drops.close();
     peers.delete(sessionId);
@@ -1118,9 +1118,10 @@ export function createDataChannelHandler({
    *
    * @param {string}      sessionId
    * @param {DataChannel} channel
+   * @param {() => void}  [onEnded] - Called once, when the channel has closed or its connection is gone.
    * @returns {void}
    */
-  function handleChannel(sessionId, channel) {
+  function handleChannel(sessionId, channel, onEnded) {
     const tag = sessionId.slice(0, 8);
     const label = typeof channel.getLabel === "function" ? channel.getLabel() : "?";
     logger?.info(`[dc] Session ${tag}: channel open`);
@@ -1141,7 +1142,7 @@ export function createDataChannelHandler({
     let lane;
     let reportOptIn;
     const currentReportOptIn = () => {
-      if (reportOptIn && (peers.get(sessionId) !== peer || !peer.endings.has(endRequests) ||
+      if (reportOptIn && (peers.get(sessionId) !== peer || !peer.endings.has(endChannel) ||
           openingTrace.deliveryReplica.owner(reportOptIn.viewer, reportOptIn.seek) !== reportOptIn.store)) {
         reportOptIn = undefined;
       }
@@ -1179,7 +1180,15 @@ export function createDataChannelHandler({
       }
       requests.clear();
     };
-    peer.endings.add(endRequests);
+    let isEnded = false;
+    /** The channel has closed, or its connection is gone and no close may come: once. */
+    const endChannel = () => {
+      endRequests();
+      if (isEnded) return;
+      isEnded = true;
+      onEnded?.();
+    };
+    peer.endings.add(endChannel);
 
     /**
      * Answer a request 400 and name it in the log. The line has no request id, so
@@ -1419,8 +1428,8 @@ export function createDataChannelHandler({
       stopWatchdog("the connection closed");
       deliveryProbe.detach(sessionId, channel);
       endStores(peer, channel);
-      endRequests();
-      peer.endings.delete(endRequests);
+      endChannel();
+      peer.endings.delete(endChannel);
       logger?.info(`[dc] Session ${tag}: channel closed`);
       // One closed data channel does not mean the peer connection is gone:
       // media, control and probe channels can close independently. The shared

@@ -831,6 +831,20 @@ export class SharedPieceStore {
       this.#disk.has(index) ? "disk" : this.isInWholeFiles(index) ? "whole-file" : "missing";
   }
 
+  /**
+   * The pieces this store holds, in order: in memory, being written, on disk or
+   * in files held whole. What adding a torrent has to check.
+   *
+   * @returns {number[]}
+   */
+  heldPieces() {
+    const held = [];
+    for (let index = 0; index <= this.#lastChunkIndex; index += 1) {
+      if (this.locationOf(index) !== "missing") held.push(index);
+    }
+    return held;
+  }
+
   /** Atomically acquire holds only when every requested piece is present. */
   holdAvailable(indexes) {
     if (this.#closed || !Array.isArray(indexes)) return null;

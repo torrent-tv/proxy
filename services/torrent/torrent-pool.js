@@ -34,12 +34,20 @@ import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
   askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
-  wrapDrain, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
+  wrapDrain, verifyHeldPieces, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
 import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer, openingSwarm } from "./worker/trace-swarm-lifecycle.js";
 
 const openingSwarms = new WeakMap();
+
+/**
+ * What the check of the held pieces found when a torrent was added. Absent when
+ * the check was skipped or done by the library's own path.
+ *
+ * @type {WeakMap<object, { pieces: number, held: number, good: number, checkMs: number }>}
+ */
+const checkByTorrent = new WeakMap();
 
 /**
  * The second-peer requests for the last blocks of a piece somebody waits for,
@@ -2088,9 +2096,15 @@ export class TorrentPool {
     // connection and never replayed.
     const describeOnce = () => {
       const trackerCount = Array.isArray(torrent.announce) ? torrent.announce.length : 0;
+      const check = checkByTorrent.get(torrent);
+      // From the add to ready; for a link it holds the wait for the description.
+      const addedAt = this.#swarmTimingByTorrent.get(torrent)?.addedAtMonotonic;
+      const addMs = addedAt === undefined ? "n/a" : Math.round(performance.now() - addedAt);
       logger.info(
         `torrent-pool: [${label()}] added: files=${torrent.files?.length ?? 0} ` +
-          `private=${torrent.private ? "yes" : "no"} trackers=${trackerCount}`
+          `private=${torrent.private ? "yes" : "no"} trackers=${trackerCount} ` +
+          `pieces=${torrent.pieces?.length ?? "n/a"} held=${check?.held ?? "n/a"} good=${check?.good ?? "n/a"} ` +
+          `checkMs=${check ? Math.round(check.checkMs) : "n/a"} addMs=${addMs}`
       );
       this.#attachTrackerDiagnostics(torrent, label);
     };
@@ -2277,6 +2291,8 @@ export class TorrentPool {
     added.on("error", onEnded);
     added.on("close", onEnded);
     wrapOnMetadata(added);
+    // Before the diagnostics, so their traces of startup verification stay around it.
+    verifyHeldPieces(added, (counts) => checkByTorrent.set(added, counts));
     // Before any peer is added: the peers come with discovery, after these lines.
     refuseWrongDescriptions(added, ({ wire, stated, real, asksAgain }) => logger.warn(
       `torrent-pool: [${stated.slice(0, 8)}] refused a description from peer ${escapeLogLine(wire.remoteAddress)}: ` +

@@ -42,6 +42,36 @@ import fs from "node:fs/promises";
  * @returns {Promise<Buffer | null>}
  */
 export async function pieceFromWholeFiles({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) {
+  const found = partsOfPiece({ index, pieceLength, length, files, wholeFileAt, pieceSpan });
+  if (!found) {
+    return null;
+  }
+  // Taken only when every part is held: most pieces of a new torrent are not,
+  // and a buffer per piece blocked the thread (torrent-tv/meta#588).
+  const piece = Buffer.allocUnsafe(found.length);
+  for (const { path, at, count, position } of found.parts) {
+    let handle = null;
+    try {
+      handle = await fs.open(path, "r");
+      const { bytesRead } = await handle.read(piece, at, count, position);
+      if (bytesRead !== count) {
+        return null;
+      }
+    } catch {
+      return null;
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  }
+  return piece;
+}
+
+/**
+ * Where the bytes of one piece are in whole files, or null when any of them is
+ * not there. The files lie end to end in order, so the first one of the piece is
+ * found by halving the list and the others follow it; no other file is read.
+ */
+function partsOfPiece({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) {
   if (!Array.isArray(files) || files.length === 0 || !(pieceLength > 0)) {
     return null;
   }
@@ -49,38 +79,34 @@ export async function pieceFromWholeFiles({ index, pieceLength, length, files, w
   if (!span) {
     return null;
   }
-  const pieceStart = span.start;
-  const pieceEnd = span.end - 1;
-  const piece = Buffer.allocUnsafe(pieceEnd - pieceStart + 1);
-  let filled = 0;
-  for (const [fileIndex, file] of files.entries()) {
-    const fileStart = Number(file?.offset ?? 0);
-    const fileEnd = fileStart + Number(file?.length ?? 0) - 1;
-    const from = Math.max(pieceStart, fileStart);
-    const to = Math.min(pieceEnd, fileEnd);
-    if (from > to) {
-      continue;
-    }
+  const startOf = (file) => Number(file?.offset ?? 0);
+  const endOf = (file) => startOf(file) + Number(file?.length ?? 0);
+  // The first file that ends after the piece begins.
+  let low = 0;
+  let high = files.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (endOf(files[middle]) > span.start) high = middle;
+    else low = middle + 1;
+  }
+  const parts = [];
+  let covered = 0;
+  for (let fileIndex = low; fileIndex < files.length; fileIndex += 1) {
+    const file = files[fileIndex];
+    const fileStart = startOf(file);
+    if (fileStart >= span.end) break;
+    const from = Math.max(span.start, fileStart);
+    const count = Math.min(span.end, endOf(file)) - from;
+    if (count <= 0) continue;
     const whole = wholeFileAt(fileIndex);
     if (!whole) {
       // Part of this piece is in a file this proxy does not hold whole.
       return null;
     }
-    let handle = null;
-    try {
-      handle = await fs.open(whole.path, "r");
-      const { bytesRead } = await handle.read(piece, from - pieceStart, to - from + 1, from - fileStart);
-      if (bytesRead !== to - from + 1) {
-        return null;
-      }
-      filled += bytesRead;
-    } catch {
-      return null;
-    } finally {
-      await handle?.close().catch(() => undefined);
-    }
+    parts.push({ path: whole.path, at: from - span.start, count, position: from - fileStart });
+    covered += count;
   }
-  return filled === piece.length ? piece : null;
+  return covered === span.end - span.start ? { length: covered, parts } : null;
 }
 
 /**
@@ -101,28 +127,5 @@ export async function pieceFromWholeFiles({ index, pieceLength, length, files, w
  * @returns {boolean}
  */
 export function pieceIsInWholeFiles({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) {
-  if (!Array.isArray(files) || files.length === 0 || !(pieceLength > 0)) {
-    return false;
-  }
-  const span = pieceSpan({ index, fileOffset: 0, fileLength: length, pieceLength });
-  if (!span) {
-    return false;
-  }
-  const pieceStart = span.start;
-  const pieceEnd = span.end - 1;
-  let covered = 0;
-  for (const [fileIndex, file] of files.entries()) {
-    const fileStart = Number(file?.offset ?? 0);
-    const fileEnd = fileStart + Number(file?.length ?? 0) - 1;
-    const from = Math.max(pieceStart, fileStart);
-    const to = Math.min(pieceEnd, fileEnd);
-    if (from > to) {
-      continue;
-    }
-    if (!wholeFileAt(fileIndex)) {
-      return false;
-    }
-    covered += to - from + 1;
-  }
-  return covered === pieceEnd - pieceStart + 1;
+  return partsOfPiece({ index, pieceLength, length, files, wholeFileAt, pieceSpan }) !== null;
 }

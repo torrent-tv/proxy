@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import parseTorrent from "parse-torrent";
 
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
+import { pieceStoreOf } from "../piece-store-of.js";
 
 // torrent-piece 3.0.2, index.js: BLOCK_LENGTH.
 export const BLOCK_BYTES = 1 << 14;
@@ -331,6 +332,35 @@ export function countDescriptionHolders(torrent) {
 
 export function wrapVerifyPieces(torrent, wrap) {
   return wrapTorrentMethod(torrent, "_verifyPieces", wrap);
+}
+
+/**
+ * Verify only the pieces the store holds. WebTorrent asks its store for every
+ * piece, which blocked the thread for a large torrent (torrent-tv/meta#588). A
+ * piece not listed needs nothing: it was just made unverified. A torrent with a
+ * startup bitfield, or whose store cannot list, is verified as before.
+ *
+ * @param {object} torrent
+ * @param {(counts: { pieces: number, held: number, good: number, checkMs: number }) => void} onVerified
+ */
+export function verifyHeldPieces(torrent, onVerified) {
+  return wrapVerifyPieces(torrent, (original) => function (done, ...args) {
+    const store = this._hasStartupBitfield ? null : pieceStoreOf(this);
+    if (typeof store?.heldPieces !== "function") return original.call(this, done, ...args);
+    const startedAt = performance.now();
+    const held = store.heldPieces();
+    return this._verifyPiecesUsingHash(held, (...result) => {
+      if (!result[0]) {
+        onVerified({
+          pieces: this.pieces.length,
+          held: held.length,
+          good: held.filter((index) => this.bitfield.get(index)).length,
+          checkMs: performance.now() - startedAt
+        });
+      }
+      return done?.(...result);
+    });
+  });
 }
 
 /** Keep work in the existing startup batches, not later verification/rescans. */

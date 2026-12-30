@@ -5,6 +5,19 @@ lands in TWO places depending on the phase of the session — the registry serve
 and the proxy — see "Browser logs are in TWO places" below before concluding
 anything from a half-session.
 
+## Adding a torrent
+
+`torrent-pool: [<infohash8>] added: files=<n> private=<yes|no> trackers=<n>
+pieces=<n> held=<n> good=<n> checkMs=<n> addMs=<n>` (one line) is written when a
+torrent is ready. `held` pieces were in memory, on disk or in files held whole
+and were read and hashed; `good` of them agreed with their hash, so `held` above
+`good` says that the others disagreed with their hash or could not be read. `checkMs` includes listing the held
+pieces. `addMs` runs from the add to ready; for a link it includes the wait for
+the description. `held`, `good` and `checkMs` are `n/a` when the check was
+skipped or done by WebTorrent's own path.
+
+A batch of startup verification (`W5`) counts the held pieces only.
+
 ## Proxy severity and loop delay
 
 Tunnel, data-channel and WebRTC failures go to the console as warnings or

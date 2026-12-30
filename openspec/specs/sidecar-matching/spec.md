@@ -60,3 +60,17 @@ them.
 - **WHEN** the files of a torrent with soundtracks and subtitle files beside a video are asked for
 - **THEN** the item of the video holds its file index and its episode only, and each file beside it is in the file
   list with its kind
+
+### Requirement: The file list is in reading order
+
+The files of a torrent and its videos SHALL be listed by relative path in the collation of the process's locale, with
+runs of digits compared as numbers and only base letters told apart, keeping the torrent's order for paths this
+collation holds equal. Listing them SHALL NOT make a collator for each comparison.
+
+#### Scenario: Numbered names
+- **WHEN** a torrent lists `ep10` before `ep2`
+- **THEN** `ep2` is listed first
+
+#### Scenario: Many files
+- **WHEN** the files of a torrent with many files are asked for
+- **THEN** their names are compared by one collator made before

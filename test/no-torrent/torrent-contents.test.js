@@ -633,3 +633,61 @@ test("the last question is answered from what was found", () => {
   contents.noteReleaseGroup("ep1");
   assert.deepEqual(contents.sidecarsOf(0), NOTHING_BESIDE, "after it is excluded");
 });
+
+/** Runs `work` and counts the comparisons that bring their own collator, and the collators made. */
+function collatorsDuring(work) {
+  const localeCompare = String.prototype.localeCompare;
+  const Collator = Intl.Collator;
+  const counts = { localeCompare: 0, constructed: 0 };
+  String.prototype.localeCompare = function (...args) {
+    counts.localeCompare += 1;
+    return localeCompare.apply(this, args);
+  };
+  Intl.Collator = function (...args) {
+    counts.constructed += 1;
+    return new Collator(...args);
+  };
+  try {
+    return { result: work(), counts };
+  } finally {
+    String.prototype.localeCompare = localeCompare;
+    Intl.Collator = Collator;
+  }
+}
+
+const manyVideos = () => Array.from({ length: 2000 }, (_, index) => ({ path: `ep${(index * 7) % 2000}.mkv`, length: 1 }));
+
+test("the file list of many files is sorted without a collator for each comparison", () => {
+  const contents = new TorrentContents({ files: manyVideos() });
+  const { result, counts } = collatorsDuring(() => contents.files());
+  assert.equal(result.length, 2000);
+  assert.deepEqual(counts, { localeCompare: 0, constructed: 0 });
+});
+
+test("the pictures of many files are sorted without a collator for each comparison", () => {
+  const files = manyVideos();
+  const { result, counts } = collatorsDuring(() => new TorrentContents({ files }).items);
+  assert.equal(result.length, 2000);
+  assert.deepEqual(counts, { localeCompare: 0, constructed: 0 });
+});
+
+test("generated names are listed in the order of a numeric comparison by base letters", () => {
+  // Names equal by base (case, accents, leading zeros) keep the torrent's order.
+  const folders = ["", "Season 2/", "Season 10/", "season 2/", "Séason 2/", "Extras/"];
+  const stems = ["ep", "Ep", "ép", "EP", "e p", "ep-", "ep_", "Ω", "я", "a", "Ä", "z"];
+  const numbers = ["", "1", "01", "001", "2", "9", "10", "100", "12345678901234567890"];
+  const paths = [];
+  for (let index = 0; index < folders.length * stems.length * numbers.length; index += 1) {
+    // A step with no divisor in common with the count visits every combination out of order.
+    const mixed = (index * 331) % (folders.length * stems.length * numbers.length);
+    paths.push(folders[mixed % folders.length]
+      + stems[Math.floor(mixed / folders.length) % stems.length]
+      + numbers[Math.floor(mixed / (folders.length * stems.length))] + ".mkv");
+  }
+  const expected = [...paths].sort((left, right) =>
+    left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }));
+  const contents = new TorrentContents({ files: paths.map((path) => ({ path, length: 1 })) });
+
+  assert.deepEqual(contents.files().map((file) => file.relativePath), expected);
+  assert.deepEqual(contents.items.map((item) => item.relativePath), expected);
+});

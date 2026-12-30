@@ -238,6 +238,12 @@ closed during a server release. Established data channels survive signalling
 loss. Version `true` was the earlier capability restricted to the media socket;
 pages requiring independent signalling treat that value as legacy.
 
+A connection has one open data channel of each name the page uses: `proxy` and
+`proxy-fast` on the media connection, `proxy-control` on the control connection.
+The proxy closes every other channel at once and makes no store connection, send
+queue or probe for it; the connection and the channels it has stay. A name is
+free again when its channel has closed.
+
 The proxy addresses transport counters by the media signalling session id or, for
 control, `<sessionId>/<connectionId>`. Only one control generation per signalling
 session is retained. A replacement closes its predecessor; late candidates and

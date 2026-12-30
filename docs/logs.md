@@ -260,6 +260,15 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
   answered when its turn came; the queue goes on. With `reason=bound` the question was dropped as it came: two questions
   of that store already waited on the channel, which is more than a page that keeps to the library has open.
 
+## Refused data channels
+
+- `[webrtc] Session <id8>: channel refused name=<name> reason=name|open`: a page opened a channel that its connection
+  does not keep, `name` for a name that the connection does not use and `open` for a name that has an open channel. It
+  was closed and nothing was made for it. The name is the page's: escaped, at most 64 characters. Written for the first
+  refused channel of a connection.
+- `[webrtc] Session <id8>: channels refused more=<n>`: at the end of a connection that had refused more than one, how
+  many got no line.
+
 ## Refused requests of a page
 
 A request relayed over the data channel that is refused for its path, or for a

@@ -10,7 +10,7 @@
  * via the `onDataChannel` callback — this module only owns the signalling phase.
  */
 
-import { isOpeningId, OPENING_MAX_OPERATIONS } from "../../contract/envelope.js";
+import { isOpeningId, logText, OPENING_MAX_OPERATIONS } from "../../contract/envelope.js";
 
 /** @import { WebRtcSignal } from './tunnel-client.js' */
 
@@ -41,6 +41,14 @@ const PORT_PREDICTION_WINDOW = 16;
 // crossed (r46, torrent-tv/meta#178). At the default the buffer is the 1 MiB
 // libdatachannel gives usrsctp (`SctpTransport::SetSettings`).
 export const MAX_DC_MESSAGE_BYTES = 256 * 1024;
+
+/**
+ * The data channels the page opens, by connection: it makes each once, with the connection it belongs to
+ * (`public/domain/webrtc-proxy.js`, `public/domain/transport/control-connection.js`), so a connection keeps one open
+ * channel of each name and every other is closed.
+ */
+const MEDIA_CHANNELS = ["proxy", "proxy-fast"];
+const CONTROL_CHANNELS = ["proxy-control"];
 
 /**
  * Build predicted srflx ICE candidates for a symmetric NAT.
@@ -154,9 +162,10 @@ function candidateAddrKind(candidate) {
  * @property {(sessionId: string, signal: WebRtcSignal) => void} sendSignal
  *   Send a WebRTC signal (answer or ICE candidate) back to the browser via
  *   the tunnel.  Typically wired to `tunnelClient.sendSignal`.
- * @property {(sessionId: string, channel: import("node-datachannel").DataChannel) => void} onDataChannel
- *   Called when the browser opens a data channel.  Receives the raw
- *   `node-datachannel` `DataChannel` object; hand it to `createDataChannelHandler`.
+ * @property {(sessionId: string, channel: import("node-datachannel").DataChannel, onEnded: () => void) => void} onDataChannel
+ *   Called when the browser opens a data channel that the connection keeps.  Receives the raw
+ *   `node-datachannel` `DataChannel` object; hand it to `createDataChannelHandler`, which calls
+ *   `onEnded` when the channel has ended and its name is free again.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
  * @property {() => ({ klass: string, portDelta: number|null } | null)} [getNatInfo]
@@ -200,7 +209,11 @@ function candidateAddrKind(candidate) {
  * @returns {WebRtcManager}
  */
 export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort, getNatInfo, rtc, openingTrace }) {
-  /** @type {Map<string, import("node-datachannel").PeerConnection>} */
+  /**
+   * A connection with the names of its open channels and the channels refused on it.
+   *
+   * @type {Map<string, { pc: import("node-datachannel").PeerConnection, names: Set<string>, refused: number }>}
+   */
   const peers = new Map();
   const controlPeers = new Map();
   let openingPeers;
@@ -293,7 +306,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     const peerId = connectionId === null ? sessionId : `${sessionId}/${connectionId}`;
     const existing = peers.get(peerId);
     if (existing) {
-      return existing;
+      return existing.pc;
     }
 
     if (connectionId !== null) {
@@ -365,7 +378,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
       const pending = type === "answer" && opening?.pending;
       let matching;
       if (pending) {
-        if (peers.get(peerId) === pc && pending.current?.() !== false) {
+        if (peers.get(peerId)?.pc === pc && pending.current?.() !== false) {
           matching = pending;
           opening.pending = null;
           observe("opening-witness", { ...pending.fields, link: pending.nonce, phase: "signal-answer" });
@@ -398,7 +411,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
       // "disconnected" is a transient state — ICE may recover on its own.
       // Only tear down on terminal states: "failed" and "closed".
       if (state === "failed" || state === "closed") {
-        if (peers.get(peerId) === pc) closePeer(peerId);
+        if (peers.get(peerId)?.pc === pc) closePeer(peerId);
       }
     });
 
@@ -410,11 +423,24 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
 
     // Browser creates the data channel — we receive it here.
     pc.onDataChannel((channel) => {
-      if (peers.get(peerId) !== pc || (connectionId !== null && channel.getLabel() !== "proxy-control")) {
+      const record = peers.get(peerId);
+      if (record?.pc !== pc) {
         channel.close();
         return;
       }
-      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: ${connectionId === null ? "media" : `control ${connectionId}`} channel "${channel.getLabel()}" opened`);
+      const name = channel.getLabel();
+      const isName = (connectionId === null ? MEDIA_CHANNELS : CONTROL_CHANNELS).includes(name);
+      if (!isName || record.names.has(name)) {
+        // The first one of a connection is named; the others are counted, so a flood writes two lines.
+        if (record.refused === 0) {
+          logger?.warn(`[webrtc] Session ${sessionId.slice(0, 8)}: channel refused name=${logText(name)} reason=${isName ? "open" : "name"}`);
+        }
+        record.refused += 1;
+        channel.close();
+        return;
+      }
+      record.names.add(name);
+      logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: ${connectionId === null ? "media" : `control ${connectionId}`} channel "${name}" opened`);
       const accepted = opening?.accepted;
       if (accepted && !accepted.channelRecorded && accepted.current?.() !== false) {
         // This is the native callback that accepted one channel, not the
@@ -422,10 +448,10 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
         accepted.channelRecorded = true;
         observe("opening-op", { ...accepted.fields, phase: "milestone", mark: connectionId === null ? "media-open" : "control-open" });
       }
-      onDataChannel(peerId, channel);
+      onDataChannel(peerId, channel, () => { record.names.delete(name); });
     });
 
-    peers.set(peerId, pc);
+    peers.set(peerId, { pc, names: new Set(), refused: 0 });
     if (opening) {
       (openingPeers ??= new Map()).set(pc, opening);
       nonceOwners ??= new Map();
@@ -485,7 +511,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     }
 
     if (signal.type === "candidate") {
-      const pc = peers.get(peerId);
+      const pc = peers.get(peerId)?.pc;
       if (!pc) {
         return;
       }
@@ -508,8 +534,9 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
    * @returns {void}
    */
   function closePeer(peerId) {
-    const pc = peers.get(peerId);
-    if (pc) {
+    const record = peers.get(peerId);
+    if (record) {
+      const { pc, refused } = record;
       peers.delete(peerId);
       const opening = openingPeers?.size ? openingPeers.get(pc) : null;
       if (opening) {
@@ -521,6 +548,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
       const sessionId = peerId.split("/")[0];
       if (controlPeers.get(sessionId) === peerId) controlPeers.delete(sessionId);
       try { pc.close(); } catch { /* ignore */ }
+      if (refused > 1) logger?.warn(`[webrtc] Session ${sessionId.slice(0, 8)}: channels refused more=${refused - 1}`);
       logger?.info(`[webrtc] Session ${sessionId.slice(0, 8)}: peer ${peerId} closed`);
     }
   }
@@ -566,7 +594,7 @@ export function createWebRtcManager({ sendSignal, onDataChannel, logger, udpPort
     * @returns {{ bytesSent: number, bytesReceived: number, rtt: number, pair: string, remote: { address: string, port: number } | null, state: string, iceState: string } | null}
     */
   function getTransportSnapshot(sessionId) {
-    const pc = peers.get(sessionId);
+    const pc = peers.get(sessionId)?.pc;
     if (!pc) {
       return null;
     }

@@ -728,8 +728,8 @@ async function startProxy() {
     sendSignal(sessionId, signal) {
       tunnelClient?.sendSignal(sessionId, signal);
     },
-    onDataChannel(sessionId, channel) {
-      dataChannelHandler.handleChannel(sessionId, channel);
+    onDataChannel(sessionId, channel, onEnded) {
+      dataChannelHandler.handleChannel(sessionId, channel, onEnded);
     },
     logger
   });

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.1
+
+### Patch Changes
+
+- The proxy that serves your film takes messages of one form only, so a message it cannot check reaches nothing.
+
 ## 2.120.0
 
 ### Minor Changes

@@ -9,8 +9,7 @@ What the proxy sends and accepts on a data channel and on the tunnel. Types and 
 
 ### Requirement: Each kind has one form
 
-The proxy SHALL send and accept the link, identity, HTTP and store kinds only as events, and the kinds of
-`design.md`, "Kinds still in today's form", only in that form. Every text message SHALL go through `read` before
+The proxy SHALL send and accept the link, identity, HTTP and store kinds only as events, and no other kind. Every text message SHALL go through `read` before
 any use. On the data channels of one peer connection the first valid event SHALL fix the sender for all of them, of the kind
 `/viewers/`; on a tunnel connection the first valid event SHALL fix it, of the kind `/servers/`. The proxy's own
 `source` is `/proxies/<its id>`.

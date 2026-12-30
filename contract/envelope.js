@@ -101,13 +101,12 @@ function hasLongId([requestId, message]) {
  * Check a message before anything uses it. Never throws.
  *
  * @param {unknown} text
- * @param {{ source: string, types: string[], legacy?: string[], framed?: boolean }} expected - `source`: the sender
- *   this connection belongs to, or its kind while no event has named it. `legacy`: the kinds still read in
- *   their form without `specversion`. `framed`: the text was joined from frames, so it may be longer than one message.
- * @returns {{ event: object } | { legacy: object } | { reason: "size" | "json" | "type" | "source" | "schema" | "id", type: string, path: string }}
+ * @param {{ source: string, types: string[], framed?: boolean }} expected - `source`: the sender
+ *   this connection belongs to, or its kind while no event has named it. `framed`: the text was joined from frames, so it may be longer than one message.
+ * @returns {{ event: object } | { reason: "size" | "json" | "type" | "source" | "schema" | "id", type: string, path: string }}
  *   The `type` of an event is without the prefix.
  */
-export function read(text, { source, types, legacy = [], framed = false }) {
+export function read(text, { source, types, framed = false }) {
   if (typeof text !== "string") return { reason: "json", type: "", path: "" };
   // UTF-8 takes at least one byte for each character, so a long text is refused without encoding it.
   const limit = framed ? MAX_FRAMED_EVENT_BYTES : MAX_MESSAGE_BYTES;
@@ -119,7 +118,6 @@ export function read(text, { source, types, legacy = [], framed = false }) {
     return { reason: "json", type: "", path: "" };
   }
   if (event === null || typeof event !== "object" || Array.isArray(event)) return { reason: "json", type: "", path: "" };
-  if (!Object.hasOwn(event, "specversion") && legacy.includes(event.type)) return { legacy: event };
   const sent = typeof event.type === "string" ? event.type : "";
   const type = sent.slice(PREFIX.length);
   if (!sent.startsWith(PREFIX) || !types.includes(type)) return { reason: "type", type: sent, path: "/type" };

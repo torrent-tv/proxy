@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.14.0
+
+### Minor Changes
+
+- A message is read only as an event of the contract: the option that let kinds through in an older form is gone.
+
 ## 0.13.0
 
 ### Minor Changes

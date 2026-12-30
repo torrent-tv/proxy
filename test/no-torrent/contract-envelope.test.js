@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { EVENTS, eventOf, PREFIX, sampleOf, SYNC_TYPES, UUID, wrongFields } from "./helpers/contract-events.js";
+import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 
 const envelope = () => import("../../contract/envelope.js");
 const TYPES = Object.keys(EVENTS);
@@ -26,7 +27,6 @@ async function readEvent(event, options = {}) {
 /** `type` is what `read` says of the message's type; a text it could not read has none. */
 function refused(result, reason, path, type = reason === "size" || reason === "json" ? "" : undefined) {
   assert.equal(result.event, undefined);
-  assert.equal(result.legacy, undefined);
   assert.equal(result.reason, reason);
   if (path !== undefined) assert.equal(result.path, path);
   if (type !== undefined) assert.equal(result.type, type);
@@ -220,7 +220,7 @@ test("a number beyond the finite range is no count", async () => {
 test("what is no JSON object is refused as json with an empty path, and read never throws", async () => {
   const { read } = await envelope();
   for (const text of ["", "{", "{\"type\":", "null", "7", "true", "\"link.ping\"", "[]", undefined, null, 7, {}, Buffer.from("{}")]) {
-    refused(read(text, { source: VIEWER, types: TYPES, legacy: ["signal"] }), "json", "");
+    refused(read(text, { source: VIEWER, types: TYPES }), "json", "");
   }
 });
 
@@ -326,15 +326,18 @@ test("a joined event is checked in everything else as one that came whole (AC 4.
   refused(read(longEvent(long).replace("[null,3,", `["${"q".repeat(18)}",3,`), FRAMED), "id", "/data/0");
 });
 
-test("a kind in its old form is returned whole when it is listed, and is a bad type when it is not", async () => {
+test("a kind in its old form is refused as type, whatever a caller passes", async () => {
   const signal = { type: "signal", sessionId: "s", signal: { type: "offer", sdp: "o" } };
-  const listed = await readEvent(signal, { source: "/servers/", legacy: ["signal"] });
-  assert.deepEqual(listed.legacy, signal);
-  assert.equal(listed.event, undefined);
-  refused(await readEvent(signal, { source: "/servers/" }), "type", "/type");
-  refused(await readEvent(signal, { source: "/servers/", legacy: ["viewer"] }), "type", "/type");
-  refused(await readEvent({ ...signal, specversion: "1.0" }, { source: "/servers/", legacy: ["signal"] }), "type", "/type");
-  refused(await readEvent({ type: ["signal"] }, { source: "/servers/", legacy: ["signal"] }), "type", "/type");
+  for (const options of [{}, { legacy: ["signal"] }]) {
+    const result = await readEvent(signal, { source: "/servers/", ...options });
+    assert.deepEqual(result, { reason: "type", type: "signal", path: "/type" });
+  }
+});
+
+test("no file of the contract's code names a legacy form", () => {
+  const found = jsFilesUnder("contract").flatMap((file) => sourceOf(file).split("\n")
+    .flatMap((line, index) => (/legacy/.test(line) ? [`${file}:${index + 1}`] : [])));
+  assert.deepEqual(found, []);
 });
 
 /** A drop log whose lines the check holds. */

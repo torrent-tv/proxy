@@ -26,6 +26,8 @@ proxy log file stores the same message text without a level field.
 
 The `host-load:` line reports delay on the main thread over its own sampling
 interval. The torrent thread measures delay over its own reporting interval.
+A block is counted in the window in which it ends or is read, also when the
+reading itself waited for it.
 The `[net-debug] sent` line reports local response timings for reading from
 the route, calling the data channel's send method and waiting for its queue.
 Transport counters describe acceptance for the whole connection. The browser

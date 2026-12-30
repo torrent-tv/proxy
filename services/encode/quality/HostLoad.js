@@ -721,9 +721,8 @@ export class HostLoad {
     // and every hand-over of a copy waits for it (torrent-tv/meta#178). Begun at
     // the first reading, so a check that never reads the machine starts no timer.
     if (this.#mainLoop === undefined) this.#mainLoop = loopDelayMonitor();
-    const loop = this.#mainLoop?.read();
+    const loop = this.#mainLoop?.take();
     const late = loop ? ` loop p99=${Math.round(loop.p99Ms)}ms max=${Math.round(loop.maxMs)}ms` : "";
-    this.#mainLoop?.reset();
     const asPercent = (value) => (value === null || value === undefined ? "n/a" : `${Math.round(value * 100)}%`);
     const free = Number.isFinite(share.systemShare) ? Math.max(0, 1 - share.systemShare) : null;
     let ffmpeg = asPercent(share.processShare);

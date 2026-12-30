@@ -1,10 +1,12 @@
 import test from "node:test";
+import { asView } from "./helpers/packet-views.js";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { recordingLogger } from "./helpers/logger.js";
+import { countedPackets } from "./helpers/packet-tables.js";
 
 const output = { id: "output" };
 
@@ -92,7 +94,7 @@ for (const urgent of [true, false]) test(`chosen complete input is admitted befo
 });
 const source = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
   track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-  packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
 }] } };
 
 test("run admission is synchronous and retries missing bytes only after an availability event", async () => {
@@ -390,11 +392,11 @@ for (const encode of [false, true]) {
     const packetSource = { sourceKey: "source", fileIndex: 7, timeShiftSeconds: 10,
       input: { from: 12, to: 14, ranges: [[0, 7]], tracks: [{
         track: { type: "video", trackNumber: 5, codecId: "vp8", width: 64, height: 64 },
-        packets: [12, 13.5, 13].map((pts, position) => ({ pts, duration: 0.5,
-          keyframe: position === 0, ranges: [[position * 2, position * 2 + 1]] }))
+        packets: asView([12, 13.5, 13].map((pts, position) => ({ pts, duration: 0.5,
+          keyframe: position === 0, ranges: [[position * 2, position * 2 + 1]] })))
       }, {
         track: { type: "audio", trackNumber: 6, codecId: "opus", channels: 2, samplingFrequency: 48000 },
-        packets: [{ pts: 12, duration: 0.5, keyframe: true, ranges: [[6, 7]] }]
+        packets: asView([{ pts: 12, duration: 0.5, keyframe: true, ranges: [[6, 7]] }])
       }] } };
     const selected = { ...output, spec: { video: { encode } } };
     const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
@@ -421,6 +423,30 @@ for (const encode of [false, true]) {
     }
   });
 }
+
+test("the ready line of a copied picture asks for its first packet and its last, beside the one pass of the admission", async () => {
+  const lines = [];
+  const { view, asked } = countedPackets([12, 13.5, 13, 14].map((pts, position) => ({ pts, duration: 0.5,
+    keyframe: position === 0, ranges: [[position * 2, position * 2 + 1]] })));
+  const packetSource = { sourceKey: "source", fileIndex: 7, input: { from: 12, to: 15, ranges: [[0, 7]], tracks: [{
+    track: { type: "video", trackNumber: 5, codecId: "vp8", width: 64, height: 64 }, packets: view }] } };
+  const copied = { ...output, spec: { video: { encode: false } } };
+  const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
+    readRanges: async () => [Buffer.alloc(8)], reviseBudget: async () => inputs.allow(100),
+    changed: () => {}, failed: (_output, error) => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
+  inputs.take(copied, 2, 2);
+  await setImmediate();
+  const admitted = inputs.take(copied, 2, 2);
+  assert.equal(admitted?.kind, "result");
+  try {
+    const [ready] = lines.filter(line => line.includes("; packet input "));
+    assert.deepEqual(JSON.parse(ready.split("; packet input ")[1]), [{ fileIndex: 7, from: 12, to: 15,
+      copiedVideo: [{ trackId: 5, count: 4, firstPts: 12, lastPts: 14 }] }]);
+    assert.deepEqual(asked, { made: 4 + 2, listed: 0 });
+  } finally {
+    admitted.release();
+  }
+});
 
 test("an admitted original file does not log packet input identities", async () => {
   const { inputs, lines } = originalInputs();

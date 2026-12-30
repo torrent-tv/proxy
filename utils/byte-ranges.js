@@ -69,6 +69,18 @@ export function byFurthestEnd(ranges) {
  * @returns {number} One past the last byte, or `start` where no range holds it.
  */
 export function runEndFrom(ranges, start) {
+  const at = rangeAt(ranges, start);
+  return at < 0 ? start : Math.max(start, ranges[at][1] + 1);
+}
+
+/**
+ * The last range that begins at a position or before it, found by halving the list.
+ *
+ * @param {Array<[number, number]>} ranges - Inclusive, ascending.
+ * @param {number} start
+ * @returns {number} Its place in the list, -1 where every range begins later.
+ */
+export function rangeAt(ranges, start) {
   let low = 0;
   let high = ranges.length;
   while (low < high) {
@@ -76,7 +88,7 @@ export function runEndFrom(ranges, start) {
     if (ranges[middle][0] <= start) low = middle + 1;
     else high = middle;
   }
-  return low === 0 ? start : Math.max(start, ranges[low - 1][1] + 1);
+  return low - 1;
 }
 
 /**

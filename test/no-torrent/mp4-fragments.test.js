@@ -134,8 +134,8 @@ test("a reading that goes on after a moof that threw holds the records of a read
     assert.deepEqual(resumed.boundsOf(id), once.boundsOf(id), `track ${id}`);
     assert.equal(resumed.frameCountOf(id), once.frameCountOf(id), `track ${id}`);
     const { start, end } = once.boundsOf(id);
-    assert.deepEqual(resumed.inputFor({ trackId: id, from: start, to: end }).packets,
-      once.inputFor({ trackId: id, from: start, to: end }).packets, `track ${id}`);
+    assert.deepEqual([...resumed.inputFor({ trackId: id, from: start, to: end }).packets],
+      [...once.inputFor({ trackId: id, from: start, to: end }).packets], `track ${id}`);
   }
 });
 

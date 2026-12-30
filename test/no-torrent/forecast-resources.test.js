@@ -398,13 +398,13 @@ test("a prepared packets input is given back with its piece, not at the chain's 
 });
 
 // A claim that cannot be stated is named, never taken for 0 (design 4.2.3, item 5).
-test("a claim the input cannot state is named with its term: a packets input that converted a PCM track", () => {
-  const converted = { ...packetRunFacts().input, claimOf: () => ({ unavailable: "pcm-normalization" }) };
-  const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5, input: converted })]));
+test("a claim the input cannot state is named with its term: a packets input not resolved yet", () => {
+  const unresolved = { ...packetRunFacts().input, claimOf: () => ({ unavailable: "input-path" }) };
+  const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5, input: unresolved })]));
   assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
   assert.equal(forecast.delaySeconds, null);
   assert.equal(forecast.unavailableResource.resource, "memory");
-  assert.equal(forecast.unavailableResource.term, "pcm-normalization");
+  assert.equal(forecast.unavailableResource.term, "input-path");
   assert.equal(forecast.unavailableResource.trackId, "video");
 });
 

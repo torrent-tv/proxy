@@ -38,8 +38,8 @@ test(`AVI variable-bitrate MP3 retains samples without idx1`, async () => {
     const bounds = index.boundsOf(audio.trackNumber);
     const input = index.inputFor({ trackId: audio.trackNumber, from: bounds.start, to: bounds.end });
     assert.equal(input.kind, "result");
-    assert.ok(new Set(input.packets.map(packet => packet.ranges.reduce((sum, [a, b]) => sum + b - a + 1, 0))).size > 1);
-    assert.ok(input.packets.every(packet => Math.abs(packet.duration - 1152 / 48000) < 1e-9));
+    assert.ok(new Set([...input.packets].map(packet => packet.ranges.reduce((sum, [a, b]) => sum + b - a + 1, 0))).size > 1);
+    assert.ok([...input.packets].every(packet => Math.abs(packet.duration - 1152 / 48000) < 1e-9));
     const chunks = await Array.fromAsync(matroskaInput({ matroskaIdOf, tracks: [{ track: audio, packets: input.packets }],
       readPacket: async (_input, packet) => packet.ranges.map(([a, b]) => bytes.subarray(a, b + 1)) }));
     const args = ["-map", "0:a", "-f", "s16le", "pipe:1"];

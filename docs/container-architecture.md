@@ -271,12 +271,15 @@ tracks, one is found by a map from its number, a packet or fragment that throws
 restores only what it changed, and pictures and stamps that wait are held in a
 `Queue`. A reader that stops once an interval can be read asks
 `PacketIndex.kindFor` after each packet: the `kind` `inputFor` would answer, with
-no packets built. `inputFor` itself answers with the ranges, the count and the bytes of
-the interval, taken from the runs. The packets are built only when `packets` is read, by
-the encoder input once their bytes are held; planning reads the ranges alone.
-`eachPacket()` gives them one at a time and `packetRuns()` by runs. An interval of picture
-or sound with more packets than bytes reads the same bytes again and is
-refused as `packets-exceed-their-bytes`.
+no packets built. `inputFor` itself answers with the ranges and the count of the
+interval, taken from the table, and ranges that adjoin there are one range. Its `packets`
+is a view of the table (`PacketExcerpt`): the first and the last place in it, and each
+packet made when it is asked for, by its place, in turn or by runs; no list of them is
+built. The view reads the table as it stood when the interval was planned (`snapshot`,
+which copies no byte), so a table let go of meanwhile is still read; the one later change
+it sees is a duration or a decoder dependency settled since. An interval of picture or sound with more
+packets than bytes reads the same bytes again and is refused as
+`packets-exceed-their-bytes`.
 
 ## Download demand and encoder input
 
@@ -305,11 +308,18 @@ refused as `packets-exceed-their-bytes`.
    An exact closing sync at or before the opening sync in decode order is
    refused even for a marked final piece (torrent-tv/meta#239, #604).
 4. `EncodeInputs` resolves the same indexed ranges used by download demand.
-   `AdmittedInput` reserves and reads their complete bytes before ffmpeg starts.
-   Packet hashes, track declarations and exact timing participate in input
-   identity. PCM normalization does not modify source bytes.
+   `AdmittedInput` reserves their bytes, or the bytes of the packets together
+   where those are more because packets share bytes (each is given to the encoder
+   in full), and reads them before ffmpeg starts. It goes through the packets once, giving
+   the thread back between parts: each packet's address is checked, and packet
+   hashes, track declarations and exact timing participate in input identity.
 5. `MatroskaInput` writes the admitted packets with their declarations and
-   timestamps through stdin. A subsequent complete interval can append; an
+   timestamps through stdin, reading each track one packet ahead. PCM that
+   Matroska states in another byte form is converted as each packet is written, in
+   parts of whole samples and at most 64 KiB, each written before the next is made;
+   the source bytes are not modified. A packet that the input just before already
+   held is passed over: both are stretches of one table in one order, so it is
+   known by its place in the earlier one. A subsequent complete interval can append; an
    unavailable interval closes input. ffmpeg does not read a torrent URL or
    wait for source bytes inside an encode run.
 

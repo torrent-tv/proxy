@@ -377,7 +377,7 @@ packets run's `heldInputs` are `{ piece, hold }`; `pollForecast` gains `readingS
 | AC-2 | Shared ranges with two owners (L1 frees 0 at 1 s; L2 frees S at 2 s; admitted 2 s; made 3.5 s) | `forecast-resources.test.js` | item 1.3: pins; soundtrack 3 s of work at 1x for 1 s then 2 s at 2x |
 | AC-2 | Prepared packets input given back with its piece (soundtrack admitted 0.5 s, made 2 s; piece 1 made 3.5 s) | `forecast-resources.test.js` | 4.7.4.3; 1 s of work alone at 2x is 0.5 s; copy 7 MB / 7 MB/s is 1 s |
 | AC-2 | Former memory scenarios restated with holds (header-held, input ahead, ahead does not fit, prepared, foreign, exact room, stretch that fits, minimum), a run or packets run that names no hold | `forecast-resources.test.js`, `run-admission-forecast.test.js` | figures unchanged; whole reservations of 6 MB, 4 MB + 4 MB, 5 MB |
-| AC-4 | A claim that cannot be stated is named (`pcm-normalization`, `common-ranges`) | `forecast-resources.test.js` | 4.7.4.4 |
+| AC-4 | A claim that cannot be stated is named (`common-ranges`) | `forecast-resources.test.js` | 4.7.4.4 |
 | AC-1 | Two runs of one output are alive (1 s, not 0.5 s) | `run-admission-forecast.test.js` | 4.4.4: multiset; speed 1 / (0.5 + 0.5) = 1x |
 | AC-3 | Readings of no scope keep the run's measured progress (captures; delay 0, not 0.8333 s) | `viewer-requests-admission.test.js`, `run-admission-forecast.test.js` | 4.4.1: scope chooses only the summary; piece 10 ends at 1 / 1.2 s, before the player needs it |
 

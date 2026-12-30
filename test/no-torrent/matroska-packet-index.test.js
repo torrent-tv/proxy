@@ -65,7 +65,7 @@ test("a missing part of a cluster is asked for up to the cluster's end and never
   assert.ok(refused.end < first.length, "nothing past the first cluster is asked for");
   over.readRange = async (a, b) => bytes.subarray(a, b + 1);
   const index = await readMatroskaPackets(over);
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 0, to: 0.04 }).packets[0].ranges, [[frameAt, frameAt]]);
+  assert.deepEqual(index.inputFor({ trackId: 1, from: 0, to: 0.04 }).packets.at(0).ranges, [[frameAt, frameAt]]);
 });
 
 // This file writes the ONE-byte size on purpose: the reader is checked against it.
@@ -92,8 +92,8 @@ for (const [name, lace, lengths] of [
       seekPrerollSeconds: 0.08, codecDelaySeconds: 0.01 }]));
     const result = input.inputFor({ trackId: 1, from: 0, to: 0.04 });
     assert.equal(result.kind, "result");
-    assert.deepEqual(result.packets.map(packet => packet.pts), [-0.01, 0.01, 0.03]);
-    assert.deepEqual(result.packets.map(packet => packet.ranges.map(([a, b]) => [...bytes.subarray(a, b + 1)])),
+    assert.deepEqual([...result.packets].map(packet => packet.pts), [-0.01, 0.01, 0.03]);
+    assert.deepEqual([...result.packets].map(packet => packet.ranges.map(([a, b]) => [...bytes.subarray(a, b + 1)])),
       lengths.map((length, position) => [Array(length).fill(position + 1)]));
   });
 }
@@ -108,7 +108,7 @@ test("a BlockGroup reference prevents treating its block as a random-access fram
   const index = await readMatroskaPackets(params(bytes, [{ trackNumber: 1, type: "video", defaultDurationSeconds: 0.04 }]));
   const input = index.inputFor({ trackId: 1, from: 0.04, to: 0.08 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.keyframe), [true, false]);
+  assert.deepEqual([...input.packets].map(packet => packet.keyframe), [true, false]);
   assert.equal(input.decodeFrom, 0);
 });
 
@@ -123,7 +123,7 @@ test("laced block discard padding is distributed across the affected beginning o
     const index = await readMatroskaPackets(params(bytes, [{ trackNumber: 1, type: "audio", defaultDurationSeconds: 0.02 }]));
     const input = index.inputFor({ trackId: 1, from: 0, to: 0.06 });
     assert.equal(input.kind, "result");
-    assert.deepEqual(input.packets.map(packet => packet.discardPaddingSeconds ?? 0),
+    assert.deepEqual([...input.packets].map(packet => packet.discardPaddingSeconds ?? 0),
       seconds > 0 ? [0, 0.01, 0.02] : [-0.02, -0.01, 0]);
   }
 });
@@ -163,7 +163,7 @@ test("Matroska resumes inside a Cluster without repeating completed block header
   available = bytes.length;
   const index = await readMatroskaPackets(over);
   assert.ok(requested.every(at => at >= cursor));
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 0, to: 0.08 }).packets.map(packet => packet.pts), [0, 0.04]);
+  assert.deepEqual([...index.inputFor({ trackId: 1, from: 0, to: 0.08 }).packets].map(packet => packet.pts), [0, 0.04]);
 });
 
 test("derived packet durations are corrected when a later indexed packet has an earlier presentation time", async () => {
@@ -206,7 +206,7 @@ test("Matroska admits an interval after codec-bounded lookahead without reading 
   const index = await readMatroskaPackets({ ...over, endSeconds: null });
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.08 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 0.12, 0.04]);
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 0.12, 0.04]);
   assert.equal(index.inputFor({ trackId: 1, from: 0.08, to: 0.2 }).kind, "needs-index");
 });
 
@@ -492,7 +492,7 @@ test("interrupted direct Matroska copy walks inspect packets in proportion to ne
       assert.equal(result.kindFor(request), "result");
       const admitted = result.inputFor(request);
       assert.equal(admitted.kind, "result");
-      assert.deepEqual(admitted.packets.map(packet => walk.bytes[packet.ranges[0][0]]),
+      assert.deepEqual([...admitted.packets].map(packet => walk.bytes[packet.ranges[0][0]]),
         Array.from({ length: size + 5 }, (_, n) => (n + 1) & 255));
       assert.ok(walk.reads.every(([, end]) => end < walk.boundaries[size + 3]));
       walk.reads.length = 0;

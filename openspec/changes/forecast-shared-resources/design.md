@@ -278,9 +278,7 @@ PR head de76421b (line numbers of that commit):
    reservations plus every charged part of the shared store, used or not.
 2. A packets input and an original input of a source without common ranges
    reserve their whole bytes through `#hold` (`:688–697`, `:855–863`;
-   `admitInput` bytes count every range and, for a track that
-   `pcmNormalization` converts, its packets' ranges again,
-   `AdmittedInput.js:12–14`). `#hold` first trims unused shared parts,
+   `admitInput` bytes count every range). `#hold` first trims unused shared parts,
    `#shared.trim(allowed − #held − bytes)` (`:703`), then admits when
    `allowed − held() ≥ bytes` (`:704`). The trim keeps the parts in insertion
    order and discards those with no refs and not loading until the charged
@@ -332,7 +330,7 @@ subtracts bytes itself.
 { kind: "whole", bytes: number }                                   // packets: sourceBytes, the piece's source bytes
 | { kind: "shared", files: [{ file: string, ranges: [[number, number]], commonRanges: [[number, number]] }] }
                                                                    // original input: per copied source, unionInclusive(common ∪ [first, last])
-| { unavailable: "common-ranges" | "pcm-normalization" | "input-path" }
+| { unavailable: "common-ranges" | "input-path" }
 ```
 
 1. `services/encode/memory-ledger.js` (new, pure, no imports outside the
@@ -378,11 +376,9 @@ subtracts bytes itself.
    `{ piece, hold: input.hold }`.
 3. `admissionOf(output).claimOf(stretch, sourceBytes)` reads the output's
    last resolved input (`#terms`, which gains `diskSources`, the sources opened
-   from disk, and `pcmNormalized`, whether a packets input converted a track,
-   `pcmNormalization`):
-   1. `packets`: `{ kind: "whole", bytes: sourceBytes }`; with
-      `pcmNormalized`, `{ unavailable: "pcm-normalization" }` (the converted
-      packets' bytes are not known before the input is resolved; assumption A6
+   from disk):
+   1. `packets`: `{ kind: "whole", bytes: sourceBytes }` (converted PCM is
+      converted as it is written and reserves nothing of its own; assumption A6
       for the rest).
    2. `original-copy` or `original-file`: `shared`, one entry per source of
       `stretch` not in `diskSources`

@@ -15,6 +15,7 @@ import { softwareDescriptor } from "../../services/encode/hwaccel.js";
 import { judgePiece } from "../../services/encode/piece-completeness.js";
 import { presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
 import { walkBoxes } from "../../services/encode/segment-formats/mp4-boxes.js";
+import { countedPackets } from "./helpers/packet-tables.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 
 // Only synthetic lavfi input and stdin are used; no torrent or HTTP boundary.
@@ -120,6 +121,16 @@ test("an AAC track, another codec and a WMA Pro track of no first audio packet k
     ["wmapro with no packet", WMA_PRO, []], ["wmapro with a packet of no time", WMA_PRO, [{}]],
     ["wmapro whose time is not finite", WMA_PRO, [{ pts: Number.NaN }]]]) {
     assert.equal(argValue(commandOf({ track, ...(packets ? { packets } : {}) }), "-af"), FIELD_TODAY, name);
+  }
+});
+
+test("the first packet of a sound given one packet at a time makes the command that of a list makes", () => {
+  // A copy cuts at times from its first packet, a transcoder of WMA Pro labels its sound from it.
+  for (const options of [{ track: AAC, transcodeAudio: false, timeline: { published: [3132, 3136, 3140] }, endIndex: 1 }, { track: WMA_PRO }]) {
+    const packets = [{ pts: FIELD_ORIGIN + 0.1 }, { pts: FIELD_ORIGIN + 0.2 }];
+    const { view, asked } = countedPackets(packets);
+    assert.deepEqual(commandOf({ ...options, packets: view }), commandOf({ ...options, packets }), options.track.codecId);
+    assert.ok(asked.made <= 2 && asked.listed === 0, `${options.track.codecId}: ${JSON.stringify(asked)}`);
   }
 });
 
@@ -291,3 +302,14 @@ for (const transcode of [false, true]) {
   }
   }
 }
+
+test("the cuts of copied audio are counted from its first packet", () => {
+  const command = buildAdmittedCommand({
+    admittedInput: { originSeconds: 10, fingerprint: "a".repeat(64), tracks: [{ track: { type: "audio", samplingFrequency: 48000 },
+      packets: countedPackets([{ pts: 10.25 }, { pts: 10.75 }]).view }] },
+    timeline: { published: [10, 12, 14] }, output: {}, segmentFormat: fmp4Format,
+    transcodeVideo: false, transcodeAudio: false, audioOnly: true, audioSeparate: false,
+    startIndex: 0, endIndex: 1, videoEncoder: softwareDescriptor(), segmentDurationSec: 2
+  });
+  assert.deepEqual(command.cutTimes, [1.75]);
+});

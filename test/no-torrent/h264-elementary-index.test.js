@@ -21,8 +21,8 @@ for (const pocType of [1, 2]) test(`container cadence places AVC type ${pocType}
   reader.push(1, bytes, 0, { pts: 0, dts: 0 });
   const result = reader.complete().inputFor({ trackId: 1, from: 0, to: 0.16 });
   assert.equal(result.kind, "result");
-  assert.deepEqual(result.packets.map(packet => Math.round(packet.pts * 1000)), [0, 80, 40, 120]);
-  assert.deepEqual(result.packets.map(packet => Math.round(packet.duration * 1000)), [40, 40, 40, 40]);
+  assert.deepEqual([...result.packets].map(packet => Math.round(packet.pts * 1000)), [0, 80, 40, 120]);
+  assert.deepEqual([...result.packets].map(packet => Math.round(packet.duration * 1000)), [40, 40, 40, 40]);
 });
 
 test("SEI picture structure determines a repeated final AVC frame duration", () => {
@@ -40,8 +40,8 @@ test("SEI picture structure determines a repeated final AVC frame duration", () 
       at === 0 ? { pts: 0.04, dts: 0.04 } : {});
     const input = reader.complete().inputFor({ trackId: 1, from: 0, to: 0.16 });
     assert.equal(input.kind, "result");
-    assert.deepEqual(input.packets.map(packet => packet.duration), [0.04, 0.12]);
-    assert.deepEqual(input.packets.map(packet => packet.keyframe), [true, false]);
+    assert.deepEqual([...input.packets].map(packet => packet.duration), [0.04, 0.12]);
+    assert.deepEqual([...input.packets].map(packet => packet.keyframe), [true, false]);
     assert.equal(track.picStructPresent, true);
   }
 });

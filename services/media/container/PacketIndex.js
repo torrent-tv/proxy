@@ -1,6 +1,7 @@
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { firstWhere } from "./first-where.js";
-import { PacketRecords, excerptOf } from "./PacketRecords.js";
+import { PacketExcerpt } from "./PacketExcerpt.js";
+import { PacketRecords } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
 import { SampleRuns } from "./SampleRuns.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
@@ -251,9 +252,8 @@ export class PacketIndex {
    * Assistant 2026-10-26, `2026-08-03 QUICK RELIEF 0364 BY KARA_C.mp4`,
    * torrent-tv/meta#239).
    *
-   * The packets of a `result` are stated by their number, their bytes and their ranges, and given in three ways:
-   * `packets`, the list, built when first asked for; `eachPacket()`, one at a time, for a reader that stops at the first
-   * whose bytes are not held; `packetRuns()`, by the runs of the table (`SampleRuns.runs`).
+   * The packets of a `result` are stated by their number and their ranges, and given by `packets` (`PacketExcerpt`), one at a
+   * time or by the runs of the table: no list of them is built.
    */
   inputFor(request) {
     const { trackId, from, to, endsWithSource = false } = request;
@@ -261,34 +261,26 @@ export class PacketIndex {
     const { answer, first, last } = this.#decide(track, request);
     if (answer.kind !== "result") return answer;
     const packets = track.packets, empty = first === undefined;
-    const ranges = empty ? [] : packets.rangesOf(first, last), packetCount = empty ? 0 : last - first + 1;
-    const packetRanges = normalizeRanges(ranges);
+    const packetCount = empty ? 0 : last - first + 1;
+    const packetRanges = empty ? [] : normalizeRanges(packets.rangesOf(first, last));
     // A sample takes a byte at least: more of them than bytes means the same bytes are read again. Text is bounded for its
     // whole track instead (`refuseRepeatedText`), since several empty lines may point at one text of three bytes.
     if (track.type !== "subtitle" && packetCount > bytesIn(packetRanges)) {
       return { kind: "terminal", reason: "packets-exceed-their-bytes", trackId,
         message: `track ${trackId} states ${packetCount} packets of ${from}..${to} in ${bytesIn(packetRanges)} bytes of the file` };
     }
-    const excerpt = empty ? excerptOf([]) : packets.excerpt(first, last);
-    let built = null;
-    const input = {
+    return {
       kind: "result",
       trackId,
-      ranges: empty ? [] : normalizeRanges([...track.codecRanges, ...packetRanges]),
+      ranges: empty || !track.codecRanges.length ? packetRanges : unionInclusive([...track.codecRanges, ...packetRanges]),
       decodeFrom: empty ? from : packets.ptsAt(first),
       from,
       to,
       ...(!empty && track.complete && track.endStated && (endsWithSource || to >= this.boundsOf(trackId).end) ? { sourceEndSeconds: this.boundsOf(trackId).end } : {}),
       packetCount,
-      packetBytes: bytesIn(ranges),
       packetRanges,
-      get packets() { return built ??= Array.from(excerpt); }
+      packets: empty ? new PacketExcerpt(new PacketRecords(), 0, -1) : packets.excerpt(first, last)
     };
-    // Not enumerable: two inputs of one interval are equal by what they state, and these give the packets stated above.
-    return Object.defineProperties(input, {
-      eachPacket: { value: () => excerpt[Symbol.iterator]() },
-      packetRuns: { value: () => excerpt.runs() }
-    });
   }
 
   /**

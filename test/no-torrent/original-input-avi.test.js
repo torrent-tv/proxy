@@ -362,7 +362,7 @@ test("an indexed AVI with split AC-3 frames plays segment 3 from complete packet
   const transcodedSamples = audioSamples(transcoded.file);
   assert.ok(transcodedSamples.length >= 3.98 * 48000,
     `AAC output contains ${(transcodedSamples.length / 48000).toFixed(3)} seconds for the four-second interval`);
-  const packetLengths = transcoded.input.tracks[0].packets.map(packet =>
+  const packetLengths = [...transcoded.input.tracks[0].packets].map(packet =>
     packet.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0));
   assert.ok(packetLengths.length > 100 && packetLengths.every(length => length === 768),
     "the interval contains complete 768-byte AC-3 frames assembled from both AVI blocks");

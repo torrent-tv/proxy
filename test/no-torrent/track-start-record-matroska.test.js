@@ -102,8 +102,8 @@ test("segment #0 of a Matroska file read as packets is accepted, as a copy, from
   const { index, interval, info } = await segmentZero(container);
   const input = index.inputFor({ trackId: VIDEO, ...interval, mode: "copy" });
   assert.equal(input.kind, "result", `refused: ${input.reason ?? ""} ${input.message ?? ""}`);
-  assert.equal(input.packets[0].pts, interval.from);
-  assert.equal(input.packets[0].keyframe, true);
+  assert.equal(input.packets.at(0).pts, interval.from);
+  assert.equal(input.packets.at(0).keyframe, true);
   assert.equal(info.startTimeSeconds, index.boundsOf(VIDEO).start);
 });
 

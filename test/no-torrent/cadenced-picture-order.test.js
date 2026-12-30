@@ -16,8 +16,8 @@ test("declared cadence ranks nonproportional picture order and preserves decode 
   index.complete(1);
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.4 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => Math.round(packet.pts * 10)), [0, 3, 1, 2]);
-  assert.deepEqual(input.packets.map(packet => packet.ranges[0][0]), [0, 1, 2, 3]);
+  assert.deepEqual([...input.packets].map(packet => Math.round(packet.pts * 10)), [0, 3, 1, 2]);
+  assert.deepEqual([...input.packets].map(packet => packet.ranges[0][0]), [0, 1, 2, 3]);
 });
 
 test("picture order reset completes the preceding interval without resetting presentation time", () => {
@@ -30,7 +30,7 @@ test("picture order reset completes the preceding interval without resetting pre
   }
   order.finish();
   index.complete(1);
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 0, to: 6 }).packets.map(packet => packet.pts), [0, 2, 1, 3, 5, 4]);
+  assert.deepEqual([...index.inputFor({ trackId: 1, from: 0, to: 6 }).packets].map(packet => packet.pts), [0, 2, 1, 3, 5, 4]);
 });
 
 // torrent-tv/meta#582: the order is assigned as before, in time proportional to the number of pictures.

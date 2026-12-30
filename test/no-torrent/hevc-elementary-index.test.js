@@ -53,8 +53,8 @@ test("HEVC missing PES clocks use declared proportional picture order and preser
   reader.complete();
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.5 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => Number(packet.pts.toFixed(6))), [0, 0.3, 0.1, 0.2, 0.4]);
-  assert.deepEqual(input.packets.map(packet => Number(packet.dts.toFixed(6))), [0, 0.1, 0.2, 0.3, 0.4]);
+  assert.deepEqual([...input.packets].map(packet => Number(packet.pts.toFixed(6))), [0, 0.3, 0.1, 0.2, 0.4]);
+  assert.deepEqual([...input.packets].map(packet => Number(packet.dts.toFixed(6))), [0, 0.1, 0.2, 0.3, 0.4]);
   assert.equal(input.ranges[0][0], 0);
   assert.equal(input.ranges.at(-1)[1], position - 1);
 });

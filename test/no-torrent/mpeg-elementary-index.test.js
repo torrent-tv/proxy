@@ -27,7 +27,7 @@ test("MPEG audio layer comes from the frame rather than the program declaration"
     assert.equal(audio.codecId, codecId);
     assert.equal(input.kind, "result");
     assert.deepEqual(input.ranges, [[100, 102], [300, 300 + size - 4]]);
-    assert.equal(input.packets[0].duration, samples / 48000);
+    assert.equal(input.packets.at(0).duration, samples / 48000);
   }
 });
 
@@ -40,9 +40,9 @@ test("PES clock wrap preserves a negative first decode time and B-frame presenta
   const index = reader.complete();
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.4 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 0.3, 0.1]);
-  assert.ok(Math.abs(input.packets[0].dts + 0.1) < 1e-10);
-  assert.deepEqual(input.packets.slice(1).map(packet => packet.dts), [0, 0.1]);
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 0.3, 0.1]);
+  assert.ok(Math.abs(input.packets.at(0).dts + 0.1) < 1e-10);
+  assert.deepEqual([...input.packets].slice(1).map(packet => packet.dts), [0, 0.1]);
   assert.deepEqual(input.ranges, [[100, 106], [200, 206], [300, 306]]);
 });
 

@@ -15,18 +15,16 @@ export class SegmentInputs {
 
   forInterval({ from, to, tracks = this.#tracks, mode = "transcode", endsWithSource = false }) {
     const packets = [];
-    const ranges = [];
     for (const track of tracks) {
       if (!["audio", "video"].includes(track.type)) continue;
       const input = this.#index.inputFor({ trackId: track.trackNumber, from, to,
         mode: typeof mode === "function" ? mode(track) : mode, endsWithSource });
       if (input.kind !== "result") return { ...input, trackId: track.trackNumber };
-      // Not a spread: it would build the packets, which planning does not read.
-      packets.push(Object.assign(input, { track }));
-      for (const range of input.ranges) ranges.push(range);
+      packets.push({ ...input, track });
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };
-    return { kind: "result", from, to, tracks: packets, ranges: unionInclusive(ranges) };
+    return { kind: "result", from, to, tracks: packets,
+      ranges: packets.length === 1 ? packets[0].ranges : unionInclusive(packets.flatMap(input => input.ranges)) };
   }
 
   downloadZones(zones) {

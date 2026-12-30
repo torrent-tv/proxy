@@ -12,6 +12,7 @@
  * reads are fakes, and the runs are fake processes.
  */
 
+import { asView } from "./helpers/packet-views.js";
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
@@ -41,7 +42,7 @@ const stretchOf = (from, to) => ({ kind: "result", sources: [{ sourceKey: "film"
 // A packet input: not one copied stretch.
 const packetInput = { kind: "result", sources: [{ sourceKey: "film", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
   track: { type: "video", codecId: "vp8", width: 64, height: 64 },
-  packets: [{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }]
+  packets: asView([{ pts: 0, duration: 1, keyframe: true, ranges: [[0, 1]] }])
 }] } }] };
 
 const picture = { outputKey: "picture" };

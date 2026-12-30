@@ -34,9 +34,9 @@ for (const [format, codec, codecName, fragmented] of [["mkv", "libmp3lame", "mp3
       const bounds = index.boundsOf(audio.trackNumber);
       const input = index.inputFor({ trackId: audio.trackNumber, from: Math.max(0, bounds.start), to: bounds.end });
       assert.equal(input.kind, "result");
-      if (codecName === "mp3") assert.ok(input.packets.some(packet => packet.decodeFromIndex < input.packets.indexOf(packet)));
+      if (codecName === "mp3") assert.ok([...input.packets].some((packet, position) => packet.decodeFromIndex < position));
       const chunks = await Array.fromAsync(matroskaInput({ matroskaIdOf, tracks: [{ track: audio, packets: input.packets }],
-        originSeconds: Math.min(...input.packets.map(packet => packet.pts + (audio.codecDelaySeconds ?? 0))),
+        originSeconds: Math.min(...[...input.packets].map(packet => packet.pts + (audio.codecDelaySeconds ?? 0))),
         readPacket: async (_input, packet) => packet.ranges.map(([start, end]) => bytes.subarray(start, end + 1)) }));
       const decode = (source, data) => spawnSync(ffmpegBin, ["-v", "error", "-i", source, "-map", "0:a", "-f", "s16le", "pipe:1"],
         { windowsHide: true, input: data });
@@ -51,7 +51,7 @@ for (const [format, codec, codecName, fragmented] of [["mkv", "libmp3lame", "mp3
       // Compare seek decoding against a full decode with the same precise timeline.
       // The source container can quantize timestamps differently, and AAC noise
       // substitution cannot reproduce its random state after a decoder restart.
-      const originSeconds = Math.min(...input.packets.map(packet => packet.pts + (audio.codecDelaySeconds ?? 0)));
+      const originSeconds = Math.min(...[...input.packets].map(packet => packet.pts + (audio.codecDelaySeconds ?? 0)));
       const portion = Buffer.concat(await Array.fromAsync(matroskaInput({ matroskaIdOf, tracks: [{ track: audio, packets: middle.packets }],
         originSeconds,
         readPacket: async (_input, packet) => packet.ranges.map(([start, end]) => bytes.subarray(start, end + 1)) })));
@@ -72,7 +72,7 @@ for (const [format, codec, codecName, fragmented] of [["mkv", "libmp3lame", "mp3
       }
       assert.ok(admittedMiddle.stdout.equals(originalMiddle.stdout), JSON.stringify({ format, codecName,
         maximumDifference, differingSamples, rootMeanSquareDifference: Math.sqrt(squaredDifference / (admittedMiddle.stdout.length / 2)),
-        codecDelay: audio.codecDelaySeconds, first: middle.packets.slice(0, 4).map(packet => ({ pts: packet.pts, duration: packet.duration, dependency: packet.decodeFromIndex })),
+        codecDelay: audio.codecDelaySeconds, first: [...middle.packets].slice(0, 4).map(packet => ({ pts: packet.pts, duration: packet.duration, dependency: packet.decodeFromIndex })),
         actual: admittedMiddle.stdout.subarray(0, 24).toString("hex"), expected: originalMiddle.stdout.subarray(0, 24).toString("hex"),
         errors: admittedMiddle.stderr.toString() }));
     } finally {

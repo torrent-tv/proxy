@@ -459,7 +459,7 @@ share of the machine, term `capacity`, or no penalty for a count of jobs),
 `copy-service-unavailable` (a copy service with no capacity),
 `encoder-memory-unavailable` (no memory ledger stated, also after a release),
 `encoder-memory-charge-unavailable` (a claim the input cannot state, with its
-term: `common-ranges`, `pcm-normalization` or `input-path`) and
+term: `common-ranges` or `input-path`) and
 `encoder-memory-release-unknown`; `resource-facts-unavailable` when the
 forecast is given no resource facts at all. The result says
 `resourceAllocation` (intervals of each kind, the seconds each processor model

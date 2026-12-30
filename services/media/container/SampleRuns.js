@@ -8,6 +8,8 @@
 
 import { firstWhere } from "./first-where.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
+import { PacketExcerpt } from "./PacketExcerpt.js";
+import { joinRange } from "./PacketRecords.js";
 
 const RUN_BYTES = 48;
 // The blocks grow as those of `PacketRecords` do.
@@ -67,8 +69,6 @@ export class SampleRuns {
   #longest = 0;
   /** Per page of samples the dependency of each, one more than its number; 0 where it is not known. */
   #pages = new Map();
-  /** The number the first sample here has in the table it was taken from (`excerpt`). */
-  #origin = 0;
   // The run last asked for: neighbours are asked in turn.
   #at = 0;
   #run = 0;
@@ -93,6 +93,15 @@ export class SampleRuns {
     this.releaseUnusedCapacity();
     this.#disposed = true;
     this.#onDispose?.();
+  }
+
+  /** As `PacketRecords.snapshot`: a run once stated is not written again. */
+  snapshot() {
+    const table = new SampleRuns({}, this.#clock);
+    table.#blocks = this.#blocks;
+    table.#pages = this.#pages;
+    table.#length = this.#length;
+    return table;
   }
 
   /** How many samples the runs hold. */
@@ -159,6 +168,12 @@ export class SampleRuns {
   set length(value) {
     if (!Number.isSafeInteger(value) || value < 0 || value > this.#length) throw new TypeError("Packet records may only be truncated.");
     const before = this.#bytes;
+    if (value === 0) {
+      // Not emptied but let go of: a snapshot may still read them.
+      this.#blocks = [];
+      this.#pages = new Map();
+      this.#bytes = 0;
+    }
     while (this.#blocks.length && this.#blocks.at(-1).first >= value) this.#bytes -= this.#blocks.pop().view.byteLength;
     const block = this.#blocks.at(-1);
     if (block) block.used = firstWhere(0, block.used, run => block.view.getFloat64(run * RUN_BYTES + FIRST) >= value);
@@ -229,9 +244,8 @@ export class SampleRuns {
     const discardPaddingSeconds = trimBeforeStart ? -Math.min(duration, Math.max(0, shift - pts)) : 0;
     if (discardPaddingSeconds) packet.discardPaddingSeconds = discardPaddingSeconds;
     if (hasDependencies?.()) {
-      const sample = this.#origin + index;
-      const known = this.#pages.get(Math.floor(sample / PAGE_SAMPLES))?.[sample % PAGE_SAMPLES];
-      packet.decodeFromIndex = known ? known - 1 : sample;
+      const known = this.#pages.get(Math.floor(index / PAGE_SAMPLES))?.[index % PAGE_SAMPLES];
+      packet.decodeFromIndex = known ? known - 1 : index;
       if (!known) packet.decodeDependencyUnknown = true;
     }
     return packet;
@@ -301,42 +315,40 @@ export class SampleRuns {
     return -1;
   }
 
-  /** Where samples `first`..`last` lie, one range for each run of them. */
+  /** Where samples `first`..`last` lie, those that follow one another in the file as one range. */
   rangesOf(first, last) {
     const ranges = [];
     for (let index = first; index <= last; index = this.#to) {
       this.#seek(index);
       const size = this.#integer(SIZE), address = this.#number(ADDRESS), end = Math.min(this.#to, last + 1);
-      ranges.push([address + (index - this.#from) * size, address + (end - this.#from) * size - 1]);
+      joinRange(ranges, address + (index - this.#from) * size, address + (end - this.#from) * size - 1);
     }
     return ranges;
   }
 
-  /** Samples `first`..`last` by their runs, in memory of their own: this table may be let go of before they are read. */
-  excerpt(first, last) {
-    const part = new SampleRuns({}, this.#clock);
+  /** The bytes of samples `first`..`last` together. */
+  bytesOf(first, last) {
+    let bytes = 0;
     for (let index = first; index <= last; index = this.#to) {
       this.#seek(index);
-      const size = this.#integer(SIZE), rest = (this.#integer(KEYFRAMES) & REST_ARE_KEYFRAMES) !== 0;
-      part.pushRun({ count: Math.min(this.#to, last + 1) - index, ticks: this.#ticksAt(index), duration: this.#integer(DURATION),
-        composition: this.#number(COMPOSITION), address: this.#number(ADDRESS) + (index - this.#from) * size, size,
-        keyframe: this.keyframeAt(index), restKeyframe: rest });
+      bytes += (Math.min(this.#to, last + 1) - index) * this.#integer(SIZE);
     }
-    part.#origin = this.#origin + first;
-    for (const [page, dependencies] of this.#pagesOf(first, last)) part.#pages.set(page, dependencies.slice());
-    return part;
+    return bytes;
   }
 
-  /** The samples by runs: how many, where the first lies, the bytes of each, and the packet of one by its place in the run. */
-  *runs() {
-    for (let index = 0; index < this.#length;) {
+  /** Samples `first`..`last` by runs: how many, where the first lies, the bytes of each, and the packet of one by its place in the run. */
+  *runs(first = 0, last = this.#length - 1) {
+    for (let index = first; index <= last;) {
       const from = index;
       this.#seek(from);
-      const count = this.#to - from;
-      index = this.#to;
-      yield { count, address: this.#number(ADDRESS), size: this.#integer(SIZE), at: offset => this.at(from + offset) };
+      const size = this.#integer(SIZE), address = this.#number(ADDRESS) + (from - this.#from) * size;
+      index = Math.min(this.#to, last + 1);
+      yield { count: index - from, address, size, at: offset => this.at(from + offset) };
     }
   }
+
+  /** Samples `first`..`last`: this table may be let go of before they are read. */
+  excerpt(first, last) { return new PacketExcerpt(this.snapshot(), first, last); }
 
   *[Symbol.iterator]() { for (let index = 0; index < this.#length; index++) yield this.at(index); }
 }

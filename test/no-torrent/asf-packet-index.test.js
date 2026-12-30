@@ -33,7 +33,7 @@ test("ASF fragmented media objects yield exact disjoint payload ranges without r
     } });
   const input = index.inputFor({ trackId: 1, from: 0, to: 0.5 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets[0].ranges, payloads);
+  assert.deepEqual(input.packets.at(0).ranges, payloads);
   assert.equal(index.boundsOf(1).end, 1);
 });
 
@@ -44,8 +44,8 @@ test("ASF compressed payloads separate frames and preserve their declared time d
     readRange: async (a, b) => bytes.subarray(a, b + 1) });
   const input = index.inputFor({ trackId: 2, from: 0, to: 0.03 });
   assert.equal(input.kind, "result");
-  assert.deepEqual(input.packets.map(packet => packet.pts), [0, 0.02]);
-  assert.deepEqual(input.packets.map(packet => Buffer.concat(packet.ranges.map(([a, b]) => bytes.subarray(a, b + 1)))),
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 0.02]);
+  assert.deepEqual([...input.packets].map(packet => Buffer.concat(packet.ranges.map(([a, b]) => bytes.subarray(a, b + 1)))),
     [Buffer.from([11, 12]), Buffer.from([21, 22, 23])]);
 });
 
@@ -79,7 +79,7 @@ test("ASF resumes at the unfinished packet and rolls back its partial compressed
   available = bytes.length;
   const index = await readAsfPackets(params);
   assert.ok(requested.every(at => at >= secondAt), "Completed packet headers must not be read again.");
-  assert.deepEqual(index.inputFor({ trackId: 1, from: 0, to: 0.1 }).packets.map(packet => packet.pts), [0, 0.04, 0.06]);
+  assert.deepEqual([...index.inputFor({ trackId: 1, from: 0, to: 0.1 }).packets].map(packet => packet.pts), [0, 0.04, 0.06]);
 });
 
 test("ASF refuses a missing fragment instead of returning an incomplete decoder input", async () => {
@@ -230,8 +230,8 @@ test("a reading that goes on after a packet that threw indexes what a reading th
   const once = await readAsfPackets(reading(whole.bytes, whole.info));
   for (const [id, frames] of [[1, 2], [2, 1], [3, 1]]) {
     assert.equal(resumed.frameCountOf(id), frames, `track ${id}`);
-    assert.deepEqual(resumed.inputFor({ trackId: id, from: 0, to: 1 }).packets,
-      once.inputFor({ trackId: id, from: 0, to: 1 }).packets, `track ${id}`);
+    assert.deepEqual([...resumed.inputFor({ trackId: id, from: 0, to: 1 }).packets],
+      [...once.inputFor({ trackId: id, from: 0, to: 1 }).packets], `track ${id}`);
   }
 });
 

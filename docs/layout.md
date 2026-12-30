@@ -55,6 +55,7 @@ The request and response fields the page relies on:
     pictures and stamps that wait), `OrderedMap.js` (integer keys kept in
     order, for the walk of a Matroska file's clusters), `SampleRuns.js` and
     `mp4-sample-table.js` (an MP4's samples by the runs that state them),
+    `PacketExcerpt.js` (the packets of an interval as a view of their table),
     `unavailable.js` (`BytesUnavailable`,
     the strict read). Everything a container states about
     itself lives in its own class: track table, Cues, cluster positions, blocks

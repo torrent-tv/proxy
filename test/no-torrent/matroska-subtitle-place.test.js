@@ -100,7 +100,7 @@ function film(lines, { index = entries => entries, ticksPerSecond = 1000, voidBe
   };
 }
 
-const packetsOf = input => input.packets.map(packet => ({ time: Number(packet.pts.toFixed(3)),
+const packetsOf = input => [...input.packets].map(packet => ({ time: Number(packet.pts.toFixed(3)),
   duration: Number(packet.duration.toFixed(3)), ranges: packet.ranges }));
 
 /** The film's container with its declarations and Cues read; `ask` reads a stretch and says what it asked for. */

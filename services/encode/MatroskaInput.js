@@ -1,8 +1,14 @@
+import { takeTurns } from "../../utils/take-turns.js";
 import { avcPacketSlices } from "./annex-b-input.js";
 import { bitPayloadSlices } from "./bit-payload.js";
 
-/** Emit already admitted packets as one timestamped Matroska input. */
-export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, includeHeader = true, seen = new Map(), matroskaIdOf }) {
+/**
+ * Emit already admitted packets as one timestamped Matroska input. `written` is the packets of each track of the input written
+ * before this one: it ends with packets this one begins with, the decode start or the sound before the cut, and those are passed over.
+ * `payloadParts`, where given, answers what is written for the slices of a packet, of the same bytes in length.
+ */
+export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, includeHeader = true, written = null, matroskaIdOf,
+  payloadParts = null }) {
   if (!Array.isArray(tracks) || tracks.length === 0 || typeof readPacket !== "function" || !Number.isFinite(originSeconds)) {
     throw new TypeError("A Matroska input requires tracks, admitted packets and a timeline origin.");
   }
@@ -16,29 +22,23 @@ export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, in
   yield element("1549a966", uintElement("2ad7b1", 1000));
   yield element("1654ae6b", Buffer.concat(declarations));
   }
-  const positions = tracks.map(() => 0);
-  const currentSeen = new Map();
+  const turn = takeTurns();
+  const reading = tracks.map(({ packets }, position) => {
+    const rest = packets[Symbol.iterator]();
+    return { rest, packet: rest.next().value, repeated: written && new RepeatedPackets(written[position], turn) };
+  });
   while (true) {
     let selected = -1, time = Infinity;
-    for (let position = 0; position < tracks.length; position++) {
-      const packet = tracks[position].packets[positions[position]];
+    for (let position = 0; position < reading.length; position++) {
+      const { packet } = reading[position];
       if (!packet) continue;
       const decodeTime = packet.dts ?? packet.pts;
       if (selected < 0 || decodeTime < time) { selected = position; time = decodeTime; }
     }
-    if (selected < 0) {
-      seen.clear();
-      for (const [position, identities] of currentSeen) seen.set(position, identities);
-      return;
-    }
-    const input = tracks[selected];
-    const packet = input.packets[positions[selected]++];
-    const identity = `${packet.pts}:${packet.ranges.map(range => range.join("-")).join(",")}`;
-    const identities = currentSeen.get(selected) ?? new Set();
-    if (identities.has(identity)) continue;
-    identities.add(identity);
-    currentSeen.set(selected, identities);
-    if (seen.get(selected)?.has(identity)) continue;
+    if (selected < 0) return;
+    const input = tracks[selected], track = reading[selected], { packet } = track;
+    track.packet = track.rest.next().value;
+    if (await track.repeated?.has(packet)) continue;
     const stamp = packetStamp(input, packet, originSeconds);
     const slices = packetPayload(input, packet, await readPacket(input, packet));
     const payloadBytes = slices.reduce((sum, slice) => sum + slice.length, 0);
@@ -75,7 +75,7 @@ export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, in
     at = writeVint(head, at, selected + 1);
     head[at++] = 0; head[at++] = 0; head[at++] = 0;
     yield head;
-    for (const slice of slices) yield slice;
+    yield* payloadParts ? payloadParts(input, packet, slices) : slices;
     if (afterBytes > 0) {
       const after = Buffer.allocUnsafe(afterBytes);
       let offset = 0;
@@ -93,6 +93,49 @@ export async function* matroskaInput({ tracks, readPacket, originSeconds = 0, in
       yield after;
     }
   }
+}
+
+/**
+ * Which packets of a track the input before already held. The two are stretches of one table in one order, so from a packet
+ * that both hold they go on in step: nothing is kept but the place reached in the earlier one.
+ */
+class RepeatedPackets {
+  #earlier;
+  #turn;
+  /** Where the next packet asked about stands in the earlier stretch; -1 while none asked about is known to stand there. */
+  #at = -1;
+  #asked = false;
+
+  constructor(earlier, turn) {
+    this.#earlier = earlier;
+    this.#turn = turn;
+  }
+
+  /** Asked for each packet of the later stretch, in its order. */
+  async has(packet) {
+    if (!this.#asked) this.#at = await this.#placeOf(packet);
+    else if (this.#at < 0 && isSamePacket(this.#earlier.at(0), packet)) this.#at = 0;
+    this.#asked = true;
+    if (this.#at < 0 || !isSamePacket(this.#earlier.at(this.#at++), packet)) return false;
+    // A packet passed over writes nothing, and the writer of the input gives the thread back only after a write.
+    await this.#turn();
+    return true;
+  }
+
+  /** Where a packet stands in the earlier stretch, looked for from its end, near which the later one begins; -1 where it does not. */
+  async #placeOf(packet) {
+    for (let at = this.#earlier.length - 1; at >= 0; at--) {
+      if (isSamePacket(this.#earlier.at(at), packet)) return at;
+      await this.#turn();
+    }
+    return -1;
+  }
+}
+
+/** One time and the same bytes. */
+function isSamePacket(one, other) {
+  return one !== undefined && one.pts === other.pts && one.ranges.length === other.ranges.length &&
+    one.ranges.every(([start, end], at) => start === other.ranges[at][0] && end === other.ranges[at][1]);
 }
 
 /** The exact microsecond clock and framing used by the packet writer. */

@@ -177,7 +177,7 @@ export class PreparationReads {
           if (work.selected) work.inputRanges = input.kind === "result" ? input.ranges : null;
           // Which packets the cues of the stretch need: null while the index does not cover it, a count of 0 when it has no cue.
           if (work.role === "subtitle-embedded") {
-            work.cuePackets = input.kind === "result" ? { count: input.packetCount, ranges: input.packetRanges, runs: input.packetRuns } : null;
+            work.cuePackets = input.kind === "result" ? { count: input.packetCount, ranges: input.packetRanges, runs: () => input.packets.runs() } : null;
           }
           await this.#maps.metadata({ sourceKey: work.sourceKey, fileIndex: work.fileIndex,
             statement: inputStatement, result: input.kind === "result" ? { kind: "needs-ranges", ranges: input.ranges, requestId: inputStatement } : input,

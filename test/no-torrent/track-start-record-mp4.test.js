@@ -16,6 +16,7 @@ import { admitInput } from "../../services/encode/AdmittedInput.js";
 import { computeCutGrid } from "../../services/encode/output/cut-grid.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
+import { unionInclusive } from "../../utils/byte-ranges.js";
 import { box, fullBox, u32 } from "./helpers/mp4-file.js";
 import { firefly, movieFile, readerOf, wildParty } from "./helpers/mp4-movie.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
@@ -145,8 +146,8 @@ test("segment #0 of the Wild party is accepted as a copy and begins at a keyfram
   const { interval } = segmentZero(opened);
   const input = opened.index.inputFor({ trackId: opened.video.trackNumber, ...interval, mode: "copy" });
   assert.equal(input.kind, "result", `refused: ${input.reason ?? ""} ${input.message ?? ""}`);
-  assert.equal(input.packets[0].pts, interval.from);
-  assert.equal(input.packets[0].keyframe, true);
+  assert.equal(input.packets.at(0).pts, interval.from);
+  assert.equal(input.packets.at(0).keyframe, true);
 });
 
 test("segment #0 of the Wild party is accepted for transcoding and decodes from its start", async () => {
@@ -174,7 +175,7 @@ test("segment #0 of the Firefly S01E03 shape is accepted as a copy from its firs
   const { interval } = segmentZero(opened);
   const input = opened.index.inputFor({ trackId: opened.video.trackNumber, ...interval, mode: "copy" });
   assert.equal(input.kind, "result", `refused: ${input.reason ?? ""} ${input.message ?? ""}`);
-  assert.equal(input.packets[0].pts, FIREFLY_VIDEO_START);
+  assert.equal(input.packets.at(0).pts, FIREFLY_VIDEO_START);
 });
 
 // ---------------------------------------------------------------------------
@@ -188,8 +189,8 @@ for (const [name, make, start] of [["Wild party", wildParty, WILD_VIDEO_START], 
     assert.equal(interval.from, start);
     const input = opened.index.inputFor({ trackId: opened.audio.trackNumber, ...interval, mode: "copy" });
     assert.equal(input.kind, "result");
-    assert.equal(input.packets[0].pts, 3072 / 48000);
-    assert.ok(input.packets.every((packet) => packet.pts + packet.duration > interval.from), "no selected packet ends at or before the start");
+    assert.equal(input.packets.at(0).pts, 3072 / 48000);
+    assert.ok([...input.packets].every((packet) => packet.pts + packet.duration > interval.from), "no selected packet ends at or before the start");
   });
 
   test(`${name}: a transcoded soundtrack takes only the decoder's one preceding frame before the packet that holds the start`, async () => {
@@ -198,9 +199,9 @@ for (const [name, make, start] of [["Wild party", wildParty, WILD_VIDEO_START], 
     const input = opened.index.inputFor({ trackId: opened.audio.trackNumber, ...interval, mode: "transcode" });
     assert.equal(input.kind, "result");
     // AAC declares one preroll frame: the packet at 0.042667 s precedes the one that holds the start.
-    assert.equal(input.packets[0].pts, 2048 / 48000);
-    assert.ok(input.packets.some((packet) => packet.pts === 3072 / 48000));
-    assert.ok(input.packets.every((packet) => packet.pts + packet.duration > interval.from - AUDIO_FRAME), "nothing earlier than the preroll frame");
+    assert.equal(input.packets.at(0).pts, 2048 / 48000);
+    assert.ok([...input.packets].some((packet) => packet.pts === 3072 / 48000));
+    assert.ok([...input.packets].every((packet) => packet.pts + packet.duration > interval.from - AUDIO_FRAME), "nothing earlier than the preroll frame");
   });
 
   test(`${name}: admitted with the start as its shift, the first picture is at 0 and the sound is at most one frame before it`, async () => {
@@ -211,13 +212,13 @@ for (const [name, make, start] of [["Wild party", wildParty, WILD_VIDEO_START], 
     assert.equal(video.kind, "result", `refused: ${video.reason ?? ""}`);
     assert.equal(audio.kind, "result");
     const source = { sourceKey: "source", fileIndex: 0, timeShiftSeconds: opened.info.startTimeSeconds,
-      input: { ranges: [...video.ranges, ...audio.ranges],
+      input: { ranges: unionInclusive([...video.ranges, ...audio.ranges]),
         tracks: [{ track: opened.video, packets: video.packets }, { track: opened.audio, packets: audio.packets }] } };
     const admitted = await admitInput({ matroskaIdOf, sources: [source], reserve: () => () => {},
       readRanges: async (_source, ranges) => ranges.map(([start, end]) => Buffer.alloc(end - start + 1)) });
     assert.equal(admitted.kind, "result");
     try {
-      assert.equal(admitted.tracks[0].packets[0].pts, 0);
+      assert.equal(admitted.tracks[0].packets.at(0).pts, 0);
       assert.ok(admitted.originSeconds >= -AUDIO_FRAME, `origin was ${admitted.originSeconds}`);
     } finally {
       admitted.release();

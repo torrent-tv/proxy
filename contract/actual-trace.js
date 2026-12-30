@@ -171,13 +171,13 @@ function validOpeningRetry(record) {
 
 function validateOpening(record) {
   const { event, producer, incarnation, row, phase, scope, request, outcome } = record;
-  const planRejection = event === "opening-witness" && record.reason === PLAN_INTAKE_REJECTION;
+  const intakeRejection = event === "opening-witness" && record.reason === PLAN_INTAKE_REJECTION;
   if (OPENING_IDENTITIES.some(key => record[key] !== undefined && !opaque(record[key])) ||
       OPENING_ORDINALS.some(key => record[key] !== undefined && !ordinal(record[key])) ||
       request !== undefined && !reference(request) ||
       scope !== undefined && (!validOpeningScope(scope) || producer === "browser" && scope.page !== incarnation) ||
       record.role !== undefined && !ROLE.has(record.role) ||
-      record.reason !== undefined && !planRejection && !OPENING_REASON.has(record.reason) ||
+      record.reason !== undefined && !intakeRejection && !OPENING_REASON.has(record.reason) ||
       record.statement !== undefined && !STATEMENT.has(record.statement) ||
       outcome !== undefined && !OPENING_OUTCOME.has(outcome)) return false;
   if (event === "opening-cut") {
@@ -223,7 +223,7 @@ function validateOpening(record) {
       return operation && validOpeningRetry(record) && openingFields(record, [...opFields, "phase", "reason", "edge", "request",
         "attempt", "link", "scheduledAt", "dueAt", "delayMs", "peer", "outcome"]);
     case "opening-witness":
-      if (planRejection) return producer === "proxy" && row === "P3" && scope !== undefined && request !== undefined &&
+      if (intakeRejection) return producer === "proxy" && oneOf(row, ["P1", "P3"]) && scope !== undefined && request !== undefined &&
         record.link === String(request) && opaque(record.link) && oneOf(phase, ["reject", "reject-reply"]) &&
         openingFields(record, ["row", "link", "phase", "scope", "request", "epoch", "reason"]);
       return opaque(record.link) && (scope === undefined) === (request === undefined) &&

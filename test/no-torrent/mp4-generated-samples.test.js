@@ -13,6 +13,7 @@ import test from "node:test";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { fragmentedFile, movieHead, numbersFrom, sparseFile, upTo } from "./helpers/mp4-samples.js";
+import { joinedByCost } from "./helpers/joined-ranges.js";
 
 /** Files of each kind: this test file ends in about two seconds (Node 24.23.0, Apple M5 Pro, 2026-12-28). */
 const FILES = 400;
@@ -202,15 +203,6 @@ function fragmentSamples(samples, { time, duration, size, flags, runs }, default
   }
 }
 
-function union(ranges) {
-  const merged = [];
-  for (const [start, end] of ranges.toSorted((one, other) => one[0] - other[0])) {
-    if (merged.length && start <= merged.at(-1)[1] + 1) merged.at(-1)[1] = Math.max(merged.at(-1)[1], end);
-    else merged.push([start, end]);
-  }
-  return merged;
-}
-
 const terminal = reason => ({ kind: "terminal", reason });
 
 /**
@@ -231,7 +223,7 @@ function copiedPlaces(packets, { from, to, endsWithSource }) {
 function expectedInput(packets, { kind, codec, codecRanges }, { from, to, mode, endsWithSource }) {
   const ends = packet => packet.pts + packet.duration;
   const end = Math.max(...packets.map(ends));
-  const input = (first, after) => ({ kind: "result", ranges: union([...codecRanges, ...packets.slice(first, after).flatMap(packet => packet.ranges)]),
+  const input = (first, after) => ({ kind: "result", ranges: joinedByCost([...codecRanges, ...packets.slice(first, after).flatMap(packet => packet.ranges)]),
     packets: packets.slice(first, after), decodeFrom: packets[first].pts, ...(endsWithSource || to >= end ? { sourceEndSeconds: end } : {}) });
   const copied = kind === "video" && mode === "copy" ? copiedPlaces(packets, { from, to, endsWithSource }) : null;
   if (copied) return copied[0] < copied[1] ? input(...copied) : terminal("video-copy-cut-is-not-a-keyframe");

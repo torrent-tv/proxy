@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rangeAt } from "../../utils/byte-ranges.js";
+import { RANGE_COST_BYTES, rangeAt } from "../../utils/byte-ranges.js";
 import { takeTurns } from "../../utils/take-turns.js";
 import { matroskaInput, matroskaTrackIdentity } from "./MatroskaInput.js";
 import { COPIED_PICTURE_RECORD_BYTES } from "./copied-picture-evidence.js";
@@ -19,7 +19,10 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new TypeError("Input byte count must be a positive safe integer.");
   // What the encoder is given is more than the ranges hold where packets share bytes, and is reserved as that.
   // And the records of the evidence a copied picture may be proved by, which its writing fills.
-  const reserved = Math.max(bytes, await bytesOfPackets(sources)) + recordBytesOfCopiedPictures(sources);
+  // Each range costs memory of its own on top of the bytes it holds.
+  const rangeCount = sources.reduce((count, source) => count + source.input.ranges.length, 0);
+  const reserved = Math.max(bytes, await bytesOfPackets(sources)) + recordBytesOfCopiedPictures(sources) +
+    rangeCount * RANGE_COST_BYTES;
   const release = await reserve(reserved);
   if (typeof release !== "function") return release?.kind === "terminal" ? release : { kind: "needs-memory", bytes: reserved };
   let retained = false;

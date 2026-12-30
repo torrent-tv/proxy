@@ -13,6 +13,7 @@
  * is in the same table. One that reaches into an earlier table is kept in this
  * view only, since a table states its dependencies by its own positions.
  */
+import { RangeUnion } from "../../../utils/byte-ranges.js";
 import { SingleRecords } from "./PacketRecords.js";
 
 export class PacketRecordsChain extends SingleRecords {
@@ -121,10 +122,10 @@ export class PacketRecordsChain extends SingleRecords {
     return start;
   }
 
-  rangesOf(first, last) {
-    const ranges = [];
-    for (const { records, from, to } of this.#partsOf(first, last)) records.rangesOf(from, to, ranges);
-    return ranges;
+  rangesOf(first, last, union) {
+    const into = union ?? new RangeUnion();
+    for (const { records, from, to } of this.#partsOf(first, last)) records.rangesOf(from, to, into);
+    return union ? undefined : into.list();
   }
 
   /** The bytes of records `first`..`last` together. */

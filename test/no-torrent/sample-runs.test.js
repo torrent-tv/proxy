@@ -56,8 +56,10 @@ function assertAnswers(table, runs, within) {
     assert.deepEqual([table.runStart(at), table.runEnd(at)], [starts[run], starts[run] + runs[run].count]);
     const to = within(at, Math.min(samples.length - 1, at + 30)), part = table.excerpt(at, to);
     assert.deepEqual([...part], samples.slice(at, to + 1));
+    // The bytes of the samples, each stated once and ascending.
     assert.deepEqual(table.rangesOf(at, to).flatMap(([first, last]) => upTo(last - first + 1).map(byte => first + byte)),
-      samples.slice(at, to + 1).flatMap(({ ranges: [[first, last]] }) => upTo(last - first + 1).map(byte => first + byte)));
+      [...new Set(samples.slice(at, to + 1).flatMap(({ ranges: [[first, last]] }) => upTo(last - first + 1).map(byte => first + byte)))]
+        .sort((left, right) => left - right));
     const from = samples[at].pts, until = from + within(0, 200) / 1000, seen = new Set();
     table.forEachRunInTimeRange(from, until, (first, end) => { for (let index = first; index < end; index++) seen.add(index); });
     samples.forEach(({ pts, duration }, index) => {

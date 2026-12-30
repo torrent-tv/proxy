@@ -1,5 +1,6 @@
 // Fixed-width packet facts and exact range addresses, outside the object heap.
 // Allocation size is a storage block size, not an admission allowance.
+import { RangeUnion } from "../../../utils/byte-ranges.js";
 import { IndexMemoryUnavailable } from "./memory-unavailable.js";
 import { PacketExcerpt } from "./PacketExcerpt.js";
 
@@ -34,13 +35,6 @@ export class SingleRecords {
 
   /** Packets `first`..`last`: the table may be let go of before they are asked for. */
   excerpt(first, last) { return new PacketExcerpt(this.snapshot(), first, last); }
-}
-
-/** Add a range to a list, to its last one where it goes on from there. */
-export function joinRange(ranges, start, end) {
-  const previous = ranges.at(-1);
-  if (previous && previous[1] + 1 === start) previous[1] = end;
-  else ranges.push([start, end]);
 }
 
 export class PacketRecords extends SingleRecords {
@@ -357,15 +351,16 @@ export class PacketRecords extends SingleRecords {
     return start;
   }
 
-  /** Where packets `first`..`last` lie, those that follow one another in the file as one range. */
-  rangesOf(first, last, ranges = []) {
+  /** Where packets `first`..`last` lie: added to the union given, which its owner lists, or else returned as a list. */
+  rangesOf(first, last, union) {
+    const into = union ?? new RangeUnion();
     for (let index = first; index <= last; index++) {
       const [block, at] = this.#address(index), count = block.readUInt32LE(at + 52);
       for (let range = 0; range < count; range++) {
-        joinRange(ranges, block.readDoubleLE(at + HEADER_BYTES + range * 16), block.readDoubleLE(at + HEADER_BYTES + range * 16 + 8));
+        into.add(block.readDoubleLE(at + HEADER_BYTES + range * 16), block.readDoubleLE(at + HEADER_BYTES + range * 16 + 8));
       }
     }
-    return ranges;
+    return union ? undefined : into.list();
   }
 
   /** The bytes of records `first`..`last` together. */

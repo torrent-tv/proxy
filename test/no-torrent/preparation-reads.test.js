@@ -158,7 +158,7 @@ async function subtitlePacketRead(index, accepts) {
 }
 
 /** An index of the subtitle track: a packet at 2 s, one at 6 s and one past the stretch. */
-function subtitleIndex(packets = [[2, 10], [6, 20], [9, 30]]) {
+function subtitleIndex(packets = [[2, 1_000], [6, 2_000], [9, 3_000]]) {
   const index = new PacketIndex();
   index.declareTrack(5, { type: "subtitle" });
   for (const [pts, start] of packets) index.append(5, { pts, duration: 1, ranges: [[start, start + 4]] });
@@ -170,21 +170,21 @@ test("a packet read of a chosen subtitle keeps the count and the ranges of its s
   index.complete(5);
   const { calls, one, answer } = await subtitlePacketRead(index);
   await answer();
-  assert.deepEqual([one.cuePackets?.count, one.cuePackets?.ranges], [2, [[10, 14], [20, 24]]]);
-  assert.deepEqual(calls.maps[0].result.ranges, [[10, 14], [20, 24]]);
+  assert.deepEqual([one.cuePackets?.count, one.cuePackets?.ranges], [2, [[1_000, 1_004], [2_000, 2_004]]]);
+  assert.deepEqual(calls.maps[0].result.ranges, [[1_000, 1_004], [2_000, 2_004]]);
 });
 
 test("the packets of a chosen subtitle lie in their own bytes; the codec's header is only among the ranges published", async () => {
   const index = new PacketIndex();
   index.declareTrack(5, { type: "subtitle", codecRanges: [[0, 3]] });
-  index.append(5, { pts: 2, duration: 1, ranges: [[10, 14]] });
+  index.append(5, { pts: 2, duration: 1, ranges: [[1_000, 1_004]] });
   index.complete(5);
   const { calls, one, answer } = await subtitlePacketRead(index);
   await answer();
-  assert.deepEqual(calls.maps[0].result.ranges, [[0, 3], [10, 14]]);
-  assert.deepEqual(one.cuePackets.ranges, [[10, 14]]);
+  assert.deepEqual(calls.maps[0].result.ranges, [[0, 3], [1_000, 1_004]]);
+  assert.deepEqual(one.cuePackets.ranges, [[1_000, 1_004]]);
   const subtitles = new SubtitleOrchestrator({});
-  assert.deepEqual(subtitles.cueWorkOf({ ...one, operationId: "operation", packets: one.cuePackets }, "action").ranges, [{ start: 10, end: 15 }]);
+  assert.deepEqual(subtitles.cueWorkOf({ ...one, operationId: "operation", packets: one.cuePackets }, "action").ranges, [{ start: 1_000, end: 1_005 }]);
 });
 
 test("a packet read of a stretch with no cue keeps a count of no packets", async () => {

@@ -7,6 +7,7 @@ import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { countedPackets } from "./helpers/packet-tables.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 
 const output = { id: "output" };
 
@@ -39,7 +40,7 @@ test("input allowance changing before a pending memory refusal is returned is no
   });
   inputs.take(output, 0, 0);
   await setImmediate();
-  inputs.allow(100);
+  inputs.allow(1_000);
   finish({ kind: "needs-memory", bytes: 64 });
   await setImmediate();
   assert.equal(calls, 2);
@@ -57,7 +58,7 @@ for (const duringRead of [false, true]) test(`metadata memory admission wakes en
       if (duringRead) return new Promise(resolve => { finish = resolve; });
       return { kind: "needs-memory", bytes: 64 };
     },
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: (_output, error) => { throw error; }
   });
   inputs.take(output, 0, 0);
@@ -74,8 +75,8 @@ for (const duringRead of [false, true]) test(`metadata memory admission wakes en
 });
 
 for (const urgent of [true, false]) test(`chosen complete input is admitted before speculative whole-file memory (urgent=${urgent})`, async () => {
-  const budget = new MachineBudget({ policy: { kind: "fixed", bytes: 100 } });
-  budget.defineResource({ name: "memory", readFree: () => 100 });
+  const budget = new MachineBudget({ policy: { kind: "fixed", bytes: 1_000 } });
+  budget.defineResource({ name: "memory", readFree: () => 1_000 });
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
     urgent: () => urgent,
     readRanges: async () => [Buffer.from("ab")], reviseBudget: () => budget.revise(),
@@ -88,7 +89,7 @@ for (const urgent of [true, false]) test(`chosen complete input is admitted befo
   await setImmediate();
   const admitted = inputs.take(output, 0, 0);
   assert.equal(admitted?.kind, "result");
-  assert.equal(inputs.required(), 2);
+  assert.equal(inputs.required(), 2 + RANGE_COST);
   admitted.release();
   assert.equal(inputs.required(), 0);
 });
@@ -101,7 +102,7 @@ test("run admission is synchronous and retries missing bytes only after an avail
   let reads = 0, available = false, changed = 0;
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
     readRanges: async () => { reads++; return available ? [Buffer.from("ab")] : null; },
-    reviseBudget: async () => inputs.allow(100), changed: () => changed++, failed: error => { throw error; } });
+    reviseBudget: async () => inputs.allow(1_000), changed: () => changed++, failed: error => { throw error; } });
   assert.equal(inputs.take(output, 0, 0), null);
   await setImmediate();
   assert.equal(reads, 1);
@@ -111,7 +112,7 @@ test("run admission is synchronous and retries missing bytes only after an avail
   inputs.bytesChanged();
   await setImmediate();
   assert.equal(changed, 1);
-  assert.equal(inputs.held(), 2);
+  assert.equal(inputs.held(), 2 + RANGE_COST);
   const admitted = inputs.take(output, 0, 0);
   assert.equal(admitted.kind, "result");
   admitted.release();
@@ -121,11 +122,11 @@ test("run admission is synchronous and retries missing bytes only after an avail
 test("withdrawing an output during a read releases the late result without announcing readiness", async () => {
   let settle, changed = 0;
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
-    readRanges: () => new Promise(resolve => { settle = resolve; }), reviseBudget: async () => inputs.allow(100),
+    readRanges: () => new Promise(resolve => { settle = resolve; }), reviseBudget: async () => inputs.allow(1_000),
     changed: () => changed++, failed: error => { throw error; } });
   inputs.take(output, 0, 0);
   await setImmediate();
-  assert.equal(inputs.held(), 2);
+  assert.equal(inputs.held(), 2 + RANGE_COST);
   inputs.forget(output);
   settle([Buffer.from("ab")]);
   await setImmediate();
@@ -156,7 +157,7 @@ test("an availability event during an unsuccessful read is not lost", async () =
   let settle, reads = 0;
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
     readRanges: () => ++reads === 1 ? new Promise(resolve => { settle = resolve; }) : Promise.resolve([Buffer.from("ab")]),
-    reviseBudget: async () => inputs.allow(100), changed: () => {}, failed: error => { throw error; } });
+    reviseBudget: async () => inputs.allow(1_000), changed: () => {}, failed: error => { throw error; } });
   inputs.take(output, 0, 0);
   await setImmediate();
   inputs.bytesChanged();
@@ -169,11 +170,11 @@ test("an availability event during an unsuccessful read is not lost", async () =
 
 test("withdrawing segment demand returns a prepared input immediately", async () => {
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: error => { throw error; } });
   inputs.take(output, 5, 5);
   await setImmediate();
-  assert.equal(inputs.held(), 2);
+  assert.equal(inputs.held(), 2 + RANGE_COST);
   inputs.retain(output, [{ from: 0, to: 4 }]);
   assert.equal(inputs.held(), 0);
 });
@@ -229,7 +230,7 @@ test("input preparation logs one P8 span across missing-byte retries", async () 
   const inputs = new EncodeInputs({ matroskaIdOf,
     resolve: async () => ++calls === 1 ? { kind: "needs-bytes" } : { kind: "result", sources: [source] },
     readRanges: async () => [Buffer.from("ab")],
-    reviseBudget: async () => inputs.allow(100),
+    reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: (_output, error) => { throw error; },
     observeWait: (sourceKey, event, fields) => events.push({ sourceKey, event, ...fields })
   });
@@ -400,7 +401,7 @@ for (const encode of [false, true]) {
       }] } };
     const selected = { ...output, spec: { video: { encode } } };
     const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
-      readRanges: async () => available ? [Buffer.alloc(8)] : null, reviseBudget: async () => inputs.allow(100),
+      readRanges: async () => available ? [Buffer.alloc(8)] : null, reviseBudget: async () => inputs.allow(1_000),
       changed: () => {}, failed: (_output, error) => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
     assert.equal(inputs.take(selected, 2, 2), null);
     await setImmediate();
@@ -432,7 +433,7 @@ test("the ready line of a copied picture asks for its first packet and its last,
     track: { type: "video", trackNumber: 5, codecId: "vp8", width: 64, height: 64 }, packets: view }] } };
   const copied = { ...output, spec: { video: { encode: false } } };
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => ({ kind: "result", sources: [packetSource] }),
-    readRanges: async () => [Buffer.alloc(8)], reviseBudget: async () => inputs.allow(100),
+    readRanges: async () => [Buffer.alloc(8)], reviseBudget: async () => inputs.allow(1_000),
     changed: () => {}, failed: (_output, error) => { throw error; }, logger: recordingLogger(line => lines.push(line)) });
   inputs.take(copied, 2, 2);
   await setImmediate();
@@ -472,7 +473,7 @@ async function copiedWithOneWaiting() {
   const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
   let resolved = 0;
   const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => { resolved++; return { kind: "result", sources: [copied] }; },
-    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(36),
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(36 + RANGE_COST),
     changed: () => {}, failed: (_output, error) => { throw error; } });
   inputs.take(output, 0, 0);
   await turns();
@@ -489,7 +490,7 @@ async function copiedWithOneWaiting() {
 test("the records of a copied picture stay reserved after its input is released and are given back when discarded",
   async () => {
     const { inputs, admitted, evidence, held, other, resolved } = await copiedWithOneWaiting();
-    assert.equal(held(), 36);
+    assert.equal(held(), 36 + RANGE_COST);
     const asked = resolved();
     admitted.release();
     admitted.release();
@@ -510,7 +511,7 @@ test("the records discarded before the input is released are given back with it"
   const { inputs, admitted, evidence, held, other } = await copiedWithOneWaiting();
   evidence.discard();
   evidence.discard();
-  assert.equal(held(), 36, "the input still holds them");
+  assert.equal(held(), 36 + RANGE_COST, "the input still holds them");
   admitted.release();
   await turns();
   const second = inputs.take(other, 0, 0);

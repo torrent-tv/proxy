@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { PacketRecordsChain } from "../../services/media/container/PacketRecordsChain.js";
+import { SampleRuns } from "../../services/media/container/SampleRuns.js";
+import { RangeUnion } from "../../utils/byte-ranges.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { ready } from "../../services/media/container/mpeg-ts-packets.js";
 import { assertProportional } from "./helpers/packet-growth.js";
@@ -29,7 +32,7 @@ test("a completed transport read retains its packet facts until memory admits th
   const index = new PacketIndex({ deferMemory: true, packetMemory: { reserve: () => allowed } });
   index.declareTrack(1, { type: "audio" });
   index.append(1, { pts: 0, duration: 1, keyframe: true, ranges: [[10, 19]] });
-  index.append(1, { pts: 1, duration: 1, keyframe: true, ranges: [[30, 39]] });
+  index.append(1, { pts: 1, duration: 1, keyframe: true, ranges: [[1_030, 1_039]] });
   index.coverThrough(1, 2);
   index.complete(1);
   assert.throws(() => index.inputFor({ trackId: 1, from: 0, to: 2 }), IndexMemoryUnavailable);
@@ -39,7 +42,7 @@ test("a completed transport read retains its packet facts until memory admits th
   const input = index.inputFor({ trackId: 1, from: 0, to: 2 });
   assert.equal(input.kind, "result");
   assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 1]);
-  assert.deepEqual(input.ranges, [[10, 19], [30, 39]]);
+  assert.deepEqual(input.ranges, [[10, 19], [1_030, 1_039]]);
 });
 
 test("progressive interval views borrow the source's single binary packet allocation", () => {
@@ -78,13 +81,13 @@ test("a video segment includes its decode start, reordering and codec bytes with
   const index = new PacketIndex();
   index.declareTrack(1, { type: "video", codecRanges: [[0, 9]], reorderDepth: 1 });
   for (const [order, pts] of [0, 3, 1, 2, 4].entries()) {
-    index.append(1, { pts, duration: 1, keyframe: order === 0 || order === 4, ranges: [[100 + order * 20, 109 + order * 20]] });
+    index.append(1, { pts, duration: 1, keyframe: order === 0 || order === 4, ranges: [[1_000 + order * 1_000, 1_009 + order * 1_000]] });
   }
   index.complete(1);
   const result = index.inputFor({ trackId: 1, from: 1, to: 3 });
   assert.equal(result.kind, "result");
   assert.equal(result.decodeFrom, 0);
-  assert.deepEqual(result.ranges, [[0, 9], [100, 109], [120, 129], [140, 149], [160, 169]]);
+  assert.deepEqual(result.ranges, [[0, 9], [1_000, 1_009], [2_000, 2_009], [3_000, 3_009], [4_000, 4_009]]);
 });
 
 test("copy input excludes the next keyframe and audio preroll", () => {
@@ -533,7 +536,7 @@ const measuredCopyPackets = [
   [304, 121200, 399, true], [305, 122800, 400, false], [306, 122000, 400, false], [307, 121600, 400, false],
   [308, 123600, 1, false], [309, 123200, 399, true], [310, 123600, 400, false]
 ].map(([number, pts, duration, keyframe]) => ({ pts: pts / COPY_SCALE, duration: duration / COPY_SCALE,
-  keyframe, ranges: [[number * 10, number * 10 + 4]] }));
+  keyframe, ranges: [[number * 1_000, number * 1_000 + 4]] }));
 
 function copyIndex(parts) {
   const index = new PacketIndex();
@@ -566,7 +569,7 @@ for (const [shape, parts] of [
   ["records split at and inside sync boundaries", [measuredCopyPackets.slice(0, 3), measuredCopyPackets.slice(3, 6),
     measuredCopyPackets.slice(6, 8), measuredCopyPackets.slice(8)]],
   ["records spanning storage blocks", [[...Array.from({ length: 55 }, (_, number) => ({
-    pts: number / COPY_SCALE, duration: 1 / COPY_SCALE, keyframe: number === 0, ranges: [[100 + number * 10, 104 + number * 10]]
+    pts: number / COPY_SCALE, duration: 1 / COPY_SCALE, keyframe: number === 0, ranges: [[1_000 + number * 1_000, 1_004 + number * 1_000]]
   })), ...measuredCopyPackets]]]
 ]) {
   test(`adjacent copied intervals retain decode-order packet identities in ${shape}`, () => {
@@ -586,7 +589,7 @@ for (const [shape, parts] of [
 
 test("the first exact sync owns the boundary even when non-sync and another sync have the same timestamp", () => {
   const packets = [0, 1, 1, 1, 1.5, 2].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: [0, 2, 3, 5].includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: [0, 2, 3, 5].includes(position), ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const index = copyIndex([packets.slice(0, 2), packets.slice(2, 3), packets.slice(3)]);
   assertCopy(index, copyRequest(1, 2), packets.slice(2, 5));
   assertCopy(index, copyRequest(0, 1), packets.slice(0, 2));
@@ -594,7 +597,7 @@ test("the first exact sync owns the boundary even when non-sync and another sync
 
 test("two exact sync boundaries in backwards decode order cannot describe a copy interval", () => {
   const packets = [2, 1, 1.5].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: position < 2, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: position < 2, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const index = copyIndex([packets]);
   const request = copyRequest(1, 2);
   assert.equal(index.kindFor(request), "terminal");
@@ -614,7 +617,7 @@ for (const [which, request, initial, arriving] of [
     const index = new PacketIndex();
     index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
     const packets = [...initial, ...arriving].map(([pts, keyframe], position) => ({ pts, keyframe, duration: 0.5,
-      ranges: [[10 + position * 10, 14 + position * 10]] }));
+      ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
     for (const packet of packets.slice(0, initial.length)) index.append(1, packet);
     assertNeedIndex(index, request);
     for (const packet of packets.slice(initial.length)) index.append(1, packet);
@@ -626,7 +629,7 @@ for (const [which, request, initial, arriving] of [
     const index = new PacketIndex();
     index.declareTrack(1, { type: "video" });
     for (const [position, [pts, keyframe]] of [...initial, [2, false], [3, which === "start"]].entries()) {
-      index.append(1, { pts, keyframe, duration: 0.5, ranges: [[10 + position * 10, 14 + position * 10]] });
+      index.append(1, { pts, keyframe, duration: 0.5, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] });
     }
     assertNeedIndex(index, request);
     index.coverThrough(1, request.to + 0.5);
@@ -637,7 +640,7 @@ for (const [which, request, initial, arriving] of [
 
 test("a final copied interval includes the remainder in decode order despite a later presenting last packet", () => {
   const packets = [0, 1, 1.5, 2 + Number.EPSILON * 2].map((pts, position) => ({ pts, duration: position === 3 ? 0.000001 : 0.5,
-    keyframe: position === 0 || position === 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: position === 0 || position === 1, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const index = copyIndex([packets]);
   assertCopy(index, copyRequest(1, 2, { endsWithSource: true }), packets.slice(1));
 });
@@ -646,7 +649,7 @@ test("coverage through exactly the closing cut waits for its sync and admits aft
   const index = new PacketIndex();
   index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
   const packets = [0, 1.5, 1].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: position !== 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: position !== 1, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const request = copyRequest(0, 1);
   index.append(1, packets[0]);
   index.append(1, packets[1]);
@@ -661,7 +664,7 @@ for (const endsWithSource of [false, true]) {
     const index = new PacketIndex();
     index.declareTrack(1, { type: "video", codecRanges: [[0, 3]] });
     const packets = [0, 1].map((pts, position) => ({ pts, duration: 0.5,
-      keyframe: position === 0, ranges: [[10 + position * 10, 14 + position * 10]] }));
+      keyframe: position === 0, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
     for (const packet of packets) index.append(1, packet);
     const request = copyRequest(0, 2, { endsWithSource });
     index.coverThrough(1, endsWithSource ? 2.5 : 2);
@@ -677,7 +680,7 @@ for (const [shape, times, syncs] of [
 ]) {
   test(`the first matching sync owns duplicate timestamps inside one ${shape} table`, () => {
     const packets = times.map((pts, position) => ({ pts, duration: 0.5,
-      keyframe: syncs.includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+      keyframe: syncs.includes(position), ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
     const first = syncs[1];
     const index = copyIndex([packets]);
     assertCopy(index, copyRequest(0, 1), packets.slice(0, first));
@@ -691,7 +694,7 @@ for (const [shape, times] of [
 ]) {
   test(`a nearby sync is not an exact copy cut in an ${shape} table`, () => {
     const packets = times.map((pts, position) => ({ pts, duration: 0.5,
-      keyframe: pts !== 1, ranges: [[10 + position * 10, 14 + position * 10]] }));
+      keyframe: pts !== 1, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
     const index = copyIndex([packets]);
     for (const request of [copyRequest(0, 1), copyRequest(1, 2)]) {
       assert.equal(index.kindFor(request), "terminal");
@@ -702,7 +705,7 @@ for (const [shape, times] of [
 
 test("a sync within a later table is selected using its own global decode position", () => {
   const packets = [0, 0.5, 1, 1, 2].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: [0, 3, 4].includes(position), ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: [0, 3, 4].includes(position), ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const index = copyIndex([packets.slice(0, 2), packets.slice(2)]);
   assertCopy(index, copyRequest(1, 2), packets.slice(3, 4));
 });
@@ -711,7 +714,7 @@ test("copied audio with sync packets retains its packet that crosses the opening
   const index = new PacketIndex();
   index.declareTrack(1, { type: "audio", codecRanges: [[0, 3]] });
   const packets = [0.75, 1, 2].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: true, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: true, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   for (const packet of packets) index.append(1, packet);
   index.complete(1);
   const request = copyRequest(1, 2);
@@ -734,7 +737,7 @@ test("the boolean time lookup finds the first record and rejects an absent time 
 
 test("a completed last piece refuses an exact closing sync before its opening sync in decode order", () => {
   const packets = [2, 1, 1.5].map((pts, position) => ({ pts, duration: 0.5,
-    keyframe: position < 2, ranges: [[10 + position * 10, 14 + position * 10]] }));
+    keyframe: position < 2, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   const index = copyIndex([packets]);
   const request = copyRequest(1, 2, { endsWithSource: true });
   assert.equal(index.kindFor(request), "terminal");
@@ -753,7 +756,7 @@ for (const { name, times, syncs, from, to, reason } of [
     const index = new PacketIndex();
     index.declareTrack(1, { type: "video", reorderDepth: 1 });
     for (const [position, pts] of times.entries()) index.append(1, {
-      pts, duration: 0.25, keyframe: syncs.includes(pts), ranges: [[10 + position * 10, 14 + position * 10]]
+      pts, duration: 0.25, keyframe: syncs.includes(pts), ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]]
     });
     const request = copyRequest(from, to);
     assertNeedIndex(index, request);
@@ -768,3 +771,113 @@ for (const { name, times, syncs, from, to, reason } of [
     assert.equal(index.isComplete(), false);
   });
 }
+
+// torrent-tv/meta#588, OpenSpec change `joined-input-ranges`: a gap no longer than a separate range costs is read.
+
+/** A soundtrack of one packet for each range, in that order, and the ranges of an input of all of it. */
+function soundInput(ranges, codecRanges = []) {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecId: "ac3", codecRanges });
+  for (const [pts, range] of ranges.entries()) index.append(1, { pts, duration: 1, keyframe: true, ranges: [range] });
+  index.complete(1);
+  return index.inputFor({ trackId: 1, from: 0, to: ranges.length });
+}
+
+/** Ten bytes at `gap` bytes past the range given. */
+const after = ([, end], gap) => [end + 1 + gap, end + gap + 10];
+
+test("packets a range's cost apart are one range, and one byte further apart they are two", () => {
+  const first = [0, 9], second = after(first, RANGE_COST), third = after(second, RANGE_COST + 1);
+  const input = soundInput([first, second, third]);
+  assert.deepEqual(input.ranges, [[0, second[1]], third]);
+  assert.deepEqual(input.packetRanges, [[0, second[1]], third]);
+  assert.deepEqual([...input.packets].map(packet => packet.ranges), [[first], [second], [third]],
+    "each packet keeps its own range");
+});
+
+test("packets stated against the file's order are joined the same", () => {
+  assert.deepEqual(soundInput([[5_000, 5_009], [200, 209], [0, 9], [100, 109]]).ranges, [[0, 209], [5_000, 5_009]]);
+});
+
+test("the codec's bytes no further than a range's cost from the packets are one range with them", () => {
+  const input = soundInput([[50, 59], [60, 69]], [[0, 4], [3_000, 3_009]]);
+  assert.deepEqual(input.ranges, [[0, 69], [3_000, 3_009]]);
+});
+
+/**
+ * An MP3 soundtrack of runs of frames: ten frames at the start of the file read 501 times over and two one frame further
+ * on, 5012 packets that lie in 5004 bytes, and in 5421 where the gap of 417 bytes between the two places is counted.
+ */
+async function preparedDependencies() {
+  const FRAME = 417, records = new SampleRuns({}, { scale: 1, mediaShift: 0, shift: 0, hasDependencies: () => true });
+  const chunk = (count, ticks, address) => records.pushRun({ count, ticks, duration: 1, composition: 0, address, size: FRAME,
+    keyframe: true, restKeyframe: true });
+  for (let time = 0; time < 501; time++) chunk(10, time * 10, 0);
+  chunk(2, 5010, 11 * FRAME);
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecId: "mp3" });
+  index.sharePackets(1, records);
+  index.complete(1);
+  // MPEG-1 Layer III at 128 kbit/s and 44.1 kHz, whose side information is all zero.
+  const frame = Buffer.alloc(FRAME);
+  frame.set([0xff, 0xfb, 0x90, 0]);
+  let reads = 0;
+  await index.prepareAudioDependencies(undefined, async (start, end) => {
+    reads++;
+    return frame.subarray(start % FRAME, start % FRAME + end - start + 1);
+  });
+  return { reads, input: index.inputFor({ trackId: 1, from: 0, to: 5012, mode: "copy" }) };
+}
+
+test("the decoder dependencies of an interval are read where its packets are no more than the bytes of its joined ranges",
+  async () => {
+    const { input, reads } = await preparedDependencies();
+    assert.equal(input.kind, "result", input.reason);
+    assert.deepEqual(input.ranges, [[0, 5420]]);
+    assert.ok(reads > 0, "no frame header was read");
+  });
+
+test("runs that go back in the file are gathered into one union, listed once for all of them", async t => {
+  const FRAME = 417, RUNS = 500;
+  const records = new SampleRuns({}, { scale: 1, mediaShift: 0, shift: 0, hasDependencies: () => true });
+  // Each run lies before the one read last, further from it than a range costs.
+  for (let run = 0; run < RUNS; run++) {
+    records.pushRun({ count: 2, ticks: 2 * run, duration: 1, composition: 0, address: (RUNS - run) * 4 * FRAME, size: FRAME,
+      keyframe: true, restKeyframe: true });
+  }
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecId: "mp3" });
+  index.sharePackets(1, records);
+  index.complete(1);
+  const frame = Buffer.alloc(FRAME);
+  frame.set([0xff, 0xfb, 0x90, 0]);
+  const listed = t.mock.method(RangeUnion.prototype, "list");
+  const sort = Array.prototype.sort;
+  let sorted = 0;
+  // `t.mock.method` takes no array: the method is replaced and put back here.
+  Array.prototype.sort = function (compare) {
+    sorted += this.length;
+    return sort.call(this, compare);
+  };
+  t.after(() => { Array.prototype.sort = sort; });
+  let reads = 0;
+  await index.prepareAudioDependencies(undefined, async (start, end) => {
+    reads++;
+    return frame.subarray(start % FRAME, start % FRAME + end - start + 1);
+  });
+  Array.prototype.sort = sort;
+  assert.ok(reads > 0, "no frame header was read");
+  assert.equal(listed.mock.callCount(), 1);
+  // Merged each time it has doubled, fewer than twice the runs are sorted in all, and the list sorts them once more.
+  assert.ok(sorted < 3 * RUNS, `${sorted} elements sorted for ${RUNS} runs`);
+});
+
+test("as many packets as bytes of the joined ranges are given, and one packet more is refused", () => {
+  // Packets of one byte at bytes 0 and 9 in turn: two bytes of packets in a stretch of ten.
+  const inputOf = count => soundInput(Array.from({ length: count }, (_, at) => (at % 2 ? [9, 9] : [0, 0])));
+  const given = inputOf(10);
+  assert.deepEqual([given.kind, given.packetCount, given.ranges], ["result", 10, [[0, 9]]]);
+  const refused = inputOf(11);
+  assert.deepEqual([refused.kind, refused.reason], ["terminal", "packets-exceed-their-bytes"]);
+  assert.match(refused.message, /\b11 packets\b.*\b10 bytes\b/);
+});

@@ -272,7 +272,10 @@ restores only what it changed, and pictures and stamps that wait are held in a
 `Queue`. A reader that stops once an interval can be read asks
 `PacketIndex.kindFor` after each packet: the `kind` `inputFor` would answer, with
 no packets built. `inputFor` itself answers with the ranges and the count of the
-interval, taken from the table, and ranges that adjoin there are one range. Its `packets`
+interval, taken from the table. A gap of at most `RANGE_COST_BYTES`
+(`utils/byte-ranges.js`), what a separate range costs in memory, is inside a range there,
+whatever the pieces of the torrent; `RangeUnion` joins them as they are read, holding no
+list of one for each packet. Each packet keeps its own ranges. Its `packets`
 is a view of the table (`PacketExcerpt`): the first and the last place in it, and each
 packet made when it is asked for, by its place, in turn or by runs; no list of them is
 built. The view reads the table as it stood when the interval was planned (`snapshot`,
@@ -308,9 +311,9 @@ packets than bytes reads the same bytes again and is refused as
    An exact closing sync at or before the opening sync in decode order is
    refused even for a marked final piece (torrent-tv/meta#239, #604).
 4. `EncodeInputs` resolves the same indexed ranges used by download demand.
-   `AdmittedInput` reserves their bytes, or the bytes of the packets together
-   where those are more because packets share bytes (each is given to the encoder
-   in full), and 17 bytes for each picture of a copied track, for the records its
+   `AdmittedInput` reserves their bytes, the gaps inside them included, or the bytes of
+   the packets together where those are more because packets share bytes (each is given to
+   the encoder in full), `RANGE_COST_BYTES` for each range of each source, and 17 bytes for each picture of a copied track, for the records its
    piece may be proved by (`docs/encode-architecture.md`), and reads them before ffmpeg starts. It goes through the packets once, giving
    the thread back between parts: each packet's address is checked, and packet
    hashes, track declarations and exact timing participate in input identity.
@@ -341,7 +344,8 @@ read (`docs/logs.md`, "Where a file of another format is refused").
 ## Subtitles
 
 `SubtitleOrchestrator` uses the shared container track and packet declarations.
-Selected text subtitle packets request their exact source ranges through viewer
+Selected text subtitle packets request the source ranges that hold them, gaps of at
+most `RANGE_COST_BYTES` included, through viewer
 preparation. Held payloads are decoded by their container and handed to
 `TrackCues`, which merges them with what the walk finds: a line has one number,
 and one whose end a later read states is written over under it. SubRip, ASS,

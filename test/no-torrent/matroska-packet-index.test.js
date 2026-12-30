@@ -8,6 +8,7 @@ import { IndexMemoryUnavailable } from "../../services/media/container/memory-un
 import { element as matroskaElement } from "./helpers/matroska-file.js";
 import { simpleBlock } from "./helpers/matroska-blocks.js";
 import { assertLinear } from "./helpers/matroska-growth.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 
 test("a memory shortage inside a laced block rolls back every frame before retry", async () => {
   let allowance = Infinity, held = 0;
@@ -79,6 +80,19 @@ function params(bytes, tracks) {
   return { readRange: async (a, b) => bytes.subarray(a, b + 1), fileSize: bytes.length,
     layout: { firstClusterAt: 0, segmentEnd: bytes.length, secondsPerTick: 0.001 }, tracks, endSeconds: 1 };
 }
+
+test("packets no further apart than a range's cost are stated as one range, and those further apart as two", async () => {
+  const block = (at, value) => element(0xa3, Buffer.from([0x81, 0, at, 0x80, value]));
+  // Two blocks of one byte each, then one after more empty elements than a range costs.
+  const empty = Array.from({ length: Math.ceil(RANGE_COST / 100) }, () => element(0xec, Buffer.alloc(100)));
+  const bytes = matroskaElement(0x1f43b675,
+    Buffer.concat([element(0xe7, Buffer.from([0])), block(0, 11), block(20, 22), ...empty, block(40, 33)]));
+  const index = await readMatroskaPackets(params(bytes, [{ trackNumber: 1, type: "audio", defaultDurationSeconds: 0.02 }]));
+  const input = index.inputFor({ trackId: 1, from: 0, to: 0.06 });
+  const packets = [...input.packets].map(packet => packet.ranges[0]);
+  assert.equal(packets.length, 3);
+  assert.deepEqual(input.ranges, [[packets[0][0], packets[1][1]], packets[2]]);
+});
 
 for (const [name, lace, lengths] of [
   ["Xiph", Buffer.from([0x81, 0, 0, 0x82, 2, 2, 3]), [2, 3, 4]],

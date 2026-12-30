@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.18
+
+### Patch Changes
+
+- The proxy takes less memory to prepare the next part of a film.
+
 ## 2.117.17
 
 ### Patch Changes

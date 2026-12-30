@@ -13,6 +13,7 @@ import { PreparationReads } from "../../services/server/PreparationReads.js";
 import { logger } from "../../utils/logger.js";
 import { movieHead, numbersFrom, sparseFile, upTo } from "./helpers/mp4-samples.js";
 import { walkOver } from "./support/cue-readers.js";
+import { joinedByCost } from "./helpers/joined-ranges.js";
 
 const MEDIA = 2 ** 20;
 const FILM = { sourceKey: "source", fileIndex: 0 };
@@ -76,11 +77,15 @@ function samplesIn(samples, [from, to]) {
 const nameOf = ({ start, size, from, to }) => [start, size, from, to].join();
 const bytesOf = ({ start, size }) => upTo(size).map(at => start + at);
 
-/** What is left of a stretch, counted sample by sample and byte by byte; the bytes read are those of its own samples. */
+/**
+ * What is left of a stretch, counted sample by sample and byte by byte: the bytes of its packets' ranges, those gaps no
+ * longer than a range costs included, less the bytes of its own samples already read.
+ */
 function expectedLeft(samples, stretch, read) {
   const asked = samplesIn(samples, stretch), left = asked.filter(sample => !read.has(nameOf(sample)));
   const held = new Set(asked.filter(sample => read.has(nameOf(sample))).flatMap(bytesOf));
-  const missing = left.flatMap(bytesOf).filter(byte => !held.has(byte));
+  const stated = joinedByCost(asked.map(({ start, size }) => [start, start + size - 1]));
+  const missing = stated.flatMap(([start, end]) => upTo(end - start + 1).map(at => start + at)).filter(byte => !held.has(byte));
   return { amount: left.length, ranges: union(missing.map(byte => [byte, byte + 1])) };
 }
 

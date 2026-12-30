@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
 
@@ -59,4 +60,20 @@ test("the index is asked for each track in the mode that track was planned in", 
   const inputs = new SegmentInputs({ index, tracks: [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }] });
   inputs.forInterval({ from: 0, to: 1, mode: track => (track.type === "video" ? "copy" : "transcode") });
   assert.deepEqual(asked, ["copy", "transcode"]);
+});
+
+test("a picture and a sound a range's cost apart are one range of an input, and one byte further apart two", () => {
+  const near = 100 + RANGE_COST, far = near + 1;
+  for (const [soundAt, expected] of [[near, [[0, near + 49]]], [far, [[0, 99], [far, far + 49]]]]) {
+    const index = new PacketIndex();
+    index.declareTrack(1, { type: "video" });
+    index.declareTrack(2, { type: "audio" });
+    index.append(1, { pts: 0, duration: 1, keyframe: true, ranges: [[0, 99]] });
+    index.append(2, { pts: 0, duration: 1, keyframe: true, ranges: [[soundAt, soundAt + 49]] });
+    index.complete(1); index.complete(2);
+    const inputs = new SegmentInputs({ index, tracks: [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }] });
+    assert.deepEqual(inputs.forInterval({ from: 0, to: 1 }).ranges, expected, `sound at ${soundAt}`);
+    assert.deepEqual(inputs.downloadZones([{ from: 0, to: 1 }]).zones.map(zone => [zone.byteStart, zone.byteEnd]), expected,
+      `zones with sound at ${soundAt}`);
+  }
 });

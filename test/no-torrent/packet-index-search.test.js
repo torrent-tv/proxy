@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { PacketRecordsChain } from "../../services/media/container/PacketRecordsChain.js";
 import { SampleRuns } from "../../services/media/container/SampleRuns.js";
+import { RangeUnion } from "../../utils/byte-ranges.js";
 
 // No file, no torrent: packet facts only.
 //
@@ -166,7 +168,7 @@ test("decoding a stretch of records begins at the earliest record that one of th
   assert.deepEqual([[1, 1], [2, 2], [2, 3], [4, 5], [5, 5]].map(([first, last]) => records.decodeStart(first, last)), [0, 1, 0, 4, 5]);
 });
 
-for (const [kind, tableOf] of Object.entries({
+const TABLES = {
   "single records": packets => recordsWith(packets),
   // The second table begins in the middle of what adjoins.
   "joined readings": packets => new PacketRecordsChain([recordsWith(packets.slice(0, 2)), recordsWith(packets.slice(2))]),
@@ -177,18 +179,37 @@ for (const [kind, tableOf] of Object.entries({
     }
     return table;
   }
-})) test(`packets that adjoin in the file leave one range, and those apart keep theirs: ${kind}`, () => {
-  const packetsAt = ranges => ranges.map((range, pts) => ({ pts, duration: 1, keyframe: true, ranges: [range] }));
+};
+
+const packetsAt = ranges => ranges.map((range, pts) => ({ pts, duration: 1, keyframe: true, ranges: [range] }));
+
+for (const [kind, tableOf] of Object.entries(TABLES)) test(`packets that adjoin in the file leave one range, and those apart keep theirs: ${kind}`, () => {
   // One byte is left out after 29; one after 56; 50 lies before what was read last.
   const ranges = [[10, 14], [15, 19], [20, 24], [25, 29], [31, 34], [70, 74], [50, 54], [55, 56], [58, 59]];
   const table = tableOf(packetsAt(ranges));
   assert.deepEqual(table.rangesOf(0, 3), [[10, 29]]);
   assert.deepEqual(table.rangesOf(1, 4), [[15, 29], [31, 34]]);
-  assert.deepEqual(table.rangesOf(4, 6), [[31, 34], [70, 74], [50, 54]]);
+  assert.deepEqual(table.rangesOf(4, 6), [[31, 34], [50, 54], [70, 74]]);
   assert.deepEqual(table.rangesOf(6, 8), [[50, 56], [58, 59]]);
   assert.deepEqual(table.rangesOf(2, 2), [[20, 24]]);
   assert.deepEqual([...table].map(packet => packet.ranges[0]), ranges, "the table keeps the range of each packet");
 });
+
+// The owner of a union lists it once: listed after each table or run added, a union of ranges that go back in the file is
+// sorted whole every time.
+for (const [kind, tableOf] of Object.entries(TABLES)) {
+  test(`ranges added to a union given are not listed by the table: ${kind}`, t => {
+    const table = tableOf(packetsAt([[5_000, 5_009], [3_000, 3_009], [1_000, 1_009], [0, 9]]));
+    const listed = t.mock.method(RangeUnion.prototype, "list");
+    const union = new RangeUnion();
+    assert.equal(table.rangesOf(0, 3, union), undefined);
+    assert.equal(listed.mock.callCount(), 0);
+    assert.deepEqual(union.list(), [[0, 9], [1_000, 1_009], [3_000, 3_009], [5_000, 5_009]]);
+    listed.mock.resetCalls();
+    assert.deepEqual(table.rangesOf(0, 3), [[0, 9], [1_000, 1_009], [3_000, 3_009], [5_000, 5_009]]);
+    assert.equal(listed.mock.callCount(), 1, "without a union, the list is made once, whatever the parts");
+  });
+}
 
 test("the parts of one packet that adjoin the packets around them are joined with them", () => {
   const table = recordsWith([{ pts: 0, duration: 1, ranges: [[0, 9], [20, 29]] }, { pts: 1, duration: 1, ranges: [[30, 39], [40, 49], [60, 69]] },
@@ -235,3 +256,32 @@ test("a dependency of a later reading on an earlier one bounds the decode start 
   }
   assert.equal(chain.excerpt(4, 7).at(2).decodeFromIndex, 1);
 });
+
+// torrent-tv/meta#588, OpenSpec change `joined-input-ranges`: the ranges of an interval are joined as they are gathered.
+
+/**
+ * Chosen between two measurements on Node 24.23.0: the planning below ran in 8 MiB of old space with the ranges joined as
+ * they are added, and ran out of 20 MiB where a list held a range for each packet until all of them were merged.
+ */
+const HEAP_MEBIBYTES = 16;
+
+test("packets that lie in turn in two parts of a file are planned as two ranges, with no list of one for each",
+  { timeout: 120_000 }, () => {
+    const script = `
+      import { PacketIndex } from ${JSON.stringify(new URL("../../services/media/container/PacketIndex.js", import.meta.url).href)};
+      const PACKETS = 192_000, FAR = 1_000_000_000;
+      const index = new PacketIndex();
+      index.declareTrack(1, { type: "audio", codecId: "ac3" });
+      // A byte for each packet, one byte apart within its part.
+      for (let number = 0; number < PACKETS; number++) {
+        const at = (number % 2) * FAR + Math.floor(number / 2) * 2;
+        index.append(1, { pts: number, duration: 1, keyframe: true, ranges: [[at, at]] });
+      }
+      index.complete(1);
+      process.stdout.write(JSON.stringify(index.inputFor({ trackId: 1, from: 0, to: PACKETS }).ranges));
+    `;
+    const run = spawnSync(process.execPath, [`--max-old-space-size=${HEAP_MEBIBYTES}`, "--input-type=module", "--eval", script],
+      { encoding: "utf8", windowsHide: true, timeout: 90_000 });
+    assert.equal(run.status, 0, run.stderr.split("\n").find(line => line.includes("heap")) ?? run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout), [[0, 191_998], [1_000_000_000, 1_000_191_998]]);
+  });

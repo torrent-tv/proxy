@@ -53,16 +53,16 @@ test("DTS core word layouts preserve duration, exact ranges and admitted audio s
     const track = { trackNumber: 1, type: "audio", codecId: "dts" };
     const reader = new MpegElementaryIndex([track]);
     reader.push(1, bytes.subarray(0, 10), 100, { pts: 0 });
-    reader.push(1, bytes.subarray(10), 300);
+    reader.push(1, bytes.subarray(10), 1_000);
     const index = reader.complete();
     const input = index.inputFor({ trackId: 1, from: 0, to: index.boundsOf(1).end });
     assert.equal(input.kind, "result");
     assert.equal(track.samplingFrequency, 48000);
     assert.equal(input.packets.length, packets.length);
-    assert.deepEqual(input.ranges, [[100, 109], [300, 300 + bytes.length - 11]]);
+    assert.deepEqual(input.ranges, [[100, 109], [1_000, 1_000 + bytes.length - 11]]);
     const admitted = await Array.fromAsync(matroskaInput({ matroskaIdOf, tracks: [{ track, packets: input.packets }],
       readPacket: async (_input, packet) => packet.ranges.map(([a, b]) => {
-        const offset = a < 300 ? a - 100 : a - 300 + 10;
+        const offset = a < 1_000 ? a - 100 : a - 1_000 + 10;
         return bytes.subarray(offset, offset + b - a + 1);
       }) }));
     assert.deepEqual(decode(Buffer.concat(admitted)), expected);

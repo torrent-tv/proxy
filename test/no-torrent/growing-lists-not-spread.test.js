@@ -29,6 +29,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { encoderCaptureOf } from "../../services/server/ViewerRequests.js";
 import { pastTheArgumentLimit } from "./helpers/argument-limit.js";
 import { recordingLogger } from "./helpers/logger.js";
+import { RANGE_COST } from "./helpers/joined-ranges.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
@@ -237,26 +238,30 @@ function indexGiving(rangesOf) {
   return { inputFor: ({ trackId }) => ({ kind: "result", ranges: rangesOf[trackId] }) };
 }
 
+/** From the start of a two-byte range to the start of the next, so that the gap is more than a range costs. */
+const APART = RANGE_COST + 3;
+
 test("the byte ranges of an input of more ranges than the argument limit are all returned, in order",
   { timeout: 30_000 }, () => {
     const count = pastTheArgumentLimit();
-    // Disjoint, with a byte between them, so that none merges with its neighbour: two tracks interleaved.
-    const video = Array.from({ length: count }, (_, place) => [6 * place, 6 * place + 1]);
-    const audio = Array.from({ length: count }, (_, place) => [6 * place + 3, 6 * place + 4]);
+    // Two tracks interleaved, further apart than a range costs, so that none merges with its neighbour.
+    const video = Array.from({ length: count }, (_, place) => [2 * APART * place, 2 * APART * place + 1]);
+    const audio = Array.from({ length: count }, (_, place) => [2 * APART * place + APART, 2 * APART * place + APART + 1]);
     const inputs = new SegmentInputs({ index: indexGiving({ 1: video, 2: audio }),
       tracks: [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }] });
     const input = inputs.forInterval({ from: 0, to: 1 });
     assert.equal(input.kind, "result");
     assert.equal(input.ranges.length, 2 * count);
-    assert.deepEqual(input.ranges.slice(0, 4), [[0, 1], [3, 4], [6, 7], [9, 10]]);
-    assert.deepEqual(input.ranges.at(-1), [6 * (count - 1) + 3, 6 * (count - 1) + 4]);
+    assert.deepEqual(input.ranges.slice(0, 4), [0, 1, 2, 3].map(place => [APART * place, APART * place + 1]));
+    assert.deepEqual(input.ranges.at(-1), [APART * (2 * count - 1), APART * (2 * count - 1) + 1]);
     assert.deepEqual(input.ranges, video.flatMap((range, place) => [range, audio[place]]));
   });
 
 test("the byte ranges of an input of few ranges are returned in order",  () => {
-  const inputs = new SegmentInputs({ index: indexGiving({ 1: [[0, 1], [6, 7]], 2: [[3, 4]] }),
+  const [first, second, third] = [[0, 1], [APART, APART + 1], [2 * APART, 2 * APART + 1]];
+  const inputs = new SegmentInputs({ index: indexGiving({ 1: [first, third], 2: [second] }),
     tracks: [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }] });
-  assert.deepEqual(inputs.forInterval({ from: 0, to: 1 }).ranges, [[0, 1], [3, 4], [6, 7]]);
+  assert.deepEqual(inputs.forInterval({ from: 0, to: 1 }).ranges, [first, second, third]);
 });
 
 test("a period of more publications than the argument limit reports the largest map in its line",

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.17
+
+### Patch Changes
+
+- Torrent data that states a negative length for a piece of text is now refused.
+
 ## 2.117.16
 
 ### Patch Changes

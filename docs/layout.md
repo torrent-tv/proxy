@@ -323,6 +323,8 @@ with another version of them.
   where a torrent is added (`torrent/torrent-pool.js`).
   `utils/bencoded-values.js` — how many values and keys that are numbers a `.torrent` states, and the bytes of the
   names copied into its files, read without parsing it (`utils/torrent-source-key.js`).
+  `utils/bencoded-strings.js` — a string with a negative stated length is refused by every copy of `bencode` the
+  torrent libraries read with; imported by `utils/torrent-source-key.js` and the torrent thread.
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
   `utils/read-whole.js` — a file read whole with one request for its length (`storage/segment-store/SegmentStore.js`).

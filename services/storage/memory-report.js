@@ -15,8 +15,10 @@
  * in that line has no shape: one final reading taken by the kernel, and no
  * series leading to it.
  *
- * This is that series. It costs one line a minute and reads only counters the
- * runtime already maintains.
+ * This is that series. A line is written when the watched figure moves or the
+ * quiet interval passes, from counters the runtime already maintains. The one
+ * costly reading is the walk of the process's mappings, made only for a new
+ * height of anonymous memory and once in a quiet interval (`mappingsAreDue`).
  */
 
 import { readdir, readFile, rm, statfs } from "node:fs/promises";
@@ -449,6 +451,29 @@ export function readingIsWorthWriting({
 }
 
 /**
+ * Whether this line should break anonymous memory down by mapping: it is, by
+ * the step that earns a line, above the most that was broken down before, or the
+ * quiet interval has passed. A figure that is not finite is one that is not
+ * known, and the walk is then due. A height already broken down is not walked
+ * again when memory falls and rises back to it, while a rise to a new height,
+ * which is what ends in the kernel's kill, is walked at once. Pure, like
+ * {@link readingIsWorthWriting}.
+ *
+ * @param {Object} state
+ * @param {number | null} state.anonymousBytes
+ * @param {number} state.sinceWalkMs
+ * @param {number | null} state.mostBrokenDownBytes - Not finite before the first walk.
+ * @param {number} state.changeBytes
+ * @param {number} state.quietMs
+ * @returns {boolean}
+ */
+export function mappingsAreDue({ anonymousBytes, sinceWalkMs, mostBrokenDownBytes, changeBytes, quietMs }) {
+  return sinceWalkMs >= quietMs ||
+    !Number.isFinite(anonymousBytes) || !Number.isFinite(mostBrokenDownBytes) ||
+    anonymousBytes - mostBrokenDownBytes >= changeBytes;
+}
+
+/**
  * Array-buffer memory that no torrent store accounts for.
  *
  * The heap is not the only thing a snapshot explains: every `ArrayBuffer` is in
@@ -530,8 +555,10 @@ export function startMemoryReport({
   /** @type {Record<string, number>} */
   let lastWritten = {};
   let lastWrittenAt = 0;
-  /** The anonymous memory and the time the mappings were last read at. */
-  let mappingsReadAt = null;
+  /** When the mappings were last read, and the most anonymous memory read with them. */
+  const walked = { at: Number.NEGATIVE_INFINITY, mostBrokenDownBytes: null };
+  /** A reading that is not finished yet; no second one begins beside it. */
+  let isReading = false;
   const slug = (label || scope).replace(/[^a-z0-9]+/gi, "-").toLowerCase();
   const directory = snapshotDir || os.tmpdir();
 
@@ -579,6 +606,8 @@ export function startMemoryReport({
   };
 
   const tick = async () => {
+    if (isReading) return;
+    isReading = true;
     try {
       let stores = [];
       try {
@@ -631,18 +660,28 @@ export function startMemoryReport({
           // the reading now happens once a second rather than once a minute.
           const available = availableMemory();
           anonymousBytes = await readAnonymousMemory();
-          // THE MAPPINGS ONLY WHERE THE ANONYMOUS MEMORY THEY BREAK DOWN HAS
-          // MOVED, or once in a quiet interval. The line is written on every
-          // swing of resident memory, which array buffers taken and given back
-          // make every two or three seconds, and each walk of `smaps` cost the
-          // main thread about 70 ms: 15.6 s of it in ten minutes of a cold AVI
-          // on Home Assistant, while segments waited to be sent
-          // (torrent-tv/meta#178).
-          const mappingsDue = mappingsReadAt === null || now - mappingsReadAt.at >= quietMs ||
-            !Number.isFinite(anonymousBytes) || !Number.isFinite(mappingsReadAt.anonymousBytes) ||
-            Math.abs(anonymousBytes - mappingsReadAt.anonymousBytes) >= changeBytes;
+          // THE MAPPINGS ONLY FOR A NEW HEIGHT OF THE ANONYMOUS MEMORY THEY
+          // BREAK DOWN, or once in a quiet interval. The line is written on
+          // every swing of resident memory, which array buffers taken and given
+          // back make every two or three seconds, and each walk of `smaps` cost
+          // the main thread about 70 ms: 15.6 s of it in ten minutes of a cold
+          // AVI on Home Assistant, while segments waited to be sent
+          // (torrent-tv/meta#178). Walking on any movement still walked on
+          // every swing back to a height already known (torrent-tv/meta#591).
+          const mappingsDue = mappingsAreDue({
+            anonymousBytes,
+            sinceWalkMs: now - walked.at,
+            mostBrokenDownBytes: walked.mostBrokenDownBytes,
+            changeBytes,
+            quietMs
+          });
           const mappings = mappingsDue ? await readMappingSummary() : null;
-          if (mappingsDue) mappingsReadAt = { at: now, anonymousBytes };
+          if (mappingsDue) {
+            walked.at = now;
+            if (Number.isFinite(anonymousBytes)) {
+              walked.mostBrokenDownBytes = Math.max(walked.mostBrokenDownBytes ?? anonymousBytes, anonymousBytes);
+            }
+          }
           logger?.info(describeMemory({
             scope,
             label,
@@ -703,6 +742,8 @@ export function startMemoryReport({
       }
     } catch {
       // silent-ok: a reading that fails is not worth ending the series over.
+    } finally {
+      isReading = false;
     }
   };
   void tick();

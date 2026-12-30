@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.6
+
+### Patch Changes
+
+- The proxy spends less of its computer's time on watching its own memory.
+
 ## 2.117.5
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.8
+
+### Patch Changes
+
+- A peer that repeats its greeting while the video description is being fetched no longer makes the fetch start over.
+
 ## 2.117.7
 
 ### Patch Changes

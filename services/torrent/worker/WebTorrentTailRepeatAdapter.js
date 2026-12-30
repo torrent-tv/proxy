@@ -263,6 +263,37 @@ export function dropMalformedMetadata(torrent, onDropped) {
   });
 }
 
+/**
+ * Leave a description that is being asked for as it is when the peer repeats its
+ * extended handshake: `ut_metadata` would empty it and ask for every piece again. BEP 10
+ * lets a client ignore a repeated handshake or a part of it. A description that is started
+ * anew counts no piece as received: `ut_metadata` empties its bytes and would keep the bits.
+ * To be called before any peer is added.
+ */
+export function askForDescriptionOnce(torrent, onRepeated) {
+  torrent.on("wire", (wire) => {
+    const exchange = wire.ut_metadata;
+    if (typeof exchange?.onExtendedHandshake !== "function") return;
+    const start = exchange.onExtendedHandshake;
+    const requestPieces = exchange._requestPieces;
+    if (typeof requestPieces === "function") {
+      exchange._requestPieces = function () {
+        if (this._fetching) this._bitfield.buffer.fill(0);
+        requestPieces.call(this);
+      };
+    }
+    let reported = false;
+    exchange.onExtendedHandshake = function (handshake) {
+      // Null before the first size; 0 once the library no longer answers a reject with a request.
+      const asking = this._fetching && this._remainingRejects > 0;
+      if (!asking) return start.call(this, handshake);
+      if (reported) return;
+      reported = true;
+      onRepeated({ wire, stated: this._infoHash, pieces: this._numPieces });
+    };
+  });
+}
+
 /** Point a wire that holds the complete description at the torrent's own bytes. */
 function referToDescription(torrent, wire) {
   const held = wire.ut_metadata;

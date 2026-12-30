@@ -57,7 +57,7 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
     comparisons.push(comparison);
     return comparison;
   };
-  const shake = () => exchange.onExtendedHandshake({ m: { ut_metadata: 1 }, metadata_size: size });
+  const shake = (stated = size) => exchange.onExtendedHandshake({ m: { ut_metadata: 1 }, metadata_size: stated });
   exchange.onHandshake(infoHash);
   shake();
 
@@ -68,7 +68,7 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
     sent,
     /** Every comparison begun. */
     comparisons,
-    /** The peer sends its extended handshake once more. */
+    /** The peer sends its extended handshake once more, stating the same size or `stated`. */
     shake,
     /** The peer sends a metadata message of these bytes, whatever they are. */
     sendRaw: (bytes) => exchange.onMessage(bytes),

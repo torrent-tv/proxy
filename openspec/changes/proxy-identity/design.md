@@ -45,6 +45,9 @@ coding: `services/identity/installation-id.js`, `services/transport/tunnel-clien
    `stateReporter.resend()` is documented as "send whether or not it changed" and
    the endpoint report is idempotent, so calling `onConnect` again after the
    proof restores them. Against an older server the second call never happens.
+   Replaced by torrent-tv/meta#574, stage 5: the proxy's facts are in its store `proxy.sync`, which leaves a connection
+   only after the server's own store has arrived on it, that is after the proof; `onConnect` is gone
+   (`server-stores-own-facts`).
 4. `proxyId` stays the `x-proxy-id` header value.
 
 ## 3. `bin/cli.js`

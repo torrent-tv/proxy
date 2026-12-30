@@ -9,12 +9,15 @@
  * The tunnel reconnects automatically with a fixed back-off after any
  * unexpected close.
  *
- * A server being replaced by a release asks its proxies to move
- * (`server-moving`). The proxy then opens a second connection, which reaches the
- * new server, and keeps the old one until the old server closes it. While both
- * are open each reply goes over the connection its request arrived on: a
- * browser that signalled through the old server is answered there, because the
- * new one does not know that browser.
+ * Each connection carries the events of the two stores a server process and the
+ * proxy keep (`ServerStores.js`), which are handed on as they come.
+ *
+ * A server being replaced by a release says in its store that it is leaving. The
+ * proxy then opens a second connection, which reaches the new server, and keeps
+ * the old one until the old server closes it. While both are open each reply goes
+ * over the connection its request arrived on: a browser that signalled through
+ * the old server is answered there, because the new one does not know that
+ * browser.
  *
  * A connection that stops answering is replaced. The server answers each
  * keepalive `link.ping` with a `link.probe` at once, and `ws` detects no dead peer of
@@ -37,7 +40,7 @@
  */
 
 import { WebSocket } from "ws";
-import { bytesOf, createDropLog, isOpeningId, MAX_MESSAGE_BYTES, read, sourceOf, write } from "../../contract/envelope.js";
+import { createDropLog, isOpeningId, logText, read, sourceOf, write } from "../../contract/envelope.js";
 import { proofText } from "../identity/proxy-key.js";
 import { createReplyWatch } from "./tunnel-liveness.js";
 
@@ -57,11 +60,11 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  * @property {(sessionId: string, signal: WebRtcSignal, openingRoute?: () => boolean) => void} [onSignal]
  *   Called when the server forwards a WebRTC signal (SDP offer or ICE candidate)
  *   from a browser to this proxy. The optional openingRoute only verifies an observation still owns its tunnel.
- * @property {() => void} [onConnect]
- *   Called each time the WebSocket connection becomes open (including reconnects),
- *   and again after each identity proof (see `identity`). Use it to send what a
- *   new connection has not heard (the proxy's state and endpoint); it must be
- *   safe to run twice per connection.
+ * @property {(connection: StoreConnection, event: object) => void} [onStoreEvent]
+ *   Called for each event of a store (`server.sync`, `proxy.sync`), with the one
+ *   object that stands for the WebSocket it arrived on.
+ * @property {(connection: StoreConnection) => void} [onStoreClosed]
+ *   Called when such a WebSocket has closed.
  * @property {(mediaInfo: object) => { copy: number[], transcode: number[] } | null} [onCanServeRequest]
  *   Called when the server asks whether this host could sustain a file it has
  *   been DESCRIBED — height, rate, bitrate, codec — rather than one it holds.
@@ -70,8 +73,7 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   be asked of every proxy in the pool at once.
  * @property {{ id?: string, publicKey: string, sign: (text: string) => string }} [identity]
  *   The proxy's key. When the server sends an `identity.challenge`, the proxy
- *   answers with a proof signed with it, on the connection that was challenged,
- *   and runs `onConnect` again (a new server drops what arrived before the proof).
+ *   answers with a proof signed with it, on the connection that was challenged.
  *   Nothing is sent without a challenge: an older server sends none.
  * @property {import("../../utils/logger.js").ProxyLogger} [logger]
  *   Optional level-aware log sink.
@@ -93,6 +95,15 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  */
 
 /**
+ * One WebSocket as the stores see it: what they send goes out on it, and what
+ * they refuse ends it.
+ *
+ * @typedef {Object} StoreConnection
+ * @property {(event: { type: string, subject: string, data: unknown[] }) => void} send
+ * @property {() => void} close
+ */
+
+/**
  * The object returned by {@link createTunnelClient}.
  *
  * @typedef {Object} TunnelClient
@@ -100,17 +111,17 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  * @property {(code?: number, reason?: string) => Promise<void>} disconnect
  * @property {(sessionId: string, signal: WebRtcSignal) => void} sendSignal
  *   Send a WebRTC signal (answer / candidate) back to the browser.
- * @property {(endpoint: { externalIp: string | null, externalPort: number, protocol: string }) => void} sendEndpoint
- *   Report this proxy's UPnP-mapped external endpoint to the server so it can
- *   dial back and verify reachability.
+ * @property {(connections: StoreConnection[]) => void} moveFrom
+ *   The server process behind these connections is leaving: when the live one is
+ *   among them, the next connection is opened.
  * @property {(tag: string) => void} verify
  *   A viewer says the server does not list this proxy (`tag` is the session's,
  *   for the log). Starts a ping now; never replaces a connection by itself.
  */
 
 /** The types a server may send, and the kinds it still sends in their own form. */
-const INBOUND_TYPES = ["link.probe", "identity.challenge"];
-const INBOUND_LEGACY = ["signal", "can-serve-request", "server-moving"];
+const INBOUND_TYPES = ["link.probe", "identity.challenge", "server.sync", "proxy.sync"];
+const INBOUND_LEGACY = ["signal", "can-serve-request"];
 
 const RECONNECT_DELAY_MS = 5_000;
 /** Send a keepalive ping every 30 s to prevent Cloudflare's idle WebSocket timeout (~100 s). */
@@ -170,7 +181,8 @@ export function createTunnelClient({
   token,
   baseUrl = "",
   onSignal,
-  onConnect,
+  onStoreEvent,
+  onStoreClosed,
   onCanServeRequest,
   identity,
   logger,
@@ -203,6 +215,8 @@ export function createTunnelClient({
    * @type {Set<WebSocket>}
    */
   const connections = new Set();
+  /** What the stores send on, by connection; made with the connection. @type {Map<WebSocket, StoreConnection>} */
+  const storeConnections = new Map();
   const cancelledHandshakes = new WeakSet();
   /**
    * The connection each browser session signalled through. The proxy's answer
@@ -271,8 +285,8 @@ export function createTunnelClient({
         // instance reached during a release learns it from the connection alone.
         "x-proxy-base-url": baseUrl,
         // This proxy answers on the connection a request arrived on and opens a
-        // new connection when the server says `server-moving`, so the server
-        // may wait for it to arrive at the new instance.
+        // new connection when the server says it is leaving, so the server may
+        // wait for it to arrive at the new instance.
         "x-proxy-follows-moves": "1",
         "user-agent": "torrent-tv-proxy/1.0"
       }
@@ -285,6 +299,10 @@ export function createTunnelClient({
     const drops = createDropLog({ from: "server", warn: (line) => logger?.warn(line) });
     socket = connection;
     connections.add(connection);
+    const store = storeConnection(connection);
+    storeConnections.set(connection, store);
+    /** Whether the stores got an event of this connection, so that they are told its end. */
+    let hasStore = false;
 
     connection.addEventListener("open", () => {
       logger?.info("Tunnel connected.");
@@ -321,9 +339,6 @@ export function createTunnelClient({
         logger?.info("Tunnel renewing before the upstream lifetime cap; the replacement takes over first.");
         connect();
       }, connectionLifetimeMs);
-      if (typeof onConnect === "function") {
-        onConnect();
-      }
       // Without a key this connection is established now and the dead one is
       // terminated. With a key the connection is established when its proof has
       // been sent, and the dead one is terminated when the replacement's first
@@ -347,21 +362,15 @@ export function createTunnelClient({
       }
       const message = received.event ?? received.legacy;
 
-      // The server is being replaced. A new connection reaches its successor;
-      // this one stays open until the old server has finished with the
-      // browsers it is still signalling for, and then it closes it.
-      if (message.type === "server-moving") {
-        if (connection === socket && !stopped) {
-          logger?.info("Tunnel: the server is being replaced; connecting to its successor before this connection closes.");
-          connect();
-        }
+      if (message.type === "server.sync" || message.type === "proxy.sync") {
+        hasStore = true;
+        onStoreEvent?.(store, message);
         return;
       }
 
       // The server asks for proof of the key behind this proxy's id. It is
       // answered on the connection that was challenged (during a move two
-      // exist), and the connect actions run again: a server that checks the
-      // proof drops what arrived before it.
+      // exist).
       if (message.type === "identity.challenge") {
         if (!identity) {
           logger?.warn("Tunnel: identity challenge ignored: this proxy has no key.");
@@ -373,9 +382,6 @@ export function createTunnelClient({
         const state = liveness.get(connection);
         if (state) {
           state.established = true;
-        }
-        if (typeof onConnect === "function") {
-          onConnect();
         }
         // The server registers the connection on this proof and answers a ping
         // only on a registered one, so the first `link.probe` of this connection
@@ -463,6 +469,10 @@ export function createTunnelClient({
       drops.close();
       awaitingReplacement.delete(connection);
       connections.delete(connection);
+      storeConnections.delete(connection);
+      if (hasStore) onStoreClosed?.(store);
+      // A server that is full says why with 1013.
+      const closed = event.code === 1013 ? `code=1013 reason=${logText(event.reason)}` : `code=${event.code}`;
       for (const [sessionId, route] of signalRoutes) {
         if (route === connection) {
           signalRoutes.delete(sessionId);
@@ -474,7 +484,7 @@ export function createTunnelClient({
       // proxy said a replacement carried its tunnel while viewers found no
       // proxy at all (r48, torrent-tv/meta#178).
       if (stopped) {
-        logger?.info(`Tunnel closed (code=${event.code}): this proxy is stopping.`);
+        logger?.info(`Tunnel closed (${closed}): this proxy is stopping.`);
         return;
       }
       // A connection this one replaced. The server closes it as soon as the
@@ -482,7 +492,7 @@ export function createTunnelClient({
       // there is nothing to report and nothing to reconnect, because the tunnel
       // never went down.
       if (socket !== connection) {
-        logger?.info(`Tunnel handed over (code=${event.code}); the replacement is already carrying it.`);
+        logger?.info(`Tunnel handed over (${closed}); the replacement is already carrying it.`);
         return;
       }
       // The newest connection ended while an older one is still open: a move
@@ -492,11 +502,11 @@ export function createTunnelClient({
       const survivor = [...connections].findLast(candidate => candidate.readyState === WebSocket.OPEN);
       if (survivor) {
         socket = survivor;
-        logger?.warn(`Tunnel connection ended (code=${event.code}) while the previous one is still open; it carries the tunnel, and a new connection is tried in ${RECONNECT_DELAY_MS}ms.`);
+        logger?.warn(`Tunnel connection ended (${closed}) while the previous one is still open; it carries the tunnel, and a new connection is tried in ${RECONNECT_DELAY_MS}ms.`);
         scheduleReconnect();
         return;
       }
-      logger?.warn(`Tunnel disconnected (code=${event.code}). Reconnecting in ${RECONNECT_DELAY_MS}ms...`);
+      logger?.warn(`Tunnel disconnected (${closed}). Reconnecting in ${RECONNECT_DELAY_MS}ms...`);
       socket = null;
       if (renewalTimer !== null) {
         clearTimeout(renewalTimer);
@@ -524,6 +534,23 @@ export function createTunnelClient({
       reconnectTimer = null;
       connect();
     }, RECONNECT_DELAY_MS);
+  }
+
+  /**
+   * @param {WebSocket} connection
+   * @returns {StoreConnection}
+   */
+  function storeConnection(connection) {
+    return {
+      send({ type, subject, data }) {
+        if (connection.readyState !== WebSocket.OPEN) return;
+        const { text } = type === "proxy.sync"
+          ? write("proxy.sync", source, data, { subject })
+          : write("server.sync", source, data, { subject });
+        connection.send(text);
+      },
+      close: () => connection.close(1008, "bad store")
+    };
   }
 
   /**
@@ -576,33 +603,6 @@ export function createTunnelClient({
     }
     sendText(write("link.ping", source, {}).text, connection);
     return true;
-  }
-
-  /**
-   * The text of a `proxy-state`. The server closes a tunnel that sends it a
-   * longer message than `MAX_MESSAGE_BYTES`, so films are left out from the end
-   * of `holds` until the text fits.
-   *
-   * @param {{ metrics?: object, holds?: object[] }} state
-   * @returns {string}
-   */
-  function stateText(state) {
-    const holds = Array.isArray(state?.holds) ? state.holds : [];
-    const textWith = (films) => JSON.stringify({ type: "proxy-state", metrics: state?.metrics ?? {}, holds: films });
-    const text = textWith(holds);
-    const bytes = bytesOf(text);
-    if (bytes <= MAX_MESSAGE_BYTES) {
-      return text;
-    }
-    let kept = holds.length;
-    let size = bytes;
-    while (size > MAX_MESSAGE_BYTES && kept > 0) {
-      kept -= 1;
-      // The film, and the comma before it unless it is the first.
-      size -= bytesOf(JSON.stringify(holds[kept])) + (kept > 0 ? 1 : 0);
-    }
-    logger?.warn(`[tunnel] state left out films=${holds.length - kept} bytes=${bytes}`);
-    return textWith(holds.slice(0, kept));
   }
 
   /**
@@ -756,22 +756,6 @@ export function createTunnelClient({
     },
 
     /**
-     * Tell the server this proxy's state: its load, its room for one more
-     * encode and the films it holds (`transport/proxy-state.js`). Over every
-     * open connection: during a move between server instances both keep a
-     * table of proxies, and each chooses from its own.
-     *
-     * @param {{ metrics?: object, holds?: object[] }} state
-     * @returns {void}
-     */
-    sendState(state) {
-      const text = stateText(state);
-      for (const connection of connections) {
-        sendText(text, connection);
-      }
-    },
-
-    /**
      * Forward a WebRTC signal (SDP answer or ICE candidate) from this proxy
      * to the browser via the server tunnel.
      *
@@ -787,15 +771,21 @@ export function createTunnelClient({
     },
 
     /**
-     * Report this proxy's UPnP-mapped external endpoint to the server.
-     * No-op if the tunnel is not currently open (the caller re-sends on
-     * connect / reconnect).
+     * A server process says that it is leaving (`ServerStores.js`). A new
+     * connection reaches its successor; the present one stays open until the old
+     * server has finished with the browsers it is still signalling for, and then
+     * it closes it. Of two calls for one connection the second finds another
+     * live one and does nothing.
      *
-     * @param {{ externalIp: string | null, externalPort: number, protocol: string }} endpoint
+     * @param {StoreConnection[]} leaving - The connections of that process.
      * @returns {void}
      */
-    sendEndpoint(endpoint) {
-      send({ type: "proxy-endpoint", endpoint });
+    moveFrom(leaving) {
+      if (stopped || !socket || !leaving.includes(storeConnections.get(socket))) {
+        return;
+      }
+      logger?.info("Tunnel: the server is being replaced; connecting to its successor before this connection closes.");
+      connect();
     },
 
     /**

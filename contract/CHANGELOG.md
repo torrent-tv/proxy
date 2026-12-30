@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.11.0
+
+### Minor Changes
+
+- The contract describes the stores a proxy and a server process keep for each other, with whether the server is leaving, what the proxy says of itself and the address its router mapped to it.
+
 ## 0.10.1
 
 ### Patch Changes

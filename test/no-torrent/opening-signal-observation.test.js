@@ -75,7 +75,7 @@ test("an invalidated tunnel cannot certify its old native answer on the survivin
   const newOffer = Promise.withResolvers();
   let client;
   const { manager, peers } = setup(t, { openingTrace, sendSignal: (...args) => client.sendSignal(...args) });
-  const bench = await startBench(t, { client: { openingTrace, onCanServeRequest: () => ({ copy: [], transcode: [] }),
+  const bench = await startBench(t, { stores: true, client: { openingTrace, onCanServeRequest: () => ({ copy: [], transcode: [] }),
     onSignal(...args) {
       manager.handleSignal(...args);
       if (args[1].sdp === "old-offer") oldOffer.resolve();

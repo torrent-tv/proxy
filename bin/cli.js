@@ -26,6 +26,8 @@ import { ffprobeCandidates, selectFfprobe } from "../services/media/ffprobe-sele
 import { createProxyShutdown, createServerStartupCleanup } from "../services/server/proxy-shutdown.js";
 import { createStartupProcessScope } from "../services/server/startup-process-scope.js";
 import { createTunnelClient } from "../services/transport/tunnel-client.js";
+import { createServerStores } from "../services/transport/ServerStores.js";
+import { createReader, createWriter } from "../contract/replica.js";
 import { createWebRtcManager } from "../services/transport/webrtc-manager.js";
 import { BodyRoom } from "../services/transport/body-room.js";
 import { createDataChannelHandler } from "../services/transport/data-channel-handler.js";
@@ -360,12 +362,22 @@ const diagnostics = new Diagnostics({
  */
 let describeSelf = async () => ({ metrics: {}, holds: [] });
 
+// What the proxy and each server process say to each other: one pair of stores for a process, over its tunnel
+// connections. The tunnel client is made later, so what they ask of it is late-bound.
+const serverStores = createServerStores({
+  createReader,
+  createWriter,
+  log: (line) => logger.info(line),
+  now: Date.now,
+  onLeaving: (connections) => tunnelClient?.moveFrom(connections)
+});
+
 // The state goes to the server when it changes rather than when it is asked
 // for (torrent-tv/meta#36). The load average has no event, so it is looked at
 // on the cadence the kernel recomputes it.
 const stateReporter = new ProxyStateReporter({
   describe: () => describeSelf(),
-  send: (state) => tunnelClient?.sendState(state)
+  send: (state) => serverStores.setState(state)
 });
 
 async function probeStartupBinaries() {
@@ -447,19 +459,28 @@ async function startProxy() {
     const encode = started.outputParts?.admission?.headroom?.() ?? null;
     // The uptime is left out: it changes every second, nothing chooses by it,
     // and it would make every description differ from the last.
-    const { uptime: _uptime, ...machine } = collectHealthMetrics({ availableMemory });
+    const { cpuLoad, memFree } = collectHealthMetrics({ availableMemory });
     // The largest torrent taken now: the server sends a viewer to a proxy that takes theirs.
     const { bodyBytes, values } = bodyRoom.largest();
-    return {
+    const state = {
       metrics: {
-        ...machine,
+        cpuLoad,
+        memFree,
         takesBodyBytes: bodyBytes,
         takesValues: values,
-        ...(encode ? { encodeSpeedX: encode.encodeSpeedX, encodeOccupiedCostSec: encode.occupiedCostSec } : {})
+        encodeSpeedX: encode?.encodeSpeedX,
+        encodeOccupiedCostSec: encode?.occupiedCostSec
       },
       holds
     };
+    // A figure that is no number is not said; an encode speed may be null, which says that there is none.
+    for (const [name, value] of Object.entries(state.metrics)) {
+      if (!Number.isFinite(value) && !(name === "encodeSpeedX" && value === null)) delete state.metrics[name];
+    }
+    return state;
   };
+  // Told once now, so that a server has the machine's figures and films when it connects; the cadence after that.
+  void stateReporter.changed();
   setInterval(() => void stateReporter.changed(), LOAD_REFRESH_MS).unref();
   const directBaseUrl = explicitBaseUrl || `http://${bindHost}:${actualPort}`;
 
@@ -571,11 +592,10 @@ async function startProxy() {
     void portMapper
       .start()
       .then(() => {
-        // Mapping may finish after the tunnel is already connected; report the
-        // endpoint now. If the tunnel is not open yet, onConnect re-sends it.
+        // The store keeps the address: a server that connects later gets it from there.
         const endpoint = portMapper?.getMappedEndpoint();
         if (endpoint) {
-          tunnelClient?.sendEndpoint(endpoint);
+          serverStores.setEndpoint(endpoint);
         }
       })
       .catch((error) => {
@@ -649,18 +669,8 @@ async function startProxy() {
     onCanServeRequest(mediaInfo) {
       return started?.outputParts?.quality?.predictOfferedHeights?.(mediaInfo) ?? null;
     },
-    onConnect() {
-      // A new connection — a reconnect, or a move to another server instance —
-      // has not heard this proxy's state: send it whether or not it changed.
-      void stateReporter.resend();
-      // Re-report the mapped endpoint on every (re)connect — the server's
-      // in-memory reachability state resets on restart, and the mapping may
-      // have completed before this connection existed.
-      const endpoint = portMapper?.getMappedEndpoint();
-      if (endpoint) {
-        tunnelClient?.sendEndpoint(endpoint);
-      }
-    },
+    onStoreEvent: (connection, event) => serverStores.receive(connection, event),
+    onStoreClosed: (connection) => serverStores.disconnected(connection),
     logger
   });
 

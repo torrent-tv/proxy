@@ -146,6 +146,7 @@ async function moveWithDeadLive(t, keyed) {
     // Connection 0 has a deadline far from the manual probe, so its own watch judges nothing.
     handshakeMs: (attempt) => [1_000, 40][attempt] ?? 40,
     keyed,
+    stores: true,
     silent: (index) => index <= 1,
     refuse: (attempt) => !keyed && attempt === 2,
     refuseProof: (index) => keyed && index === 2
@@ -505,8 +506,7 @@ test("an answered ping says whether it was the connection's first reply and whet
 
 test("a live connection whose ping gets no reply is replaced: the new connection opens first, the unanswered one is terminated after it", { timeout: BOUND }, async (t) => {
   // Unkeyed proxy: the replacement is established when it is open.
-  let connects = 0;
-  const bench = await startBench(t, { handshakeMs: 40, client: { onConnect: () => { connects += 1; } } });
+  const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
   const [first] = bench.accepted;
@@ -521,7 +521,6 @@ test("a live connection whose ping gets no reply is replaced: the new connection
   await bench.waitFor(() => first.closed, "the unanswered connection to be closed");
 
   assert.deepEqual(bench.events, ["accept:0", "accept:1", "close:0:1006"], "the old connection must close only after the new one registered, and by terminate (1006), not close");
-  assert.equal(connects, 2, "the connect actions run for the replacement too");
   assert.deepEqual(
     inOrder(bench.lines.slice(bench.lines.findIndex((line) => VERDICT.test(line))), [
       VERDICT, CONNECTING, CONNECTED, TERMINATED
@@ -621,7 +620,7 @@ test("when the replacement's proof is refused the dead connection is kept and ca
   // The client's reconnect delay is a global timer, moved here; the keepalive and the watch are on the injected clock.
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const bench = await startBench(t, {
-    handshakeMs: 40, keyed: true, silent: (index) => index === 0, refuseProof: (index) => index === 1
+    handshakeMs: 40, keyed: true, silent: (index) => index === 0, refuseProof: (index) => index === 1, stores: true
   });
   bench.client.connect();
   await bench.connected(1);
@@ -633,8 +632,9 @@ test("when the replacement's proof is refused the dead connection is kept and ca
   assert.equal(first.closed, false, "the dead connection was terminated although the replacement's proof was refused");
   assert.equal(bench.registry.everEmpty, false);
   await bench.waitFor(() => bench.linesMatching(KEPT).length === 1, "the client to note that the refused connection ended");
-  bench.client.sendEndpoint({ externalIp: "203.0.113.5", externalPort: 4000, protocol: "udp" });
-  await bench.waitFor(() => first.received.some((message) => message.type === "proxy-endpoint"), "the dead connection to carry the tunnel again");
+  // The store of the server process goes on over the connection that is left to it.
+  bench.stores.setEndpoint({ externalIp: "203.0.113.5", externalPort: 4000, protocol: "UDP" });
+  await bench.waitFor(() => first.server.fact("endpoint")?.externalPort === 4000, "the dead connection to carry the tunnel again");
 
   t.mock.timers.tick(4_999);
   await bench.barrier(first);
@@ -824,8 +824,7 @@ test("the verdict line names the time waited, the deadline, the handshake, the s
 });
 
 test("a tunnel that answers every ping is never replaced", { timeout: BOUND }, async (t) => {
-  let connects = 0;
-  const bench = await startBench(t, { handshakeMs: 40, client: { onConnect: () => { connects += 1; } } });
+  const bench = await startBench(t, { handshakeMs: 40 });
   bench.client.connect();
   await bench.connected(1);
   const [first] = bench.accepted;
@@ -837,7 +836,6 @@ test("a tunnel that answers every ping is never replaced", { timeout: BOUND }, a
 
   assert.equal(bench.accepted.length, 1);
   assert.equal(first.closed, false);
-  assert.equal(connects, 1);
 });
 
 test("a hundred answered pings write no verdict, replacement, hint, late or raise line, and one line about the replies: the first", { timeout: BOUND }, async (t) => {
@@ -1131,7 +1129,7 @@ test("a reply that raises the deadline writes one line naming its time and the n
 });
 
 test("each connection writes its own first-reply line: the replacement's, with its own handshake time", { timeout: BOUND }, async (t) => {
-  const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25, autoAnswer: false });
+  const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25, autoAnswer: false, stores: true });
   bench.client.connect();
   await bench.connected(1);
   const [first] = bench.accepted;
@@ -1264,7 +1262,7 @@ test("a replacement of an unanswered connection leaves the registry without a re
 });
 
 test("an unanswered connection that is not the live one is terminated at the interval of its first ping and no connection is opened for it", { timeout: BOUND }, async (t) => {
-  const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25 });
+  const bench = await startBench(t, { handshakeMs: (attempt) => [40, 25][attempt] ?? 25, stores: true });
   bench.client.connect();
   await bench.connected(1);
   const [old] = bench.accepted;

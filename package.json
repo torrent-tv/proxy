@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.117.27",
+  "version": "2.118.0",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -23,6 +23,7 @@
     "bin/",
     "contract/LICENSE",
     "contract/asyncapi.json",
+    "contract/bounds.js",
     "contract/actual-trace.js",
     "contract/delivery-trace.js",
     "contract/delivery-trace-replay.js",

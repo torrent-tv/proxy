@@ -19,6 +19,7 @@ import { WebSocketServer } from "ws";
 import { createTunnelClient } from "../../../services/transport/tunnel-client.js";
 import { eventOf, typeOf } from "./contract-events.js";
 import { recordingLogger } from "./logger.js";
+import { proxyStores, serve, serverProcess } from "./server-process.js";
 
 // Taken at load: a check may replace the global `setTimeout` (to move the
 // client's reconnect delay), and the backstop must stay on the real one.
@@ -133,15 +134,31 @@ export function fakeTiming() {
  *   everything it receives unprocessed (the proof and the ping behind it are
  *   still on their way to the server) until `release(connection)`.
  *
+ * `stores`: the registry is a server process with stores of its own
+ * (`helpers/server-process.js`), which it attaches to a connection when it
+ * registers it, and the client keeps the proxy's stores of its servers as
+ * `bin/cli.js` wires them (`proxyStores` of the bench). `processOf(index)`:
+ * the process of a connection, where a check needs it named beforehand;
+ * otherwise a connection belongs to the process the registry is then. `writer`:
+ * the faulty writer of the first process.
+ *
  * @param {import("node:test").TestContext} t
  * @param {{ handshakeMs?: number | ((attempt: number) => number), refuse?: (attempt: number) => boolean,
  *   autoAnswer?: boolean, replyMs?: number, supersede?: boolean, keyed?: boolean, autoChallenge?: boolean,
- *   refuseProof?: (index: number) => boolean, silent?: (index: number) => boolean, client?: object }} [options]
+ *   refuseProof?: (index: number) => boolean, silent?: (index: number) => boolean, client?: object,
+ *   stores?: boolean | { processOf?: (index: number, processes: object[]) => object, writer?: object } }} [options]
  */
 export async function startBench(t, options = {}) {
   const clock = fakeTiming();
-  /** The registry is one server process: every event of it has this sender. */
-  const source = `/servers/${randomUUID()}`;
+  /** The server process that the registry is now, and those before it. */
+  const stores = options.stores ? { ...(options.stores === true ? {} : options.stores) } : null;
+  const processes = stores ? [serverProcess(t, { writer: stores.writer })] : [{ source: `/servers/${randomUUID()}` }];
+  const { source } = processes[0];
+  /** The next server process: connections accepted from now on are its. */
+  const successor = () => {
+    processes.push(stores ? serverProcess(t) : { source: `/servers/${randomUUID()}` });
+    return processes.at(-1);
+  };
   const changed = new EventEmitter();
   changed.setMaxListeners(0);
   /** @type {string[]} */
@@ -158,7 +175,7 @@ export async function startBench(t, options = {}) {
   let current = null;
   let probes = 0;
   const say = (connection, type, data) => {
-    const event = eventOf(type, source, data);
+    const event = eventOf(type, connection.server.source, data);
     connection.socket.send(JSON.stringify(event));
     return event.id;
   };
@@ -187,6 +204,9 @@ export async function startBench(t, options = {}) {
     const previous = current;
     current = connection;
     connection.registered = true;
+    if (stores) {
+      connection.store = serve(connection.server, connection.socket);
+    }
     if (keyed) {
       events.push(`register:${connection.index}`);
     }
@@ -210,6 +230,9 @@ export async function startBench(t, options = {}) {
       register(connection);
       return;
     }
+    if (connection.store?.receive(message)) {
+      return;
+    }
     if (typeOf(message) === "link.ping" && registry.autoAnswer && !connection.deaf) {
       clock.skip(registry.replyMs);
       probe(connection);
@@ -220,7 +243,9 @@ export async function startBench(t, options = {}) {
     const connection = {
       index: accepted.length, socket, headers: request.headers, received: [],
       pings: 0, echoes: 0, closed: false, closeCode: null, deaf: options.silent?.(accepted.length) ?? false,
-      registered: false, held: keyed && registry.holdProofs, queue: []
+      registered: false, held: keyed && registry.holdProofs, queue: [], store: null,
+      closeReason: null,
+      server: stores?.processOf?.(accepted.length, processes) ?? processes.at(-1)
     };
     accepted.push(connection);
     events.push(`accept:${connection.index}`);
@@ -242,10 +267,13 @@ export async function startBench(t, options = {}) {
         handleMessage(connection, message);
       }
       changed.emit("change");
+      // A replica applies what arrived in the microtasks that follow.
+      setImmediate(() => changed.emit("change"));
     });
-    socket.on("close", (code) => {
+    socket.on("close", (code, reason) => {
       connection.closed = true;
       connection.closeCode = code;
+      connection.closeReason = String(reason);
       events.push(`close:${connection.index}:${code}`);
       if (current === connection) {
         current = null;
@@ -261,7 +289,14 @@ export async function startBench(t, options = {}) {
   const { port } = server.address();
 
   const logger = recordingLogger((line) => { lines.push(line); changed.emit("change"); });
-  const client = createTunnelClient({
+  /** The proxy's stores, and the connections the client gave them and said had closed. */
+  let kept = null;
+  const told = { given: new Set(), closed: [] };
+  let client = null;
+  if (stores) {
+    kept = await proxyStores({ onLeaving: (connections) => client.moveFrom(connections) });
+  }
+  client = createTunnelClient({
     serverUrl: `http://127.0.0.1:${port}`,
     proxyId: "p-541",
     token: "t",
@@ -269,6 +304,18 @@ export async function startBench(t, options = {}) {
     connectionLifetimeMs: 60_000,
     timing: clock,
     ...(keyed ? { identity: { id: "k1-bench", publicKey: "public-key", sign: () => "signature" } } : {}),
+    ...(kept ? {
+      onStoreEvent: (connection, event) => {
+        told.given.add(connection);
+        kept.stores.receive(connection, event);
+        changed.emit("change");
+      },
+      onStoreClosed: (connection) => {
+        told.closed.push(connection);
+        kept.stores.disconnected(connection);
+        changed.emit("change");
+      }
+    } : {}),
     ...options.client
   });
 
@@ -308,9 +355,15 @@ export async function startBench(t, options = {}) {
     accepted,
     events,
     registry,
-    /** The sender of every event of this registry, and an event from it over a connection. */
+    /** The sender of every event of the first server process, and an event over a connection from its process. */
     source,
     say,
+    processes,
+    successor,
+    /** The proxy's stores, when the bench was asked for stores. */
+    stores: kept?.stores ?? null,
+    storeLines: kept?.lines ?? [],
+    told,
     waitFor,
     probe,
     /** The proxy has opened its n-th connection and its `open` listener has run (keepalive armed). */
@@ -345,7 +398,13 @@ export async function startBench(t, options = {}) {
       changed.emit("change");
     },
     challenge: (connection, nonce = "n") => { say(connection, "identity.challenge", { nonce }); },
-    moving: (connection) => { connection.socket.send(JSON.stringify({ type: "server-moving" })); },
+    /** The process of this connection is being replaced: connections from now on are its successor's. */
+    moving: (connection) => {
+      if (!stores) throw new Error("a move needs a bench with stores");
+      successor();
+      connection.server.leaving(false);
+      if (!connection.server.leaving(true)) throw new Error("the server cannot say that it is leaving");
+    },
     /** The log lines that match. */
     linesMatching: (pattern) => lines.filter((line) => pattern.test(line)),
     registered: () => (current && current.socket.readyState === 1 ? 1 : 0)

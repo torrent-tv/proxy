@@ -4,15 +4,16 @@
  * The server chooses a proxy for every viewer from a table of proxies it keeps
  * (torrent-tv/meta#36): their load, their room for one more encode, and the
  * films they hold. It used to ask every proxy for all of it on every choice and
- * wait up to two seconds for the answers; now each proxy says it when it
- * changes, and the server answers a choice from what it already knows.
+ * wait up to two seconds for the answers; now each proxy says it in its store
+ * for the server (`ServerStores.js`), and the server answers a choice from what
+ * it already knows.
  *
  * `changed()` is the one entry: called on every event that may change the
  * state (a torrent added or closed, a file kept whole, an encoder started or
  * ended, a viewer coming or going) and on the cadence of the load average,
  * which has no event of its own. Calls that arrive while one description is
- * being made are joined into one more after it, and a description identical
- * to the last one sent is not sent again.
+ * being made are joined into one more after it. Every description is handed
+ * on: the store sends only what differs from what it holds.
  */
 
 /**
@@ -34,9 +35,6 @@ export class ProxyStateReporter {
 
   #again = false;
 
-  /** What was sent last, as text, so an unchanged state is not sent again. */
-  #lastSent = "";
-
   /**
    * @param {object} params
    * @param {() => Promise<object> | object} params.describe - This proxy's state now.
@@ -48,8 +46,8 @@ export class ProxyStateReporter {
   }
 
   /**
-   * Something that may change the state happened: describe it and send what
-   * differs. Never throws; never waits for the caller.
+   * Something that may change the state happened: describe it and hand it on.
+   * Never throws; never waits for the caller.
    *
    * @returns {Promise<void>}
    */
@@ -64,17 +62,6 @@ export class ProxyStateReporter {
     return this.#running;
   }
 
-  /**
-   * Send the state even when it is unchanged: a new connection to the server
-   * (a reconnect, or a move to another server instance) has not heard it.
-   *
-   * @returns {Promise<void>}
-   */
-  resend() {
-    this.#lastSent = "";
-    return this.changed();
-  }
-
   async #run() {
     do {
       this.#again = false;
@@ -86,9 +73,6 @@ export class ProxyStateReporter {
         // next change or load reading; the server keeps the last one it heard.
         continue;
       }
-      const text = JSON.stringify(state);
-      if (text === this.#lastSent) continue;
-      this.#lastSent = text;
       this.#send(state);
     } while (this.#again);
   }

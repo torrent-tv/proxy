@@ -155,9 +155,9 @@ function packed(directory) {
   return entry.files.map((file) => file.path).sort();
 }
 
-const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "opening-trace-replay.js", "replica.js", "validators.js"];
+const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "bounds.js", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "opening-trace-replay.js", "replica.js", "validators.js"];
 
-test("the contract's package holds its eight files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
+test("the contract's package holds its nine files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
   assert.deepEqual(packed("contract"), [...SHIPPED, "package.json"].sort());
   assert.deepEqual(packed(".").filter((file) => file.startsWith("contract/")), SHIPPED.map((file) => `contract/${file}`).sort());
 });
@@ -173,6 +173,7 @@ test("the contract's package names what the design fixes", () => {
   assert.deepEqual(manifest.exports, {
     "./actual-trace.js": "./actual-trace.js",
     "./asyncapi.json": "./asyncapi.json",
+    "./bounds.js": "./bounds.js",
     "./delivery-trace-replay.js": "./delivery-trace-replay.js",
     "./delivery-trace.js": "./delivery-trace.js",
     "./envelope.js": "./envelope.js",

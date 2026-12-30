@@ -457,7 +457,7 @@ keep its own reason, and the proxy's own log MAY print them.
 
 #### Scenario: Other messages
 
-- **WHEN** the tunnel `proxy-state` description, the `409` refusals, `/health` and the `advice` fact are built
+- **WHEN** the fact `state`, the `409` refusals, `/health` and the `advice` fact are built
 - **THEN** none has a key named as above and none contains S, S - R, R
 
 ### Requirement: A wait whose start stock does not fit the room is refused as no-capacity

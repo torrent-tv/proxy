@@ -18,7 +18,7 @@ display-name option or property.
   `x-proxy-id`, `x-proxy-token`, `x-proxy-base-url` and `x-proxy-follows-moves`
 
 #### Scenario: A renewal connection
-- **WHEN** the proxy opens the second connection after `server-moving`
+- **WHEN** the proxy opens the second connection after `leaving` of the server has become `true`
 - **THEN** that request has no `x-proxy-name` either
 
 #### Scenario: The option

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.118.0
+
+### Minor Changes
+
+- After a reconnect or a release of the server, the proxy that serves your film is chosen by what it says of itself now, with no message whose loss leaves the server without it.
+
 ## 2.117.27
 
 ### Patch Changes

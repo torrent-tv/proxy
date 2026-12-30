@@ -65,7 +65,8 @@ Handles these inbound messages from the server; any other is dropped with one `[
 | `link.probe` | Counts it as the reply to its keepalive `link.ping` and answers with a `link.echo` |
 | `signal` | Forwards an SDP offer or ICE candidate to `WebRtcManager` |
 | `can-serve-request` | Answers from its startup benchmarks whether it could serve a described file |
-| `server-moving` | Opens a second connection, which reaches the server's successor |
+| `server.sync` | Reads the server's store: when it says the server is leaving, opens a second connection, which reaches the server's successor |
+| `proxy.sync` | Answers the server's questions about the proxy's own store |
 
 ### WebRtcManager
 
@@ -118,7 +119,7 @@ The sender of the first valid event on a peer connection is its viewer.
 
 ### HealthCollector
 
-Reads the machine's load and free memory. The proxy puts them, with what else is below, into `metrics` of `proxy-state`, its description of itself to the server. It describes itself when the torrents or files it holds change, when its encoders or viewers change, and every 5 s. It sends the description when it differs from the last one sent, and on every connection to the server.
+Reads the machine's load and free memory. The proxy puts them, with what else is below, into `metrics` of `state`, its description of itself in its store for the server (`proxy.sync`, `services/transport/ServerStores.js`). It describes itself when the torrents or files it holds change, when its encoders or viewers change, and every 5 s. The store sends what differs from what it holds, and a connection that comes back gets what changed meanwhile. The address the router mapped is the fact `endpoint` of the same store.
 
 | Metric | Range | Description |
 |---|---|---|
@@ -358,7 +359,8 @@ sequenceDiagram
   P->>S: WebSocket /ws/proxy-tunnel (persistent; name and base URL in the headers)
   S-->>P: identity.challenge (nonce)
   P->>S: identity.proof (public key, signature)
-  P->>S: proxy-state (load, room for one more encode, largest torrent taken now, films held), again when it changes
+  S-->>P: server.sync (the server's store: leaving)
+  P->>S: proxy.sync (the proxy's store: state (load, room for one more encode, largest torrent taken now, films held) and endpoint), what changes
 
   Note over B,P: Playback start
   B->>S: POST /api/proxy-clients/choose

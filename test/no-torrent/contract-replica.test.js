@@ -650,9 +650,9 @@ test("a store that is not sent in frames keeps its first answer under the bound 
 
 // A bad fact ends the replica.
 
-for (const { what, type, reason, fact, spoil, tamper, carried } of BAD_FACTS) {
+for (const { what, type, reason, fact, spoil, tamper, carried, todo } of BAD_FACTS) {
   for (const phase of ["in the first synchronization", "after it"]) {
-    test(`${type}: ${what} ${phase} is refused as ${reason}`, { timeout: BOUND }, async (t) => {
+    test(`${type}: ${what} ${phase} is refused as ${reason}`, { timeout: BOUND, todo }, async (t) => {
       const clock = { offset: 0 };
       const writer = Object.assign(await rawWriter({ type, now: () => Date.now() + clock.offset }), { clock });
       GOOD[type](writer.store);

@@ -38,6 +38,24 @@ function on(viewers, output, consumerId) {
 }
 
 /**
+ * Whether the viewer is in another file than the one this output is made of:
+ * what was asked for in that file is not for them any more. A viewer who has
+ * named no file is in no other one.
+ *
+ * @param {object} viewers
+ * @param {object} output
+ * @param {string} consumerId
+ * @returns {boolean}
+ */
+export function isInAnotherFile(viewers, output, consumerId) {
+  const source = viewers.get(consumerId)?.source;
+  if (!Number.isInteger(source?.selectedFileIndex)) {
+    return false;
+  }
+  return source.sourceKey !== output.file?.sourceKey || source.selectedFileIndex !== output.file?.fileIndex;
+}
+
+/**
  * Whether the size on this viewer's screen was picked by hand.
  *
  * "manual" for a page that has not said, which is what every page was before it
@@ -688,6 +706,7 @@ export function viewerRelationsFor(viewers, { isRequestOpen = () => true } = {})
     outputStillNeeded: (output) => viewers.stillNeeded(output),
     consumersOn: (output) => consumersOn(viewers, output),
     presentOn: (output) => presentOn(viewers, output),
+    isInAnotherFile: (output, consumerId) => isInAnotherFile(viewers, output, consumerId),
     qualityModeOf: (output, consumerId) => qualityModeOf(viewers, output, consumerId),
     linkMbpsOf: (output, consumerId) => linkMbpsOf(viewers, output, consumerId),
     audioChoiceOf: (output, consumerId) => audioChoiceOf(viewers, output, consumerId),

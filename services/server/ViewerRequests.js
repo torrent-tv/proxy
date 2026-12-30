@@ -817,7 +817,13 @@ export class ViewerRequests {
     // The pause is of the time before the first report of this seek, which says the phase itself. A page that has not
     // said it leaves the phase as it is: a viewer new here waits.
     const phase = isReported || paused === undefined ? {} : { wantsToPlay: !paused };
-    viewers.present(viewerId);
+    const before = viewers.present(viewerId);
+    // A move begun in the file before is ended while the viewer is still in that file: its output is left and its
+    // lines are closed.
+    if (before.sameHeightSwitch &&
+      (before.source?.sourceKey !== sourceKey || before.source.selectedFileIndex !== fileIndex)) {
+      this.#host.renditions.cancelSameHeightSwitch(viewerId, "the viewer opened another file");
+    }
     const viewer = viewers.selectsFile(viewerId, sourceKey, fileIndex, Date.now(), { positionSeconds, ...phase });
     viewer.seek = { id: seek.id, answeredAt: Date.now() };
     this.#host.onSeekAdopted?.();

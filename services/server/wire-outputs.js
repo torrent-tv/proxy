@@ -1334,6 +1334,8 @@ export function wireOutputs({
     // person on it and for nobody else (roadmap item 97, step 11), so the
     // budget asks per viewer instead of taking the worst over all of them.
     presentOn: viewerRelations.presentOn,
+    // Asked after a wait: a judgement of a file the viewer has left ends.
+    isInAnotherFile: viewerRelations.isInAnotherFile,
     linkReportOf: (output, consumerId) => linkReportOf(parts.viewers, output, consumerId),
     // The soundtrack a viewer receives, as part of the load their link carries.
     viewerAudioLoadOf: (base, consumerId) => parts.renditions.viewerAudioLoadOf(base, consumerId),

@@ -360,6 +360,13 @@ Written by the proxy while a viewer's session opens and its files are served
 - `[viewing] fact failed fact=<picture|report|subtitles> viewer=<consumer> error=<text>`: what that fact of the
   viewer's store does threw. The other facts of the change have done theirs, and this one is not tried again until it
   changes; the picture is, with the next report that is acted on (torrent-tv/meta#574).
+- `transcode <session> <consumer>'s move to <output key> cancelled: the viewer opened another file`: a move to another
+  bitrate limit or speed setting was being prepared when a seek named another file. The viewer leaves the output prepared
+  for it (torrent-tv/meta#574).
+- `transcode <session> soundtrack <track> for <consumer> not prepared: the viewer opened another file` and
+  `transcode <session> warming <height>p for <consumer> not prepared: the viewer opened another file`: the output a
+  `/warm` asked for was open only after the viewer had opened another file. Nothing is recorded as prepared for them and
+  the request is answered `404` (torrent-tv/meta#574).
 - `[assignment] stands until the next seek viewer=<consumer> address=<picture>#<height>:<segment> requests=64`: one address was
   asked for by more requests than the proxy keeps ids of, so their cancellations no longer end what it was given; the
   next seek does. Once for each address (torrent-tv/meta#574).

@@ -189,7 +189,10 @@ function pictureAtNominal(how = {}) {
     segmentClosed: (key, index) => closed.has(`${key}#${index}`),
     // What a viewer holds, as their page said, and the cushion a move that is
     // not urgent waits for — none unless a check names one.
-    minimumBufferSecondsFor: () => how.cushionSec ?? null,
+    // Stated as a function it is told whose, and at which second of the film.
+    minimumBufferSecondsFor: (_output, consumerId, seconds) => typeof how.cushionSec === "function"
+      ? how.cushionSec(consumerId, seconds) : how.cushionSec ?? null,
+    viewerSecondsOn: (_output, consumerId) => viewers.get(consumerId)?.positionSeconds() ?? 0,
     headersCompatible: () => how.headerVerdict ?? { compatible: true, differences: [] },
     // THE REAL ADMISSION over the viewers' own records, when a cost is given;
     // otherwise every preparation is admitted, as the checks above need.
@@ -596,7 +599,9 @@ test("two moves onto one output take one place, and one of them giving up keeps 
 });
 
 test("a move UP is made once the viewer holds the cushion, on the report that says so", async () => {
-  const { renditions, viewers, base, close, given, outputs } = pictureAtNominal({ cushionSec: 12 });
+  const { renditions, viewers, base, close, given, outputs } = pictureAtNominal({
+    // The piece this viewer is in, at 40 s, is longer than the film's others.
+    cushionSec: (consumerId, seconds) => consumerId === "viewer-a" && seconds >= 40 ? 12 : 1 });
   const lowest = outputAt({ id: "3333333344445555", file: base.file, limit: LIMITS[2] });
   outputs.set(lowest.id, lowest);
   outputs.markStep(lowest);

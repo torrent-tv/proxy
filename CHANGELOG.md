@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.2
+
+### Patch Changes
+
+- Films that are split into long parts now keep a whole part in reserve before they start playing.
+
 ## 2.121.1
 
 ### Patch Changes

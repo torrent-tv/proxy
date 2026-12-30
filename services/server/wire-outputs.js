@@ -430,11 +430,11 @@ export function wireOutputs({
   // and names, never the viewer itself (`viewer/choices.js`).
   const viewerRelations = viewerRelationsFor(parts.viewers, { isRequestOpen });
   // The steps of a picture and its soundtracks: which output answers each, made when first asked for, and the master playlist listing them.
-  // The cushion this file needs, from its segment length and the worst
-  // interruption its supply has shown — one statement read by every operation
-  // that asks it.
-  const minimumBufferSecondsOf = (output) => minimumBufferFrom({
-    segmentSeconds: parts.segmentDurationSec,
+  // The cushion this file needs at a second of it: the output's own piece there,
+  // whole, and the worst interruption its supply has shown — one statement read
+  // by every operation that asks it.
+  const minimumBufferSecondsOf = (output, consumerId, seconds = viewerSecondsOn(parts.viewers, output, consumerId)) => minimumBufferFrom({
+    segmentSeconds: parts.outputTimes.pieceSecondsAt(output, seconds),
     worstSupplyWaitSec: parts.hostLoad.supplyFor(output.file)?.worstWaitSec
   })?.seconds ?? null;
   parts.renditions = new Renditions({
@@ -473,7 +473,7 @@ export function wireOutputs({
     requiredSpeedOf: (output) => parts.hostLoad.requiredSpeedFor(output.file.sourceKey, output.file.fileIndex) ?? 1,
     // The cushion this file needs before a move that is not urgent is made
     // (roadmap item 98).
-    minimumBufferSecondsFor: (output) => minimumBufferSecondsOf(output),
+    minimumBufferSecondsFor: (output, consumerId, seconds) => minimumBufferSecondsOf(output, consumerId, seconds),
     // Whether the whole machine has a place for one more encoder on this output,
     // asked before a preparation is recorded.
     admitsPreparation: (output) => parts.admission.admitsPreparation(output?.outputKey ?? ""),
@@ -641,7 +641,7 @@ export function wireOutputs({
     admitsWatching: (output) => parts.admission.admitsWatching(output?.outputKey ?? ""),
     activeOutputFor: (args) => activeOutputFor({ ...args, viewers: parts.viewers }),
     viewerSecondsOn: (output, consumerId, now) => viewerSecondsOn(parts.viewers, output, consumerId, now),
-    minimumBufferSecondsFor: (output) => minimumBufferSecondsOf(output),
+    minimumBufferSecondsFor: (output, consumerId, seconds) => minimumBufferSecondsOf(output, consumerId, seconds),
     // What this proxy may keep of downloaded pieces on disk.
     sourceStorageBytes: outputKey => {
       const capacity = parts.machineBudget?.storageBytes();
@@ -1338,11 +1338,11 @@ export function wireOutputs({
     bufferOf: (output, consumerId, spanSec) => bufferOf(parts.viewers, output, consumerId, spanSec),
     visiblePictureOf: (output, consumerId) => visiblePictureOf(parts.viewers, output, consumerId),
     // How soon another output of this mode could have the piece a viewer needs,
-    // computed from this host's measured wait for a first output and the
-    // output's own measured speed.
-    computedPreparationSec: (output) => secondsToFirstPiece({
+    // computed from this host's measured wait for a first output, the output's
+    // own measured speed and the length of the piece that viewer is in.
+    computedPreparationSec: (output, consumerId) => secondsToFirstPiece({
       firstByteWaitSec: parts.encodeOrchestrator?.runCostSeconds().firstByteWaitSec ?? 0,
-      segmentDurationSec: parts.segmentDurationSec,
+      segmentDurationSec: parts.outputTimes.pieceSecondsAt(output, viewerSecondsOn(parts.viewers, output, consumerId)),
       speed: parts.encodeCost.speedForOutput(output?.outputKey ?? "")
     }),
     dropAskOf: (output, consumerId) => dropAskOf(parts.viewers, output, consumerId),

@@ -242,7 +242,8 @@ test("the advice of a proxy that has no cushion to state is written without one 
   const room = await roomWithCopy(t);
   await askedFor720(room);
   assert.equal(room.page.told.advice?.minimumBufferSeconds, SEGMENT_SECONDS);
-  // Without the length of a segment there is no cushion.
+  // Without the length of a segment, of the output's own cut or of the one asked for, there is no cushion.
+  room.session.timeline = new Timeline({ boundaries: [], cutGrid: "keyframe" });
   room.manager.segmentDurationSec = 0;
   await judged(room);
   const progress = await room.manager.viewerRequests.getSessionProgress(BASE_ID, "viewer");

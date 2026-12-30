@@ -219,6 +219,22 @@ export class OutputTimes {
   }
 
   /**
+   * How long the piece that holds this second is, on the table the player was
+   * given. The length a cut is asked for is not it: the pieces of a picture that
+   * is copied end at the film's keyframes and are longer (torrent-tv/meta#574).
+   *
+   * @param {HlsSession} output
+   * @param {number} seconds
+   * @returns {number} The length asked for, for an output without a table.
+   */
+  pieceSecondsAt(output, seconds) {
+    const grid = this.publishedGridFor(output);
+    if (grid.length < 2) return this.#host.segmentDurationSec;
+    const index = this.segmentIndexForTime(output, seconds);
+    return grid[index + 1] - grid[index];
+  }
+
+  /**
    * Where the piece that holds this second ends, on the table the player was
    * given: the one `segmentIndexForTime` answers from. A second past the end
    * of the film is in the last piece.

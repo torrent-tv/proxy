@@ -220,25 +220,55 @@ function selectedPlan(request, cut) {
   return cut.kind === "plan" && request.selected && [request.send, request.receipt, request.adopt].every(record => record?.row === "A12");
 }
 
+function selectedStats(request, cut) {
+  return request.selected && request.send.row === "A11" && (cut.kind === "first-dispatch" || cut.kind === "first-progress" &&
+    request.receipt?.row === "A11" && request.adopt?.row === "A11" &&
+    sameIssuer(request.send, request.receipt) && sameIssuer(request.receipt, request.adopt));
+}
+
+function validIntakePrefix(boundary, streams, browser, gap) {
+  const owner = boundary.incarnation;
+  if (browser.some(record => ["loss", "discontinuity"].includes(record.event) && record.owner === owner)) {
+    gap("clock-discontinuity", owner, boundary.row);
+    return false;
+  }
+  return Boolean(readPrefix(streams.get(owner), boundary.sequence, reason => gap(reason, owner, boundary.row)));
+}
+
 function rejectedPlanBracket(witnesses, request, streams, browser, gap) {
   const negative = (witnesses ?? []).filter(record => record.reason === PLAN_INTAKE_REJECTION);
   const [intake, reply] = negative;
-  if (negative.length !== 2 || intake.phase !== "reject" || reply.phase !== "reject-reply" || !sameIssuer(intake, reply)) return;
-  const owner = reply.incarnation;
-  if (browser.some(record => ["loss", "discontinuity"].includes(record.event) && record.owner === owner)) {
-    gap("clock-discontinuity", owner, reply.row);
-    return;
-  }
-  if (!readPrefix(streams.get(owner), reply.sequence, reason => gap(reason, owner, reply.row))) return;
+  if (negative.length !== 2 || intake.row !== "P3" || reply.row !== "P3" ||
+      intake.phase !== "reject" || reply.phase !== "reject-reply" || !sameIssuer(intake, reply) ||
+      !validIntakePrefix(reply, streams, browser, gap)) return;
   // This witnesses only the refused association; it never admits any work
   // from that proxy prefix or sets a browser dependency as remote work.
   request.rejectedPlan = [intake, reply];
 }
 
+function rejectedStatsBracket(witnesses, cut, streams, browser, gap) {
+  const rejected = (witnesses ?? []).filter(record => record.reason === PLAN_INTAKE_REJECTION);
+  const intakes = rejected.filter(record => record.phase === "reject");
+  const [intake] = intakes;
+  if (intakes.length !== 1 || intake.row !== "P1") return;
+  // A dispatched request can name its separate owner intake, not its reply.
+  if (cut.kind === "first-dispatch") {
+    if (rejected.some(record => record.phase === "reject-reply" && record.incarnation === intake.incarnation &&
+      record.sequence <= intake.sequence)) return;
+    if (validIntakePrefix(intake, streams, browser, gap)) return [intake];
+    return;
+  }
+  const reply = rejected.find(record => record.phase === "reject-reply");
+  if (rejected.length === 2 && reply?.row === "P1" && sameIssuer(intake, reply) &&
+      validIntakePrefix(reply, streams, browser, gap)) return [intake, reply];
+}
+
 function conflictsWithRejectedPlan(witnesses) {
+  // The selected locator cannot identify both an accepted plan and a rejected
+  // request, even when the rejected pair names a different route's row.
   const negative = (witnesses ?? []).filter(record => record.reason === PLAN_INTAKE_REJECTION);
   return negative.some(intake => intake.phase === "reject" &&
-    negative.some(reply => reply.phase === "reject-reply" && sameIssuer(intake, reply)));
+    negative.some(reply => reply.row === intake.row && reply.phase === "reject-reply" && sameIssuer(intake, reply)));
 }
 
 function causalPrefixes(streams, browser, observed, requests, cut, expected, gap, onlyPlanWait) {
@@ -264,6 +294,26 @@ function causalPrefixes(streams, browser, observed, requests, cut, expected, gap
     const witnesses = brackets.get(request.id);
     const accepted = selectPhase(witnesses, "proxy", "accept");
     const prepared = selectPhase(witnesses, "proxy", "prepare");
+    if (request.selected && request.send.row === "A11" && ["first-dispatch", "first-progress"].includes(cut.kind)) {
+      if (!selectedStats(request, cut)) {
+        gap("missing-cut-witness", cut.incarnation);
+        continue;
+      }
+      const rejected = witnesses?.some(record => record.reason === PLAN_INTAKE_REJECTION);
+      if (rejected && (accepted.length || prepared.length)) {
+        gap("ambiguous-join");
+        continue;
+      }
+      if (rejected) {
+        request.rejectedStats = rejectedStatsBracket(witnesses, cut, streams, browser, gap);
+        if (!request.rejectedStats) gap("missing-bracket");
+        continue;
+      }
+      if (accepted.some(record => record.row !== "P1") || prepared.some(record => record.row !== "P1")) {
+        gap("missing-bracket");
+        continue;
+      }
+    }
     if (accepted.length !== 1 || request.receipt &&
         (prepared.length !== 1 || !sameIssuer(accepted[0], prepared[0]))) {
       if (onlyPlanWait) continue;
@@ -276,6 +326,10 @@ function causalPrefixes(streams, browser, observed, requests, cut, expected, gap
       continue;
     }
     if (onlyPlanWait && (accepted[0].row !== "P3" || prepared[0].row !== "P3")) continue;
+    if (request.selected && cut.kind === "first-dispatch" && request.send.row === "A4" && accepted[0].row !== "A4") {
+      gap("missing-bracket", accepted[0].incarnation);
+      continue;
+    }
     if (selectedPlan(request, cut) && conflictsWithRejectedPlan(witnesses)) {
       gap("ambiguous-join", accepted[0].incarnation, accepted[0].row);
       continue;
@@ -872,6 +926,7 @@ function completedWorkerWait(claim, item) {
 
 const DISPOSITION_ROWS = ["P4", "P4.1", "X1"];
 const DIRECT_BYPASS = ["P2", "P3", "P4", "P4.1", "P5", "X1"];
+const WORKER_SNAPSHOTS = ["W2", "W3", "W4", "W5"];
 
 function logicalProxyBranch(item) {
   return item.first?.producer === "proxy" && DISPOSITION_ROWS.includes(item.row) && !physicalWork(item) &&
@@ -885,7 +940,7 @@ function proxyPhysicalWork(item) {
 
 const STATUS_ORDER = ["blocked", "queued", "active", "not-released", "unknown", "failed", "cancelled", "off-path", "inapplicable", "held", "completed"];
 
-function rowProjection(cut, items, all, row, gap, metadata, direct, rejectedPlan) {
+function rowProjection(cut, items, all, row, gap, metadata, direct, rejectedPlan, pending) {
   const operations = items.filter(item => !logicalProxyBranch(item));
   const current = operations.filter(item => currentOperation(item, operations));
   const distinct = new Map();
@@ -941,14 +996,17 @@ function rowProjection(cut, items, all, row, gap, metadata, direct, rejectedPlan
     { state: "unknown", reason: "no-snapshot" } : [...newestByOwner.values()].sort((a, b) =>
       STATUS_ORDER.indexOf(a.state) - STATUS_ORDER.indexOf(b.state) || byOwner(a.row, b.row))[0];
   const fromRejection = !observedSelection && rejectedPlan !== undefined;
-  const selected = fromRejection ? { state: "unknown", reason: PLAN_INTAKE_REJECTION } : observedSelection;
+  const fromPending = !observedSelection && !fromRejection && pending !== undefined;
+  const selected = fromRejection ? { state: "unknown", reason: PLAN_INTAKE_REJECTION } :
+    fromPending ? { state: "unknown", reason: pending.reason } : observedSelection;
   if (selected === undefined) gap("missing-row-evidence", undefined, row);
   const records = new Map();
   const physical = new Map();
   const historical = items.filter(item => item.summary && !item.summary.current);
   const facts = fromMetadata ? [{ records: metadata }] :
     [...current, ...historical, ...qualifying, ...items.filter(item => !item.summary && !item.claim),
-      ...(fromDirect ? [{ records: direct }] : []), ...(fromRejection ? [{ records: rejectedPlan }] : [])];
+      ...(fromDirect ? [{ records: direct }] : []), ...(fromRejection ? [{ records: rejectedPlan }] : []),
+      ...(fromPending ? [{ records: pending.records }] : [])];
   for (const item of facts) {
     const op = item.operation;
     const key = op ? JSON.stringify([op.owner, op.op]) : undefined;
@@ -968,6 +1026,51 @@ function rowProjection(cut, items, all, row, gap, metadata, direct, rejectedPlan
     operations: [...physical.values()].sort((a, b) => a.owner.localeCompare(b.owner) || a.op.localeCompare(b.op)).map(op =>
       ({ ...op, records: [...op.records].sort(bySequence) }))
   };
+}
+
+function pendingBrowserOperation(item, row) {
+  return item.row === row && item.summary?.current && ["not-released", "queued", "active", "blocked"].includes(item.summary.state) &&
+    item.first.producer === "browser" && item.first.phase === "attach" && item.first.request !== undefined &&
+    !item.records.some(record => successful(record) || record.event === "opening-op" && ["end", "discard"].includes(record.phase));
+}
+
+function operationMarkers(item, phase) {
+  return item.records.filter(record => record.event === "opening-op" && record.phase === phase);
+}
+
+function markerBeforeAttach(item, phase) {
+  return operationMarkers(item, phase).some(record => samePhysical(item.first, record) && record.sequence < item.first.sequence);
+}
+
+function matchesPendingDispatch(item, send) {
+  const [dispatch, extra] = operationMarkers(item, "dispatch");
+  if (!dispatch) return send === undefined;
+  return !extra && send !== undefined && samePhysical(item.first, dispatch) && samePhysical(item.first, send) &&
+    item.first.sequence < dispatch.sequence && dispatch.sequence < send.sequence;
+}
+
+function pendingRegistration(observed, send) {
+  const registrations = observed.filter(item => pendingBrowserOperation(item, "A4") && item.first.request === send.request);
+  const [registration] = registrations;
+  if (registrations.length !== 1 || !markerBeforeAttach(registration, "demand") || !matchesPendingDispatch(registration, send)) return;
+  return { reason: "no-snapshot", records: [...registration.records, send] };
+}
+
+function pendingPlan(observed, requests, stats) {
+  const plans = observed.filter(item => pendingBrowserOperation(item, "A12") && item.first.request !== stats.send.request);
+  const waits = observed.filter(item => pendingBrowserOperation(item, "PlanWait"));
+  const pairs = plans.flatMap(plan => waits.filter(wait => wait.first.request === plan.first.request).map(wait => [plan, wait]));
+  if (pairs.length !== 1) return;
+  const [[plan, wait]] = pairs;
+  if (!markerBeforeAttach(plan, "demand") || !markerBeforeAttach(wait, "suspend")) return;
+  const matching = [...requests.values()].filter(request => request.records.some(record => record.request === plan.first.request));
+  const [request] = matching;
+  if (matching.length > 1 || request && (request.broken || request.adopt || request.reject ||
+    !request.records.every(record => samePhysical(plan.first, record))) || !matchesPendingDispatch(plan, request?.send)) return;
+  // This is the browser's pending dependency, not proof that the remote
+  // file owners have begun or have not begun. Any exact owner work wins.
+  return { reason: "dependency-pending", records: [...plan.records, ...wait.records, ...(request?.send ? [request.send] : []),
+    ...stats.records, ...(stats.rejectedStats ?? [])] };
 }
 
 function earlyAcquisition(item) {
@@ -1062,10 +1165,14 @@ export function reconstructOpeningCut(records, options) {
   }
   const metadata = observed.flatMap(item => item.metadata ?? []);
   const rejectedPlan = [...requests.values()].find(request => request.rejectedPlan)?.rejectedPlan;
+  const selected = [...requests.values()].find(request => request.selected);
+  const workerPending = cut.kind === "first-dispatch" && selected?.send.row === "A4" ? pendingRegistration(observed, selected.send) : undefined;
+  const filePending = selected && selectedStats(selected, cut) ? pendingPlan(observed, requests, selected) : undefined;
   for (const row of new Set(expectedAtomIds)) {
     rows[row] = rowProjection(cut, observed.filter(item => item.row === row), observed, row, gap,
-      ["W2", "W3", "W4", "W5"].includes(row) ? metadata : [], DIRECT_BYPASS.includes(row) ? direct : [],
-      DIRECT_BYPASS.includes(row) ? rejectedPlan : undefined);
+      WORKER_SNAPSHOTS.includes(row) ? metadata : [], DIRECT_BYPASS.includes(row) ? direct : [],
+      DIRECT_BYPASS.includes(row) ? rejectedPlan : undefined,
+      WORKER_SNAPSHOTS.includes(row) ? workerPending : DIRECT_BYPASS.includes(row) ? filePending : undefined);
   }
   return finish(cut);
 }

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.3
+
+### Patch Changes
+
+- Record stats ownership from the actual source and viewer, including a request that reached the proxy before its seek was adopted, without changing playback.
+
 ## 2.117.2
 
 ### Patch Changes

@@ -839,8 +839,8 @@ action, revision, consumer and generation. A scoped witness also names its
 | `opening-cache` | Cache kind, result and kind-specific proof. `hit` needs the actual returned resource or answer. `joined` means pending promise, not hit. `miss` means absent; `unknown` names why the branch was not observed. |
 | `opening-state` | Scoped state and bounded reason. The browser may report its own dependency on unknown or blocked remote work, not certify remote completion, a hit or byte ranges. |
 | `opening-retry` | Actual arm, wake, dispatch, discard or end. A timer arm carries its schedule and due marks; a resource wake has no invented due mark. |
-| `opening-witness` | Opaque `link` and actual request/worker/signal handoff phase. A native signal answer has no HTTP action scope. A proxy P3 `reject`/`reject-reply` pair with `seek-not-adopted-at-intake` names an unanswered ownership question, not accepted work. |
-| `opening-cut` | Browser intent, early, first-dispatch, first-progress, plan or no-plan marker; scope, attempt and original origin mark. The marker's sequence is the browser watermark. A direct no-plan cut needs adopted route evidence. |
+| `opening-witness` | Opaque `link` and actual request/worker/signal handoff phase. A native signal answer has no HTTP action scope. Proxy `reject`/`reject-reply` with `seek-not-adopted-at-intake` is attempted-only evidence for P3 (plan) or P1 (stats), not accepted work. |
+| `opening-cut` | Browser marker with scope, attempt and original input time. The marker's sequence is the browser watermark. `intent` establishes the input origin, before state need be observed. The observation cuts are `early`, `first-dispatch`, `first-progress`, `plan` and `no-plan`; a direct no-plan cut needs adopted route evidence. |
 
 A read-only playback-plan request may reach its authenticated source before
 the requested viewer seek is adopted. The opt-in proxy records that fact at
@@ -849,11 +849,40 @@ attempted scope and request. Only the matching browser send, receipt and
 adoption can use the pair at its plan cut: it marks missing P2, P3, P4, P4.1,
 P5 and X1 evidence as unknown. It never grants ownership, sets work to zero,
 displaces an independent observation or changes the ordinary reply.
-Its attempted-only record expires with that native request. Contradictory
-positive and negative brackets for the same selected request leave a gap.
+Its attempted-only record expires with that native request. A complete
+contrary P1 or P3 negative bracket for the same selected positive P3 request
+leaves a gap; a different request does not. A P1 bracket is never proof of
+a negative P3 plan intake.
 The selected proxy PlanWait can supplement a browser cut without importing
 unrelated proxy rows, but a reused operation or edge identity anywhere in
 its admissible prefix invalidates that evidence.
+
+The same-source, forwarded stats request (`A11`) also has an attempted-only
+P1 intake when the viewer has not yet adopted the requested seek. For the
+matched GET `/api/sources/:sourceKey/stats`, both positive and negative
+ownership use the ordinary handler's normalized route `sourceKey` and
+its literal query `consumer`. The ignored `sourceKey` and `consumerId`
+query aliases can neither grant nor deny that ownership. At
+first-dispatch the exact intake can enter the owner view, not browser
+knowledge; replay does not use the later reply at that cut. First-progress
+requires the same intake and actual successful terminal witness plus the
+browser's matching send, receipt and adoption. An unmatched or conflicting
+bracket leaves a gap. Neither a later plan nor a successful HTTP status by
+itself can supply the missing witness.
+
+At the actual source registration dispatch (`A4`), W2–W5 can be unknown
+with `no-snapshot` until there is current worker evidence. The local
+registration must have its own demand before attachment, then its dispatch
+and matching send. The selected proxy intake must be A4, not another
+request's row. When a selected A11 dispatch or progress still has an exact
+current `A12` demand and matching browser `PlanWait`, otherwise absent P2,
+P3, P4, P4.1, P5 and X1 can be unknown with `dependency-pending`. The
+A12 demand and PlanWait suspension must each precede their own attachment.
+An already dispatched A12 requires its exact send after dispatch; an
+undispatched pending demand does not need that later witness. These are
+limits on what is known at the cut, not claims that remote work has not
+begun. They add no operations, known quantities or held metadata, and they
+do not erase a missing owner bracket.
 
 Use the shared package's `reconstructOpeningCut` for live prefix analysis or
 run the offline command on sanitized, producer-separated newline-delimited

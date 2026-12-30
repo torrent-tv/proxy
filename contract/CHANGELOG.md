@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.9.1
+
+### Patch Changes
+
+- Explain unknown opening work at dispatch and first progress from precisely matching requests and their ordered dependencies, without treating pending work as observed.
+
 ## 0.9.0
 
 ### Minor Changes

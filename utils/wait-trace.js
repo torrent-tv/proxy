@@ -8,7 +8,7 @@ const MAX_JOBS = 128;
 const SOURCE_CONTEXT_TTL_MS = 30 * 60_000;
 const requestOpenings = new WeakMap();
 const registrations = new WeakMap();
-const rejectedPlans = new WeakMap();
+const rejectedIntakes = new WeakMap();
 
 // Fastify normally folds duplicate fields, but a joined or retained value is
 // not an independently supplied opening generation.
@@ -267,7 +267,7 @@ export class SourceWaitTrace {
       return false;
     }
     context.scope = typeof scope === "object" ? scope : {};
-    if (context.openingGeneration === undefined || !context.scope.viewer || context.closed || rejectedPlans.has(request)) return true;
+    if (context.openingGeneration === undefined || !context.scope.viewer || context.closed || rejectedIntakes.has(request)) return true;
     // The generation belongs only to the same accepted request, and the seek
     // remains the separately verified viewer-intent owner.
     const viewer = context.scope.viewer;
@@ -275,16 +275,17 @@ export class SourceWaitTrace {
     const { page, action, revision, consumer, seekId, request: locator } = context.actual;
     if (!context.opening && seek === seekId) {
       context.opening = Object.freeze({ page, action, revision, consumer, generation: context.openingGeneration, request: locator });
-    } else if (!context.opening && seek === null && seekId !== null && sourceKey && sourceKey === viewer.source?.sourceKey &&
-        request.method === "POST" && request.routeOptions?.url === "/api/playback-plan" && context.transport &&
+    } else if (!context.opening && seek === null && seekId !== null && sourceKey && sourceKey === viewer.source?.sourceKey && context.transport &&
         (request.ip === "127.0.0.1" || request.ip === "::ffff:127.0.0.1") &&
         singleHeader(request, "x-ttv-forwarded-request-id") === context.transport) {
+      const row = preAdoptionRow(request, consumer);
+      if (!row) return true;
       // The attempted locator is not a source demand. A seek adopted while
       // the ordinary reply is held cannot change this intake observation.
-      const rejection = Object.freeze({ row: "P3", request: locator, link: String(locator),
+      const rejection = Object.freeze({ row, request: locator, link: String(locator),
         scope: Object.freeze({ page, action, revision, consumer, generation: context.openingGeneration }),
         reason: PLAN_INTAKE_REJECTION });
-      rejectedPlans.set(request, rejection);
+      rejectedIntakes.set(request, rejection);
       this.actual.write("opening-witness", { ...rejection, phase: "reject" });
     }
     return true;
@@ -490,9 +491,9 @@ export class SourceWaitTrace {
         }
         this.write(context, "http-end", { process, phase: "end", outcome, status: reply.statusCode,
           startedAt: context.startedAt, endedAt: this.now(), duration: this.now() - context.startedAt });
-        const rejection = context.openingGeneration === undefined ? undefined : rejectedPlans.get(req);
+        const rejection = context.openingGeneration === undefined ? undefined : rejectedIntakes.get(req);
         if (rejection) {
-          rejectedPlans.delete(req);
+          rejectedIntakes.delete(req);
           if (outcome === "finished" && !req.raw.aborted && reply.statusCode >= 200 && reply.statusCode < 300) {
             this.actual.write("opening-witness", { ...rejection, phase: "reject-reply" });
           }
@@ -509,7 +510,8 @@ export class SourceWaitTrace {
       if (match) {
         try { pathSource = decodeURIComponent(match[1]); } catch { /* The route handles malformed paths. */ }
       }
-      const sourceKey = req.body?.sourceKey ?? req.query?.sourceKey ?? pathSource;
+      const stats = statsTraceContext(req);
+      const sourceKey = stats ? stats.sourceKey : req.body?.sourceKey ?? req.query?.sourceKey ?? pathSource;
       const registration = req.method === "POST" && req.url.split("?")[0] === "/api/sources";
       if (context.actual && registration) return; // route establishes the viewer before deferred upsert
       if (context.actual && !this.acceptScope(req, context, sourceKey)) return;
@@ -554,6 +556,22 @@ function olderOpening(previous, current) {
 
 /** What an output's address ends with: its playlist, its initialisation segment or a segment. */
 const OUTPUT_ENDING = /(?:\.m3u8|init|\.mp4|\.m4s|\.ts)(?=\?|$)/;
+
+/** The source and viewer actually read by the matched stats handler, not generic aliases. */
+export function statsTraceContext(request) {
+  if (request.method !== "GET" || request.routeOptions?.url !== "/api/sources/:sourceKey/stats") return;
+  return {
+    sourceKey: typeof request.params?.sourceKey === "string" ? request.params.sourceKey.trim() : "",
+    consumer: typeof request.query?.consumer === "string" ? request.query.consumer : ""
+  };
+}
+
+function preAdoptionRow(request, consumer) {
+  const route = request.routeOptions?.url;
+  if (request.method === "POST" && route === "/api/playback-plan") return "P3";
+  const stats = statsTraceContext(request);
+  return stats && stats.consumer === consumer ? "P1" : null;
+}
 
 function openingRequestRow(method, url) {
   const path = url.split("?")[0];

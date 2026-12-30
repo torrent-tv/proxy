@@ -11,6 +11,7 @@ import { copyRemainingMs } from "../../utils/copy-remaining.js";
 import { openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { logger } from "../../utils/logger.js";
+import { statsTraceContext } from "../../utils/wait-trace.js";
 import { cutsAtGivenTimes, isOutputName, OutputSpec, pictureKeyOf } from "../encode/output/index.js";
 import { forecastRunning, noCapacityRefusal, viewerNotWaiting } from "./forecast-stub.js";
 import { activeFrameReason, frameRequestScope, projectFrameForecast } from "./frame-forecast.js";
@@ -374,12 +375,16 @@ export class ViewerRequests {
 
   /** Observe the viewer/file/output that the existing route is allowed to use. */
   traceOwnershipOf(context, request, sourceKey, registrationViewer = undefined) {
-    const statedConsumer = request.body?.consumerId ?? request.query?.consumerId ?? request.query?.consumer;
+    const stats = statsTraceContext(request);
+    const statedConsumer = stats ? stats.consumer : request.body?.consumerId ?? request.query?.consumerId ?? request.query?.consumer;
+    if (stats && (!stats.sourceKey || sourceKey !== stats.sourceKey || !statedConsumer)) return null;
     if (statedConsumer !== undefined && statedConsumer !== context.consumer) return null;
     const viewer = this.viewerTokenOf(context.consumer);
     const registration = request.method === "POST" && request.url.split("?")[0] === "/api/sources";
     if (registration && (statedConsumer !== context.consumer || !registrationViewer || viewer !== registrationViewer)) return null;
     if (!viewer?.isPresent()) return null;
+    // The stats route's source must agree even before the seek comparison.
+    if (stats && viewer.source?.sourceKey !== stats.sourceKey) return null;
     // A request of another seek than the adopted one names nothing to compare with the viewer's selection.
     if (viewer.seek && context.seekId !== viewer.seek.id) return { viewer, sourceKey, fileIndex: null, outputId: null };
     const scalar = value => typeof value === "number" || typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;

@@ -180,16 +180,28 @@ test("usage over the limit reads as no room, never as negative room", () => {
   assert.equal(reading.bytes, 0);
 });
 
-test("nothing readable: free memory is the estimate, as before", () => {
-  const reading = availableMemory({
-    readFile: () => {
-      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    }
+const unreadable = () => {
+  throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+};
+
+test("nothing readable: the process's available memory is the estimate", (t) => {
+  t.mock.method(process, "availableMemory", () => 123456);
+  const reading = availableMemory({ readFile: unreadable });
+  assert.deepEqual(reading, {
+    bytes: 123456,
+    source: "availableMemory",
+    limitBytes: null,
+    totalBytes: os.totalmem()
   });
-  assert.equal(reading.source, "freemem");
-  assert.ok(Number.isFinite(reading.bytes) && reading.bytes > 0);
-  assert.equal(reading.limitBytes, null);
-  assert.equal(reading.totalBytes, os.totalmem());
+});
+
+test("/proc/meminfo without MemAvailable: the process's available memory is the estimate", (t) => {
+  t.mock.method(process, "availableMemory", () => 123456);
+  const reading = availableMemory({
+    readFile: filesReader({ "/proc/meminfo": "MemTotal:        8037600 kB\nMemFree:          301234 kB\n" })
+  });
+  assert.equal(reading.source, "availableMemory");
+  assert.equal(reading.bytes, 123456);
 });
 
 /**

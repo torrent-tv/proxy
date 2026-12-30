@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.1
+
+### Patch Changes
+
+- On a computer that is not Linux the proxy now asks the system how much memory it can give, instead of counting only the memory nobody uses at that moment.
+
 ## 2.117.0
 
 ### Minor Changes

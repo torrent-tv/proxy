@@ -135,13 +135,24 @@ test("the memory line says bytes, and names what it could not measure", () => {
   assert.match(measured, /1 torrent store\(s\) holding 504MiB, committed 504MiB of 512MiB allowed/);
   assert.match(measured, /machine has 1900MiB available \(MemAvailable decides; no container limit\)$/);
 
+  const storeless = describeMemory({ process: usage, stores: [] });
+  assert.match(storeless, /no torrent stores/);
+});
+
+test("the memory line calls the process's available memory the operating system's estimate", () => {
+  const usage = {
+    rss: 2422628 * 1024,
+    heapUsed: 180 * MEGABYTE,
+    heapTotal: 220 * MEGABYTE,
+    external: 900 * MEGABYTE,
+    arrayBuffers: 850 * MEGABYTE
+  };
   const estimated = describeMemory({
     process: usage,
-    available: { bytes: 1900 * MEGABYTE, source: "freemem", limitBytes: null, totalBytes: 8 * GIGABYTE },
+    available: { bytes: 1900 * MEGABYTE, source: "availableMemory", limitBytes: null, totalBytes: 8 * GIGABYTE },
     stores: []
   });
-  assert.match(estimated, /no torrent stores/);
-  assert.match(estimated, /estimated from free memory — \/proc\/meminfo could not be read/);
+  assert.match(estimated, /estimated by the operating system — \/proc\/meminfo could not be read/);
 });
 
 test("the memory line says whether a container's limit is in force, and whether it decided", () => {

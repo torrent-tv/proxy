@@ -318,7 +318,33 @@ function consumesMainClock(row, ready, admitted, precedents) {
   return ready === anchored && (!applied || ready.sequence > applied.sequence);
 }
 
-function preceding(row, admitted, precedents, note) {
+const physicalBufferKey = row => tuple(row.incarnation, row.player, row.buffer);
+const sameBufferOwner = (row, target) => row.scope && target.scope && same(row.scope, target.scope, ["page", "consumer"]);
+
+const bufferRetired = row => edgeOf(row, "buffer-retired", "end") && row.outcome === "success" ||
+  edgeOf(row, "buffer-retired", "discard") && row.outcome === "superseded" && row.reason === "replaced";
+const bufferCreated = row => edgeOf(row, "buffer-created", "end") && row.outcome === "success";
+
+function witnessedBufferLifetime(row, target, history, precedents) {
+  if (row.row !== "B9" || !edgeOf(row, "buffer-attached", "end") || row.outcome !== "success" ||
+      target?.producer !== "browser" || target.row !== "B9" ||
+      !(bufferCreated(target) || edgeOf(target, "buffer-attached", "end") && target.outcome === "success" && precedents.has(target)) ||
+      row.producer !== "browser" || !actualBuffer(row, target) || target.sequence >= row.sequence ||
+      !["player", "selection", "buffer"].every(field => row[field] !== undefined && row[field] === target[field]) ||
+      !sameBufferOwner(row, target)) return false;
+  const retained = row.reason === "retained-page";
+  const sameType = row.trackType !== undefined && row.trackType === target.trackType;
+  // A muxed logical child names its same-scope physical A/V membership.
+  const muxedChild = !retained && sameDeliveryScope(row.scope, target.scope) &&
+    row.stream === "muxed" && row.track && ["audio", "video"].includes(row.trackType) && target.trackType === "audiovideo" &&
+    compatible(row, target, ["item"]);
+  if (!sameType && !muxedChild ||
+      retained && (!edgeOf(target, "buffer-attached", "end") || row.item !== target.item || !logicalBuffer(row, target))) return false;
+  return !history.get(physicalBufferKey(row))?.some(change =>
+    change.sequence > target.sequence && change.sequence < row.sequence && (bufferRetired(change) || bufferCreated(change)));
+}
+
+function preceding(row, admitted, precedents, bufferHistory, note) {
   if (!row.predecessor) return null;
   const target = priorRecord(row, admitted);
   const adoption = row.row === "B4.alloc" && row.reason === "seek-changed" && target?.row === "B4.alloc" &&
@@ -339,7 +365,9 @@ function preceding(row, admitted, precedents, note) {
       row.kind === "demand-snapshot" && edgeOf(target, "report-adopted", "end") &&
       target.outcome === "success" && precedents.has(target));
   let match = edge(target ?? {}) && witnessRef(row, target) &&
-    (report ? reportRelation : sameDeliveryScope(row.scope, target.scope) || adoption || retention) &&
+    (report ? reportRelation : row.row === "B9" && edgeOf(row, "buffer-attached", "end") && row.outcome === "success" ?
+      witnessedBufferLifetime(row, target, bufferHistory, precedents) :
+      sameDeliveryScope(row.scope, target.scope) || adoption || retention) &&
     (target.incarnation !== row.incarnation || target.sequence < row.sequence);
   if (match && edgeOf(row, "clock-consumed", "release")) {
     match = consumesMainClock(row, target, admitted, precedents);
@@ -578,7 +606,39 @@ const retentionEdge = row => edgeOf(row, "buffer-attached", "end") && row.reason
 const physicalAppend = row => append(row) && row.buffer !== undefined && row.player !== undefined && row.selection !== undefined;
 const muxedAppend = row => physicalAppend(row) && row.trackType === "audiovideo" && ["main", "muxed"].includes(row.stream);
 
-function projectBuffers(rows, ranges, history, required, precedents, parses, matchesAttempt, note) {
+const coversPosition = (ranges, position) => ranges?.some(([start, end]) => start <= position && position < end);
+function intersectRanges(a, b) {
+  const result = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const start = Math.max(a[i][0], b[j][0]);
+    const end = Math.min(a[i][1], b[j][1]);
+    if (start < end) result.push([start, end]);
+    if (a[i][1] <= b[j][1]) i++;
+    else j++;
+  }
+  return result;
+}
+
+function parserForInit(queue, rows, current, transfer, precedents, matchesAttempt) {
+  if (!edgeOf(queue, "append-init", "queue") || queue.sn !== "init" || queue.chunk === undefined) return null;
+  const exactMap = rows.some(row => ["B6.v", "B6.a.i"].includes(row.row) && row.sn === "init" &&
+    row.stream === queue.stream && row.sequence < queue.sequence &&
+    (transfer.state === "completed" && edgeOf(row, "body-validated", "end") &&
+      acceptedMarker(row) && matchesAttempt(row) ||
+      transfer.state === "held" && edgeOf(row, "page-retained") &&
+      transfer.evidence.some(witness => witness.owner === row.incarnation && witness.sequence === row.sequence)));
+  if (!exactMap) return null;
+  const parser = precedents.get(queue);
+  if (parser?.row !== (queue.row === "B10.a" ? "B8.a" : "B8.v") || !currentOwner(queue, parser) ||
+      parser.item === queue.item || !ordinal(parser.sn) || !same(queue, parser, ["player", "selection", "stream", "chunk"]) ||
+      !compatible(queue, parser, ["level", "cc", "part", "track"])) return null;
+  return parseDispatch(parser, current, precedents) ? parser : null;
+}
+
+function projectBuffers(rows, ranges, history, required, proof, note) {
+  const { precedents, parses, matchesAttempt, current: currentEdges, transfer, positionFor, selectedItem } = proof;
   const operations = group(rows.filter(physicalAppend), row => tuple(...bufferKeyFields.map(key => row[key])));
   const current = rows[0];
   const result = [];
@@ -588,20 +648,30 @@ function projectBuffers(rows, ranges, history, required, precedents, parses, mat
       sameDeliveryScope(row.scope, anchor.scope) && same(row, anchor, fields));
     const selected = [...group(candidates, row => row.snapshot).values()].at(-1);
     const observed = selected ? completeSnapshot(selected) : null;
-    const removed = ranges.findLast(row => row.phase === "removed" && logicalBuffer(row, anchor) &&
-      row.sequence > (selected?.at(-1)?.sequence ?? anchor.sequence));
-    const retired = history.findLast(row => edgeOf(row, "buffer-retired") && actualBuffer(row, anchor) &&
-      sameDeliveryScope(row.scope, anchor.scope));
-    return { selected, observed, removed, retired };
+    const changes = ranges.filter(row => row.phase === "removed" && logicalBuffer(row, anchor) &&
+      sameBufferOwner(row, anchor) && row.sequence > (selected?.at(-1)?.sequence ?? anchor.sequence));
+    let surviving = observed;
+    let snapshot = selected?.[0].snapshot ?? null;
+    // A range sample is an aggregate of this physical buffer, not the
+    // attribution of any newly seen time to the earlier append.
+    for (const removal of group(changes, row => tuple(row.op, row.snapshot)).values()) {
+      const remaining = completeSnapshot(removal);
+      surviving = surviving !== null && remaining !== null ? intersectRanges(surviving, remaining) : null;
+      snapshot = surviving === null ? null : removal[0].snapshot;
+    }
+    const retired = history.findLast(row => bufferRetired(row) && actualBuffer(row, anchor) && sameBufferOwner(row, anchor));
+    return { selected, observed, changes, surviving, snapshot, retired };
   };
   for (const edges of operations.values()) {
     const first = edges[0];
     const ack = edges.findLast(row => row.phase === "ack" && row.outcome === "success" &&
       !edges.some(other => other.attempt === row.attempt && other.op === row.op && rejectedMarker(other)));
     const anchor = ack ?? meaningfulTail(edges);
-    const nativeBuffer = history.findLast(row => row.kind !== "buffer-retired" && actualBuffer(row, anchor) &&
+    const nativeBuffer = history.findLast(row => (bufferCreated(row) ||
+      edgeOf(row, "buffer-attached", "end") && precedents.has(row)) && actualBuffer(row, anchor) &&
       sameDeliveryScope(row.scope, anchor.scope) && same(row, anchor, ["selection", "trackType"]) &&
-      compatible(row, anchor, ["track", "item"]) && row.outcome === "success" && row.sequence < anchor.sequence);
+      compatible(row, anchor, ["track", "item"]) && row.outcome === "success" && row.sequence < anchor.sequence &&
+      (!row.predecessor || precedents.has(row)));
     const execution = ack && edges.filter(row => row.phase === "dispatch" && row.row === ack.row && row.op === ack.op &&
       row.sequence < ack.sequence && same(row, ack, snapshotFields) &&
       compatible(row, ack, [...DELIVERY_COORDINATES, "association", "lane"]) && (!ack.predecessor || precedents.get(ack) === row));
@@ -611,22 +681,35 @@ function projectBuffers(rows, ranges, history, required, precedents, parses, mat
       same(row, dispatch, ["player", "selection", "item", "chunk"]) &&
       compatible(row, dispatch, [...DELIVERY_COORDINATES, "association", "lane"]) &&
       (!dispatch.predecessor || precedents.get(dispatch) === row || precedents.get(dispatch)?.phase === "release"));
-    const { selected, observed, removed, retired } = complete(anchor, "ack");
+    const { selected, observed, changes, surviving, snapshot, retired } = complete(anchor, "ack");
     const physical = Boolean(ack && nativeBuffer && dispatch && queue && observed !== null);
-    const parsed = queue && parses.find(result => result.sequence < queue.sequence &&
+    const init = queue && edgeOf(queue, "append-init");
+    const derived = init && dispatch.kind === "append-init" && ack?.kind === "append-init" &&
+      parserForInit(queue, rows, currentEdges, transfer, precedents, matchesAttempt);
+    const parsed = derived || queue && parses.find(result => result.sequence < queue.sequence &&
       same(result, queue, ["player", "selection", "item", "chunk"]) &&
       compatible(result, queue, ["sn", "level", "cc", "part", "track", "stream", "request", "wire"]) &&
       (!queue.predecessor || precedents.get(queue) === result) &&
       matchesAttempt(result) && matchesAttempt(queue));
-    const state = retired || removed ? "superseded" : physical ? "completed" : rejectedMarker(anchor) ? statusOf(anchor) :
-      ack ? "unknown" : statusOf(anchor);
-    const reason = retired || removed ? "replaced" : physical ? null : ack ?
-      selected && observed === null ? "missing-range-slice" : "missing-row-evidence" : anchor.reason ?? "buffer-pending";
-    if (ack && !retired && !removed && !physical) note(reason, ack, [...edges, ...(selected ?? [])]);
-    const evidence = refs([...edges, ...[queue, nativeBuffer, removed, retired].filter(Boolean), ...(selected ?? [])]);
-    const value = { ...choose(first, bufferKeyFields), required, state, reason,
-      snapshot: observed !== null && !retired && !removed ? selected[0].snapshot : null,
-      ranges: retired || removed ? null : observed, evidence };
+    const position = positionFor(anchor);
+    const targetSurvives = position !== undefined && coversPosition(observed, position) && coversPosition(surviving, position);
+    const removed = changes.length > 0 && !init && surviving !== null &&
+      (!surviving.length || (position !== undefined && coversPosition(observed, position) && !targetSurvives));
+    const completeRange = init || surviving !== null &&
+      (!changes.length || targetSurvives || JSON.stringify(surviving) === JSON.stringify(observed));
+    const historical = !selectedItem && physical && !retired && changes.length > 0 && surviving !== null &&
+      !init && position !== undefined && !coversPosition(observed, position);
+    const state = historical ? "inapplicable" : retired || removed ? "superseded" :
+      physical && completeRange ? "completed" : rejectedMarker(anchor) ? statusOf(anchor) : ack ? "unknown" : statusOf(anchor);
+    const reason = historical ? "not-applicable" : retired || removed ? "replaced" : physical && completeRange ? null : ack ?
+      (selected && observed === null || changes.length && surviving === null) ? "missing-range-slice" :
+        changes.length && !completeRange ? "missing-bound" : "missing-row-evidence" :
+      anchor.reason ?? "buffer-pending";
+    if (ack && state === "unknown") note(reason, ack, [...edges, ...changes, ...(selected ?? [])]);
+    const evidence = refs([...edges, ...[queue, nativeBuffer, retired, derived].filter(Boolean), ...changes, ...(selected ?? [])]);
+    const value = { ...choose(first, bufferKeyFields), required: historical ? false : required, state, reason,
+      snapshot: state === "completed" || historical ? init ? selected[0].snapshot : snapshot : null,
+      ranges: state === "completed" || historical ? init ? [] : surviving : null, evidence };
     if (!muxedAppend(first)) {
       result.push({ value, ready: state === "completed" && Boolean(parsed), anchor });
       continue;
@@ -665,17 +748,21 @@ function projectBuffers(rows, ranges, history, required, precedents, parses, mat
     const prior = precedents.get(retention);
     const validHistory = prior && edgeOf(prior, "buffer-attached", "end") && prior.outcome === "success" &&
       prior.item === retention.item && logicalBuffer(prior, retention) &&
-      !history.some(row => edgeOf(row, "buffer-retired") && actualBuffer(row, retention) && row.sequence > prior.sequence);
-    const { selected, observed, removed, retired } = complete(retention, "retained");
+      !history.some(row => bufferRetired(row) &&
+        actualBuffer(row, retention) && row.sequence > prior.sequence && row.sequence <= retention.sequence);
+    const { selected, observed, changes, surviving, snapshot, retired } = complete(retention, "retained");
     const position = selected?.[0].targetPosition;
-    const covered = validHistory && !retired && !removed && position !== undefined &&
-      observed?.some(([start, end]) => start <= position && position < end);
-    const state = covered ? "completed" : retired || removed ? "superseded" : "unknown";
-    const reason = covered ? null : retired || removed ? "replaced" : position === undefined ? "missing-bound" :
-      observed === null && selected ? "missing-range-slice" : "missing-row-evidence";
-    if (!covered) note(reason, retention, [...(selected ?? []), retention]);
-    result.push({ value: { ...choose(retention, bufferKeyFields), required, state, reason, snapshot: selected?.[0].snapshot ?? null,
-      ranges: retired || removed ? null : observed, evidence: refs([retention, ...[prior, removed, retired].filter(Boolean), ...(selected ?? [])]) },
+    const checked = validHistory && position !== undefined && observed !== null;
+    const offTarget = checked && !coversPosition(observed, position);
+    const covered = checked && !retired && coversPosition(surviving, position);
+    const replaced = !offTarget && (retired || changes.length > 0 && surviving !== null && !covered);
+    const state = offTarget ? "inapplicable" : covered ? "completed" : replaced ? "superseded" : "unknown";
+    const reason = offTarget ? "not-applicable" : covered ? null : replaced ? "replaced" :
+      position === undefined ? "missing-bound" : surviving === null && selected ? "missing-range-slice" : "missing-row-evidence";
+    if (!covered && !offTarget) note(reason, retention, [...(selected ?? []), ...changes, retention]);
+    result.push({ value: { ...choose(retention, bufferKeyFields), required: offTarget ? false : required, state, reason,
+      snapshot: offTarget ? selected[0].snapshot : snapshot, ranges: offTarget ? observed : replaced ? null : surviving,
+      evidence: refs([retention, ...[prior, retired].filter(Boolean), ...changes, ...(selected ?? [])]) },
       ready: Boolean(covered), anchor: retention });
   }
   if (!result.length && current && required !== false) result.push({ value: { ...choose(current, bufferKeyFields),
@@ -777,6 +864,19 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
     [row.item, row.player, row.selection, row.request, row.attempt].every(value => value !== undefined)), demandKey);
   const result = [];
   const pictures = [];
+  const details = new Map();
+  const retentionSamples = group(browserRanges.filter(range => range.phase === "retained" && range.targetPosition !== undefined),
+    range => tuple(range.incarnation, range.op, range.snapshot));
+  const positions = [...retentionSamples.values()].filter(parts => {
+    const sample = parts[0];
+    return completeSnapshot(parts) !== null && parts.every(part => logicalBuffer(part, sample) && part.item === sample.item) &&
+      history.some(member => member.op === sample.op && member.item === sample.item && retentionEdge(member) &&
+        logicalBuffer(member, sample) && sameDeliveryScope(member.scope, sample.scope) &&
+        member.sequence <= sample.sequence && precedents.has(member));
+  }).map(parts => parts[0]);
+  const positionFor = row => current.findLast(record => record.row === "B4.alloc" &&
+    edgeOf(record, "position", "end") && record.outcome === "success" && compatible(row, record, ["player", "selection"]))?.value ??
+    positions.findLast(sample => logicalBuffer(sample, row))?.targetPosition;
   for (const candidates of groups.values()) {
     const first = candidates[0];
     const rows = current.filter(row => row.item === first.item && same(row, first, opScopeFields));
@@ -826,7 +926,16 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
     const page = { state, reason: blocked ? "clock-pending" : processing?.reason ?? (!processing ? "unobserved" : null),
       remainingWork: null, evidence: refs(pageEvidence),
       predecessors: refs(pageEvidence.flatMap(row => precedents.has(row) ? [precedents.get(row)] : [])) };
-    const projected = projectBuffers(rows, browserRanges, history, required, precedents, parses, matchesAttempt, note);
+    const selectedItem = cut.item === undefined || cut.item === first.item;
+    const projected = projectBuffers(rows, browserRanges, history, required, {
+      precedents, parses, matchesAttempt, current, transfer, positionFor, selectedItem
+    }, note);
+    const playlist = transfer.state === "completed" && rows.findLast(row => {
+      const body = precedents.get(row);
+      return ["B5", "B6.a.p"].includes(row.row) && edgeOf(row, "parse-playlist", "end") && row.outcome === "success" &&
+        currentOwner(row, body) && edgeOf(body, "body-validated", "end") && acceptedMarker(body) &&
+        same(row, body, ["row", "item", "player", "selection", "stream"]) && matchesAttempt(row) && matchesAttempt(body);
+    });
     const membership = projected.filter(entry => entry.value.required === true);
     const retained = membership.some(entry => entry.ready && retentionEdge(entry.anchor));
     const inNewWork = transfer.state === "completed" && membership.every(entry => entry.ready);
@@ -834,45 +943,65 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
     const muxed = coordinates.stream === "muxed" || rows.some(muxedAppend);
     const hasMuxedProof = !muxed || ["audio", "video"].every(type =>
       membership.some(entry => entry.value.trackType === type && entry.ready));
-    if (!blocked && membership.length && (retained && membership.every(entry => entry.ready) || inNewWork) && hasMuxedProof) {
+    if (!blocked && (playlist || membership.length && (retained && membership.every(entry => entry.ready) || inNewWork) && hasMuxedProof)) {
       page.state = "completed";
+      if (playlist) {
+        page.evidence = refs([...pageEvidence, playlist]);
+        page.predecessors = refs([precedents.get(playlist)]);
+      }
       page.reason = null;
       page.remainingWork = { value: 0, unit: "operations" };
     } else if (!blocked && page.state === "completed") {
       page.state = processing && append(processing) ? "unknown" : "active";
       page.reason = "buffer-pending";
     }
-    const selectedItem = cut.item === undefined || cut.item === first.item;
-    if (required && selectedItem && ["body-accepted", "buffer-observed"].includes(cut.kind) && !retained &&
+    const offTarget = projected.length > 0 && projected.every(entry => entry.value.state === "inapplicable") &&
+      rows.every(row => !isAttemptEdge(row) && !append(row));
+    if (required && selectedItem && !offTarget && ["body-accepted", "buffer-observed"].includes(cut.kind) && !retained &&
         !["completed", "held", "failed", "cancelled", "superseded"].includes(transfer.state)) {
       note("missing-row-evidence", first, candidates);
     }
-    const declaredMember = rows.some(row => edgeOf(row, "buffer-attached", "end") && row.outcome === "success") ||
-      demand.state === "active" || demand.state === "completed";
-    if (cut.kind === "buffer-observed" && (selectedItem || declaredMember) && required && page.state !== "completed" &&
-        !["failed", "cancelled", "superseded"].includes(transfer.state)) note("missing-row-evidence", first, [...rows, ...remote]);
-    if (required && target && first.sn !== undefined && selectedItem &&
-        ["body-accepted", "buffer-observed"].includes(cut.kind) && transfer.state === "completed" && !answer) {
+    const unfinished = !["failed", "cancelled", "superseded"].includes(transfer.state) && page.state !== "completed";
+    if (cut.kind === "buffer-observed" && selectedItem && required && !offTarget && unfinished) {
       note("missing-row-evidence", first, [...rows, ...remote]);
     }
-    if (cut.kind === "buffer-observed" && selectedItem && required && ["main", "muxed"].includes(coordinates.stream ?? cut.stream)) {
-      pictures.push(first);
+    const missingOutput = required && target && first.sn !== undefined && transfer.state === "completed" && !answer;
+    if (missingOutput && selectedItem && ["body-accepted", "buffer-observed"].includes(cut.kind)) {
+      note("missing-row-evidence", first, [...rows, ...remote]);
     }
-    result.push({ scope: first.scope, item: first.item, required, ...coordinates, demand, transfer, page, buffers: currentBuffers,
-      evidence: refs([...rows, ...remote]) });
+    const entry = { scope: first.scope, item: first.item, required: offTarget ? false : required,
+      ...coordinates, demand, transfer, page, buffers: currentBuffers, evidence: refs([...rows, ...remote]) };
+    if (cut.kind === "buffer-observed" && selectedItem && entry.required && coordinates.sn !== "init" &&
+        ["main", "muxed"].includes(coordinates.stream ?? cut.stream)) pictures.push(entry);
+    details.set(entry, { first, rows, remote, missingOutput });
+    result.push(entry);
   }
   for (const picture of pictures) {
+    const { first } = details.get(picture);
     const inventory = current.findLast(row => row.row === "AudioList" && row.audioState !== undefined &&
       row.player === picture.player && (row.audioState === "separate" || compatible(row, picture, ["selection"])));
     if (inventory?.audioState === "separate") {
-      // Sound and picture selections are independent within the same player.
       const sound = applied("alt-audio", picture.player);
+      const candidates = result.filter(item => item.player === picture.player && item.selection === sound?.selection &&
+        item.stream === "alt-audio" && item.required && item.sn !== "init");
+      const pictureBuffers = picture.buffers.filter(buffer => buffer.state === "completed" && buffer.trackType === "video");
+      const pictureRanges = pictureBuffers.flatMap(buffer => buffer.ranges ?? []);
+      const target = pictureBuffers.map(buffer => positionFor({ ...first, ...buffer }))
+        .find(position => position !== undefined && coversPosition(pictureRanges, position));
+      const matching = candidates.filter(item => item.page.state === "completed" && item.buffers.some(buffer =>
+        buffer.required && buffer.trackType === "audio" && buffer.state === "completed" &&
+        (target !== undefined ? coversPosition(buffer.ranges, target) :
+          pictureRanges.some(([start, end]) => buffer.ranges?.some(([a, b]) => start < b && a < end)))));
       if (edgeOf(inventory, "inventory", "end") && inventory.outcome === "success" && inventory.selection !== undefined &&
-          sound && result.some(item => item.player === picture.player && item.selection === sound.selection &&
-            item.stream === "alt-audio" && item.required && item.page.state === "completed" &&
-            item.buffers.some(buffer => buffer.required && buffer.trackType === "audio" && buffer.state === "completed"))) continue;
+          matching.some(item => !details.get(item).missingOutput)) continue;
+      for (const item of candidates) {
+        const detail = details.get(item);
+        if (item.demand.state === "active" || item.demand.state === "completed" || detail.missingOutput) {
+          note("missing-row-evidence", detail.first, [...detail.rows, ...detail.remote]);
+        }
+      }
     } else if (inventory && inventory.audioState !== "unknown") continue;
-    note("audio-unknown", { ...picture, row: "AudioList" }, inventory ? [inventory] : []);
+    note("audio-unknown", { ...first, row: "AudioList" }, inventory ? [inventory] : []);
   }
   return result.sort((a, b) => scopeOrder(a, b) || compare(a.item, b.item) || by(...opScopeFields)(a, b));
 }
@@ -1174,9 +1303,10 @@ export function reconstructDeliveryCut(records, selector) {
   const edges = admitted.filter(edge).filter(row => row.scope?.page === cut.scope.page || row.scope === undefined);
   const possiblePredecessors = new Map(admitted.map(row => [tuple(row.incarnation, row.sequence), row]));
   const precedents = new Map();
+  const bufferHistory = group(edges.filter(row => row.producer === "browser" && row.row === "B9"), physicalBufferKey);
   for (const row of edges) {
     const current = sameDeliveryScope(row.scope, cut.scope);
-    const predecessor = preceding(row, possiblePredecessors, precedents, current ? note : () => {});
+    const predecessor = preceding(row, possiblePredecessors, precedents, bufferHistory, current ? note : () => {});
     if (predecessor) precedents.set(row, predecessor);
     if (current && ["unsupported", "native-internals", "missing-bound", "missing-identity"].includes(row.reason)) {
       note(row.reason, row, [row], "unavailable");

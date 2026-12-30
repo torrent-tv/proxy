@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.14.2
+
+### Patch Changes
+
+- Replay valid buffer reuse, partial removal, playlist parse and initialization evidence without crediting missing delivery.
+
 ## 0.14.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.3
+
+### Patch Changes
+
+- Preserve diagnostics for fragments requested after the first frame and replay exact browser delivery evidence.
+
 ## 2.120.2
 
 ### Patch Changes

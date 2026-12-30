@@ -1434,6 +1434,182 @@ test("the active bridge requires the exact admitted scope, method and forwarded 
   assert.ok(!locals.some(row => ["bridge-scope", "bridge-address", "bridge-method"].includes(row.request)));
 });
 
+function actualOnlyHeaders(request, seekId = SEEK_B, generation = 2) {
+  const headers = headerOf(request, seekId, generation, "frame-2", 1);
+  return { "x-ttv-actual-context": headers["x-ttv-actual-context"],
+    "x-ttv-opening-generation": headers["x-ttv-opening-generation"] };
+}
+
+async function backendAnswer(channel, event) {
+  const end = await channel.waitFor(frame => frame.wire === event.id && frame.done);
+  const status = channel.sent.find(frame => frame.event?.causationid === event.id)?.event.data.status;
+  const body = Buffer.concat(channel.sent.filter(frame => frame.wire === event.id && !frame.done).map(frame => frame.payload));
+  assert.equal(end.done, true);
+  return [status, body];
+}
+
+test("an actual-only native fragment records its matching hold, publication, read, rewrite and local completion", { timeout: BOUND }, async (t) => {
+  const run = await servingUnder(t, { mode: "rewrite" });
+  run.seek(SEEK_B, 6);
+  run.store.keepInit(run.picture.outputKey, INIT);
+  const blocked = Promise.withResolvers();
+  const noteHeld = run.serving.noteHeld.bind(run.serving);
+  t.mock.method(run.serving, "noteHeld", request => { noteHeld(request); blocked.resolve(); });
+  const channel = new FakeChannel("proxy");
+  const forwarded = [];
+  const handler = createDataChannelHandler({ proxyId: "p1", proxyPort: 9090, logger, bodyRoom: roomFor(),
+    openingTrace: run.trace.openingTrace, callInProcess(request) {
+      forwarded.push(request);
+      return run.app.inject(request);
+    } });
+  handler.handleChannel("actual-only-lane", channel);
+  t.after(() => channel.close());
+  const address = `/transcode/${PICTURE}/${fmp4Format.segmentFileName(1)}`;
+  const locator = "actual-only-fragment";
+  const event = requestOf(address, locator, actualOnlyHeaders(locator));
+  channel.message(JSON.stringify(event));
+  const answer = backendAnswer(channel, event);
+  await Promise.race([blocked.promise, answer.then(() => assert.fail("the fragment answered before the matching publication"))]);
+  const before = run.rows.slice();
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].headers["x-ttv-forwarded-request-id"], event.id);
+  assert.ok(!Object.keys(forwarded[0].headers).some(key => key.startsWith("x-ttv-wait-")), "the forwarded request does not carry a legacy wait");
+  run.at(18);
+  const raw = Buffer.concat([INIT, SEGMENT]);
+  const representation = Buffer.concat([Buffer.from("stamped:"), SEGMENT]);
+  await publishPart(run, run.picture, 1, raw);
+  assert.deepEqual(await answer, [200, representation]);
+  assert.deepEqual(run.stamps, [4]);
+  assert.deepEqual(run.rows.filter(row => row.version === 1), [], "actual-only intake must not make up a legacy wait record");
+  const intake = delivery(before, "Drain", "request-intake").find(row => row.wire === event.id);
+  assert.ok(intake, "the real native bridge already accepted the current seek's actual-only context");
+  assert.deepEqual(intake.scope, { page: PAGE, action: "frame-2", revision: 1, consumer: VIEWER, seekId: SEEK_B, generation: 2 });
+  const local = delivery(before, "HTTP", "in-process").find(row => row.request === locator && row.phase === "begin");
+  assert.ok(local, "actual-only native intake must bind the owned local HTTP route without legacy wait headers");
+  for (const mark of [local, ...delivery(run.rows).filter(row => row.request === locator &&
+    ["HTTP", "P12.v", "FileRead", "Rewrite"].includes(row.row))]) {
+    assert.deepEqual([mark.scope, mark.wire, mark.association, mark.lane, mark.incarnation],
+      [intake.scope, intake.wire, intake.association, intake.lane, intake.incarnation]);
+  }
+  const held = delivery(before, "P12.v", "fragment-held").find(row => row.request === locator);
+  assert.ok(held && held.phase === "block" && held.reason === "producer-pending" && held.sn === 1 && held.output,
+    "the selected fragment's actual producer hold is visible before publication");
+  assert.ok(!delivery(before, "P12.v").some(row => row.request === locator && ["release", "end"].includes(row.phase)));
+  const release = delivery(run.rows, "P12.v", "file-released").find(row => row.request === locator);
+  assert.ok(release && release.phase === "release" && release.reason === "file-published" && release.sequence > held.sequence);
+  assert.deepEqual([release.op, release.output, release.item, release.sn], [held.op, held.output, held.item, 1]);
+  const from = predecessorOf(run.rows, release);
+  assert.ok(from?.row === "P12.v" && from.output === held.output && from.sn === 1 && from.request === locator &&
+    from.phase === "observe" && from.reason === "file-published", "release cites the exact matching store publication");
+  const read = delivery(run.rows, "FileRead").find(row => row.request === locator && row.output === held.output &&
+    ["read-file", "read-held"].includes(row.kind) && row.sizeBytes === raw.length);
+  assert.ok(read, "the local owner measures the actual raw file read");
+  assert.ok(delivery(run.rows, "Rewrite", "rewrite").some(row => row.request === locator && row.output === held.output &&
+    row.phase === "end" && row.outcome === "success" && row.sizeBytes === representation.length));
+  assert.ok(delivery(run.rows, "HTTP", "local-eof").some(row => row.request === locator && row.phase === "end" &&
+    row.outcome === "success" && row.status === 200));
+});
+
+test("an actual-only native route retains exact diagnostic ownership while plain and legacy-only callers keep their behavior", { timeout: BOUND }, async (t) => {
+  const run = await servingUnder(t);
+  run.seek(SEEK_B, 6);
+  run.store.keepInit(run.picture.outputKey, INIT);
+  const channel = new FakeChannel("proxy");
+  let variation = null;
+  const handler = createDataChannelHandler({ proxyId: "p1", proxyPort: 9090, logger, bodyRoom: roomFor(),
+    openingTrace: run.trace.openingTrace, callInProcess(request) {
+      if (variation === "different-generation") request.headers["x-ttv-opening-generation"] = JSON.stringify(3);
+      if (variation === "different-file") request.url += "&fileIndex=1";
+      if (variation === "different-source") request.url += "&sourceKey=other-source";
+      if (variation === "different-wire") request.headers["x-ttv-forwarded-request-id"] = "unrelated-native-request";
+      return run.app.inject(request);
+    } });
+  handler.handleChannel("actual-only-controls", channel);
+  t.after(() => channel.close());
+  const address = `/transcode/${PICTURE}/${fmp4Format.initFileName}`;
+  let owned;
+  for (const [name, headers] of [
+    ["plain", {}],
+    ["legacy", { "x-ttv-wait-trace": "legacy-fixture", "x-ttv-wait-operation": "b2", "x-ttv-wait-attempt": "0" }],
+    ["stale-seek", actualOnlyHeaders("stale-seek", SEEK_A)],
+    ["different-consumer", { ...actualOnlyHeaders("different-consumer"), "x-ttv-actual-context":
+      JSON.stringify({ page: PAGE, action: "frame-2", revision: 1, consumer: "other-viewer", seekId: SEEK_B, request: "different-consumer" }) }],
+    ...["different-generation", "different-file", "different-source", "different-wire", "owned"].map(name => [name, actualOnlyHeaders(name)])
+  ]) {
+    variation = name;
+    const event = requestOf(address, name, headers);
+    const at = run.rows.length;
+    channel.message(JSON.stringify(event));
+    assert.deepEqual(await backendAnswer(channel, event), [200, INIT]);
+    const recent = run.rows.slice(at);
+    const legacy = recent.filter(row => row.version === 1);
+    if (name === "legacy") {
+      assert.ok(legacy.some(row => row.event === "http-start" && row.wait === "legacy-fixture" && row.operation === "b2" && row.attempt === 0));
+      assert.ok(legacy.some(row => row.event === "http-end" && row.status === 200));
+    } else {
+      assert.deepEqual(legacy, [], "only the legacy caller generates version-1 HTTP evidence");
+    }
+    const local = delivery(recent).filter(row => ["HTTP", "P13.v", "FileRead", "Rewrite"].includes(row.row));
+    if (name === "owned") owned = local.find(row => row.kind === "in-process" && row.request === name && row.wire === event.id);
+    else assert.deepEqual(local, [], `${name} does not establish current local ownership`);
+  }
+  assert.ok(owned, "only the exact actual-only native request is credited as the current local owner");
+});
+
+test("completed actual-only native fragments remain locally owned beyond the opening ledger limit without eviction", { timeout: BOUND }, async (t) => {
+  const run = await servingUnder(t, { mode: "rewrite" });
+  run.seek(SEEK_B, 6);
+  run.store.keepInit(run.picture.outputKey, INIT);
+  const raw = Buffer.concat([INIT, SEGMENT]);
+  const representation = Buffer.concat([Buffer.from("stamped:"), SEGMENT]);
+  await publishPart(run, run.picture, 1, raw);
+  const channel = new FakeChannel("proxy");
+  const handler = createDataChannelHandler({ proxyId: "p1", proxyPort: 9090, logger, bodyRoom: roomFor(),
+    openingTrace: run.trace.openingTrace, callInProcess(request) { return run.app.inject(request); } });
+  handler.handleChannel("long-lived-actual-only", channel);
+  t.after(() => channel.close());
+  const address = `/transcode/${PICTURE}/${fmp4Format.segmentFileName(1)}`;
+  const requestCount = 70;
+  const localOperations = new Set();
+  let output;
+  for (let ordinal = 0; ordinal < requestCount; ordinal++) {
+    const locator = `ordinary-completed-${ordinal}`;
+    const event = requestOf(address, locator, actualOnlyHeaders(locator));
+    const cut = run.rows.length;
+    channel.message(JSON.stringify(event));
+    assert.deepEqual(await backendAnswer(channel, event), [200, representation]);
+    const rows = run.rows.slice(cut);
+    const intake = delivery(rows, "Drain", "request-intake").find(row => row.wire === event.id);
+    assert.ok(intake, `native intake ${ordinal}`);
+    assert.deepEqual(intake.scope, { page: PAGE, action: "frame-2", revision: 1, consumer: VIEWER, seekId: SEEK_B, generation: 2 });
+    const proof = delivery(rows).filter(row => row.request === locator && ["HTTP", "P12.v", "FileRead", "Rewrite"].includes(row.row));
+    assert.ok(proof.length, `request ${ordinal} retains its local proof`);
+    for (const row of proof) {
+      assert.deepEqual([row.scope, row.wire, row.association, row.lane, row.incarnation],
+        [intake.scope, intake.wire, intake.association, intake.lane, intake.incarnation]);
+    }
+    const local = proof.find(row => row.row === "HTTP" && row.kind === "in-process" && row.phase === "begin");
+    assert.ok(local && !localOperations.has(local.op), `request ${ordinal} has its own local operation`);
+    localOperations.add(local.op);
+    const ready = proof.find(row => row.row === "P12.v" && row.kind === "fragment-ready" && row.phase === "end" &&
+      row.outcome === "success" && row.sn === 1);
+    assert.ok(ready?.output, `request ${ordinal} completes on the actual output`);
+    output ??= ready.output;
+    assert.equal(ready.output, output, "ordinary traffic does not create a new output lifetime");
+    assert.ok(proof.some(row => row.row === "FileRead" && ["read-file", "read-held"].includes(row.kind) &&
+      row.output === output && row.sizeBytes === raw.length), `request ${ordinal} records its actual read`);
+    assert.ok(proof.some(row => row.row === "Rewrite" && row.kind === "rewrite" && row.phase === "end" &&
+      row.outcome === "success" && row.sizeBytes === representation.length), `request ${ordinal} records its representation`);
+    assert.ok(proof.some(row => row.row === "HTTP" && row.kind === "local-eof" && row.phase === "end" &&
+      row.outcome === "success" && row.status === 200), `request ${ordinal} records its exact terminal local response`);
+  }
+  assert.equal(localOperations.size, requestCount);
+  assert.deepEqual(run.rows.filter(row => row.version === 1), [], "ordinary actual-only traffic never fabricates legacy diagnostics");
+  const losses = run.rows.filter(row => row.event === "loss" && ["evicted", "capacity"].includes(row.reason) && row.scope === undefined);
+  assert.deepEqual(losses.map(row => ({ sequence: row.sequence, reason: row.reason })), [],
+    "completed ordinary HTTP requests cannot displace opening ledger entries and manufacture a global loss");
+});
+
 test("concurrent accepted native requests with a colliding ID do not let the route choose one bridge", { timeout: BOUND }, async (t) => {
   const run = await servingUnder(t);
   run.store.keepInit(run.sound.outputKey, INIT);

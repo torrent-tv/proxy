@@ -71,19 +71,22 @@ function item(result, id) {
 }
 function envelope(t, begin, end, op, itemName, { request = "request-a", wire = "wire-a",
   row = "B7.a", proxyRow = "P12.a", bLane = bPath, pLane = pPath, bReturn = bLane, pReturn = pLane,
-  remoteAt = 90000, size = 17, media = currentMedia, receiveKind = "done-marker", localHttp, independent = false, attempt } = {}) {
-  const bw = { request, wire, ...bReturn, traffic: "media", direction: "down" };
-  const pw = { request, wire, ...pReturn, traffic: "media", direction: "down" };
+  remoteAt = 90000, size = 17, media = currentMedia, receiveKind = "done-marker", localHttp, independent = false, attempt,
+  traffic = "media", load = "fragment" } = {}) {
+  const bw = { request, wire, ...bReturn, traffic, direction: "down" };
+  const pw = { request, wire, ...pReturn, traffic, direction: "down" };
   const info = { ...media, item: itemName, ...(attempt === undefined ? {} : { attempt }) };
   const dispatch = t.be(begin, "Drain", op, "request-dispatch", "dispatch", { ...bw, ...bLane, ...info, direction: "up" });
-  const asked = t.be(begin, row, `load-${op}`, "fragment", "begin", { ...bw, ...info, direction: "down" });
+  const asked = t.be(begin, row, `load-${op}`, load, "begin", { ...bw, ...info, direction: "down" });
   if (t.records.filter(row => row.producer === "proxy").length === 0) t.p(remoteAt, "stream", { phase: "begin" });
   // Receiver and sender clocks deliberately differ. The repeated request and
   // the exact native boundary, not timestamps or alias equality, join them.
   const intake = t.pe(remoteAt, "Drain", `intake-${op}`, "request-intake", "receive", { ...pw, ...pLane, direction: "up" });
-  t.pe(remoteAt + 1, proxyRow, `file-${op}`, "fragment-route", "begin", { ...pw, output: "actual-output", item: itemName });
-  const ready = t.pe(remoteAt + 2, proxyRow, `file-${op}`, "fragment-ready", "end", { ...pw, output: "actual-output",
-    item: itemName, sizeBytes: size, outcome: "success" });
+  const output = { ...pw, output: "actual-output", item: itemName };
+  const init = traffic === "init";
+  if (proxyRow) t.pe(remoteAt + 1, proxyRow, `file-${op}`, init ? "init-lookup" : "fragment-route", "begin", output);
+  const ready = proxyRow ? t.pe(remoteAt + 2, proxyRow, `file-${op}`, init ? "init-file" : "fragment-ready", "end",
+    { ...output, ...(init ? { initMode: "opening-file" } : {}), sizeBytes: size, outcome: "success" }) : undefined;
   t.p(remoteAt + 2, "delivery-counter", { scope: t.scope, ...pw, direction: "down", op: `intake-${op}`,
     layer: "body-read", counter: `read-${op}`, mark: "first", bytes: 0, totalBytes: size });
   t.p(remoteAt + 3, "delivery-counter", { scope: t.scope, ...pw, direction: "down", op: `intake-${op}`,
@@ -1366,9 +1369,10 @@ test("RC5 native header, byte count, admission and final are independent of sema
 });
 
 function declaredAppend(t, transfer, {
-  at = 12, physicalType = "video", logicalTracks, progressive = false, quota = false, muxedMembership = false, physicalBuffer = "physical-media-buffer", suffix = ""
+  at = 12, physicalType = "video", logicalTracks, progressive = false, quota = false, muxedMembership = false, physicalBuffer = "physical-media-buffer", suffix = "",
+  observedCreation, observedRanges = [[2, 4]], chunkToken = "exact-media-chunk"
 } = {}) {
-  const media = { ...transfer.info, chunk: "exact-media-chunk" };
+  const media = { ...transfer.info, chunk: chunkToken };
   const visual = { ...media, buffer: physicalBuffer, trackType: physicalType, attempt: quota ? 1 : 0 };
   const parseRow = media.stream === "alt-audio" ? "B8.a" : "B8.v";
   const appendRow = media.stream === "alt-audio" ? "B12.a" : "B12.v";
@@ -1378,7 +1382,7 @@ function declaredAppend(t, transfer, {
     { ...media, ...(progressive ? {} : { predecessor: point(parse) }), outcome: "success" });
   const earlyQueue = progressive ? t.be(at + 2, appendRow, `media-append${suffix}`, "append-media", "queue",
     { ...visual, buffer: undefined, attempt: undefined, predecessor: point(result) }) : undefined;
-  const created = t.be(at + 2, "B9", `create-media-buffer${suffix}`, "buffer-created", "end",
+  const created = observedCreation ?? t.be(at + 2, "B9", `create-media-buffer${suffix}`, "buffer-created", "end",
     { player: visual.player, selection: visual.selection, buffer: visual.buffer, trackType: physicalType, outcome: "success" });
   const nativeMembership = muxedMembership ? t.be(at + 2, "B9", `attach-native-av${suffix}`, "buffer-attached", "end", {
     player: visual.player, selection: visual.selection, stream: "main", item: visual.item, buffer: visual.buffer,
@@ -1400,7 +1404,7 @@ function declaredAppend(t, transfer, {
     { ...visual, ...(progressive ? {} : { predecessor: point(dispatch) }), outcome: "success" });
   const { player, selection, item, chunk, track, trackType, buffer, attempt } = visual;
   const range = t.b(at + 5, "delivery-range", { scope: t.scope, op: ack.op, player, selection, item, chunk,
-    track, trackType, buffer, attempt, snapshot: `native-append-snapshot${suffix}`, phase: "ack", ranges: [[2, 4]] });
+    track, trackType, buffer, attempt, snapshot: `native-append-snapshot${suffix}`, phase: "ack", ranges: observedRanges });
   return { media, visual, parse, result, created, memberships, queued, dispatch, ack, range };
 }
 
@@ -2175,3 +2179,507 @@ for (const native of [false, true]) {
     assertGap(replay(wrongOrigin, cut.cut), "unverified-origin");
   });
 }
+
+function withoutObservation(t, target) {
+  return t.records.map(row => row === target ? withNeutralObservation(row) : row);
+}
+
+function underScope(t, scope, originAt) {
+  const scopedEdge = write => (at, row, op, kind, phase, fields) => write(at, row, op, kind, phase, { ...fields, scope });
+  return { ...t, scope, be: scopedEdge(t.be), pe: scopedEdge(t.pe),
+    locate: (at, cut, kind, witness, fields) => t.locate(at, cut, kind, witness, { ...fields, scope, originAt }) };
+}
+
+function laterBrowserScope(t, how) {
+  if (how === "retry") {
+    const scope = { ...t.scope, revision: 2, generation: 1, seekId: "new-revision-seek" };
+    t.b(5, "action", { page: scope.page, action: scope.action, revision: scope.revision,
+      originAt: t.input.originAt, kind: "retry", phase: "revise" });
+    return underScope(t, scope, t.input.originAt);
+  }
+  const scope = { ...t.scope, action: "current-seek", revision: 0, generation: 1, seekId: "new-seek" };
+  t.b(5, "input", { page: scope.page, input: "new-seek-input", kind: "seek", phase: "begin", originAt: 5 });
+  t.b(5, "action", { page: scope.page, action: scope.action, revision: scope.revision, kind: "seek",
+    originAt: 5, phase: "begin" });
+  t.b(5, "identity", { page: scope.page, action: scope.action, revision: scope.revision, input: "new-seek-input" });
+  return underScope(t, scope, 5);
+}
+
+function lifetimeTape(how, retired = false) {
+  const t = tape();
+  const native = { player: "same-player", selection: "same-selection", buffer: "same-native-buffer", trackType: "video" };
+  const created = t.be(2, "B9", "initial-creation", "buffer-created", "end", { ...native, outcome: "success" });
+  if (retired) t.be(3, "B9", "already-retired", "buffer-retired", "end", { ...native, outcome: "success" });
+  const current = laterBrowserScope(t, how);
+  const attached = current.be(6, "B9", "attachment-to-current-media", "buffer-attached", "end",
+    { ...native, item: "current-media", stream: "main", track: "picture-track", outcome: "success", predecessor: point(created) });
+  const position = current.be(7, "B4.alloc", "current-position-ready", "position", "end", { value: 0, outcome: "success" });
+  const cut = current.locate(8, "current-native-lifetime", "allocation-ready", position);
+  t.close();
+  return { ...t, scope: current.scope, created, attached, cut };
+}
+
+for (const how of ["retry", "seek"]) {
+  test(`a witnessed native SourceBuffer lifetime crosses a ${how} without crediting retained bytes`, () => {
+      const t = lifetimeTape(how);
+      const retired = lifetimeTape(how, true);
+      for (const [name, records] of [
+        ["foreign browser", replace(t, t.attached, { predecessor: { ...point(t.created), owner: "other-browser" } })],
+        ["foreign consumer", replace(t, t.created, { scope: { ...t.created.scope, consumer: "other-consumer" } })],
+        ["foreign player", replace(t, t.created, { player: "other-player" })],
+        ["foreign selection", replace(t, t.created, { selection: "other-selection" })],
+        ["different physical buffer", replace(t, t.created, { buffer: "other-buffer" })],
+        ["different physical buffer type", replace(t, t.created, { trackType: "audio" })],
+        ["removed creation observation", withoutObservation(t, t.created)],
+        ["witnessed prior retirement", retired.records]
+      ]) {
+        assertTape(records);
+        const result = replay(records, t.cut.cut, t.scope);
+        assertGap(result, "missing-predecessor", { op: t.attached.op });
+        assert.equal(result.rows.B9.operations.find(value => value.op === t.attached.op)?.predecessors.length, 0, name);
+      }
+      assertTape(t.records);
+      const result = replay(t.records, t.cut.cut, t.scope);
+      assert.equal(result.coverage, true, `${how}: the exact live buffer's earlier creation is not a missing predecessor`);
+      const attached = result.rows.B9.operations.find(value => value.op === t.attached.op);
+      assert.deepEqual(attached.predecessors, [ref(t.created)]);
+      const current = item(result, t.attached.item);
+      assert.notEqual(current.transfer.state, "held");
+      assert.equal(current.transfer.acceptedBytes, null);
+      assert.ok(!current.buffers.some(value => value.state === "completed"));
+    });
+}
+
+function seekPastRetentionTape() {
+  const t = tape();
+  const picture = { ...currentMedia, stream: "main", track: "picture-track" };
+  const physical = { player: picture.player, selection: picture.selection,
+    track: picture.track, trackType: "video", buffer: "old-live-buffer", item: "historical-media" };
+  const created = t.be(2, "B9", "create-historical-buffer", "buffer-created", "end",
+    { player: physical.player, selection: physical.selection, trackType: physical.trackType, buffer: physical.buffer,
+      outcome: "success" });
+  const prior = t.be(3, "B9", "attach-historical-item", "buffer-attached", "end",
+    { ...physical, stream: "main", outcome: "success", predecessor: point(created) });
+  const current = laterBrowserScope(t, "seek");
+  current.be(6, "AudioList", "known-no-sound", "inventory", "observe",
+    { player: picture.player, selection: picture.selection, audioState: "absent", trackCount: 0 });
+  const retained = current.be(6, "B9", "earlier-range-retention", "buffer-attached", "end",
+    { ...physical, stream: "main", outcome: "success", reason: "retained-page", predecessor: point(prior) });
+  const sample = t.b(6, "delivery-range", { ...physical, scope: current.scope, op: retained.op,
+    snapshot: "outside-current-target", phase: "retained", ranges: [[0, 1]], targetPosition: 3 });
+  const transfer = envelope(current, 7, 9, "seek-body", "target-current-media", {
+    media: picture, row: "B7.v", proxyRow: "P12.v"
+  });
+  const append = declaredAppend(current, transfer, { at: 10, logicalTracks: [["video", picture.track]], physicalBuffer: physical.buffer });
+  t.b(15.5, "delivery-range", { scope: current.scope, op: "remove-only-earlier-seconds",
+    player: physical.player, selection: physical.selection, buffer: physical.buffer, trackType: physical.trackType,
+    track: physical.track, snapshot: "surviving-current-seconds", phase: "removed", ranges: [[2, 4]] });
+  const cut = current.locate(16, "current-seek-after-proved-retention-miss", "buffer-observed", append.ack,
+    { item: append.visual.item, player: picture.player, selection: picture.selection });
+  t.close();
+  return { ...t, ...append, sample, retained, scope: current.scope, cut };
+}
+
+test("a complete off-target retention sample does not become a missing current append", () => {
+  const t = seekPastRetentionTape();
+  assertTape(t.records);
+  const result = replay(t.records, t.cut.cut, t.scope);
+  assert.ok(!result.gaps.some(gap => gap.kind === "gap" && (gap.item === t.retained.item || gap.op === t.retained.op)),
+    "the complete retained range is known to miss the seek target, even after removing its old seconds");
+  const old = item(result, t.retained.item);
+  assert.notEqual(old.transfer.state, "held");
+  assert.equal(old.transfer.acceptedBytes, null);
+  assert.ok(!old.buffers.some(buffer => buffer.required && buffer.state === "completed"));
+  assert.ok(old.buffers.some(buffer => buffer.evidence.some(witness => witness.sequence === t.sample.sequence)),
+    "retain the negative observation as evidence");
+  const missingSample = withoutObservation(t, t.sample);
+  assertTape(missingSample);
+  const unknown = replay(missingSample, t.cut.cut, t.scope);
+  assert.ok(unknown.gaps.some(gap => gap.kind === "gap" && (gap.item === t.retained.item || gap.op === t.retained.op)),
+    "without the complete exact sample there is no proof of an off-target item");
+});
+
+function partialRemovalTape() {
+  const t = tape();
+  const picture = { ...currentMedia, stream: "main", track: "current-video-track" };
+  t.be(2, "AudioList", "authoritative-no-audio", "inventory", "observe",
+    { player: picture.player, selection: picture.selection, audioState: "absent", trackCount: 0 });
+  const transfer = envelope(t, 5, 9, "target-body", "target-fragment", { row: "B7.v", proxyRow: "P12.v", media: picture });
+  const append = declaredAppend(t, transfer, { logicalTracks: [["video", picture.track]] });
+  const { player, selection, item, buffer, track, trackType } = append.visual;
+  t.be(17.5, "B4.alloc", "position-inside-surviving-range", "position", "end", { value: 3, outcome: "success" });
+  const earlier = t.locate(18, "before-real-flush", "buffer-observed", append.ack, { player, selection, item });
+  const removed = t.b(19, "delivery-range", { scope: t.scope, op: "actual-native-flush",
+    player, selection, buffer, track, trackType, snapshot: "actual-post-flush-ranges", phase: "removed",
+    ranges: [[2, 4]] });
+  const later = t.locate(20, "after-real-flush", "buffer-observed", append.ack, { player, selection, item });
+  t.close();
+  return { ...t, ...append, earlier, removed, later };
+}
+
+test("partial removal does not invalidate an independently witnessed surviving selected range", () => {
+  const t = partialRemovalTape();
+  const withOlderRanges = replace(t, t.range, { ranges: [[0, 1], [2, 4]] });
+  assertTape(withOlderRanges);
+  const before = replay(withOlderRanges, t.earlier.cut);
+  assert.equal(before.coverage, true);
+  assert.ok(item(before, t.visual.item).buffers.some(buffer =>
+    buffer.state === "completed" && JSON.stringify(buffer.ranges) === "[[0,1],[2,4]]"));
+  for (const ranges of [[], [[0, 1]]]) {
+    const lost = withOlderRanges.map(row => row === t.removed ? { ...row, ranges } : row);
+    assertTape(lost);
+    const after = replay(lost, t.later.cut);
+    assert.equal(after.coverage, false, "survival of the old seconds alone is not current selected coverage");
+    assert.ok(!item(after, t.visual.item).buffers.some(buffer =>
+      buffer.state === "completed" && buffer.ranges?.some(([start, end]) => start <= 2 && end >= 4)));
+  }
+  const after = replay(withOlderRanges, t.later.cut);
+  assert.equal(after.coverage, true, "the actual flush left the selected append's current seconds present");
+  const retained = item(after, t.visual.item).buffers.find(buffer => buffer.state === "completed");
+  assert.deepEqual(retained?.ranges, [[2, 4]], "do not continue reporting the removed seconds");
+  assert.ok(retained.evidence.some(witness => witness.sequence === t.removed.sequence),
+    "survival uses the actual later snapshot, not a guess from the previous append");
+});
+
+test("a validated and parsed playlist has no SourceBuffer obligation at the media cut", () => {
+  const t = tape();
+  const picture = { ...currentMedia, stream: "main", track: "picture-track" };
+  t.be(2, "AudioList", "known-no-separate-audio", "inventory", "observe",
+    { player: picture.player, selection: picture.selection, audioState: "absent", trackCount: 0 });
+  const list = envelope(t, 3, 5, "playlist-download", "current-playlist", {
+    media: { ...picture, sn: undefined }, row: "B5", proxyRow: null, traffic: "playlist", load: "level-playlist", attempt: 0
+  });
+  const parsed = t.be(5.2, "B5", list.accepted.op, "parse-playlist", "end",
+    { ...list.info, ...list.bw, predecessor: point(list.accepted), outcome: "success" });
+  t.be(5.3, "Demand", "list-ledger", "demand-release", "release", { ...list.info, ...list.bw });
+  const transfer = envelope(t, 6, 8, "picture-after-list", "current-picture",
+    { media: picture, row: "B7.v", proxyRow: "P12.v", request: "picture-r", wire: "picture-w", remoteAt: 90010 });
+  const pictureAppend = declaredAppend(t, transfer, { at: 9, logicalTracks: [["video", picture.track]] });
+  const cut = t.locate(15, "picture-with-parsed-playlist", "buffer-observed", pictureAppend.ack,
+    { player: picture.player, selection: picture.selection, item: pictureAppend.visual.item });
+  t.close();
+  assertTape(t.records);
+  for (const records of [
+    withoutObservation(t, parsed),
+    replace(t, parsed, { predecessor: point(list.asked) }),
+    withoutObservation(t, list.admission)
+  ]) {
+    assertTape(records);
+    assert.notEqual(item(replay(records, cut.cut), list.info.item).page.state, "completed",
+      "playlist completion requires its own valid body and causal parse");
+  }
+  const result = replay(t.records, cut.cut);
+  assert.equal(result.coverage, true, "a proved parsed playlist is not an unfinished buffer append");
+  const playlist = item(result, list.info.item);
+  assert.equal(playlist.transfer.state, "completed");
+  assert.equal(playlist.page.state, "completed");
+  assert.ok(playlist.page.evidence.some(witness => witness.sequence === parsed.sequence));
+  assert.ok(!playlist.buffers.some(buffer => buffer.state === "completed"));
+});
+
+test("another witnessed pending sound fragment is not the missing sound for a completed selected A/V cut", () => {
+    const t = tape();
+    const picture = { ...currentMedia, stream: "main", selection: "current-picture-selection", track: "picture-track" };
+    const audio = { ...currentMedia, selection: "current-sound-selection", track: "audio-track" };
+    t.be(2, "AudioList", "current-sound-inventory", "inventory", "end",
+      { player: audio.player, selection: audio.selection, audioState: "separate", trackCount: 1, outcome: "success" });
+    const videoTransfer = envelope(t, 3, 5, "picture-native", "selected-picture",
+      { media: picture, row: "B7.v", proxyRow: "P12.v", attempt: 0 });
+    const audioTransfer = envelope(t, 6, 8, "required-sound-native", "selected-sound",
+      { media: audio, request: "selected-sound-r", wire: "selected-sound-w", remoteAt: 90010, attempt: 0 });
+    t.be(8, "Demand", "selected-sound-ledger", "demand-release", "release", { ...audioTransfer.info, ...audioTransfer.bw });
+    const video = declaredAppend(t, videoTransfer, { at: 9, logicalTracks: [["video", picture.track]] });
+    const sound = declaredAppend(t, audioTransfer, { at: 15, physicalType: "audio", logicalTracks: [["audio", audio.track]],
+      physicalBuffer: "separate-live-audio-buffer", suffix: "-sound" });
+    const next = { ...audio, sn: 1, item: "next-pending-sound", request: "pending-sound-r", wire: "pending-sound-w",
+      ...bPath, attempt: 0, traffic: "media" };
+    const demand = t.be(21, "Demand", "next-sound-ledger", "demand-release", "release", next);
+    t.be(21, "Drain", "next-sound-transport", "request-dispatch", "dispatch", { ...next, direction: "up" });
+    const pending = t.be(21, "B7.a", "next-sound-load", "fragment", "begin", { ...next, direction: "down" });
+    const cut = t.locate(22, "picture-and-actual-sound-before-next-fragment", "buffer-observed", video.ack,
+      { player: picture.player, selection: picture.selection, item: video.visual.item });
+    t.close();
+    assertTape(t.records);
+    const withoutSelectedSound = withoutObservation(t, sound.range);
+    assertTape(withoutSelectedSound);
+    assert.equal(replay(withoutSelectedSound, cut.cut).coverage, false,
+      "the witnessed pending fragment does not substitute for an otherwise missing required audio range");
+    const result = replay(t.records, cut.cut);
+    assert.equal(result.coverage, true, "an independent pending fragment isn't a missing append for this selected cut");
+    const current = item(result, next.item);
+    assert.equal(current.transfer.state, "active");
+    assert.notEqual(current.page.state, "completed");
+    assert.ok(current.evidence.some(value => value.sequence === pending.sequence));
+    assert.ok(current.demand.evidence.some(value => value.sequence === demand.sequence));
+    assert.ok(item(result, audioTransfer.info.item).buffers.some(buffer =>
+      buffer.required && buffer.state === "completed" && buffer.trackType === "audio"));
+  });
+
+function parserInitTape(trackType, prefilled = false) {
+  const t = tape();
+  const audio = trackType === "audio";
+  const media = { ...currentMedia, stream: audio ? "alt-audio" : "main", track: undefined,
+    player: "init-player", selection: audio ? "sound-selection" : "picture-selection", sn: 0 };
+  t.be(2, "AudioList", "owned-separate-inventory", "inventory", "end",
+    { player: media.player, selection: "sound-selection", audioState: "separate", trackCount: 1, outcome: "success" });
+  const existing = prefilled ? envelope(t, 3, 5, "old-media-transfer", "prefilled-media-item", {
+    media: { ...media, sn: 9, track: "actual-init-track" }, row: audio ? "B7.a" : "B7.v", proxyRow: audio ? "P12.a" : "P12.v",
+    request: "old-media-request", wire: "old-media-wire", remoteAt: 89900, attempt: 0
+  }) : undefined;
+  const prefill = existing ? declaredAppend(t, existing, { at: 6, physicalType: trackType,
+    logicalTracks: [[trackType, "actual-init-track"]], physicalBuffer: "exact-buffer-for-init",
+    suffix: "-prefill", observedRanges: [[56, 64]], chunkToken: "earlier-media-chunk" }) : undefined;
+  const shift = prefilled ? 10 : 0;
+  const map = envelope(t, 3 + shift, 5 + shift, "init-map-download", "map-append-item", {
+    media: { ...media, sn: "init" }, row: audio ? "B6.a.i" : "B6.v", proxyRow: audio ? "P13.a" : "P13.v",
+    request: "map-request", wire: "map-wire", traffic: "init", load: "init-map", size: 21, attempt: 0
+  });
+  const body = envelope(t, 6 + shift, 8 + shift, "body-before-parser", "parser-media-item", {
+    media, row: audio ? "B7.a" : "B7.v", proxyRow: audio ? "P12.a" : "P12.v",
+    request: "media-request", wire: "media-wire", remoteAt: 90010, attempt: 0
+  });
+  const parent = { ...body.info, chunk: "one-actual-remux-chunk", request: body.bw.request, wire: body.bw.wire };
+  const parseRow = audio ? "B8.a" : "B8.v";
+  const parse = t.be(9 + shift, parseRow, "actual-media-parser", "parse-dispatch", "dispatch",
+    { ...parent, predecessor: point(body.accepted) });
+  const parsed = t.be(10 + shift, parseRow, parse.op, "parse-result", "end",
+    { ...parent, predecessor: point(parse), outcome: "success" });
+  const appendRow = audio ? "B10.a" : "B10.v";
+  const init = { ...map.info, chunk: parent.chunk, trackType };
+  const queue = t.be(11 + shift, appendRow, "append-parser-produced-init", "append-init", "queue",
+    { ...init, attempt: undefined, predecessor: point(parsed) });
+  const physical = { player: init.player, selection: init.selection, trackType, buffer: "exact-buffer-for-init" };
+  const creation = prefill?.created ?? t.be(12 + shift, "B9", "create-current-init-buffer", "buffer-created", "end", { ...physical, outcome: "success" });
+  const track = "actual-init-track";
+  t.be(12 + shift, "B9", "attach-current-map-item", "buffer-attached", "end",
+    { ...physical, track, stream: init.stream, item: init.item, outcome: "success", predecessor: point(creation) });
+  const request = t.be(13 + shift, appendRow, queue.op, "append-init", "dispatch", { ...init, ...physical, track, predecessor: point(queue) });
+  const ack = t.be(14 + shift, appendRow, queue.op, "append-init", "ack",
+    { ...init, ...physical, track, outcome: "success", predecessor: point(request) });
+  const range = t.b(14 + shift, "delivery-range", { ...physical, track, scope: t.scope, op: ack.op, item: init.item, chunk: init.chunk,
+    attempt: init.attempt, snapshot: "init-ack-with-no-media-seconds", phase: "ack", ranges: prefilled ? [[56, 64]] : [] });
+  const cut = t.locate(15 + shift, "actual-initialization-ack", "buffer-observed", ack,
+    { player: init.player, selection: init.selection, item: init.item });
+  t.close();
+  return { ...t, map, body, parse, parsed, queue, cut, init, range, prefill };
+}
+
+for (const type of ["video", "audio"]) {
+  test(`the ${type} init ACK follows its exact distinct media parser predecessor without adding media seconds`, () => {
+      const t = parserInitTape(type);
+      assertTape(t.records);
+      for (const [name, records] of [
+        ["absent explicit parser reference", replace(t, t.queue, { predecessor: undefined })],
+        ["unrelated referenced body", replace(t, t.queue, { predecessor: point(t.body.accepted) })],
+        ["only the parser result, no observed dispatch", withoutObservation(t, t.parse)],
+        ["missing own map admission", withoutObservation(t, t.map.admission)],
+        ...Object.entries({ chunk: "other-chunk", player: "other-player", selection: "other-selection",
+          stream: type === "audio" ? "main" : "alt-audio", scope: { ...t.scope, generation: 2 }
+        }).map(([field, value]) => [`foreign ${field}`,
+          t.records.map(row => row === t.parse || row === t.parsed ? { ...row, [field]: value } : row)])
+      ]) {
+        assertTape(records);
+        const result = replay(records, t.cut.cut);
+        assert.equal(result.coverage, false, `${type}: ${name}`);
+        assert.notEqual(item(result, t.init.item).page.state, "completed", `${type}: ${name}`);
+      }
+      const result = replay(t.records, t.cut.cut);
+      assert.equal(result.coverage, true, `${type}: exact cross-item parser-to-init derivation witnesses the literal ACK`);
+      const init = item(result, t.init.item);
+      assert.equal(init.transfer.acceptedBytes, 21);
+      assert.equal(init.page.state, "completed");
+      assert.ok(init.page.predecessors.concat(init.buffers.flatMap(value => value.evidence))
+        .some(value => value.owner === t.bOwner && value.sequence === t.parsed.sequence),
+      "init completion remains connected to the independently witnessed parser result");
+      const buffer = init.buffers.find(value => value.trackType === type && value.state === "completed");
+      assert.deepEqual(buffer?.ranges, []);
+      assert.notEqual(item(result, t.body.info.item).page.state, "completed", "init never completes the parent media append");
+    });
+}
+
+for (const trackType of ["video", "audio"]) {
+  test(`an earlier ${trackType} append ending at or before the seek target cannot invalidate the exact later selected item`, () => {
+      const t = tape({ ...common, action: "active-seek" }, 1, "seek");
+      const video = trackType === "video";
+      const media = { ...currentMedia, stream: video ? "main" : "alt-audio",
+        track: "selected-seek-track", sn: 14 };
+      const row = video ? "B7.v" : "B7.a";
+      const proxyRow = video ? "P12.v" : "P12.a";
+      const beforeTarget = video ? [[56, 60]] : [[55.989333, 59.999999]];
+      const atTarget = video ? [[60, 64]] : [[59.999999, 63.989333]];
+      t.be(2, "B4.alloc", "actual-seek-position", "position", "end", { value: 60, outcome: "success" });
+      t.be(2, "AudioList", "authoritative-current-inventory", "inventory", video ? "observe" : "end",
+        { player: media.player, selection: media.selection, audioState: video ? "absent" : "separate",
+          trackCount: video ? 0 : 1, ...(video ? {} : { outcome: "success" }) });
+      const older = envelope(t, 3, 5, "earlier-seek-transfer", "earlier-append-item", { row, proxyRow, media });
+      const previous = declaredAppend(t, older, { at: 6, physicalType: trackType, logicalTracks: [[trackType, media.track]],
+        physicalBuffer: "same-native-buffer", suffix: "-earlier", chunkToken: "chunk-before-target", observedRanges: beforeTarget });
+      const next = envelope(t, 12, 14, "current-seek-transfer", "target-append-item",
+        { row, proxyRow, media: { ...media, sn: 15 }, request: "later-selected-r", wire: "later-selected-w", remoteAt: 90010 });
+      const current = declaredAppend(t, next, { at: 15, physicalType: trackType, logicalTracks: [[trackType, media.track]],
+        physicalBuffer: previous.visual.buffer, observedCreation: previous.created, suffix: "-current",
+        chunkToken: "chunk-at-target", observedRanges: atTarget });
+      const { player, selection, buffer, track } = current.visual;
+      const removed = t.b(21, "delivery-range", { scope: t.scope, op: "actual-post-seek-removal", player, selection, buffer, trackType,
+        track, snapshot: "current-target-survives", phase: "removed", ranges: atTarget });
+      const cut = t.locate(22, "current-seek-selected-buffer", "buffer-observed", current.ack,
+        { player, selection, item: current.visual.item });
+      t.close();
+      assertTape(t.records);
+      for (const [name, records] of [
+        ["selected append sample missing", withoutObservation(t, current.range)],
+        ["selected target removed", replace(t, removed, { ranges: beforeTarget })]
+      ]) {
+        assertTape(records);
+        const result = replay(records, cut.cut, t.scope);
+        assert.equal(result.coverage, false, name);
+        assert.ok(result.gaps.some(gap => gap.kind === "gap" && gap.item === current.visual.item),
+          `${name}: name the genuinely missing selected item`);
+        assert.ok(!item(result, current.visual.item).buffers.some(value => value.state === "completed" &&
+          value.ranges?.some(([start, end]) => start <= 60 && 60 < end)), name);
+      }
+      const result = replay(t.records, cut.cut, t.scope);
+      assert.ok(!result.gaps.some(gap => gap.kind === "gap" && gap.item === previous.visual.item),
+        "the witnessed historical append at or before the half-open target is no current missing bound");
+      assert.equal(result.coverage, true, "the distinct selected append independently witnesses the target");
+      const historical = item(result, previous.visual.item);
+      assert.ok(historical.buffers.some(entry => entry.evidence.some(witness => witness.sequence === previous.range.sequence)),
+        "do not erase the actual earlier append range evidence");
+      assert.ok(!historical.buffers.some(entry => entry.required && entry.state === "completed" &&
+        entry.ranges?.some(([start, end]) => start <= 60 && 60 < end)), "no target credit for the older item");
+      const selected = item(result, current.visual.item);
+      assert.ok(selected.buffers.some(entry => entry.state === "completed" &&
+        entry.ranges?.some(([start, end]) => start <= 60 && 60 < end)),
+      "current coverage follows the precise later item, not prior bytes");
+    });
+}
+
+function discardedRetirement(records) {
+  return records.map(row => row.kind === "buffer-retired" ? {
+    ...row, phase: "discard", outcome: "superseded", reason: "replaced"
+  } : row);
+}
+
+test("an actual discarded superseded native buffer cannot be reattached across a revision", () => {
+  const t = lifetimeTape("retry", true);
+  const records = discardedRetirement(t.records);
+  assertTape(records);
+  const result = replay(records, t.cut.cut, t.scope);
+  assertGap(result, "missing-predecessor", { op: t.attached.op });
+  assert.equal(result.rows.B9.operations.find(value => value.op === t.attached.op)?.predecessors.length, 0,
+    "the discarded native lifetime is not current even when every coordinate matches");
+});
+
+test("a discarded superseded buffer cannot provide current retained range proof", () => {
+  const t = retainedTape({ retire: true });
+  const records = discardedRetirement(t.records);
+  assertTape(records);
+  const result = replay(records, t.cut.cut, t.next);
+  assert.equal(result.coverage, false);
+  const current = result.items.find(value => value.scope.generation === t.next.generation && value.item === t.range.item);
+  assert.ok(!current?.buffers.some(buffer => buffer.state === "completed"), "the retired native buffer has no current range");
+  const live = retainedTape();
+  assertTape(live.records);
+  assert.equal(replay(live.records, live.cut.cut, live.next).coverage, true, "a genuinely live retained range still works");
+});
+
+function anchoredAttachmentChain({ flaw, muxed = false } = {}) {
+  const t = tape();
+  const native = { player: "same-player", selection: "same-selection", buffer: "same-native-buffer", trackType: "video" };
+  const root = flaw === "non-B9" ? t.be(2, "B11", "unrelated-metadata", "metadata", "end",
+    { player: native.player, readyState: 1, outcome: "success" }) :
+    t.be(2, "B9", "physical-buffer-root", "buffer-created", "end", { ...native,
+      ...(muxed ? { trackType: "audiovideo" } : {}),
+      ...(flaw === "wrong-buffer" ? { buffer: "different-native-buffer" } : {}),
+      ...(flaw === "wrong-type" ? { trackType: "audio" } : {}), outcome: "success" });
+  const physical = muxed ? t.be(2.5, "B9", "native-muxed-member", "buffer-attached", "end",
+    { ...native, item: "old-logical-item", stream: "main", trackType: "audiovideo", outcome: "success", predecessor: point(root) }) : root;
+  const bridge = t.be(3, "B9", "old-logical-member", "buffer-attached", "end",
+    { ...native, item: "old-logical-item", stream: muxed ? "muxed" : "main", track: "picture-track",
+      outcome: "success", predecessor: point(physical) });
+  const later = laterBrowserScope(t, "retry");
+  const attached = later.be(6, "B9", "later-member", "buffer-attached", "end",
+    { ...native, item: "new-logical-item", stream: muxed ? "muxed" : "main", track: "picture-track",
+      outcome: "success", predecessor: point(bridge) });
+  const position = later.be(7, "B4.alloc", "allocation-witness", "position", "end", { value: 0, outcome: "success" });
+  const cut = later.locate(8, "later-lifetime", "allocation-ready", position);
+  t.close();
+  return { ...t, root, bridge, attached, scope: later.scope, cut };
+}
+
+test("a same-scope bridge cannot launder a false native buffer root into a later live lifetime", () => {
+  for (const flaw of ["wrong-buffer", "wrong-type", "non-B9"]) {
+    const t = anchoredAttachmentChain({ flaw });
+    assertTape(t.records);
+    const result = replay(t.records, t.cut.cut, t.scope);
+    assertGap(result, "missing-predecessor", { op: t.attached.op });
+    assert.equal(result.rows.B9.operations.find(value => value.op === t.attached.op)?.predecessors.length, 0, flaw);
+  }
+  for (const muxed of [false, true]) {
+    const t = anchoredAttachmentChain({ muxed });
+    assertTape(t.records);
+    const result = replay(t.records, t.cut.cut, t.scope);
+    assert.equal(result.coverage, true, "genuine root and native/logical membership survive scope renewal");
+    assert.deepEqual(result.rows.B9.operations.find(value => value.op === t.attached.op)?.predecessors, [ref(t.bridge)]);
+  }
+});
+
+function pictureAndSoundAtSeekTape(soundRange) {
+  const t = tape({ ...common, action: "active-seek" }, 1, "seek");
+  const picture = { ...currentMedia, stream: "main", selection: "current-picture-selection", track: "picture-track" };
+  const sound = { ...currentMedia, stream: "alt-audio", selection: "current-sound-selection", track: "audio-track" };
+  const inventory = t.be(2, "AudioList", "current-separate-inventory", "inventory", "end",
+    { player: sound.player, selection: sound.selection, audioState: "separate", trackCount: 1, outcome: "success" });
+  t.be(2, "B4.alloc", "actual-seek-target", "position", "end", { value: 60, outcome: "success" });
+  const pictureTransfer = envelope(t, 3, 5, "selected-picture-body", "target-picture",
+    { media: picture, row: "B7.v", proxyRow: "P12.v", attempt: 0 });
+  const soundTransfer = envelope(t, 6, 8, "selected-sound-body", "target-sound",
+    { media: sound, row: "B7.a", proxyRow: "P12.a", request: "sound-r", wire: "sound-w", remoteAt: 90010, attempt: 0 });
+  const visual = declaredAppend(t, pictureTransfer, { at: 9, logicalTracks: [["video", picture.track]],
+    observedRanges: [[56, 64]] });
+  const audio = declaredAppend(t, soundTransfer, { at: 15, physicalType: "audio",
+    logicalTracks: [["audio", sound.track]], physicalBuffer: "physical-sound-buffer", suffix: "-sound", observedRanges: soundRange });
+  const cut = t.locate(21, "picture-at-active-target", "buffer-observed", visual.ack,
+    { item: visual.visual.item, player: picture.player, selection: picture.selection });
+  t.close();
+  return { ...t, inventory, visual, audio, cut };
+}
+
+test("separate sound overlapping a picture but ending at the seek target cannot complete that picture cut", () => {
+    const historical = pictureAndSoundAtSeekTape([[56, 60]]);
+    assertTape(historical.records);
+    const result = replay(historical.records, historical.cut.cut, historical.scope);
+    assert.equal(result.coverage, false, "the half-open sound interval excludes the exact selected target");
+    assert.ok(result.gaps.some(gap => gap.kind === "gap" &&
+      (gap.row === "AudioList" || gap.item === historical.audio.visual.item)), "name the missing sound proof");
+    assert.ok(item(result, historical.audio.visual.item).buffers.some(value =>
+      value.evidence.some(witness => witness.sequence === historical.audio.range.sequence)),
+    "preserve the actual earlier sound observation");
+    const current = pictureAndSoundAtSeekTape([[60, 64]]);
+    assertTape(current.records);
+    const complete = replay(current.records, current.cut.cut, current.scope);
+    assert.equal(complete.coverage, true, "sound starts at the inclusive target, and both current tracks have their own proof");
+    assert.ok(item(complete, current.audio.visual.item).buffers.some(buffer =>
+      buffer.trackType === "audio" && buffer.state === "completed" &&
+      buffer.ranges?.some(([start, end]) => start <= 60 && 60 < end)));
+  });
+
+test("a parser-produced init ACK on a prefilled native buffer never claims existing media seconds", () => {
+  const t = parserInitTape("video", true);
+  assertTape(t.records);
+  const result = replay(t.records, t.cut.cut);
+  assert.equal(result.coverage, true, "the exact own map and media parser prove this init ACK even on a nonempty buffer");
+  const initialized = item(result, t.init.item);
+  assert.equal(initialized.page.state, "completed");
+  assert.equal(initialized.transfer.acceptedBytes, 21);
+  const init = initialized.buffers.find(value => value.state === "completed" && value.trackType === "video");
+  assert.ok(init, "the actual init completed");
+  assert.ok(init.ranges === null || init.ranges?.length === 0, "existing buffered seconds do not belong to init");
+  assert.ok(init.evidence.some(value => value.sequence === t.range.sequence), "the actual native ACK sample stays in evidence");
+  const prior = item(result, t.prefill.visual.item);
+  assert.ok(prior.buffers.some(value => value.state === "completed" && value.ranges?.some(([start, end]) => start === 56 && end === 64)),
+    "the older actual media item's own evidence keeps its prior range");
+  const incomplete = withoutObservation(t, t.map.admission);
+  assertTape(incomplete);
+  assert.equal(replay(incomplete, t.cut.cut).coverage, false, "prefill cannot substitute for the init item's own accepted map");
+});

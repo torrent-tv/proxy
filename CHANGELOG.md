@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.11
+
+### Patch Changes
+
+- The list of files of a torrent with very many files opens faster.
+
 ## 2.117.10
 
 ### Patch Changes

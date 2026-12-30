@@ -73,6 +73,9 @@ import {
  * @typedef {"single" | "series" | "undetermined"} ContentsShape
  */
 
+// Made once: a collator is costly to build, and every sort of a list compares many names.
+const readingOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 /**
  * Files in the order a person reads them: by folder, then by name, with runs of
  * digits compared as numbers.
@@ -90,10 +93,7 @@ import {
  * @returns {number}
  */
 function inReadingOrder(left, right) {
-  return left.relativePath.localeCompare(right.relativePath, undefined, {
-    numeric: true,
-    sensitivity: "base"
-  });
+  return readingOrder.compare(left.relativePath, right.relativePath);
 }
 
 /**

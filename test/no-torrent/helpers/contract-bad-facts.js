@@ -58,6 +58,9 @@ export const GOOD = {
   "material.sync": (store) => store.setCell("cues", "1", "cue", cue())
 };
 
+const advice = (over = {}) => ({ sessionId: "session-1", requestedHeight: 720, requestedUrgent: true, ...over });
+const sessionIds = (count) => Array.from({ length: count }, (_, index) => `session-${index}`);
+
 /**
  * @type {Array<{ what: string, type: string, reason: string, fact: string | RegExp,
  * spoil: (writer: { store: any, clock: { offset: number } }) => void, tamper?: (data: any[]) => any[],
@@ -106,6 +109,16 @@ export const BAD_FACTS = [
     { what: "a report with 65 requests", value: () => fullReport(SEEK_A, { requests: 65 }) }
   ].map(({ what, value }) => ({ what, type: "viewer.sync", reason: "size", fact: "report",
     spoil: ({ store }) => store.setValue("report", value()), carried: crossed(/"report":/) })),
+  ...[
+    { what: "an advice that names no session", fact: "advice", value: { requestedHeight: 720, requestedUrgent: true } },
+    { what: "an advice that asks for a height below 0", fact: "advice", value: advice({ requestedHeight: -1 }) },
+    { what: "an advice whose buffer is null", fact: "advice", value: advice({ minimumBufferSeconds: null }) },
+    { what: "an advice with a verdict there is none of", fact: "advice", value: advice({ servingVerdict: { verdict: "perhaps" } }) },
+    { what: "an advice with a field too many", fact: "advice", value: advice({ reason: "machine-bound" }) },
+    { what: "65 sessions", fact: "sessions", reason: "size", value: sessionIds(65) },
+    { what: "a session without a name", fact: "sessions", value: ["session-1", ""] }
+  ].map(({ what, fact, value, reason = "schema" }) => ({ what, type: "viewing.sync", reason, fact,
+    spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) })),
   { what: "a deletion", type: "viewer.sync", reason: "deleted", fact: "paused",
     spoil: ({ store }) => store.setValue("paused", true).delValue("paused"), carried: crossed(/"paused":\[null/) },
   { what: "a malformed change, its stamps no stamps", type: "viewer.sync", reason: "library", fact: MALFORMED,

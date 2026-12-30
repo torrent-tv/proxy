@@ -55,7 +55,7 @@ export class OutputLifecycle {
   #host;
 
   /**
-   * @param {object} host - `retention`, `outputNeeded`, `outputWriting`, `outputReading`, `planEncodersSoon`, `now`, `invalidateWaits`, `clearWaits`, `segmentFormatOfKey`, `viewerSegmentsOn`, `budgetTimer`, `cleanupTimer`, `encodeRuns`, `keyframeTables`, `machineBudget`, `outputTimes`, `outputs`, `returns`, `segmentStore`, `sessionTtlMs`, `sourceFiles`, `timelines`, `viewers`, and optionally `noteSessionGone`
+   * @param {object} host - `retention`, `outputNeeded`, `outputWriting`, `outputReading`, `planEncodersSoon`, `now`, `invalidateWaits`, `clearWaits`, `segmentFormatOfKey`, `viewerSegmentsOn`, `budgetTimer`, `cleanupTimer`, `encodeRuns`, `keyframeTables`, `machineBudget`, `outputTimes`, `outputs`, `returns`, `segmentStore`, `sessionTtlMs`, `sourceFiles`, `timelines`, `viewers`
    */
   constructor(host) {
     this.#host = host;
@@ -94,11 +94,7 @@ export class OutputLifecycle {
     // request builds one. What does have to be forgotten is what a VIEWER was
     // watching, because their next request would resolve a session that no
     // longer exists.
-    // Each viewer on it is told it is gone before it is dropped, so the page does not find out by a request
-    // that fails (torrent-tv/meta#539).
-    const watching = [...this.#host.viewers.forOutput(session)];
-    for (const [, viewer] of watching) this.#host.noteSessionGone?.(viewer, session);
-    for (const [consumerId] of watching) {
+    for (const [consumerId] of [...this.#host.viewers.forOutput(session)]) {
       this.viewerLeaves(session, consumerId);
     }
     this.#host.viewers.outputGone(session.id);
@@ -320,6 +316,7 @@ export class OutputLifecycle {
     if (!session) {
       return false;
     }
+    this.#host.viewers.releases(sessionId, consumerId);
     // And everything that was true of them alone, in EVERY output of this film
     // they were watching — not only in the one the browser addresses. A viewer
     // watches a picture, a quality step and a soundtrack; the browser knows one

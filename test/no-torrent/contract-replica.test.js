@@ -400,6 +400,28 @@ test("the soundtrack is written for a track from 0 with either answer, and left 
   ]);
 });
 
+test("the advice and the sessions are written within their bounds and left out beyond them, with the reason (AC 4.1)", { timeout: BOUND }, async () => {
+  const long = "k".repeat(256);
+  const advice = (over = {}) => ({ sessionId: "s", requestedHeight: 720, requestedUrgent: true, ...over });
+  const without = (field) => { const { [field]: _left, ...rest } = advice(); return rest; };
+  const verdicts = ["fits", "estimated to fit", "does not fit", "no safe bound", "no measurement"];
+  const ids = (count) => Array.from({ length: count }, (_, index) => `session-${index}`);
+  await assertBounds([
+    ["viewing.sync", "advice", [advice(), advice({ sessionId: long, requestedHeight: 0, requestedUrgent: false }), advice({ minimumBufferSeconds: 0 }),
+      advice({ minimumBufferSeconds: 4.5 }), ...verdicts.map((verdict) => advice({ servingVerdict: { verdict } }))], {
+      size: [advice({ sessionId: `${long}k` })],
+      schema: [...["sessionId", "requestedHeight", "requestedUrgent"].map(without), advice({ sessionId: "" }), advice({ sessionId: 7 }),
+        advice({ requestedHeight: -1 }), advice({ requestedHeight: 720.5 }), advice({ requestedHeight: null }), advice({ requestedUrgent: 1 }),
+        advice({ minimumBufferSeconds: null }), advice({ minimumBufferSeconds: -1 }), advice({ servingVerdict: null }), advice({ servingVerdict: "fits" }),
+        advice({ servingVerdict: {} }), advice({ servingVerdict: { verdict: "FITS" } }), advice({ servingVerdict: { verdict: "fits", linkMbps: 8 } }), advice({ by: 1 }), {}]
+    }],
+    ["viewing.sync", "sessions", [[], ["s"], [long], ids(64)], {
+      size: [ids(65), [`${long}k`]],
+      schema: [[""], ["s", 7], [null], "s", {}]
+    }]
+  ]);
+});
+
 test("the largest report we have seen fits beside every other fact, and a reader gets it whole (AC 3.2)", { timeout: BOUND }, async (t) => {
   const writer = await writerOf("viewer.sync");
   const { reader, refused } = await readerOf(t, "viewer.sync");

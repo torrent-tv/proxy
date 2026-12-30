@@ -35,16 +35,11 @@
  * viewer.sync           what the proxy asks about the page's store
  * viewing.sync          a message of the store the proxy writes for the viewer
  * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor }  (its own form)
- * { type: "viewing-advice", sessionId, requestedHeight, requestedUrgent,
- *                           minimumBufferSeconds, servingVerdict }           (its own form)
- * { type: "session-gone",   sessionId }                                      (its own form)
  * ```
- * The last three are unsolicited. `subtitle-cues` is sent the moment new cues
+ * The last one is unsolicited. `subtitle-cues` is sent the moment new cues
  * are read from a file's already-downloaded pieces, to whichever channel last
- * asked for that file's subtitles over `/api/subtitles`. `viewing-advice` is
- * sent to the channel that named the viewer when the quality advice for a
- * session changes, and once when the viewer is named; `session-gone`, when the
- * session ends (torrent-tv/meta#539). None is a response to any `requestId`.
+ * asked for that file's subtitles over `/api/subtitles`. It is no response to
+ * any `requestId`.
  *
  * Bodies are sent as BINARY data-channel messages (not JSON) in both
  * directions, to avoid the ~33% base64 overhead and the JSON encode/decode
@@ -812,50 +807,6 @@ export function createDataChannelHandler({
         });
       }
     }
-  }
-
-  /**
-   * Send one viewer one message on the channel it can be reached on. A viewer
-   * with no open channel is told nothing: the advice is sent again when it is
-   * named on its next connection, and a session that ended answers its next
-   * request as gone.
-   *
-   * @param {string} consumerId
-   * @param {object} message
-   * @param {string} what - For the log line of a failed send.
-   * @returns {void}
-   */
-  function sendToViewer(consumerId, message, what) {
-    const channel = channelOfViewer(consumerId);
-    if (!channel) return;
-    send(channel, message, (error) => {
-      if (channelOfViewer(consumerId) === channel && channel.isOpen?.() !== false) {
-        logger?.warn(`[dc] ${what} failed: ${escapeLogLine(error?.message ?? error)}`);
-      }
-    });
-  }
-
-  /**
-   * The quality advice for a session, from the proxy to the viewer it is for.
-   *
-   * @param {{ consumerId: string, sessionId: string, requestedHeight: number, requestedUrgent: boolean,
-   *   minimumBufferSeconds: number | null, servingVerdict: object | null }} event
-   * @returns {void}
-   */
-  function publishViewingAdvice({ consumerId, sessionId, requestedHeight, requestedUrgent, minimumBufferSeconds,
-    servingVerdict }) {
-    sendToViewer(consumerId, { type: "viewing-advice", sessionId, requestedHeight, requestedUrgent,
-      minimumBufferSeconds, servingVerdict }, "viewing advice");
-  }
-
-  /**
-   * A session a viewer was on has ended.
-   *
-   * @param {{ consumerId: string, sessionId: string }} event
-   * @returns {void}
-   */
-  function publishSessionGone({ consumerId, sessionId }) {
-    sendToViewer(consumerId, { type: "session-gone", sessionId }, "session end notification");
   }
 
   /**
@@ -1774,9 +1725,7 @@ export function createDataChannelHandler({
     handleChannel,
     isRequestOpen: (requestId) => openRequests.has(requestId),
     publishSubtitleCues,
-    publishChaptersChanged,
-    publishViewingAdvice,
-    publishSessionGone
+    publishChaptersChanged
   };
 }
 

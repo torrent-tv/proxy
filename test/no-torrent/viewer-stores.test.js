@@ -1,6 +1,7 @@
 /**
  * @file What `ViewerStores` makes of the messages of the viewers' stores (torrent-tv/meta#574, AC 3.2, OpenSpec change
- * `viewer-intents`): which seek is adopted, once, what the page is answered, and what a hostile page can do.
+ * `viewer-intents`): which seek is adopted, once, what the page is answered, and what a hostile page can do; and what the
+ * proxy says there of itself, the quality advice and the live sessions (AC 4.1, `advice-and-sessions-facts`).
  *
  * The pages are real ones (`support/viewer-page.js`); what an adoption does is a fake here. No socket, no torrent.
  */
@@ -24,14 +25,17 @@ const seekTo = (id, positionSeconds) => ({ id, positionSeconds });
  * The stores with a record of everything they hand on.
  *
  * @param {import("node:test").TestContext} t
- * @param {{ adoptSeek?: (viewerId: string, change: object) => object, act?: (fact: string) => void, now?: () => number }} [options] - What an
- *   adoption does, and what the effect of a soundtrack, a picture, a report or a subtitle choice does.
+ * @param {{ adoptSeek?: (viewerId: string, change: object) => object, act?: (fact: string) => void, now?: () => number,
+ *   sessionsOf?: (viewerId: string) => string[] }} [options] - What an adoption does, what the effect of a soundtrack, a
+ *   picture, a report or a subtitle choice does, and the live sessions of a viewer.
  */
-async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () => {}, now = Date.now } = {}) {
+async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () => {}, now = Date.now, sessionsOf = () => [] } = {}) {
   const { createViewerStores } = await import("../../services/viewer/ViewerStores.js");
   const lines = [], adoptions = [], reports = [], arrivals = [];
   /** What was handed on and answered, in its order: the name, and for a fact what it says. */
   const steps = [];
+  /** Each fact the proxy has put into a store of its own, but the answers and the store it is about. */
+  const written = [];
   const wire = createWire();
   // A question that waits for its answer holds a timer, so every connection is ended.
   const ends = [];
@@ -44,7 +48,9 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
     return Object.assign(Object.create(writer), {
       set(fact, value) {
         if (fact === "seekAnswer") steps.push(["answer", value.id]);
-        return writer.set(fact, value);
+        const isWritten = writer.set(fact, value);
+        if (isWritten && (fact === "advice" || fact === "sessions")) written.push([fact, structuredClone(value)]);
+        return isWritten;
       },
       attach(connection) { connections.add(connection); writer.attach(connection); },
       detach(connection) { connections.delete(connection); writer.detach(connection); }
@@ -59,7 +65,7 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
       close() { connections.clear(); reader.close(); }
     });
   };
-  const stores = createViewerStores({ createReader: reading, createWriter: answering, log: (line) => { lines.push(line); }, now, intents: {
+  const stores = createViewerStores({ createReader: reading, createWriter: answering, log: (line) => { lines.push(line); }, now, sessionsOf, intents: {
     adoptSeek(viewerId, change) {
       adoptions.push({ viewerId, ...structuredClone(change) });
       steps.push(["seek", change.seek.id]);
@@ -111,7 +117,7 @@ async function storesScene(t, { adoptSeek = () => ({ adopted: true }), act = () 
     return line;
   }
   return {
-    stores, lines, adoptions, reports, arrivals, steps, wire, ends, connect, quiet: () => wire.quiet(),
+    stores, lines, adoptions, reports, arrivals, steps, written, wire, ends, connect, quiet: () => wire.quiet(),
     /** The types of the stores that still have a connection, one for each store. */
     held: () => [...held].filter(([connections]) => connections.size > 0).map(([, type]) => type).sort(),
     adopted: () => adoptions.map(({ viewerId, seek }) => [viewerId, seek.id])
@@ -725,6 +731,198 @@ test("a page cannot write into the proxy's store about it (AC 3.2)", async (t) =
   page.say({ seek: seekTo(SEEK_C, 30) });
   await scene.quiet();
   assert.deepEqual(page.read.seekAnswer, { id: SEEK_C, adopted: true });
+});
+
+// What the proxy says of itself.
+
+const ADVICE = { sessionId: "session-1", requestedHeight: 720, requestedUrgent: true, minimumBufferSeconds: 4, servingVerdict: { verdict: "fits" } };
+/** The live sessions of each viewer, as a check sets them. */
+function sessionsHeld(held = []) {
+  return Object.assign(() => held.slice(), { are: (...ids) => { held = ids; } });
+}
+const sessionLines = (scene) => scene.lines.filter((line) => line.startsWith("[viewing] sessions "));
+
+test("a new store has the viewer's sessions from its first message on, without an advice and without a line (AC 4.1)", async (t) => {
+  const scene = await storesScene(t, { sessionsOf: () => ["session-1", "session-2"] });
+  const { page } = await answeredPage(scene, { file: FILE });
+  assert.deepEqual(page.arrivals, [{ viewing: page.store, sessions: ["session-1", "session-2"] }]);
+  assert.deepEqual(sessionLines(scene), []);
+});
+
+test("an advice is written when any of its values differs from the store's, which the call tells (AC 4.1)", async (t) => {
+  const scene = await storesScene(t);
+  const { page } = await answeredPage(scene);
+  let advice = ADVICE;
+  const { minimumBufferSeconds: _none, ...withoutCushion } = ADVICE;
+  for (const next of [ADVICE, { ...ADVICE, sessionId: "session-2" }, { ...ADVICE, requestedHeight: 0 }, { ...ADVICE, requestedUrgent: false },
+    { ...ADVICE, minimumBufferSeconds: 4.5 }, { ...ADVICE, servingVerdict: { verdict: "does not fit" } }, withoutCushion]) {
+    advice = next;
+    assert.equal(scene.stores.advise(page.viewerId, advice), true, JSON.stringify(advice));
+    assert.equal(scene.stores.advise(page.viewerId, structuredClone(advice)), false, "the same again");
+    await scene.quiet();
+    assert.deepEqual(page.told.advice, advice);
+  }
+  assert.equal(scene.written.filter(([fact]) => fact === "advice").length, 7);
+});
+
+test("the sessions are written and said when they differ from the store's, and only then (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld();
+  const scene = await storesScene(t, { sessionsOf });
+  const { page } = await answeredPage(scene);
+  assert.deepEqual(page.told.sessions, []);
+  for (const ids of [["a"], ["a"], ["a", "b"], ["a", "b"], [], []]) {
+    sessionsOf.are(...ids);
+    scene.stores.sessionsChanged();
+    await scene.quiet();
+    assert.deepEqual(page.told.sessions, ids);
+  }
+  assert.deepEqual(scene.written, [[], ["a"], ["a", "b"], []].map((ids) => ["sessions", ids]));
+  assert.deepEqual(sessionLines(scene), ["a", "a,b", "-"].map((ids) => `[viewing] sessions viewer=${page.viewerId} ids=${ids}`));
+});
+
+test("sessions that change for two viewers at once are in both stores, also with a viewer before them who has no store yet (AC 4.1)", async (t) => {
+  const held = { early: [], one: ["a"], other: ["b"] };
+  const scene = await storesScene(t, { sessionsOf: (viewerId) => held[viewerId] });
+  // The first event of this viewer is no word of their page's store.
+  const early = { send() {}, close() {} };
+  scene.stores.receive(early, { source: "/viewers/early", type: "viewing.sync", subject: randomUUID(), data: [null, 1, ""] });
+  t.after(() => scene.stores.disconnected(early));
+  const { page } = await answeredPage(scene, undefined, "one");
+  const { page: other } = await answeredPage(scene, undefined, "other");
+  Object.assign(held, { one: [], other: [] });
+  scene.stores.sessionsChanged();
+  await scene.quiet();
+  assert.deepEqual([page.told.sessions, other.told.sessions], [[], []]);
+});
+
+test("each viewer is told of their own sessions and advice, and nothing of another's (AC 4.1)", async (t) => {
+  const held = { one: ["a"], other: ["b"] };
+  const scene = await storesScene(t, { sessionsOf: (viewerId) => held[viewerId] });
+  const { page } = await answeredPage(scene, undefined, "one");
+  const { page: other } = await answeredPage(scene, undefined, "other");
+  held.one = [];
+  scene.stores.sessionsChanged();
+  scene.stores.advise("one", ADVICE);
+  await scene.quiet();
+  assert.deepEqual([page.told.sessions, other.told.sessions], [[], ["b"]]);
+  assert.deepEqual([page.told.advice, other.told.advice], [ADVICE, undefined]);
+  assert.deepEqual(sessionLines(scene), ["[viewing] sessions viewer=one ids=-"]);
+});
+
+test("a viewer who is not here, has no store yet or was let go of is not written to and stops nothing (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld(["a"]);
+  const scene = await storesScene(t, { sessionsOf });
+  const tries = (viewerId) => {
+    assert.equal(scene.stores.advise(viewerId, ADVICE), false, viewerId);
+    scene.stores.sessionsChanged();
+  };
+  tries("nobody");
+  // The first event of this viewer is no word of their page's store.
+  const early = { send() {}, close() {} };
+  scene.stores.receive(early, { source: "/viewers/early", type: "viewing.sync", subject: randomUUID(), data: [null, 1, ""] });
+  t.after(() => scene.stores.disconnected(early));
+  tries("early");
+  const { page } = await answeredPage(scene);
+  scene.stores.viewerHasGone(page.viewerId);
+  sessionsOf.are("a", "b");
+  tries(page.viewerId);
+  assert.deepEqual(scene.written, [["sessions", ["a"]]], "the one store there was, when it was made");
+  assert.deepEqual(sessionLines(scene), []);
+});
+
+test("an advice and sessions the contract refuses are left out in one line each: the store keeps what it has, and its page its connection (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld(["a"]);
+  const scene = await storesScene(t, { sessionsOf });
+  const { page, line } = await answeredPage(scene);
+  scene.stores.advise(page.viewerId, ADVICE);
+  assert.equal(scene.stores.advise(page.viewerId, { ...ADVICE, minimumBufferSeconds: null }), false);
+  sessionsOf.are(...Array.from({ length: 65 }, (_, index) => `session-${index}`));
+  scene.stores.sessionsChanged();
+  await scene.quiet();
+  assert.deepEqual(scene.lines.filter((text) => text.startsWith("[sync] left out")),
+    ["advice reason=schema", "sessions reason=size"].map((what) => `[sync] left out type=viewing.sync fact=${what}`));
+  assert.deepEqual([page.told.advice, page.told.sessions], [ADVICE, ["a"]]);
+  assert.deepEqual(sessionLines(scene), []);
+  assert.equal(line.closedByProxy, 0);
+  page.say({ seek: seekTo(SEEK_B, 900) });
+  await scene.quiet();
+  assert.deepEqual(page.read.seekAnswer, { id: SEEK_B, adopted: true });
+});
+
+test("the line of the sessions writes the viewer's name escaped (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld();
+  const scene = await storesScene(t, { sessionsOf });
+  await answeredPage(scene, undefined, "x\n[viewing] sessions viewer=forged");
+  sessionsOf.are("a");
+  scene.stores.sessionsChanged();
+  assert.deepEqual(sessionLines(scene), ["[viewing] sessions viewer=x\\n[viewing] sessions viewer=forged ids=a"]);
+});
+
+test("advice and sessions that change while the page is away are in its replica after it connects again, in one change (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld(["a", "b"]);
+  const scene = await storesScene(t, { sessionsOf });
+  const { page, line } = await answeredPage(scene);
+  const second = scene.connect(page);
+  scene.stores.advise(page.viewerId, ADVICE);
+  await scene.quiet();
+  assert.deepEqual([page.told.advice, page.told.sessions], [ADVICE, ["a", "b"]]);
+  for (const one of [line, second]) one.end();
+  const next = { ...ADVICE, requestedHeight: 0, requestedUrgent: false };
+  scene.stores.advise(page.viewerId, next);
+  sessionsOf.are("b");
+  scene.stores.sessionsChanged();
+  await scene.quiet();
+  assert.deepEqual([page.told.advice, page.told.sessions], [ADVICE, ["a", "b"]], "nothing is heard without a connection");
+  const heard = page.arrivals.length;
+  scene.connect(page);
+  await scene.quiet();
+  assert.deepEqual(page.arrivals.slice(heard), [{ advice: next, sessions: ["b"] }]);
+  assert.deepEqual({ ...page.told }, { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, advice: next, sessions: ["b"] });
+});
+
+test("one of two connections closes: advice and sessions go on over the other (AC 4.1)", async (t) => {
+  const sessionsOf = sessionsHeld();
+  const scene = await storesScene(t, { sessionsOf });
+  const { page } = await answeredPage(scene);
+  const second = scene.connect(page);
+  await scene.quiet();
+  second.end();
+  sessionsOf.are("a");
+  scene.stores.sessionsChanged();
+  scene.stores.advise(page.viewerId, ADVICE);
+  await scene.quiet();
+  assert.deepEqual([page.told.advice, page.told.sessions], [ADVICE, ["a"]]);
+});
+
+test("a restarted proxy whose clock is 10 minutes behind: the page has its advice and sessions, and nothing of the process before (AC 4.1)", async (t) => {
+  const before = await storesScene(t, { sessionsOf: () => ["old-1", "old-2"] });
+  const { page, line } = await answeredPage(before);
+  before.stores.advise(page.viewerId, ADVICE);
+  await before.quiet();
+  assert.deepEqual([page.told.advice, page.told.sessions], [ADVICE, ["old-1", "old-2"]]);
+  line.end();
+
+  const after = await storesScene(t, { now: () => Date.now() - 600_000, sessionsOf: () => ["new"] });
+  after.connect(page);
+  await after.quiet();
+  assert.deepEqual({ ...page.told }, { viewing: page.store, seekAnswer: { id: SEEK_A, adopted: true }, sessions: ["new"] }, "no advice until a report is judged");
+  const next = { sessionId: "new", requestedHeight: 0, requestedUrgent: false };
+  after.stores.advise(page.viewerId, next);
+  await after.quiet();
+  assert.deepEqual(page.told.advice, next);
+});
+
+test("another store of the page: the sessions are in the proxy's new one, the advice of the file before is not, and the same advice is written again (AC 4.1)", async (t) => {
+  const scene = await storesScene(t, { sessionsOf: () => ["a"] });
+  const { page } = await answeredPage(scene);
+  assert.equal(scene.stores.advise(page.viewerId, ADVICE), true);
+  page.begins();
+  page.say({ file: { ...FILE, fileIndex: 1 } });
+  await scene.quiet();
+  assert.deepEqual({ ...page.told }, { viewing: page.store, sessions: ["a"] });
+  assert.equal(scene.stores.advise(page.viewerId, ADVICE), true);
+  await scene.quiet();
+  assert.deepEqual(page.told.advice, ADVICE);
 });
 
 /**

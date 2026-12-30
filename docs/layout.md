@@ -193,12 +193,13 @@ service and the memory of encoder inputs they share (pure; the forecast hands it
 and joins it to the forecast (pure; `ViewerRequests` is handed it with the forecast).
 `ViewerPlaybackState` keeps, per viewer and output, the rate readings and wait history, the cuts of the page
 reports the forecast read, the start forecast's RUN
-(the one computation in progress) and its KEPT RESULT (the last not-ready result and the marks it is true of), and the
-advice last sent to the page. `stored-forecast.js` says which result is kept, which facts of the forecast's input are
+(the one computation in progress) and its KEPT RESULT (the last not-ready result and the marks it is true of).
+`stored-forecast.js` says which result is kept, which facts of the forecast's input are
 marks and whether a kept result is still true (pure;
 [`playback-start-forecast.md`](playback-start-forecast.md)).
 `ViewerStores` reads the store each viewer's page writes (`viewer.sync`: file, seek, pause, soundtrack, picture, subtitle choice, report), writes the
-proxy's store for it (`viewing.sync`: the answer to a seek), and says which seek is adopted, once. What each fact
+proxy's store for it (`viewing.sync`: the answer to a seek, the quality advice and the sessions the viewer's page
+addresses), and says which seek is adopted, once. What each fact
 does is `server/viewer-intents.js`, handed in by `server.js`, as are the replicas of `contract/replica.js`: this layer imports nothing
 above itself. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;

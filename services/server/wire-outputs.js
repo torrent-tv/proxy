@@ -150,11 +150,8 @@ function buildHttpBaseUrl(host, port) {
  * @property {(opening: object) => object | undefined} [openingObservationFor] - Diagnostic context captured for that opening.
  * @property {string}  [segmentFormatId]    - Output container: "fmp4" (default)
  *   or "mpegts". See `../segment-formats/index.js`.
- * @property {(event: { consumerId: string, sessionId: string, requestedHeight: number, requestedUrgent: boolean,
- *   minimumBufferSeconds: number | null, servingVerdict: object | null }) => void} [onViewingAdvice] -
- *   The advice a viewer's page is told when it changes (`viewing-advice`).
- * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] -
- *   A session the viewer was on has ended (`session-gone`).
+ * @property {(viewerId: string, advice: object) => boolean} [advise] -
+ *   States a viewer's quality advice in their store; tells whether it differs from what the store had.
  * @property {(requestId: string) => boolean} [isRequestOpen] -
  *   Whether a request of the data channel is still open. Left out, every request is.
  */
@@ -180,10 +177,8 @@ export function wireOutputs({
     openingObservationFor = null,
     onLeftWaiting = null,
     onSeekAdopted = null,
-    // Told when a viewer's advice or a session's end is for the page: the transport carries them
-    // (`publishViewingAdvice`, `publishSessionGone`); this layer says what and to whom.
-    onViewingAdvice = null,
-    onSessionGone = null,
+    // Where a viewer's advice is stated: their store says it to the page.
+    advise = null,
     // Whether a request of the data channel is still open: one that has ended makes no entry in `Assignments`.
     isRequestOpen = undefined,
     enabled,
@@ -572,8 +567,6 @@ export function wireOutputs({
     clearWaits: () => waits.clear(),
     forgetForecastOutput: (output) => parts.viewerRequests.outputDisposed(output),
     viewerDeparted: (viewer) => parts.viewerRequests.viewerDeparted(viewer),
-    ...(onSessionGone && { noteSessionGone: (viewer, output) =>
-      onSessionGone({ consumerId: viewer.id, sessionId: output.id }) }),
     outputViewerDeparted: (viewer, output) => parts.viewerRequests.outputViewerDeparted(viewer, output),
     segmentFormatOfKey,
     // Where the viewers of one output stand, in its segments: what the store
@@ -636,7 +629,7 @@ export function wireOutputs({
   parts.viewerRequests = new ViewerRequests({
     observeWait,
     hasPlaybackDemand,
-    onViewingAdvice,
+    advise,
     onSeekAdopted,
     viewerPlaybackState: parts.viewerPlaybackState,
     startupWorkOf: request => (parts.startupWorkOf ?? unknownRangeMergeWork)(request),

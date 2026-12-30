@@ -129,8 +129,6 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @property {() => boolean} [isShuttingDown] - Whether process shutdown has started.
  * @property {() => void} [onManagedStartup] - Called before allocating resources that shutdown must close.
  * @property {(code: number) => void} [onWorkerEnded] - Notified of an unplanned worker exit.
- * @property {(event: object) => void} [onViewingAdvice] - A viewer's quality advice changed (`viewing-advice` on its channel).
- * @property {(event: { consumerId: string, sessionId: string }) => void} [onSessionGone] - A session a viewer was on ended (`session-gone`).
  * @property {(requestId: string) => boolean} [isRequestOpen] - Whether a request of the data channel is still open.
  * @property {(filename: string, options: import("node:worker_threads").WorkerOptions) => import("node:worker_threads").Worker} [createWorker]
  */
@@ -142,7 +140,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number, openingTrace: SourceWaitTrace["openingTrace"] } | null>}
  */
 export async function startProxyServer({
-  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, onViewingAdvice, onSessionGone, isRequestOpen, diagnostics, budgetPolicy,
+  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, onChaptersChanged, isRequestOpen, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -416,8 +414,8 @@ export async function startProxyServer({
     logger
   });
   const outputParts = wireOutputs({
-    onViewingAdvice,
-    onSessionGone,
+    // The stores are made further down; the first judgement needs a report, which comes through them.
+    advise: (viewerId, advice) => viewerStores.advise(viewerId, advice),
     onLeftWaiting: consumer => waitTrace.detachViewer(consumer),
     onSeekAdopted: () => waitTrace.pruneViewers(viewers),
     isRequestOpen,
@@ -897,7 +895,8 @@ export async function startProxyServer({
     },
     invalidateWaits: (output) => serving.invalidateWaits(output) });
   const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
-    intents: viewerIntents });
+    sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), intents: viewerIntents });
+  outputParts.viewerChanges.on("change", () => viewerStores.sessionsChanged());
 
   await app.listen({ host, port: selectedPort }).catch(async error => {
     try {

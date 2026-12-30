@@ -218,6 +218,32 @@ export class Viewers {
   }
 
   /**
+   * The page of this viewer addresses this output: a start of theirs has claimed it (`isAnswered` false), or a
+   * start was answered with it or their report names it (true). Puts nobody on the output.
+   *
+   * @param {object} output
+   * @param {string} consumerId
+   * @param {boolean} [isAnswered] - Whether the page has the id.
+   */
+  addresses(output, consumerId, isAnswered = false) {
+    const viewer = this.get(consumerId);
+    if (!viewer?.isPresent()) return;
+    const had = viewer.addressed.get(output.id);
+    viewer.addressed.set(output.id, isAnswered || had === true);
+    if (had === undefined) this.#onChange();
+  }
+
+  /** The page of this viewer has released this output. */
+  releases(outputId, consumerId) {
+    if (this.get(consumerId)?.addressed.delete(outputId)) this.#onChange();
+  }
+
+  /** A start that claimed this output ends without an answer: an id the page never got goes. */
+  startUnanswered(outputId, consumerId) {
+    if (this.get(consumerId)?.addressed.get(outputId) === false) this.releases(outputId, consumerId);
+  }
+
+  /**
    * The viewer with this id, or null when nobody by that name is watching
    * anything. Never makes one.
    *
@@ -429,6 +455,8 @@ export class Viewers {
    */
   outputGone(outputId) {
     for (const [consumerId, viewer] of this.#byId) {
+      // Also of a viewer who is not on it: their page may address a step they are not on now.
+      viewer.addressed.delete(outputId);
       if (!viewer.outputs.delete(outputId)) continue;
       if (viewer.activeVariantId === outputId) viewer.activeVariantId = null;
       if (viewer.outputs.size === 0 && !viewer.source) {

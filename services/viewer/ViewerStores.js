@@ -3,8 +3,9 @@
  * to a store of its own.
  *
  * The page is the only writer of `viewer.sync`: the file, the last seek, the pause, the chosen soundtrack, the picture
- * on screen, the chosen subtitle and the last report. The proxy is the only writer of `viewing.sync`: which store of the page it answers, and
- * the answer to the last seek. A viewer is the sender of the events, and may be here on several connections at once:
+ * on screen, the chosen subtitle and the last report. The proxy is the only writer of `viewing.sync`: which store of the page it answers, the
+ * answer to the last seek, the quality advice (`advice`) and the sessions the viewer's page addresses (`sessions`). What
+ * is in the store is what was last said, so nothing remembers it beside. A viewer is the sender of the events, and may be here on several connections at once:
  * they all carry the same two stores.
  *
  * A SEEK IS KNOWN BY ITS ID, compared with the last one acted on and for equality only: ids have no order. What a
@@ -24,6 +25,7 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *   createWriter: typeof import("../../contract/replica.js").createWriter,
  *   log: (line: string) => void,
  *   now: () => number,
+ *   sessionsOf: (viewerId: string) => string[],
  *   intents: {
  *     adoptSeek: (viewerId: string, change: { file: object, seek: object, paused?: boolean, report?: object }, arrivedAt: number) => { adopted: boolean },
  *     soundtrack: (viewerId: string, wish: { trackIndex: number, browserPlays: boolean }) => void,
@@ -33,7 +35,7 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *   }
  * }} parts
  */
-export function createViewerStores({ createReader, createWriter, log, now, intents }) {
+export function createViewerStores({ createReader, createWriter, log, now, sessionsOf, intents }) {
   /**
    * @typedef {object} Entry
    * @property {string} id - The viewer's.
@@ -69,9 +71,15 @@ export function createViewerStores({ createReader, createWriter, log, now, inten
     detachAll(viewer);
     const writer = createWriter({ type: "viewing.sync", log, now });
     writer.set("viewing", store);
+    writer.set("sessions", sessionsOf(viewer.id));
     Object.assign(viewer, { answers: { store, writer }, actedOn: null, adopted: null, file: null });
     for (const connection of viewer.connections) writer.attach(connection);
     return writer;
+  }
+
+  /** Writes a fact of the proxy's store when it differs from the value there. @returns {boolean} Whether it wrote. */
+  function say(writer, fact, value) {
+    return JSON.stringify(writer.store.getValue(fact)) !== JSON.stringify(value) && writer.set(fact, value);
   }
 
   function detachAll({ answers, connections }) {
@@ -165,6 +173,28 @@ export function createViewerStores({ createReader, createWriter, log, now, inten
         viewer.reader.disconnected(connection);
         // The page's store may now be the one that a connection left open speaks of.
         answersOf(viewer);
+      }
+    },
+
+    /**
+     * The quality advice of a viewer whose page has a store.
+     *
+     * @param {string} viewerId
+     * @param {{ sessionId: string, requestedHeight: number, requestedUrgent: boolean, minimumBufferSeconds?: number,
+     *   servingVerdict?: { verdict: string } }} advice
+     * @returns {boolean} Whether it was written: false for the value already there.
+     */
+    advise(viewerId, advice) {
+      const writer = viewers.get(viewerId)?.answers?.writer;
+      return writer !== undefined && say(writer, "advice", advice);
+    },
+
+    /** The viewers have changed: each one's store gets their sessions when those differ. */
+    sessionsChanged() {
+      for (const { id, answers } of viewers.values()) {
+        if (!answers) continue;
+        const ids = sessionsOf(id);
+        if (say(answers.writer, "sessions", ids)) log(`[viewing] sessions viewer=${escaped(id)} ids=${ids.join(",") || "-"}`);
       }
     },
 

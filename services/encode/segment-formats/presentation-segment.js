@@ -1,4 +1,7 @@
-import { presentationRangesOf, readTrackEdits, walkBoxes } from "./mp4-boxes.js";
+import { readDeclared } from "./closed-samples.js";
+
+/** `sample_is_non_sync_sample` in the sample flags of ISO/IEC 14496-12. */
+const SAMPLE_IS_NON_SYNC = 0x10000;
 
 /**
  * A closed piece as it is served.
@@ -30,50 +33,38 @@ import { presentationRangesOf, readTrackEdits, walkBoxes } from "./mp4-boxes.js"
  * @param {Buffer | null} following - The piece the muxer closed after it.
  * @param {{ from: number, to: number }} interval - The piece's published stretch.
  * @param {{ firstOfRun?: boolean, leading?: Buffer | null, proofBearing?: boolean, followingProofBearing?: boolean }} [options]
- * @returns {Buffer}
+ * @returns {Generator<undefined, Buffer>}
  */
-export function presentationSegment(current, following, { from, to }, { firstOfRun = false, leading = null, proofBearing = false, followingProofBearing = proofBearing } = {}) {
-  const own = packetsOf(current, { proofBearing });
-  const next = following ? packetsOf(following, { proofBearing: followingProofBearing }) : null;
-  const before = leading ? packetsOf(leading, { proofBearing }) : null;
+export function* presentationSegmentSteps(current, following, { from, to }, { firstOfRun = false, leading = null, proofBearing = false, followingProofBearing = proofBearing } = {}) {
+  const own = yield* readDeclared(current, { proofBearing });
+  const next = following ? yield* readDeclared(following, { proofBearing: followingProofBearing }) : null;
+  const before = leading ? yield* readDeclared(leading, { proofBearing }) : null;
   // A piece given the leading pictures of the run before is written on that
   // run's clock, under its init: that run decoded the group before the
   // keyframe, so its decode times lie earlier than this run's, and a decode
   // time cannot lie before the clock's origin. Every track moves by the
   // difference of the two inits' positions.
-  const spliced = firstOfRun && before ? splicedPicture(own, before) : null;
+  const spliced = firstOfRun && before ? yield* splicedPicture(own, before) : null;
   const clock = spliced ? before : own;
   const tracks = [];
-  for (const [id, track] of own.tracks) {
+  for (const [id, { kind }] of own.tracks) {
     const edit = own.edits.get(id);
     if (!edit) throw new Error("A segment track has no declared clock.");
     const move = spliced ? edit.offset - clock.edits.get(id).offset : 0n;
-    if (track.kind === "vide") {
-      const samples = spliced?.id === id ? spliced.samples : firstOfRun ? withoutLeading(track.samples, edit) : track.samples;
-      tracks.push({ id, samples: spliced?.id === id ? samples : samples.map(sample => ({ ...sample, dts: sample.dts + move })),
-        timedByDecode: firstOfRun });
+    if (kind === "vide") {
+      const lead = firstOfRun && spliced?.id !== id ? yield* leadingCount(own.samplesOf(id), edit) : 0;
+      tracks.push({ id, samples: spliced?.id === id ? spliced.samples : () => moved(without(own.samplesOf(id), lead), move), timedByDecode: firstOfRun });
       continue;
     }
-    const samples = [...track.samples].map(sample => ({ ...sample, dts: sample.dts + move }));
-    if (next?.tracks.has(id)) {
-      const nextEdit = next.edits.get(id);
-      if (!nextEdit || nextEdit.timescale !== edit.timescale) throw new Error("Adjacent segment clocks differ.");
-      for (const sample of next.tracks.get(id).samples) {
-        samples.push({ ...sample, dts: sample.dts + nextEdit.offset - edit.offset + move });
-      }
-    }
+    const nextEdit = next?.tracks.has(id) ? next.edits.get(id) : null;
+    if (next?.tracks.has(id) && nextEdit?.timescale !== edit.timescale) throw new Error("Adjacent segment clocks differ.");
     const start = BigInt(Math.round(from * Number(edit.timescale)));
     const end = BigInt(Math.round(to * Number(edit.timescale)));
     const offset = clock.edits.get(id).offset;
-    const selected = samples.filter(sample => {
-      const pts = sample.dts + sample.composition + offset;
-      return pts < end && pts + sample.duration > start;
-    });
-    if (!selected.length) throw new Error("A presentation segment lacks required media.");
-    selected.sort((left, right) => left.dts < right.dts ? -1 : left.dts > right.dts ? 1 : 0);
-    tracks.push({ id, samples: selected });
+    tracks.push({ id, samples: () => shownWithin(inDecodeOrder(moved(own.samplesOf(id), move),
+      nextEdit ? moved(next.samplesOf(id), nextEdit.offset - edit.offset + move) : [].values()), { start, end, offset }) });
   }
-  return writePiece(clock.init, tracks, proofBearing);
+  return yield* writePiece(clock.init, tracks, proofBearing);
 }
 
 /**
@@ -83,37 +74,99 @@ export function presentationSegment(current, following, { from, to }, { firstOfR
  * last cut for the run that starts at that keyframe.
  *
  * @param {Buffer} piece - A closed file, with its own init.
- * @returns {Buffer | null}
+ * @returns {Generator<undefined, Buffer | null>}
  */
-export function leadingPictures(piece, { proofBearing = false } = {}) {
-  const own = packetsOf(piece, { proofBearing });
+export function* leadingPictureSteps(piece, { proofBearing = false } = {}) {
+  const own = yield* readDeclared(piece, { proofBearing });
   const tracks = [];
-  for (const [id, track] of own.tracks) {
-    if (track.kind !== "vide") continue;
-    const edit = own.edits.get(id);
-    const count = leadingCount(track.samples, edit);
-    if (count > 0) tracks.push({ id, samples: track.samples.slice(0, count + 1) });
+  for (const [id, { kind }] of own.tracks) {
+    if (kind !== "vide") continue;
+    const count = yield* leadingCount(own.samplesOf(id), own.edits.get(id));
+    if (count > 0) tracks.push({ id, samples: () => first(own.samplesOf(id), count + 1) });
   }
-  return tracks.length ? writePiece(own.init, tracks, proofBearing) : null;
+  return tracks.length ? yield* writePiece(own.init, tracks, proofBearing) : null;
 }
 
 /** How many pictures decoded right after the first one are shown before it. */
-function leadingCount(samples, edit) {
-  const first = samples[0];
-  if (!first || (first.flags & SAMPLE_IS_NON_SYNC) !== 0) return 0;
-  const shown = first.dts + first.composition + edit.offset;
-  let count = 0;
-  while (count + 1 < samples.length) {
-    const sample = samples[count + 1];
-    if (sample.dts + sample.composition + edit.offset >= shown) break;
-    count += 1;
+function* leadingCount(samples, edit) {
+  let shown = null, count = 0;
+  for (const sample of samples) {
+    if (sample === null) { yield; continue; }
+    const at = sample.dts + sample.composition + edit.offset;
+    if (shown === null) {
+      if ((sample.flags & SAMPLE_IS_NON_SYNC) !== 0) return 0;
+      shown = at;
+    } else if (at >= shown) break;
+    else count += 1;
   }
   return count;
 }
 
-/** A run's first picture samples without the leading pictures it could not make. */
-function withoutLeading(samples, edit) {
-  return [samples[0], ...samples.slice(1 + leadingCount(samples, edit))];
+/** Samples on a clock moved by so many ticks. */
+function* moved(samples, move) {
+  for (const sample of samples) {
+    if (sample !== null) sample.dts += move;
+    yield sample;
+  }
+}
+
+/** The first `count` samples. */
+function* first(samples, count) {
+  for (const sample of samples) {
+    yield sample;
+    if (sample !== null && --count === 0) return;
+  }
+}
+
+/** The first sample and those after its `count` leading pictures, which the run could not make. */
+function* without(samples, count) {
+  let at = 0;
+  for (const sample of samples) {
+    if (sample === null || at === 0 || at > count) yield sample;
+    if (sample !== null) at += 1;
+  }
+}
+
+/** Two stretches of one track, each in decode order, as one. */
+function* inDecodeOrder(left, right) {
+  const taken = function* (samples) {
+    let step = samples.next();
+    while (!step.done && step.value === null) {
+      yield null;
+      step = samples.next();
+    }
+    return step.done ? null : step.value;
+  };
+  let one = yield* taken(left), two = yield* taken(right);
+  while (one !== null || two !== null) {
+    if (two === null || (one !== null && one.dts <= two.dts)) {
+      yield one;
+      one = yield* taken(left);
+    } else {
+      yield two;
+      two = yield* taken(right);
+    }
+  }
+}
+
+/** The samples of a soundtrack shown between two times. */
+function* shownWithin(samples, { start, end, offset }) {
+  for (const sample of samples) {
+    if (sample === null) { yield null; continue; }
+    const shown = sample.dts + sample.composition + offset;
+    if (shown < end && shown + sample.duration > start) yield sample;
+  }
+}
+
+/** One sample of a track, by its number, or the last one where no number is given; undefined where there is none. */
+function* sampleAt(samples, index = Number.POSITIVE_INFINITY) {
+  let at = 0, last;
+  for (const sample of samples) {
+    if (sample === null) { yield; continue; }
+    last = sample;
+    if (at++ === index) return sample;
+  }
+  return index === Number.POSITIVE_INFINITY ? last : undefined;
 }
 
 /**
@@ -124,310 +177,105 @@ function withoutLeading(samples, edit) {
  * two do not begin with the same keyframe, the clocks differ, any track has no
  * position in the other init, or the decode order would not move forward.
  */
-function splicedPicture(own, before) {
-  for (const [id, track] of own.tracks) {
-    if (track.kind !== "vide") continue;
+function* splicedPicture(own, before) {
+  for (const [id, { kind }] of own.tracks) {
+    if (kind !== "vide") continue;
     const edit = own.edits.get(id);
-    const theirs = before.tracks.get(id)?.samples;
+    const theirs = before.tracks.get(id);
     const theirEdit = before.edits.get(id);
-    if (!edit || !theirs || theirs.length < 2 || !theirEdit || theirEdit.timescale !== edit.timescale) return null;
+    if (!edit || !theirs || theirs.count < 2 || !theirEdit || theirEdit.timescale !== edit.timescale) return null;
     if ([...own.tracks.keys()].some(other => !before.edits.has(other))) return null;
-    const keyframe = track.samples[0];
-    if (keyframe.dts + keyframe.composition + edit.offset !== theirs[0].dts + theirs[0].composition + theirEdit.offset ||
-      !keyframe.bytes.equals(theirs[0].bytes)) return null;
+    const keyframe = yield* sampleAt(own.samplesOf(id), 0), theirKeyframe = yield* sampleAt(before.samplesOf(id), 0);
+    if (keyframe.dts + keyframe.composition + edit.offset !== theirKeyframe.dts + theirKeyframe.composition + theirEdit.offset ||
+      !keyframe.bytes.equals(theirKeyframe.bytes)) return null;
     const move = edit.offset - theirEdit.offset;
-    const rest = track.samples.slice(1 + leadingCount(track.samples, edit)).map(sample => ({ ...sample, dts: sample.dts + move }));
-    if (rest.length && theirs.at(-1).dts >= rest[0].dts) return null;
-    return { id, samples: [...theirs, ...rest] };
+    const lead = yield* leadingCount(own.samplesOf(id), edit);
+    const rest = yield* sampleAt(own.samplesOf(id), 1 + lead);
+    if (rest && (yield* sampleAt(before.samplesOf(id))).dts >= rest.dts + move) return null;
+    return { id, samples: function* () {
+      yield* before.samplesOf(id);
+      let at = 0;
+      for (const sample of moved(own.samplesOf(id), move)) if (sample === null || at++ > lead) yield sample;
+    } };
   }
   return null;
 }
 
-/** `sample_is_non_sync_sample` in the sample flags of ISO/IEC 14496-12. */
-const SAMPLE_IS_NON_SYNC = 0x10000;
+/** The length of the header of a box. */
+const BOX = 8;
+/** The version and the flags of a full box. */
+const FULL = 4;
 
-function writePiece(init, tracks, proofBearing = false) {
-  const makeMoof = offset => box("moof", full("mfhd", 0, 0, u32(1)), ...tracks.map(track => {
-    let decodeTime = track.samples[0].dts;
-    const entries = track.samples.map((sample, index) => {
+/**
+ * One fragment with a run for each track, after its init. The samples are walked twice: once for how many there are and
+ * how long, and once to write each into its place.
+ *
+ * @param {Buffer} init
+ * @param {Array<{ id: number, samples: () => Iterable<object | null>, timedByDecode?: boolean }>} tracks
+ */
+function* writePiece(init, tracks, proofBearing = false) {
+  const written = [];
+  for (const track of tracks) {
+    const held = { ...track, count: 0, bytes: 0, dts: 0n, description: null };
+    for (const sample of track.samples()) {
+      if (sample === null) { yield; continue; }
+      if (held.count === 0) {
+        held.dts = sample.dts;
+        held.description = proofBearing ? sample.description : null;
+      } else if (held.description && sample.description !== held.description)
+        throw new Error("Cannot rewrite different sample descriptions into one fragment track.");
+      held.count += 1;
+      held.bytes += sample.size;
+    }
+    if (held.count === 0) throw new Error("A presentation segment lacks required media.");
+    held.tfhd = BOX + FULL + (held.description ? 8 : 4);
+    held.trun = BOX + FULL + 8 + held.count * 16;
+    held.traf = BOX + held.tfhd + BOX + FULL + 8 + held.trun;
+    written.push(held);
+  }
+  const payload = written.reduce((sum, track) => sum + track.bytes, 0);
+  const moof = BOX + BOX + FULL + 4 + written.reduce((sum, track) => sum + track.traf, 0);
+  const out = Buffer.allocUnsafe(init.length + moof + BOX + payload);
+  let at = init.copy(out);
+  const u32 = value => { at = out.writeUInt32BE(value, at); };
+  const box = (size, type) => { u32(size); at += out.write(type, at, "latin1"); };
+  const full = (size, type, version, flags) => { box(size, type); u32(version * 0x1000000 + flags); };
+  box(moof, "moof");
+  full(BOX + FULL + 4, "mfhd", 0, 0);
+  u32(1);
+  let data = init.length + moof + BOX;
+  for (const track of written) {
+    box(track.traf, "traf");
+    full(track.tfhd, "tfhd", 0, track.description ? 0x20002 : 0x20000);
+    u32(track.id);
+    if (track.description) u32(track.description);
+    full(BOX + FULL + 8, "tfdt", 1, 0);
+    at = out.writeBigUInt64BE(track.dts, at);
+    full(track.trun, "trun", 1, 0xf01);
+    u32(track.count);
+    at = out.writeInt32BE(data - init.length, at);
+    let decodeTime = track.dts, last = null;
+    const write = (sample, following) => {
       // A picture taken from another run's decode clock keeps that clock, so
       // its duration in decode order is the step to the next decode time. Any
       // other sample keeps its own duration, and its presentation time is kept
       // relative to the decode clock actually written here.
-      const following = track.samples[index + 1];
       const duration = track.timedByDecode && following ? following.dts - sample.dts : sample.duration;
       const composition = sample.dts + sample.composition - decodeTime;
       decodeTime += duration;
-      return Buffer.concat([
-        u32(Number(duration)), u32(sample.bytes.length), u32(sample.flags), i32(Number(composition))
-      ]);
-    });
-    const payload = Buffer.concat([u32(track.samples.length), i32(offset), ...entries]);
-    offset += track.samples.reduce((bytes, sample) => bytes + sample.bytes.length, 0);
-    const clock = Buffer.alloc(8);
-    clock.writeBigUInt64BE(track.samples[0].dts);
-    const description = proofBearing ? track.samples[0].description : null;
-    if (description && track.samples.some(sample => sample.description !== description))
-      throw new Error("Cannot rewrite different sample descriptions into one fragment track.");
-    const tfhd = description ? full("tfhd", 0, 0x20002, Buffer.concat([u32(track.id), u32(description)])) :
-      full("tfhd", 0, 0x20000, u32(track.id));
-    return box("traf", tfhd, full("tfdt", 1, 0, clock), full("trun", 1, 0xf01, payload));
-  }));
-  const size = makeMoof(0).length;
-  return Buffer.concat([init, makeMoof(size + 8), box("mdat", ...tracks.flatMap(track => track.samples.map(sample => sample.bytes)))]);
-}
-
-/** Ordered video samples, with their actual payload and edited clock. */
-export function readPictureSamples(raw, { expectedCount, withRanges = false } = {}) {
-  const { tracks, edits } = packetsOf(raw, { proofBearing: true, expectedCount });
-  const video = [...tracks].filter(([, track]) => track.kind === "vide");
-  if (video.length !== 1) return null;
-  const [id, track] = video[0], edit = edits.get(id);
-  if (!edit) return null;
-  const picture = { id, timescale: edit.timescale, samples: track.samples.map(sample => ({
-    start: sample.dts + sample.composition + edit.offset, duration: sample.duration,
-    sync: (sample.flags & SAMPLE_IS_NON_SYNC) === 0, bytes: sample.bytes
-  })) };
-  if (withRanges) picture.ranges = presentationRangesOf(
-    new Map([...tracks].map(([id, track]) => [id, track.samples.map(sample => ({
-      start: sample.dts + sample.composition + edits.get(id).offset, duration: sample.duration,
-      keyframe: (sample.flags & SAMPLE_IS_NON_SYNC) === 0, fragment: sample.fragment
-    }))])), edits, new Map([...tracks].map(([id, track]) => [id, track.kind])));
-  return picture;
-}
-
-function packetsOf(raw, { proofBearing = false, expectedCount } = {}) {
-  const edits = readTrackEdits(raw, true, proofBearing);
-  const tracks = new Map();
-  const defaults = new Map();
-  const descriptions = new Map();
-  const descriptors = [];
-  const decodeEnds = new Map();
-  const sampleCounts = new Map();
-  let aggregateBytes = 0, aggregateCount = 0, fragment = 0;
-  const payloads = [];
-  walkBoxes(raw, (type, start, end) => { if (type === "mdat") payloads.push([start, end]); }, 0, raw.length, () => false, true);
-  const availableBytes = payloads.reduce((sum, [start, end]) => sum + end - start, 0);
-  let id = null, firstMoof = null;
-  walkBoxes(raw, (type, start, end, _header, parents) => {
-    if (((type === "tfhd" || type === "tfdt" || type === "trun") && parents.join("/") !== "moof/traf") ||
-      ((type === "traf" || type === "mfhd") && parents.join("/") !== "moof") ||
-      (type === "moof" && parents.length)) throw new Error("Invalid fragment declaration context.");
-    if (type === "trak") id = null;
-    if (type === "tkhd") id = raw.readUInt32BE(start + (raw[start] === 1 ? 20 : 12));
-    if (type === "hdlr" && parents.at(-1) === "mdia") {
-      if (parents.join("/") !== "moov/trak/mdia" || id === null || tracks.has(id) || end - start < 24 || raw.readUInt32BE(start) !== 0)
-        throw new Error("Invalid track handler declaration.");
-      tracks.set(id, { kind: raw.toString("latin1", start + 8, start + 12), samples: [] });
+      u32(Number(duration));
+      u32(sample.size);
+      u32(sample.flags);
+      at = out.writeInt32BE(Number(composition), at);
+      data += sample.bytes.copy(out, data);
+    };
+    for (const sample of track.samples()) {
+      if (sample === null) { yield; continue; }
+      if (last) write(last, sample);
+      last = sample;
     }
-    if (proofBearing && type === "stsd") {
-      if (parents.join("/") !== "moov/trak/mdia/minf/stbl" || !edits.has(id) || descriptions.has(id) ||
-        end - start < 8 || raw.readUInt32BE(start) !== 0) throw new Error("Invalid sample description declaration.");
-      const count = raw.readUInt32BE(start + 4);
-      let entries = 0;
-      walkBoxes(raw, (_type, body, entryEnd) => {
-        if (entryEnd - body < 8) throw new Error("Invalid sample entry.");
-        entries++;
-      }, start + 8, end, () => false, true, ["stsd"]);
-      if (!count || count !== entries) throw new Error("Invalid sample description count.");
-      descriptions.set(id, count);
-    }
-    if (type === "trex") {
-      if (parents.join("/") !== "moov/mvex" || end - start !== 24 || raw.readUInt32BE(start) !== 0)
-        throw new Error("Invalid fragment sample defaults.");
-      const trackId = raw.readUInt32BE(start + 4);
-      if (!edits.has(trackId) || defaults.has(trackId) || !raw.readUInt32BE(start + 8))
-        throw new Error("Invalid default track declaration.");
-      defaults.set(trackId, { description: raw.readUInt32BE(start + 8), duration: raw.readUInt32BE(start + 12), size: raw.readUInt32BE(start + 16), flags: raw.readUInt32BE(start + 20) });
-    }
-  }, 0, raw.length, undefined, true);
-  if (tracks.size !== edits.size) throw new Error("Missing track handler.");
-  if (proofBearing && [...tracks.keys()].some(id => !descriptions.has(id) || !defaults.has(id) ||
-    defaults.get(id).description > descriptions.get(id))) throw new Error("Fragment sample bytes are incomplete: invalid default sample description.");
-  walkBoxes(raw, (type, start, end, moof) => {
-    if (type !== "moof") return;
-    firstMoof ??= moof;
-    let hasHeader = false;
-    const fragmentTracks = new Set();
-    let previousDataEnd = moof;
-    walkBoxes(raw, (type, trafStart, trafEnd) => {
-      if (type === "mfhd") {
-        if (hasHeader || trafEnd - trafStart !== 8 || raw.readUInt32BE(trafStart) !== 0) throw new Error("Invalid fragment header.");
-        hasHeader = true;
-      }
-      if (type !== "traf") return;
-      const fragmentNumber = ++fragment;
-      let trackId, clock = null, base = previousDataEnd, data = null, values, runs = 0;
-      walkBoxes(raw, (type, at, boxEnd) => {
-        if (type === "tfhd") {
-          if (trackId !== undefined || at + 8 > boxEnd || raw[at] !== 0) throw new Error("Invalid fragment track declaration.");
-          const flags = raw.readUIntBE(at + 1, 3);
-          if ((flags & ~0x03003b) !== 0 || (flags & 0x10000) || ((flags & 1) && (flags & 0x20000)))
-            throw new Error("Invalid fragment track flags.");
-          trackId = raw.readUInt32BE(at + 4);
-          if (!tracks.has(trackId) || fragmentTracks.has(trackId)) throw new Error("Invalid fragment track identity.");
-          fragmentTracks.add(trackId);
-          if (flags & 0x20000) base = moof;
-          values = { ...defaults.get(trackId) };
-          let cursor = at + 8;
-          if (flags & 1) {
-            if (cursor + 8 > boxEnd) throw new Error("Fragment data base is truncated.");
-            base = Number(raw.readBigUInt64BE(cursor)); cursor += 8;
-            if (!Number.isSafeInteger(base)) throw new Error("Invalid fragment data base.");
-          }
-          if (flags & 2) {
-            if (cursor + 4 > boxEnd || !raw.readUInt32BE(cursor)) throw new Error("Invalid sample description index.");
-            values.description = raw.readUInt32BE(cursor); cursor += 4;
-          }
-          if (proofBearing && !(values.description > 0 && values.description <= descriptions.get(trackId)))
-            throw new Error("Invalid selected sample description.");
-          for (const [flag, field] of [[8, "duration"], [16, "size"], [32, "flags"]]) {
-            if (flags & flag) {
-              if (cursor + 4 > boxEnd) throw new Error("Fragment default is truncated.");
-              values[field] = raw.readUInt32BE(cursor); cursor += 4;
-            }
-          }
-          if (cursor !== boxEnd) throw new Error("Fragment sample bytes are incomplete: invalid fragment track size.");
-        } else if (type === "tfdt") {
-          if (clock !== null || !values || at + 4 > boxEnd || ![0, 1].includes(raw[at]) ||
-            raw.readUIntBE(at + 1, 3) !== 0 || at + (raw[at] === 1 ? 12 : 8) !== boxEnd)
-            throw new Error("Invalid fragment clock declaration.");
-          clock = raw[at] === 1 ? raw.readBigUInt64BE(at + 4) : BigInt(raw.readUInt32BE(at + 4));
-          if (proofBearing && clock < (decodeEnds.get(trackId) ?? 0n)) throw new Error("Overlapping fragment decode clock.");
-        } else if (type === "trun") {
-          if (clock === null || !tracks.has(trackId) || !values) throw new Error("Fragment refers to an undeclared track or decode clock.");
-          if (at + 8 > boxEnd || ![0, 1].includes(raw[at])) throw new Error("Invalid fragment sample declaration.");
-          const flags = raw.readUIntBE(at + 1, 3), count = raw.readUInt32BE(at + 4);
-          if ((flags & ~0xf05) !== 0 || ((flags & 4) && (flags & 0x400)) || !count || count > raw.length)
-            throw new Error("Invalid fragment sample flags or count.");
-          runs += 1;
-          let cursor = at + 8, firstFlags = null;
-          if (flags & 1) {
-            if (cursor + 4 > boxEnd) throw new Error("Fragment data offset is truncated.");
-            data = base + raw.readInt32BE(cursor); cursor += 4;
-          }
-          if (flags & 4) {
-            if (cursor + 4 > boxEnd) throw new Error("Fragment flags are truncated.");
-            firstFlags = raw.readUInt32BE(cursor); cursor += 4;
-          }
-          data ??= base;
-          const fields = {};
-          let width = 0;
-          for (const [flag, field] of [[0x100, "duration"], [0x200, "size"], [0x400, "flags"], [0x800, "composition"]]) {
-            if (flags & flag) { fields[field] = width; width += 4; }
-          }
-          if (cursor + count * width !== boxEnd) throw new Error("Invalid fragment sample count.");
-          const descriptor = { cursor, count, width, fields, firstFlags, version: raw[at], values, trackId,
-            fragment: fragmentNumber, data, clock };
-          if (proofBearing) {
-            // Sum default-width runs without iterating potentially fictitious
-            // samples. Variable duration/size fields are bounded by box width.
-            if (count > availableBytes - aggregateCount || !Number.isSafeInteger(data))
-              throw new Error("Fragment sample bytes are incomplete.");
-            const duration = runTotal(raw, descriptor, "duration");
-            const bytes = runTotal(raw, descriptor, "size");
-            if (!(bytes <= availableBytes - aggregateBytes) ||
-              !insidePayload(payloads, data, data + bytes))
-              throw new Error("Fragment sample bytes are incomplete.");
-            if (fields.flags === undefined && !Number.isInteger(values.flags) && (firstFlags === null || count > 1))
-              throw new Error("Invalid fragment sample flags.");
-            descriptors.push({ ...descriptor, end: data + bytes });
-            aggregateBytes += bytes;
-            aggregateCount += count;
-            sampleCounts.set(trackId, (sampleCounts.get(trackId) ?? 0) + count);
-            clock += duration;
-            data += bytes;
-          } else {
-            const end = materialize(raw, descriptor, tracks.get(trackId).samples, payloads);
-            data = end.data;
-            clock = end.clock;
-          }
-        }
-      }, trafStart, trafEnd, () => false, true);
-      if (!values || clock === null || !runs) throw new Error("Missing fragment track declaration.");
-      if (proofBearing) decodeEnds.set(trackId, clock);
-      previousDataEnd = data;
-    }, start, end, () => false, true);
-    if (!hasHeader || fragmentTracks.size === 0) throw new Error("Missing fragment declaration.");
-  }, 0, raw.length, () => false, true);
-  if (firstMoof === null) throw new Error("A closed segment has no fragments.");
-  if (proofBearing) {
-    let end = -1;
-    for (const run of [...descriptors].sort((a, b) => a.data - b.data)) {
-      if (run.data < end) throw new Error("Overlapping fragment payload ranges.");
-      end = run.end;
-    }
-    const videos = [...tracks].filter(([, track]) => track.kind === "vide");
-    if (expectedCount !== undefined && (videos.length !== 1 || sampleCounts.get(videos[0][0]) !== expectedCount))
-      throw Object.assign(new Error("Unexpected picture sample count."), { sampleCount: sampleCounts.get(videos[0]?.[0]) ?? 0 });
-    if ([...tracks.keys()].some(id => !sampleCounts.get(id))) throw new Error("A closed segment lacks declared track samples.");
-    for (const run of descriptors) materialize(raw, run, tracks.get(run.trackId).samples);
+    write(last, null);
   }
-  if (tracks.size === 0 || [...tracks.values()].some(track => track.samples.length === 0)) throw new Error("A closed segment lacks declared track samples.");
-  return { init: raw.subarray(0, firstMoof), edits, tracks };
+  box(BOX + payload, "mdat");
+  return out;
 }
-
-/** mdat payload intervals are in file order. Locate the containing interval
- * without rescanning every mdat for every run. */
-function insidePayload(payloads, start, end) {
-  let lo = 0, hi = payloads.length;
-  while (lo < hi) {
-    const middle = Math.floor((lo + hi) / 2);
-    if (payloads[middle][0] <= start) lo = middle + 1;
-    else hi = middle;
-  }
-  return lo > 0 && end <= payloads[lo - 1][1];
-}
-
-/** The same run descriptor drives preflight and sample materialization. A
- * constant field costs one multiplication, not one operation per sample. */
-function runField(raw, { cursor, width, fields, values, version, firstFlags }, index, field) {
-  const offset = fields[field];
-  if (offset === undefined) {
-    if (field === "composition") return 0n;
-    if (field === "flags" && index === 0 && firstFlags !== null) return firstFlags;
-    return values[field];
-  }
-  const at = cursor + index * width + offset;
-  return field === "composition" ? BigInt(version === 1 ? raw.readInt32BE(at) : raw.readUInt32BE(at)) : raw.readUInt32BE(at);
-}
-
-function runTotal(raw, descriptor, field) {
-  const { count, fields } = descriptor;
-  let total = 0n;
-  if (fields[field] === undefined) {
-    const value = runField(raw, descriptor, 0, field);
-    if (!(value > 0)) throw new Error("Fragment sample bytes are incomplete.");
-    total = BigInt(value) * BigInt(count);
-  } else {
-    for (let index = 0; index < count; index++) {
-      const value = runField(raw, descriptor, index, field);
-      if (!value) throw new Error("Fragment sample bytes are incomplete.");
-      total += BigInt(value);
-    }
-  }
-  return field === "duration" ? total : Number(total);
-}
-
-function materialize(raw, descriptor, samples, payloads = null) {
-  let { data, clock } = descriptor;
-  for (let index = 0; index < descriptor.count; index++) {
-    const sample = { description: descriptor.values.description, dts: clock, fragment: descriptor.fragment,
-      composition: runField(raw, descriptor, index, "composition"),
-      duration: runField(raw, descriptor, index, "duration"), size: runField(raw, descriptor, index, "size"),
-      flags: runField(raw, descriptor, index, "flags") };
-    if (payloads && (!(sample.duration > 0) || !(sample.size > 0) || !Number.isSafeInteger(data) || !Number.isInteger(sample.flags) ||
-      !payloads.some(([start, end]) => data >= start && data + sample.size <= end))) throw new Error("Fragment sample bytes are incomplete.");
-    sample.duration = BigInt(sample.duration);
-    sample.bytes = raw.subarray(data, data + sample.size);
-    samples.push(sample);
-    data += sample.size;
-    clock += sample.duration;
-  }
-  return { data, clock };
-}
-
-function box(type, ...parts) { const payload = Buffer.concat(parts); return Buffer.concat([u32(payload.length + 8), Buffer.from(type), payload]); }
-function full(type, version, flags, payload) { const header = Buffer.alloc(4); header[0] = version; header.writeUIntBE(flags, 1, 3); return box(type, header, payload); }
-function u32(value) { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(value); return bytes; }
-function i32(value) { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; }

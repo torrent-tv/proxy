@@ -55,7 +55,31 @@
     },
     {
       "includes": [
-        "services/encode/segment-formats/**",
+        "services/encode/segment-formats/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../../../utils/take-turns.js"
+                    ],
+                    "message": "This layer states facts and imports nothing above itself. Anything it needs from outside — a logger, a clock, a way to read bytes — is passed in. The one exception is `utils/take-turns.js`, which has no imports of its own: a piece is read in steps, and a caller that needs the answer in its own turn takes them at once."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
         "services/encode/output/**",
         "services/viewer/**"
       ],

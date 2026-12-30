@@ -49,6 +49,7 @@ import path from "node:path";
 import { writeFileAtomic } from "../../../utils/atomic-json.js";
 import { megabytes } from "../../../utils/units.js";
 import { readWhole } from "../../../utils/read-whole.js";
+import { atOnce } from "../../../utils/take-turns.js";
 
 /** Where every output's segments live. One root for the process. */
 const DEFAULT_STORE_ROOT = path.join(os.tmpdir(), "torrent-tv-hls");
@@ -441,8 +442,9 @@ export class SegmentStore {
 
   /** Current physical identity and strict proof validation, owned by the
    * same reading that decides availability. No proof-body walk on unchanged
-   * stamps or ordinary media. */
-  #storedMedia(key, index, file, size, media, proofStamp) {
+   * stamps or ordinary media, nor where the record and the bytes are those
+   * whose ranges are kept: they were read of these very bytes. */
+  #storedMedia(key, index, file, size, media, proofStamp, kept) {
     const format = this.#formats.get(key);
     if (media === undefined || proofStamp === undefined) return null;
     try {
@@ -453,7 +455,8 @@ export class SegmentStore {
       if (proof.checksum !== envelope.checksum) return null;
       const actual = format.copyProofEnvelope(readFileSync(file));
       if (actual?.checksum !== envelope.checksum) return null;
-      const ranges = format.validateCopyBoundaryProof(proof, actual.bytes, { address: key, index, withRanges: true });
+      const ranges = kept?.copyBoundaryProof?.checksum === proof.checksum && format.holdsCopyBoundaryProof(proof, actual.bytes, kept, { address: key, index })
+        ? kept : format.validateCopyBoundaryProof(proof, actual.bytes, { address: key, index, withRanges: true });
       if (!ranges || media !== fileStamp(file) || proofStamp !== fileStamp(file + PROOF_SUFFIX)) return null;
       return { size: actual.bytes.length, required: true, ranges };
     } catch {
@@ -506,8 +509,9 @@ export class SegmentStore {
     const actualSize = size ?? previous?.size ?? lastSize;
     contents.bytes += actualSize - (previous?.size ?? 0);
     contents.revision = ++this.#revisions;
+    const kept = this.#mediaRanges.get(key)?.get(index)?.ranges;
     this.#mediaRanges.get(key)?.delete(index);
-    const valid = size > 0 ? this.#storedMedia(key, index, full, size, media, proof) : null;
+    const valid = size > 0 ? this.#storedMedia(key, index, full, size, media, proof, kept) : null;
     contents.physical.set(index, { file: full, size: actualSize, media, proof, required: !valid || valid.required });
     if (valid) {
       contents.byNumber.set(index, full);
@@ -826,7 +830,7 @@ export class SegmentStore {
       if (mediaRanges?.copyBoundaryProofInvalid) throw new Error("Invalid copy boundary proof.");
       if (hasProof) {
         const actual = bytes ?? readFileSync(path.join(dir, makingName));
-        if (!format.validateCopyBoundaryProof?.(mediaRanges.copyBoundaryProof, actual,
+        if (!format.holdsCopyBoundaryProof?.(mediaRanges.copyBoundaryProof, actual, mediaRanges,
           { address: key, index, run: format.makingTagOf(makingName) })) throw new Error("Invalid copy boundary proof.");
         writeFileSync(path.join(dir, makingName), format.sealCopyProof(actual, mediaRanges.copyBoundaryProof.checksum));
         writeFileAtomic(proofPath, JSON.stringify(mediaRanges.copyBoundaryProof), { fs: {
@@ -841,6 +845,7 @@ export class SegmentStore {
         throw new Error("An ordinary publication cannot carry a proof envelope.");
       renameSync(path.join(dir, makingName), path.join(dir, served));
       renamed = true;
+      if (hasProof && index >= 0) this.#keepRanges(key, index, mediaRanges);
       // Until the media rename succeeds the old exceptional bytes still
       // need their proof. After it, a surviving mismatched proof is invalid
       // rather than absent, including if this process stops here.
@@ -915,9 +920,14 @@ export class SegmentStore {
    * @param {{ startSeconds?: number }} [where] - Where its cut puts it.
    * @returns {object | undefined}
    */
-  mediaRangesOf(key, index, { startSeconds = 0 } = {}) {
+  mediaRangesOf(key, index, where) {
+    return atOnce(this.mediaRangeSteps(key, index, where));
+  }
+
+  /** {@link mediaRangesOf} in steps between which the thread may be handed back. */
+  *mediaRangeSteps(key, index, { startSeconds = 0 } = {}) {
     const format = this.#formats.get(key);
-    if (!format?.readMediaRanges) return undefined;
+    if (!format?.mediaRangeSteps) return undefined;
     this.#watch(key);
     const filePath = this.pathOf(key, index);
     if (!filePath) return undefined;
@@ -936,8 +946,8 @@ export class SegmentStore {
       const bytes = readFileSync(filePath);
       if (format.copyProofEnvelope?.(bytes) || this.pathOf(key, index) !== filePath ||
         this.#held.get(key)?.physical.get(index) !== identity) return undefined;
-      const ranges = format.readMediaRanges(bytes, { initBytes, startSeconds });
-      if (!ranges) return undefined;
+      const ranges = yield* format.mediaRangeSteps(bytes, { initBytes, startSeconds });
+      if (!ranges || this.pathOf(key, index) !== filePath || this.#held.get(key)?.physical.get(index) !== identity) return undefined;
       this.#keepRanges(key, index, ranges);
       return ranges;
     } catch {

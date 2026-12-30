@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readPresentationRanges, servedPresentationRanges, walkBoxes } from "../../services/encode/segment-formats/mp4-boxes.js";
+import { servedPresentationRanges, walkBoxes } from "../../services/encode/segment-formats/mp4-boxes.js";
+import { readPresentationRanges } from "./helpers/closed-piece.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 
 const evidence = JSON.parse(readFileSync(new URL("./fixtures/audio-frame-boundary.json", import.meta.url), "utf8"));

@@ -16,15 +16,12 @@ import { ContainerFactory } from "../../services/media/container/ContainerFactor
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
 import { admitInput, writeAdmittedInput } from "../../services/encode/AdmittedInput.js";
 import { buildAdmittedCommand } from "../../services/encode/admitted-command.js";
-import { presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { mpegtsFormat } from "../../services/encode/segment-formats/mpegts.js";
 import { softwareDescriptor } from "../../services/encode/hwaccel.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { KeyframeTable } from "../../services/media/container/KeyframeTable.js";
 import { SegmentStore } from "../../services/storage/segment-store/SegmentStore.js";
-import { proveCopyBoundary } from "../../services/encode/copy-boundary-proof.js";
 import { packetPayload } from "../../services/encode/MatroskaInput.js";
 import { cutShiftOf, judgePiece, judgeNeighbors, lacksOnlyItsLeadingPictures } from "../../services/encode/piece-completeness.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
@@ -38,6 +35,7 @@ import { settle, until } from "./helpers/wait.js";
 import { fakeEncodeInputs, uncountedReserve } from "./helpers/admitted-input.js";
 import { countedPackets } from "./helpers/packet-tables.js";
 import { upTo } from "./helpers/mp4-samples.js";
+import { fmp4Format, presentationSegment, proveCopyBoundary } from "./helpers/closed-piece.js";
 
 const FFMPEG = process.env.FFMPEG_BIN || ffmpegStatic;
 const FFPROBE = process.env.FFPROBE_BIN || ffprobe.path;
@@ -1047,7 +1045,7 @@ test("every nonexcursion duration must be source-backed even when a longer frame
   const changed = { ...candidate, samples: candidate.samples.map((sample, i) => i === 0 ? { ...sample, duration: 900000n } : sample) };
   assert.equal(changed.samples[0].start + changed.samples[0].duration < tracks[0].ranges.at(-1).end, true);
   const inflated = { tracks: [{ ...tracks[0], productionFrame: 900000n, ranges: [{ start: 950000n, end: 1900000n, frame: 900000n }, { ...tracks[0].ranges[1], frame: 900000n }] }] };
-  assert.match(prove(changed, inflated).reason ?? "", /^copy-boundary-sample-duration: #0 /);
+  assert.equal(prove(changed, inflated).reason, "copy-boundary-sample-duration: #0 actual=900000 exceeds guarded component");
 });
 
 test("every real exceptional trun duration matches the independent repaired mux decode clock and final rounded BlockDuration", { timeout: LIMIT }, async t => {
@@ -1241,8 +1239,8 @@ test("corrupt present metadata cannot unlock a genuine legacy leading-picture ga
   const original = fmp4Format.readMediaRanges(leftBytes);
   const right = fmp4Format.readMediaRanges(rightBytes);
   const gap = Number(right.tracks[0].ranges[0].start - original.tracks[0].ranges.at(-1).end) / 1e6;
-  const format = { ...fieldFormat, readMediaRanges(raw, options) {
-    const ranges = fieldFormat.readMediaRanges(raw, options);
+  const format = { ...fieldFormat, *mediaRangeSteps(raw, options) {
+    const ranges = yield* fieldFormat.mediaRangeSteps(raw, options);
     if (raw.equals(leftBytes)) ranges.nextLeadingSeconds = gap;
     return ranges;
   } };
@@ -1618,10 +1616,12 @@ test("record schema checks independently of a successful canonical checksum and 
   // A top-level opaque free box changes the digest without changing any media fact.
   const appended = Buffer.concat([bytes, box("free", Buffer.from("extra"))]);
   assert.equal(valid(proof, binding, appended), false);
-  const actual = fmp4Format.readCopySamples(bytes);
-  const alteredFormat = { ...fmp4Format, readCopySamples: () => ({ ...actual, samples: actual.samples.map((s, i) =>
-    i === 1 ? { ...s, start: s.start - 1000000n } : s) }) };
-  assert.equal(valid(proof, binding, bytes, alteredFormat), false, "raw sample extrema disagree with the published range");
+  const alteredFormat = { ...fmp4Format, *pictureSampleSteps(raw, options) {
+    const actual = yield* fmp4Format.pictureSampleSteps(raw, options);
+    actual.ranges.tracks[0].ranges[0].start -= 1000000n;
+    return actual;
+  } };
+  assert.equal(valid(proof, binding, bytes, alteredFormat), false, "the record disagrees with the range read of the bytes");
 });
 
 test("proof publication refuses invalid-present and invalid bound records rather than silently publishing ordinary bytes", { timeout: LIMIT }, async t => {
@@ -2013,9 +2013,9 @@ for (const [label, runs] of [
     const source = await movie(t);
     const raw = defaultRuns(runs);
     let walks = 0;
-    const format = { ...fieldFormat, readMediaRanges(bytes, options) {
+    const format = { ...fieldFormat, mediaRangeSteps(bytes, options) {
       if (bytes.equals(raw)) walks++;
-      return fieldFormat.readMediaRanges(bytes, options);
+      return fieldFormat.mediaRangeSteps(bytes, options);
     } };
     const p = publisher(t, source, null, format);
     assert.deepEqual(await p.make(1, 1, { alteredBytes: raw }), []);
@@ -2100,9 +2100,9 @@ test("a fresh proof-bearing reread rejects malformed generated counts before the
   await writeFile(served, malformed);
   assert.ok((await stat(sidecar)).size > 0);
   let walks = 0;
-  const format = { ...fieldFormat, readMediaRanges(raw, options) {
+  const format = { ...fieldFormat, mediaRangeSteps(raw, options) {
     if (raw.equals(malformed)) walks++;
-    return fieldFormat.readMediaRanges(raw, options);
+    return fieldFormat.mediaRangeSteps(raw, options);
   } };
   const fresh = new SegmentStore({ root: store.root });
   fresh.adoptWhatSurvived(key => key === KEY ? format : null);
@@ -2319,12 +2319,12 @@ test("an ordinary current piece cannot walk malformed proof-bearing following by
   const source = await movie(t);
   const malformed = defaultRuns([[50000, 0]]);
   let tolerant = 0, followingRead = 0;
-  const format = { ...fieldFormat, readMediaRanges(raw, options) {
+  const format = { ...fieldFormat, mediaRangeSteps(raw, options) {
     if (raw.equals(malformed)) tolerant++;
-    return fieldFormat.readMediaRanges(raw, options);
-  }, readCopySamples(raw, options) {
+    return fieldFormat.mediaRangeSteps(raw, options);
+  }, pictureSampleSteps(raw, options) {
     if (raw.equals(malformed)) followingRead++;
-    return fieldFormat.readCopySamples(raw, options);
+    return fieldFormat.pictureSampleSteps(raw, options);
   } };
   const p = publisher(t, source, null, format);
   assert.deepEqual(await p.make(0, 1, { append: true, alteredBytes: name =>
@@ -2383,9 +2383,9 @@ test("required current raw rewrite rejects aggregate overlap before materializin
 test("valid required current closure uses strict facts for ranges without a second tolerant walk", { timeout: LIMIT }, async t => {
   const source = await movie(t);
   let tolerant = 0;
-  const format = { ...fieldFormat, readMediaRanges(raw, options) {
+  const format = { ...fieldFormat, mediaRangeSteps(raw, options) {
     tolerant++;
-    return fieldFormat.readMediaRanges(raw, options);
+    return fieldFormat.mediaRangeSteps(raw, options);
   } };
   const p = publisher(t, source, null, format);
   assert.deepEqual(await p.make(1, 1), [1]);
@@ -2500,7 +2500,7 @@ test("a first explicit publication notifies once and only after the handed media
   t.after(() => rm(root, { recursive: true, force: true }));
   const { store, notify } = controlledStore(t, root);
   const ranges = { tracks: [] };
-  const format = { ...fieldFormat, readMediaRanges: () => undefined };
+  const format = { ...fieldFormat, mediaRangeSteps: function* () {} };
   const dir = store.directoryFor(KEY, format);
   const expected = path.join(dir, format.segmentFileName(0));
   const events = [];
@@ -2681,7 +2681,7 @@ async function declaredStore(t, { bytes = declaredFragment(), required = true, f
   const proof = required ? declaredProof(bytes).proof : null;
   if (required) assert.ok(proof, "the admitted fixture genuinely proves the original sample bytes");
   assert.equal(store.publish(KEY, makingName, format, { bytes,
-    ...(required ? { mediaRanges: { copyBoundaryProof: proof } } : {})
+    ...(required ? { mediaRanges: { ...fmp4Format.readCopySamples(bytes, { withRanges: true }).ranges, copyBoundaryProof: proof } } : {})
   }), name);
   assert.equal(store.pathOf(KEY, 1), file);
   const events = [];
@@ -2979,7 +2979,7 @@ test("the bulk authority reconciles both restored proof-only indices before any 
   const proof = declaredProof(bytes, -50, 2).proof;
   const secondName = fmp4Format.segmentFileName(2);
   assert.ok(proof);
-  assert.equal(store.publish(KEY, "making-declared-00002.mp4", fmp4Format, { bytes, mediaRanges: { copyBoundaryProof: proof } }), secondName);
+  assert.equal(store.publish(KEY, "making-declared-00002.mp4", fmp4Format, { bytes, mediaRanges: { ...fmp4Format.readCopySamples(bytes, { withRanges: true }).ranges, copyBoundaryProof: proof } }), secondName);
   events.length = 0;
   const files = [file, path.join(dir, secondName)];
   const saved = await Promise.all(files.map(file => readFile(file)));

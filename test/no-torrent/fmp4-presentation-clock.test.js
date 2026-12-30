@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
-import { producedThroughSeconds, readPresentationRanges, walkBoxes } from "../../services/encode/segment-formats/mp4-boxes.js";
+import { producedThroughSeconds, walkBoxes } from "../../services/encode/segment-formats/mp4-boxes.js";
+import { readPresentationRanges } from "./helpers/closed-piece.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";

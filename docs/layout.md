@@ -180,8 +180,10 @@ The request and response fields the page relies on:
 - `encode/quality/` — quality control, encode cost, `ColdStarts`.
 - `encode/segment-formats/` — fMP4 and MPEG-TS behind one interface, including
   the `tfdt` rewrite of fMP4 fragments; `segment-names.js` holds the digits of a
-  segment name and so how many an output can have; `copy-boundary-record.js` validates
-  the durable exceptional copy record against the actual format clock and bytes.
+  segment name and so how many an output can have; `closed-samples.js` walks the
+  samples of a closed file over its bytes and `SampleTimes.js` orders their times,
+  both in steps between which the thread may be handed back; `copy-boundary-record.js`
+  validates the durable exceptional copy record against the actual format clock and bytes.
 - `encode/hwaccel.js` — hardware encoder detection (NVENC, QSV, VAAPI,
   V4L2M2M) with the strict startup test.
 

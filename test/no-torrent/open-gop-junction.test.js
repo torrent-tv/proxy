@@ -21,9 +21,8 @@ import ffmpegBin from "ffmpeg-static";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { judgeNeighbors, judgePiece, leadingSecondsOf } from "../../services/encode/piece-completeness.js";
-import { leadingPictures, presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
+import { fmp4Format, leadingPictures, presentationSegment } from "./helpers/closed-piece.js";
 
 const cut = 10.01;
 const grid = [0, cut, cut * 2, cut * 3];

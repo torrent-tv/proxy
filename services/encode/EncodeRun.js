@@ -140,6 +140,18 @@ export class EncodeRun {
   #inputTruncated = false;
   #stderrReadTail = "";
   #processExited = false;
+  /** When the process ended, which its last files may be answered after. */
+  #goneAt = 0;
+  /**
+   * What the encoder's channel, our stop and the process's end have said and is not answered yet, in the order it came: a
+   * file is read and proved in turns with the rest of the thread, and what comes meanwhile waits for it (`#arrive`).
+   * @type {Array<Generator<Promise<unknown>, void>>}
+   */
+  #arrived = [];
+  /** Whether an arrival is being answered. */
+  #answering = false;
+  /** Whether the names being answered came after our stop: the encoder's flush. `#stopping` is true from the stop itself. */
+  #flushing = false;
 
   /**
    * The last piece named on the ready channel while the run was still running
@@ -608,11 +620,14 @@ export class EncodeRun {
     process.on("error", (error) => {
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = message;
-      this.#finish(ENCODE_EXIT.FAILED, `the process could not be started: ${message}`, null, null);
+      this.#arrive(this.#unstarted(message));
     });
     // `close` follows drained stdio; `exit` can precede the final filename.
     process.on("exit", () => { this.#processExited = true; this.work?.exited(); });
-    process.on("close", (code, signal) => this.#onExit(code, signal));
+    process.on("close", (code, signal) => {
+      this.#goneAt = this.now();
+      this.#arrive(this.#exited(code, signal));
+    });
   }
 
   /**
@@ -686,62 +701,112 @@ export class EncodeRun {
       if (name.length === 0) {
         continue;
       }
+      // Dated as it comes, whenever it is answered.
       const namedAt = this.now();
       this.#namedAt.set(name, namedAt);
       this.#closedAt.set(name, { at: namedAt, workingMs: this.clock.workingMs(namedAt), monotonicAt: this.monotonicNow(),
         scope: this.work?.capture() });
-      if (this.#publicationError) continue;
-      if (this.#stopping) {
-        // Flushed by our stop. Never published; it tells where the piece closed
-        // before the stop ends, and it begins with the next keyframe.
-        if (this.#pendingAtStop !== null) {
-          const pending = this.#pendingAtStop;
-          this.#pendingAtStop = null;
-          this.#publishClosed(pending, name, { quiet: true });
-        }
-        this.onTail(name);
-        continue;
-      }
-      if (csv) {
-        this.#closedTimings.set(name, {
-          endMicros: BigInt(Math.round(Number(csv[3]) * 1_000_000))
-        });
-      }
-      // A subsequent closed file proves the previous one reached a cut.
-      // The last file can instead have been flushed by an input failure.
-      if (this.#pendingClosed !== null) {
-        this.#publishClosed(this.#pendingClosed, name);
-      }
-      if (this.#publicationError) break;
-      const index = this.indexOfName(name);
-      if (this.#firstNamedAt === 0 && Number.isInteger(index) && index >= this.from) {
-        this.#firstNamedAt = this.now();
-        this.#stoppedBeforeFirstNamed = this.clock.stoppedMs(this.#firstNamedAt);
-      }
-      const endOfWork = Number.isFinite(endOfRun(this)) ? this.to : this.lastSegmentIndex();
-      // A packet crossing the final cut can flush a following file. It may
-      // complete its predecessor, but no unadmitted interval can be published.
-      if (Number.isInteger(index) && Number.isInteger(endOfWork) && index > endOfWork) {
-        this.onTail(name);
-        this.#closedTimings.delete(name);
-        this.#pendingClosed = null;
-        continue;
-      }
-      // A PIECE THAT NEEDS NOTHING AFTER IT does not wait for the next file:
-      // the completeness check reads its own bytes and decides whether it
-      // reached its cut. Waiting for the next file cost the viewer that file's
-      // whole encode — 5.6 s after a seek on the field's AVI, where the picture
-      // stood 13.2 s (torrent-tv/meta#178). One it cannot prove yet waits as
-      // before; the file after it publishes it or the stop judges it.
-      if (this.publishesAlone && this.#publishClosed(name, null, { tentative: true })) {
-        this.#pendingClosed = null;
-        continue;
-      }
-      this.#pendingClosed = name;
+      this.#arrive(this.#closedPiece(name, csv, namedAt, this.clock.stoppedMs(namedAt)));
     }
   }
 
-  #publishClosed(name, following = null, { quiet = false, tentative = false } = {}) {
+  /**
+   * Answer what has come in the order it came, one at a time. An answer that needs no wait is given in this very turn; one
+   * that waits holds back everything after it, so that no name, stop or end comes between the closing of a piece, its proof and
+   * its publication.
+   *
+   * @param {Generator<Promise<unknown>, void>} answer
+   */
+  #arrive(answer) {
+    this.#arrived.push(answer);
+    if (!this.#answering) this.#answer();
+  }
+
+  #answer(resume = null) {
+    this.#answering = true;
+    while (this.#arrived.length > 0) {
+      const answer = this.#arrived[0];
+      let step;
+      try {
+        step = resume ? resume(answer) : answer.next();
+      } catch (error) {
+        // The process stays up after an error nobody expected (`bin/cli.js`), and so does what came after it.
+        this.#arrived.shift();
+        this.#answering = false;
+        if (this.#arrived.length > 0) queueMicrotask(() => { if (!this.#answering) this.#answer(); });
+        throw error;
+      }
+      resume = null;
+      if (!step.done) {
+        step.value.then(value => this.#answer(held => held.next(value)), error => this.#answer(held => held.throw(error)));
+        return;
+      }
+      this.#arrived.shift();
+    }
+    this.#answering = false;
+  }
+
+  /**
+   * One name on the encoder's channel.
+   *
+   * @param {string} name
+   * @param {RegExpExecArray | null} csv
+   * @param {number} namedAt - When it came.
+   * @param {number} stoppedByThenMs - How long the process had been stopped by then: a pause that comes while the files before
+   *   it are read is not part of what it took to name it.
+   */
+  *#closedPiece(name, csv, namedAt, stoppedByThenMs) {
+    if (this.#publicationError) return;
+    if (this.#flushing) {
+      // Flushed by our stop. Never published; it tells where the piece closed
+      // before the stop ends, and it begins with the next keyframe.
+      if (this.#pendingAtStop !== null) {
+        const pending = this.#pendingAtStop;
+        this.#pendingAtStop = null;
+        yield* this.#publishClosed(pending, name, { quiet: true });
+      }
+      yield* waited(this.onTail(name));
+      return;
+    }
+    if (csv) {
+      this.#closedTimings.set(name, {
+        endMicros: BigInt(Math.round(Number(csv[3]) * 1_000_000))
+      });
+    }
+    // A subsequent closed file proves the previous one reached a cut.
+    // The last file can instead have been flushed by an input failure.
+    if (this.#pendingClosed !== null) {
+      yield* this.#publishClosed(this.#pendingClosed, name);
+    }
+    if (this.#publicationError) return;
+    const index = this.indexOfName(name);
+    if (this.#firstNamedAt === 0 && Number.isInteger(index) && index >= this.from) {
+      this.#firstNamedAt = namedAt;
+      this.#stoppedBeforeFirstNamed = stoppedByThenMs;
+    }
+    const endOfWork = Number.isFinite(endOfRun(this)) ? this.to : this.lastSegmentIndex();
+    // A packet crossing the final cut can flush a following file. It may
+    // complete its predecessor, but no unadmitted interval can be published.
+    if (Number.isInteger(index) && Number.isInteger(endOfWork) && index > endOfWork) {
+      yield* waited(this.onTail(name));
+      this.#closedTimings.delete(name);
+      this.#pendingClosed = null;
+      return;
+    }
+    // A PIECE THAT NEEDS NOTHING AFTER IT does not wait for the next file:
+    // the completeness check reads its own bytes and decides whether it
+    // reached its cut. Waiting for the next file cost the viewer that file's
+    // whole encode — 5.6 s after a seek on the field's AVI, where the picture
+    // stood 13.2 s (torrent-tv/meta#178). One it cannot prove yet waits as
+    // before; the file after it publishes it or the stop judges it.
+    if (this.publishesAlone && (yield* this.#publishClosed(name, null, { tentative: true }))) {
+      this.#pendingClosed = null;
+      return;
+    }
+    this.#pendingClosed = name;
+  }
+
+  *#publishClosed(name, following = null, { quiet = false, tentative = false } = {}) {
       // Read before the `finally` below deletes it: a reading is dated by the
       // close of its piece, not by its publication.
       const closedAt = this.#closedAt.get(name) ?? null;
@@ -751,13 +816,13 @@ export class EncodeRun {
       // name a request can actually ask for.
       let served;
       try {
-        served = this.onClosed(name, following, this.#closedTimings.get(name) ?? null,
-          { tentative, namedAt: this.#namedAt.get(name) ?? null });
+        served = yield* waited(this.onClosed(name, following, this.#closedTimings.get(name) ?? null,
+          { tentative, namedAt: this.#namedAt.get(name) ?? null }));
       } catch (error) {
-        if (quiet) {
+        if (quiet || this.#stopping) {
           // A piece closed before our stop that cannot be proved whole is not
-          // published, and it is not a failure of the run: it is made again
-          // where it is wanted.
+          // published, and it is not a failure of the run, also where that is
+          // found only after the stop: it is made again where it is wanted.
           this.logger?.warn?.(`encode-run #${this.from}..#${this.to} on ${this.address}: ${name} closed before the stop is not published: ` +
             `${error instanceof Error ? error.message : String(error)}`);
           return false;
@@ -782,7 +847,7 @@ export class EncodeRun {
 
       if (!served) return false;
       this.#measureSpeed(this.indexOfName(served), closedAt);
-      if (!this.#stopping) {
+      if (!this.#flushing) {
         this.#provenName = served;
       }
       // WHAT THIS RUN HAS MADE IS THIS RUN'S OWN FACT, and this channel is where
@@ -890,10 +955,9 @@ export class EncodeRun {
     // subsequent signal must never be published as that same proof. It is
     // waited for all the same: it says where the next keyframe's leading
     // pictures end the piece before it (torrent-tv/meta#178).
-    if (this.#pendingClosed !== null && !this.#processExited && !this.#inputTruncated) {
-      this.#pendingAtStop = this.#pendingClosed;
-      this.#pendingClosed = null;
-    }
+    // The names that came before the stop are answered before it. Whether the
+    // input was cut short is as known now, not as the dying process says later.
+    this.#arrive(this.#stopOrdered(this.#inputTruncated));
     this.#stopping = true;
     this.#stopReason = because;
     this.#stopOrderedAt = this.now();
@@ -907,6 +971,19 @@ export class EncodeRun {
     this.#continue();
     this.#transition(ENCODE_RUN_EVENT.STOP_ORDERED);
     this.#signal("SIGTERM");
+  }
+
+  /**
+   * The place of our stop among the names of closed pieces.
+   *
+   * @param {boolean} inputTruncated - Whether the input was known cut short when the stop was ordered.
+   */
+  *#stopOrdered(inputTruncated) {
+    if (this.#pendingClosed !== null && !inputTruncated) {
+      this.#pendingAtStop = this.#pendingClosed;
+      this.#pendingClosed = null;
+    }
+    this.#flushing = true;
   }
 
   /**
@@ -951,7 +1028,7 @@ export class EncodeRun {
    * @returns {boolean} Whether it was suspended by this call.
    */
   pause(reason) {
-    if (this.#state === ENCODE_RUN_STATE.SUSPENDED || this.#pauseUnsupported || !this.#process?.pid) {
+    if (this.#state === ENCODE_RUN_STATE.SUSPENDED || this.#pauseUnsupported || this.#processExited || !this.#process?.pid) {
       return false;
     }
     try {
@@ -1014,11 +1091,15 @@ export class EncodeRun {
     return continued;
   }
 
+  *#unstarted(message) {
+    this.#finish(ENCODE_EXIT.FAILED, `the process could not be started: ${message}`, null, null);
+  }
+
   /**
    * @param {number | null} code
    * @param {string | null} signal
    */
-  #onExit(code, signal) {
+  *#exited(code, signal) {
     if (this.#publicationError) {
       this.#finish(ENCODE_EXIT.PUBLICATION_FAILED, this.#publicationError, code, signal);
       return;
@@ -1027,7 +1108,7 @@ export class EncodeRun {
       if (this.#pendingAtStop !== null) {
         const pending = this.#pendingAtStop;
         this.#pendingAtStop = null;
-        this.#publishClosed(pending, null, { quiet: true });
+        yield* this.#publishClosed(pending, null, { quiet: true });
       }
       this.#finish(ENCODE_EXIT.STOPPED, this.#stopReason, code, signal);
       return;
@@ -1049,7 +1130,7 @@ export class EncodeRun {
     });
     if (outcome === ENCODE_EXIT.COMPLETE) {
       if (this.#pendingClosed !== null && !this.#inputTruncated) {
-        if (!this.#publishClosed(this.#pendingClosed)) {
+        if (!(yield* this.#publishClosed(this.#pendingClosed))) {
           this.#finish(this.#publicationError ? ENCODE_EXIT.PUBLICATION_FAILED : ENCODE_EXIT.SHORT,
             this.#publicationError ?? "its final file could not be published", code, signal);
           return;
@@ -1103,7 +1184,8 @@ export class EncodeRun {
               : ENCODE_RUN_EVENT.EXITED_FAILED
       );
     }
-    const livedMs = this.#startedAt > 0 ? this.now() - this.#startedAt : 0;
+    const goneAt = this.#goneAt || this.now();
+    const livedMs = this.#startedAt > 0 ? goneAt - this.#startedAt : 0;
     /** @type {RunEnded} */
     const ended = {
       run: this,
@@ -1121,7 +1203,7 @@ export class EncodeRun {
       // How long dying took, and how long the first output took to appear.
       // Null where the run was never told to stop, or never produced anything:
       // an absent measurement says so rather than reading as zero.
-      dyingMs: this.#stopOrderedAt > 0 ? this.now() - this.#stopOrderedAt : null,
+      dyingMs: this.#stopOrderedAt > 0 ? goneAt - this.#stopOrderedAt : null,
       // Without the time this run was paused before then: a pause is our own
       // decision, not what starting cost (torrent-tv/meta#184). The wall-clock
       // figures beside them are what the viewer waited.
@@ -1133,7 +1215,7 @@ export class EncodeRun {
       firstNamedMs: this.#firstNamedAt > 0 && this.#startedAt > 0
         ? this.#firstNamedAt - this.#startedAt - this.#stoppedBeforeFirstNamed : null,
       firstNamedWallMs: this.#firstNamedAt > 0 && this.#startedAt > 0 ? this.#firstNamedAt - this.#startedAt : null,
-      stoppedMs: this.clock.stoppedMs(),
+      stoppedMs: this.clock.stoppedMs(goneAt),
       normal: ending === ENCODE_EXIT.COMPLETE,
       lastError: this.lastError
     };
@@ -1184,4 +1266,9 @@ export class EncodeRun {
     this.logger.info(`run-state #${this.from}..#${this.to} of ${this.address} ${from} --${event}--> ${to}`);
     return to;
   }
+}
+
+/** The value of an answer that may be a promise: a plain one is taken in the same turn. */
+function* waited(answer) {
+  return typeof answer?.then === "function" ? yield answer : answer;
 }

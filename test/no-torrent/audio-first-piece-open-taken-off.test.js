@@ -71,7 +71,7 @@ async function theOutput(t, { audioCalibration, audioOnly = true }) {
     timeline: new Timeline({ boundaries: times, cutGrid: "keyframe" }),
     file: new SourceFile({ sourceKey: "source-1", fileIndex: 0, name: "sound.mkv" }).learn({ durationSeconds: times[PIECES] }),
     // A format that judges nothing: the pieces are published as they are named.
-    segmentFormat: { ...fmp4Format, id: "unjudged", readMediaRanges: undefined, needsSegmentRewrite: false },
+    segmentFormat: { ...fmp4Format, id: "unjudged", mediaRangeSteps: undefined, needsSegmentRewrite: false },
     segmentCount: PIECES
   });
   t.after(async () => {

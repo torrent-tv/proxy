@@ -23,10 +23,11 @@ import { buildOriginalCommand } from "./source-command.js";
 import { writeAdmittedInput } from "./AdmittedInput.js";
 import { shareAdmittedInput } from "./shared-admitted-input.js";
 import { nextPacketInputs } from "./next-packet-input.js";
-import { proveCopyBoundary } from "./copy-boundary-proof.js";
+import { copyBoundaryProofSteps } from "./copy-boundary-proof.js";
 import { copiedPictureEvidence } from "./copied-picture-evidence.js";
 import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksOnlyItsLeadingPictures } from "./piece-completeness.js";
-import { leadingPictures, presentationSegment } from "./segment-formats/presentation-segment.js";
+import { leadingPictureSteps, presentationSegmentSteps } from "./segment-formats/presentation-segment.js";
+import { inTurns, takeTurns } from "../../utils/take-turns.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
 import { readProcessCpuSeconds } from "./host-load.js";
 import { EncoderWorkScope, observeRun, selectedEncoding } from "./run-work.js";
@@ -499,6 +500,9 @@ export class EncodeRuns {
    * null where its format reads none, or false where it is not to be published:
    * short of its cut, without playable media, or unreadable.
    *
+   * The reading stops where the thread may be handed back. What other runs and requests can change meanwhile, the pieces
+   * beside this one, is read after the last stop: the verdict and the publication that follows it are one turn.
+   *
    * @param {HlsSession} session
    * @param {string} name - The working name the encoder closed it under.
    * @param {number} index
@@ -509,11 +513,11 @@ export class EncodeRuns {
    * @param {string | null} [following] - The working name of the file the muxer closed after it.
    * @returns {object | null | false}
    */
-  #wholeClosedPiece(session, name, index, admitted = false, bytes = null, run = null, timing = null, following = null,
+  *#wholeClosedPiece(session, name, index, admitted = false, bytes = null, run = null, timing = null, following = null,
     { tentative = false, audioOnPublishedGrid = false } = {}) {
 
     const format = session.segmentFormat;
-    if (!format?.readMediaRanges || !Number.isInteger(index) || index < 0) {
+    if (!format?.mediaRangeSteps || !Number.isInteger(index) || index < 0) {
       return null;
     }
     const address = session.outputKey ?? "";
@@ -527,7 +531,7 @@ export class EncodeRuns {
       let actual = null;
       if (expected) {
         try {
-          actual = format.readCopySamples(closed, { expectedCount: expected.count, withRanges: true });
+          actual = yield* format.pictureSampleSteps(closed, { expectedCount: expected.count, withRanges: true });
         } catch (error) {
           const reason = error.sampleCount === undefined ? "copy-boundary-malformed-samples" :
             `copy-boundary-sample-count: actual=${error.sampleCount}`;
@@ -536,7 +540,7 @@ export class EncodeRuns {
           return false;
         }
       }
-      const mediaRanges = expected ? actual?.ranges : format.readMediaRanges(closed);
+      const mediaRanges = expected ? actual?.ranges : yield* format.mediaRangeSteps(closed);
 
       const cut = cutOf(session.timeline, index);
       const grid = session.timeline.published ?? session.timeline.boundaries;
@@ -556,17 +560,22 @@ export class EncodeRuns {
         const nextBytes = this.#host.segmentFiles.closedBytesOf(address, following);
         const nextIndex = format.segmentIndexFromName(format.servedNameOf?.(following) ?? following);
         const nextRanges = run?.copyBoundaries?.get(nextIndex) ?
-          format.readCopySamples(nextBytes, { withRanges: true })?.ranges : format.readMediaRanges(nextBytes);
+          (yield* format.pictureSampleSteps(nextBytes, { withRanges: true }))?.ranges : yield* format.mediaRangeSteps(nextBytes);
         mediaRanges.nextLeadingSeconds = leadingSecondsOf(nextRanges);
       }
       if (expected) {
-        const result = proveCopyBoundary(format, closed, mediaRanges, expected, actual);
+        const result = yield* copyBoundaryProofSteps(closed, expected, actual);
         interval.copyBoundary = result;
         if (result.proof) mediaRanges.copyBoundaryProof = result.proof;
         const proof = result.proof;
         this.#host.logger.info(`encode: copy boundary piece #${index}: ${result.reason ?? "proved"} count=${result.count} ` +
           `cut=${expected.fromMicros}..${expected.toMicros}us ` +
           (proof ? `clock=${proof.timescale} actual=${proof.first}..${proof.last} excursion=${proof.before}/${proof.after}` : ""));
+      }
+      // The pieces beside it are read before the last stop, those the store has not read yet; asked for again below they are known.
+      if (admitted) for (const neighbor of [index - 1, index + 1]) {
+        if (this.#host.producedNumbers(session).includes(neighbor))
+          yield* this.#host.segmentFiles.mediaRangeSteps?.(address, neighbor, { startSeconds: grid[neighbor] }) ?? [];
       }
       if (run) {
         // Where the muxer counts this run's cuts from is known once its first
@@ -872,14 +881,18 @@ export class EncodeRuns {
    * Keep what a run's unpublished file says of the keyframe it begins with:
    * its leading pictures, or that it has none. Only for a piece not made yet.
    */
-  #keepLeadingPictures(session, admittedInput, name, proofBearing) {
+  *#keepLeadingPictures(session, admittedInput, name, proofBearing) {
     if (!this.#copiesOriginalPicture(session, admittedInput) || session.segmentFormat?.id !== "fmp4") return;
     const address = session.outputKey ?? "";
     const index = session.segmentFormat.segmentIndexFromName(session.segmentFormat.servedNameOf?.(name) ?? name);
     if (!Number.isInteger(index) || this.#host.producedNumbers(session).includes(index)) return;
     try {
+      const leading = yield* leadingPictureSteps(this.#host.segmentFiles.closedBytesOf(address, name), { proofBearing });
+      // Other work ran between the stops: the output may be gone, the piece
+      // made, and another run's answer kept.
+      if (this.#host.outputs.outputsOn(address).length === 0 || this.#host.producedNumbers(session).includes(index)) return;
       const byIndex = this.#leadingByOutput.get(address) ?? new Map();
-      byIndex.set(index, leadingPictures(this.#host.segmentFiles.closedBytesOf(address, name), { proofBearing }));
+      byIndex.set(index, leading);
       this.#leadingByOutput.set(address, byIndex);
     } catch (error) {
       this.#host.logger.warn(`encode: could not read the leading pictures of ${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1396,102 +1409,106 @@ export class EncodeRuns {
       // from it — a re-encoded picture, or sound served as its own output. Such
       // a piece is published on its own line (torrent-tv/meta#178).
       publishesAlone: this.publishesAlone(session),
+      // From its name to its publication, in steps between which the thread may be handed back. The run takes nothing
+      // further from its channel until this has ended.
       onClosed: (name, following, timing, { tentative = false, namedAt = null } = {}) => {
-
-        const index = session.segmentFormat.segmentIndexFromName(
-          session.segmentFormat.servedNameOf?.(name) ?? name);
-        // Encoder flush can create a partial file beyond its assigned interval.
-        // It belongs to no requested output segment and must not condemn the
-        // complete input or overwrite a neighboring run's segment.
-        if (Number.isInteger(index) && (index < safeIndex || index > run.to)) return null;
-        let bytes = null;
-        const address = session.outputKey ?? "";
-        // Read before anything rewrites it: when the encoder finished it.
-        const writtenAt = this.#host.segmentFiles.writtenAtOf?.(address, name) ?? null;
-        const fmp4 = admittedInput && session.segmentFormat.id === "fmp4";
-        const pictureFmp4 = fmp4 && session.spec.carries !== "audio-only";
-        // The first piece of a run that read the picture from its keyframe:
-        // its leading pictures are the ones the run before made, or none.
-        const firstOfRun = pictureFmp4 && this.#copiesOriginalPicture(session, admittedInput) &&
-          index === run.from && index > 0 && !fromKeyframeBefore;
-        const soundInPiece = pictureFmp4 && session.spec.audio && !this.#host.servesAudioSeparately(session);
-        const audioOnPublishedGrid = fmp4 && session.spec.audio && !session.spec.transcodesAudio &&
-          (session.spec.carries === "audio-only" || !this.#host.servesAudioSeparately(session));
-        if (firstOfRun || soundInPiece) {
-          try {
-            const grid = session.timeline.published ?? session.timeline.boundaries;
-            const raw = this.#host.segmentFiles.closedBytesOf(address, name);
-            const leading = firstOfRun ? this.#leadingByOutput.get(address)?.get(index) ?? null : null;
-            const proofBearing = Boolean(run.copyBoundaries?.get(index));
-            const nextIndex = following ? session.segmentFormat.segmentIndexFromName(session.segmentFormat.servedNameOf?.(following) ?? following) : -1;
-            bytes = presentationSegment(raw, soundInPiece && following ? this.#host.segmentFiles.closedBytesOf(address, following) : null,
-              { from: grid[index], to: grid[index + 1] }, { firstOfRun, leading, proofBearing,
-                followingProofBearing: proofBearing || Boolean(run.copyBoundaries?.get(nextIndex)) });
-          } catch (error) {
-            this.#host.logger.warn(`encode: could not prepare closed segment ${index}: ${error.message}`);
-            throw error;
+        let turns = 0;
+        const turn = takeTurns(), counted = () => { turns += 1; return turn(); };
+        return inTurns(function* () {
+          const index = session.segmentFormat.segmentIndexFromName(
+            session.segmentFormat.servedNameOf?.(name) ?? name);
+          // Encoder flush can create a partial file beyond its assigned interval.
+          // It belongs to no requested output segment and must not condemn the
+          // complete input or overwrite a neighboring run's segment.
+          if (Number.isInteger(index) && (index < safeIndex || index > run.to)) return null;
+          let bytes = null;
+          const address = session.outputKey ?? "";
+          // Read before anything rewrites it: when the encoder finished it.
+          const writtenAt = this.#host.segmentFiles.writtenAtOf?.(address, name) ?? null;
+          const fmp4 = admittedInput && session.segmentFormat.id === "fmp4";
+          const pictureFmp4 = fmp4 && session.spec.carries !== "audio-only";
+          // The first piece of a run that read the picture from its keyframe:
+          // its leading pictures are the ones the run before made, or none.
+          const firstOfRun = pictureFmp4 && this.#copiesOriginalPicture(session, admittedInput) &&
+            index === run.from && index > 0 && !fromKeyframeBefore;
+          const soundInPiece = pictureFmp4 && session.spec.audio && !this.#host.servesAudioSeparately(session);
+          const audioOnPublishedGrid = fmp4 && session.spec.audio && !session.spec.transcodesAudio &&
+            (session.spec.carries === "audio-only" || !this.#host.servesAudioSeparately(session));
+          if (firstOfRun || soundInPiece) {
+            try {
+              const grid = session.timeline.published ?? session.timeline.boundaries;
+              const raw = this.#host.segmentFiles.closedBytesOf(address, name);
+              const leading = firstOfRun ? this.#leadingByOutput.get(address)?.get(index) ?? null : null;
+              const proofBearing = Boolean(run.copyBoundaries?.get(index));
+              const nextIndex = following ? session.segmentFormat.segmentIndexFromName(session.segmentFormat.servedNameOf?.(following) ?? following) : -1;
+              bytes = yield* presentationSegmentSteps(raw, soundInPiece && following ? this.#host.segmentFiles.closedBytesOf(address, following) : null,
+                { from: grid[index], to: grid[index + 1] }, { firstOfRun, leading, proofBearing,
+                  followingProofBearing: proofBearing || Boolean(run.copyBoundaries?.get(nextIndex)) });
+            } catch (error) {
+              this.#host.logger.warn(`encode: could not prepare closed segment ${index}: ${error.message}`);
+              throw error;
+            }
           }
-        }
-        const mediaRanges = this.#wholeClosedPiece(session, name, index, admittedInput, bytes, run, timing, following,
-          { tentative, audioOnPublishedGrid });
-        // Tried on its own line and not proved whole: it waits for the next file.
-        if (mediaRanges === false && tentative) return null;
-        if (mediaRanges === false) throw Object.assign(new Error(`Closed piece #${index} has incomplete media.`),
-          { code: "ERR_INCOMPLETE_MEDIA" });
-        if (index === safeIndex) run.work?.opening();
-        if (run.work?.job && stretchSeconds > 0 && Number.isInteger(index)) {
-          run.work.progress(stretchSeconds, publishedAt(index + 1) - startSeconds);
-        }
-        if (index === safeIndex && run.waitTraceInput?.f2StartedAt !== undefined && run.waitTraceInput.f2EndedAt === undefined) {
-          const endedAt = performance.now();
-          run.waitTraceInput.f2EndedAt = endedAt;
-          this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
-            endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
-        }
-        const publishStartedAt = performance.now();
-        const publishProcess = session.spec?.carries === "audio-only" ? "P11.a" : "P11.v";
-        this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "begin",
-          output: address, segment: index, at: publishStartedAt });
-        let published;
-        const publication = startWork(publishProcess, "segment-store", index);
-        publication?.relate("envelope", run.work);
-        let publishOutcome = "error";
-        try {
-          published = this.#host.segmentFiles.publish(address, name, session.segmentFormat, { mediaRanges, bytes });
-          publishOutcome = published ? "published" : "not-published";
-        } finally {
-          const publishEndedAt = performance.now();
-          publication?.observation("publication", published ? { unit: "segments", total: 1, done: 1, remaining: 0 } : { reason: "unavailable" });
-          publication?.end(published ? "success" : "failed");
-          this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "end",
-            output: address, segment: index, at: publishEndedAt, startedAt: publishStartedAt, endedAt: publishEndedAt,
-            durationMs: publishEndedAt - publishStartedAt, outcome: publishOutcome });
-        }
-        if (!published) throw new Error(`Closed piece #${index} could not be stored.`);
-        run.copyBoundaries?.get(index)?.discard();
-        run.copyBoundaries?.delete(index);
-        if (index === safeIndex) this.#host.observeWait?.(session.file.sourceKey, "first-piece-published", {
-          output: address, segment: index, startedAt: observedStart, endedAt: performance.now(),
-          encoderWrittenAfterMs: Number.isFinite(writtenAt) ? writtenAt - run.startedAt : null,
-          namedAfterMs: Number.isFinite(namedAt) ? namedAt - run.startedAt : null });
-        this.#leadingByOutput.get(address)?.delete(index);
-        // WHERE A LATE PIECE'S TIME WENT: the encoder writing it, this process
-        // getting to its name, or its publication waiting for the file after
-        // it. A piece 5.7 s apart from the one before stopped a viewer inside a
-        // running run, and nothing said which (torrent-tv/meta#178).
-        const since = at => (Number.isFinite(at) ? `+${Math.round(at - run.startedAt)}ms` : "unknown");
-        this.#host.logger.info(`encode-run #${run.from}..#${run.to} on ${address}: #${index} written by the encoder ${since(writtenAt)}, ` +
-          `named ${since(namedAt)}, published ${since(run.now())} ` +
-          (following ? `when ${following} closed` : tentative ? "on its own" : "at the run's end"));
-        return published;
-
+          const mediaRanges = yield* this.#wholeClosedPiece(session, name, index, admittedInput, bytes, run, timing, following,
+            { tentative, audioOnPublishedGrid });
+          // Tried on its own line and not proved whole: it waits for the next file.
+          if (mediaRanges === false && tentative) return null;
+          if (mediaRanges === false) throw Object.assign(new Error(`Closed piece #${index} has incomplete media.`),
+            { code: "ERR_INCOMPLETE_MEDIA" });
+          if (index === safeIndex) run.work?.opening();
+          if (run.work?.job && stretchSeconds > 0 && Number.isInteger(index)) {
+            run.work.progress(stretchSeconds, publishedAt(index + 1) - startSeconds);
+          }
+          if (index === safeIndex && run.waitTraceInput?.f2StartedAt !== undefined && run.waitTraceInput.f2EndedAt === undefined) {
+            const endedAt = performance.now();
+            run.waitTraceInput.f2EndedAt = endedAt;
+            this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
+              phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
+              endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
+          }
+          const publishStartedAt = performance.now();
+          const publishProcess = session.spec?.carries === "audio-only" ? "P11.a" : "P11.v";
+          this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "begin",
+            output: address, segment: index, at: publishStartedAt });
+          let published;
+          const publication = startWork(publishProcess, "segment-store", index);
+          publication?.relate("envelope", run.work);
+          let publishOutcome = "error";
+          try {
+            published = this.#host.segmentFiles.publish(address, name, session.segmentFormat, { mediaRanges, bytes });
+            publishOutcome = published ? "published" : "not-published";
+          } finally {
+            const publishEndedAt = performance.now();
+            publication?.observation("publication", published ? { unit: "segments", total: 1, done: 1, remaining: 0 } : { reason: "unavailable" });
+            publication?.end(published ? "success" : "failed");
+            this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "end",
+              output: address, segment: index, at: publishEndedAt, startedAt: publishStartedAt, endedAt: publishEndedAt,
+              durationMs: publishEndedAt - publishStartedAt, outcome: publishOutcome });
+          }
+          if (!published) throw new Error(`Closed piece #${index} could not be stored.`);
+          run.copyBoundaries?.get(index)?.discard();
+          run.copyBoundaries?.delete(index);
+          if (index === safeIndex) this.#host.observeWait?.(session.file.sourceKey, "first-piece-published", {
+            output: address, segment: index, startedAt: observedStart, endedAt: performance.now(),
+            encoderWrittenAfterMs: Number.isFinite(writtenAt) ? writtenAt - run.startedAt : null,
+            namedAfterMs: Number.isFinite(namedAt) ? namedAt - run.startedAt : null });
+          this.#leadingByOutput.get(address)?.delete(index);
+          // WHERE A LATE PIECE'S TIME WENT: the encoder writing it, this process
+          // getting to its name, or its publication waiting for the file after
+          // it. A piece 5.7 s apart from the one before stopped a viewer inside a
+          // running run, and nothing said which (torrent-tv/meta#178).
+          const since = at => (Number.isFinite(at) ? `+${Math.round(at - run.startedAt)}ms` : "unknown");
+          this.#host.logger.info(`encode-run #${run.from}..#${run.to} on ${address}: #${index} written by the encoder ${since(writtenAt)}, ` +
+            `named ${since(namedAt)}, published ${since(run.now())} ` +
+            (following ? `when ${following} closed` : tentative ? "on its own" : "at the run's end") + (turns ? `, read in ${turns + 1} parts` : ""));
+          return published;
+        }.call(this), counted);
       },
       // A file closed past the run's last cut, or flushed when it was stopped:
       // never published, but it begins with the next keyframe, made with the
       // group before it in hand — the leading pictures the run that starts
       // there cannot make.
-      onTail: (name) => this.#keepLeadingPictures(session, admittedInput, name, Boolean(run.copyBoundaries)),
+      onTail: (name) => inTurns(this.#keepLeadingPictures(session, admittedInput, name, Boolean(run.copyBoundaries))),
       onSpeedMeasured: (reading) => {
         // WHAT ELSE RAN WHILE IT WAS TAKEN. A reading is a wall rate beside the
         // encoders running then; the forecast uses it as it was measured only
@@ -1629,7 +1646,7 @@ export class EncodeRuns {
           origin: admittedInput.originSeconds, index, address: session.outputKey, run: admittedInput.runTag,
           hasNextCut: index < session.timeline.segmentCount - 1 }));
       };
-      if (session.segmentFormat.readCopySamples && !session.spec.transcodesVideo && session.spec.carries !== "audio-only") {
+      if (session.segmentFormat.pictureSampleSteps && !session.spec.transcodesVideo && session.spec.carries !== "audio-only") {
         run.copyBoundaries = new Map();
         noteCopyBoundary(admittedInput, safeIndex);
       }

@@ -57,7 +57,7 @@ async function closePiece(t, { piece, sourceEndSeconds }) {
   t.after(async () => { await manager.lifecycle.disposeAll(); cleanup(); });
   outputOn(manager, { id: SESSION_ID, key: OUTPUT_KEY, audioOnly: true, segmentCount: BOUNDARIES.length - 1,
     timeline: new Timeline({ boundaries: BOUNDARIES, cutGrid: "uniform" }),
-    segmentFormat: { ...fmp4Format, needsSegmentRewrite: false, readMediaRanges: () => fieldSound(), segmentIndexFromName: () => piece } });
+    segmentFormat: { ...fmp4Format, needsSegmentRewrite: false, mediaRangeSteps: function* () { return fieldSound(); }, segmentIndexFromName: () => piece } });
   store.closedBytesOf = () => Buffer.alloc(1);
   const run = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, piece, piece, "a check asked for it");
   assert.equal(run.refused, undefined, `the run was refused: ${run.refused}`);

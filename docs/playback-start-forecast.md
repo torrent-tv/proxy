@@ -781,7 +781,7 @@ it predicts is how the viewer's browser will play; the request operation
 
 1. **The file states integers.** A piece's media is read as presentation
    intervals in the integer ticks of each track's timescale
-   (`readPresentationRanges`, `services/encode/segment-formats/mp4-boxes.js`).
+   (`presentationRangeSteps`, `services/encode/segment-formats/mp4-boxes.js`).
    Intervals are joined there only where they touch or overlap; the format
    states what the samples say and nothing about browsers.
 2. **One function places a piece.** The position written into `tfdt` when a

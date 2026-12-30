@@ -17,9 +17,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import ffmpegBin from "ffmpeg-static";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { cutShiftOf, judgePiece } from "../../services/encode/piece-completeness.js";
-import { presentationSegment } from "../../services/encode/segment-formats/presentation-segment.js";
+import { fmp4Format, presentationSegment } from "./helpers/closed-piece.js";
 
 test("a copied MP4 soundtrack is judged on the published grid after its packets are selected", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ttv8-cut-grid-"));

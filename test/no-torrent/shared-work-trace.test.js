@@ -512,7 +512,7 @@ function audioRun(t, competitors = []) {
     spec: { carries: "audio-only", transcodesAudio: false, audio: { trackIndex: 0 } },
     file: { sourceKey: "film", fileIndex: 0, durationSeconds: 8, media: { audioCodec: "aac" } },
     timeline: new Timeline({ boundaries: [0, 4, 8], cutGrid: "keyframe" }),
-    segmentFormat: { ...fmp4Format, id: "unjudged", readMediaRanges: undefined }
+    segmentFormat: { ...fmp4Format, id: "unjudged", mediaRangeSteps: undefined }
   };
   const input = { original: true, fingerprint: "sound", to: 1, release() {},
     sources: [{ fileIndex: 0, timeShiftSeconds: 0, input: { demuxer: "matroska",

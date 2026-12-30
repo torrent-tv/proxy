@@ -11,7 +11,7 @@ import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, lacksOnlyItsLeadingPictu
 
 import { SEGMENT_CUT_TIME_DELTA_SECONDS } from "../../services/encode/output/index.js";
 import { readFileSync } from "node:fs";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { fmp4Format } from "./helpers/closed-piece.js";
 
 const evidence = JSON.parse(readFileSync(new URL("./fixtures/refused-audio-20261002.json", import.meta.url)));
 const captured = (name) => fmp4Format.readMediaRanges(Buffer.from(evidence.files[name], "base64"));

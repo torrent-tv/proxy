@@ -9,7 +9,7 @@ import ffmpegBin from "ffmpeg-static";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
-import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
+import { fmp4Format } from "./helpers/closed-piece.js";
 import { judgePiece } from "../../services/encode/piece-completeness.js";
 
 // Generated ordinary media and a loopback HTTP server only; no torrent imports.

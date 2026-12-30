@@ -51,7 +51,7 @@ function soundRun(t, { observeWait }, encodeInputs, boundaries) {
   const output = { id: "sound", outputKey: "sound", output: {}, spec: SOUND,
     file: { ...FILE, durationSeconds: boundaries.at(-1), media: { audioCodec: "ac3" } },
     timeline: new Timeline({ boundaries, cutGrid: "keyframe" }),
-    segmentFormat: { ...fmp4Format, id: "unjudged", readMediaRanges: undefined }
+    segmentFormat: { ...fmp4Format, id: "unjudged", mediaRangeSteps: undefined }
   };
   const child = fakeProcess({ exitsWhenKilled: false });
   const published = [];

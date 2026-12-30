@@ -2,24 +2,28 @@
  * A copied piece's exceptional presentation positions belong to its admitted
  * decode slice, not to whichever samples the muxer happened to close.
  */
-import { actualExtremaMatch, cappedFrame, digest, MICROS, recordChecksum, rescale } from "./segment-formats/copy-boundary-record.js";
+import { cappedFrame, digest, MICROS, recordChecksum, rescale, SampleExtrema } from "./segment-formats/copy-boundary-record.js";
+import { SampleTimes, STEP } from "./segment-formats/SampleTimes.js";
 
-/** Compare with the actual declared clock, including only the edit-position
+/**
+ * Compare with the actual declared clock, including only the edit-position
  * uncertainty read from that track. FFmpeg rescales the microsecond packet
- * timestamp and the separately rounded output offset to the output clock. */
-export function proveCopyBoundary(format, bytes, ranges, expected, admittedSamples = null) {
+ * timestamp and the separately rounded output offset to the output clock.
+ *
+ * The samples are walked once and none is kept; where the walk gives `null`, and after each {@link STEP} of the work that
+ * follows it, the thread may be handed back (`utils/take-turns.js`).
+ *
+ * @param {Buffer} bytes - The closed piece.
+ * @param {object} expected - `CopiedPictureEvidence`.
+ * @param {{ id: number, timescale: bigint, samples: Iterable<object | null> & { length: number }, ranges: object } | null} actual
+ */
+export function* copyBoundaryProofSteps(bytes, expected, actual) {
   const failure = reason => ({ reason, count: expected.count });
   if (!expected.whole) return failure("copy-boundary-source-identity-unavailable");
-  let actual;
-  try {
-    actual = admittedSamples ?? format.readCopySamples(bytes, { expectedCount: expected.count });
-  } catch (error) {
-    return failure(error.sampleCount === undefined ? "copy-boundary-malformed-samples" :
-      `copy-boundary-sample-count: actual=${error.sampleCount}`);
-  }
   if (!actual || actual.samples.length !== expected.count) {
     return failure(`copy-boundary-sample-count: actual=${actual?.samples.length ?? 0}`);
   }
+  const ranges = actual.ranges;
   const track = ranges?.tracks?.find(track => track.kind === "vide" && track.id === actual.id);
   if (!track?.ranges?.length || track.timescale !== actual.timescale || !(actual.timescale > 0n)) return failure("copy-boundary-track-clock");
   const scale = actual.timescale;
@@ -30,13 +34,18 @@ export function proveCopyBoundary(format, bytes, ranges, expected, admittedSampl
   const origin = rescale(expected.originMicros, scale);
   const from = rescale(expected.fromMicros, scale), to = rescale(expected.toMicros, scale);
   let before = 0n, after = 0n, continuityFrame = 0n;
-  const extents = [];
-  if (!expected.holds(actual.samples)) return failure("copy-boundary-sample-identity");
-  for (let i = 0; i < expected.count; i++) {
-    const source = expected.at(i), sample = actual.samples[i];
-    if (sample.sync !== source.sync) return failure("copy-boundary-sample-sync");
+  const extents = new SampleTimes(expected.count), extrema = new SampleExtrema(), identity = expected.comparison();
+  // The bytes answer for every sample, so a sample that differs is named only once the digest is that of the input.
+  let differs = null, i = -1;
+  for (const sample of actual.samples) {
+    if (sample === null) { yield; continue; }
+    i += 1;
+    identity.add(sample.bytes);
+    if (differs) continue;
+    const source = expected.at(i);
+    if (sample.sync !== source.sync) { differs = "copy-boundary-sample-sync"; continue; }
     const start = origin + rescale(source.stamp, scale);
-    if (sample.start < start - error || sample.start > start + error) return failure("copy-boundary-sample-position");
+    if (sample.start < start - error || sample.start > start + error) { differs = "copy-boundary-sample-position"; continue; }
     // movenc states the final sample's duration from the input's rounded
     // BlockDuration. An interior decode-clock step is the difference of two
     // separately rounded timestamps. In the fixture the leading 400/11988s
@@ -50,28 +59,35 @@ export function proveCopyBoundary(format, bytes, ranges, expected, admittedSampl
     if (sample.duration <= 0n || longest <= 0n ||
       (sample.duration !== duration && (i === expected.count - 1 ||
         ((source.before || source.after) && (sample.duration < shortest || sample.duration > longest))))) {
-      return failure(`copy-boundary-sample-duration: #${i} actual=${sample.duration} expected=${duration}`);
+      differs = `copy-boundary-sample-duration: #${i} actual=${sample.duration} expected=${duration}`;
+      continue;
     }
     if (longest > continuityFrame) continuityFrame = longest;
     const frame = sample.duration < longest ? sample.duration : longest;
-    extents.push({ start: sample.start, end: sample.start + frame, actualEnd: sample.start + sample.duration, index: i });
+    extents.add(sample.start, Number(sample.duration), Number(frame));
+    extrema.add(sample);
     const lead = from - sample.start, tail = sample.start + sample.duration - to;
     if (source.before && lead > before) before = lead;
     if (source.after && tail > after) after = tail;
   }
+  if (!identity.same()) return failure("copy-boundary-sample-identity");
+  if (differs) return failure(differs);
   const first = track.ranges[0].start, last = track.ranges.at(-1).end;
   if ((before > 0n && first !== from - before) || (after > 0n && last !== to + after) ||
-      !actualExtremaMatch(actual, track)) return failure("copy-boundary-range-mismatch");
+      !extrema.match(actual, track)) return failure("copy-boundary-range-mismatch");
 
   // A reconstructed interior DTS step may exceed the input BlockDuration,
   // but must not cross a hole in the nominal presentation support or move its
   // extrema. Keep the actual output ranges and frame intact; only the interval
   // judge walks the guarded (not inflated) extents.
-  extents.sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  const order = yield* extents.inPresentationOrder();
   const guardedRanges = [];
   let component = null, rawIndex = 0;
-  const unsupported = component => failure(`copy-boundary-sample-duration: #${component.index} actual=${actual.samples[component.index].duration} exceeds guarded component`);
-  for (const extent of extents) {
+  const unsupported = component => failure(`copy-boundary-sample-duration: #${component.index} actual=${extents.durations[component.index]} exceeds guarded component`);
+  for (let at = 0; at < order.length; at++) {
+    if ((at + 1) % STEP === 0) yield;
+    const index = order[at], start = extents.startOf(index);
+    const extent = { start, end: start + BigInt(extents.frames[index]), actualEnd: start + BigInt(extents.durations[index]), index };
     if (!component || extent.start > component.end + continuityFrame) {
       if (component && component.actualEnd > component.end) return unsupported(component);
       component = { ...extent };

@@ -312,6 +312,8 @@ below).
   peer's connection stays. At most two lines for a connection.
 - `torrent-pool: [<infohash8>] dropped a metadata message from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`,
   a warning: the message changes nothing and the peer's connection stays. One line for a connection.
+- `torrent-pool: [<infohash8>] peer <address> repeated its extended handshake while its description is asked for: the <N> piece(s) are not asked for again; more repeats on this connection are not logged`,
+  information: a repeat is allowed, and the pieces already asked for are still awaited. One line for a connection.
 - `memory: ... descriptions: held by N wire(s), C with a copy of their own`: peers
   whose metadata exchange holds the torrent's complete description, summed over the live
   torrents, and how many of them hold bytes of their own instead of the torrent's

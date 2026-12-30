@@ -677,3 +677,37 @@ test("nothing more is asked of a wire that withdrew ut_metadata, though it maps 
     peer.exchange.fetch();
     assert.equal(peer.sent.length, asked);
   });
+
+// A handshake repeated while the description is asked for (torrent-tv/meta#588, AC 13).
+
+/** Piece hashes enough for a description of three pieces of 16,384 bytes. */
+const LONG = torrentFile({ length: 2_000 * 16_384, pieceLength: 16_384, pieces: hashes(2_000) });
+
+test("a peer that repeats its handshake between two pieces answers the request, and the log says so once",
+  { ...BOUND }, async (t) => {
+    const client = new ClientStandIn();
+    const { pool } = poolOver(t, client);
+    const adding = nextAdded(client);
+    const request = pool.getTorrent("magnet", magnetOf(LONG));
+    request.catch(() => {});
+    const torrent = await adding;
+    const description = descriptionOf(LONG);
+    const peer = connectPeer(torrent,
+      { infoHash: LONG.infoHash, size: description.length, address: "192.0.2.7\n\u001b[2J" });
+    peer.sendPiece(description, 0);
+    peer.shake();
+    peer.shake();
+    peer.sendPiece(description, 1);
+    peer.sendPiece(description, 2);
+    await peer.settled();
+    assert.deepEqual(torrent.builtFrom.map(({ infoHash }) => infoHash), [LONG.infoHash]);
+    assert.deepEqual(refusals(), []);
+    assert.equal(await request, torrent);
+    const lines = logger.info.mock.calls.map(({ arguments: [line] }) => line)
+      .filter((line) => line.includes("repeated its extended handshake"));
+    assert.deepEqual(lines, [
+      `torrent-pool: [${LONG.infoHash.slice(0, 8)}] peer 192.0.2.7\\u000a\\u001b[2J repeated its extended handshake ` +
+      "while its description is asked for: the 3 piece(s) are not asked for again; more repeats on this connection " +
+      "are not logged"
+    ]);
+  });

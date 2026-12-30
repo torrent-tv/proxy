@@ -28,6 +28,7 @@
     "contract/delivery-trace.js",
     "contract/delivery-trace-replay.js",
     "contract/envelope.js",
+    "contract/problem.js",
     "contract/opening-trace-replay.js",
     "contract/replica.js",
     "contract/validators.js",

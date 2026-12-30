@@ -316,6 +316,8 @@ with another version of them.
 - `validators.js` — generated from it by `scripts/build-contract-validators.mjs`; never edited.
 - `envelope.js` — writes an event, reads a received text or says why it is refused, and bounds the log
   lines of refused ones.
+- `problem.js` — the one form of an error answer, the problem details of RFC 9457: writes one, holds the names of
+  the problems somebody acts on, and reads an answer that is not trusted.
 - `actual-trace.js` — the bounded observation-only first-frame action evidence contract, emitter and replay reader.
 - `opening-trace-replay.js` — causal replay for one opening cut, separate from the closed-window reader. Both packages ship this file; the contract exports `./opening-trace-replay.js` to itself. The proxy separately ships the explicit offline `scripts/replay-opening-trace.mjs` command, not the scripts directory or a new installation hook.
 - `delivery-trace.js` — validates the delivery observation records under the actual trace.

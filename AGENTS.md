@@ -31,7 +31,7 @@ back; do not assume Linux (a POSIX-only signal must degrade elsewhere).
   module and its owner: [`docs/layout.md`](docs/layout.md). The import rules
   themselves are the `overrides` in `biome.json`.
 - `contract/` — `@torrent-tv/contract`, a second npm package: the messages between page, server
-  and proxy, and their checks. After a change of `asyncapi.json` run
+  and proxy, their checks, and the form of an error answer. After a change of `asyncapi.json` run
   `node scripts/build-contract-validators.mjs`; `validators.js` is never edited by hand.
 - `test/no-torrent/`, `test/with-torrent/` — see "Checks".
 - `docs/` — architecture by subject:

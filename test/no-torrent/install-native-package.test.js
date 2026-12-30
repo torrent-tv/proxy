@@ -22,7 +22,7 @@ const SCRIPT = "scripts/install-native.sh";
 const REPLAY = "scripts/replay-opening-trace.mjs";
 const DELIVERY_REPLAY = "scripts/replay-delivery-trace.mjs";
 /** The files of the message contract, each by its name and never their folder (torrent-tv/meta#574). */
-const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/bounds.js", "contract/delivery-trace-replay.js", "contract/delivery-trace.js", "contract/envelope.js", "contract/opening-trace-replay.js", "contract/replica.js", "contract/validators.js"];
+const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/bounds.js", "contract/delivery-trace-replay.js", "contract/delivery-trace.js", "contract/envelope.js", "contract/opening-trace-replay.js", "contract/problem.js", "contract/replica.js", "contract/validators.js"];
 const BEFORE = ["assets/", "bin/", "routes/", "services/", "store/", "utils/", "server.js"];
 
 /** @returns {string[]} */
@@ -41,7 +41,7 @@ test("package.json files lists scripts/install-native.sh", () => {
   assert.ok(files().includes(SCRIPT), `files: ${JSON.stringify(files())}`);
 });
 
-test("the installer, two replayers and nine files of the contract are the only entries added to files", () => {
+test("the installer, two replayers and ten files of the contract are the only entries added to files", () => {
   const added = files().filter((entry) => !BEFORE.includes(entry));
   assert.deepEqual(added.sort(), [...CONTRACT, SCRIPT, REPLAY, DELIVERY_REPLAY].sort(), `files: ${JSON.stringify(files())}`);
   for (const entry of BEFORE) assert.ok(files().includes(entry), `files lost ${entry}`);

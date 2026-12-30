@@ -1,7 +1,7 @@
 /**
- * @file The joins of the stores of files and of the reading of chapters as `server.js` states them (torrent-tv/meta#574, AC 4.1). The
+ * @file The joins of the stores of files and of their readers as `server.js` states them (torrent-tv/meta#574, AC 4.1). The
  * server cannot be started in a check, so its own statements are taken out of its source and run here, over the real stores,
- * reading and viewer registry, with fakes at the edge: the torrent, the containers, the requests of media bytes, the
+ * readers and viewer registry, with fakes at the edge: the torrent, the containers, the requests of media bytes, the
  * viewers' stores and the intents. A statement that reads a name this file does not give fails with that name. No server, no
  * torrent.
  */
@@ -11,6 +11,9 @@ import { EventEmitter } from "node:events";
 
 import { createReader, createWriter, MAX_RECORDS, MAX_TEXT_BYTES } from "../../../contract/replica.js";
 import { ChapterOrchestrator } from "../../../services/media/ChapterOrchestrator.js";
+import { forgetSubtitles } from "../../../services/media/SubtitleCues.js";
+import { SubtitleWalk } from "../../../services/media/SubtitleWalk.js";
+import { createTrackCues } from "../../../services/media/TrackCues.js";
 import { createMaterialStores } from "../../../services/viewer/MaterialStores.js";
 import { Viewers } from "../../../services/viewer/Viewers.js";
 import { codeOf, sourceOf } from "../helpers/source-text.js";
@@ -50,12 +53,16 @@ const unused = () => new Proxy(function () {}, {
 /**
  * @param {import("node:test").TestContext} t
  * @param {object} [options]
+ * @param {(order: number) => { lines?: object[] } | Promise<{ lines?: object[] }>} [options.pass] - What the walk finds on
+ *   its pass of this number.
  * @param {(order: number) => void | Promise<void>} [options.chapterRead] - Called with the number of each chapter read, which
  *   lasts until it is done; one that throws fails the read.
  */
-export function serverJoins(t, { chapterRead = () => {} } = {}) {
+export function serverJoins(t, { pass = () => ({}), chapterRead = () => {} } = {}) {
   const viewers = new Viewers();
   const viewerChanges = new EventEmitter();
+  /** The files the walk has read, one entry for each pass, as `sourceKey:fileIndex`. */
+  const walked = [];
   /** The chapter reads that the containers were asked for, each with what answers it. */
   const chapterReads = [];
   /** The files the viewers' stores were told of. */
@@ -64,43 +71,84 @@ export function serverJoins(t, { chapterRead = () => {} } = {}) {
   /** The stores of files made, by id. */
   const writers = new Map();
   const sources = ["src", "other"];
-  const torrent = { files: [{ name: "a.mkv", length: 1000 }, { name: "b.mkv", length: 1000 }] };
+  const torrent = { pieceLength: 100, files: [{ name: "a.mkv", length: 1000 }, { name: "b.mkv", length: 1000 }] };
+  const track = { trackNumber: 7, declaredIndex: 1, codecId: "S_TEXT/UTF8", language: "eng", languageSource: "language" };
+  const containerOf = (sourceKey, fileIndex) => ({
+    readSubtitlePlan: async () => ({ tracks: [track], declared: [], secondsPerTick: 0.001 }),
+    readHeldCues: async () => {
+      walked.push(`${sourceKey}:${fileIndex}`);
+      const { lines = [] } = await pass(walked.length);
+      return { found: new Map(lines.length ? [[7, lines]] : []), covered: walked.length, indexed: 5, withdrawn: [], more: false };
+    }
+  });
+  const containers = new Map();
   const given = {
     createWriter: (options) => {
       const writer = createWriter(options);
       writers.set(writer.id, writer);
       return writer;
     },
-    createMaterialStores, createReader, MAX_RECORDS, MAX_TEXT_BYTES, ChapterOrchestrator,
+    createMaterialStores, createReader, MAX_RECORDS, MAX_TEXT_BYTES, createTrackCues, SubtitleWalk, ChapterOrchestrator,
     viewers,
-    outputParts: { viewerChanges },
+    outputParts: { viewerChanges, priority: { mapFor: () => null } },
+    viewerStartsOn: () => [],
     logger: { info() {}, warn() {}, error() {}, success() {} },
-    containerOrchestrator: { inspect: async (params) => { await chapterRead(chapterReads.push(params)); } },
-    torrentPool: { knownTorrent: (sourceKey) => (sources.includes(sourceKey) ? torrent : null) },
-    mediaParams: { paramsFor: async ({ sourceKey, fileIndex }) => ({ sourceKey, fileIndex }) },
-    mediaReads: { subscribe: () => () => {}, retain() {}, forget() {} },
+    containerOrchestrator: {
+      known: (sourceKey, fileIndex) => containers.get(`${sourceKey}:${fileIndex}`),
+      containerFor: async ({ sourceKey, fileIndex }) => {
+        const key = `${sourceKey}:${fileIndex}`;
+        if (!containers.has(key)) containers.set(key, containerOf(sourceKey, fileIndex));
+        return containers.get(key);
+      },
+      forget() {},
+      inspect: async (params) => { await chapterRead(chapterReads.push(params)); }
+    },
+    torrentPool: {
+      knownTorrent: (sourceKey) => (sources.includes(sourceKey) ? torrent : null),
+      heldRangesOf: () => [[0, 999]],
+      readHeldOf: () => null
+    },
+    mediaParams: { paramsFor: async ({ sourceKey, fileIndex }) => ({ sourceKey, fileIndex, label: torrent.files[fileIndex].name }) },
+    mediaReads: { subscribe: () => () => {}, retain() {}, forget() {}, bytesChanged() {} },
     downloadMaps: { withdrawMetadata: async (sourceKey, fileIndex) => { withdrawn.push(`${sourceKey}:${fileIndex}`); }, retire() {} },
     sourceRegistry: { get: (sourceKey) => (sources.includes(sourceKey) ? {} : undefined) },
     createViewerStores: (parts) => ({ parts, materialChanged: (file) => { told.push(`${file.sourceKey}:${file.fileIndex}`); } }),
     createViewerIntents: (parts) => parts,
-    ...Object.fromEntries(["outputs", "renditions", "quality", "viewerRequests", "encodeRuns", "outputTimes", "serving", "subtitleWalk",
-      "trackCues", "sourcePreparation", "probeReads", "keyframeTables", "playbackPlanner", "indexMemory", "sourceRanges",
-      "resolution", "segmentInputs", "encodeInputs"].map((name) => [name, unused()]))
+    sourcePreparation: { forget() {}, bytesChanged: async () => {} },
+    ...Object.fromEntries(["outputs", "renditions", "quality", "viewerRequests", "encodeRuns", "outputTimes", "serving", "waitTrace",
+      "probeReads", "keyframeTables", "playbackPlanner", "indexMemory", "sourceRanges", "resolution", "segmentInputs",
+      "encodeInputs"].map((name) => [name, unused()]))
   };
   const released = SERVER.lastIndexOf("outputParts.viewerChanges.on", placeOf("releaseUnwanted("));
   const body = [
     statement("const materialStores ="),
     statement("const chapters ="),
+    statement("const trackCues ="),
+    statement("const subtitleWalk ="),
+    statement("const walkSelectedFiles ="),
     statement("const isFileWanted ="),
     `${upTo(released, ";")};`,
     statement("const viewerIntents ="),
     statement("const viewerStores ="),
-    `return { materialStores, chapters, viewerIntents, viewerStores, onSourceForgotten: ${property("onSourceForgotten")} };`
+    `return { materialStores, chapters, trackCues, subtitleWalk, viewerIntents, viewerStores,
+      onObserved: ${property("onObserved")},
+      onSourceForgotten: ${property("onSourceForgotten")},
+      onPiecesArrived: ${property("onPiecesArrived")} };`
   ].join("\n");
   const joins = new Function(...Object.keys(given), body)(...Object.values(given));
-  t.after(() => { for (const sourceKey of sources) joins.chapters.forget(sourceKey); });
+  t.after(() => {
+    for (const sourceKey of sources) {
+      joins.chapters.forget(sourceKey);
+      forgetSubtitles(sourceKey);
+    }
+  });
   return {
-    ...joins, viewers, chapterReads, told, withdrawn,
+    ...joins, viewers, walked, chapterReads, told, withdrawn,
+    /** The lines in the store of a file's track, each as its number and its text; none without a store. */
+    linesOf(sourceKey, fileIndex) {
+      const store = writers.get(joins.materialStores.namesOf({ sourceKey, fileIndex }).tracks[track.declaredIndex])?.store;
+      return Object.entries(store?.getTable("cues") ?? {}).map(([n, { cue }]) => [Number(n), cue.text]);
+    },
     /** The state of a file's chapters in their store; none without a store. */
     chapterStateOf: (sourceKey, fileIndex) =>
       writers.get(joins.materialStores.namesOf({ sourceKey, fileIndex }).chapters)?.store.getValue("state")?.state,

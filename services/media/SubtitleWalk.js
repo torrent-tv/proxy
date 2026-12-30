@@ -1,25 +1,20 @@
 /**
- * @file The walk that finds new subtitle cues in what a torrent has downloaded
- * and pushes them to the viewers.
+ * @file The walk that finds new subtitle lines in what a torrent has downloaded
+ * of a file that a viewer has selected, and hands them to their owner
+ * (`TrackCues.js`).
  *
  * Subtitles are two layers put together, and this is the one place that knows
- * about both: what a file STATES about its subtitle tracks and how a cue is
- * written out is the media layer's, while which clusters may be read, where
- * the cursor stands and what one walk at a time means are the TORRENT's own
- * rules. The media layer used to import the second directly.
+ * about both: what a file STATES about its subtitle tracks is the media
+ * layer's, while which clusters may be read and what one walk at a time means
+ * are the TORRENT's own rules. The media layer used to import the second
+ * directly.
  *
  * Moved out of `server.js` verbatim (torrent-tv/meta#280): every free variable
  * is a port.
  */
 
 import { SubtitleOrchestrator } from "./SubtitleOrchestrator.js";
-import {
-  warmSubtitleCues,
-  cuesHeldFor,
-  subtitleTracksOf,
-  declaredSubtitleTracksOf,
-  forgetSubtitles
-} from "./SubtitleCues.js";
+import { warmSubtitleCues, forgetSubtitles } from "./SubtitleCues.js";
 import { CONTAINER_HEAD_BYTES } from "./ContainerOrchestrator.js";
 import { coalescing } from "../../utils/coalesce.js";
 
@@ -30,7 +25,8 @@ export class SubtitleWalk {
   #containers;
   #paramsFor;
   #wantedSeconds;
-  #publish;
+  #isWanted;
+  #trackCues;
   #logger;
   #walk;
 
@@ -42,37 +38,21 @@ export class SubtitleWalk {
    * @param {(sourceKey: string, fileIndex: number) => number[]} ports.wantedSeconds
    *   Where the viewers of a file stand: the start of every urgent stretch of
    *   its priority map, ascending whole seconds; `[]` when there is none.
-   * @param {(entry: object) => void} ports.publish
+   * @param {(sourceKey: string, fileIndex: number) => boolean} ports.isWanted
+   *   Whether a viewer who is here has the file selected: no other is read.
+   * @param {ReturnType<typeof import("./TrackCues.js").createTrackCues>} ports.trackCues
    * @param {import("../../utils/logger.js").ProxyLogger} [ports.logger]
    */
-  constructor({ torrents, containers, paramsFor, wantedSeconds, publish, logger }) {
+  constructor({ torrents, containers, paramsFor, wantedSeconds, isWanted, trackCues, logger }) {
     this.#torrents = torrents;
     this.#containers = containers;
     this.#paramsFor = paramsFor;
     this.#wantedSeconds = wantedSeconds;
-    this.#publish = publish;
+    this.#isWanted = isWanted;
+    this.#trackCues = trackCues;
     this.#logger = logger;
     this.#walk = coalescing((sourceKey, fileIndex) => this.#walkFile(sourceKey, fileIndex));
-    this.subtitles = new SubtitleOrchestrator(containers, {
-      publish: entry => this.#publish(entry),
-      warm: async (torrent, fileIndex, sourceKey) => {
-        const file = await this.heldFileFor(sourceKey, fileIndex, torrent);
-        return file ? warmSubtitleCues(file) : [];
-      },
-      held: async (torrent, fileIndex, sourceKey, trackNumber) => {
-        const file = await this.heldFileFor(sourceKey, fileIndex, torrent);
-        return file ? cuesHeldFor(file, trackNumber) : null;
-      },
-      tracksOf: async (torrent, fileIndex, sourceKey) => {
-        const file = await this.heldFileFor(sourceKey, fileIndex, torrent);
-        return file ? subtitleTracksOf(file) : [];
-      },
-      declaredTracksOf: async (torrent, fileIndex, sourceKey) => {
-        const file = await this.heldFileFor(sourceKey, fileIndex, torrent);
-        return file ? declaredSubtitleTracksOf(file) : [];
-      },
-      forget: forgetSubtitles
-    });
+    this.subtitles = new SubtitleOrchestrator(containers, { trackCues, forget: forgetSubtitles });
   }
 
   /**
@@ -127,7 +107,8 @@ export class SubtitleWalk {
   };
 
   /**
-   * Walk whatever new cues a file now holds and push them to the viewers.
+   * Walk whatever new cues a file now holds, while a viewer has it selected,
+   * and hand them to their owner.
    *
    * One walk of a file at a time, and one more after it whenever pieces
    * arrived meanwhile (`coalescing`): `verified` fires per piece, so a queue of
@@ -145,25 +126,21 @@ export class SubtitleWalk {
 
   async #walkFile(sourceKey, fileIndex) {
     try {
+      if (!this.#isWanted(sourceKey, fileIndex)) {
+        return;
+      }
       const file = await this.heldFileFor(sourceKey, fileIndex);
       if (!file) {
         return;
       }
-      for (const entry of await warmSubtitleCues(file)) {
-        if (this.subtitles.hasPacketCues(sourceKey, fileIndex, entry.trackIndex)) continue;
-        const span = entry.spanStartSeconds === null
-          ? "empty"
-          : `${entry.spanStartSeconds.toFixed(1)}-${entry.spanEndSeconds.toFixed(1)}s`;
-        this.#logger?.info(
-          `subtitle push ${sourceKey.slice(0, 8)}:${fileIndex} track ${entry.trackIndex}: ` +
-          `${entry.cues.length} new cue(s) covering ${span}` +
-          (entry.withdrawn.length > 0 ? `, ${entry.withdrawn.length} taken back` : "") +
-          `, clusters walked ${entry.walkedClusters}/${entry.indexedClusters}, cursor ${entry.cursor}`
-        );
-        this.#publish({ sourceKey, fileIndex, ...entry });
+      // Taken before the first read: what this pass finds of a source forgotten
+      // meanwhile is dropped by the owner of the lines.
+      const reading = this.#trackCues.readingOf(sourceKey);
+      for (const { track, rawCues, clusters, indexed } of await warmSubtitleCues(file)) {
+        this.#trackCues.walked(reading, file, track, rawCues, clusters, indexed);
       }
     } catch (error) {
-      this.#logger?.warn(`subtitle push ${sourceKey.slice(0, 8)}:${fileIndex} failed: ${error?.message ?? error}`);
+      this.#logger?.warn(`subtitle walk ${sourceKey.slice(0, 8)}:${fileIndex} failed: ${error?.message ?? error}`);
     }
   }
 }

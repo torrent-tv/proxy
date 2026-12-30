@@ -335,3 +335,11 @@ it among others.
 #### Scenario: Each bad chapter (AC 4.1)
 - **WHEN** a section has no title, a negative start, a type outside the list, a title of 8 193 bytes or a further field
 - **THEN** it is not written, and a replica that gets it is refused
+
+### Requirement: A track is described without a stated language
+
+The fact `track` of `material.sync` SHALL be closed, with `clusters` and `cut`, and optionally `detectedLanguage` with `code` and `name`.
+
+#### Scenario: Each bad track (AC 4.1)
+- **WHEN** `track` has `language`, no `cut`, negative `clusters`, or an empty code
+- **THEN** it is not written, and a replica that gets it is refused

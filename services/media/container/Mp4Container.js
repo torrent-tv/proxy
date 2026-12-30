@@ -1341,6 +1341,44 @@ function classicTrackClock(moov, trak, scale, movieScale, { allowMissingClock = 
   };
 }
 
+/** Throws for a `ctts` that cannot be read against its track's samples. */
+function checkCompositionTable(moov, ctts, count) {
+  const entries = moov.readUInt32BE(ctts.dataOffset + 4);
+  if (ctts.dataOffset + 8 + entries * 8 > ctts.end) throw new Error("MP4 sample table is truncated.");
+  if (moov[ctts.dataOffset] > 1) throw new Error("MP4 composition table version is invalid.");
+  let sample = 0;
+  for (let entry = 0; entry < entries; entry++) {
+    const run = moov.readUInt32BE(ctts.dataOffset + 8 + entry * 8);
+    if (sample + run > count) throw new Error("MP4 composition count exceeds its size count.");
+    sample += run;
+  }
+  if (sample !== count) throw new Error("MP4 composition count differs from its size count.");
+}
+
+/**
+ * The times of a track's samples, one call for each in their order — the one place that states them, for the packet index
+ * and for the lines of a text track, so that both readers of a line give it one start.
+ *
+ * @param {Buffer} moov
+ * @param {{ dataOffset: number, end: number }} stts
+ * @param {{ dataOffset: number, end: number } | null} ctts - One that {@link checkCompositionTable} accepts.
+ * @param {{ secondsAt: (ticks: number) => number }} clock - {@link classicTrackClock}.
+ * @param {number} scale - The track's ticks in a second.
+ * @returns {() => { pts: number, dts: number, duration: number }} In seconds.
+ */
+function sampleTimes(moov, stts, ctts, clock, scale) {
+  const nextDuration = sampleRunReader(moov, stts);
+  const nextComposition = ctts ? sampleRunReader(moov, ctts, compositionOffsetOf) : () => 0;
+  let decodeTicks = 0;
+  return () => {
+    const duration = nextDuration();
+    const times = { pts: clock.secondsAt(decodeTicks + nextComposition()), dts: clock.secondsAt(decodeTicks),
+      duration: duration / scale };
+    decodeTicks += duration;
+    return times;
+  };
+}
+
 function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, declaredTracks, packetMemory) {
   const index = new PacketIndex({ packetMemory });
   const declared = tracksByNumber(declaredTracks);
@@ -1380,21 +1418,8 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
       timedSamples += moov.readUInt32BE(stts.dataOffset + 8 + entry * 8);
     }
     if (timedSamples !== count) throw new Error("MP4 sample timing count differs from its size count.");
-    const nextDuration = sampleRunReader(moov, stts);
     const ctts = table("ctts");
-    if (ctts) {
-      const entries = validateRuns(ctts, 8);
-      let sample = 0;
-      if (moov[ctts.dataOffset] > 1) throw new Error("MP4 composition table version is invalid.");
-      for (let entry = 0; entry < entries; entry++) {
-        const at = ctts.dataOffset + 8 + entry * 8;
-        const run = moov.readUInt32BE(at);
-        if (sample + run > count) throw new Error("MP4 composition count exceeds its size count.");
-        sample += run;
-      }
-      if (sample !== count) throw new Error("MP4 composition count differs from its size count.");
-    }
-    const nextComposition = ctts ? sampleRunReader(moov, ctts, compositionOffsetOf) : () => 0;
+    if (ctts) checkCompositionTable(moov, ctts, count);
     const chunkWidth = chunks.type === "co64" ? 8 : 4;
     const chunkCount = validateRuns(chunks, chunkWidth);
     const chunkRuns = validateRuns(stsc, 12);
@@ -1423,26 +1448,25 @@ function packetIndexFromMoov({ moov, header, offset: moovOffset }, fileSize, dec
         previous = sample;
       }
     }
-    const { secondsAt, emptyShiftSeconds } = classicTrackClock(moov, trak, scale, movieScale);
+    const clock = classicTrackClock(moov, trak, scale, movieScale);
+    const { emptyShiftSeconds } = clock;
     const audioPreroll = track.seekPrerollSeconds || (track.codecId === "Opus" ? 0.08 : 0);
     index.declareTrack(id, { type: track.type, codecId: track.codecId,
       codecRanges: track.type === "subtitle" ? [] : [[moovOffset + stsd.dataOffset, moovOffset + stsd.end - 1]],
       prerollSeconds: audioPreroll, reorderDepth: track.reorderDepth ?? 0 });
     index.reservePackets(id, count);
-    let decodeTicks = 0, syncAt = 0;
+    const nextTimes = sampleTimes(moov, stts, ctts, clock, scale);
+    let syncAt = 0;
     for (let sample = 0; sample < count; sample++) {
-      const duration = nextDuration();
-      const pts = secondsAt(decodeTicks + nextComposition());
-      const dts = secondsAt(decodeTicks);
-      decodeTicks += duration;
+      const { pts, dts, duration } = nextTimes();
       const size = sizeAt(sample), start = nextAddress(size);
       const keyframe = !stss || (syncAt < syncEntries && moov.readUInt32BE(stss.dataOffset + 8 + syncAt * 4) === sample + 1);
       if (stss && keyframe) syncAt++;
       if (size === 0) continue;
       if (!Number.isSafeInteger(start) || start < 0 || start + size > fileSize) throw new Error("MP4 sample address exceeds the file.");
       const discardPaddingSeconds = track.type === "audio" && !(track.codecDelaySeconds > 0)
-        ? -Math.min(duration / scale, Math.max(0, emptyShiftSeconds - pts)) : 0;
-      index.append(id, { pts, dts, duration: duration / scale, keyframe, ranges: [[start, start + size - 1]],
+        ? -Math.min(duration, Math.max(0, emptyShiftSeconds - pts)) : 0;
+      index.append(id, { pts, dts, duration, keyframe, ranges: [[start, start + size - 1]],
         ...(discardPaddingSeconds ? { discardPaddingSeconds } : {}) });
     }
     index.complete(id);
@@ -1596,7 +1620,7 @@ function sampleAddressReader(bytes, stsc, chunks, width, runs) {
  * @param {Buffer} moov - The whole `moov` box, its header included.
  * @returns {{ tracks: Mp4SubtitleTrack[] } | null}
  */
-function subtitleSampleView(bytes, { stsz, stts, stsc, chunks, timescale }) {
+function subtitleSampleView(bytes, { trak, stsz, stts, stsc, ctts, chunks, timescale, movieScale }) {
   const count = bytes.readUInt32BE(stsz.dataOffset + 8), uniform = bytes.readUInt32BE(stsz.dataOffset + 4);
   const sizeAt = sample => uniform || bytes.readUInt32BE(stsz.dataOffset + 12 + sample * 4);
   if (!uniform && stsz.dataOffset + 12 + count * 4 > stsz.end) throw new Error("MP4 subtitle sample sizes are truncated.");
@@ -1618,6 +1642,15 @@ function subtitleSampleView(bytes, { stsz, stts, stsc, chunks, timescale }) {
     previous = first;
   }
   if (timed !== count || addressed !== count) throw new Error("MP4 subtitle sample tables disagree on their count.");
+  // The packet index's clock. Where the index refuses the track's edit list or composition table, there is no packet
+  // read to agree with, and a time is the sample's place in its media.
+  let clock = null;
+  try {
+    clock = classicTrackClock(bytes, trak, timescale, movieScale);
+    if (ctts) checkCompositionTable(bytes, ctts, count);
+  } catch {
+    clock = null;
+  }
   let length = uniform ? uniform > 2 ? count : 0 : 0;
   if (!uniform) for (let sample = 0; sample < count; sample++) if (sizeAt(sample) > 2) length++;
   const view = {
@@ -1626,12 +1659,21 @@ function subtitleSampleView(bytes, { stsz, stts, stsc, chunks, timescale }) {
       if (!length) return;
       const nextDuration = sampleRunReader(bytes, stts);
       const nextAddress = sampleAddressReader(bytes, stsc, chunks, width, runs);
+      const nextTimes = clock && sampleTimes(bytes, stts, ctts, clock, timescale);
       let ticks = 0;
       for (let sample = 0; sample < count; sample++) {
-        const startSeconds = ticks / timescale;
-        ticks += nextDuration();
+        let startSeconds, endSeconds;
+        if (nextTimes) {
+          const { pts, duration } = nextTimes();
+          startSeconds = pts;
+          endSeconds = pts + duration;
+        } else {
+          startSeconds = ticks / timescale;
+          ticks += nextDuration();
+          endSeconds = ticks / timescale;
+        }
         const size = sizeAt(sample), offset = nextAddress(size);
-        if (size > 2) yield { startSeconds, endSeconds: ticks / timescale, offset, size };
+        if (size > 2) yield { startSeconds, endSeconds, offset, size };
       }
     },
     map(callback) { return Array.from(this, callback); },
@@ -1750,7 +1792,8 @@ function subtitlePlanFromMoov(moov) {
       continue;
     }
 
-    const samples = subtitleSampleView(moov, { stsz, stts, stsc, chunks: stco ?? co64, timescale });
+    const samples = subtitleSampleView(moov, { trak, stsz, stts, stsc, ctts: childOf(moov, stbl.dataOffset, stbl.end, "ctts"),
+      chunks: stco ?? co64, timescale, movieScale: classicMovieScale(moov, moovBox.dataOffset) });
     tracks.push({
       trackId,
       declaredIndex,

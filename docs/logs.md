@@ -588,6 +588,15 @@ another `sessions` into a viewer's store. `-` is none. What a new store begins w
 - `[material] waits file=<source, 8>:<index> for=chapters`: the reading has begun and its bytes are not here. Its end is
   the line above, or `[material] forgotten file=<source, 8>:<index> for=chapters`: no viewer wants the file, or the
   source was forgotten.
+- `[material] cues file=<source, 8>:<index> track=<n> new=<n> changed=<n> withdrawn=<n> records=<n>
+  clusters=<read>/<indexed> from=walk|packets`: the lines of a text track, or what is said of them, changed in its
+  store. `<n>` of `track` is the number the page knows; `records` counts the lines of the store, those taken back
+  included; `<indexed>` is `-` while the walk has not read the track; `from` names the read that brought the change.
+- `[material] cut file=<source, 8>:<index> track=<n> records=<n> bytes=<n> left=<n>`: the first time a line of a track
+  is left out of its store (`browser-proxy-contract.md`, "Subtitles"). `records` and `bytes` are the lines the store
+  holds and their size as JSON, `left` the lines left out at that moment.
+- `[material] dropped file=<source, 8>:<index> track=<n> from=walk|packets reason=source-forgotten`: a read that ran
+  while its source was forgotten handed over its lines, and they are dropped.
 
 ## Chosen subtitle lines
 
@@ -694,6 +703,13 @@ for its bytes: reading from the first cluster may take minutes, and the `needs b
 
 A track with several reasons has the first one met. No line is written for a file without Cues,
 one in which neither the elements before the first cluster nor the SeekHead name any.
+
+## Where a subtitle track's `TrackTimestampScale` is taken as 1
+
+Written once per subtitle track of a Matroska file whose `TrackTimestampScale` is not a finite number above 0, by the
+walk or by the packet read, whichever has the track table first; the track's lines are timed with 1, the format's default:
+`subtitles "<file>": TrackTimestampScale of subtitle track <n> is not a finite number above 0; taken as 1`.
+`<file>` is the file's name, escaped for a log line, and `<n>` is the file's track number.
 
 ## Host-load lines
 

@@ -8,7 +8,7 @@ many cues or a torrent of many files does not take time that grows with the squa
 
 ### Requirement: Delivering cues and arrived pieces grows with what is new and held
 
-Renumbering the cues whose end changed SHALL be linear in the held cues, and
+Merging the cues of both reads and finding what changed SHALL grow no faster than sorting the held cues, and
 naming the files of an arrived piece SHALL NOT read every file of the torrent.
 
 #### Scenario: Sixteen times the input
@@ -19,7 +19,7 @@ naming the files of an arrived piece SHALL NOT read every file of the torrent.
 
 #### Scenario: Many cues change their end
 - **WHEN** one read gives an end to every held cue
-- **THEN** the same cue numbers are withdrawn and renumbered as before
+- **THEN** each record is written again under its number with the new end, and none is withdrawn
 
 #### Scenario: A piece of a torrent of many files
 - **WHEN** a piece is verified

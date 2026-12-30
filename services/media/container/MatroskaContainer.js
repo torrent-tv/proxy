@@ -51,7 +51,7 @@ import { ImageSubtitleTrack } from "../tracks/ImageSubtitleTrack.js";
 import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { iterateElements, readFloat, readUint } from "./ebml-reader.js";
 import { ElementReader } from "./ebml-stream.js";
-import { firstFrameOffset, readBlockHeader, walkHeldClusters } from "./matroska-clusters.js";
+import { firstFrameOffset, readBlockHeader, blockSeconds, walkHeldClusters } from "./matroska-clusters.js";
 import { buildMatroskaIndex, matroskaClosingSyncAt, matroskaTrackCovered, walkMatroskaPackets } from "./matroska-packets.js";
 import { PacketRecords } from "./PacketRecords.js";
 import { PacketRecordsChain } from "./PacketRecordsChain.js";
@@ -220,6 +220,13 @@ export class MatroskaContainer extends Container {
    * @type {Map<number, { trackNumber: number, reason: string }>}
    */
   refusedSubtitleIndexes = new Map();
+  /**
+   * One entry per subtitle track whose `TrackTimestampScale` is not a finite number above 0 and is taken as 1; the
+   * owner of the logger says it.
+   *
+   * @type {Map<number, { trackNumber: number }>}
+   */
+  refusedTimestampScales = new Map();
 
   /**
    * The Cues reading: undefined until read, null when the file has none.
@@ -746,6 +753,13 @@ export class MatroskaContainer extends Container {
           track.seekPrerollSeconds = Math.max(fields.seekPrerollSeconds ?? 0, track.seekPrerollSeconds ?? 0);
           track.codecDelaySeconds = fields.codecDelaySeconds ?? 0;
           track.timestampScale = fields.timestampScale ?? 1;
+          // A subtitle's lines are timed with it (`blockSeconds`), so one that is no scale counts as the format's default.
+          // A picture keeps what is stated: its rate from block times is not taken then (`blockTimesOf`).
+          if (track.type === "subtitle" && !(Number.isFinite(track.timestampScale) && track.timestampScale > 0)) {
+            track.timestampScale = 1;
+            this.refusedTimestampScales.set(track.trackNumber, this.refusedTimestampScales.get(track.trackNumber) ??
+              { trackNumber: track.trackNumber });
+          }
           track.codecRanges = [[entry.dataOffset, entry.end - 1]];
           if (fields.trackUid && (track.type === "video" || track.type === "audio")) byUid.set(fields.trackUid, track);
           result.push(track);
@@ -1383,6 +1397,9 @@ export class MatroskaContainer extends Container {
         isForced: track.isForced === true,
         isHearingImpaired: track.isHearingImpaired === true,
         codecPrivate: track.codecPrivateB64,
+        // What the time of a block of the track is counted with (`blockSeconds`).
+        timestampScale: track.timestampScale,
+        codecDelaySeconds: track.codecDelaySeconds,
         clusterPositions: [...(byTrack.get(track.trackNumber) ?? [])].sort((left, right) => left - right)
       }));
     return {
@@ -1623,8 +1640,7 @@ async function firstBlockTimes(reader, at, layout, wanted) {
     const header = readBlockHeader(head, 0, head.length);
     const track = header && wanted.get(header.trackNumber);
     if (!track || found.has(header.trackNumber)) return;
-    found.set(header.trackNumber, (ticks + header.relativeTicks * (track.timestampScale ?? 1)) * layout.secondsPerTick
-      - (track.codecDelaySeconds ?? 0));
+    found.set(header.trackNumber, blockSeconds(ticks, header.relativeTicks, track, layout.secondsPerTick));
   };
   let cursor = cluster.dataOffset;
   while (cursor < limit && found.size < wanted.size) {

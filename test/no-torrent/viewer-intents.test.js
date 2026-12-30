@@ -140,6 +140,38 @@ test("the chapters of the viewer's own file are asked for by a report that says 
   assert.deepEqual(read, [["source", 2], ["source", 3]]);
 });
 
+test("a seek that makes another file the selected one says so once the viewer is in it, and no other seek does (AC 4.1)", async () => {
+  const { createViewerIntents } = await import("../../services/server/viewer-intents.js");
+  const viewers = new Viewers();
+  const selected = [];
+  const intents = createViewerIntents({ outputs: new Map(), viewers, renditions: {}, quality: {},
+    viewerRequests: { adoptSeek(viewerId, { file }) {
+      if (file.sourceKey === "refused") return { adopted: false, reason: "failed" };
+      viewers.selectsFile(viewerId, file.sourceKey, file.fileIndex);
+      return { adopted: true };
+    } },
+    fileSelected: (sourceKey, fileIndex) => {
+      selected.push([sourceKey, fileIndex, viewers.forSource(sourceKey).filter(({ source }) => source.selectedFileIndex === fileIndex).length]);
+    } });
+  const seeks = async (viewerId, sourceKey, fileIndex) => intents.adoptSeek(viewerId, { file: { sourceKey, fileIndex }, seek: { id: SEEK_A, positionSeconds: 1 } }, AT);
+  for (const [viewerId, sourceKey, fileIndex, expected] of [
+    ["one", "source", 2, [["source", 2, 1]]],
+    ["one", "source", 2, []],
+    ["one", "source", 3, [["source", 3, 1]]],
+    ["one", "refused", 0, []],
+    ["one", "source", 3, []],
+    ["one", "other", 3, [["other", 3, 1]]],
+    ["two", "other", 3, [["other", 3, 2]]]
+  ]) {
+    await seeks(viewerId, sourceKey, fileIndex);
+    assert.deepEqual(selected.splice(0), expected, `${viewerId} in ${sourceKey}:${fileIndex}`);
+  }
+  // Whether the choice of a subtitle is there or not changes nothing of it.
+  intents.subtitles("one", { fileIndex: 3, trackIndex: 1 });
+  intents.subtitles("one", { off: true });
+  assert.deepEqual(selected, []);
+});
+
 test("the first report of a viewer who has no place yet plans the encoders (AC 3.2)", async (t) => {
   const { intents, viewers, outputs, told } = await intentsOf(t);
   const viewer = withSeek(viewers.of(outputs.get(PICTURE), "one"), SEEK_A);
@@ -280,4 +312,16 @@ test("the facts of a viewer who is not here make no viewer and tell nobody (AC 3
   intents.linkSample("nobody", linkSampleOf(8));
   assert.equal(viewers.size, 0);
   assert.deepEqual(told.filter(([what]) => what !== "plays"), []);
+});
+
+test("a subtitle choice of the current source is kept as stated and is cleared by file selection (AC 3.2)", () => {
+  const viewers = new Viewers();
+  assert.equal(viewers.selectsSubtitle("alice", "source", 0, 0), false);
+  viewers.selectsFile("alice", "source", 0);
+  assert.equal(viewers.selectsSubtitle("alice", "source", 1, 0), true);
+  assert.deepEqual(viewers.get("alice").subtitle, { sourceKey: "source", fileIndex: 1, trackIndex: 0 }, "kept as stated; whether it can be read is asked later");
+  assert.equal(viewers.selectsSubtitle("alice", "source", 0, 2), true);
+  assert.deepEqual(viewers.get("alice").subtitle, { sourceKey: "source", fileIndex: 0, trackIndex: 2 });
+  viewers.selectsFile("alice", "source", 1);
+  assert.equal(viewers.get("alice").subtitle, null);
 });

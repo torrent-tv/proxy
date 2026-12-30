@@ -428,20 +428,6 @@ export class Viewer {
      * @type {object | null}
      */
     this.servingVerdict = null;
-    /**
-     * The files this viewer has subtitles switched on for, as
-     * `sourceKey:fileIndex`.
-     *
-     * A subscription is a fact about a PERSON, not about a channel. Held on the
-     * channel — as it was until now — it dies with the channel, so a seamless
-     * reconnect silently lost subtitles for the rest of the session, and a
-     * transport that rotates its association on purpose would lose them every
-     * time it rotated. Held here it survives both by construction: whatever
-     * channel this viewer is reachable on next, they are still subscribed.
-     *
-     * @type {Set<string>}
-     */
-    this.wantsCuesFor = new Set();
     this.subtitle = null;
     // WHETHER THE PICTURE IS MOVING, and separately WHETHER THIS VIEWER IS
     // BLOCKED ON US. Two booleans, because there are three states and one

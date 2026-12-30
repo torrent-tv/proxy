@@ -22,13 +22,11 @@
  * read may span, and where the viewers stand. Piece length, file offsets and
  * the bitfield are the torrent's words and stay in the torrent's thread.
  *
- * What is genuinely this file's own: the found-order cursor a browser follows,
- * the per-file state, one walk of a file at a time, and taking back the cues of
- * a cluster the container withdraws.
+ * What is genuinely this file's own: the per-file state, one walk of a file at a
+ * time, and taking back the lines of a cluster the container withdraws. What
+ * becomes of the lines is their owner's (`TrackCues.js`).
  */
 
-import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
-import { detectLanguage } from "./tracks/language-detect.js";
 import { isUnavailable, strictReader } from "./container/unavailable.js";
 import { runEndFrom } from "../../utils/byte-ranges.js";
 import { logger } from "../../utils/logger.js";
@@ -112,6 +110,27 @@ async function planFor(source, state) {
   return state.planPromise;
 }
 
+/** The entries of `refusedTimestampScales` already said. @type {WeakSet<object>} */
+const saidTimestampScales = new WeakSet();
+
+/**
+ * Say, once per track, that its `TrackTimestampScale` is taken as 1. The walk and the packet read both ask after
+ * they have the track table.
+ *
+ * @param {{ label?: string, refusedTimestampScales?: Map<number, { trackNumber: number }> }} container
+ * @returns {void}
+ */
+export function sayRefusedTimestampScales(container) {
+  for (const entry of container.refusedTimestampScales?.values() ?? []) {
+    if (saidTimestampScales.has(entry)) continue;
+    saidTimestampScales.add(entry);
+    // The label is a torrent's file name: untrusted, escaped for a log line.
+    const label = JSON.stringify(String(container.label)).slice(1, -1);
+    logger.warn(`subtitles "${label}": TrackTimestampScale of subtitle track ${entry.trackNumber} ` +
+      "is not a finite number above 0; taken as 1");
+  }
+}
+
 /**
  * The state kept for one file, created on first use.
  *
@@ -137,16 +156,10 @@ function stateFor(key) {
       // container keeps its own part under its own name.
       progress: {},
       cues: new Map(),
-      seq: new Map(),
-      // The found-order cursor of the last cue PUSHED for each track, so a
-      // second warmup pass sends only what a first one did not.
-      pushed: new Map(),
-      // Cues taken back since the last push, by track: their found-order
-      // numbers, which is how a browser names the cues it holds.
-      withdrawn: new Map(),
-      // The tracks whose container-default language the text was seen to
-      // contradict — said once each.
-      disagreementSaid: new Set(),
+      // The tracks that gained or lost a line, and the clusters read of each
+      // track, as the last pass returned them.
+      changed: new Set(),
+      returnedClusters: new Map(),
       lastReportMs: 0,
       lastStats: null
     };
@@ -159,11 +172,10 @@ function stateFor(key) {
  * Run `work` after every walk of this file already started, and before any
  * started after it.
  *
- * Both entry points here — a browser's own pull and the warmup that runs ahead
- * of it — mark a cluster as walked only AFTER reading and parsing it, which is
+ * A walk marks a cluster as walked only AFTER reading and parsing it, which is
  * several suspension points later; without one walk at a time, two calls
- * arriving in between read and parsed the same cluster and could push the
- * same line twice under different `seq` numbers.
+ * arriving in between read and parsed the same cluster and held the same line
+ * twice.
  *
  * @template T
  * @param {object} state
@@ -202,6 +214,7 @@ async function readPlan(source, state) {
     return state.plan;
   }
   const plan = await container.readSubtitlePlan();
+  sayRefusedTimestampScales(container);
   state.container = container;
   state.plan = plan ?? empty;
   if (state.plan.tracks.length > 0) {
@@ -220,24 +233,6 @@ async function readPlan(source, state) {
     );
   }
   return state.plan;
-}
-
-/**
- * The order a cue was FOUND in, which is the only cursor a browser can follow.
- *
- * A cue's TIME cannot serve as one. Cues are harvested out of whichever
- * clusters happen to be downloaded, and those are not contiguous, so the set
- * grows in the middle as well as at the end. Found-order is monotonic by
- * construction, so `?since=<n>` is exact however the file arrives.
- *
- * @param {{ seq: Map<number, number> }} state
- * @param {number} trackNumber
- * @returns {number}
- */
-function nextSeq(state, trackNumber) {
-  const next = (state.seq.get(trackNumber) ?? 0) + 1;
-  state.seq.set(trackNumber, next);
-  return next;
 }
 
 /**
@@ -305,33 +300,6 @@ function statesWhatIsHeld(source) {
 }
 
 /**
- * Every cue of one track that can be read from what is already downloaded.
- *
- * @param {HeldFile} source
- * @param {number} trackNumber
- * @returns {Promise<{ cues: object[], coveredClusters: number, indexedClusters: number, track: object | null }>}
- */
-export async function cuesHeldFor(source, trackNumber) {
-  const nothing = { cues: [], coveredClusters: 0, indexedClusters: 0, track: null };
-  if (!statesWhatIsHeld(source)) {
-    return nothing;
-  }
-  const key = `${source.sourceKey}:${source.fileIndex}`;
-  const state = stateFor(key);
-  const plan = await planFor(source, state);
-  const track = plan?.tracks?.find((candidate) => candidate.trackNumber === trackNumber) ?? null;
-  if (!track) {
-    return nothing;
-  }
-  return serialize(state, async () => {
-    // Taken once per pass: pieces keep arriving, and what may be read now is a
-    // different list from what could be read when the plan was built.
-    const { covered, indexed } = await walkFor(source, state, plan, track, await heldReaderOf(source));
-    return { cues: state.cues.get(trackNumber) ?? [], coveredClusters: covered, indexedClusters: indexed, track };
-  });
-}
-
-/**
  * The walk itself. Only ever entered through `serialize`, which is what keeps
  * one file to one walk at a time.
  *
@@ -347,7 +315,7 @@ async function walkFor(source, state, plan, track, held) {
     await state.container.readHeldCues(plan, track, state.progress, held);
   if (more) {
     // Readable clusters were left for the next pass — the ones viewers stand in
-    // were read first and are pushed now. Asked for here, and not by a timer:
+    // were read first and are handed on now. Asked for here, and not by a timer:
     // nothing else would run the walk again on a file downloaded whole.
     source.askAgain?.();
   }
@@ -359,18 +327,16 @@ async function walkFor(source, state, plan, track, held) {
       into = [];
       state.cues.set(number, into);
     }
-    for (const cue of cues) {
-      into.push({ ...cue, seq: nextSeq(state, number) });
-    }
+    into.push(...cues);
     into.sort((left, right) => left.startSeconds - right.startSeconds);
+    state.changed.add(number);
   }
   reportWalk(source, state, stats, covered, indexed);
   return { covered, indexed };
 }
 
 /**
- * Take back every cue read from the positions the container has withdrawn: a
- * track's numbers go position by position, then in the order its cues are held.
+ * Take back every cue read from the positions the container has withdrawn.
  *
  * @param {object} state
  * @param {number[]} positions
@@ -380,15 +346,14 @@ function takeBack(state, positions) {
   if (positions.length === 0) {
     return;
   }
-  const place = new Map(positions.map((at, index) => [at, index]));
+  const taken = new Set(positions);
   for (const [number, cues] of state.cues) {
-    const taken = cues.filter((cue) => place.has(cue.source));
-    if (taken.length === 0) {
+    const kept = cues.filter((cue) => !taken.has(cue.source));
+    if (kept.length === cues.length) {
       continue;
     }
-    taken.sort((left, right) => place.get(left.source) - place.get(right.source));
-    state.withdrawn.set(number, [...(state.withdrawn.get(number) ?? []), ...taken.map((cue) => cue.seq)]);
-    state.cues.set(number, cues.filter((cue) => !place.has(cue.source)));
+    state.cues.set(number, kept);
+    state.changed.add(number);
   }
 }
 
@@ -425,25 +390,16 @@ function reportWalk(source, state, stats, covered, indexed) {
 
 /**
  * Walk whatever clusters have newly arrived, for every text track a file
- * carries, and report what is new since the last call — so the cues can be
- * PUSHED to a browser rather than left for it to come back and ask.
- *
- * Only for a file somebody has asked about: its plan, its tracks or its cues.
- * A file of the torrent nobody has opened costs nothing, and its head and Cues
- * table are not fetched for this.
+ * carries, and return the tracks of which something changed since the last
+ * call: a line was found or taken back, or a cluster was read.
  *
  * @param {HeldFile} source
- * @returns {Promise<{ trackIndex: number, cues: object[], withdrawn: number[], language: string }[]>}
- *   One entry per track that gained or lost a cue since the last call.
- *   `trackIndex` is `declaredIndex` — ffmpeg's `0:s:N`, the only number the
- *   browser knows.
+ * @returns {Promise<{ track: object, rawCues: object[], clusters: number, indexed: number }[]>}
+ *   For each such track: all the lines held of it, as they were read, and the
+ *   clusters read and known. `track` has its `declaredIndex`, ffmpeg's `0:s:N`.
  */
 export async function warmSubtitleCues(source) {
-  const key = `${source.sourceKey}:${source.fileIndex}`;
-  if (!byFile.has(key) || byFile.get(key).forgotten === true) {
-    return [];
-  }
-  const state = stateFor(key);
+  const state = stateFor(`${source.sourceKey}:${source.fileIndex}`);
   const plan = await planFor(source, state);
   const fresh = [];
   const tracks = plan?.tracks ?? [];
@@ -462,102 +418,21 @@ export async function warmSubtitleCues(source) {
         return walkFor(source, state, plan, track, held);
       });
     }
-    const heldCues = state.cues.get(track.trackNumber) ?? [];
-    const since = state.pushed.get(track.trackNumber) ?? 0;
-    const newCues = heldCues.filter((cue) => (Number(cue.seq) || 0) > since);
-    const withdrawn = state.withdrawn.get(track.trackNumber) ?? [];
-    state.withdrawn.delete(track.trackNumber);
-    if (newCues.length === 0 && withdrawn.length === 0) {
+    const covered = walked.covered ?? 0;
+    const hasChanged = state.changed.delete(track.trackNumber);
+    if (!hasChanged && covered === (state.returnedClusters.get(track.trackNumber) ?? 0)) {
       continue;
     }
-    const highest = newCues.reduce((max, cue) => Math.max(max, Number(cue.seq) || 0), since);
-    state.pushed.set(track.trackNumber, highest);
-    const cues = TextSubtitleTrack.finalizeCues(newCues, track.codecId);
-    const entry = {
+    state.returnedClusters.set(track.trackNumber, covered);
+    fresh.push({
       // ffmpeg's own numbering, which is the only one the browser knows.
-      trackIndex: Number.isInteger(track.declaredIndex) ? track.declaredIndex : order,
-      cues,
-      withdrawn,
-      language: track.language ?? "",
-      // What the CUES say the language is, re-read on every push over every cue
-      // held so far. Used by the browser only where the container states none.
-      detectedLanguage: detectLanguage(
-        TextSubtitleTrack.finalizeCues(heldCues, track.codecId).map((cue) => cue.text).join("\n")
-      ),
-      // Where the browser should resume from if it has to ask again — after a
-      // reconnect, which loses the subscription these pushes ride on.
-      cursor: highest,
-      spanStartSeconds: cues.length > 0 ? cues[0].startSeconds : null,
-      spanEndSeconds: cues.length > 0 ? cues[cues.length - 1].endSeconds : null,
-      walkedClusters: walked.covered ?? 0,
-      indexedClusters: walked.indexed ?? 0
-    };
-    noteDisagreement(source, state, track, entry.detectedLanguage);
-    fresh.push(entry);
+      track: Number.isInteger(track.declaredIndex) ? track : { ...track, declaredIndex: order },
+      rawCues: [...state.cues.get(track.trackNumber) ?? []],
+      clusters: covered,
+      indexed: walked.indexed ?? 0
+    });
   }
   return fresh;
-}
-
-/**
- * Say once when the text reads as another language than the format's default
- * the container fell back to.
- *
- * The label does not move: RFC 8794 §11.1.19 makes the default the file's own
- * statement. A disagreement is a muxer that left the element out for a track
- * that is not English, and this line is what counts how often that happens.
- *
- * @param {HeldFile} source
- * @param {object} state
- * @param {object} track
- * @param {{ code: string } | null} detected
- * @returns {void}
- */
-function noteDisagreement(source, state, track, detected) {
-  if (track.languageSource !== "default" || !detected?.code || state.disagreementSaid.has(track.trackNumber)) {
-    return;
-  }
-  const stated = String(track.language || "").toLowerCase();
-  const read = String(detected.code).toLowerCase();
-  if (stated === read || stated.startsWith(`${read}-`) || (stated === "eng" && read === "en")) {
-    return;
-  }
-  state.disagreementSaid.add(track.trackNumber);
-  logger.info(
-    `subtitles: "${String(source.name).slice(0, 40)}" track ${track.trackNumber} has no Language element, ` +
-      `so the file states ${track.language} by default, and its text reads as ${detected.code}`
-  );
-}
-
-/**
- * The text subtitle tracks of a file, for the menu the viewer sees.
- *
- * @param {HeldFile} source
- * @returns {Promise<object[]>} Empty while the plan's bytes have not arrived.
- */
-export async function subtitleTracksOf(source) {
-  const plan = await planFor(source, stateFor(`${source.sourceKey}:${source.fileIndex}`));
-  return (plan?.tracks ?? []).map((track, order) => ({
-    trackNumber: track.trackNumber,
-    declaredIndex: Number.isInteger(track.declaredIndex) ? track.declaredIndex : order,
-    codecId: track.codecId,
-    language: track.language,
-    languageSource: track.languageSource ?? "",
-    name: track.name,
-    isDefault: track.isDefault,
-    indexedClusters: (track.clusterPositions ?? track.samples ?? []).length
-  }));
-}
-
-/**
- * What the container itself says about its subtitle tracks, in its own order
- * and including the picture-based ones — lined up against ffmpeg's `0:s:N`.
- *
- * @param {HeldFile} source
- * @returns {Promise<object[]>}
- */
-export async function declaredSubtitleTracksOf(source) {
-  const plan = await planFor(source, stateFor(`${source.sourceKey}:${source.fileIndex}`));
-  return plan?.declared ?? [];
 }
 
 /**

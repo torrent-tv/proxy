@@ -255,3 +255,28 @@ export class FakeDataChannel {
       json: () => JSON.parse(body.toString("utf8")) };
   }
 }
+
+/** The same channel over a link that takes what is sent only when the check says so (`drain`). */
+export class HeldDataChannel extends FakeDataChannel {
+  #queued = 0;
+  #low = () => {};
+
+  bufferedAmount() { return this.#queued; }
+  setBufferedAmountLowThreshold() {}
+  onBufferedAmountLow(callback) { this.#low = callback; }
+  /** The link has taken nothing yet of something sent before. */
+  hold() { this.#queued += 1; }
+  sendMessage(text) {
+    this.#queued += Buffer.byteLength(text);
+    return super.sendMessage(text);
+  }
+  sendMessageBinary(frame) {
+    this.#queued += frame.length;
+    return super.sendMessageBinary(frame);
+  }
+  /** The link has taken everything. */
+  drain() {
+    this.#queued = 0;
+    this.#low();
+  }
+}

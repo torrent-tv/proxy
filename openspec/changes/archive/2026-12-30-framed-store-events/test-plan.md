@@ -67,7 +67,8 @@ node --require ./test/no-torrent/support/refuse-torrent.cjs --test test/no-torre
 | A question that cannot be answered | "a question that cannot be answered ends with a line …" |
 | The bound refuses no question of a page that keeps to the library; the page ends with every line | "a page that reads one track …", "a page that reads 4 tracks …" (four moments of a change each), "a page that is back to …" (a store that differs in a line, in every line, or was not read to the end, each with one track and with four) |
 | A page closes its reader of a store and opens another on the same connection | "a page that opens its readers of … again …" (no question open, one waiting, one and the store's first message, two, an answer being sent; once and twice in a row; one track and four), "a question for the hashes ends the questions of its store …", "fifty questions for the hashes …" (three rows) |
-| A page that asks once gets all it got before; no change is lost | "a page that asks once …" (two rows) |
+| A page that asks once gets all it got before; no change is lost | "a page that asks once …" (two rows); `material-cues` of `cues-stores`: "a viewer's page over a link that takes one message at a time …" |
+| The same from the page's message on | `material-cues` of `cues-stores`: "fifty questions of a viewer's page …": two are answered |
 | A page sends bit 1 | `contract-messages-data-channel`: "a frame that is none …", as it is, green |
 
 The tests without a file are of `data-channel-framed-events`.

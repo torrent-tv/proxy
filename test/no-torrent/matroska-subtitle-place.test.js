@@ -8,10 +8,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
-import { SubtitleOrchestrator } from "../../services/media/SubtitleOrchestrator.js";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { logger } from "../../utils/logger.js";
 import { ID, buildMatroska, clusterData, cueBlock, element, trackEntry, uint32Element, uintElement, unknownSizeElement } from "./helpers/matroska-file.js";
+import { cueReaders } from "./support/cue-readers.js";
 
 const CUE_DURATION = 0xb2, DEFAULT_DURATION = 0x23e383;
 const PICTURE = 1, SOUND = 2, SUBTITLE = 3, OTHER_SUBTITLE = 4;
@@ -473,11 +473,10 @@ test("a line stated in its place, inside a stretch already read, asks for no byt
   }
 });
 
-/** The film behind the orchestrators, of which only the clusters in `held` are here, without the bytes `isMissing` names. */
+/** The film behind its containers, of which only the clusters in `held` are here, without the bytes `isMissing` names. */
 function overOrchestrators(source, held, isMissing = () => false) {
-  const reads = [], published = [];
+  const reads = [];
   const containers = new ContainerOrchestrator();
-  const subtitles = new SubtitleOrchestrator(containers, { publish: entry => published.push(entry) });
   const params = (from, to) => ({ sourceKey: "source", fileIndex: 0, label: "film.mkv", portionBytes: PORTION, subtitleTrackIndex: 0,
     fileSize: source.file.length, packetInterval: { from, to, trackIds: [SUBTITLE] },
     readRange: async (start, end) => {
@@ -485,7 +484,7 @@ function overOrchestrators(source, held, isMissing = () => false) {
       const missing = source.clusterAt.some((at, cluster) => !held.has(cluster) && start < source.ends[cluster] && end >= at);
       return missing || isMissing(start, end) ? null : source.file.subarray(start, end + 1);
     } });
-  return { containers, subtitles, params, reads, published };
+  return { containers, params, reads };
 }
 
 test("bytes missing at the asked place leave what was read before, and nothing at a misplaced line", async () => {
@@ -568,14 +567,15 @@ test("after a seek the bytes a packet read needs are those of the asked place, a
   assert.deepEqual(packetsOf(answered.value.inputFor({ trackId: SUBTITLE, from: 230, to: 240 })), source.packets("Far"));
 });
 
-test("the cue of the place a viewer seeked to is published without a byte of the clusters before it", async () => {
+test("the cue of the place a viewer seeked to is handed on without a byte of the clusters before it (AC 4.1)", async () => {
   const source = film(SEEK);
-  const { subtitles, params, reads, published } = overOrchestrators(source, new Set([0, 1, 2, 23]));
+  const { containers, params, reads } = overOrchestrators(source, new Set([0, 1, 2, 23]));
+  const { subtitles, handed } = await cueReaders(containers);
   assert.equal((await subtitles.inspectPackets(params(0, 10))).kind, "result");
-  published.length = 0;
+  handed.length = 0;
   reads.length = 0;
   await subtitles.inspectPackets(params(230, 240));
-  assert.deepEqual(published.map(entry => entry.cues.map(cue => [cue.startSeconds, cue.endSeconds, cue.text])), [[[232, 235, "Far"]]]);
+  assert.deepEqual(handed.map(({ lines }) => lines.filter(([, start]) => start >= 230).map(([, ...line]) => line)), [[[232, 235, "Far"]]]);
   assert.deepEqual(source.spanOf(reads), [23, 23]);
 });
 
@@ -668,25 +668,25 @@ async function assertShownInConsecutiveStretches(source) {
   }
 }
 
-async function assertPublishedOnce(source) {
-  const { subtitles, params, published } = overOrchestrators(source, new Set(source.clusterAt.keys()));
+async function assertHandedOnWithItsEnd(source) {
+  const { containers, params } = overOrchestrators(source, new Set(source.clusterAt.keys()));
+  const { subtitles, handed } = await cueReaders(containers);
   for (const from of CONSECUTIVE) assert.equal((await subtitles.inspectPackets(params(from, from + 10))).kind, "result");
-  assert.deepEqual(published.flatMap(entry => entry.cues.map(cue => [cue.startSeconds, cue.endSeconds, cue.text])),
-    [[205, 252, "Open"], [252, 254, "Next"]]);
-  assert.deepEqual(published.flatMap(entry => entry.withdrawn), []);
+  assert.deepEqual(handed.map(({ lines }) => lines), [[[1, 205, 252, "Open"]], [[1, 205, 252, "Open"], [2, 252, 254, "Next"]]]);
 }
 
 for (const [name, line] of Object.entries(UNENDED)) {
   test(`a line with ${name} is shown until the next one in each of consecutive stretches`,
     () => assertShownInConsecutiveStretches(unended(line)));
 
-  test(`a line with ${name} is published once, with its end`, () => assertPublishedOnce(unended(line)));
+  test(`a line with ${name} is handed on with its end from the first (AC 4.1)`, () => assertHandedOnWithItsEnd(unended(line)));
 }
 
-test("a line without a duration in a file without Cues is shown until the next one, and published once", async () => {
-  await assertShownInConsecutiveStretches(unended(UNENDED["an entry and a block of duration 0"], { index: null }));
-  await assertPublishedOnce(unended(UNENDED["an entry and a block of duration 0"], { index: null }));
-});
+test("a line without a duration in a file without Cues is shown until the next one", () =>
+  assertShownInConsecutiveStretches(unended(UNENDED["an entry and a block of duration 0"], { index: null })));
+
+test("a line without a duration in a file without Cues is handed on with its end from the first (AC 4.1)", () =>
+  assertHandedOnWithItsEnd(unended(UNENDED["an entry and a block of duration 0"], { index: null })));
 
 /** The lines the log has of the file's index after these stretches were asked for, twice each. */
 async function indexLines(t, source, { label = "film.mkv", trackIds = [SUBTITLE], stretches = [[200, 210], [230, 240], [250, 260]] } = {}) {

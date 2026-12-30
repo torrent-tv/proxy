@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { PacketIndex } from "../../../services/media/container/PacketIndex.js";
-import { SubtitleOrchestrator } from "../../../services/media/SubtitleOrchestrator.js";
+import { walkOver } from "./cue-readers.js";
 
 /** The container's own number of the track declared at `trackIndex`: another number, so that the two cannot be mixed up. */
 const trackNumberOf = trackIndex => trackIndex + 40;
@@ -31,7 +31,7 @@ export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }
   }
   const container = { readTracks: async () => declared, readPacketIndex: async () => index,
     cueTextOf: bytes => bytes.toString("utf8") };
-  const subtitles = new SubtitleOrchestrator({ containerFor: async () => container, forget() {} });
+  const { subtitles } = walkOver({ containerFor: async () => container, forget() {} });
   const packetsOf = (trackIndex, from, to) => index.inputFor({ trackId: trackNumberOf(trackIndex), from, to }).packets;
   return {
     subtitles,

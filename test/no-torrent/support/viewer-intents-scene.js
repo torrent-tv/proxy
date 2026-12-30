@@ -122,9 +122,8 @@ export async function intentsScene(t, { planned = () => {}, routes = {}, parts =
     closeConnection: (sessionId) => { for (const channel of peers.get(sessionId) ?? []) channel.close(); }
   });
 
-  /** A channel of a peer connection of its own, or of the one named. */
-  function open(label = "proxy", peer = randomUUID()) {
-    const channel = new FakeDataChannel(label);
+  /** A channel of a peer connection of its own, or of the one named; `channel`: one the check has made. */
+  function open(label = "proxy", peer = randomUUID(), channel = new FakeDataChannel(label)) {
     peers.set(peer, [...(peers.get(peer) ?? []), channel]);
     handler.handleChannel(peer, channel);
     return channel;

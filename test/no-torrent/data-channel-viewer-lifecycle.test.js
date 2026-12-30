@@ -322,6 +322,20 @@ test("a viewer remains present until every data channel on the connection closes
   ]);
 });
 
+test("a connection that closes before anyone is named on it releases nobody (AC 4.1)", () => {
+  const gone = [];
+  const handler = createDataChannelHandler({
+    proxyPort: 9090,
+    proxyId: "p1",
+    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
+    onViewerGone: (consumerId) => gone.push(consumerId)
+  });
+  const channel = new FakeDataChannel("proxy");
+  handler.handleChannel("peer-session", channel);
+  channel.close();
+  assert.deepEqual(gone, []);
+});
+
 test("a closing connection does not release a viewer already named on its replacement", () => {
   const gone = [];
   const handler = createDataChannelHandler({
@@ -363,7 +377,6 @@ function trialBeside(gone) {
     proxyPort: 9090,
     proxyId: "p1",
     getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
-    viewersWantingCues: () => ["viewer-1"],
     onViewerGone: (consumerId, reason) => gone.push({ consumerId, reason })
   });
   const old = { control: new FakeDataChannel("proxy-control"), media: new FakeDataChannel("proxy") };
@@ -374,55 +387,32 @@ function trialBeside(gone) {
   handler.handleChannel("trial-peer", trial.control);
   handler.handleChannel("trial-peer", trial.media);
   trial.control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
-  const cuesOn = (channel) => channel.messages.filter((message) => message.includes("subtitle-cues")).length;
-  const push = () =>
-    handler.publishSubtitleCues({
-      sourceKey: "torrent:abc",
-      fileIndex: 0,
-      trackIndex: 0,
-      cues: [{ start: 1, end: 2, text: "line" }],
-      language: "en",
-      detectedLanguage: null,
-      cursor: 1
-    });
-  return { old, trial, cuesOn, push };
+  return { old, trial };
 }
 
-test("closing a trial connection keeps the viewer and their cues on the old one", () => {
+test("closing a trial connection keeps the viewer on the old one", () => {
   // The old connection delivered again before the trial was adopted, so the
   // page closes the trial. The viewer never left.
   const gone = [];
-  const { old, trial, cuesOn, push } = trialBeside(gone);
+  const { old, trial } = trialBeside(gone);
   trial.control.close();
+  assert.deepEqual(gone, [], "the trial connection still has its media channel");
   trial.media.close();
   assert.deepEqual(gone, [], "the viewer is still on the old connection");
-  push();
-  assert.equal(cuesOn(old.control), 1, "cues reach the channel the viewer named themselves on");
   old.control.close();
   old.media.close();
   assert.deepEqual(gone, [{ consumerId: "viewer-1", reason: "the connection closed" }]);
 });
 
-test("after a trial connection is adopted, cues go to it and the old one's close releases nobody", () => {
+test("after a trial connection is adopted, the old one's close releases nobody", () => {
   const gone = [];
-  const { old, trial, cuesOn, push } = trialBeside(gone);
-  push();
-  assert.equal(cuesOn(trial.control), 1, "the newest connection carrying the viewer is used");
-  assert.equal(cuesOn(old.control), 0);
+  const { old, trial } = trialBeside(gone);
   old.control.close();
   old.media.close();
   assert.deepEqual(gone, []);
-  push();
-  assert.equal(cuesOn(trial.control), 2);
-});
-
-test("a viewer whose newest channel closed is reached on the older connection", () => {
-  const gone = [];
-  const { old, trial, cuesOn, push } = trialBeside(gone);
   trial.control.close();
-  push();
-  assert.equal(cuesOn(old.control), 1);
-  assert.deepEqual(gone, [], "the trial connection still has its media channel");
+  trial.media.close();
+  assert.deepEqual(gone, [{ consumerId: "viewer-1", reason: "the connection closed" }]);
 });
 
 test("a connection the transport no longer knows is not probed any more, though no channel said it closed", (t) => {
@@ -596,27 +586,4 @@ test("native opening generation crosses only its exact trusted context without c
     assert.deepEqual(received.actual, expectedActual, `${label}: preserve only the valid strict #574 context`);
     assert.deepEqual(received.generation, expectedGeneration, `${label}: only the valid bound diagnostic generation may cross native loopback`);
   }
-});
-
-test("a viewer whose naming channel closed is reached on the channel of the same connection their next event comes on (AC 3.2)", () => {
-  const handler = createDataChannelHandler({
-    proxyPort: 9090,
-    proxyId: "p1",
-    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
-    viewersWantingCues: () => ["viewer-1"]
-  });
-  const control = new FakeDataChannel("proxy-control"), media = new FakeDataChannel("proxy");
-  handler.handleChannel("peer", control);
-  handler.handleChannel("peer", media);
-  const said = (channel) => channel.messages.filter((message) => message.includes("subtitle-cues")).length;
-  const tell = () => handler.publishSubtitleCues({ sourceKey: "torrent:abc", fileIndex: 0, trackIndex: 0,
-    cues: [{ start: 1, end: 2, text: "line" }], language: "en", detectedLanguage: null, cursor: 1 });
-  control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
-  media.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
-  tell();
-  assert.deepEqual([said(control), said(media)], [1, 0], "the channel that named them");
-  control.close();
-  media.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
-  tell();
-  assert.deepEqual([said(control), said(media)], [1, 1]);
 });

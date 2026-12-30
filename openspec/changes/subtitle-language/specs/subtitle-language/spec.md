@@ -3,13 +3,13 @@
 ## ADDED Requirements
 
 ### Requirement: Proxy converts subtitles and reports the language
-`GET /api/subtitles` SHALL serve every subtitle as WebVTT and report the
+`GET /api/subtitles` SHALL serve a subtitle file as WebVTT and report the
 detected language in `X-Subtitle-Language` (ISO 639-1) and
-`X-Subtitle-Language-Name`. It SHALL handle two modes: an embedded track
-(`trackIndex` given — extracted via ffmpeg) and an external subtitle file (no
-`trackIndex` — the file is read, its encoding decoded, and `.srt`/`.ass`/
-`.ssa` converted to WebVTT on the proxy). A leading BOM SHALL be stripped and
-Windows-1251 bytes decoded when the file is not valid UTF-8.
+`X-Subtitle-Language-Name`. The file is read, its encoding decoded, and
+`.srt`/`.ass`/`.ssa` converted to WebVTT on the proxy. A leading BOM SHALL be
+stripped and Windows-1251 bytes decoded when the file is not valid UTF-8. The
+lines of a track inside a film are not served by this route: they are facts of
+the track's store.
 
 #### Scenario: External Russian .srt without a filename code
 - **WHEN** an external `.srt` whose name has no language code is requested

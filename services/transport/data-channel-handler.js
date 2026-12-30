@@ -36,12 +36,7 @@
  * viewer.sync           what the proxy asks about the page's store
  * viewing.sync          a message of the store the proxy writes for the viewer
  * material.sync         a message of a store of a file; one above 262 144 bytes goes as frames
- * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor }  (its own form)
  * ```
- * The last one is unsolicited. `subtitle-cues` is sent the moment new cues
- * are read from a file's already-downloaded pieces, to whichever channel last
- * asked for that file's subtitles over `/api/subtitles`. It is no response to
- * any `requestId`.
  *
  * The `material.sync` events of one channel go one after another, in the order
  * they were made, and each message of them, a whole event or a frame, waits
@@ -730,12 +725,6 @@ export function createDataChannelHandler({
   bodyRoom,
   threadTime = createThreadTime(),
   getTransportSnapshot,
-  // Who wants pushed subtitle cues for a file, BY NAME. A plain function
-  // returning opaque ids: this layer never learns what a viewer is, and the
-  // subscription it used to hold against a channel — and had to sniff
-  // `/api/subtitles` to build — now belongs to the person and outlives the
-  // channel, a reconnect and a deliberate rotation alike.
-  viewersWantingCues = () => [],
   witness,
   // Reads usrsctp's own association state (services/transport/usrsctp-state.js) the
   // moment a wedge is declared, from either detector below. Optional: a host
@@ -787,22 +776,15 @@ export function createDataChannelHandler({
   const peers = new Map();
 
   /**
-   * Who is on each connection, by WebRTC session id, and the channel they can
-   * be reached on: the one whose event named them and, after it has closed, the
-   * one their next event comes on; null in between.
+   * The viewer on each connection, by the connection's session id. One
+   * connection has one sender.
    *
-   * One connection has one sender, so this is one id.
+   * ONE PERSON MAY BE ON TWO CONNECTIONS AT ONCE: the page raises a second
+   * connection before it lets go of the first when the first stops delivering,
+   * and it may then keep the first and close the second, or the reverse. So a
+   * viewer is gone only when no connection carries them.
    *
-   * ONE PERSON MAY BE ON TWO CONNECTIONS AT ONCE, and this is the only record of
-   * it. The page raises a second connection before it lets go of the first
-   * when the first stops delivering, and it may then keep the first and close
-   * the second (it delivered again) or the reverse. The relation used to be
-   * held twice — this map and a second one naming each viewer's NEWEST
-   * connection — and the second could only point at one: a viewer named on a
-   * trial connection that was then closed was released while still watching
-   * through the old one. Both questions below are asked of this map instead.
-   *
-   * @type {Map<string, Map<string, DataChannel | null>>}
+   * @type {Map<string, string>}
    */
   const viewersOnConnection = new Map();
   /**
@@ -812,38 +794,7 @@ export function createDataChannelHandler({
    * @returns {string[]}
    */
   function connectionsCarrying(consumerId) {
-    const carrying = [];
-    for (const [sessionId, viewers] of viewersOnConnection) {
-      if (viewers.has(consumerId)) {
-        carrying.push(sessionId);
-      }
-    }
-    return carrying;
-  }
-
-  /**
-   * The channel a viewer can be reached on right now: the one that is theirs on
-   * the newest connection that still carries them with that
-   * channel open.
-   *
-   * The transport knows a NAME and nothing else about a viewer: what it means,
-   * who holds it and what they are watching are somebody else's facts. Keeping
-   * only "this name is reachable here" is what lets a subscription made once
-   * outlive the channel it was made on — a reconnect, and a rotation done on
-   * purpose, both just add a connection to the map.
-   *
-   * @param {string} consumerId
-   * @returns {DataChannel | null}
-   */
-  function channelOfViewer(consumerId) {
-    let reachable = null;
-    for (const viewers of viewersOnConnection.values()) {
-      const channel = viewers.get(consumerId);
-      if (channel) {
-        reachable = channel;
-      }
-    }
-    return reachable;
+    return [...viewersOnConnection].filter(([, viewer]) => viewer === consumerId).map(([sessionId]) => sessionId);
   }
 
   /**
@@ -866,33 +817,29 @@ export function createDataChannelHandler({
     for (const channel of [...(peer?.stores.keys() ?? [])]) endStores(peer, channel);
     peer?.drops.close();
     peers.delete(sessionId);
-    const viewers = viewersOnConnection.get(sessionId);
-    viewersOnConnection.delete(sessionId);
-    if (!viewers || viewers.size === 0) {
+    const consumerId = viewersOnConnection.get(sessionId);
+    if (!viewersOnConnection.delete(sessionId)) {
       return;
     }
-    for (const consumerId of viewers.keys()) {
-      const still = connectionsCarrying(consumerId);
-      const logViewer = escapeLogLine(consumerId);
-      if (still.length > 0) {
-        logger?.info(
-          `[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
-            `${still.map((id) => id.slice(0, 8)).join(", ")} (${because})`
-        );
-        continue;
-      }
-      logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} left — ${because}`);
-      try {
-        onViewerGone(consumerId, because);
-      } catch {
-        // A viewer failing to be let go must not stop the others being let go.
-      }
+    const still = connectionsCarrying(consumerId);
+    const logViewer = escapeLogLine(consumerId);
+    if (still.length > 0) {
+      logger?.info(
+        `[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
+          `${still.map((id) => id.slice(0, 8)).join(", ")} (${because})`
+      );
+      return;
+    }
+    logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${logViewer} left — ${because}`);
+    try {
+      onViewerGone(consumerId, because);
+    } catch {
+      // A viewer failing to be let go must not break the closing of the connection.
     }
   }
 
   /**
-   * Record who is on a connection, at their first valid event there, and the
-   * channel they can be reached on when they have none.
+   * Record who is on a connection, at their first valid event there.
    *
    * It is what lets a closed connection say that a PERSON has gone rather than
    * that one output lost a request. The name is the page's, not the
@@ -901,17 +848,14 @@ export function createDataChannelHandler({
    * first time that happened, each with their own position.
    *
    * @param {string} sessionId
-   * @param {DataChannel} channel - The one the event came on.
    * @param {string} viewerId
    * @returns {void}
    */
-  function noteViewer(sessionId, channel, viewerId) {
-    const viewers = viewersOnConnection.get(sessionId);
-    if (viewers) {
-      if (viewers.get(viewerId) === null) viewers.set(viewerId, channel);
+  function noteViewer(sessionId, viewerId) {
+    if (viewersOnConnection.has(sessionId)) {
       return;
     }
-    viewersOnConnection.set(sessionId, new Map([[viewerId, channel]]));
+    viewersOnConnection.set(sessionId, viewerId);
     logger?.info(`[dc] Session ${sessionId.slice(0, 8)}: viewer ${escapeLogLine(viewerId)} is on this connection`);
     onViewerPresent(viewerId);
   }
@@ -1092,73 +1036,6 @@ export function createDataChannelHandler({
     if (!peer.stores.delete(channel)) return;
     connection.end();
     onStoreClosed(connection);
-  }
-
-  /**
-   * This channel has closed: nobody can be reached on it any more. Who is on
-   * the connection does not change — that ends with the connection.
-   *
-   * @param {DataChannel} channel
-   * @returns {void}
-   */
-  function forgetChannel(channel) {
-    for (const viewers of viewersOnConnection.values()) {
-      for (const [consumerId, on] of viewers) {
-        if (on === channel) {
-          viewers.set(consumerId, null);
-        }
-      }
-    }
-  }
-
-  /**
-   * Send new cues to every channel watching this file — the push side of
-   * subtitles arriving as they download rather than being polled for. Cues
-   * are tiny (kilobytes at most for a whole track), so this is one message,
-   * not a stream.
-   *
-   * `withdrawn` names, by their found-order numbers, cues sent earlier that the
-   * proxy has taken back — read from a stretch that turned out not to be a
-   * cluster. Each cue carries its own number (`seq`) for that purpose.
-   *
-   * @param {{ sourceKey: string, fileIndex: number, trackIndex: number, cues: object[],
-   *   withdrawn?: number[], language: string, detectedLanguage: { code: string, name: string } | null,
-   *   cursor: number }} event
-   * @returns {void}
-   */
-  function publishSubtitleCues({ sourceKey, fileIndex, trackIndex, cues, withdrawn = [], language, detectedLanguage, cursor }) {
-    const names = viewersWantingCues(sourceKey, fileIndex);
-    if (names.length === 0) {
-      logger?.info(
-        `[dc] subtitle push: ${cues.length} cue(s) for ${sourceKey.slice(0, 8)}:${fileIndex} track ${trackIndex} ` +
-        "found nobody who wants them"
-      );
-      return;
-    }
-    const message = JSON.stringify({
-      type: "subtitle-cues", fileIndex, trackIndex, cues, withdrawn, language, detectedLanguage, cursor
-    });
-    let sent = 0;
-    for (const consumerId of names) {
-      const channel = channelOfViewer(consumerId);
-      if (!channel) {
-        // Subscribed but not reachable this instant — between connections, or
-        // rotating. Nothing is dropped: they are still subscribed, and the walk
-        // keeps a per-viewer cursor, so what they missed comes on the next ask.
-        continue;
-      }
-      try {
-        channel.sendMessage(message);
-        sent += 1;
-      } catch {
-        // Closed between the lookup and the send. The subscription belongs to
-        // the person and stays; only this delivery is lost.
-      }
-    }
-    logger?.info(
-      `[dc] subtitle push: sent ${cues.length} cue(s) for ${sourceKey.slice(0, 8)}:${fileIndex} track ${trackIndex} ` +
-      `to ${sent}/${names.length} viewer(s)`
-    );
   }
 
   /** Request id → its ASCII bytes; see {@link requestIdBytes}. */
@@ -1379,7 +1256,7 @@ export function createDataChannelHandler({
       const { type, id, causationid, data } = message.event;
       peer.sender = message.event.source;
       const viewerId = decodeURIComponent(peer.sender.slice(KIND.length));
-      noteViewer(sessionId, channel, viewerId);
+      noteViewer(sessionId, viewerId);
       switch (type) {
         case "http.request": {
           const headers = data.headers;
@@ -1400,7 +1277,7 @@ export function createDataChannelHandler({
             // A page cannot subscribe to another connection's consumer by
             // putting its name in diagnostic metadata. Refusing evidence must
             // never refuse the underlying request.
-            if (!context || !viewersOnConnection.get(sessionId)?.has(context.consumer)) {
+            if (!context || viewersOnConnection.get(sessionId) !== context.consumer) {
               logger?.info("[wait-trace-loss] reason=invalid-context");
             } else {
               headers[ACTUAL_TRACE_HEADER] = JSON.stringify(context);
@@ -1466,7 +1343,6 @@ export function createDataChannelHandler({
       endStores(peer, channel);
       endRequests();
       peer.endings.delete(endRequests);
-      forgetChannel(channel);
       logger?.info(`[dc] Session ${tag}: channel closed`);
       // One closed data channel does not mean the peer connection is gone:
       // media, control and probe channels can close independently. The shared
@@ -1837,8 +1713,7 @@ export function createDataChannelHandler({
 
   return {
     handleChannel,
-    isRequestOpen: (requestId) => openRequests.has(requestId),
-    publishSubtitleCues
+    isRequestOpen: (requestId) => openRequests.has(requestId)
   };
 }
 

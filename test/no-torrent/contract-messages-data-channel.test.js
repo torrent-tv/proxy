@@ -695,3 +695,8 @@ test("the proxy sends the link, identity, HTTP and store kinds through write and
   assert.deepEqual(files.flatMap((source) => source.match(OLD) ?? []), []);
   assert.equal(PREFIX, "courses.webauth.");
 });
+
+test("no message the proxy sends has a form of its own: lines, chapters, advice and ended sessions are facts of its stores (AC 4.1)", () => {
+  const OWN = /\btype:\s*["'](?:subtitle-cues|chapters-changed|viewing-advice|session-gone)["']/;
+  assert.deepEqual([...jsFilesUnder("services"), ...jsFilesUnder("bin")].filter((file) => OWN.test(sourceOf(file))), []);
+});

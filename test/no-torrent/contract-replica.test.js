@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { BAD_FACTS, BAD_SECTIONS, BAD_STATES, GOOD } from "./helpers/contract-bad-facts.js";
+import { BAD_FACTS, BAD_SECTIONS, BAD_STATES, BAD_TRACKS, GOOD } from "./helpers/contract-bad-facts.js";
 import { inLine } from "./helpers/contract-events.js";
 import { contractReplica, DAY_MS, link, quiet, rawReader, rawWriter } from "./helpers/contract-stores.js";
 import { fullReport, LARGEST_REPORT_BYTES, reportOf, reportOfBytes } from "./helpers/viewer-reports.js";
@@ -77,7 +77,7 @@ const linesWith = (lines, start) => lines.filter((line) => line.startsWith(start
 
 // The writer and its reader.
 
-test("a reader gets the facts written before and after it came, in values and in tables", { timeout: BOUND }, async (t) => {
+test("a reader gets the facts written before and after it came, in values and in tables (AC 4.1)", { timeout: BOUND }, async (t) => {
   const writer = await writerOf("material.sync");
   let line;
   const arrived = [];
@@ -85,7 +85,7 @@ test("a reader gets the facts written before and after it came, in values and in
     subject: writer.id,
     onSynchronized: (connection) => { synchronized.push(connection); arrived.push(...line.toReader); }
   });
-  assert.equal(writer.set("track", { language: "en", clusters: 1, cut: false }), true);
+  assert.equal(writer.set("track", { clusters: 1, cut: false }), true);
   assert.equal(writer.setRecord("cues", 1, record(cueOf("one"))), true);
   line = linked(t, writer, reader, { source: SOURCE });
   await quiet(line);
@@ -141,10 +141,10 @@ test("neither the writer's store nor the replica has a method that writes", { ti
   }
 });
 
-test("a reader that missed changes ends equal to the writer", { timeout: BOUND }, async (t) => {
+test("a reader that missed changes ends equal to the writer (AC 4.1)", { timeout: BOUND }, async (t) => {
   const writer = await writerOf("material.sync");
   const { reader, changes, synchronized, lines } = await readerOf(t, "material.sync", { subject: writer.id });
-  writer.set("track", { language: "en", clusters: 1, cut: false });
+  writer.set("track", { clusters: 1, cut: false });
   for (let key = 1; key <= 50; key += 1) writer.setRecord("cues", key, record(cueOf(`cue ${key}`)));
   const first = linked(t, writer, reader);
   await quiet(first);
@@ -152,7 +152,7 @@ test("a reader that missed changes ends equal to the writer", { timeout: BOUND }
   first.end();
   const before = changes.length;
 
-  writer.set("track", { language: "en", clusters: 2, cut: true });
+  writer.set("track", { clusters: 2, cut: true });
   writer.setRecord("cues", 7, record({ withdrawn: true }));
   writer.setRecord("cues", 51, record(cueOf("new")));
   assert.notDeepEqual(contentOf(reader.replica), contentOf(writer.store));
@@ -358,10 +358,20 @@ test("each fact is written within its bounds and left out beyond them, with the 
     ["viewer.sync", "paused", [true, false], { schema: ["true", 1, {}] }],
     ["viewing.sync", "viewing", [id], { schema: ["x", id.toUpperCase().replace(/^./, "A"), 1] }],
     ["viewing.sync", "seekAnswer", [{ id, adopted: true }, { id, adopted: false, reason: "failed" }], { schema: [{ id, adopted: false, reason: "superseded" }, { id, adopted: false, reason: "Failed" }, { id }, { adopted: true }, { id, adopted: 1 }, { id, adopted: false, reason: "" }] }],
-    ["viewing.sync", "material", [{ tracks: {} }, { chapters: id, tracks: { 0: id, 12: id } }], { schema: [{ chapters: id }, { tracks: { 0: "x" } }, { tracks: { x: id } }, { chapters: 1, tracks: {} }] }],
-    ["material.sync", "track", [{ language: "en", clusters: 0, cut: true }], { size: [{ language: `${long}k`, clusters: 0, cut: true }], schema: [{ language: "", clusters: 0, cut: true }, { language: "en", clusters: -1, cut: true }, { language: "en", clusters: 0 }, { language: "en", cut: true }, { clusters: 0, cut: true }] }]
+    ["viewing.sync", "material", [{ tracks: {} }, { chapters: id, tracks: { 0: id, 12: id } }], { schema: [{ chapters: id }, { tracks: { 0: "x" } }, { tracks: { x: id } }, { chapters: 1, tracks: {} }] }]
   ];
   await assertBounds(cases);
+});
+
+test("what is known of a track is written as it is described, and left out in any other form (AC 4.1)", { timeout: BOUND }, async () => {
+  const long = "k".repeat(256);
+  await assertBounds([["material.sync", "track", [
+    { clusters: 0, cut: true }, { clusters: 7, cut: false, detectedLanguage: { code: "fr", name: "French" } },
+    { clusters: 7, cut: false, detectedLanguage: { code: long, name: long } }
+  ], {
+    schema: BAD_TRACKS.filter(({ reason }) => reason === "schema").map(({ track }) => track),
+    size: BAD_TRACKS.filter(({ reason }) => reason === "size").map(({ track }) => track)
+  }]]);
 });
 
 test("a file's state and chapters are written as they are described, and left out in any other form (AC 4.1)", { timeout: BOUND }, async () => {
@@ -596,10 +606,11 @@ for (const { what, letter } of [{ what: "plain cues", letter: "a" }, { what: "cu
   });
 }
 
-test("a store filled to its last byte still has room for its values and the envelope in the first answer", { timeout: BOUND }, async (t) => {
+test("a store filled to its last byte still has room for its values and the envelope in the first answer (AC 4.1)", { timeout: BOUND }, async (t) => {
   const { MAX_FRAMED_EVENT_BYTES } = await import("../../contract/envelope.js");
   const writer = await writerOf("material.sync");
-  assert.equal(writer.set("track", { language: "ü".repeat(256), clusters: Number.MAX_SAFE_INTEGER, cut: false }), true);
+  assert.equal(writer.set("track", { clusters: Number.MAX_SAFE_INTEGER, cut: false,
+    detectedLanguage: { code: "ü".repeat(256), name: "ü".repeat(256) } }), true);
   let key = 0;
   // Each text half as long as the last once no more of that length fits, down to an empty one.
   for (let length = 8_192; length >= 1; length = Math.floor(length / 2)) {
@@ -685,7 +696,7 @@ for (const { what, type, reason, fact, spoil, tamper, carried } of BAD_FACTS) {
 
       if (type === "material.sync") {
         const asked = connections.reduce((sum, line) => sum + line.toWriter.length, 0);
-        writer.store.setValue("track", { language: "en", clusters: 9, cut: false });
+        writer.store.setValue("track", { clusters: 9, cut: false });
         const next = linked(t, writer, reader, options);
         await quiet(...connections, next);
         assert.equal(next.toWriter.length + connections.reduce((sum, line) => sum + line.toWriter.length, 0), asked, "the reader asked for the refused store again");
@@ -823,14 +834,14 @@ for (const order of [["seek", "report"], ["report", "seek"]]) {
   });
 }
 
-test("a value and records changed together are one call that names each", { timeout: BOUND }, async (t) => {
+test("a value and records changed together are one call that names each (AC 4.1)", { timeout: BOUND }, async (t) => {
   const writer = await writerOf("material.sync");
   const { reader, changes } = await readerOf(t, "material.sync", { subject: writer.id });
   const line = linked(t, writer, reader);
   await quiet(line);
   writer.together(() => {
     writer.setRecord("cues", 4, record(cueOf()));
-    writer.set("track", { language: "en", clusters: 3, cut: false });
+    writer.set("track", { clusters: 3, cut: false });
     writer.setRecord("cues", 5, record(cueOf()));
   });
   await quiet(line);

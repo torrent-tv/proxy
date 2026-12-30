@@ -1291,7 +1291,8 @@ async function readCluster({ structure: reader, exact }, at, start, plan, state,
   const { ticks, end, childrenAt, readTo, walkedTo, cutAt } = walk;
   state.stats.bytesWalked += walkedTo - at;
   const blocks = raw.map((block) => {
-    const startSeconds = (ticks + block.relativeTicks) * plan.secondsPerTick;
+    const track = plan.tracks?.find(({ trackNumber }) => trackNumber === block.trackNumber);
+    const startSeconds = blockSeconds(ticks, block.relativeTicks, track, plan.secondsPerTick);
     return {
       trackNumber: block.trackNumber,
       startSeconds,
@@ -1301,6 +1302,21 @@ async function readCluster({ structure: reader, exact }, at, start, plan, state,
     };
   });
   return { status: "done", blocks, end, seconds: ticks * plan.secondsPerTick, childrenAt, readTo, cutAt };
+}
+
+/**
+ * When a block is shown (RFC 9559, "Block Timestamps"): its place in its cluster counts in the track's own ticks
+ * (`TrackTimestampScale`), and what the codec holds back (`CodecDelay`) is taken off. The one statement of it, for the
+ * packet index and for the walk of the subtitle lines, so that both readers of a line give it one start.
+ *
+ * @param {number} clusterTicks
+ * @param {number} relativeTicks
+ * @param {{ timestampScale?: number, codecDelaySeconds?: number } | undefined} track
+ * @param {number} secondsPerTick
+ * @returns {number}
+ */
+export function blockSeconds(clusterTicks, relativeTicks, track, secondsPerTick) {
+  return (clusterTicks + relativeTicks * (track?.timestampScale ?? 1)) * secondsPerTick - (track?.codecDelaySeconds ?? 0);
 }
 
 /**

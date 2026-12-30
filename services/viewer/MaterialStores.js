@@ -1,6 +1,6 @@
 /**
  * @file What the proxy has read of a file and shows to every viewer of it, each in a store of its own
- * (`material.sync`): the file's chapters.
+ * (`material.sync`): the file's chapters, and the lines of each of its text tracks.
  *
  * The proxy is the only writer of a store, and the content is kept nowhere beside it: what is in the store is what was
  * last read, so a connection that comes back gets what it lacks by the library's comparison. Who is attached to a file
@@ -30,14 +30,17 @@ function writeFact(writer, fact, value) {
  * @param {string} table
  * @param {string} cell
  * @param {Map<number, object>} values - By record key.
+ * @param {(key: number, value: object, isNew: boolean) => boolean} [write] - Writes a record, where the table has bounds
+ *   of its own; `isNew`: the store does not have it yet. Answers whether it wrote.
  * @returns {{ added: number, changed: number, withdrawn: number }} What was written.
  */
-export function writeRecords(writer, table, cell, values) {
+export function writeRecords(writer, table, cell, values, write = (key, value) => writer.setRecord(table, key, { [cell]: value })) {
   const written = { added: 0, changed: 0, withdrawn: 0 };
   for (const [key, value] of values) {
     const held = writer.store.getCell(table, String(key), cell);
     if (JSON.stringify(held) === JSON.stringify(value)) continue;
-    if (writer.setRecord(table, key, { [cell]: value })) written[held === undefined ? "added" : "changed"] += 1;
+    const isNew = held === undefined;
+    if (write(key, value, isNew)) written[isNew ? "added" : "changed"] += 1;
   }
   for (const row of writer.store.getRowIds(table)) {
     if (values.has(Number(row)) || writer.store.getCell(table, row, cell).withdrawn) continue;
@@ -64,15 +67,20 @@ function stateOf({ state, complete, reason }) {
  *   createWriter: typeof import("../../contract/replica.js").createWriter,
  *   log: (line: string) => void,
  *   now: () => number,
- *   onNamed: (file: { sourceKey: string, fileIndex: number }) => void
- * }} parts - `onNamed`: the file has gained or lost a store.
+ *   onNamed: (file: { sourceKey: string, fileIndex: number }) => void,
+ *   maxRecords?: number,
+ *   maxTextBytes?: number
+ * }} parts - `onNamed`: the file has gained or lost a store. `maxRecords` and `maxTextBytes`: the most lines of a track
+ *   and the most bytes of one line; without them those that the writer states, which are the contract's.
  */
-export function createMaterialStores({ createWriter, log, now, onNamed }) {
+export function createMaterialStores({ createWriter, log, now, onNamed, maxRecords, maxTextBytes }) {
   /**
    * @typedef {object} Entry
    * @property {{ sourceKey: string, fileIndex: number }} file
    * @property {object | null} chapters - The writer of the chapters' store.
-   * @property {Map<number, object>} tracks - The writers of the stores of text tracks, by track number.
+   * @property {Map<number, { writer: object, isCut: boolean, isFull: boolean, refused: Set<number> }>} tracks - The stores
+   *   of text tracks, by the track's number for the browser. `isCut`: a line of it was left out for size. `isFull`: its
+   *   store takes no new line. `refused`: the numbers of the lines refused for what they hold, which have been said.
    * @property {Set<object>} connections
    */
   /** @type {Map<string, Entry>} By `sourceKey:fileIndex`. */
@@ -87,7 +95,7 @@ export function createMaterialStores({ createWriter, log, now, onNamed }) {
     return entry;
   }
 
-  const writersOf = (entry) => [entry.chapters, ...entry.tracks.values()].filter(Boolean);
+  const writersOf = (entry) => [entry.chapters, ...[...entry.tracks.values()].map(({ writer }) => writer)].filter(Boolean);
 
   /** A new store of a file, attached to each connection of it. */
   function make(entry) {
@@ -101,6 +109,31 @@ export function createMaterialStores({ createWriter, log, now, onNamed }) {
   function letGo(writer, connection) {
     writer.detach(connection);
     connection.forget(writer.id);
+  }
+
+  /**
+   * Writes a line of a track. A line that the contract refuses for what it holds is left out alone, and said once. The
+   * count and the length of a line that has no record yet are looked at before the writer is asked, so that it says
+   * nothing of the lines beyond them; what it refuses then is what its whole store has no room for, and after that no new
+   * line is tried.
+   *
+   * @returns {"written" | "refused" | "no-room"}
+   */
+  function writeLine(track, n, cue, isNew) {
+    const { writer } = track;
+    const record = { cue };
+    const reason = writer.refusalOf("cues", n, record);
+    if (reason !== null && reason !== "size") {
+      // The writer says it; the pass that comes next hands the same line over again.
+      if (!track.refused.has(n)) writer.setRecord("cues", n, record);
+      track.refused.add(n);
+      return "refused";
+    }
+    if (isNew && (track.isFull || writer.store.getRowCount("cues") >= (maxRecords ?? writer.maxRecords) ||
+      Buffer.byteLength(cue.text) > (maxTextBytes ?? writer.maxTextBytes))) return "no-room";
+    if (writer.setRecord("cues", n, record)) return "written";
+    if (isNew) track.isFull = true;
+    return "no-room";
   }
 
   return {
@@ -127,7 +160,7 @@ export function createMaterialStores({ createWriter, log, now, onNamed }) {
       const entry = files.get(keyOf(file));
       return {
         ...(entry?.chapters && { chapters: entry.chapters.id }),
-        tracks: Object.fromEntries([...entry?.tracks ?? []].map(([index, writer]) => [index, writer.id]))
+        tracks: Object.fromEntries([...entry?.tracks ?? []].map(([index, { writer }]) => [index, writer.id]))
       };
     },
 
@@ -164,6 +197,46 @@ export function createMaterialStores({ createWriter, log, now, onNamed }) {
       if (!isChanged) return;
       log(`[material] chapters file=${labelOf(file)} state=${state.state} complete=${state.complete} ` +
         `records=${records.size} reason=${state.reason ? escaped(state.reason) : "-"}`);
+    },
+
+    /**
+     * The lines a text track has now.
+     *
+     * @param {{ sourceKey: string, fileIndex: number }} file
+     * @param {number} trackIndex - The number the browser knows.
+     * @param {{ cues: Map<number, { start: number, end: number, text: string }>, clusters: number, indexed?: number | null,
+     *   detectedLanguage: { code: string, name: string } | null, from: "walk" | "packets" }} change - All lines of the
+     *   track, by their number and in its order (`TrackCues.js`).
+     */
+    cues(file, trackIndex, { cues, clusters, indexed, detectedLanguage, from }) {
+      const entry = entryOf(file);
+      let track = entry.tracks.get(trackIndex);
+      if (!track) {
+        track = { writer: make(entry), isCut: false, isFull: false, refused: new Set() };
+        entry.tracks.set(trackIndex, track);
+        onNamed(entry.file);
+      }
+      const { writer } = track;
+      let written, left = 0, isTrackChanged = false;
+      writer.together(() => {
+        written = writeRecords(writer, "cues", "cue", cues, (n, cue, isNew) => {
+          const outcome = writeLine(track, n, cue, isNew);
+          // `cut` says that the track has more than its store can take.
+          if (outcome === "no-room" && isNew) left += 1;
+          return outcome === "written";
+        });
+        const isCutNow = left > 0 && !track.isCut;
+        if (isCutNow) track.isCut = true;
+        isTrackChanged = writeFact(writer, "track",
+          { clusters, cut: track.isCut, ...(detectedLanguage && { detectedLanguage }) });
+        if (!isCutNow) return;
+        log(`[material] cut file=${labelOf(file)} track=${trackIndex} records=${writer.store.getRowCount("cues")} ` +
+          `bytes=${Buffer.byteLength(JSON.stringify(writer.store.getTable("cues")))} left=${left}`);
+      });
+      if (!isTrackChanged && written.added + written.changed + written.withdrawn === 0) return;
+      log(`[material] cues file=${labelOf(file)} track=${trackIndex} new=${written.added} changed=${written.changed} ` +
+        `withdrawn=${written.withdrawn} records=${writer.store.getRowCount("cues")} clusters=${clusters}/${indexed ?? "-"} ` +
+        `from=${from}`);
     },
 
     /** The source is gone: its stores end, and a connection still in one of its files waits for the next. */

@@ -188,3 +188,13 @@ test("n tracks of a movie with sample tables are looked up among n declarations 
       work: container => assert.rejects(container.readPacketIndex(), /MP4 track sample table is absent/)
     });
   });
+
+test("an MP4 sound track that begins within its media: each packet has its times less the edit, and what it has before the beginning is discarded, in seconds", async () => {
+  const container = containerOf(movieFile({ movieTimescale: 600, movieDuration: 1500, tracks: [
+    { id: 1, kind: "audio", timescale: 1000, durations: [[4, 1000]], edits: [[1500, 1500]] }
+  ] }));
+  const index = await container.readPacketIndex();
+  const { packets } = index.inputFor({ trackId: 1, from: 0, to: 2.5 });
+  assert.deepEqual(packets.map(({ pts, dts, duration, discardPaddingSeconds = 0 }) => [pts, dts, duration, discardPaddingSeconds]),
+    [[-1.5, -1.5, 1, -1], [-0.5, -0.5, 1, -0.5], [0.5, 0.5, 1, 0], [1.5, 1.5, 1, 0]]);
+});

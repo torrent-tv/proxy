@@ -127,7 +127,8 @@ The request and response fields the page relies on:
   with its piece hashes before WebTorrent builds from it. A wire takes no more
   metadata from its peer while the received bytes are compared with the
   infohash, so what is taken is what was compared. A wire is asked again once;
-  after the last refusal it takes and asks for nothing. It also points every
+  after the last refusal it takes and asks for nothing. It drops a metadata
+  message that `ut_metadata` cannot process, so that the wire reads on. It also points every
   wire whose complete description equals the torrent's at the torrent's own
   bytes; a wire whose bytes differ keeps its own.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played

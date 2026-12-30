@@ -562,3 +562,118 @@ test("same-request-text worker demands attach only to eligible physical phases",
   assert.ok([discovery, peer, verify, metadata].every(row => ipc[0].sequence < row.sequence && row.sequence < ipc[1].sequence),
     "the physical phases remain within the original accepted command, not the timestamp of a later requester");
 });
+
+// A metadata message that cannot be processed (torrent-tv/meta#588, AC 12).
+
+const droppedLines = () =>
+  logger.warn.mock.calls.map(({ arguments: [line] }) => line).filter((line) => line.includes("dropped a metadata message"));
+
+/** The line for the empty message, with the reason `ut_metadata` itself gives for it. */
+function droppedLine(address) {
+  const bare = connectPeer(Object.assign(new EventEmitter(), { wires: [] }), { infoHash: AGREES.infoHash, size: 1 });
+  try {
+    bare.sendRaw(Buffer.alloc(0));
+  } catch (error) {
+    return `torrent-pool: [${AGREES.infoHash.slice(0, 8)}] dropped a metadata message from peer ${address} that ` +
+      `cannot be processed: ${error.message}; more of them on this connection are not logged`;
+  }
+  return assert.fail("an empty message can be processed");
+}
+
+test("the log names a dropped metadata message once for a connection, with the peer's address escaped",
+  { ...BOUND }, async (t) => {
+    const { connect } = await waitForPeers(t);
+    const peer = connect(AGREES, "192.0.2.7\n\u001b[2J");
+    peer.sendRaw(Buffer.alloc(0));
+    peer.sendRaw(Buffer.alloc(0));
+    assert.deepEqual(droppedLines(), [droppedLine("192.0.2.7\\u000a\\u001b[2J")]);
+  });
+
+test("the right description of a peer whose message was dropped answers the request", { ...BOUND },
+  async (t) => {
+    const { request, torrent, connect } = await waitForPeers(t);
+    const peer = connect(AGREES);
+    peer.sendRaw(Buffer.alloc(0));
+    peer.send(descriptionOf(AGREES));
+    assert.equal(await request, torrent);
+  });
+
+test("a torrent added from its file drops and logs such a message, and its wire answers a request",
+  { ...BOUND }, async (t) => {
+    const client = new ClientStandIn();
+    const { pool } = poolOver(t, client);
+    const adding = nextAdded(client);
+    const request = pool.getTorrent("torrent", AGREES.source);
+    const torrent = await adding;
+    await request;
+    const size = descriptionOf(AGREES).length;
+    const peer = connectPeer(torrent, { infoHash: AGREES.infoHash, size, address: "192.0.2.7" });
+    await peer.exchange.setMetadata(AGREES.bytes);
+    peer.sendRaw(Buffer.alloc(0));
+    assert.deepEqual(droppedLines(), [droppedLine("192.0.2.7")]);
+    peer.request(0);
+    assert.equal(peer.sent.at(-1).total_size, size);
+  });
+
+/**
+ * The peer's extended handshake names `ut_metadata` with 0. `bittorrent-protocol` 4.1.21 (`index.js:920-932`, `603-615`)
+ * then maps it to 0, gives the extension no handshake and throws on a message for it. Returns what maps it again.
+ */
+function withdraw({ wire }) {
+  const { extended } = wire;
+  wire.peerExtendedHandshake = { m: { ut_metadata: 0 } };
+  wire.peerExtendedMapping.ut_metadata = 0;
+  wire.extended = () => { throw new Error("Unrecognized extension: ut_metadata"); };
+  return () => {
+    wire.peerExtendedMapping.ut_metadata = 1;
+    wire.extended = extended;
+  };
+}
+
+test("a wrong description of a peer that withdrew ut_metadata is logged once, as not asked again, and is read past",
+  { ...BOUND }, async (t) => {
+    const unhandled = [];
+    const note = (reason) => { unhandled.push(reason.message); };
+    process.on("unhandledRejection", note);
+    t.after(() => { process.off("unhandledRejection", note); });
+    const { connect } = await waitForPeers(t);
+    const peer = connect(DISAGREES);
+    const restore = withdraw(peer);
+    peer.send(descriptionOf(DISAGREES));
+    await peer.settled();
+    assert.deepEqual(unhandled, []);
+    assert.equal(refusals().length, 1);
+    assert.ok(refusals()[0].endsWith("; not asked again on this connection"), refusals()[0]);
+    restore();
+    peer.request(0);
+    assert.deepEqual(peer.sent.at(-1), { msg_type: 2, piece: 0 }, "the next message was read");
+  });
+
+test("a peer whose later handshake leaves ut_metadata out withdraws nothing and is asked again", { ...BOUND },
+  async (t) => {
+    const { connect } = await waitForPeers(t);
+    const peer = connect(DISAGREES);
+    // The name left out keeps its mapping, so the extension is given the handshake.
+    peer.wire.peerExtendedHandshake = { m: {} };
+    peer.exchange.onExtendedHandshake(peer.wire.peerExtendedHandshake);
+    const asked = peer.sent.length;
+    peer.send(descriptionOf(DISAGREES));
+    await peer.settled();
+    assert.equal(refusals().length, 1);
+    assert.ok(refusals()[0].endsWith("; asked again"), refusals()[0]);
+    assert.deepEqual(peer.sent.slice(asked), [{ msg_type: 0, piece: 0 }]);
+  });
+
+test("nothing more is asked of a wire that withdrew ut_metadata, though it maps it again", { ...BOUND },
+  async (t) => {
+    const { connect } = await waitForPeers(t);
+    const peer = connect(DISAGREES);
+    const restore = withdraw(peer);
+    peer.send(descriptionOf(DISAGREES));
+    await peer.settled();
+    restore();
+    const asked = peer.sent.length;
+    peer.reject(0);
+    peer.exchange.fetch();
+    assert.equal(peer.sent.length, asked);
+  });

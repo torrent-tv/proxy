@@ -32,7 +32,7 @@ import { noteTorrentDestroyed } from "./destroyed-torrents.js";
 import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
-  WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
+  WebTorrentTailRepeatAdapter, boundMessages, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer, wireClass,
   askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeDownloadVerification, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentOfFile, torrentPeers, wireRequestCount,
   wrapDrain, verifyHeldPieces, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
@@ -207,6 +207,18 @@ export function describeSwarmReach(torrent) {
     : 0;
   const { knownPeers, queuedPeers } = readPeerCounts(torrent);
   return { connectedPeers: wires, deliveringPeers: delivering, knownPeers, queuedPeers };
+}
+
+/**
+ * The line of a connection closed for the length of a message it stated (`boundMessages`).
+ *
+ * @param {{ wire: { remoteAddress?: string }, length: number, longest: number }} refused
+ * @returns {string}
+ */
+export function describeRefusedMessage({ wire, length, longest }) {
+  const peer = wire.remoteAddress ? `peer ${escapeLogLine(wire.remoteAddress)}` : "peer of unknown address";
+  return `torrent-pool: closed the connection to ${peer}: it states a message of ${length} bytes, ` +
+    `the longest read is ${longest}`;
 }
 
 /**
@@ -1472,6 +1484,7 @@ export class TorrentPool {
     } else {
       logger.warn("torrent-pool: no DHT bootstrap nodes resolved; the library's own list is all there is");
     }
+    boundMessages(wireClass(), (refused) => logger.warn(describeRefusedMessage(refused)));
     /** @type {import("webtorrent").WebTorrent} */
     this.client = new WebTorrent(bootstrap.length > 0 ? { dht: { bootstrap } } : undefined);
     // A bootstrap list rots, and it rots silently: the one the library ships

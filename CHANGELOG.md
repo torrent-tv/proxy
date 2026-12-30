@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.20
+
+### Patch Changes
+
+- The proxy takes less memory for what other people sharing a film send it.
+
 ## 2.117.19
 
 ### Patch Changes

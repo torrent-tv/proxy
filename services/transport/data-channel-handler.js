@@ -83,6 +83,18 @@ const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
 const LONGEST_BODY_MESSAGE_BYTES = 64 * 1024;
 
 /**
+ * The most characters of a viewer's id in a line: the length at which
+ * `message-contract` cuts the type and path of a dropped message
+ * (`contract/envelope.js`, which does not export it).
+ */
+const LOGGED_VIEWER_ID_CHARACTERS = 64;
+
+/** A viewer's id as a line holds it: cut first, then escaped so that the line stays one line. */
+function viewerInLine(viewerId) {
+  return escapeLogLine(viewerId.slice(0, LOGGED_VIEWER_ID_CHARACTERS));
+}
+
+/**
  * Configuration for the data channel handler.
  *
  * @typedef {Object} DataChannelHandlerOptions
@@ -842,7 +854,7 @@ export function createDataChannelHandler({
       return;
     }
     const still = connectionsCarrying(consumerId);
-    const logViewer = escapeLogLine(consumerId);
+    const logViewer = viewerInLine(consumerId);
     if (still.length > 0) {
       logger?.info(
         `[dc] Session ${peerId.slice(0, 8)}: viewer ${logViewer} stays — still on ` +
@@ -876,7 +888,7 @@ export function createDataChannelHandler({
       return;
     }
     viewersOnConnection.set(peerId, viewerId);
-    logger?.info(`[dc] Session ${peerId.slice(0, 8)}: viewer ${escapeLogLine(viewerId)} is on this connection`);
+    logger?.info(`[dc] Session ${peerId.slice(0, 8)}: viewer ${viewerInLine(viewerId)} is on this connection`);
     onViewerPresent(viewerId);
   }
 

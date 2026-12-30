@@ -985,7 +985,7 @@ test("the close of an older connection leaves synchronized as the newest has it"
 
 // The sender in the lines.
 
-/** The most characters of a `source` in a line: `/proxies/` and a proxy id of 200 characters, the length `log-lines` gives an id. */
+/** The most characters of a `source` in a line: `/proxies/` and 200 characters of a proxy id. */
 const LOGGED_SOURCE_CHARACTERS = "/proxies/".length + 200;
 const LONGEST_PROXY_SOURCE = `/proxies/${"p".repeat(200)}`;
 

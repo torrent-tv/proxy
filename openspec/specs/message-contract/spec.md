@@ -273,7 +273,7 @@ store SHALL be released, and `onReplaced` SHALL get the new `subject`. The end o
 
 ### Requirement: A line about a store holds a bounded source
 
-The lines `[sync] refused` and `[sync] replaced` SHALL hold at most 209 characters of `source`, escaped as `logText` escapes a text, so that it is one word. 209 is `/proxies/` and a proxy id of 200 characters, the length that `log-lines` gives an id.
+The lines `[sync] refused` and `[sync] replaced` SHALL hold at most 209 characters of `source`, escaped as `logText` escapes a text, so that it is one word. 209 is `/proxies/` and 200 characters of a proxy id (chosen).
 
 #### Scenario: A long source (AC 5.1)
 - **WHEN** a page's `source` has 250 000 characters and its store is replaced or refused

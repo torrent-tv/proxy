@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.6
+
+### Patch Changes
+
+- The lines of your proxy's log that say a viewer came, stays or left no longer grow with a very long viewer id.
+
 ## 2.120.5
 
 ### Patch Changes

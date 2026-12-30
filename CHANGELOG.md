@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.9
+
+### Patch Changes
+
+- Keep observed encoder jobs across seek handoffs and report the actual delivery state at each picture and audio observation without borrowing later evidence.
+
 ## 2.120.8
 
 ### Patch Changes

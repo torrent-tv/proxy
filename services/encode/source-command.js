@@ -312,5 +312,5 @@ export function buildOriginalCommand(params) {
   args[numbering + 1] = String(startIndex);
   args[args.length - 1] = params.segmentFormat.makingFileNameTemplate(admittedInput.runTag);
   if (audioOnly) args[args.indexOf("-segment_time_delta") + 1] = "0";
-  return { ...command, safeIndex: startIndex, inputIndex: startIndex };
+  return { ...command, safeIndex: startIndex, inputIndex: startIndex, inputFileIndex: primary.fileIndex };
 }

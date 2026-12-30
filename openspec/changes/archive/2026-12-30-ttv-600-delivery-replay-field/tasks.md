@@ -25,3 +25,6 @@
 ## 4. Rules and exit
 - Synthetic opaque IDs and independent producer clocks, contiguous sequences, no field-file dependency in tests. Each new test is marked `todo: AC-5` and must reproduce the named old-reducer false gap (or old loss of positive proof), not fixture validation or a missing symbol. Controls remove/mutate one witness while preserving valid typed stream envelopes.
 - Focused RED and protected test-only commit, then unmark patch for the isolated implementer. Use bounded CI for the full suite and an independent focused mutation pass following implementation. No repeated unchanged test runs.
+
+The [R10 test plan](r10-test-plan.md) extends this replay coverage with the
+literal third field capture and the source-owner handoff.

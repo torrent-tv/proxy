@@ -358,14 +358,16 @@ export class EncodeRuns {
     if (!run || run.firstWaitTraceInputAt !== undefined) return;
     const endedAt = performance.now();
     run.firstWaitTraceInputAt = endedAt;
-    const { sourceKey, process, outputId, output, viewerFileIndex } = run.waitTraceInput ?? {};
+    const { sourceKey, process, outputId, output, outputLifetime, viewerFileIndex } = run.waitTraceInput ?? {};
+    const outputSession = outputLifetime?.deref();
     const startedAt = run.waitTraceInput?.startedAt;
-    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, outputId, output, fileIndex, viewerFileIndex, bytes, outcome: "success",
+    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, outputId, output, outputSession, fileIndex, viewerFileIndex, bytes, outcome: "success",
       startedAt, endedAt, durationMs: Number.isFinite(startedAt) ? endedAt - startedAt : null });
     const f2Process = process === "F1.a" ? "F2.a" : "F2.v";
     run.waitTraceInput.f2Process = f2Process;
     run.waitTraceInput.f2StartedAt = endedAt;
-    this.#host.observeWait?.(sourceKey, "process", { process: f2Process, phase: "begin", runToken, outputId, output,
+    run.waitTraceInput.f2FileIndex = fileIndex;
+    this.#host.observeWait?.(sourceKey, "process", { process: f2Process, phase: "begin", runToken, outputId, output, outputSession,
       fileIndex, viewerFileIndex, bytes, startedAt: endedAt });
   }
 
@@ -1463,7 +1465,8 @@ export class EncodeRuns {
             const endedAt = performance.now();
             run.waitTraceInput.f2EndedAt = endedAt;
             this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-              phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
+              phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, outputSession: session,
+              fileIndex: run.waitTraceInput.f2FileIndex, viewerFileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
               endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
           }
           const publishStartedAt = performance.now();
@@ -1532,14 +1535,15 @@ export class EncodeRuns {
         if (run.waitTraceInput?.startedAt !== undefined && run.firstWaitTraceInputAt === undefined) {
           const endedAt = performance.now();
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.process,
-            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
-            startedAt: run.waitTraceInput.startedAt, endedAt, outcome: ended.ending ?? "ended" });
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, outputSession: session,
+            fileIndex: run.waitTraceInput.fileIndex, viewerFileIndex: session.file.fileIndex, startedAt: run.waitTraceInput.startedAt, endedAt, outcome: ended.ending ?? "ended" });
         }
         if (run.waitTraceInput?.f2StartedAt !== undefined && run.waitTraceInput.f2EndedAt === undefined) {
           const endedAt = performance.now();
           run.waitTraceInput.f2EndedAt = endedAt;
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: safeIndex, startedAt: run.waitTraceInput.f2StartedAt,
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, outputSession: session,
+            fileIndex: run.waitTraceInput.f2FileIndex, viewerFileIndex: session.file.fileIndex, segment: safeIndex, startedAt: run.waitTraceInput.f2StartedAt,
             endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: ended.ending ?? "ended" });
         }
         run.releasePlace?.();
@@ -1592,11 +1596,13 @@ export class EncodeRuns {
     run.scopeAtLastReading = runningAtStart ? [...runningAtStart, run.address] : null;
     const f1Process = session.spec.carries === "audio-only" ? "F1.a" : "F1.v";
     const f1StartedAt = performance.now();
+    const physicalFileIndex = built.inputFileIndex ??
+      (session.spec.carries === "audio-only" ? session.spec.audio?.fileIndex : session.file.fileIndex) ?? session.file.fileIndex;
     run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt, outputId: session.id,
-      output: session.outputKey, viewerFileIndex: session.file.fileIndex };
+      output: session.outputKey, outputLifetime: new WeakRef(session), fileIndex: physicalFileIndex, viewerFileIndex: session.file.fileIndex };
     this.#host.observeWait?.(session.file.sourceKey, "process", { process: f1Process,
-      phase: "begin", runToken: inputToken, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
-      from: run.from, to: run.to });
+      phase: "begin", runToken: inputToken, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey, outputSession: session,
+      fileIndex: physicalFileIndex, viewerFileIndex: session.file.fileIndex, from: run.from, to: run.to });
     if (admittedInput.original) {
       run.originalInput = admittedInput;
       if (work) admittedInput.observeHttpWaits?.(source =>
@@ -1672,7 +1678,7 @@ export class EncodeRuns {
         ? shareAdmittedInput(admittedInput, 2) : [admittedInput];
       if (forMeasurement) void this.#host.measureAudioStartup(session, forMeasurement, startIndex);
       void writeAdmittedInput(heldBy(held, forRun, startIndex), run.process.stdin, {
-        onFirstInputBytes: bytes => this.noteFirstInputBytes(inputToken, session.file.fileIndex, bytes),
+        onFirstInputBytes: bytes => this.noteFirstInputBytes(inputToken, physicalFileIndex, bytes),
         next: async () => {
           const next = following.next(index => { run.to = index; });
           if (next) {

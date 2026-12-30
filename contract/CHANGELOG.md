@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.14.4
+
+### Patch Changes
+
+- Match sampled native receipts to their own byte counts and preserve current audio that is still appending at a picture observation.
+
 ## 0.14.3
 
 ### Patch Changes

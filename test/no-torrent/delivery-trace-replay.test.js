@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MAX_ACTUAL_TRACE_BYTES } from "../../contract/actual-trace.js";
+import { sameDeliveryScope } from "../../contract/delivery-trace.js";
 import * as contract from "../../contract/envelope.js";
 
 const ROWS = ["B1", "B2", "B3", "B4.alloc", "B5", "B6.v", "B6.a.p", "B6.a.i", "B7.v", "B7.a", "B8.v", "B8.a",
@@ -1370,7 +1371,7 @@ test("RC5 native header, byte count, admission and final are independent of sema
 
 function declaredAppend(t, transfer, {
   at = 12, physicalType = "video", logicalTracks, progressive = false, quota = false, muxedMembership = false, physicalBuffer = "physical-media-buffer", suffix = "",
-  observedCreation, observedRanges = [[2, 4]], chunkToken = "exact-media-chunk"
+  observedCreation, observedRanges = [[2, 4]], chunkToken = "exact-media-chunk", beforeAck
 } = {}) {
   const media = { ...transfer.info, chunk: chunkToken };
   const visual = { ...media, buffer: physicalBuffer, trackType: physicalType, attempt: quota ? 1 : 0 };
@@ -1399,7 +1400,10 @@ function declaredAppend(t, transfer, {
     { ...visual, attempt: 0, predecessor: point(queued) }) : undefined;
   if (failed) t.be(at + 3, appendRow, queued.op, "append-media", "discard",
     { ...visual, attempt: 0, predecessor: point(failed), outcome: "failed", reason: "quota-retry" });
-  const dispatch = t.be(at + 4, appendRow, queued.op, "append-media", "dispatch", { ...visual, predecessor: point(queued) });
+  const released = beforeAck ? t.be(at + 4, appendRow, queued.op, "append-media", "release",
+    { ...visual, predecessor: point(queued) }) : queued;
+  const dispatch = t.be(at + 4, appendRow, queued.op, "append-media", "dispatch", { ...visual, predecessor: point(released) });
+  beforeAck?.(dispatch, visual);
   const ack = t.be(at + 5, appendRow, queued.op, "append-media", "ack",
     { ...visual, ...(progressive ? {} : { predecessor: point(dispatch) }), outcome: "success" });
   const { player, selection, item, chunk, track, trackType, buffer, attempt } = visual;
@@ -2684,10 +2688,13 @@ test("a parser-produced init ACK on a prefilled native buffer never claims exist
   assert.equal(replay(incomplete, t.cut.cut).coverage, false, "prefill cannot substitute for the init item's own accepted map");
 });
 
-function nativeSoundtrackRebindTape({ viaAttachment = false, crossRevision = false, retired = false } = {}) {
+function nativeSoundtrackRebindTape({
+  viaAttachment = false, crossRevision = false, retired = false, withPicture = false, priorTransition = false,
+  transitionTiming = "before"
+} = {}) {
   const t = tape();
   const a = { ...currentMedia, selection: "soundtrack-group-a", track: "physical-audio-slot-zero", sn: 0 };
-  const b = { ...a, selection: "soundtrack-group-b" };
+  const b = { ...a, selection: "soundtrack-group-b", ...(withPicture ? { sn: 7, part: 1 } : {}) };
   t.be(2, "AudioChange", "select-first-group", "soundtrack", "end", {
     player: a.player, selection: a.selection, track: a.track, stream: "alt-audio", change: "apply-first-group", outcome: "success"
   });
@@ -2708,23 +2715,43 @@ function nativeSoundtrackRebindTape({ viaAttachment = false, crossRevision = fal
       originAt: t.input.originAt, kind: "retry", phase: "revise" });
     current = underScope(t, scope, t.input.originAt);
   }
-  current.be(12, "AudioChange", "select-second-group", "soundtrack", "end", {
+  const earlierInventory = priorTransition ? current.be(12, "AudioList", "intermediate-group-inventory", "inventory", "end", {
+    player: b.player, selection: "soundtrack-group-intermediate", audioState: "separate", trackCount: 1, outcome: "success"
+  }) : undefined;
+  const applySelection = at => current.be(at, "AudioChange", "select-second-group", "soundtrack", "end", {
     player: b.player, selection: b.selection, track: b.track, stream: "alt-audio", change: "apply-second-group", outcome: "success"
   });
-  current.be(12, "AudioList", "current-group-b-inventory", "inventory", "end", {
+  const earlyTransition = transitionTiming === "before" ? applySelection(12) : undefined;
+  const inventory = current.be(12, "AudioList", "current-group-b-inventory", "inventory", "end", {
     player: b.player, selection: b.selection, audioState: "separate", trackCount: 1, outcome: "success"
   });
+  if (withPicture) current.be(12, "B4.alloc", "selected-position", "position", "end", { value: 3, outcome: "success" });
   const newBody = envelope(current, 13, 15, "new-slot-zero-body", "new-group-item", {
-    media: b, request: "new-group-r", wire: "new-group-w", size: 31, remoteAt: 90010
+    media: b, request: "new-group-r", wire: "new-group-w", size: 31, remoteAt: 90010, ...(withPicture ? { attempt: 0 } : {})
   });
+  let pictureCut;
+  let picture;
+  if (withPicture) {
+    current.be(15, "Demand", "required-group-b", "demand-release", "release", { ...newBody.info, ...newBody.bw });
+    const media = { ...currentMedia, selection: "picture-selection", stream: "main", track: "picture-track", sn: 2 };
+    const body = envelope(current, 15, 15.5, "picture-native", "observed-picture", {
+      media, row: "B7.v", proxyRow: "P12.v", request: "picture-r", wire: "picture-w", remoteAt: 90020, attempt: 0
+    });
+    picture = declaredAppend(current, body, { at: 16, logicalTracks: [["video", media.track]], suffix: "-picture" });
+  }
   const predecessor = viaAttachment ? older.memberships[0] : older.created;
-  const append = declaredAppend(current, newBody, { at: 16, physicalType: "audio", logicalTracks: [["audio", b.track]],
+  const append = declaredAppend(current, newBody, { at: withPicture ? 22 : 16, physicalType: "audio", logicalTracks: [["audio", b.track]],
     physicalBuffer: older.visual.buffer, observedCreation: predecessor, suffix: "-group-b",
-    chunkToken: "group-b-chunk", observedRanges: [[2, 4]] });
-  const cut = current.locate(22, "actual-current-group-b-cut", "buffer-observed", append.ack,
+    chunkToken: "group-b-chunk", observedRanges: [[2, 4]],
+    beforeAck: picture ? dispatch => {
+      const { item, player, selection } = picture.visual;
+      pictureCut = current.locate(dispatch.at, "picture-with-sound-rebind-pending", "buffer-observed", picture.ack, { item, player, selection });
+    } : undefined });
+  const transition = transitionTiming === "after" ? applySelection(append.range.at) : earlyTransition;
+  const cut = current.locate(withPicture ? 28 : 22, "actual-current-group-b-cut", "buffer-observed", append.ack,
     { item: append.visual.item, player: b.player, selection: b.selection });
   t.close();
-  return { ...t, older, oldBody, oldCut, newBody, append, predecessor, cut, scope: current.scope };
+  return { ...t, older, oldBody, oldCut, newBody, append, predecessor, cut, scope: current.scope, earlierInventory, transition, inventory, picture, pictureCut };
 }
 
 for (const viaAttachment of [false, true]) {
@@ -2776,3 +2803,284 @@ for (const viaAttachment of [false, true]) {
       assert.ok(buffer.evidence.some(value => value.sequence === t.append.range.sequence), "only B's actual range proves B");
     });
 }
+
+test("same-scope native audio rebind needs the observed current selection before pending sound is known",
+  () => {
+    const t = nativeSoundtrackRebindTape({ withPicture: true, transitionTiming: "absent" });
+    const { records, inventory, predecessor, append, picture, pictureCut } = t;
+    const [attachment] = append.memberships;
+    assert.deepEqual(predecessor.scope, attachment.scope, "the existing native lifetime is in this very scope");
+    assert.deepEqual(attachment.predecessor, point(predecessor));
+    assert.equal(predecessor.buffer, attachment.buffer);
+    assert.notEqual(predecessor.selection, attachment.selection);
+    assert.deepEqual([inventory.row, inventory.kind, inventory.outcome, inventory.selection, attachment.selection],
+      ["AudioList", "inventory", "success", append.visual.selection, append.visual.selection]);
+    assert.ok(predecessor.sequence < inventory.sequence && inventory.sequence < attachment.sequence);
+    assert.equal(picture.visual.cc, append.visual.cc);
+    assert.notEqual(picture.visual.sn, append.visual.sn);
+    assert.notEqual(picture.visual.part, append.visual.part);
+    assert.ok(append.dispatch.sequence < pictureCut.sequence && pictureCut.sequence < append.ack.sequence);
+    const missingChange = replace(t, inventory, { selection: predecessor.selection });
+    for (const copy of [records, missingChange]) {
+      assertTape(copy);
+      assert.deepEqual(copy.map(ref), records.map(ref), "the selected inventory is stale, not a gap in owner sequence");
+    }
+    const pictureProof = result => item(result, picture.visual.item).buffers.find(buffer =>
+      buffer.required && buffer.trackType === "video");
+    const audioProof = result => result.items.find(value => value.item === append.visual.item)?.buffers.find(buffer =>
+      buffer.required && buffer.trackType === "audio" && buffer.selection === attachment.selection);
+    const audioGaps = result => result.gaps.filter(gap => gap.kind === "gap" &&
+      (gap.item === append.visual.item || gap.op === attachment.op || gap.row === "AudioList"));
+    const unproved = replay(missingChange, pictureCut.cut);
+    assert.deepEqual(pictureProof(unproved)?.ranges, picture.range.ranges);
+    assert.equal(unproved.coverage, false);
+    assert.ok(audioGaps(unproved).length > 0, "the unchanged current attachment alone cannot certify the rebind");
+    assertGap(unproved, "missing-predecessor", { op: attachment.op });
+
+    const pending = replay(records, pictureCut.cut);
+    assert.deepEqual(pictureProof(pending)?.ranges, picture.range.ranges);
+    assert.deepEqual(audioGaps(pending), []);
+    assert.equal(pending.coverage, true, "current attachment plus its selected inventory proves pending audio");
+    const active = audioProof(pending);
+    assert.deepEqual([active?.state, active?.snapshot, active?.ranges], ["active", null, null]);
+    assert.ok(active.evidence.some(value => value.sequence === attachment.sequence));
+    assert.ok(!active.evidence.some(value => value.sequence >= append.ack.sequence), "the later audio ACK is not in this cut");
+    const completed = audioProof(replay(records, t.cut.cut));
+    assert.deepEqual([completed?.state, completed?.ranges], ["completed", append.range.ranges]);
+    assert.ok(completed.evidence.some(value => value.sequence === append.range.sequence));
+  });
+
+function competingSoundtrackChanges() {
+  const t = nativeSoundtrackRebindTape({ withPicture: true, priorTransition: true, transitionTiming: "absent" });
+  const { earlierInventory, inventory, predecessor } = t;
+  const [attachment] = t.append.memberships;
+  const changes = t.records.filter(row => row.row === "AudioList" &&
+    predecessor.sequence < row.sequence && row.sequence < attachment.sequence);
+  assert.deepEqual(changes, [earlierInventory, inventory], "both transitions follow creation and precede the current attachment");
+  for (const change of changes) {
+    assert.equal(change.producer, "browser");
+    assert.equal(change.incarnation, attachment.incarnation);
+    assert.deepEqual(change.scope, attachment.scope);
+    assert.deepEqual([change.kind, change.phase, change.outcome, change.player, change.audioState],
+      ["inventory", "end", "success", attachment.player, "separate"]);
+  }
+  assert.deepEqual(predecessor.scope, attachment.scope);
+  assert.equal(predecessor.buffer, attachment.buffer);
+  assert.notEqual(predecessor.selection, attachment.selection);
+  assert.deepEqual(attachment.predecessor, point(predecessor));
+  assert.notEqual(earlierInventory.selection, attachment.selection);
+  assert.equal(inventory.selection, attachment.selection);
+  assertTape(t.records);
+  return { ...t, attachment };
+}
+
+test("the latest actual in-scope soundtrack transition proves the current native attachment",
+  () => {
+    const t = competingSoundtrackChanges();
+    const result = replay(t.records, t.pictureCut.cut, t.scope);
+    const membership = result.rows.B9.operations.find(value => value.op === t.attachment.op);
+    assert.deepEqual(membership?.predecessors, [ref(t.predecessor)],
+      "the latest observed selected inventory, not the earlier different selection, permits the exact native creation as predecessor");
+    assert.equal(result.coverage, true, "the current picture and its still-pending sound are covered");
+    const pending = item(result, t.append.visual.item).buffers.find(buffer =>
+      buffer.required && buffer.trackType === "audio" && buffer.selection === t.attachment.selection);
+    assert.deepEqual([pending?.state, pending?.ranges], ["active", null], "later sound completion is not borrowed");
+  });
+
+test("a matching soundtrack transition from another generation cannot prove the current native attachment",
+  () => {
+    const t = competingSoundtrackChanges();
+    const { records, inventory, attachment } = t;
+    const generation = attachment.scope.generation + 1;
+    const foreign = replace(t, inventory, { scope: { ...inventory.scope, generation } });
+    assertTape(foreign);
+    assert.deepEqual(foreign.filter((row, index) => row !== records[index]),
+      [{ ...inventory, scope: { ...inventory.scope, generation } }], "only the actual transition's generation changes");
+    assert.ok(!foreign.some(row => ["AudioList", "AudioChange"].includes(row.row) && row.incarnation === attachment.incarnation &&
+      row.selection === attachment.selection && sameDeliveryScope(row.scope, attachment.scope)),
+      "there is no genuine current transition for this selection");
+    const result = replay(foreign, t.pictureCut.cut, t.scope);
+    const membership = result.rows.B9.operations.find(value => value.op === attachment.op);
+    assert.deepEqual(membership?.predecessors, [], "a foreign generation supplies no current native membership proof");
+    assertGap(result, "missing-predecessor", { row: "B9", op: attachment.op, item: attachment.item });
+    const picture = item(result, t.picture.visual.item).buffers.find(buffer => buffer.required && buffer.trackType === "video");
+    assert.deepEqual(picture?.ranges, t.picture.range.ranges, "the real current picture is still independently proved");
+  });
+
+test("completed current sound on the same native buffer does not require an early explicit switch terminal",
+  () => {
+    for (const transitionTiming of ["absent", "after"]) {
+      const t = nativeSoundtrackRebindTape({ withPicture: true, transitionTiming });
+      const { scope, predecessor, inventory, transition, append } = t;
+      const [attachment] = append.memberships;
+      assertTape(t.records);
+      assert.deepEqual(inventory.scope, scope);
+      assert.deepEqual([inventory.producer, inventory.incarnation, inventory.player, inventory.selection, inventory.audioState],
+        ["browser", attachment.incarnation, attachment.player, attachment.selection, "separate"]);
+      assert.ok(inventory.sequence < attachment.sequence);
+      assert.notEqual(predecessor.selection, attachment.selection);
+      assert.deepEqual(attachment.predecessor, point(predecessor));
+      const explicitChanges = t.records.filter(row => row.row === "AudioChange" &&
+        row.incarnation === attachment.incarnation && row.selection === attachment.selection && sameDeliveryScope(row.scope, scope));
+      if (transitionTiming === "after") {
+        assert.deepEqual(explicitChanges, [transition]);
+        assert.ok(append.range.sequence < transition.sequence && transition.sequence < t.cut.sequence);
+      } else {
+        assert.deepEqual(explicitChanges, []);
+      }
+      const result = replay(t.records, t.cut.cut, scope);
+      const membership = result.rows.B9.operations.find(value => value.op === attachment.op);
+      assert.deepEqual(membership?.predecessors, [ref(predecessor)], transitionTiming);
+      assert.equal(result.coverage, true, transitionTiming);
+      const selected = item(result, append.visual.item);
+      assert.equal(selected.transfer.acceptedBytes, 31, transitionTiming);
+      assert.equal(selected.page.state, "completed", transitionTiming);
+      const sound = selected.buffers.find(buffer => buffer.required && buffer.trackType === "audio");
+      assert.deepEqual([sound?.state, sound?.selection, sound?.buffer, sound?.ranges],
+        ["completed", attachment.selection, predecessor.buffer, append.range.ranges], transitionTiming);
+      assert.ok(sound.evidence.some(value => value.owner === append.range.incarnation &&
+        value.sequence === append.range.sequence), "only the current item's own native ACK sample proves its range");
+    }
+  });
+
+function sparseNativeReceipt({ competing = false, firstMarks = false } = {}) {
+  const t = tape();
+  const native = { request: "sparse-request", wire: "sparse-wire", traffic: "media" };
+  const bw = { ...bPath, ...native, direction: "down" };
+  const pw = { ...pPath, ...native, direction: "down" };
+  const remoteOp = "sparse-proxy-send";
+  const localOp = "sparse-browser-receive";
+  const appCounter = (write, at, who, path, layer, bytes, counter, mark = "sample") =>
+    write(at, "delivery-counter", { scope: t.scope, op: who, ...path, layer, counter, bytes, mark });
+  const browserCount = (at, bytes) => appCounter(t.b, at, localOp, bw, "application-received", bytes, "browser-epoch");
+
+  t.p(8000, "stream", { phase: "begin" });
+  t.pe(8001, "Drain", remoteOp, "request-intake", "receive", { ...pw, direction: "up" });
+  if (competing) t.pe(8001, "Drain", remoteOp, "request-intake", "receive", { ...pw, direction: "up" });
+  if (firstMarks) {
+    appCounter(t.p, 8001, remoteOp, pw, "application-attempted", 0, "proxy-attempt", "first");
+    appCounter(t.p, 8001, remoteOp, pw, "application-admitted", 0, "proxy-admit", "first");
+  }
+  t.be(2, "Drain", localOp, "request-dispatch", "dispatch", { ...bw, direction: "up" });
+  browserCount(3, 1188);
+  t.be(3, "Drain", localOp, "response-receive", "receive", { ...bw, frameKind: "header", sizeBytes: 1188, status: 200 });
+
+  const frames = [65574, 131148, 262296].map((bytes, index) => {
+    const proxyAt = 8002 + index;
+    const attempted = appCounter(t.p, proxyAt, remoteOp, pw, "application-attempted", bytes, "proxy-attempt");
+    const dispatch = t.pe(proxyAt, "Drain", remoteOp, "native-send", "dispatch", { ...pw, frameKind: "body", sizeBytes: 65574 });
+    const admitted = appCounter(t.p, proxyAt, remoteOp, pw, "application-admitted", bytes, "proxy-admit");
+    const successful = t.pe(proxyAt, "Drain", remoteOp, "native-send", "observe", { ...pw, frameKind: "body", sizeBytes: 65574 });
+    const browserAt = 4 + index;
+    const sample = browserCount(browserAt, 1188 + bytes);
+    const receipt = t.be(browserAt, "Drain", localOp, "response-receive", "receive",
+      { ...bw, frameKind: "body", sizeBytes: 65574 });
+    const position = t.be(browserAt, "B4.alloc", `sparse-anchor-${index}`, "position", "end", { value: 6, outcome: "success" });
+    const cut = t.locate(browserAt, `sparse-cut-${index}`, "allocation-ready", position);
+    return { sample, receipt, cut, attempted, dispatch, admitted, successful };
+  });
+  // Same lane and packet size on a different late attempt is not this request.
+  const other = { ...pw, request: "new-request", wire: "new-wire" };
+  t.pe(8010, "Drain", "late-attempt", "request-intake", "receive", { ...other, direction: "up" });
+  appCounter(t.p, 8010, "late-attempt", other, "application-attempted", 65574, "retry-attempt");
+  t.pe(8010, "Drain", "late-attempt", "native-send", "dispatch", { ...other, frameKind: "body", sizeBytes: 65574 });
+  appCounter(t.p, 8010, "late-attempt", other, "application-admitted", 65574, "retry-admit");
+  t.pe(8010, "Drain", "late-attempt", "native-send", "observe", { ...other, frameKind: "body", sizeBytes: 65574 });
+  t.close();
+  return { ...t, frames, native };
+}
+
+test("pre-edge counters match the exact repeated native receipt without borrowing the neighbor",
+  { timeout: 5000 }, () => {
+    const t = sparseNativeReceipt();
+    assertTape(t.records);
+    const [{ sample, receipt, dispatch, admitted, successful }, second, third] = t.frames;
+    const through = result => result.physical.prefixes.find(prefix => prefix.owner === t.pOwner)?.through;
+    const missed = (result, receipt, reason) => result.gaps.some(gap => gap.kind === "gap" && gap.reason === reason &&
+      gap.row === "Drain" && gap.request === t.native.request &&
+      gap.evidence.some(value => value.owner === t.bOwner && value.sequence === receipt.sequence));
+
+    const movedReceipt = swapBrowserObservation(receipt, sample);
+    for (const [records, label, wrong = receipt] of [
+      [t.records.map(row => row === sample ? swapBrowserObservation(sample, receipt) :
+        row === receipt ? movedReceipt : row), "count moved across first receipt", movedReceipt],
+      [t.records.map(row => row === sample ? withNeutralObservation(row) : row), "missing first count"],
+      [replace(t, second.sample, { bytes: sample.bytes - 1 }), "counter regression", second.receipt],
+      [replace(t, sample, { counter: "other-counter-epoch" }), "wrong counter epoch"],
+      [replace(t, sample, { lane: "foreign-lane" }), "wrong counter lane"],
+      [replace(t, sample, { request: "other-request" }), "wrong counter request"],
+      [replace(t, sample, { scope: { ...t.scope, generation: 1 } }), "wrong counter scope"],
+      [replace(t, admitted, { reason: "unobserved" }), "missing actual admission count"],
+      [replace(t, successful, { kind: "native-ambiguous", frameKind: undefined, reason: "unobserved" }), "missing successful native handoff"]
+    ]) {
+      assertTape(records);
+      const broken = replay(records, third.cut.cut);
+      assert.ok(missed(broken, wrong, "missing-peer"), label);
+      const witness = broken.physical.lanePairs.find(pair => pair.directions.includes("down"));
+      assert.ok(!witness?.evidence.some(value => value.owner === t.bOwner && value.sequence === wrong.sequence), label);
+    }
+
+    for (const frame of t.frames) {
+      const result = replay(t.records, frame.cut.cut);
+      assert.equal(through(result), frame.dispatch.sequence,
+        `sparse pre-edge receipt ${frame.receipt.sequence} authenticates only its exact remote dispatch`);
+      assert.ok(result.physical.lanePairs.some(pair => pair.directions.includes("down") &&
+        pair.evidence.some(value => value.owner === t.pOwner && value.sequence === frame.dispatch.sequence) &&
+        pair.evidence.some(value => value.owner === t.bOwner && value.sequence === frame.receipt.sequence)));
+      assert.ok(!missed(result, frame.receipt, "missing-peer"));
+      assert.ok(!result.physical.counters.some(counter => counter.status === "completed" && counter.layer === "body-accepted"),
+        "no ordinary body receipt certifies terminal completion");
+    }
+
+    const ambiguous = sparseNativeReceipt({ competing: true });
+    assertTape(ambiguous.records);
+    const result = replay(ambiguous.records, ambiguous.frames[0].cut.cut);
+    assert.ok(missed(result, ambiguous.frames[0].receipt, "ambiguous-peer"), "competing actual intakes cannot authenticate one prefix");
+    assert.ok(through(result) == null || through(result) < dispatch.sequence);
+  });
+
+test("an ordinary receipt cannot borrow a conflicting proof-only admitted counter beyond its dispatch",
+  { timeout: 5000 }, () => {
+    const t = sparseNativeReceipt({ firstMarks: true });
+    const [{ receipt, cut, dispatch, admitted, successful }, later] = t.frames;
+    assert.ok(dispatch.sequence < admitted.sequence && admitted.sequence < successful.sequence &&
+      successful.sequence < later.dispatch.sequence);
+    const prefix = result => result.physical.prefixes.find(value => value.owner === t.pOwner);
+    const peer = result => result.physical.lanePairs.some(pair => pair.directions.includes("down") &&
+      pair.evidence.some(value => value.owner === t.bOwner && value.sequence === receipt.sequence) &&
+      pair.evidence.some(value => value.owner === t.pOwner && value.sequence === dispatch.sequence));
+    const bounded = (result, maximum, label) => {
+      assert.ok(prefix(result) === undefined || prefix(result).through <= maximum, label);
+      assert.ok(!result.rows.Drain.operations.some(op => op.evidence.some(value =>
+        value.owner === t.pOwner && value.sequence > maximum)), label);
+      assert.ok(!result.physical.counters.some(value => value.status === "completed" && value.layer === "body-accepted"), label);
+    };
+    const first = replay(t.records, cut.cut);
+    assertTape(t.records);
+    const exact = { ...admitted };
+    const conflict = { ...admitted, bytes: admitted.bytes + 1 };
+    assertTape([exact, conflict]);
+    for (const duplicate of [[exact, ...t.records], [...t.records, exact]]) {
+      assert.deepEqual(replay(duplicate, cut.cut), first, "an identical record has no second effect");
+    }
+    for (const [rows, label] of [
+      [replace(t, admitted, { reason: "unobserved" }), "missing observed admission quantity"],
+      [[...t.records, conflict], "original first"],
+      [[conflict, ...t.records], "conflicting count first"],
+      [replace(t, admitted, { lane: "foreign-proxy-lane" }), "foreign admission lane"],
+      [replace(t, admitted, { request: "foreign-request" }), "foreign admission request"],
+      [replace(t, admitted, { counter: "foreign-epoch" }), "foreign admission epoch"]
+    ]) {
+      assertTape(rows);
+      const unproved = replay(rows, cut.cut);
+      assert.ok(!peer(unproved), label);
+      assert.ok(unproved.gaps.some(gap => gap.kind === "gap" &&
+        (gap.reason === "conflicting-duplicate" && gap.evidence.some(value => value.owner === t.pOwner && value.sequence === admitted.sequence) ||
+         gap.reason === "missing-peer" && gap.row === "Drain" &&
+         gap.evidence.some(value => value.owner === t.bOwner && value.sequence === receipt.sequence))), label);
+      bounded(unproved, dispatch.sequence - 1, label);
+    }
+    assert.equal(prefix(first)?.through, dispatch.sequence, "the successful return certifies the dispatch, not its own later sequence");
+    assert.ok(peer(first), "the non-conflicting admission certifies the exact receipt");
+    bounded(first, dispatch.sequence, "neither the proof-only counter nor any later send reaches the early cut");
+  });

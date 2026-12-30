@@ -455,9 +455,10 @@
                       "!../../utils/**",
                       "!../../../utils/**",
                       "!../identity/proxy-key.js",
-                      "!../../contract/envelope.js"
+                      "!../../contract/envelope.js",
+                      "!../../contract/bounds.js"
                     ],
-                    "message": "THE TRANSPORT COMPONENT delivers bytes to a peer and takes requests from it. It imports nothing of another component, except `contract/envelope.js`, the form of the messages it carries, and `proofText` from `services/identity/proxy-key.js`, the shared owner of the identity proof text, which lies outside the seven components: what it reports about the machine, and which files of evidence to keep, are handed in by `bin/cli.js`."
+                    "message": "THE TRANSPORT COMPONENT delivers bytes to a peer and takes requests from it. It imports nothing of another component, except `contract/envelope.js`, the form of the messages it carries, `contract/bounds.js`, the bounds of its stores, and `proofText` from `services/identity/proxy-key.js`, the shared owner of the identity proof text, which lies outside the seven components: what it reports about the machine, and which files of evidence to keep, are handed in by `bin/cli.js`."
                   }
                 ]
               }

@@ -102,15 +102,6 @@ its status was sent, the proxy SHALL send an `http.cancel` with that request's i
 - **WHEN** an `http.cancel` names a request whose last frame was sent
 - **THEN** nothing is aborted or answered, and the sender's record is told the id
 
-### Requirement: A state too long for a message is shortened, not lost
-
-A `proxy-state` text above 262 144 bytes, which would close the tunnel at the server, SHALL leave out entries from
-the end of `holds` until it fits, with one line `[tunnel] state left out films=<n> bytes=<bytes before>`.
-
-#### Scenario: Too many films
-- **WHEN** the state's `holds` makes the text longer than 262 144 bytes
-- **THEN** a text of at most that length is sent, with the first entries of `holds`, and the line is written
-
 ### Requirement: A body that is not taken is answered by a status
 
 A request whose body is not taken SHALL be answered in the same form:

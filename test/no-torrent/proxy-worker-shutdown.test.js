@@ -9,6 +9,8 @@ import { handleHealthGet } from "../../routes/health/get.js";
 import { handleHealthzGet } from "../../routes/healthz/get.js";
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
 import { fakePool } from "./helpers/fake-torrent-worker.js";
+import { recordingLogger } from "./helpers/logger.js";
+import { proxyStores, serve, serverProcess } from "./helpers/server-process.js";
 
 const REASON = "torrent-worker-ended";
 const VERSION = "test-version";
@@ -256,17 +258,29 @@ async function localTunnel(t) {
     }
   });
   await once(registry, "listening");
+  // Each connection reaches a server process of its own, with stores of its own.
+  const processOf = new WeakMap();
+  registry.on("connection", (socket) => {
+    const process = serverProcess(t);
+    processOf.set(socket, process);
+    const served = serve(process, socket);
+    socket.on("message", (data) => { served.receive(JSON.parse(data.toString())); });
+  });
   let connectionCount = 0;
   let nextOpen = Promise.withResolvers();
+  const { stores } = await proxyStores({ onLeaving: (connections) => client.moveFrom(connections) });
   const client = createTunnelClient({
     serverUrl: `http://127.0.0.1:${registry.address().port}`,
     proxyId: "test-proxy",
     token: "test-only",
-    onConnect: () => {
+    onStoreEvent: (connection, event) => { stores.receive(connection, event); },
+    onStoreClosed: (connection) => { stores.disconnected(connection); },
+    logger: recordingLogger((line) => {
+      if (line !== "Tunnel connected.") return;
       connectionCount += 1;
       nextOpen.resolve();
       nextOpen = Promise.withResolvers();
-    }
+    })
   });
   t.after(async () => {
     const completion = client.disconnect();
@@ -275,6 +289,11 @@ async function localTunnel(t) {
     await completion;
     await new Promise((resolve) => registry.close(resolve));
   });
+
+  /** The server process of this socket says that it is leaving. */
+  function leave(socket) {
+    assert.equal(processOf.get(socket).leaving(true), true, "the server cannot say that it is leaving");
+  }
 
   async function connectPeer(trigger) {
     const opened = nextOpen.promise;
@@ -290,11 +309,11 @@ async function localTunnel(t) {
     client,
     connectionCount: () => connectionCount,
     replace(socket) {
-      return connectPeer(() => socket.send(JSON.stringify({ type: "server-moving" })));
+      return connectPeer(() => leave(socket));
     },
     holdReplacement(socket) {
       holdNextHandshake = true;
-      socket.send(JSON.stringify({ type: "server-moving" }));
+      leave(socket);
       return blockedHandshake.promise;
     }
   };

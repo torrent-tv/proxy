@@ -33,7 +33,9 @@
         "link.probe": { "$ref": "#/components/messages/link.probe" },
         "link.echo": { "$ref": "#/components/messages/link.echo" },
         "identity.challenge": { "$ref": "#/components/messages/identity.challenge" },
-        "identity.proof": { "$ref": "#/components/messages/identity.proof" }
+        "identity.proof": { "$ref": "#/components/messages/identity.proof" },
+        "server.sync": { "$ref": "#/components/messages/server.sync" },
+        "proxy.sync": { "$ref": "#/components/messages/proxy.sync" }
       }
     }
   },
@@ -298,6 +300,44 @@
               "required": ["subject"],
               "properties": {
                 "type": { "const": "courses.webauth.material.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "server.sync": {
+        "name": "courses.webauth.server.sync",
+        "summary": "What a server process tells one proxy. Server writes, proxy reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.server.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
+              }
+            }
+          ]
+        }
+      },
+      "proxy.sync": {
+        "name": "courses.webauth.proxy.sync",
+        "summary": "What a proxy tells one server process. Proxy writes, server reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.proxy.sync" },
                 "causationid": false,
                 "data": { "$ref": "#/components/schemas/sync" }
               }
@@ -902,6 +942,67 @@
         "additionalProperties": false,
         "required": ["withdrawn"],
         "properties": { "withdrawn": { "const": true } }
+      },
+      "server.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "leaving": { "type": "boolean", "description": "The server process is being replaced." }
+        }
+      },
+      "proxy.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "$ref": "#/components/schemas/state" },
+          "endpoint": { "$ref": "#/components/schemas/endpoint" }
+        }
+      },
+      "state": {
+        "type": "object",
+        "description": "What a proxy says of itself. Its JSON text has at most the bytes that bounds.js states.",
+        "additionalProperties": false,
+        "required": ["metrics", "holds"],
+        "properties": {
+          "metrics": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cpuLoad": { "type": "number" },
+              "memFree": { "type": "number" },
+              "encodeSpeedX": { "type": ["number", "null"] },
+              "encodeOccupiedCostSec": { "type": "number" },
+              "takesBodyBytes": { "type": "number" },
+              "takesValues": { "type": "number" }
+            }
+          },
+          "holds": {
+            "type": "array",
+            "description": "The films this proxy holds.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["infoHash", "progress", "bytes"],
+              "properties": {
+                "infoHash": { "$ref": "#/components/schemas/name" },
+                "progress": { "type": ["number", "null"] },
+                "bytes": { "$ref": "#/components/schemas/count" },
+                "wholeFiles": { "type": "array", "items": { "$ref": "#/components/schemas/index" } }
+              }
+            }
+          }
+        }
+      },
+      "endpoint": {
+        "type": "object",
+        "description": "The address the proxy's router mapped to it.",
+        "additionalProperties": false,
+        "required": ["externalIp", "externalPort", "protocol"],
+        "properties": {
+          "externalIp": { "type": ["string", "null"], "maxLength": 45, "description": "The longest text of an IPv6 address (RFC 3493, INET6_ADDRSTRLEN less its end mark)." },
+          "externalPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "protocol": { "enum": ["TCP", "UDP"] }
+        }
       }
     }
   }

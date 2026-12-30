@@ -1,8 +1,9 @@
 /**
- * @file A server being replaced asks its proxies to move, and the move leaves
- * no moment in which the tunnel is missing or a reply goes to the wrong server.
+ * @file A server being replaced says in its store that it is leaving, and the
+ * move leaves no moment in which the tunnel is missing or a reply goes to the
+ * wrong server.
  *
- * During a server release the old instance sends `server-moving`. The proxy
+ * During a server release the old instance writes `leaving`. The proxy
  * opens a second connection, which reaches the new instance, and keeps the
  * first until the old instance closes it. A browser that was signalling
  * through the old instance is known only there, so every reply to a request
@@ -15,6 +16,7 @@ import { WebSocketServer } from "ws";
 
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
+import { proxyStores, serve, serverProcess } from "./helpers/server-process.js";
 import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until } from "./helpers/wait.js";
 
@@ -23,9 +25,10 @@ import { until } from "./helpers/wait.js";
  * on each and the headers it was opened with. `refuse` turns away upgrades
  * while it returns true, which is what a server instance that is leaving does.
  *
- * @param {{ refuse?: () => boolean }} [options]
+ * @param {{ refuse?: () => boolean, processes?: object[] }} [options] - `processes`: the server process of each
+ *   connection in turn, which attaches its stores to it.
  */
-async function startRegistry({ refuse = () => false } = {}) {
+async function startRegistry({ refuse = () => false, processes = [] } = {}) {
   /** @type {{ socket: import("ws").WebSocket, headers: import("node:http").IncomingHttpHeaders, received: any[] }[]} */
   const accepted = [];
   const server = new WebSocketServer({
@@ -41,8 +44,14 @@ async function startRegistry({ refuse = () => false } = {}) {
   await new Promise((resolve) => { server.on("listening", resolve); });
   server.on("connection", (socket, req) => {
     const entry = { socket, headers: req.headers, received: [] };
+    const process = processes[accepted.length];
+    const served = process ? serve(process, socket) : null;
     accepted.push(entry);
-    socket.on("message", (data) => { entry.received.push(JSON.parse(data.toString())); });
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      entry.received.push(message);
+      served?.receive(message);
+    });
   });
   const { port } = server.address();
   return {
@@ -57,8 +66,22 @@ async function startRegistry({ refuse = () => false } = {}) {
   };
 }
 
+/** Two server processes and the proxy's stores of them, wired to a client as the entry point wires them. */
+async function movingScene(t) {
+  const processes = [serverProcess(t), serverProcess(t)];
+  assert.equal(processes[0].leaving(false), true, "the server cannot say whether it is leaving");
+  const holder = {};
+  const { stores } = await proxyStores({ onLeaving: (connections) => holder.client.moveFrom(connections) });
+  const options = {
+    onStoreEvent: (connection, event) => { stores.receive(connection, event); },
+    onStoreClosed: (connection) => { stores.disconnected(connection); }
+  };
+  return { processes, stores, holder, options };
+}
+
 test("a move opens a second connection and answers each request where it arrived", async (t) => {
-  const registry = await startRegistry();
+  const { processes, holder, options } = await movingScene(t);
+  const registry = await startRegistry({ processes });
   /** @type {string[]} */
   const lines = [];
   /** @type {ReturnType<typeof createTunnelClient>} */
@@ -69,11 +92,13 @@ test("a move opens a second connection and answers each request where it arrived
     token: "t",
     baseUrl: "http://192.168.1.5:9090",
     ...tunnelLogOptions(lines),
+    ...options,
     onCanServeRequest: () => ({ copy: [1080], transcode: [] }),
     // The proxy's WebRTC manager answers an offer through `sendSignal`.
     onSignal: (sessionId) => { client.sendSignal(sessionId, { type: "answer", sdp: "x" }); },
     connectionLifetimeMs: 60_000
   });
+  holder.client = client;
   t.after(async () => {
     client.disconnect();
     await registry.close();
@@ -89,7 +114,7 @@ test("a move opens a second connection and answers each request where it arrived
   // is replaced.
   old.socket.send(JSON.stringify({ type: "signal", sessionId: "s-old", signal: { type: "offer", sdp: "o" } }));
   await until(() => old.received.some((m) => m.type === "signal"), "the answer on the old connection");
-  old.socket.send(JSON.stringify({ type: "server-moving" }));
+  processes[0].leaving(true);
   await until(() => registry.accepted.length === 2 && registry.accepted[1].socket.readyState === 1, "the second connection");
   const fresh = registry.accepted[1];
 
@@ -105,7 +130,7 @@ test("a move opens a second connection and answers each request where it arrived
   assert.equal(old.received.some((m) => m.requestId === "h-new"), false);
 
   // So is a probe of the old server.
-  const probe = eventOf("link.probe", "/servers/0b0f3a52-6d43-4d7c-9a53-0a4c2f4be574", { sentAt: 1234 });
+  const probe = eventOf("link.probe", processes[0].source, { sentAt: 1234 });
   old.socket.send(JSON.stringify(probe));
   const isEcho = (message) => typeOf(message) === "link.echo" && message.causationid === probe.id;
   await until(() => [old, fresh].some(({ received }) => received.some(isEcho)), "the echo");
@@ -144,15 +169,18 @@ test("the first connection carries no display name and keeps the other identifyi
   assert.equal(headers["x-proxy-follows-moves"], "1");
 });
 
-test("the connection opened after server-moving carries no display name either", async (t) => {
-  const registry = await startRegistry();
+test("the connection opened after leaving carries no display name either", async (t) => {
+  const { processes, holder, options } = await movingScene(t);
+  const registry = await startRegistry({ processes });
   const client = createTunnelClient({
     serverUrl: registry.url,
     proxyId: "p1",
     token: "t",
     baseUrl: "http://192.168.1.5:9090",
-    connectionLifetimeMs: 60_000
+    connectionLifetimeMs: 60_000,
+    ...options
   });
+  holder.client = client;
   t.after(async () => {
     client.disconnect();
     await registry.close();
@@ -160,7 +188,7 @@ test("the connection opened after server-moving carries no display name either",
 
   client.connect();
   await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the first connection");
-  registry.accepted[0].socket.send(JSON.stringify({ type: "server-moving" }));
+  processes[0].leaving(true);
   await until(() => registry.accepted.length === 2, "the renewal connection");
 
   assert.equal("x-proxy-name" in registry.accepted[1].headers, false);
@@ -169,7 +197,8 @@ test("the connection opened after server-moving carries no display name either",
 
 test("a move whose new connection is refused keeps the old one carrying the tunnel", async (t) => {
   let refusing = false;
-  const registry = await startRegistry({ refuse: () => refusing });
+  const { processes, stores, holder, options } = await movingScene(t);
+  const registry = await startRegistry({ refuse: () => refusing, processes });
   /** @type {string[]} */
   const lines = [];
   const client = createTunnelClient({
@@ -177,8 +206,10 @@ test("a move whose new connection is refused keeps the old one carrying the tunn
     proxyId: "p2",
     token: "t",
     ...tunnelLogOptions(lines),
+    ...options,
     connectionLifetimeMs: 60_000
   });
+  holder.client = client;
   t.after(async () => {
     client.disconnect();
     await registry.close();
@@ -186,15 +217,14 @@ test("a move whose new connection is refused keeps the old one carrying the tunn
 
   client.connect();
   await until(() => registry.accepted.length === 1 && registry.accepted[0].socket.readyState === 1, "the first connection");
-  const [old] = registry.accepted;
 
   refusing = true;
-  old.socket.send(JSON.stringify({ type: "server-moving" }));
+  processes[0].leaving(true);
   await until(() => lines.some((line) => line.includes("while the previous one is still open")), "the refused move");
 
   // The old connection still answers, and it is what the proxy speaks on.
-  client.sendEndpoint({ externalIp: null, externalPort: 9090, protocol: "TCP" });
-  await until(() => old.received.some((m) => m.type === "proxy-endpoint"), "the endpoint on the old connection");
+  stores.setEndpoint({ externalIp: null, externalPort: 9090, protocol: "TCP" });
+  await until(() => processes[0].fact("endpoint")?.externalPort === 9090, "the endpoint over the old connection");
   assert.equal(lines.filter((line) => line.includes("Tunnel disconnected")).length, 0, lines.join("\n"));
 });
 

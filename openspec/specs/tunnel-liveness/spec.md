@@ -197,8 +197,8 @@ keepalive interval as deadline like any first ping.
 Replacing or terminating a tunnel connection SHALL NOT close, reset or re-offer any
 WebRTC peer connection or data channel, and SHALL NOT change any viewer's state.
 The tunnel client SHALL hold no reference to a peer connection, a session or a
-viewer. The connect actions (`onConnect`: the proxy's state and its mapped endpoint)
-SHALL run for the replacement as for any new connection.
+viewer. The replacement SHALL carry the stores of its server process as any other connection does
+(`server-stores`); nothing is sent again for it that the server has.
 
 #### Scenario: A viewer is watching while the tunnel is replaced
 - **WHEN** the tunnel is replaced while a data channel is open and a request is in flight on it

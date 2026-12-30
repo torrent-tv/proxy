@@ -81,7 +81,9 @@ const TOO_FAR_AHEAD = "tinybase:18";
 export const GOOD = {
   "viewer.sync": (store) => store.setValue("file", { sourceKey: "torrent:abc", fileIndex: 0 }),
   "viewing.sync": (store) => store.setValue("viewing", randomUUID()),
-  "material.sync": (store) => store.setCell("cues", "1", "cue", cue())
+  "material.sync": (store) => store.setCell("cues", "1", "cue", cue()),
+  "server.sync": (store) => store.setValue("leaving", false),
+  "proxy.sync": (store) => store.setValue("endpoint", { externalIp: null, externalPort: 9090, protocol: "TCP" })
 };
 
 const advice = (over = {}) => ({ sessionId: "session-1", requestedHeight: 720, requestedUrgent: true, ...over });
@@ -199,5 +201,14 @@ export const BAD_FACTS = [
   { what: "a malformed change, its stamps no stamps", type: "material.sync", reason: "library", fact: MALFORMED,
     spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()), tamper: withoutStamps, carried: crossed(/no stamp/) },
   { what: "a change stamped 91 days ahead", type: "material.sync", reason: "library", fact: TOO_FAR_AHEAD,
-    spoil: ({ store, clock }) => { clock.offset = 91 * DAY_MS; store.setCell("cues", "2", "cue", cue()); }, carried: crossed(/"2":\[/) }
+    spoil: ({ store, clock }) => { clock.offset = 91 * DAY_MS; store.setCell("cues", "2", "cue", cue()); }, carried: crossed(/"2":\[/) },
+  ...[
+    { what: "a leaving that is a text", type: "server.sync", fact: "leaving", value: "yes" },
+    { what: "a state with another metric", type: "proxy.sync", fact: "state", value: { metrics: { uptime: 1 }, holds: [] } },
+    { what: "a state whose film has no infoHash", type: "proxy.sync", fact: "state", value: { metrics: {}, holds: [{ progress: 1, bytes: 1 }] } },
+    { what: "a state without holds", type: "proxy.sync", fact: "state", value: { metrics: {} } },
+    { what: "an endpoint with the port 0", type: "proxy.sync", fact: "endpoint", value: { externalIp: null, externalPort: 0, protocol: "TCP" } },
+    { what: "an endpoint with the protocol tcp", type: "proxy.sync", fact: "endpoint", value: { externalIp: null, externalPort: 1, protocol: "tcp" } }
+  ].map(({ what, type, fact, value }) => ({ what, type, reason: "schema", fact,
+    spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) }))
 ];

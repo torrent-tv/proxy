@@ -7,16 +7,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ProxyStateReporter } from "../../services/transport/proxy-state.js";
 
-test("a change is described and sent; an unchanged description is not sent again", async () => {
+test("every description is handed on, an unchanged one too: the store is what compares", async () => {
   const sent = [];
   let load = 0.5;
   const reporter = new ProxyStateReporter({ describe: async () => ({ metrics: { cpuLoad: load }, holds: [] }), send: (state) => sent.push(state) });
   await reporter.changed();
   await reporter.changed();
-  assert.equal(sent.length, 1);
   load = 0.7;
   await reporter.changed();
-  assert.deepEqual(sent.map((state) => state.metrics.cpuLoad), [0.5, 0.7]);
+  assert.deepEqual(sent.map((state) => state.metrics.cpuLoad), [0.5, 0.5, 0.7]);
 });
 
 test("changes during a description are joined into one more after it", async () => {
@@ -36,7 +35,7 @@ test("changes during a description are joined into one more after it", async () 
   assert.deepEqual(sent, [{ n: 1 }, { n: 2 }]);
 });
 
-test("a new connection hears the state even when it has not changed, and a failed description sends nothing", async () => {
+test("a failed description sends nothing", async () => {
   const sent = [];
   let fail = false;
   const reporter = new ProxyStateReporter({
@@ -44,9 +43,7 @@ test("a new connection hears the state even when it has not changed, and a faile
     send: (state) => sent.push(state)
   });
   await reporter.changed();
-  await reporter.resend();
-  assert.equal(sent.length, 2);
   fail = true;
   await reporter.changed();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
 });

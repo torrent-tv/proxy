@@ -249,8 +249,15 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
   there is none.
 - `[contract] dropped more=<n> from=<session|server>`: at the end of a connection that had more than 20
   (`MAX_DROP_LINES`), how many got no line.
-- `[tunnel] state left out films=<n> bytes=<bytes before>`: the `proxy-state` was longer than the 262 144 bytes the
-  server takes, and its last films were left out.
+- `[tunnel] state left out films=<n> bytes=<bytes before>`: the fact `state` was longer than its 65 536 bytes
+  (`MAX_STATE_BYTES`, `contract/bounds.js`), and its last films were left out of it. A film left out is still held.
+- `[sync] first store=<id> type=server.sync ms=<n> messages=<n> bytes=<n> rows=<n>`: the proxy has caught up with a
+  server's store, which is the end of the wait for the server's facts after a connection. The server writes the same
+  line with `type=proxy.sync` for the proxy's.
+- `[sync] refused type=server.sync source=<source> fact=<fact> reason=<reason>`: the server's store held a fact the
+  contract does not take; every connection to that server is closed with 1008 and opened again.
+- `Tunnel disconnected (code=1013 reason=<text>)`, and the other lines about a closed connection with that code: the
+  server is full. The text is the server's, escaped, at most 64 characters, `-` when there is none.
 
 - `[sync] framed type=material.sync bytes=<n> frames=<n> ms=<n> queued=<n>`: an event longer than one data-channel
   message has been sent in frames. `bytes` is the length of its text, `ms` the time from the first frame to the last,

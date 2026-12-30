@@ -16,6 +16,7 @@ import { WebSocketServer } from "ws";
 import { createTunnelClient } from "../../services/transport/tunnel-client.js";
 import { fakeTiming } from "./helpers/tunnel-bench.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
+import { proxyStores, serve, serverProcess } from "./helpers/server-process.js";
 import { tunnelLogOptions } from "./helpers/tunnel-log-options.js";
 import { until as untilWithin } from "./helpers/wait.js";
 
@@ -91,6 +92,24 @@ async function roundTrip(connection) {
   await until(() => ofType(connection, "link.echo").length > before, "the proxy's echo of a probe");
 }
 
+/** The proxy's stores of its servers as the entry point wires them, as options of the client; `holder.client` is the client. */
+async function storeOptions(holder) {
+  const { stores } = await proxyStores({ onLeaving: (connections) => holder.client.moveFrom(connections) });
+  return {
+    stores,
+    options: {
+      onStoreEvent: (connection, event) => { stores.receive(connection, event); },
+      onStoreClosed: (connection) => { stores.disconnected(connection); }
+    }
+  };
+}
+
+/** A server process attaches its stores to this connection. */
+function attach(process, connection) {
+  const served = serve(process, connection.socket);
+  connection.socket.on("message", (data) => { served.receive(JSON.parse(data.toString())); });
+}
+
 function startClient(t, server, options = {}) {
   const lines = [];
   const client = createTunnelClient({
@@ -150,62 +169,31 @@ test("the proof is bound to the nonce and the server's host: neither another non
   assert.equal(proofVerifies(proof, "nonce-one", "other.example:443"), false);
 });
 
-test("the client runs its connect actions again after the proof, so what the server dropped before it is repeated", async (t) => {
-  const identity = makeIdentity();
-  const server = await startServer((connection) => {
-    challenge(connection, { nonce: "n" });
-  });
-  let connects = 0;
-  const holder = {};
-  const started = startClient(t, server, {
-    identity,
-    onConnect: () => {
-      connects += 1;
-      // What bin/cli.js does on connect: report the endpoint over the tunnel.
-      holder.client?.sendEndpoint({ externalIp: null, externalPort: 1, protocol: "tcp" });
-    }
-  });
-  holder.client = started.client;
-
-  await until(() => ofType(server.connections[0] ?? { received: [] }, "proxy-endpoint").length === 2, "the endpoint sent twice");
-
-  assert.equal(connects, 2);
-  assert.deepEqual(
-    server.connections[0].received.map(kindOf).filter((type) => type !== "link.ping"),
-    ["proxy-endpoint", "identity.proof", "proxy-endpoint"],
-    "the second report follows the proof"
-  );
-});
-
 test("against a server that sends no challenge the client connects once, sends no proof and does not wait", async (t) => {
   const identity = makeIdentity();
   const server = await startServer();
-  let connects = 0;
-  startClient(t, server, { identity, onConnect: () => { connects += 1; } });
+  const { lines } = startClient(t, server, { identity });
 
-  await until(() => connects === 1, "the connect action");
   await until(() => server.connections.length === 1, "the connection");
   await roundTrip(server.connections[0]);
 
-  assert.equal(connects, 1);
+  assert.equal(lines.filter((line) => line === "Tunnel connected.").length, 1);
   assert.deepEqual(proofsOf(server.connections[0]), []);
   assert.equal(server.connections[0].headers["x-proxy-id"], identity.id);
 });
 
-test("a challenge without a string nonce is dropped and logged: no proof, no second connect action", async (t) => {
+test("a challenge without a string nonce is dropped and logged: no proof", async (t) => {
   const identity = makeIdentity();
   const server = await startServer((connection) => {
     challenge(connection, { nonce: 42 });
     challenge(connection, {});
   });
-  let connects = 0;
-  const { lines } = startClient(t, server, { identity, onConnect: () => { connects += 1; } });
+  const { lines } = startClient(t, server, { identity });
 
   await until(() => server.connections.length === 1, "the connection");
   await roundTrip(server.connections[0]);
 
   assert.deepEqual(proofsOf(server.connections[0]), []);
-  assert.equal(connects, 1);
   assert.deepEqual(lines.filter((line) => line.startsWith("[contract]")), Array(2).fill(
     "[contract] dropped type=identity.challenge reason=schema path=/data/nonce from=server"
   ));
@@ -213,10 +201,14 @@ test("a challenge without a string nonce is dropped and logged: no proof, no sec
 
 test("a proof goes back on the connection its challenge arrived on, even when a newer connection exists", async (t) => {
   const identity = makeIdentity();
+  const old = serverProcess(t, { source: SERVER });
+  assert.equal(old.leaving(true), true, "the server cannot say that it is leaving");
+  const holder = {};
+  const { options } = await storeOptions(holder);
   const server = await startServer((connection) => {
     if (connection.index === 0) {
-      // The old server: it asks the proxy to move and sends no challenge yet.
-      connection.socket.send(JSON.stringify({ type: "server-moving" }));
+      // The old server: it says it is leaving and sends no challenge yet.
+      attach(old, connection);
     } else {
       // The newer connection is now the one the client calls its own; the
       // older one is challenged after it, and must be answered itself.
@@ -224,7 +216,7 @@ test("a proof goes back on the connection its challenge arrived on, even when a 
       challenge(connection, { nonce: "successor-nonce" });
     }
   });
-  startClient(t, server, { identity });
+  holder.client = startClient(t, server, { identity, ...options }).client;
 
   await until(() => server.connections[0]?.received.some((message) => kindOf(message) === "identity.proof")
     && server.connections[1]?.received.some((message) => kindOf(message) === "identity.proof"), "a proof on each connection");
@@ -238,18 +230,19 @@ test("a proof goes back on the connection its challenge arrived on, even when a 
 
 test("the private key appears in no tunnel message, header or log line of a connect with a challenge", async (t) => {
   const identity = makeIdentity();
+  const process = serverProcess(t, { source: SERVER });
+  const holder = {};
+  const { stores, options } = await storeOptions(holder);
+  stores.setEndpoint({ externalIp: null, externalPort: 1, protocol: "TCP" });
   const server = await startServer((connection) => {
     challenge(connection, { nonce: "n" });
+    // A server with a key check attaches its store when it has the proof.
+    connection.socket.once("message", () => { attach(process, connection); });
   });
-  const holder = {};
-  const started = startClient(t, server, {
-    identity,
-    baseUrl: "http://203.0.113.5:8080",
-    onConnect: () => { holder.client?.sendEndpoint({ externalIp: null, externalPort: 1, protocol: "tcp" }); }
-  });
+  const started = startClient(t, server, { identity, baseUrl: "http://203.0.113.5:8080", ...options });
   holder.client = started.client;
 
-  await until(() => ofType(server.connections[0] ?? { received: [] }, "proxy-endpoint").length === 2, "the whole connect");
+  await until(() => process.fact("endpoint") !== undefined, "the endpoint in the server's replica");
   await roundTrip(server.connections[0]);
 
   const pem = identity.privateKey.export({ type: "pkcs8", format: "pem" });

@@ -59,6 +59,8 @@ export const EVENTS = {
 
 /** The stores of this stage: their events carry the library's message, `[text or null, integer, any]`. */
 export const SYNC_TYPES = ["viewer.sync", "viewing.sync", "material.sync"];
+/** The stores of the tunnel: what the server writes and what the proxy writes. */
+export const SERVER_SYNC_TYPES = ["server.sync", "proxy.sync"];
 
 /** An event as an object; `over` replaces attributes, and one that is `undefined` is left out. */
 export function eventOf(type, source, data = {}, over = {}) {

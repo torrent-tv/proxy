@@ -122,30 +122,34 @@ After every change check that:
    the merges are built by the viewer component. Stored copies (in
    `PriorityOrchestrator`, `SegmentDemand`, the torrent thread) are caches that are
    replaced whole on every publication.
-2. The relation "viewer watches output" has one owner: the viewer holds the
+2. What the proxy says of itself to the servers, the facts `state` and `endpoint`, has one owner,
+   `services/transport/ServerStores.js`: it keeps the last value it was told and writes it into its store for each
+   server process (`proxy.sync`). What a server process says, `leaving`, is read from that process's store and kept
+   nowhere else.
+3. The relation "viewer watches output" has one owner: the viewer holds the
    addresses (`OutputSpec` keys) of the outputs it watches, not the objects
    (`Viewer.outputs`). An output keeps no list of viewers; "is anybody on this
    output" is asked of the viewer registry (`Viewers.forOutput`). An output does not belong to a viewer: equal parameters are
    one output, and its production is reused.
-3. A viewer is one object per person (`services/viewer/Viewers.js`), keyed by the
+4. A viewer is one object per person (`services/viewer/Viewers.js`), keyed by the
    consumer id the browser sends, minted once per film opened in the page. The
    quality mode (automatic or manual) belongs to the viewer and enters encode as
    a plain value; a page that does not state it is treated as manual.
-4. `EncodedOutput` holds only what is born and dies with the output (`OutputSpec`,
+5. `EncodedOutput` holds only what is born and dies with the output (`OutputSpec`,
    cut grid, format, tracks). Which runs are going is a fact of `EncodeRun` and the
    encode orchestrator; which segments are made is a fact of `SegmentStore`;
    `CoverageMap` is their projection. A segment waiting request is answered by
    the store's publication event, never by polling a file on a timer.
-5. There is no film entity and no session entity. A film's parts are born at
+6. There is no film entity and no session entity. A film's parts are born at
    different times (the picture when playback starts, a soundtrack when the
    viewer switches to it, subtitles when they are turned on), die at different
    times and are addressed separately by the browser; everything film-shaped is
    keyed by the picture's file. What stops a soundtrack is having no listeners,
    not the picture ending.
-6. An output's identity agrees within one proxy, not between proxies: a copied
+7. An output's identity agrees within one proxy, not between proxies: a copied
    picture's bytes depend only on the source, a re-encoded one's on the encoder,
    its preset and the rate cap.
-7. Film metadata (poster, title, description) is an answer from a third party
+8. Film metadata (poster, title, description) is an answer from a third party
    about the file's identity. It lives on the server
    ([meta `research/metadata-enrichment-2026-09-30.md`](https://github.com/torrent-tv/meta/blob/main/research/metadata-enrichment-2026-09-30.md)), has its own route, cache
    and failure, and never travels inside the playback plan: the plan must be

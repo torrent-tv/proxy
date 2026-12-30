@@ -187,12 +187,17 @@ parsed.
 
 ### Requirement: The proxy states the largest torrent it takes now
 
-`metrics` of `proxy-state` SHALL hold `takesBodyBytes`, the longest request body, and `takesValues`, the
-most values of a torrent's text, that the proxy would take at the moment the state is described, each asked for alone:
-the values without the need of the text's own length and of names. Both
-SHALL be read from the measured points, the free memory, the heap and the promises that decide whether a body or the
-values of a torrent are taken, and neither SHALL be below what a body of 262144 bytes, which is always taken, has room for. Stating them SHALL promise nothing and write no
-`[body]` line.
+`metrics` of the fact `state` (`server-stores`) SHALL hold `takesBodyBytes`, the longest request body, and `takesValues`, the
+most values of a torrent's text, that the proxy would take at the moment the state is described, each asked for alone. Both SHALL be read from what decides whether a body or the values of a torrent are
+taken: the measured points, the free memory, the heap and the promises. Stating them SHALL promise nothing and write no `[body]` line.
+
+#### Scenario: What the values are counted without
+- **WHEN** `takesValues` is stated
+- **THEN** it leaves out the need of the text's own length and of names
+
+#### Scenario: The smallest numbers
+- **WHEN** no memory is free
+- **THEN** neither number is below what a body of 262144 bytes, which is always taken, has room for
 
 #### Scenario: The stated numbers are the edge of the decision
 - **WHEN** the proxy states its numbers and then, with the same free memory and promises, is asked to take a body of

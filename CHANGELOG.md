@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.5
+
+### Patch Changes
+
+- Web addresses named by a link or a torrent file are contacted only when they are public, and their answers are read no further than needed.
+
 ## 2.120.4
 
 ### Patch Changes

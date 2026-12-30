@@ -380,6 +380,15 @@ below).
   a warning: a longer list was cut and the peer's connection stays. One line for a connection.
 - `torrent-pool: [<infohash8>] dropped a metadata message from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`,
   a warning: the message changes nothing and the peer's connection stays. One line for a connection.
+- `torrent-pool: [<infohash8>] not contacted: <origin>: <reason>`, a warning: a web address of the link or of the torrent
+  file is not public. `<origin>` is scheme, host and port of the named address. `<reason>` is `<address> is not public`,
+  after a redirect `it leads to <origin>, and <address> is not public`. For a text that does not begin with `http://` or
+  `https://`, or is no address, the line is `not contacted: not an http or https address`. `<origin>` and `<reason>` hold at most 126
+  characters each, before escapes; a longer one ends with `...`. One line for a named address of a torrent.
+- `torrent-pool: [<infohash8>] no description from <origin>: <reason>`, a warning: what a web address (`xs`) gave is not
+  used, and the torrent goes on waiting. `<reason>` is `status <code>`, the check the answer failed,
+  `needs <n> MiB of memory, <n> MiB free` (or `of heap`), or the code of the network error. One line for a named address
+  of a torrent. A web seed whose server only fails is not logged.
 - `torrent-pool: [<infohash8>] peer <address> repeated its extended handshake while its description is asked for: the <N> piece(s) are not asked for again; more repeats on this connection are not logged`,
   information: a repeat is allowed, and the pieces already asked for are still awaited. One line for a connection.
 - `memory: ... descriptions: held by N wire(s), C with a copy of their own`: peers

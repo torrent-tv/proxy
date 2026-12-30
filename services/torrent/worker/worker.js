@@ -44,6 +44,7 @@ import { collectOwnedConnections, describeDescriptions, describeDials, describeH
 import { acceptedUtpConnections, torrentOfFile } from "./WebTorrentTailRepeatAdapter.js";
 import { describeQueueDials, describeQueueReAdds, reportDialQueue } from "../dial-queue.js";
 import { destroyedTorrents } from "../destroyed-torrents.js";
+import { availableMemoryBytes, freeHeapBytes } from "../../storage/machine-memory.js";
 import { startMemoryReport, WORKER_MEMORY_SAMPLE_MS } from "../../storage/memory-report.js";
 import { profileThisThread } from "../../storage/cpu-profile.js";
 import { closeRepeatCounts, forwardLogsTo, logger } from "../../../utils/logger.js";
@@ -100,7 +101,9 @@ const dialledUtpConnections = trackDialledUtp();
 const pool = new TorrentPool({
   memoryBytes: workerData?.memoryBytes,
   dhtBootstrap,
-  pieceStore: SharedPieceStore
+  pieceStore: SharedPieceStore,
+  freeBytes: availableMemoryBytes,
+  heapBytes: freeHeapBytes
 });
 
 /** Torrents by sourceKey — the main thread names them, this thread owns them. */

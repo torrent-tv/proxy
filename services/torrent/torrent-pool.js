@@ -17,6 +17,7 @@ import { rmSync } from "node:fs";
 import WebTorrent from "webtorrent";
 import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress } from "./dials.js";
 import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
+import { logged } from "../../utils/logged-value.js";
 import { escapeLogLine, logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
 import { bytesOfPiece, piecesOf, piecesOfHalfOpen, pieceSpanInFile, pieceStart, pieceEnd } from "./demand/pieces.js";
@@ -32,10 +33,12 @@ import { noteTorrentDestroyed } from "./destroyed-torrents.js";
 import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
-  WebTorrentTailRepeatAdapter, boundMessages, boundPexAddresses, boundPieceNumbers, holdDescriptionPieces, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer, wireClass,
+  WebTorrentTailRepeatAdapter, boundMessages, boundWebAddresses, boundPexAddresses, boundPieceNumbers, holdDescriptionPieces, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer, wireClass,
   askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeDownloadVerification, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentOfFile, torrentPeers, wireRequestCount,
   wrapDrain, verifyHeldPieces, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
+import { DescriptionRoom } from "./worker/description-room.js";
+import { createPublicFetch } from "./worker/public-fetch.js";
 import { pendingPieceWrites, tracePieceStorePut } from "./worker/trace-piece-store-put.js";
 import { isReadableLocation, linkDownloadDemands } from "./worker/download-work.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer, openingSwarm } from "./worker/trace-swarm-lifecycle.js";
@@ -256,6 +259,21 @@ export function describeSkippedPiece({ wire, infoHash, message, number, pieces }
 export function describeCutPeerList({ wire, infoHash, limit, added, dropped }) {
   return `torrent-pool: [${infoHash.slice(0, 8)}] took at most ${limit} added and ${limit} dropped addresses of a ut_pex ` +
     `message of ${peerName(wire)}, which states ${added} and ${dropped}; more of them on this connection are not logged`;
+}
+
+/**
+ * The line of a web address of a link or a torrent file that is not contacted or gave no description
+ * (`boundWebAddresses`).
+ *
+ * @param {{ kind: "refused" | "dropped", stated: string, origin: string | null, reason: string }} report
+ * @returns {string}
+ */
+export function describeLeftAddress({ kind, stated, origin, reason }) {
+  // Bounded JSON text without its quotes, so a line feed is `\n`; `escapeLogLine` takes what JSON leaves.
+  const field = (text) => escapeLogLine(logged(text).slice(1, -1));
+  const torrent = `torrent-pool: [${stated.slice(0, 8)}]`;
+  if (kind === "dropped") return `${torrent} no description from ${field(origin)}: ${field(reason)}`;
+  return `${torrent} not contacted: ${origin ? `${field(origin)}: ` : ""}${field(reason)}`;
 }
 
 /**
@@ -1335,6 +1353,12 @@ export class TorrentPool {
   /** Memory budget per torrent for resident pieces; undefined = store default. */
   #memoryBytes;
 
+  /** For the web addresses of every torrent: connections only to public addresses. */
+  #publicFetch = createPublicFetch();
+
+  /** For the descriptions that arrive from web servers, of all torrents together. */
+  #descriptionRoom;
+
   /** Current client-wide upload limit in bytes/sec (adaptive). -1 = not yet set. */
   #uploadLimit = -1;
 
@@ -1497,11 +1521,12 @@ export class TorrentPool {
    *   torrent: the storage component's implementation, handed in where the
    *   thread is assembled.
    */
-  constructor({ memoryBytes, dhtBootstrap, pieceStore } = {}) {
+  constructor({ memoryBytes, dhtBootstrap, pieceStore, freeBytes, heapBytes } = {}) {
     if (typeof pieceStore !== "function") {
       throw new TypeError("TorrentPool needs the piece store to build torrents with");
     }
     this.#pieceStore = pieceStore;
+    this.#descriptionRoom = new DescriptionRoom({ freeBytes, heapBytes });
     this.#memoryBytes = Number.isFinite(memoryBytes) && memoryBytes > 0 ? memoryBytes : undefined;
 
     // Sweep orphaned torrent data left by a previous hard kill (no graceful
@@ -2419,6 +2444,12 @@ export class TorrentPool {
     added.on("error", onEnded);
     added.on("close", onEnded);
     wrapOnMetadata(added);
+    // Before the library has read the source, so before either request to a web server.
+    boundWebAddresses(added, {
+      fetch: this.#publicFetch,
+      room: this.#descriptionRoom,
+      onLeft: (report) => logger.warn(describeLeftAddress(report))
+    });
     // Before the diagnostics, so their traces of startup verification stay around it.
     verifyHeldPieces(added, (counts) => checkByTorrent.set(added, counts));
     // Before any peer is added: the peers come with discovery, after these lines.

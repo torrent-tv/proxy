@@ -244,7 +244,13 @@ export class EncodeOrchestrator {
    *   import("../encode/EncodeRun.js").EncodeRun | { refused: string } | null} params.makeRun - Build a run
    *   for a stretch, or answer `{ refused }` with why none could be made. What
    *   to read, what to map and how to cut belong to whoever knows the source.
-   * @param {number} params.segmentSeconds
+   * @param {(address: string) => (index: number) => number} [params.pieceStartsOf] -
+   *   Where the pieces of an output begin, in seconds of the film, as its
+   *   timeline publishes them; for the number of pieces, where the last ends.
+   *   Every length of film this class and the plan compare is read from it.
+   * @param {number} [params.segmentSeconds] - Pieces of one length for a caller
+   *   that has no timeline: `pieceStartsOf` is then their even grid. The proxy
+   *   does not state it.
    * @param {import("../encode/contention.js").ContentionPenalties | null}
    *   [params.contentionPenalties] - How much slower one encoder runs beside
    *   others, MEASURED on this host at startup and keyed by how many others
@@ -274,7 +280,8 @@ export class EncodeOrchestrator {
     observeSlot,
     maxRunsFor,
     makeRun,
-    segmentSeconds,
+    segmentSeconds = 0,
+    pieceStartsOf = () => (index) => index * segmentSeconds,
     contentionPenalties = null,
     refetchSecPerFilmSecond = () => 0,
     startingSpeedFor = () => 0,
@@ -322,7 +329,7 @@ export class EncodeOrchestrator {
     // fact (torrent-tv/meta#478). The plan prices a start with it. The default is
     // `+Infinity`, which prices a start as reaching the film's end, as before.
     this.roadFrom = typeof roadFrom === "function" ? roadFrom : () => Number.POSITIVE_INFINITY;
-    this.segmentSeconds = segmentSeconds;
+    this.pieceStartsOf = pieceStartsOf;
     this.logger = logger;
     this.now = typeof now === "function" ? now : Date.now;
     // Asked for, not commanded: this class decides, and something else owns the
@@ -847,7 +854,7 @@ export class EncodeOrchestrator {
         }
         const urgency = `#${run.head} of ${address} is wanted less urgently than #${leading.index} of ${leading.address}`;
         const verdict = this.#pauseRule.judge({
-          leader: leading.run, band: leading, run, address, need, remainingFilm: this.#remainingFilm(run), free, others, running, now
+          leader: leading.run, band: leading, run, address, need, remainingFilm: this.#remainingFilm(address, run), free, others, running, now
         });
         if (verdict === null) {
           if (run.isSuspended !== true) run.pause(`${urgency}, which is being made`);
@@ -944,25 +951,28 @@ export class EncodeOrchestrator {
    * @returns {number}
    */
   #needOf({ address, run }) {
-    const seconds = this.segmentSeconds;
-    if (!(seconds > 0)) return Number.POSITIVE_INFINITY;
-    const dueIn = deadlineReaderFor(this.#demand.mapOn(address), seconds);
+    const startOf = this.pieceStartsOf(address);
+    const from = startOf(run.head);
+    const dueIn = deadlineReaderFor(this.#demand.mapOn(address), startOf);
     let need = 0;
     for (let index = run.head; index <= run.to; index += 1) {
       const due = dueIn(index);
       if (!Number.isFinite(due)) break;
       if (due <= 0) return Number.POSITIVE_INFINITY;
-      need = Math.max(need, ((index - run.head + 1) * seconds) / due);
+      need = Math.max(need, (startOf(index + 1) - from) / due);
     }
     return need;
   }
 
   /**
+   * @param {string} address
    * @param {object} run
    * @returns {number} Film seconds it has left to make; infinite with no end.
    */
-  #remainingFilm(run) {
-    return Number.isFinite(run.to) ? Math.max(0, run.to - run.head + 1) * this.segmentSeconds : Number.POSITIVE_INFINITY;
+  #remainingFilm(address, run) {
+    if (!Number.isFinite(run.to)) return Number.POSITIVE_INFINITY;
+    const startOf = this.pieceStartsOf(address);
+    return Math.max(0, startOf(run.to + 1) - startOf(run.head));
   }
 
   /**
@@ -1065,8 +1075,8 @@ export class EncodeOrchestrator {
     const maxRuns = this.#withinMachine(address, live, this.#affordableOn(address, live));
     if (maxRuns > 0) this.observeSlot?.(address, null, { gate: true });
     // THE TERMS EVERY ARRIVAL IS COMPUTED FROM, named here so the line below can
-    // print them. A decision of this plan is `delay + (index - at) / rate +
-    // madeBetween * refetch` against a deadline, so without the rate and the two
+    // print them. A decision of this plan is `delay + film / rate + madeFilm *
+    // refetch` against a deadline (`docs/encode-architecture.md`), so without the rate and the two
     // prices no recorded decision can be reproduced — which is what happened
     // with the one-piece intervals of 2026-09-08: the rate was substituted six
     // times from the speeds the session reported elsewhere and none of them gave
@@ -1093,7 +1103,7 @@ export class EncodeOrchestrator {
       // invent a token to refer to one by.
       runs: live,
       maxRuns,
-      segmentSeconds: this.segmentSeconds,
+      startOf: this.pieceStartsOf(address),
       // What a start and a kill cost, measured from this host's own runs rather
       // than written into the code from one machine's reading. Zero until
       // something has been measured, which is the same convention as the

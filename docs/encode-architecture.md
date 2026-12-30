@@ -740,18 +740,20 @@ seek.
 
 Derived, not halved. A stretch of unmade film runs from `from` to `to`; whoever
 is already on it stands at `from` and owes `w` before the piece under it exists;
-a fresh one placed at `x` owes `d` — its start and then a whole piece — and both
-then work at the rate two encoders leave each other, which is measured here.
+a fresh one placed at `x` owes its start, `f`, and then its whole stretch — and
+both then work at the rate two encoders leave each other, `r` seconds of film per
+second, which is measured here. `S(i)` is the second at which piece `i` begins.
 
 ```
-the one already there closes [from, x-1]:   w + (x - 1 - from) / r      rises with x
-the fresh one closes         [x, to]:       d + (to - x)     / r        falls with x
+the one already there closes [from, x-1]:   w + (S(x) - S(from+1)) / r   rises with x
+the fresh one closes         [x, to]:       f + (S(to+1) - S(x))   / r   falls with x
 
-x* = (from + to + 1) / 2  +  (d - w) * r / 2
+S(x*) = (S(from+1) + S(to+1)) / 2  +  (f - w) * r / 2
 ```
 
-The midpoint, shifted forward by half the difference of what the two owe, in
-pieces. Halving is the special case `d = w`, which holds when both are fresh.
+The second encoder begins at the piece that starts nearest to `S(x*)`. Where both
+are fresh that is the middle of the film between `from` and `to`, which is the
+middle piece only where the pieces are of one length.
 
 **The shift is under one segment in every measured configuration** — 0.24 of a
 piece at the addon host's 1080p contention — so halving was very nearly right,
@@ -761,14 +763,35 @@ What the derivation adds is the question halving never asked: **is a second
 encoder worth having at all?**
 
 ```
-one:  w + (to - from - 1) / rate
-two:  w + (x* - 1 - from) / r
+one:  w + (S(to+1) - S(from+1)) / rate
+two:  w + (S(x*) - S(from+1)) / r
 ```
 
 Nothing is proposed where the second does not win. At 1920x1080 the measured
 penalty for a second encoder on the addon host is 1.98 — it takes very nearly
 all of the first's speed — and the objective keeps one; where a second is free it
 places three.
+
+## The times are those of the output's own pieces
+
+`planEncoders` is told `startOf(index)`: the second of the film at which a piece
+begins and, for the number of pieces, the second at which the last one ends. The
+proxy reads it from the output's `Timeline.publishedStartOf` (an address whose
+last output has gone has none, and is planned at 4 s a piece until its start is
+refused with `no session serves it`), so a piece is due
+after the film before it, an encoder reaches it after the film between them, and
+film fetched again costs its own seconds. The orchestrator reads the same times
+for the speed an encoder's deadlines ask for and the film an encoder has left.
+One plan reads them once into a table, and every arrangement it weighs reads the
+table.
+
+**A piece nobody makes is later than every deadline.** It counts as made at one
+moment for all arrangements of a plan, later than any of their encoders could
+reach the last wanted piece and later than the latest deadline stated. Counted at
+4 s a piece, that moment came first: field 2026-12-30, 691 pieces of about 10.4 s
+of a copied picture, the first missing one #425 due in about 4 200 s and "never"
+at about 2 800 s. The piece was in time without an encoder, none was placed, and
+a film opened again waited for ever (torrent-tv/meta#574).
 
 ## What a start is priced to reach
 
@@ -823,7 +846,7 @@ where nothing changes says nothing.
 The terms are there because an interval says WHAT was decided and only these say
 WHY. A decision of this plan is
 
-    delay + (index - at) / rate + madeBetween * refetch    against a deadline
+    delay + film(at + 1 .. index) / rate + madeFilm(at .. index) * refetch    against a deadline
 
 so a recorded decision without the rate can be re-read and not recomputed. That
 is not hypothetical: the one-piece intervals of 2026-09-08 were diagnosed by

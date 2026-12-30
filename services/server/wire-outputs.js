@@ -1146,7 +1146,14 @@ export function wireOutputs({
     maxRunsFor: (address) => parts.encodeRuns.maxRunsForOutput(address),
     makeRun: ({ address, from, to, because }) => parts.encodeRuns.makeRunOrRefusal(address, from, to, because),
     roadFrom: (address, at) => parts.encodeRuns.roadFromAt(address, at),
-    segmentSeconds: parts.segmentDurationSec,
+    // Where each piece begins is the output's own timeline's, read from any of
+    // the outputs at the address: they are cut alike. An address whose last
+    // output has gone has no timeline: it is planned at the length a cut is
+    // asked for, and the start is refused by name (`makeRunOrRefusal`).
+    pieceStartsOf: (address) => {
+      const timeline = parts.outputs.outputsOn(address)[0]?.timeline;
+      return (index) => timeline ? timeline.publishedStartOf(index) : index * parts.segmentDurationSec;
+    },
     contentionPenalties: parts.processor.penalties,
     // The processor left free and what other work takes, for the pause rule
     // (torrent-tv/meta#180, phase 4).

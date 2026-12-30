@@ -775,7 +775,8 @@ export class EncodeInputs {
   /**
    * Take `bytes` of the allowance for this request now, or answer null. The
    * release it answers carries the reservation's `hold`, its name in the memory
-   * ledger.
+   * ledger, and `keep(bytes)`, which holds that much of it on in place of giving
+   * the whole back and answers what gives the rest back.
    */
   #hold(request, bytes) {
     if (this.#requests.get(request.key) !== request) return null;
@@ -790,15 +791,34 @@ export class EncodeInputs {
     this.#holds += 1;
     const hold = `hold:${this.#holds}`;
     this.#wholes.set(hold, bytes);
+    // The traced claim on the memory held now: the whole input's, then that of what is kept of it.
+    let held = claim;
+    const letGo = () => {
+      this.#wholes.delete(hold);
+      held?.release();
+      queueMicrotask(() => this.memoryChanged());
+    };
     let released = false;
-    return Object.assign(() => {
-      if (!released) {
-        released = true;
-        this.#wholes.delete(hold);
-        claim?.release();
-        queueMicrotask(() => this.memoryChanged());
-      }
-    }, { hold });
+    const release = () => {
+      if (released) return;
+      released = true;
+      letGo();
+    };
+    const keep = kept => {
+      if (released) return null;
+      released = true;
+      this.#wholes.set(hold, kept);
+      held?.release();
+      held = request.work?.memory(kept, undefined, undefined, true);
+      queueMicrotask(() => this.memoryChanged());
+      let given = false;
+      return () => {
+        if (given) return;
+        given = true;
+        letGo();
+      };
+    };
+    return Object.assign(release, { hold, keep });
   }
 
   /**

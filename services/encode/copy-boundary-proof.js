@@ -2,55 +2,14 @@
  * A copied piece's exceptional presentation positions belong to its admitted
  * decode slice, not to whichever samples the muxer happened to close.
  */
-import { packetDuration, packetPayload, packetStamp } from "./MatroskaInput.js";
-import { ffmpegSeconds } from "./run-command.js";
-
-import { actualExtremaMatch, cappedFrame, digest, MICROS, micros, recordChecksum, rescale } from "./segment-formats/copy-boundary-record.js";
-
-/** Take evidence before the input writer releases its source bytes. Ordinary
- * slices need no digest; the exceptional slice's ordered evidence is bounded
- * by that piece's admitted records and is discarded on closure or run exit. */
-export function expectedCopyBoundary(admitted, { from, to, origin, index, address, run, hasNextCut }) {
-  const video = admitted.tracks?.find(input => input.track.type === "video");
-  if (!video?.packets?.length) return null;
-  const fromMicros = micros(from), toMicros = micros(to);
-  const excursionOf = packet => ({
-    before: index > 0 && micros(packet.pts) < fromMicros,
-    after: hasNextCut && micros(packet.pts + packet.duration) > toMicros
-  });
-  let exceptional = false;
-  for (const packet of video.packets) {
-    const { before, after } = excursionOf(packet);
-    exceptional = before || after;
-    if (exceptional) break;
-  }
-  if (!exceptional) return null;
-  const expected = { address, index, run, fromMicros, toMicros,
-    originMicros: micros(Number(ffmpegSeconds(origin))), count: video.packets.length };
-  try {
-    expected.samples = Array.from(video.packets, packet => ({
-      ...excursionOf(packet),
-      stamp: packetStamp(video, packet, origin),
-      duration: packetDuration(packet),
-      durationFloor: Math.floor(packet.duration * Number(MICROS)),
-      durationCeil: Math.ceil(packet.duration * Number(MICROS)),
-      sync: packet.keyframe === true,
-      hash: digest(packetPayload(video, packet, admitted.readPacketSlices(video, packet)))
-    }));
-  } catch {
-    // A slice known to require the exception does not become an ordinary slice
-    // because its framing could not establish identity.
-    expected.samples = null;
-  }
-  return expected;
-}
+import { actualExtremaMatch, cappedFrame, digest, MICROS, recordChecksum, rescale } from "./segment-formats/copy-boundary-record.js";
 
 /** Compare with the actual declared clock, including only the edit-position
  * uncertainty read from that track. FFmpeg rescales the microsecond packet
  * timestamp and the separately rounded output offset to the output clock. */
 export function proveCopyBoundary(format, bytes, ranges, expected, admittedSamples = null) {
   const failure = reason => ({ reason, count: expected.count });
-  if (!expected.samples) return failure("copy-boundary-source-identity-unavailable");
+  if (!expected.whole) return failure("copy-boundary-source-identity-unavailable");
   let actual;
   try {
     actual = admittedSamples ?? format.readCopySamples(bytes, { expectedCount: expected.count });
@@ -72,9 +31,9 @@ export function proveCopyBoundary(format, bytes, ranges, expected, admittedSampl
   const from = rescale(expected.fromMicros, scale), to = rescale(expected.toMicros, scale);
   let before = 0n, after = 0n, continuityFrame = 0n;
   const extents = [];
-  for (const [i, source] of expected.samples.entries()) {
-    const sample = actual.samples[i];
-    if (digest([sample.bytes]) !== source.hash) return failure("copy-boundary-sample-identity");
+  if (!expected.holds(actual.samples)) return failure("copy-boundary-sample-identity");
+  for (let i = 0; i < expected.count; i++) {
+    const source = expected.at(i), sample = actual.samples[i];
     if (sample.sync !== source.sync) return failure("copy-boundary-sample-sync");
     const start = origin + rescale(source.stamp, scale);
     if (sample.start < start - error || sample.start > start + error) return failure("copy-boundary-sample-position");

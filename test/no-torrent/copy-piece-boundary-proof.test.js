@@ -24,7 +24,8 @@ import { Timeline } from "../../services/encode/output/Timeline.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 import { KeyframeTable } from "../../services/media/container/KeyframeTable.js";
 import { SegmentStore } from "../../services/storage/segment-store/SegmentStore.js";
-import { expectedCopyBoundary, proveCopyBoundary } from "../../services/encode/copy-boundary-proof.js";
+import { proveCopyBoundary } from "../../services/encode/copy-boundary-proof.js";
+import { packetPayload } from "../../services/encode/MatroskaInput.js";
 import { cutShiftOf, judgePiece, judgeNeighbors, lacksOnlyItsLeadingPictures } from "../../services/encode/piece-completeness.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
@@ -34,8 +35,9 @@ import { box, u32 } from "./helpers/mp4-file.js";
 import { asView } from "./helpers/packet-views.js";
 import { movieFile } from "./helpers/mp4-movie.js";
 import { settle, until } from "./helpers/wait.js";
-import { fakeEncodeInputs } from "./helpers/admitted-input.js";
+import { fakeEncodeInputs, uncountedReserve } from "./helpers/admitted-input.js";
 import { countedPackets } from "./helpers/packet-tables.js";
+import { upTo } from "./helpers/mp4-samples.js";
 
 const FFMPEG = process.env.FFMPEG_BIN || ffmpegStatic;
 const FFPROBE = process.env.FFPROBE_BIN || ffprobe.path;
@@ -149,7 +151,7 @@ async function movie(t, { leading = false, ordered = false } = {}) {
   }
   const container = await ContainerFactory.create({ fileSize: bytes.length, readRange: async (a, b) => bytes.subarray(a, b + 1) });
   const inputs = new SegmentInputs({ tracks: await container.readTracks(), index: await container.readPacketIndex() });
-  async function admit(from, to, alter = null) {
+  async function admit(from, to, alter = null, reserve = uncountedReserve) {
     const input = inputs.forInterval({ from: GRID[from], to: GRID[to], mode: "copy" });
     assert.equal(input.kind, "result", input.reason);
     if (!ordered && from === 1) {
@@ -161,12 +163,36 @@ async function movie(t, { leading = false, ordered = false } = {}) {
       alter(packets);
       input.tracks[0] = { ...input.tracks[0], packets: asView(packets) };
     }
-    const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source-1", fileIndex: 0, input }], reserve: () => () => {},
+    const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source-1", fileIndex: 0, input }], reserve,
       readRanges: async (_source, ranges) => ranges.map(([a, b]) => Buffer.from(bytes.subarray(a, b + 1))) });
     assert.equal(admitted.kind, "result", admitted.reason);
     return admitted;
   }
   return { directory, source, admit, leading, ordered };
+}
+
+// A module that does not load leaves every other check of this file to run.
+const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js").catch(() => ({}));
+
+/** The evidence of an admitted input's picture: attached to it, then given each packet as the writer gives it. */
+function evidenceOf(admitted, options) {
+  const tracks = admitted.tracks.map(input => {
+    if (input.track.type !== "video" || input.shown) return input;
+    const packets = [...input.packets];
+    return { ...input, shown: { from: Math.min(...packets.map(p => p.pts)), to: Math.max(...packets.map(p => p.pts + p.duration)) } };
+  });
+  const evidence = copiedPictureEvidence({ ...admitted, tracks, attachEvidence() {} }, options);
+  const video = tracks.find(input => input.track.type === "video");
+  if (!evidence) return evidence;
+  for (const packet of video.packets) {
+    try {
+      const slices = packetPayload(video, packet, admitted.readPacketSlices(video, packet));
+      for (const _part of evidence.parts(packet, slices, options.origin));
+    } catch {
+      break;
+    }
+  }
+  return evidence;
 }
 
 /** Independent source hashes and output clock, read from real mux bytes. */
@@ -261,7 +287,7 @@ function actualTracks(coverage) {
   return coverage.tracks.map(({ id, kind, timescale, productionFrame, positionErrorTicks, firstSampleStart, ranges }) =>
     ({ id, kind, timescale, productionFrame, positionErrorTicks, firstSampleStart, ranges }));
 }
-function publisher(t, movie_, existingStore = null, format = fieldFormat, specParams = {}, grid = GRID) {
+function publisher(t, movie_, existingStore = null, format = fieldFormat, specParams = {}, grid = GRID, reserve = undefined) {
   const ready = new Map();
   const originalMedia = new Map();
   const inputs = { ...fakeEncodeInputs(), withdrawUnplaced() {}, roadFrom: () => Infinity };
@@ -282,7 +308,7 @@ function publisher(t, movie_, existingStore = null, format = fieldFormat, specPa
   return {
     store, session, manager,
     async make(from, to, { append = false, alteredBytes = null, observeRun = null } = {}) {
-      for (let i = from; i <= (append ? to : from); i++) ready.set(i, await movie_.admit(i, i + 1));
+      for (let i = from; i <= (append ? to : from); i++) ready.set(i, await movie_.admit(i, i + 1, null, reserve));
       manager.encodeOrchestrator.notePriorityMap(KEY, [{ from, to, priority: 1, withinSeconds: 0 }]);
       const originalRead = store.closedBytesOf.bind(store);
       const originalPublish = store.publish.bind(store);
@@ -566,7 +592,7 @@ function proofFixture() {
     keyframe: i === 0, ranges: [[i * 5, i * 5 + 4]] }));
   const admitted = { tracks: [{ track: { type: "video", packetFraming: "annex-b" }, packets }],
     readPacketSlices: (_input, packet) => [Buffer.from([0, 0]), Buffer.from([1, 0x65, packet.ranges[0][0] + 1])] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
+  const expected = evidenceOf(admitted, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
   const samples = ticks.map((start, i) => ({ start: BigInt(start), duration: [40000n, 100001n, 40001n, 2n][i],
     sync: i === 0, bytes: Buffer.from([0, 0, 0, 2, 0x65, i * 5 + 1]) }));
   const tracks = [{ id: 1, kind: "vide", timescale: 1000000n, positionErrorTicks: 0n,
@@ -591,8 +617,9 @@ test("the evidence of a copied piece is taken from a view of its packets, with n
   const [video] = admitted.tracks;
   const options = { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true };
   const { view, asked } = countedPackets(video.packets);
-  assert.deepEqual(expectedCopyBoundary({ ...admitted, tracks: [{ ...video, packets: view }] }, options),
-    expectedCopyBoundary(admitted, options));
+  const records = evidence => upTo(evidence.count).map(place => evidence.at(place));
+  assert.deepEqual(records(evidenceOf({ ...admitted, tracks: [{ ...video, packets: view }] }, options)),
+    records(evidenceOf(admitted, options)));
   assert.equal(asked.listed, 0, "lists made of the view");
 });
 
@@ -623,7 +650,7 @@ test("interior rounding uses at most the two measured neighboring durations but 
 test("required excursion cannot become ordinary when canonical payload identity is unavailable", () => {
   const { admitted, prove } = proofFixture();
   const bad = { ...admitted, readPacketSlices: () => [Buffer.from([1, 2, 3, 4, 5])] };
-  const expected = expectedCopyBoundary(bad, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
+  const expected = evidenceOf(bad, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
   assert.equal(prove(undefined, undefined, expected).reason, "copy-boundary-source-identity-unavailable");
 });
 
@@ -643,7 +670,7 @@ test("a packet crossing the cut by duration alone or leading presentation alone 
   ];
   for (const { packets, count } of cases) {
     const one = { ...admitted, tracks: [{ ...admitted.tracks[0], packets }] };
-    const evidence = expectedCopyBoundary(one, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
+    const evidence = evidenceOf(one, { from: 1, to: 2, origin: 0.95, index: 1, address: KEY, run: "proof", hasNextCut: true });
     assert.equal(evidence?.count, count);
     assert.match(proveCopyBoundary({ readCopySamples: () => ({ samples: [] }) }, Buffer.alloc(0), null, evidence).reason,
       /^copy-boundary-sample-count/);
@@ -654,7 +681,7 @@ test("output rescaling separately rounds the Matroska stamp and run origin rathe
   const packet = { pts: 1.0002, duration: 0.001, keyframe: true, ranges: [[0, 0]] };
   const bytes = Buffer.from([7]);
   const admitted = { tracks: [{ track: { type: "video" }, packets: [packet] }], readPacketSlices: () => [bytes] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: 1.001, origin: 0.9996, index: 1, address: KEY, run: "proof", hasNextCut: true });
+  const expected = evidenceOf(admitted, { from: 1, to: 1.001, origin: 0.9996, index: 1, address: KEY, run: "proof", hasNextCut: true });
   const actual = { id: 1, timescale: 1000n, samples: [{ start: 1001n, duration: 1n, sync: true, bytes }] };
   const tracks = [{ id: 1, kind: "vide", timescale: 1000n, positionErrorTicks: 0n, ranges: [{ start: 1001n, end: 1002n, frame: 1n }] }];
   const result = proveCopyBoundary({ readCopySamples: () => actual }, bytes, { tracks }, expected);
@@ -679,7 +706,7 @@ function junction() {
     const packets = samples.map((sample, i) => ({ pts: Number(sample.start) / Number(track.timescale), duration: Number(sample.duration) / Number(track.timescale),
       keyframe: sample.sync, ranges: [[i, i]] }));
     const admitted = { tracks: [{ track: { type: "video" }, packets }], readPacketSlices: (_input, packet) => [samples[packet.ranges[0][0]].bytes] };
-    const evidence = expectedCopyBoundary(admitted, { from, to, origin: from > 1 ? 1.95 : 1, index, address: KEY, run, hasNextCut: true });
+    const evidence = evidenceOf(admitted, { from, to, origin: from > 1 ? 1.95 : 1, index, address: KEY, run, hasNextCut: true });
     const result = proveCopyBoundary({ readCopySamples: () => ({ id: track.id, timescale: track.timescale, samples }) }, Buffer.from(run), coverage, evidence);
     assert.ok(result.proof, result.reason);
     coverage.copyBoundaryProof = result.proof;
@@ -891,6 +918,84 @@ test("a failed exceptional closure clears retained proof when its run ends", { t
   assert.equal(run_.copyBoundaries.size, 0, "failed piece evidence is retired with the failed run");
 });
 
+/** A reservation that counts what is held, and lets a part of it stay when the rest is given back. */
+function countedReservation() {
+  const memory = { held: 0, asked: [] };
+  memory.reserve = bytes => {
+    memory.held += bytes;
+    memory.asked.push(bytes);
+    let whole = true;
+    const release = () => {
+      if (whole) memory.held -= bytes;
+      whole = false;
+    };
+    release.keep = part => {
+      if (!whole) return () => {};
+      whole = false;
+      memory.held -= bytes - part;
+      let kept = true;
+      return () => {
+        if (kept) memory.held -= part;
+        kept = false;
+      };
+    };
+    return release;
+  };
+  return memory;
+}
+
+/** What one piece's input holds while its records do: its bytes, as an admission without them, and 17 a picture. */
+async function reservedFor(source, from) {
+  const plain = await source.admit(from, from + 1);
+  const bytes = plain.bytes, count = plain.tracks.find(input => input.track.type === "video").packets.length;
+  plain.release();
+  return { bytes, records: 17 * count };
+}
+
+const retiring = async t => {
+  const source = await movie(t), memory = countedReservation();
+  const p = publisher(t, source, null, fieldFormat, {}, GRID, memory.reserve);
+  return { source, memory, p, ...await reservedFor(source, 1) };
+};
+
+test("the records of a published piece stay reserved after its input is released and are given back once it is published",
+  { timeout: LIMIT }, async t => {
+    const { p, memory, bytes, records } = await retiring(t);
+    const original = p.store.publish.bind(p.store);
+    const held = [];
+    p.store.publish = (...args) => {
+      held.push(memory.held);
+      return original(...args);
+    };
+    assert.deepEqual(await p.make(1, 1), [1]);
+    await settle();
+    assert.equal(memory.asked[0], bytes + records);
+    assert.equal(held[0], records, "held as the piece was published: the records alone");
+    assert.equal(memory.held, 0);
+  });
+
+test("the records of a refused piece are given back when its run ends", { timeout: LIMIT }, async t => {
+  const { source, p, memory, records } = await retiring(t);
+  const [file] = await mux(source, 1, 2, { alter: packets => packets.pop() });
+  const altered = await readFile(file), held = [];
+  assert.deepEqual(await p.make(1, 1, { alteredBytes: () => { held.push(memory.held); return altered; } }), []);
+  await settle();
+  assert.equal(held[0], records, "held as the closed piece was read: the records alone");
+  assert.equal(memory.held, 0);
+});
+
+test("the records of a run stopped before its input was written are given back", { timeout: LIMIT }, async t => {
+  const { p, memory, bytes, records } = await retiring(t);
+  let held = null;
+  assert.deepEqual(await p.make(1, 1, { observeRun: run => {
+    held = memory.held;
+    run.stop("the test stops the run");
+  } }), []);
+  await settle();
+  assert.equal(held, bytes + records, "held by the input of the run that was stopped");
+  assert.equal(memory.held, 0);
+});
+
 test("a closed packet-copy piece without its admission cannot be published merely for passing ordinary geometry", { timeout: LIMIT }, async t => {
   const source = await movie(t, { ordered: true });
   const p = publisher(t, source);
@@ -926,7 +1031,7 @@ test("bit-offset payload identity compares normalized canonical access-unit byte
   const packet = { pts: 1.99, duration: 0.02, keyframe: true, ranges: [[0, 1]], bitOffset: 4, bitLength: 8 };
   const admitted = { tracks: [{ track: { type: "video" }, packets: [packet] }],
     readPacketSlices: () => [Buffer.from([0xa5]), Buffer.from([0xc0])] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: 2, origin: 1.99, index: 1, address: KEY, run: "proof", hasNextCut: true });
+  const expected = evidenceOf(admitted, { from: 1, to: 2, origin: 1.99, index: 1, address: KEY, run: "proof", hasNextCut: true });
   const sample = { start: 1990000n, duration: 20000n, sync: true, bytes: Buffer.from([0x5c]) };
   const tracks = [{ id: 1, kind: "vide", timescale: 1000000n, ranges: [{ start: 1990000n, end: 2010000n, frame: 20000n }] }];
   const result = proveCopyBoundary({ readCopySamples: () => ({ id: 1, timescale: 1000000n, samples: [sample] }) },
@@ -994,7 +1099,7 @@ function continuityFixture({ inflation = 66733n, gap = 0n, first = 1000000n, sho
     keyframe: i === 0, ranges: [[i, i]] }));
   const payloads = starts.map((_, i) => Buffer.from([i + 1]));
   const admitted = { tracks: [{ track: { type: "video" }, packets }], readPacketSlices: (_input, packet) => [payloads[packet.ranges[0][0]]] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: Number(cut) / 1e6, origin: Number(first) / 1e6,
+  const expected = evidenceOf(admitted, { from: 1, to: Number(cut) / 1e6, origin: Number(first) / 1e6,
     index: 1, address: KEY, run: "continuity", hasNextCut: true });
   const samples = starts.map((start, i) => ({ start, duration: (i === inflationIndex || (gap && i === 4)) ? inflation : (shorten && i === 3 ? 1n : nominal),
     sync: i === 0, bytes: payloads[i] }));
@@ -1309,7 +1414,7 @@ function declaredProof(bytes = declaredFragment(), secondComposition = -50, inde
     { pts: (1040 + secondComposition) / 1000, duration: 0.04, keyframe: false, ranges: [[2, 3]] }];
   const admitted = { tracks: [{ track: { type: "video" }, packets: samples }],
     readPacketSlices: (_input, packet) => [Buffer.from([7 + packet.ranges[0][0], 8 + packet.ranges[0][0]])] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: secondComposition > 0 ? 2 : 1.5, origin: Math.min(...samples.map(s => s.pts)),
+  const expected = evidenceOf(admitted, { from: 1, to: secondComposition > 0 ? 2 : 1.5, origin: Math.min(...samples.map(s => s.pts)),
     index, address: KEY, run: "declared", hasNextCut: true });
   assert.ok(expected);
   const first = BigInt(Math.min(1000, 1040 + secondComposition));
@@ -1449,7 +1554,7 @@ test("source frame ceiling is rescaled outward on the declared nonmicrosecond cl
   const packet = { pts: 1.99, duration: 400 / CLOCK, keyframe: true, ranges: [[0, 0]] };
   const bytes = Buffer.from([7]);
   const admitted = { tracks: [{ track: { type: "video" }, packets: [packet] }], readPacketSlices: () => [bytes] };
-  const expected = expectedCopyBoundary(admitted, { from: 1, to: 2, origin: 1.99, index: 1, address: KEY, run: "native", hasNextCut: true });
+  const expected = evidenceOf(admitted, { from: 1, to: 2, origin: 1.99, index: 1, address: KEY, run: "native", hasNextCut: true });
   const samples = [{ start: 23856n, duration: 400n, sync: true, bytes }];
   const actual = { id: 1, timescale: 11988n, samples };
   const tracks = [{ id: 1, kind: "vide", timescale: 11988n, productionFrame: 400n, ranges: [{ start: 23856n, end: 24256n, frame: 400n }] }];

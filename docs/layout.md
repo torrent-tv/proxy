@@ -162,8 +162,10 @@ The request and response fields the page relies on:
   ([`encode-architecture.md`](encode-architecture.md)).
 - `OutputOpening` (which output answers a request, made if absent, without
   knowing who asked), `EncodeRuns` (build a run where the plan places it,
-  follow it, account for its end and its input), `copy-boundary-proof.js`
-  (compare an exceptional copied video slice to its admitted samples), `EncoderSelection` (encoder in
+  follow it, account for its end and its input), `copied-picture-evidence.js`
+  (the digest and records of an exceptional copied video slice, taken as it is
+  written to the encoder), `copy-boundary-proof.js`
+  (compare the closed piece's samples with that evidence), `EncoderSelection` (encoder in
   use and the move to software), `Renditions` (picture steps, soundtracks,
   master playlist, which rung a page plays), `OutputTimes` (where each segment
   begins and how the cut table is corrected), `CushionReport` (film ready in

@@ -460,3 +460,62 @@ test("an admitted original file does not log packet input identities", async () 
     admitted.release();
   }
 });
+
+/** Two copied pictures of one byte, the first shown before a cut at 1 s: 2 bytes of input and 34 of records. */
+const copied = { sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 1]], tracks: [{
+  track: { type: "video", codecId: "vp8", width: 64, height: 64 }, mode: "copy",
+  packets: asView([{ pts: 0.96, duration: 0.04, keyframe: true, ranges: [[0, 0]] }, { pts: 1, duration: 0.04, keyframe: false, ranges: [[1, 1]] }])
+}] } };
+
+/** Inputs with room for one such input and no more, its input admitted with evidence, and a second one that waits. */
+async function copiedWithOneWaiting() {
+  const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+  let resolved = 0;
+  const inputs = new EncodeInputs({ matroskaIdOf, resolve: async () => { resolved++; return { kind: "result", sources: [copied] }; },
+    readRanges: async () => [Buffer.from("ab")], reviseBudget: async () => inputs.allow(36),
+    changed: () => {}, failed: (_output, error) => { throw error; } });
+  inputs.take(output, 0, 0);
+  await turns();
+  const admitted = inputs.take(output, 0, 0);
+  const evidence = copiedPictureEvidence(admitted, { from: 1, to: 2, origin: 0.95, index: 1, address: "output", run: "run",
+    hasNextCut: true });
+  const other = { id: "other" };
+  inputs.take(other, 0, 0);
+  await turns();
+  const held = () => inputs.memoryOf().ledger.wholes.reduce((sum, whole) => sum + whole.bytes, 0);
+  return { inputs, admitted, evidence, held, other, resolved: () => resolved };
+}
+
+test("the records of a copied picture stay reserved after its input is released and are given back when discarded",
+  async () => {
+    const { inputs, admitted, evidence, held, other, resolved } = await copiedWithOneWaiting();
+    assert.equal(held(), 36);
+    const asked = resolved();
+    admitted.release();
+    admitted.release();
+    await turns();
+    assert.equal(held(), 34);
+    assert.equal(resolved(), asked + 1, "the waiting input is tried again when the bytes are given back");
+    evidence.discard();
+    await turns();
+    evidence.discard();
+    assert.equal(resolved(), asked + 2);
+    const second = inputs.take(other, 0, 0);
+    assert.equal(second?.kind, "result");
+    second.release();
+    assert.equal(held(), 0);
+  });
+
+test("the records discarded before the input is released are given back with it", async () => {
+  const { inputs, admitted, evidence, held, other } = await copiedWithOneWaiting();
+  evidence.discard();
+  evidence.discard();
+  assert.equal(held(), 36, "the input still holds them");
+  admitted.release();
+  await turns();
+  const second = inputs.take(other, 0, 0);
+  assert.equal(second?.kind, "result");
+  second.release();
+  await turns();
+  assert.equal(held(), 0);
+});

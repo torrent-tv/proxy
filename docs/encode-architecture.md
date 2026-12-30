@@ -886,9 +886,15 @@ its cut (`encode/piece-completeness.js`).
 
 A copied packet-index video piece can own a decoded sample presented outside
 its nominal cut (torrent-tv/meta#604). In that case the source slice is known
-before the encoder closes the output. `EncodeRuns` takes ordered sample
-digests, clock stamps, durations and sync flags for that particular admitted
-piece, using the Matroska writer's own framing and microsecond timestamps.
+before the encoder closes the output. The evidence of that particular admitted
+piece is taken by the input writer as the bytes pass to the encoder
+(`copied-picture-evidence.js`): one SHA-256 over the pictures in order, each
+with its length, and a record of 17 bytes for each with its clock stamp, its
+duration and its sync and excursion marks, in the Matroska writer's own framing
+and microsecond timestamps. No picture is read ahead of the writing; an input
+that was not written whole proves nothing. The records are counted in the
+input's reservation and stay counted after the input is released, until the
+piece is published or its run has ended.
 It checks the exceptional slice even if omitting the sample would produce
 ordinary interval geometry. `copy-boundary-proof.js` compares the actual
 ordered samples read by the fMP4 format's strict payload walk, without

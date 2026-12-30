@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { rangeAt } from "../../utils/byte-ranges.js";
 import { takeTurns } from "../../utils/take-turns.js";
 import { matroskaInput, matroskaTrackIdentity } from "./MatroskaInput.js";
+import { COPIED_PICTURE_RECORD_BYTES } from "./copied-picture-evidence.js";
 import { assertWholeSamples, pcmNormalization, normalizedPcmParts } from "./pcm-normalization.js";
 
 const INPUT_WRITE_BATCH_BYTES = 64 * 1024;
@@ -17,7 +18,8 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
   const bytes = sources.reduce((total, source) => total + source.input.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0), 0);
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new TypeError("Input byte count must be a positive safe integer.");
   // What the encoder is given is more than the ranges hold where packets share bytes, and is reserved as that.
-  const reserved = Math.max(bytes, await bytesOfPackets(sources));
+  // And the records of the evidence a copied picture may be proved by, which its writing fills.
+  const reserved = Math.max(bytes, await bytesOfPackets(sources)) + recordBytesOfCopiedPictures(sources);
   const release = await reserve(reserved);
   if (typeof release !== "function") return release?.kind === "terminal" ? release : { kind: "needs-memory", bytes: reserved };
   let retained = false;
@@ -53,8 +55,12 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
         // Each packet is looked at once, and the text of what is stated about it goes to the hash a batch at a time: the
         // text of them all is the size of their number.
         let stated = "[", separator = "";
+        // The earliest and the latest time shown, which answer whether a copied picture needs a proof.
+        track.shown = { from: Infinity, to: -Infinity };
         for (const packet of track.packets) {
           originSeconds = Math.min(originSeconds, packet.pts);
+          track.shown.from = Math.min(track.shown.from, packet.pts);
+          track.shown.to = Math.max(track.shown.to, packet.pts + packet.duration);
           stated += separator + JSON.stringify([packet.pts, packet.dts ?? null,
             packet.duration, packet.keyframe === true, packet.ranges, packet.discardPaddingSeconds ?? 0,
             packet.bitOffset ?? null, packet.bitLength ?? null]);
@@ -91,6 +97,7 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
       return slices.length === 1 ? slices[0] : Buffer.concat(slices);
     };
     retained = true;
+    let evidence = null;
     return {
       kind: "result", matroskaIdOf, bytes, fingerprint: hash.digest("hex"), originSeconds, tracks, readPacket, readPacketSlices: packetSlices,
       // The hold of the reservation it was made under, which names its memory in the memory ledger.
@@ -98,9 +105,12 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
       stream: options => matroskaInput({ tracks, matroskaIdOf, readPacket: packetSlices,
         payloadParts: (input, packet, slices) => {
           const { format } = held.get(input);
-          return format ? normalizedPcmParts(slices, format, INPUT_WRITE_BATCH_BYTES) : slices;
+          if (format) return normalizedPcmParts(slices, format, INPUT_WRITE_BATCH_BYTES);
+          return evidence?.input === input ? evidence.parts(packet, slices, options?.originSeconds ?? originSeconds) : slices;
         },
         originSeconds, ...options }),
+      /** The evidence that the copy of its picture is proved by, filled as the packets are written. */
+      attachEvidence: value => { evidence = value; },
       release: () => {
         if (released) return;
         released = true;
@@ -108,7 +118,10 @@ export async function admitInput({ sources, reserve, readRanges, matroskaIdOf })
         // kept the source bytes until the next input was awaited), so each lets go of its bytes itself.
         for (const source of held.values()) source.buffers = null;
         held.clear();
-        release();
+        // The records of evidence that is still needed stay reserved, and it is the evidence that gives them back.
+        const kept = evidence && !evidence.discarded ? release.keep(evidence.bytes) : undefined;
+        if (kept) evidence.keptBy(kept);
+        else release();
       }
     };
   } finally {
@@ -135,6 +148,17 @@ async function bytesOfPackets(sources) {
     }
   }
   return bytes;
+}
+
+/** The bytes of a record for each picture of the tracks that were planned as copies of a picture. */
+function recordBytesOfCopiedPictures(sources) {
+  let records = 0;
+  for (const source of sources) {
+    for (const { track, mode, packets } of source.input.tracks) {
+      if (mode === "copy" && track.type === "video") records += packets.length;
+    }
+  }
+  return records * COPIED_PICTURE_RECORD_BYTES;
 }
 
 /** A track's packets on the clock of the encoder's input, each made when it is asked for. */

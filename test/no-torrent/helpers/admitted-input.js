@@ -1,6 +1,12 @@
 import { fixtureClaimOf, unboundedMemory } from "../support/memory-facts.js";
 import { packetRunFacts } from "../support/run-facts.js";
 
+/**
+ * A `reserve` that counts nothing: its release has the `keep` the product's has (`EncodeInputs`), which the input calls to
+ * hold the records of evidence on.
+ */
+export const uncountedReserve = () => Object.assign(() => {}, { keep: () => () => {} });
+
 /** Prepared input boundary for process/accounting tests; never reads a source. */
 export function fakeEncodeInputs() {
   return {

@@ -43,6 +43,16 @@ test("planning an interval builds none of its packets, and a reader of its input
   assert.deepEqual([ranges, tracks[0].track, tracks[0].packetCount, [...tracks[0].packets]], [[[0, 9]], picture, 1, [packet]]);
 });
 
+test("each track of a planned input states the mode it was asked in", () => {
+  const index = { inputFor: () => ({ kind: "result", ranges: [[0, 9]], packetCount: 1, packets: [] }) };
+  const tracks = [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }];
+  const inputs = new SegmentInputs({ index, tracks });
+  const modes = interval => inputs.forInterval({ from: 0, to: 1, ...interval }).tracks.map(track => track.mode);
+  assert.deepEqual(modes({ mode: "copy" }), ["copy", "copy"]);
+  assert.deepEqual(modes({}), ["transcode", "transcode"]);
+  assert.deepEqual(modes({ mode: track => (track.type === "video" ? "copy" : "transcode") }), ["copy", "transcode"]);
+});
+
 test("the index is asked for each track in the mode that track was planned in", () => {
   const asked = [];
   const index = { inputFor: request => { asked.push(request.mode); return { kind: "result", ranges: [[0, 1]] }; } };

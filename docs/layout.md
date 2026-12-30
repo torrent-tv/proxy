@@ -45,10 +45,11 @@ The request and response fields the page relies on:
 ## `services/media/`
 
 - Domain: `media/container/` and `media/tracks/`.
-  - `media/container/` — `Container` (abstract), `ContainerFactory` (sniffs the
-    signature bytes and picks the class: `MatroskaContainer`, `Mp4Container`,
-    `AviContainer`, `MpegTsContainer`, `MpegPsContainer`, `AsfContainer`;
-    `FfprobeContainer` for other formats when a strict probe reader is given;
+  - `media/container/` — `Container` (abstract), `ContainerFactory` (picks the class
+    by the signature bytes: `MatroskaContainer`, `Mp4Container`,
+    `AviContainer`, `MpegPsContainer`, `AsfContainer`; `MpegTsContainer` for
+    a file none of them takes in which `mpeg-ts-start.js` finds transport
+    packets; `FfprobeContainer` for other formats when a strict probe reader is given;
     `SubtitleFileContainer` for a plain subtitle document), `KeyframeTable`,
     `ebml-reader.js` (the byte-level grammar of EBML), `container-text.js`
     (shared terminal-NUL normalization), `Queue.js` (first in, first out, for the

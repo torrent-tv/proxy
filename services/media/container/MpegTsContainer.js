@@ -5,6 +5,7 @@ import { ContainerTrack } from "../tracks/ContainerTrack.js";
 import { pesPayload } from "./pes-header.js";
 import { MpegSequenceReader } from "./mpeg-sequence-reader.js";
 import { readMpegTsPackets } from "./mpeg-ts-packets.js";
+import { findTransportStreamStart } from "./mpeg-ts-start.js";
 import { FPS_SOURCE } from "./picture-rate.js";
 
 // ISO/IEC 13818-1 stream_type values; private streams are identified by descriptors.
@@ -36,33 +37,30 @@ export class MpegTsContainer extends Container {
   #packetState = {};
   #duration = null;
 
+  /** @param {{ start: number, width: number, sync: number }} [layout] Where the packets begin, if already found. */
+  constructor(params, layout = null) {
+    super(params);
+    if (layout) this.#begin(layout);
+  }
+
+  #begin(layout) {
+    this.#layout = layout;
+    this.#offset = this.#mediaOffset = layout.start;
+  }
+
+  /** The byte the first packet begins at, once known. */
+  get packetStart() { return this.#layout?.start; }
+
   get formatName() { return "mpegts"; }
   packetIndexBytes() { return this.#packetState.elementary?.index.allocatedBytes() ?? 0; }
 
-  static detect(head) {
-    return (head[0] === 0x47 && (head[3] & 0x30) !== 0) ||
-      (head[4] === 0x47 && (head[7] & 0x30) !== 0);
-  }
-
   async #packetLayout() {
     if (this.#layout) return this.#layout;
-    const head = await this.readRange(0, Math.min(7, this.fileSize - 1));
-    const sync = head[0] === 0x47 ? 0 : head[4] === 0x47 ? 4 : -1;
-    if (sync < 0) throw new Error("MPEG-TS sync byte is absent.");
-    const widths = sync === 4 ? [192] : [188, 204];
-    for (const width of widths) {
-      const next = width + sync;
-      if (next >= this.fileSize) continue;
-      const byte = await this.readRange(next, next);
-      if (byte[0] !== 0x47) continue;
-      if (next + width < this.fileSize) {
-        const following = await this.readRange(next + width, next + width);
-        if (following[0] !== 0x47) continue;
-      }
-      this.#layout = { width, sync };
-      return this.#layout;
-    }
-    throw new Error("MPEG-TS packet spacing is invalid.");
+    const layout = await findTransportStreamStart({ readRange: this.readRange, head: Buffer.alloc(0),
+      fileSize: this.fileSize, portionBytes: this.portionBytes });
+    if (!layout) throw new Error("MPEG-TS packets are not found.");
+    this.#begin(layout);
+    return layout;
   }
 
   async readTracks() {

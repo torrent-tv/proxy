@@ -155,14 +155,16 @@ export class SourceWaitTrace {
     // The encode owner already has the output, not a source-wide candidate list.
     if (this.viewerOfOutput && this.outputOf) {
       const output = this.outputOf(job.outputId);
-      return !!output && this.viewerOfOutput(output, context.actual.consumer) === context.scope.viewer;
+      return !!output && (!job.outputLifetime || job.outputLifetime.deref() === output) &&
+        this.viewerOfOutput(output, context.actual.consumer) === context.scope.viewer;
     }
     return context.scope?.viewer?.outputs?.has(job.outputId) === true || context.scope?.outputId === job.outputId;
   }
 
   finishJob(job, outcome) {
     this.actual.write("job", { ...job.record, phase: "end", outcome });
-    for (const context of job.attached.values()) this.#edge(job, context, outcome === "success" ? "satisfy" : "detach");
+    for (const context of job.attached.values()) this.#edge(job, context,
+      outcome === "success" && this.#matchesJob(job, context) ? "satisfy" : "detach");
   }
 
   pruneViewers(viewers) {
@@ -377,7 +379,8 @@ export class SourceWaitTrace {
     let entry = this.sources.get(sourceKey);
     if (!entry) {
       if (this.sources.size >= MAX_SOURCES) this.expire(this.sources.keys().next().value, "evicted");
-      entry = { demands: new Map(), jobs: new Map(), finishedJobs: new Set(), outputResources: new Map(), resource: crypto.randomUUID(), seen: this.now() };
+      entry = { demands: new Map(), jobs: new Map(), finishedJobs: new Set(),
+        outputResources: new Map(), outputSessions: new WeakMap(), outputCount: 0, resource: crypto.randomUUID(), seen: this.now() };
       this.sources.set(sourceKey, entry);
     }
     entry.seen = this.now();
@@ -421,17 +424,24 @@ export class SourceWaitTrace {
       else this.#edge(job, saved, "detach");
     }
     entry.demands.set(key, saved);
+    if (saved.actual) entry.observed = true;
   }
 
-  #output(entry, id) {
-    if (!entry.outputResources.has(id)) {
-      if (entry.outputResources.size >= MAX_JOBS) {
+  #output(entry, id, session = this.outputOf?.(id), create = true) {
+    const owners = session ? entry.outputSessions : entry.outputResources;
+    const owner = session ?? id;
+    if (!owners.has(owner)) {
+      if (!create) return;
+      // The alias budget belongs to the source lifetime. The object keys
+      // themselves are weak; retiring an output cannot retain its media.
+      if (entry.outputCount >= MAX_JOBS) {
         this.actual.write("loss", { reason: "capacity" });
         return;
       }
-      entry.outputResources.set(id, crypto.randomUUID());
+      entry.outputCount++;
+      owners.set(owner, crypto.randomUUID());
     }
-    return entry.outputResources.get(id);
+    return owners.get(owner);
   }
 
   /** A consumer/output purpose is not an extra priority-map application. Its
@@ -531,8 +541,9 @@ export class SourceWaitTrace {
     for (const context of entry.demands.values()) {
       if (context.wait !== undefined) actions.set(this.#actionKey(context), context);
     }
+    const { outputSession, ...legacyFields } = fields;
     for (const context of actions.values()) {
-      this.write({ ...context, operation: null }, event, { sourceKey, ...fields });
+      this.write({ ...context, operation: null }, event, { sourceKey, ...legacyFields });
     }
     if (event === "process" && fields.clock !== "torrent-worker" && fields.process === "W9" && fields.phase === "begin") {
       return this.#work(entry, { process: "W9", resource: "piece-store" });
@@ -540,29 +551,46 @@ export class SourceWaitTrace {
     // A run token belongs to the encode owner. Observe it, never allocate a run
     // in response to another viewer or to a repeated observation.
     if (event !== "process" || fields.runToken === undefined || !["begin", "end"].includes(fields.phase)) return;
-    const id = JSON.stringify([fields.process, fields.runToken]);
+    const outputId = fields.outputId ?? fields.output;
+    const fileIndex = fields.fileIndex;
+    const viewerFileIndex = fields.viewerFileIndex ?? fileIndex;
+    const session = outputSession ?? this.outputOf?.(outputId);
     const active = [...entry.demands.values()].some(context => context.actual);
+    if (typeof outputId !== "string" || !Number.isSafeInteger(fileIndex) || fileIndex < 0 ||
+        !Number.isSafeInteger(viewerFileIndex) || viewerFileIndex < 0) {
+      if (entry.observed) this.actual.write("loss", { reason: "missing-identity" });
+      return;
+    }
+    if (!entry.observed) return;
+    let resource = this.#output(entry, outputId, session, false);
+    const jobKey = () => JSON.stringify([resource, fields.process, fields.runToken, fileIndex, viewerFileIndex]);
+    let id = jobKey();
     let job = entry.jobs.get(id);
     if (entry.finishedJobs.has(id)) return;
-    if (fields.phase === "begin" && !job && active) {
+    // An admitted source stays observable across a demand handoff, but
+    // only matching live demands can attach to the observed work.
+    if (fields.phase === "begin" && !job && entry.observed) {
       if (entry.jobs.size >= MAX_JOBS) {
         this.actual.write("loss", { reason: "capacity" });
         return;
       }
-      const outputId = fields.outputId ?? fields.output;
-      const fileIndex = fields.fileIndex;
-      if (typeof outputId !== "string" || !Number.isSafeInteger(fileIndex) || fileIndex < 0) {
-        this.actual.write("loss", { reason: "missing-identity" });
+      const startedAt = fields.startedAt;
+      // Preserve a valid earlier owner capture without moving the observer's
+      // clock. An impossible start cannot establish a job or any dependency.
+      if (startedAt !== undefined && (!Number.isFinite(startedAt) || startedAt < 0 || startedAt > this.now())) {
+        this.actual.write("loss", { reason: "invalid-context" });
         return;
       }
-      const resource = this.#output(entry, outputId);
+      resource ??= this.#output(entry, outputId, session);
       if (!resource) return;
+      id = jobKey();
       job = {
         record: { job: crypto.randomUUID(), process: fields.process, resource },
-        outputId, fileIndex: fields.viewerFileIndex ?? fileIndex, attached: new Map()
+        outputId, outputLifetime: session ? new WeakRef(session) : undefined,
+        physicalFileIndex: fileIndex, fileIndex: viewerFileIndex, attached: new Map()
       };
       entry.jobs.set(id, job);
-      this.actual.write("job", { ...job.record, phase: "start" });
+      this.actual.write("job", { ...job.record, phase: "start" }, startedAt);
       for (const [relation, value] of [["file", fileIndex], ["source", entry.resource], ["output", job.record.resource],
         ["run", `run-${fields.runToken}`]]) this.actual.write("work-link", { job: job.record.job, relation, value });
       for (const context of entry.demands.values()) this.#edge(job, context, "attach");
@@ -584,7 +612,7 @@ export class SourceWaitTrace {
         entry.finishedJobs.delete(entry.finishedJobs.values().next().value);
       }
       entry.finishedJobs.add(id);
-    } else if (fields.phase === "end" && active) {
+    } else if (fields.phase === "end" && (active || resource)) {
       this.actual.write("loss", { reason: "late-attach" });
     }
   }

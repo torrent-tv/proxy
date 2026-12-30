@@ -20,7 +20,9 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 
 #### Scenario: Separate sound has its own current selection
 - **WHEN** the current player's inventory terminal declares separate sound in the picture cut's scope
-- **THEN** the sound selection SHALL be joined independently of the picture selection to the exact required audio item and its own exact buffer range
+- **THEN** the sound selection SHALL be joined independently of the picture selection to the exact required audio item
+- **AND** at the picture ACK the selected audio may be active if its exact accepted body, parser, queue, live current item and track membership, release and dispatch are witnessed, and its dispatch precedes the picture cut within the same viewing scope and continuity; replay SHALL NOT claim audio completion or a range until its own ACK and matching observed range
+- **AND** a pending same-scope physical audio rebind SHALL require the latest applicable actual selection observation within the cut, either the current separate audio inventory or a successful selection transition, in the same player and scope; a completed rebind with its own current body, parser, native ACK and observed range SHALL NOT require an early manual choice notification
 - **AND** missing sound, stale selections and ranges from another item or selection SHALL leave a scoped gap without erasing valid picture proof.
 
 #### Scenario: An old audio switch and a muxed append
@@ -72,7 +74,7 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 #### Scenario: Page processing is checked for the item and cut that actually need it
 
 - **WHEN** an exact playlist body parses, a picture media cut requires separate sound, or independently witnessed work is pending
-- **THEN** replay SHALL recognize playlist completion without an append and require the current sound covering the known picture target when the picture contains it, or matching sound over the observed picture range otherwise, without treating every pending item as part of that cut
+- **THEN** replay SHALL recognize playlist completion without an append and require that completed current sound cover the known picture target when the picture contains it, or match the observed picture range otherwise, without treating every pending item as part of that cut
 - **AND** an absent required witness SHALL still be a gap.
 
 #### Scenario: A media parser emits a separately requested initialization map

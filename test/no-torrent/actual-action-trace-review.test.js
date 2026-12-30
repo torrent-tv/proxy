@@ -94,13 +94,13 @@ function context(page, consumer, seekId, request = "request-1") {
   return { page, action: "frame-a", revision: 1, consumer, seekId, request };
 }
 
-function recorder({ viewers, outputs, planned = () => {} }) {
+function recorder({ viewers, outputs, planned = () => {}, now = () => 40 }) {
   let adopted = () => {};
   const viewerRequests = new ViewerRequests({ viewers, outputs, viewerPlaybackState: new ViewerPlaybackState(),
     invalidateWaits() {}, planEncodersSoon: () => planned(), onSeekAdopted: () => adopted() });
   const records = [];
   const hooks = {};
-  const trace = new SourceWaitTrace({ now: () => 40, emit: value => records.push(value),
+  const trace = new SourceWaitTrace({ now, emit: value => records.push(value),
     ownsContext: (req, scope, sourceKey, registrationViewer) =>
       viewerRequests.traceOwnershipOf(scope, req, sourceKey, registrationViewer) });
   trace.outputOf = id => outputs.get(id);
@@ -1158,3 +1158,146 @@ test("the composed proxy tells of each seek it adopts from the store once, with 
 test("the proxy's server hands the trace's pruning to the adoption of a seek", () => {
   assert.match(codeOf(sourceOf("server.js")), /\bonSeekAdopted\s*:[^,\n]*\bwaitTrace\.pruneViewers\(viewers\)/);
 });
+
+function handoffAction(action, revision, seekId, consumer = "viewer-a") {
+  return { ...context("page-a", consumer, seekId, `${action}-request`), action, revision };
+}
+
+async function startHandoff({ currentFile = 0 } = {}) {
+  let now = 40;
+  const world = scene(["viewer-a"], { now: () => now });
+  const a = handoffAction("frame-a", 1, SEEK_A);
+  const b = handoffAction("frame-b", 3, SEEK_B);
+  seek(world, a.consumer, SEEK_A);
+  await ask(world.hooks, a);
+  const owner = world.records.find(value => value.event === "identity" && value.source && value.action === a.action);
+  assert.ok(owner, "A really made the source observable");
+  now = 41;
+  seek(world, b.consumer, SEEK_B, currentFile);
+  assert.deepEqual(world.trace.contexts("source"), [], "A was pruned before the run callback");
+  return { ...world, a, b, owner, at: value => { now = value; } };
+}
+
+function actionTape(page, specs) {
+  return stream(specs.flatMap(([action, revision, originAt, outcome]) => [
+    { event: "action", page, action, revision, originAt, phase: "begin" },
+    { event: "action", page, action, revision, originAt, phase: "end", outcome }
+  ]), "browser", page);
+}
+
+for (const [process, result, terminal, resolution] of [
+  ["F1.v", "ready", "success", "satisfy"],
+  ["F1.a", "failed", "failed", "detach"],
+  ["F2.v", "stopped", "cancelled", "detach"]
+]) {
+  test(`${process} keeps its actual start through zero demand and ${terminal} for only the joined seek`,
+    { timeout: 5000 }, async () => {
+      const { a, b, owner, at, hooks, records, picture, trace } = await startHandoff();
+      const fields = { ...run(picture), process };
+      at(42);
+      trace.source("source", "process", { ...fields, phase: "begin" });
+      at(43);
+      trace.source("source", "process", { ...fields, phase: "begin" });
+      assert.deepEqual(records.filter(value => value.event === "dependency"), [],
+        "an owner-only begin cannot attach to a retired action");
+      at(44);
+      await ask(hooks, b);
+      assert.deepEqual(demandsOf(trace), [b.action]);
+      assert.deepEqual(pagesOf(records, "satisfy"), [], "joining a run cannot end or satisfy it");
+      at(45);
+      trace.source("source", "process", { ...fields, phase: "end", outcome: result, segment: 0, bytes: 8 });
+      at(46);
+      trace.source("source", "process", { ...fields, phase: "end", outcome: result });
+      trace.close();
+
+      const typed = records.filter(value => value.version === 2);
+      for (const value of typed) assert.equal(contract.validateActualTrace(value), null, value.event);
+      const projection = reading([...typed, ...actionTape(a.page, [[a.action, a.revision, 1, "superseded"],
+        [b.action, b.revision, 3, "success"]])]);
+      const lifecycle = projection.jobs.filter(value => value.process === process);
+      assert.equal(lifecycle.length, 1, `${process}: the owner emitted and replayed exactly one real start despite zero demand`);
+      const [job] = lifecycle;
+      assert.deepEqual(job.events.map(event => [event.phase, event.at, event.outcome]),
+        [["start", 42, undefined], ["end", 45, terminal]]);
+      const links = typed.filter(value => value.event === "work-link" && value.job === job.job);
+      for (const [relation, value] of [["source", owner.source], ["file", 0], ["output", job.resource], ["run", "run-1"]]) {
+        assert.ok(links.some(link => link.relation === relation && link.value === value), relation);
+      }
+      const edges = typed.filter(value => value.event === "dependency" && value.job === job.job);
+      assert.deepEqual(edges.map(edge => [edge.jobOwner, edge.page, edge.action, edge.revision, edge.phase, edge.at]),
+        [[job.owner, b.page, b.action, b.revision, "attach", 44],
+          [job.owner, b.page, b.action, b.revision, resolution, 45]]);
+      assert.ok(job.events[0].sequence < edges[0].sequence && edges[0].sequence < job.events[1].sequence &&
+        job.events[1].sequence < edges[1].sequence, "the actual terminal precedes resolution");
+      assert.deepEqual(projection.reasons, []);
+      assert.equal(projection.complete, true);
+    });
+}
+
+test("a source without a witnessed begin never fabricates a job for a later seek",
+  { timeout: 5000 }, async () => {
+    for (const mode of ["unobserved source", "legacy-only source", "missed callback", "expiry", "eviction", "different token"]) {
+      const world = ["expiry", "eviction", "different token"].includes(mode) ?
+        await startHandoff() : scene(["viewer-a"]);
+      const { hooks, records, picture, trace } = world;
+      const fields = { ...run(picture), process: "F1.v" };
+      if (mode === "legacy-only source") trace.remember("source", { wait: "legacy", attempt: 1 });
+      if (mode === "missed callback") await ask(hooks, handoffAction("before", 1, null));
+      if (mode !== "missed callback") trace.source("source", "process", { ...fields, phase: "begin" });
+      if (mode === "expiry") world.at(40 + 30 * 60_000 + 1);
+      if (mode === "eviction") {
+        for (let index = 0; index < 64; index++) trace.remember(`other-source-${index}`, { wait: "legacy", attempt: 1 });
+      }
+      seek(world, "viewer-a", SEEK_B);
+      await ask(hooks, handoffAction("after", 3, SEEK_B));
+      const token = mode === "different token" ? 2 : fields.runToken;
+      trace.source("source", "process", { ...fields, runToken: token, phase: "end", outcome: "ready" });
+      assert.deepEqual(pagesOf(records, "satisfy"), [], mode);
+      const expectedLoss = mode === "expiry" ? ["expired", "late-attach"] :
+        mode === "eviction" ? ["evicted", "late-attach"] : ["late-attach"];
+      assert.ok(traced(records).some(value => value.event === "loss" && expectedLoss.includes(value.reason)), mode);
+      const starts = traced(records).filter(value => value.event === "job" && value.phase === "start");
+      assert.equal(starts.length, ["expiry", "eviction", "different token"].includes(mode) ? 1 : 0,
+        `${mode}: only a begin while the real source lifetime was observed can yield a start`);
+      if (mode === "different token") trace.source("source", "process", { ...fields, phase: "end", outcome: "stopped" });
+      trace.close();
+    }
+  });
+
+test("a source job through zero demand does not attach to a wrong file, output or viewer",
+  { timeout: 5000 }, async () => {
+    for (const wrong of ["file", "output", "consumer"]) {
+      const fileIndex = wrong === "file" ? 1 : 0;
+      const world = await startHandoff({ currentFile: fileIndex });
+      const { records, picture, trace, viewers, hooks } = world;
+      const fields = { ...run(picture), process: "F1.v", ...(wrong === "output" ? { outputId: "different-output" } : {}) };
+      trace.source("source", "process", { ...fields, phase: "begin" });
+      const consumer = wrong === "consumer" ? "viewer-b" : "viewer-a";
+      if (wrong === "consumer") {
+        viewers.selectsFile(consumer, "source", 0);
+        seek(world, consumer, SEEK_B);
+      }
+      await ask(hooks, handoffAction("unrelated", 3, SEEK_B, consumer), { fileIndex });
+      assert.deepEqual(demandsOf(trace), ["unrelated"], wrong);
+      trace.source("source", "process", { ...fields, phase: "end", outcome: "ready" });
+      trace.close();
+      assert.deepEqual(traced(records).filter(value => value.event === "dependency"), [], wrong);
+      assert.deepEqual(traced(records).filter(value => value.event === "job").map(value => value.phase),
+        ["start", "end"], `${wrong}: the actual run is measured but never attributed to the wrong demand`);
+    }
+  });
+
+test("owner-only starts obey the existing active-job bound when there is no viewer demand",
+  { timeout: 5000 }, async () => {
+    const { records, picture, trace } = await startHandoff();
+    function edge(runToken, phase) {
+      trace.source("source", "process", { ...run(picture), process: "F1.v", runToken, phase, outcome: "ready" });
+    }
+    for (let runToken = 1; runToken <= 129; runToken++) edge(runToken, "begin");
+    const starts = traced(records).filter(value => value.event === "job" && value.phase === "start");
+    assert.equal(starts.length, 128, "real owner-only starts must be kept up to the existing capacity, no more");
+    assert.equal(traced(records).filter(value => value.event === "loss" && value.reason === "capacity").length, 1);
+    assert.deepEqual(traced(records).filter(value => value.event === "dependency"), []);
+    for (let runToken = 1; runToken <= 129; runToken++) edge(runToken, "end");
+    trace.close();
+  });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import childProcess from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,9 +14,11 @@ import { handleApiClientLogsPost } from "../../routes/api/client-logs/post.js";
 import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcode-sessions/progress/get.js";
 import { handleApiTranscodeSessionsPost } from "../../routes/api/transcode-sessions/post.js";
 import { handleTranscodeSessionFileGet } from "../../routes/transcode/session-file/get.js";
+import { EncodeRuns } from "../../services/encode/EncodeRuns.js";
 import { Renditions } from "../../services/encode/Renditions.js";
 import { AudioOutput, CutGrid, OUTPUT_NO_CAPACITY, OutputSpec, VideoOutput } from "../../services/encode/output/index.js";
 import { OutputCatalog } from "../../services/encode/output/OutputCatalog.js";
+import { Timeline } from "../../services/encode/output/Timeline.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { SegmentServing } from "../../services/server/SegmentServing.js";
 import { ViewerRequests } from "../../services/server/ViewerRequests.js";
@@ -27,6 +31,7 @@ import { Viewers } from "../../services/viewer/Viewers.js";
 import { SourceWaitTrace, openingForRequest } from "../../utils/wait-trace.js";
 import { roomFor } from "./helpers/body-room.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
+import { fakeProcess } from "./helpers/encode-run.js";
 import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 import { NO_MATERIAL } from "./helpers/no-material.js";
 import { fullReport, reportOf } from "./helpers/viewer-reports.js";
@@ -42,8 +47,8 @@ const PICTURE = "1111111122223333";
 const SOUND = "2222222233334444";
 const INIT = Buffer.from("owner init");
 const SEGMENT = Buffer.from("owner fragment");
-// No app composition root, torrent, encoder, peer connection, socket or
-// fixed port is started. Fastify injects locally; all native channels are fakes.
+// No app composition root, torrent, real encoder, peer connection, socket or
+// fixed port is started. Fastify injects locally; native channels are fakes.
 const inert = () => {};
 const logger = { info: inert, warn: inert, error: inert };
 
@@ -2012,3 +2017,711 @@ test("real progress HTTP serialization counts its own body once and is not a rep
   assert.equal(terminal[0].sizeBytes, traced.rawPayload.length, "bytes are the actual serialized on-wire JSON body");
   assert.ok(!delivery(run.rows, "C2").some(row => row.request === "real-progress"));
 });
+
+function fakeEncoderProcess(t) {
+  const spawned = [];
+  t.mock.method(childProcess, "spawn", (executable, args, { cwd }) => {
+    assert.equal(executable, "/nonexistent/no-encoder-for-delivery-test");
+    const child = fakeProcess({ exitsWhenKilled: false });
+    spawned.push({ args, cwd, child });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    for (const { child } of spawned) if (child.exitCode === null && child.signalCode === null) child.exit(null, "SIGTERM");
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return () => spawned.at(-1);
+}
+
+function encoderOwner(world, spawned, { inputFileOf, observe } = {}) {
+  const { outputs, store, trace } = world;
+  const active = new Set();
+  const runs = new EncodeRuns({ outputs, logger, localBaseUrl: "http://127.0.0.1",
+    ffmpegBin: "/nonexistent/no-encoder-for-delivery-test", segmentFiles: store, segmentDurationSec: 4,
+    videoEncoder: { kind: "software", name: "libx264", buildVideoArgs: () => ["-c:v", "libx264"] },
+    servesAudioSeparately: () => true,
+    observeWait(source, event, fields) {
+      if (observe?.(source, event, fields) !== false) return trace.source(source, event, fields);
+    },
+    runningOutputs: () => [...active].filter(run => run.isAlive).map(run => run.address),
+    encodeInputs: { retain: inert, forget: inert, failureOf: () => null, take(output, _from, to) {
+      const audio = output.spec.carries === "audio-only";
+      const fileIndex = inputFileOf?.(output) ?? (audio ? 3 : output.file.fileIndex);
+      return { original: true, fingerprint: `test-input-${fileIndex}`, to, release: inert,
+        sources: [{ ...output.file, fileIndex, timeShiftSeconds: 0,
+          input: { demuxer: "matroska", selections: [{ index: 0, track: audio ?
+            { type: "audio", codecId: "ac3" } : { type: "video", codecId: "h264" } }] } }] };
+    } },
+    encodeOrchestrator: { wantedSegmentsOn: () => [], runsOn: address => [...active].filter(run => run.address === address),
+      noteEnded: ({ run }) => active.delete(run), noteStartFailure: () => ({ count: 0 }),
+      forgetOutput: inert, stateOf: () => "idle", errorOf: () => "" },
+    outputTimes: { segmentStartTime: (output, index) => output.timeline.publishedStartOf(index) },
+    invalidateWaits: inert, productionFailed: inert });
+  return (output, index) => {
+    const run = runs.makeRunOrRefusal(output.outputKey, index, index, "actual adopted-seek fixture");
+    assert.equal(run.refused, undefined, run.refused);
+    const { args, cwd, child } = spawned();
+    assert.equal(run.process, child);
+    active.add(run);
+    const url = new URL(args.find(value => typeof value === "string" && value.includes("/encode-input/")));
+    const [, , token, inputFile] = url.pathname.split("/");
+    return { token: Number(token), inputFile: Number(inputFile), child,
+      read(bytes) { runs.noteFirstInputBytes(Number(token), Number(inputFile), bytes); },
+      async publish(bytes) {
+        const filename = fmp4Format.makingFileNameTemplate(run.makingTag).replace("%05d", `${index}`.padStart(5, "0"));
+        assert.equal(fmp4Format.servedNameOf(filename), fmp4Format.segmentFileName(index));
+        const published = Promise.withResolvers();
+        const stop = store.onPublished((key, number) => {
+          if (key === output.outputKey && number === index) published.resolve();
+        });
+        try {
+          await writeFile(path.join(cwd, filename), bytes);
+          child.stdio[3].write(`${filename}\n`);
+          await published.promise;
+          const named = path.join(cwd, fmp4Format.segmentFileName(index));
+          assert.deepEqual(await readFile(named), bytes, "only the encoder's close callback publishes these bytes");
+        } finally { stop(); }
+      }
+    };
+  };
+}
+
+function prepareEncoderOutput(output, boundaries) {
+  output.timeline = new Timeline({ boundaries, cutGrid: "uniform" });
+  output.file = { ...output.file, durationSeconds: boundaries.at(-1) };
+  output.segmentFormat = { ...output.segmentFormat, explicitTimesMuxerArgs: fmp4Format.explicitTimesMuxerArgs,
+    mediaRangeSteps: undefined };
+  if (output.spec.carries === "audio-only") {
+    output.spec = { ...output.spec, audioSourceTrackIndex: 0, audio: { trackIndex: 0, fileIndex: 3 }, transcodesAudio: true };
+  }
+}
+
+const postedAction = (world, action, seekId, generation) => world.app.inject({
+  method: "POST", url: "/api/transcode-sessions", headers: headerOf(`${action}-allocation`, seekId, generation, action),
+  payload: { sourceKey: SOURCE, fileIndex: 0, transcodeVideo: true, consumerId: VIEWER, audioRenditions: true }
+});
+
+for (const mode of ["replacement before attach", "replacement after attach", "another output", "another physical file", "another source"]) {
+  test(`a genuine same-token terminal for ${mode} cannot resolve the original owner's run`,
+    { timeout: BOUND }, async t => {
+      const world = await servingUnder(t);
+      const { trace, rows, outputs, picture, sound, viewers } = world;
+      trace.outputOf = id => outputs.get(id);
+      trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+      const spawned = fakeEncoderProcess(t);
+      let clock = 10;
+      t.mock.method(performance, "now", () => clock);
+      const at = value => { clock = value; world.at(value); };
+      prepareEncoderOutput(picture, [0, 4, 8]);
+      assert.equal((await postedAction(world, "old", SEEK_A, 0)).statusCode, 200);
+      const original = encoderOwner(world, spawned)(picture, 1);
+      const initial = rows.find(row => row.event === "job" && row.process === "F1.v" && row.phase === "start");
+      assert.ok(initial, "there is already an observed original owner job before introducing its competitor");
+      const edges = () => rows.filter(row => row.event === "dependency" && row.job === initial.job);
+      const ended = () => rows.filter(row => row.event === "job" && row.job === initial.job && row.phase === "end");
+      assert.deepEqual(edges().map(row => [row.action, row.phase]), [["old", "attach"]]);
+      at(11);
+      world.seek(SEEK_B, 4.5);
+      assert.deepEqual(trace.contexts(SOURCE), []);
+
+      const replaces = mode.startsWith("replacement");
+      const contender = replaces ? { ...picture } : mode === "another output" ?
+        { ...picture, id: sound.id, outputKey: sound.outputKey } : picture;
+      function show(output) {
+        outputs.delete(output.id);
+        outputs.set(output.id, output);
+        trace.pruneViewers(viewers);
+      }
+      if (mode === "replacement before attach") show(contender);
+      at(12);
+      assert.equal((await postedAction(world, "current", SEEK_B, 1)).statusCode, 200);
+      if (mode === "replacement after attach") {
+        assert.ok(edges().some(row => row.action === "current" && row.phase === "attach"));
+        show(contender);
+      } else if (contender.id !== picture.id) {
+        show(contender);
+      }
+      // Its own physical begin was not captured by this trace. The actual
+      // competing encoder emits a terminal with the numerical token reused.
+      const competitorCallbacks = [];
+      const other = encoderOwner(world, spawned, { inputFileOf: () => mode === "another physical file" ? 7 : 0,
+        observe(source, event, fields) {
+          if (event !== "process" || fields.process !== "F1.v") return false;
+          if (mode === "another source" && fields.phase === "end") {
+            // Exercise the trace's source boundary with the same genuine
+            // terminal, changing only its source routing key.
+            trace.source("other-physical-source", event, fields);
+            return false;
+          }
+          competitorCallbacks.push({ source, phase: fields.phase, token: fields.runToken,
+            output: fields.outputId, physicalFile: fields.fileIndex });
+          return fields.phase !== "begin";
+        } })(contender, 1);
+      assert.equal(other.token, original.token);
+      at(13);
+      other.read(17);
+      if (mode !== "another source") assert.deepEqual(competitorCallbacks.at(-1), {
+        source: contender.file.sourceKey, phase: "end", token: original.token, output: contender.id,
+        physicalFile: mode === "another physical file" ? 7 : 0 });
+      assert.deepEqual(ended(), [], `${mode}: a stale, foreign or unobserved terminal cannot close the original job`);
+      assert.ok(!edges().some(row => row.phase === "satisfy"), mode);
+      if (replaces) {
+        assert.deepEqual(edges().filter(row => row.action === "current").map(row => row.phase),
+          mode === "replacement after attach" ? ["attach", "detach"] : [], `${mode}: same name is not the original output object`);
+        show(picture);
+      }
+      at(14);
+      original.read(19);
+      assert.deepEqual(ended().map(row => [row.at, row.outcome]), [[14, "success"]],
+        `${mode}: the original witnessed terminal is still accepted`);
+      assert.deepEqual(edges().filter(row => row.phase === "satisfy").map(row => [row.action, row.revision, row.at]),
+        [["current", 1, 14]], `${mode}: only the rightful current action is satisfied`);
+      if (mode !== "another source") {
+        assert.ok(rows.some(row => row.event === "loss"), `${mode}: the unmatched actual terminal must stay explicit`);
+      }
+      other.child.exit(null, "SIGTERM");
+      original.child.exit(null, "SIGTERM");
+      trace.close();
+      for (const row of rows.filter(row => row.version === 2)) assert.equal(contract.validateActualTrace(row), null, row.event);
+    });
+}
+
+test("two witnessed objects reusing an output name and run number retain independent source jobs",
+  { timeout: BOUND }, async t => {
+    const world = await servingUnder(t);
+    const { trace, rows, outputs, picture, viewers } = world;
+    trace.outputOf = id => outputs.get(id);
+    trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+    const spawned = fakeEncoderProcess(t);
+    prepareEncoderOutput(picture, [0, 4, 8]);
+    let clock = 20;
+    t.mock.method(performance, "now", () => clock);
+    const at = value => { clock = value; world.at(value); };
+    at(20);
+    assert.equal((await postedAction(world, "old", SEEK_A, 0)).statusCode, 200);
+    const first = encoderOwner(world, spawned)(picture, 1);
+    at(21);
+    world.seek(SEEK_B, 4.5);
+    const replacement = { ...picture };
+    outputs.delete(picture.id);
+    outputs.set(replacement.id, replacement);
+    assert.equal((await postedAction(world, "current", SEEK_B, 1)).statusCode, 200);
+    at(22);
+    const second = encoderOwner(world, spawned)(replacement, 1);
+    assert.equal(first.token, second.token);
+    at(23);
+    second.read(17);
+    at(24);
+    first.read(19);
+    const actual = rows.filter(row => row.version === 2);
+    const starts = actual.filter(row => row.event === "job" && row.process === "F1.v" && row.phase === "start");
+    assert.deepEqual(starts.map(row => row.at), [20, 22], "the reused string and token do not deduplicate distinct object lifetimes");
+    assert.notEqual(starts[0].job, starts[1].job);
+    assert.notEqual(starts[0].resource, starts[1].resource);
+    for (const [start, endedAt, sought] of [[starts[0], 24, null], [starts[1], 23, "current"]]) {
+      assert.deepEqual(actual.filter(row => row.event === "job" && row.phase === "end" && row.job === start.job)
+        .map(row => [row.at, row.outcome]), [[endedAt, "success"]]);
+      assert.deepEqual(actual.filter(row => row.event === "dependency" && row.phase === "satisfy" && row.job === start.job)
+        .map(row => row.action), sought ? [sought] : []);
+    }
+    first.child.exit(null, "SIGTERM");
+    second.child.exit(null, "SIGTERM");
+    trace.close();
+  });
+
+test("a genuine input run satisfies its selected file and viewer, never the two unrelated demands",
+  { timeout: BOUND }, async t => {
+    const world = await servingUnder(t);
+    const { trace, rows, outputs, picture, sound, viewers } = world;
+    trace.outputOf = id => outputs.get(id);
+    trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+    const spawned = fakeEncoderProcess(t);
+    prepareEncoderOutput(picture, [0, 4, 8]);
+    let clock = 30;
+    t.mock.method(performance, "now", () => clock);
+    const at = value => { clock = value; world.at(value); };
+    at(30);
+    assert.equal((await postedAction(world, "old", SEEK_A, 0)).statusCode, 200);
+    at(31);
+    world.seek(SEEK_B, 4.5);
+    assert.deepEqual(trace.contexts(SOURCE), []);
+    const input = encoderOwner(world, spawned)(picture, 1);
+    for (const [consumer, fileIndex, output] of [["other-viewer", 0, sound], ["other-file", 1, picture]]) {
+      viewers.selectsFile(consumer, SOURCE, fileIndex);
+      const viewer = viewers.of(output, consumer);
+      trace.remember(SOURCE, { actual: { page: PAGE, action: consumer, revision: 1, consumer, seekId: null, request: consumer },
+        scope: { viewer, fileIndex, outputId: output.id } });
+    }
+    at(32);
+    assert.equal((await postedAction(world, "current", SEEK_B, 1)).statusCode, 200);
+    assert.deepEqual(trace.contexts(SOURCE).map(row => row.action).sort(), ["current", "other-file", "other-viewer"]);
+    at(33);
+    input.read(19);
+    const start = rows.find(row => row.event === "job" && row.process === "F1.v" && row.phase === "start");
+    assert.ok(start, "the genuinely observed run start survives without demand");
+    assert.deepEqual(rows.filter(row => row.event === "dependency" && row.job === start.job)
+      .map(row => [row.action, row.revision, row.phase]), [["current", 1, "attach"], ["current", 1, "satisfy"]]);
+    input.child.exit(null, "SIGTERM");
+    trace.close();
+  });
+
+test("a terminal from the exact run and physical input still needs its logical selected viewer file",
+  { timeout: BOUND }, async t => {
+    const world = await servingUnder(t);
+    const { trace, rows, outputs, picture, viewers } = world;
+    trace.outputOf = id => outputs.get(id);
+    trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+    const spawned = fakeEncoderProcess(t);
+    let clock = 40;
+    t.mock.method(performance, "now", () => clock);
+    const at = value => { clock = value; world.at(value); };
+    at(40);
+    prepareEncoderOutput(picture, [0, 4, 8]);
+    assert.equal((await postedAction(world, "old", SEEK_A, 0)).statusCode, 200);
+    let terminal;
+    const run = encoderOwner(world, spawned, { observe(source, event, fields) {
+      if (event !== "process" || fields.process !== "F1.v" || fields.phase !== "end") return;
+      terminal = { source, event, fields };
+      assert.equal(outputs.get(fields.outputId), picture, "the genuine callback names the original live output");
+      assert.deepEqual([source, fields.runToken, fields.fileIndex, fields.viewerFileIndex],
+        [SOURCE, run.token, run.inputFile, 0]);
+      trace.source(source, event, { ...fields, viewerFileIndex: 1 });
+      return false;
+    } })(picture, 1);
+    const start = rows.find(row => row.event === "job" && row.process === "F1.v" && row.phase === "start");
+    assert.ok(start, "the actual original run was already observed");
+    const resolution = () => rows.filter(row => row.job === start.job &&
+      (row.event === "job" && row.phase === "end" || row.event === "dependency" && row.phase === "satisfy"));
+    at(41);
+    world.seek(SEEK_B, 4.5);
+    assert.equal((await postedAction(world, "current", SEEK_B, 1)).statusCode, 200);
+    assert.ok(rows.some(row => row.event === "dependency" && row.job === start.job && row.action === "current" && row.phase === "attach"));
+    assert.equal(viewers.get(VIEWER).source.selectedFileIndex, 0);
+    at(42);
+    const before = rows.length;
+    run.read(19);
+    assert.ok(terminal, "the wrong logical file was tested at the genuine encoder terminal boundary");
+    assert.deepEqual(resolution(), [], "physical equality alone cannot end or satisfy the logical viewer job");
+    assert.ok(rows.slice(before).some(row => row.event === "loss"), "the wrong logical file leaves explicit loss");
+
+    at(43);
+    const { source, event, fields } = terminal;
+    trace.source(source, event, fields);
+    assert.deepEqual(resolution().map(row => [row.event, row.phase, row.action ?? null, row.outcome ?? null]),
+      [["job", "end", null, "success"], ["dependency", "satisfy", "current", null]],
+      "only the original unaltered terminal resolves the current dependency");
+    run.child.exit(null, "SIGTERM");
+    trace.close();
+    assertProxyTape(rows);
+  });
+
+function assertProxyTape(rows) {
+  let sequence = 0;
+  let time = -Infinity;
+  for (const row of rows.filter(row => row.version === 2)) {
+    assert.equal(contract.validateActualTrace(row), null, row.event);
+    assert.equal(row.sequence, ++sequence, row.event);
+    const observed = row.observedAt ?? row.at;
+    assert.ok(observed >= time, `proxy observation regressed at ${row.sequence}`);
+    time = observed;
+  }
+}
+
+test("a claimed future owner capture cannot advance the proxy observation clock",
+  { timeout: BOUND }, async t => {
+    const world = await servingUnder(t);
+    const { rows, trace, outputs, picture, viewers } = world;
+    trace.outputOf = id => outputs.get(id);
+    trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+    const spawned = fakeEncoderProcess(t);
+    let clock = 50;
+    t.mock.method(performance, "now", () => clock);
+    const at = value => { clock = value; world.at(value); };
+    prepareEncoderOutput(picture, [0, 4, 8]);
+    at(50);
+    assert.equal((await postedAction(world, "open", SEEK_A, 0)).statusCode, 200);
+    at(51);
+    const before = rows.length;
+    let terminal;
+    const run = encoderOwner(world, spawned, { observe(source, event, fields) {
+      if (event !== "process" || fields.process !== "F1.v") return;
+      assert.equal(source, SOURCE);
+      assert.equal(outputs.get(fields.outputId), picture);
+      assert.equal(fields.startedAt, 51);
+      if (fields.phase === "end") {
+        terminal = fields;
+        return;
+      }
+      if (fields.phase !== "begin") return;
+      trace.source(source, event, { ...fields, startedAt: 55 });
+      return false;
+    } })(picture, 1);
+    // The encoder can legitimately open other work before observing its F1.v
+    // input. Only a witnessed non-F1.v job can own an unrelated dependency.
+    const inputEvidenceSince = index => {
+      const unrelated = new Set(rows.filter(row => row.version === 2 && row.event === "job" &&
+        row.phase === "start" && row.process !== "F1.v").map(row => row.job));
+      return rows.slice(index).filter(row => row.version === 2 &&
+        (row.event === "job" && row.process === "F1.v" || row.event === "dependency" && !unrelated.has(row.job)));
+    };
+    const after = rows.slice(before).filter(row => row.version === 2);
+    assert.ok(after.some(row => row.event === "loss"), "impossible capture time is explicit missing evidence");
+    assert.ok(after.every(row => (row.observedAt ?? row.at) === 51 && row.at <= 51),
+      "a claim cannot turn the future into an observation");
+    assert.deepEqual(inputEvidenceSince(before), [],
+      "a malformed F1.v begin creates neither an input job nor its dependencies");
+    at(52);
+    assert.equal((await postedAction(world, "unrelated", SEEK_A, 0)).statusCode, 200);
+    const observation = delivery(rows, "B1", "output-reused")
+      .find(row => row.request === "unrelated-allocation" && row.outcome === "success");
+    assert.deepEqual([observation?.at, observation?.observedAt], [52, undefined],
+      "the later route observes the real proxy clock, not a floor set by the rejected capture");
+    assert.deepEqual(inputEvidenceSince(before), [],
+      "the later matching demand still cannot attach to a ghost input job");
+    const beforeTerminal = rows.length;
+    run.read(19);
+    assert.deepEqual([terminal?.runToken, terminal?.fileIndex, terminal?.endedAt, terminal?.outcome], [run.token, run.inputFile, 52, "success"],
+      "the same actual input owner really observes the successful terminal at 52");
+    assert.deepEqual(inputEvidenceSince(beforeTerminal), [],
+      "the terminal of an unwitnessed F1.v start cannot end a job or satisfy demand");
+    run.child.exit(null, "SIGTERM");
+    trace.close();
+    assertProxyTape(rows);
+  });
+
+// Walk strong stored data, not weak referents, getters or temporary owner calls.
+function strongOutputPath(roots, output) {
+  const pending = [...roots];
+  const seen = new Set();
+  while (pending.length > 0) {
+    const [name, value] = pending.pop();
+    if (value === output) return name;
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if ("value" in descriptor) pending.push([`${name}.${String(key)}`, descriptor.value]);
+    }
+    if (value instanceof Map || value instanceof Set) {
+      let index = 0;
+      for (const [key, child] of value.entries()) {
+        pending.push([`${name}.key[${index}]`, key], [`${name}.value[${index++}]`, child]);
+      }
+    }
+  }
+  return null;
+}
+
+test("live source diagnostics do not retain the retired output object as stored data",
+  { timeout: BOUND }, async t => {
+    const world = await servingUnder(t);
+    const { trace, rows, outputs, picture, viewers } = world;
+    trace.outputOf = id => outputs.get(id);
+    trace.viewerOfOutput = (output, consumer) => viewers.getForOutput(output, consumer);
+    const spawned = fakeEncoderProcess(t);
+    world.at(60);
+    t.mock.method(performance, "now", () => 60);
+    prepareEncoderOutput(picture, [0, 4, 8]);
+    assert.equal((await postedAction(world, "open", SEEK_A, 0)).statusCode, 200);
+    const run = encoderOwner(world, spawned)(picture, 1);
+    const start = rows.find(row => row.event === "job" && row.process === "F1.v" && row.phase === "start");
+    assert.ok(start && rows.some(row => row.event === "dependency" && row.job === start.job && row.phase === "attach"));
+    outputs.delete(picture.id);
+    assert.equal(outputs.get(picture.id), undefined, "the product owner no longer holds this catalog entry");
+    const diagnostics = () => [["trace", trace], ["source", trace.current(SOURCE)]];
+    assert.ok(trace.current(SOURCE), "the diagnostic source survives output retirement");
+    assert.equal(strongOutputPath(diagnostics(), picture), null,
+      "a diagnostic collection or per-job/viewer context must not hold the discarded output");
+    trace.pruneViewers(viewers);
+    assert.equal(strongOutputPath(diagnostics(), picture), null, "pruning cannot leave a new strong output alias");
+    run.child.exit(null, "SIGTERM");
+    trace.close();
+    assertProxyTape(rows);
+  });
+
+test("the adopted seek witnesses the same observed run, sparse native receipts and separate audio completion",
+  { timeout: BOUND }, async t => {
+    const run = await servingUnder(t);
+    const spawned = fakeEncoderProcess(t);
+    let encoderClock = 9000;
+    t.mock.method(performance, "now", () => encoderClock);
+    const ownerEvents = [];
+    const start = encoderOwner(run, spawned, { observe(source, event, fields) {
+      if (event === "process" && /^(F1|F2)\./.test(fields.process)) ownerEvents.push({ source, ...fields });
+    } });
+    prepareEncoderOutput(run.picture, [0, 4, 8]);
+    prepareEncoderOutput(run.sound, [0, 2, 4, 8]);
+    run.trace.outputOf = id => run.outputs.get(id);
+    run.trace.viewerOfOutput = (output, consumer) => run.viewers.getForOutput(output, consumer);
+    run.at(9000);
+    assert.equal((await postedAction(run, "open", SEEK_A, 0)).statusCode, 200);
+    assert.deepEqual(run.trace.contexts(SOURCE).map(value => value.action), ["open"]);
+    run.at(9001);
+    run.seek(SEEK_B, 4.5);
+    assert.deepEqual(run.trace.contexts(SOURCE), []);
+    // A single genuine EncodeRuns producer emits both starts before the new
+    // viewer action joins. Each capture precedes its synchronous trace write.
+    run.at(9002.5);
+    encoderClock = 9002;
+    const pictureRun = start(run.picture, 1);
+    run.at(9002.75);
+    encoderClock = 9002.625;
+    const soundRun = start(run.sound, 2);
+    assert.deepEqual([pictureRun.inputFile, soundRun.inputFile], [0, 3]);
+    assert.deepEqual(run.trace.contexts(SOURCE), []);
+    run.at(9003);
+    encoderClock = 9003;
+    assert.equal((await postedAction(run, "seek", SEEK_B, 1)).statusCode, 200);
+    const allocation = delivery(run.rows, "B1", "output-reused")
+      .find(row => row.request === "seek-allocation" && row.outcome === "success");
+    assert.deepEqual([allocation?.at, allocation?.observedAt], [9003, undefined],
+      "the unrelated later allocation keeps its own observer time");
+    run.viewers.of(run.sound, VIEWER);
+    run.trace.pruneViewers(run.viewers);
+    assert.deepEqual(run.trace.contexts(SOURCE).map(value => value.action), ["seek"]);
+
+    const handler = createDataChannelHandler({ proxyId: "p1", proxyPort: 9090, logger, bodyRoom: roomFor(),
+      openingTrace: run.trace.openingTrace, sendChunkBytes: 4, callInProcess: request => run.app.inject(request) });
+    const lane = new FakeChannel("proxy");
+    handler.handleChannel("handoff-proxy-association", lane);
+    t.after(() => lane.close());
+
+    const browser = [];
+    let at = 0;
+    const b = (event, details) => {
+      const record = { version: 2, producer: "browser", incarnation: PAGE, sequence: browser.length + 1, at, event, ...details };
+      browser.push(record);
+      return record;
+    };
+    b("stream", { phase: "begin" });
+    function action(kind, phase, outcome) {
+      const originAt = kind === "open" ? 1 : 3;
+      b("input", { page: PAGE, input: `${kind}-gesture`, phase, kind, originAt, ...(outcome ? { outcome } : {}) });
+      b("action", { page: PAGE, action: kind, revision: 1, phase, originAt, ...(outcome ? { outcome } : {}) });
+      if (phase === "begin") b("identity", { page: PAGE, action: kind, revision: 1, input: `${kind}-gesture` });
+    }
+    at = 1;
+    action("open", "begin");
+    at = 2;
+    action("open", "end", "superseded");
+    at = 3;
+    action("seek", "begin");
+    const scope = { page: PAGE, action: "seek", revision: 1, consumer: VIEWER, seekId: SEEK_B, generation: 1 };
+    const edge = (row, op, kind, phase, details) => b("delivery-edge", { scope, row, op, kind, phase, ...details });
+    const witness = row => ({ owner: row.incarnation, sequence: row.sequence, op: row.op, phase: row.phase });
+    const cut = (name, kind, milestone, { item, player, selection } = {}) => b("delivery-cut", {
+      scope, op: milestone.op, cut: name, kind, originAt: 3, ...(item ? { item, player, selection } : {})
+    });
+    const coordinates = (video, sn) => ({ player: "handoff-player", selection: video ? "picture-selection" : "sound-selection",
+      stream: video ? "main" : "alt-audio", track: video ? "picture-track" : "sound-track", sn,
+      level: 0, part: video ? 0 : 1, cc: 0, item: video ? "picture-item" : "sound-item" });
+
+    const sampledBodyIndices = [0, 1, 3];
+
+    async function deliver(output, media, video, expectedBytes, { prefixOnly = false } = {}) {
+      const filename = fmp4Format.segmentFileName(media.sn);
+      const request = `${media.item}-request`;
+      const event = requestOf(`/transcode/${output.id}/${filename}`, request, headerOf(request, SEEK_B, 1, "seek"));
+      const wire = { request, wire: event.id, association: "handoff-browser-association", lane: "handoff-browser-lane",
+        traffic: "media", direction: "down" };
+      const native = `${media.item}-receive`;
+      const loader = video ? "B7.v" : "B7.a";
+      edge("Drain", native, "request-dispatch", "dispatch", { ...wire, ...media, attempt: 0, direction: "up" });
+      if (!prefixOnly) edge(loader, native, "fragment", "begin", { ...wire, ...media, attempt: 0 });
+      lane.message(JSON.stringify(event));
+      await lane.waitFor(frame => frame.wire === event.id && frame.done);
+      const header = lane.sent.find(frame => typeOf(frame.event) === "http.response" && frame.event.causationid === event.id);
+      assert.equal(header?.event.data.status, 200, request);
+      const frames = lane.sent.filter(frame => frame.wire === event.id);
+      assert.deepEqual(Buffer.concat(frames.map(frame => frame.payload)), expectedBytes, request);
+      assert.deepEqual(frames.map(frame => frame.done), [false, false, false, false, true], "repeated data wire frames before final");
+      const counter = (layer, bytes, extra = {}) => b("delivery-counter", { scope, ...wire, op: native,
+        layer, counter: `${media.item}-${layer}`, mark: "sample", bytes, ...extra });
+      let application = header.nativeBytes;
+      counter("application-received", application);
+      edge("Drain", native, "response-receive", "receive", { ...wire, ...media, attempt: 0, frameKind: "header",
+        sizeBytes: header.nativeBytes, status: 200 });
+      let payload = 0;
+      const cuts = [];
+      for (const [index, frame] of frames.entries()) {
+        application += frame.nativeBytes;
+        payload += frame.payload.length;
+        // An unsampled frame still contributes to both cumulative byte counts.
+        if (!frame.done && !sampledBodyIndices.includes(index)) continue;
+        const extra = frame.done ? { mark: "terminal", totalBytes: application } : undefined;
+        counter("application-received", application, extra);
+        counter("body-received", payload, frame.done ? { mark: "terminal", totalBytes: payload } : undefined);
+        const receipt = edge("Drain", native, frame.done ? "done-marker" : "response-receive", "receive",
+          { ...wire, ...media, attempt: 0, ...(frame.done ? { sizeBytes: payload } : { frameKind: "body", sizeBytes: frame.nativeBytes }) });
+        if (video && !frame.done) {
+          const name = `${media.item}-receipt-${index}`;
+          const position = edge("B4.alloc", `${name}-position`, "position", "end", { value: 4.5, outcome: "success" });
+          cuts.push({ index, receipt, cut: cut(name, "allocation-ready", position) });
+        }
+      }
+      edge("Drain", native, "transfer-accepted", "end", { ...wire, ...media, attempt: 0, sizeBytes: payload, outcome: "success" });
+      counter("body-accepted", payload, { mark: "terminal", totalBytes: payload });
+      if (prefixOnly) return { wire, cuts };
+      const accepted = edge(loader, native, "body-validated", "end", { ...wire, ...media, attempt: 0, sizeBytes: payload, outcome: "success" });
+      edge("Demand", `${media.item}-release-demand`, "demand-release", "release", { ...wire, ...media, attempt: 0 });
+      return { wire, accepted, cuts };
+    }
+
+    function queue(media, output, video, transfer) {
+      const role = video ? "video" : "audio";
+      const append = video ? "B12.v" : "B12.a";
+      const parser = video ? "B8.v" : "B8.a";
+      const chunk = { ...media, chunk: `${media.item}-parsed` };
+      const parse = edge(parser, `${role}-parse`, "parse-dispatch", "dispatch",
+        { ...transfer.wire, ...chunk, predecessor: witness(transfer.accepted) });
+      const parsed = edge(parser, parse.op, "parse-result", "end", { ...chunk, predecessor: witness(parse), outcome: "success" });
+      const fields = { ...chunk, trackType: role, buffer: `${role}-physical`, attempt: 0 };
+      const setup = { player: chunk.player, selection: chunk.selection, buffer: fields.buffer, trackType: role };
+      const created = edge("B9", `${role}-create`, "buffer-created", "end", { ...setup, outcome: "success" });
+      edge("B9", `${role}-attach`, "buffer-attached", "end",
+        { ...setup, stream: chunk.stream, track: chunk.track, item: chunk.item, predecessor: witness(created), outcome: "success" });
+      const op = `${role}-append`;
+      const pending = edge(append, op, "append-media", "queue", { ...chunk, trackType: role, predecessor: witness(parsed) });
+      const released = edge(append, op, "append-media", "release", { ...fields, predecessor: witness(pending) });
+      const running = edge(append, op, "append-media", "dispatch", { ...fields, predecessor: witness(released) });
+      return () => {
+        const ack = edge(append, op, "append-media", "ack", { ...fields, predecessor: witness(running), outcome: "success" });
+        const { chunk: id, item, track, attempt } = fields;
+        b("delivery-range", { scope, ...setup, op, chunk: id, item, track, attempt, phase: "ack",
+          snapshot: `${role}-range`, ranges: [[output.timeline.publishedStartOf(media.sn), output.timeline.publishedStartOf(media.sn + 1)]] });
+        edge(append, op, "append-media", "end", { ...fields, outcome: "success" });
+        return ack;
+      };
+    }
+
+    const picture = coordinates(true, 1);
+    const sound = coordinates(false, 2);
+    assert.notEqual(picture.sn, sound.sn);
+    assert.notEqual(picture.part, sound.part);
+    assert.equal(picture.cc, sound.cc);
+    assert.deepEqual([run.picture.timeline.publishedStartOf(picture.sn), run.sound.timeline.publishedStartOf(sound.sn)], [4, 4]);
+
+    // An existing piece of this same output supplies an earlier real native
+    // observation before either run reads its first input or closes a new piece.
+    at = 3.5;
+    run.at(9003.5);
+    encoderClock = 9003.5;
+    const cached = Buffer.from("cached fragment");
+    await writeFile(path.join(run.store.pathFor(run.picture.outputKey), fmp4Format.segmentFileName(0)), cached);
+    const early = await deliver(run.picture, { ...coordinates(true, 0), item: "cached-picture" }, true, cached, { prefixOnly: true });
+    run.at(9004);
+    encoderClock = 9004;
+    pictureRun.read(64);
+    soundRun.read(64);
+    const pictureBytes = Buffer.from(SEGMENT);
+    const soundBytes = Buffer.from("sound fragment");
+    run.at(9004.5);
+    encoderClock = 9004.5;
+    await pictureRun.publish(pictureBytes);
+    await soundRun.publish(soundBytes);
+    pictureRun.child.exit(0);
+    soundRun.child.exit(0);
+
+    at = 4;
+    run.at(9005);
+    encoderClock = 9005;
+    const video = await deliver(run.picture, picture, true, pictureBytes);
+    const ackVideo = queue(picture, run.picture, true, video);
+    at = 5;
+    run.at(9006);
+    encoderClock = 9006;
+    const audio = await deliver(run.sound, sound, false, soundBytes);
+    const ackAudio = queue(sound, run.sound, false, audio);
+    edge("AudioList", "current-audio-inventory", "inventory", "end", { player: sound.player, selection: sound.selection,
+      audioState: "separate", trackCount: 1, outcome: "success" });
+    const pending = cut("picture-ack", "buffer-observed", ackVideo(), picture);
+    at = 6;
+    const completed = cut("sound-ack", "buffer-observed", ackAudio(), sound);
+    action("seek", "end", "success");
+    b("stream", { phase: "end", highWater: browser.length + 1 });
+    run.trace.close();
+
+    const typed = [...run.rows.filter(row => row.version === 2), ...browser];
+    assertProxyTape(run.rows);
+    for (const record of browser) assert.equal(contract.validateActualTrace(record), null,
+      `${record.event}/${record.kind ?? record.phase ?? ""}`);
+    const nativeSends = delivery(run.rows, "Drain", "native-send").filter(row =>
+      row.wire === video.wire.wire && row.frameKind === "body" && row.phase === "dispatch");
+    assert.equal(nativeSends.length, 3, "the sender samples body ordinals 1, 2 and 4");
+    assert.deepEqual(video.cuts.map(observed => observed.index), sampledBodyIndices);
+
+    const life = contract.reconstructActualTrace(typed);
+    const source = typed.find(value => value.event === "identity" && value.action === "open" && value.source)?.source;
+    assert.ok(source, "the old selected action made this source observable");
+    const jobOf = process => life.jobs.find(job => job.process === process);
+    const linksOf = job => typed.filter(row => row.event === "work-link" && row.job === job.job);
+    for (const [type, producer, capture, written] of [["v", pictureRun, 9002, 9002.5], ["a", soundRun, 9002.625, 9002.75]]) {
+      for (const [boundary, begin, observed, terminal] of [["F1", capture, written, 9004], ["F2", 9004, undefined, 9004.5]]) {
+        const process = `${boundary}.${type}`;
+        const callbacks = ownerEvents.filter(row => row.process === process && row.runToken === producer.token);
+        assert.deepEqual(callbacks.map(row => [row.source, row.phase, row.startedAt, row.endedAt]),
+          [[SOURCE, "begin", begin, undefined], [SOURCE, "end", begin, terminal]], process);
+        const job = jobOf(process);
+        assert.deepEqual(job?.events.map(row => [row.phase, row.at, row.outcome]),
+          [["start", begin, undefined], ["end", terminal, "success"]], `${process}: preserve the actual callback clock and terminal`);
+        assert.equal(job.events[0].observedAt, observed, `${process}: record the distinct actual observation time only when needed`);
+        assert.deepEqual(job.dependants, [{ page: PAGE, action: "seek" }], process);
+        const links = linksOf(job);
+        for (const [relation, value] of [["source", source], ["file", producer.inputFile],
+          ["output", job.resource], ["run", `run-${producer.token}`]]) {
+          assert.ok(links.some(link => link.relation === relation && link.value === value), `${process}: ${relation}`);
+        }
+        const edges = typed.filter(row => row.event === "dependency" && row.job === job.job);
+        assert.deepEqual(edges.map(edge => [edge.jobOwner, edge.action, edge.revision, edge.phase]),
+          [[job.owner, "seek", 1, "attach"], [job.owner, "seek", 1, "satisfy"]]);
+        const [attached, satisfied] = edges;
+        assert.ok(job.events[0].sequence < attached.sequence && attached.sequence < job.events[1].sequence &&
+          job.events[1].sequence < satisfied.sequence, process);
+        const binding = typed.find(row => row.event === "identity" && row.output === job.resource && row.action === "seek" &&
+          row.revision === 1 && row.file === 0 && row.sequence < attached.sequence);
+        assert.ok(binding, `${process}: logical viewer file 0 remains separate from independently read file ${producer.inputFile}`);
+      }
+    }
+    const job = jobOf("F1.v");
+    assert.notEqual(job.resource, jobOf("F1.a").resource);
+    assert.ok(!life.reasons.includes("late-attach"));
+
+    const replay = point => contract.reconstructDeliveryCut(typed, { ...scope, cut: point.cut });
+    const admitted = (result, owner) => result.physical.prefixes.find(prefix => prefix.owner === owner)?.through;
+    const actualAt = (result, id) => {
+      const prefix = typed.filter(row => row.sequence <= admitted(result, row.incarnation));
+      return contract.reconstructActualTrace(prefix).jobs.find(job => job.job === id);
+    };
+    const earlyResult = replay(early.cuts[0].cut);
+    for (const process of ["F1.v", "F1.a"]) {
+      const first = jobOf(process);
+      assert.deepEqual(actualAt(earlyResult, first.job)?.events.map(row => row.phase), ["start"],
+        `${process}: actual early native evidence cannot reveal an unobserved terminal`);
+      assert.ok(linksOf(first).filter(link => ["source", "file", "output", "run"].includes(link.relation))
+        .every(link => link.sequence <= admitted(earlyResult, first.owner)), `${process}: observed identity links belong to the early prefix`);
+    }
+    assert.equal(actualAt(earlyResult, jobOf("F2.v").job), undefined);
+    for (const [sampleIndex, observed] of video.cuts.entries()) {
+      const result = replay(observed.cut);
+      assert.equal(admitted(result, job.owner),
+        nativeSends[sampleIndex].sequence, "the separate browser/proxy aliases pair using actual received bytes, not future sends");
+      assert.ok(!result.gaps.some(gap => gap.kind === "gap" && gap.row === "Drain"));
+    }
+    const buffers = (result, media, type) => result.items.find(item => item.item === media.item)?.buffers
+      .find(buffer => buffer.required && buffer.trackType === type);
+    const intermediate = replay(pending);
+    for (const process of ["F2.v", "F2.a"]) {
+      const encoded = jobOf(process);
+      assert.deepEqual(actualAt(intermediate, encoded.job)?.events.map(row => row.phase), ["start", "end"],
+        `${process}: the matching native receipt now admits the actual encoder close`);
+    }
+    assert.deepEqual(buffers(intermediate, picture, "video")?.ranges, [[4, 8]]);
+    const inFlight = buffers(intermediate, sound, "audio");
+    assert.deepEqual([inFlight?.state, inFlight?.ranges], ["active", null]);
+    assert.equal(intermediate.coverage, true, JSON.stringify(intermediate.gaps.filter(gap => gap.kind === "gap")));
+    const finished = replay(completed);
+    assert.deepEqual(buffers(finished, sound, "audio")?.ranges, [[4, 8]]);
+    assert.equal(finished.coverage, true, JSON.stringify(finished.gaps.filter(gap => gap.kind === "gap")));
+  });

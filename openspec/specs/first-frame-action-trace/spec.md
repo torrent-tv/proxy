@@ -83,6 +83,15 @@ be detached; the job SHALL go on.
 - **THEN** their action is detached before the encoders are planned, also from a pending acquisition in the worker; the job runs on and satisfies the other viewer's action alone
 - **AND** `seekAnswer` has `adopted: true`, also when writing the trace fails
 
+#### Scenario: An observed encode run starts between demands
+
+- **GIVEN** an actual source context within its existing bounded lifetime and no current demand
+- **WHEN** the actual owner begins a source-output run and a matching adopted action joins before its terminal
+- **THEN** the trace SHALL preserve the real owner's measured begin with the same source, physical input file, live output session object and run identity, attaching only matching current demands by the viewer's independently selected file
+- **AND** the actual observation time SHALL remain independent of the captured start; an impossible future capture SHALL be an explicit loss, not an advance of the observation clock
+- **AND** the bounded diagnostic aliases SHALL NOT retain the output object, and an unobserved, expired or evicted lifetime SHALL NOT fabricate a begin
+- **AND** a replaced output, a different physical input, a different logical viewer file or a foreign terminal SHALL NOT close the original job or satisfy a different owner.
+
 #### Scenario: No seek is adopted yet (AC 3.2)
 
 - **GIVEN** a present viewer without an adopted seek, and a pending acquisition of their source
@@ -378,7 +387,9 @@ epoch and layer. Unobservable native internals SHALL be bounded or unknown.
 - **WHEN** an observed response has an encoded header, sampled ordinary binary frames and possibly a final marker
 - **THEN** dispatch SHALL precede the native call and successful handoff SHALL be observed only after a true return for that occurrence
 - **AND** headers, binary frames, cumulative attempted and admitted application bytes, payload bytes and backlog SHALL retain their separate meanings
-- **AND** a matching ordinary browser receipt SHALL bound only the causally proven prefix, never completion without the actual final handoff, receipt and body admission.
+- **AND** a matching ordinary browser receipt SHALL bound only the causally proven prefix, never completion without the actual final handoff, receipt and body admission
+- **AND** the exact encoded-header count SHALL distinguish samples preceding or following the receiving boundary, so neither a missing sample nor a competing or neighboring occurrence can prove that receipt
+- **AND** each supporting owner/sequence observation, including a proof-only admission count, SHALL be non-conflicting and in the same counter epoch; proof of the dispatch SHALL NOT admit the later supporting record.
 
 #### Scenario: A replica report arrives on a lane used by another viewing action
 - **WHEN** an authenticated report is applied or refused by the actual viewer/report owner
@@ -421,7 +432,9 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 
 #### Scenario: Separate sound has its own current selection
 - **WHEN** the current player's inventory terminal declares separate sound in the picture cut's scope
-- **THEN** the sound selection SHALL be joined independently of the picture selection to the exact required audio item and its own exact buffer range
+- **THEN** the sound selection SHALL be joined independently of the picture selection to the exact required audio item
+- **AND** at the picture ACK the selected audio may be active if its exact accepted body, parser, queue, live current item and track membership, release and dispatch are witnessed, and its dispatch precedes the picture cut within the same viewing scope and continuity; replay SHALL NOT claim audio completion or a range until its own ACK and matching observed range
+- **AND** a pending same-scope physical audio rebind SHALL require the latest applicable actual selection observation within the cut, either the current separate audio inventory or a successful selection transition, in the same player and scope; a completed rebind with its own current body, parser, native ACK and observed range SHALL NOT require an early manual choice notification
 - **AND** missing sound, stale selections and ranges from another item or selection SHALL leave a scoped gap without erasing valid picture proof.
 
 #### Scenario: An old audio switch and a muxed append
@@ -473,7 +486,7 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 #### Scenario: Page processing is checked for the item and cut that actually need it
 
 - **WHEN** an exact playlist body parses, a picture media cut requires separate sound, or independently witnessed work is pending
-- **THEN** replay SHALL recognize playlist completion without an append and require the current sound covering the known picture target when the picture contains it, or matching sound over the observed picture range otherwise, without treating every pending item as part of that cut
+- **THEN** replay SHALL recognize playlist completion without an append and require that completed current sound cover the known picture target when the picture contains it, or match the observed picture range otherwise, without treating every pending item as part of that cut
 - **AND** an absent required witness SHALL still be a gap.
 
 #### Scenario: A media parser emits a separately requested initialization map

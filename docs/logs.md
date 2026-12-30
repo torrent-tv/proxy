@@ -1211,7 +1211,18 @@ flowchart LR
   by that gate. The committed run-place claim ends when the scheduler no
   longer counts the run. Device slot visibility can remain unknown.
 - The run token joins first input (F1), first safe closure (F2), and successful
-  segment publication (P11). Open brackets the proxy's first safe output or
+  segment publication (P11). F1 and F2 starts observed within the existing
+  bounded, opted-in source lifetime survive a gap between demand memberships.
+  A later matching demand attaches to the already observed job, not a new
+  start. The start uses the encoder owner's measured time, with the actual
+  observation time preserved separately when it differs. A future capture
+  claim is a loss, not a change to the observer's clock. The bounded output
+  alias names the actual session object's lifetime through a weak reference,
+  not a reused output name, and does not retain its media. The input file
+  link names the physical file read, which can differ from the
+  viewer's selected file on the demand identity. Only the matching owner
+  terminal resolves the job; an unobserved start remains a loss.
+  Open brackets the proxy's first safe output or
   the end without one; the decoder-ready instant remains unavailable. A
   derived opening residual carries milliseconds as a quantity and identifies
   its run/output/startup calibration, not as an observed service interval.
@@ -1261,8 +1272,14 @@ status. `Drain` records dispatch before entering native code and observes a
 successful ordinary handoff only after a true return. The sampled
 `native-send` edges distinguish the encoded header and ordinary binary
 frames by `frameKind`; binary prefixes include exact framing overhead.
-A browser receipt can prove the actual lane and causal dispatch prefix,
-not a later native return. Transfer completion still needs the matching
+The measured encoded-header count fixes the receiving counter's side of the
+receipt boundary for the request. At each sampled body receipt its own
+cumulative application count must match a unique observed native handoff in
+the same counter epoch. A neighboring or conflicting sample cannot prove the
+occurrence. The actual handoff can be consulted to certify an earlier
+dispatch; it does not admit its own later record into that cut. A browser
+receipt proves the actual lane and causal dispatch prefix, not a later
+native return. Transfer completion still needs the matching
 final marker and the browser's accepted body. A cumulative sample at the full
 byte count does not replace the final marker. Binary body frames and the
 textual CloudEvent header have distinct counter epochs on the same lane.
@@ -1298,8 +1315,19 @@ the same physical lifetime or an exact muxed logical membership; a discard
 that marks the buffer superseded retires it. A complete retained sample outside the target
 proves a seek miss. After a partial removal, replay uses only the intersection
 with the earlier range; an unrelated surviving range cannot certify a missing
-target. Current separate sound must cover the known target if the picture
-does. A playlist completes with its accepted body and successful parse,
+target. Completed separate sound must cover the known target if the picture
+does. At a picture ACK, known current separate sound may still be executing:
+its accepted body, matching parse, queue, live logical buffer membership,
+release and dispatch establish an active append with no credited ACK or
+range. The dispatch must belong to the acknowledged picture's viewing scope
+and continuity and precede the cut. For a pending same-scope rebind to another
+audio selection, the latest applicable owner observation must establish that
+selection within the cut. The actual separate audio inventory may do so for
+an automatic HLS switch, without a user-choice notification. A completed
+append instead proves its own current membership, body, parser, ACK and
+range; it does not require an earlier manual switch terminal. Stale native
+membership, an unrelated pending item or an unobserved link cannot establish
+that state. A playlist completes with its accepted body and successful parse,
 not with an append. An init append can name a distinct parent media parse
 on the same chunk; the init's own accepted or held map and physical
 acknowledgement are still required. An init ACK never adds media time, even

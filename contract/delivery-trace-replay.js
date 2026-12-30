@@ -136,7 +136,7 @@ function boundarySamples(stream, row, layer, boundary, before = false) {
     event.mark !== "first" && event.reason !== "unobserved" && onEndpoint(event, row));
 }
 
-function ordinaryProof(receipt, browser, stream, proxyEdges, intake) {
+function ordinaryProof(receipt, browser, stream, proxyEdges, intake, conflicts) {
   const use = browser.filter(row => onEndpoint(row, receipt) && row.sequence <= receipt.sequence);
   const frames = use.filter(bodyReceipt);
   const headers = use.filter(headerReceipt);
@@ -152,36 +152,38 @@ function ordinaryProof(receipt, browser, stream, proxyEdges, intake) {
     row.sequence > intake.sequence && edgeOf(row, "native-ambiguous"));
   const remoteBoundary = row => checkedBody(row) || finalDispatch(row);
   const proxyCounts = (row, layer) => unique([true, false].flatMap(before =>
-    boundarySamples(stream, row, layer, remoteBoundary, before)), sample => sample.sequence);
-  const proof = before => {
-    let previous = initial[0];
-    let last;
-    for (const seen of frames) {
-      const samples = boundarySamples(browser, seen, "application-received", nativeReceipt, before)
-        .filter(row => row.counter === previous.counter && row.sequence > previous.sequence && row.bytes - previous.bytes >= seen.sizeBytes);
-      const peers = transmissions.filter(row => row.phase === "dispatch" && row.sizeBytes === seen.sizeBytes &&
-        (!last || onEndpoint(last, row) && row.sequence > last.sequence));
-      const proved = samples.flatMap(received => {
-        const bytes = received.bytes - header.sizeBytes;
-        return peers.flatMap(sent => {
-          const attempted = proxyCounts(sent, "application-attempted").filter(sample => sample.bytes === bytes);
-          if (attempted.length !== 1) return [];
-          const next = transmissions.find(row => onEndpoint(row, sent) && row.sequence > sent.sequence && row.phase === "dispatch");
-          const returns = transmissions.filter(row => row.phase === "observe" && onEndpoint(row, sent) && row.sizeBytes === sent.sizeBytes &&
-            row.sequence > sent.sequence && (!next || row.sequence < next.sequence)).filter(row =>
-              proxyCounts(row, "application-admitted").filter(sample => sample.bytes === bytes).length === 1);
-          if (returns.length !== 1 || ambiguity.some(row => onEndpoint(row, sent) && row.sequence < returns[0].sequence)) return [];
-          return [{ received, sent }];
-        });
+    boundarySamples(stream, row, layer, remoteBoundary, before)), sample => sample.sequence).filter(sample =>
+      !conflicts?.has(sample.sequence) && stream.every(prior => prior.sequence <= intake.sequence ||
+        prior.sequence >= sample.sequence || prior.event !== "delivery-counter" || prior.layer !== layer ||
+        !onEndpoint(prior, sample) || !conflicts?.has(prior.sequence) && prior.counter === sample.counter && prior.bytes <= sample.bytes));
+  // The unique encoded header count identifies which side this browser
+  // writes samples on. A neighbor's count must not prove this receipt.
+  const before = initial[0].sequence < header.sequence;
+  let previous = initial[0];
+  let last;
+  for (const seen of frames) {
+    const samples = boundarySamples(browser, seen, "application-received", nativeReceipt, before)
+      .filter(row => row.counter === previous.counter && row.sequence > previous.sequence && row.bytes - previous.bytes >= seen.sizeBytes);
+    const peers = transmissions.filter(row => row.phase === "dispatch" && row.sizeBytes === seen.sizeBytes &&
+      (!last || onEndpoint(last, row) && row.sequence > last.sequence));
+    const proved = samples.flatMap(received => {
+      const bytes = received.bytes - header.sizeBytes;
+      return peers.flatMap(sent => {
+        const attempted = proxyCounts(sent, "application-attempted").filter(sample => sample.bytes === bytes);
+        if (attempted.length !== 1) return [];
+        const next = transmissions.find(row => onEndpoint(row, sent) && row.sequence > sent.sequence && row.phase === "dispatch");
+        const returns = transmissions.filter(row => row.phase === "observe" && onEndpoint(row, sent) && row.sizeBytes === sent.sizeBytes &&
+          row.sequence > sent.sequence && (!next || row.sequence < next.sequence)).filter(row =>
+            proxyCounts(row, "application-admitted").filter(sample => sample.bytes === bytes).length === 1);
+        if (returns.length !== 1 || ambiguity.some(row => onEndpoint(row, sent) && row.sequence < returns[0].sequence)) return [];
+        return [{ received, sent }];
       });
-      if (proved.length !== 1) return null;
-      previous = proved[0].received;
-      last = proved[0].sent;
-    }
-    return last;
-  };
-  const possible = unique([proof(true), proof(false)].filter(Boolean), row => row.sequence);
-  return possible.length === 1 ? possible[0] : null;
+    });
+    if (proved.length !== 1) return null;
+    previous = proved[0].received;
+    last = proved[0].sent;
+  }
+  return last;
 }
 
 const contradictedFinal = (marker, remote) => {
@@ -217,7 +219,7 @@ function establishPeers(browser, streams, cut, note, index) {
       const exact = finalReceipt(receipt) ? finalMarkers.filter(target => !receipt.predecessor || witnessRef(receipt, target))
         .flatMap(target => supported(target).map(intake => ({ intake, target }))) :
         peers.flatMap(intake => {
-          const target = ordinaryProof(receipt, browser, streams.get(intake.incarnation), markers, intake);
+          const target = ordinaryProof(receipt, browser, streams.get(intake.incarnation), markers, intake, index.conflicts.get(intake.incarnation));
           return target && (!receipt.predecessor || witnessRef(receipt, target)) ? [{ intake, target }] : [];
         });
       if (actualDispatches.length > 1 || exact.length > 1 || exact.length === 1 &&
@@ -325,7 +327,28 @@ const bufferRetired = row => edgeOf(row, "buffer-retired", "end") && row.outcome
   edgeOf(row, "buffer-retired", "discard") && row.outcome === "superseded" && row.reason === "replaced";
 const bufferCreated = row => edgeOf(row, "buffer-created", "end") && row.outcome === "success";
 
-function witnessedBufferLifetime(row, target, history, precedents) {
+const observedSoundSelection = row => row.selection !== undefined && row.outcome === "success" &&
+  (row.row === "AudioList" && edgeOf(row, "inventory", "end") && row.audioState === "separate" ||
+    row.row === "AudioChange" && edgeOf(row, "soundtrack", "end"));
+
+function pendingSoundRebind(row, target, admitted, picture) {
+  if (!picture || !sameDeliveryScope(row.scope, picture.scope) || row.player !== picture.player) return true;
+  const observations = [...admitted.values()].filter(event => currentOwner(event, row) &&
+    logicalBuffer(event, row) && same(event, row, ["item", "stream"]));
+  const dispatch = observations.findLast(event => edgeOf(event, "append-media", "dispatch") && event.row === "B12.a");
+  if (!dispatch || observations.some(event => event.sequence > dispatch.sequence &&
+      same(event, dispatch, ["op", "attempt", "chunk"]) && ["ack", "end", "discard"].includes(event.phase))) return true;
+  // This item has a native append still in flight at the picture cut. A
+  // physical rebind alone does not establish the current selected sound.
+  // HLS can select it automatically: its observed inventory is authoritative
+  // even before a manual switch notification completes.
+  const selected = [...admitted.values()].findLast(event => observedSoundSelection(event) &&
+    event.incarnation === row.incarnation && sameDeliveryScope(event.scope, row.scope) &&
+    event.player === row.player && target.sequence < event.sequence);
+  return selected?.selection === row.selection;
+}
+
+function witnessedBufferLifetime(row, target, history, precedents, admitted, picture) {
   if (row.row !== "B9" || !edgeOf(row, "buffer-attached", "end") || row.outcome !== "success" ||
       target?.producer !== "browser" || target.row !== "B9" ||
       !(bufferCreated(target) || edgeOf(target, "buffer-attached", "end") && target.outcome === "success" && precedents.has(target)) ||
@@ -341,7 +364,11 @@ function witnessedBufferLifetime(row, target, history, precedents) {
   // lifetime witness cannot transfer any of the preceding selection's work.
   const ordinaryRebind = !retained && sameScope && sameType &&
     ["audio", "video"].includes(row.trackType) && row.stream !== "muxed" && target.stream !== "muxed";
-  if (row.selection !== target.selection && !ordinaryRebind) return false;
+  if (row.selection !== target.selection) {
+    if (!ordinaryRebind) return false;
+    if (row.trackType === "audio" && row.stream === "alt-audio" &&
+        !pendingSoundRebind(row, target, admitted, picture)) return false;
+  }
   // A muxed logical child names its same-scope physical A/V membership.
   const muxedChild = !retained && sameScope &&
     row.stream === "muxed" && row.track && ["audio", "video"].includes(row.trackType) && target.trackType === "audiovideo" &&
@@ -352,7 +379,7 @@ function witnessedBufferLifetime(row, target, history, precedents) {
     change.sequence > target.sequence && change.sequence < row.sequence && (bufferRetired(change) || bufferCreated(change)));
 }
 
-function preceding(row, admitted, precedents, bufferHistory, note) {
+function preceding(row, admitted, precedents, bufferHistory, note, picture) {
   if (!row.predecessor) return null;
   const target = priorRecord(row, admitted);
   const adoption = row.row === "B4.alloc" && row.reason === "seek-changed" && target?.row === "B4.alloc" &&
@@ -374,7 +401,7 @@ function preceding(row, admitted, precedents, bufferHistory, note) {
       target.outcome === "success" && precedents.has(target));
   let match = edge(target ?? {}) && witnessRef(row, target) &&
     (report ? reportRelation : row.row === "B9" && edgeOf(row, "buffer-attached", "end") && row.outcome === "success" ?
-      witnessedBufferLifetime(row, target, bufferHistory, precedents) :
+      witnessedBufferLifetime(row, target, bufferHistory, precedents, admitted, picture) :
       sameDeliveryScope(row.scope, target.scope) || adoption || retention) &&
     (target.incarnation !== row.incarnation || target.sequence < row.sequence);
   if (match && edgeOf(row, "clock-consumed", "release")) {
@@ -645,6 +672,39 @@ function parserForInit(queue, rows, current, transfer, precedents, matchesAttemp
   return parseDispatch(parser, current, precedents) ? parser : null;
 }
 
+function runningSeparateAudio(dispatch, history, proof, retired) {
+  const { precedents, parses, matchesAttempt, current, transfer } = proof;
+  if (retired || transfer.state !== "completed" || dispatch.row !== "B12.a" || dispatch.stream !== "alt-audio" ||
+      !edgeOf(dispatch, "append-media", "dispatch") || dispatch.track === undefined || !ordinal(dispatch.sn) || !ordinal(dispatch.cc)) return null;
+  const release = precedents.get(dispatch);
+  const queue = precedents.get(release);
+  const sameAppend = row => row.row === dispatch.row && row.op === dispatch.op && currentOwner(dispatch, row) &&
+    same(dispatch, row, ["player", "selection", "item", "chunk", "trackType", "stream", "sn", "cc"]) &&
+    compatible(dispatch, row, [...DELIVERY_COORDINATES, "association", "lane"]);
+  if (!release || !edgeOf(release, "append-media", "release") || !sameAppend(release) ||
+      !same(dispatch, release, snapshotFields) || !queue || !edgeOf(queue, "append-media", "queue") ||
+      !sameAppend(queue) || !currentOwner(release, queue)) return null;
+
+  // The live physical membership must name this item and track. A creation
+  // alone, or an older attachment before another binding, is not membership.
+  const member = history.findLast(row => actualBuffer(row, dispatch) && sameBufferOwner(row, dispatch) &&
+    (bufferCreated(row) || bufferRetired(row) || edgeOf(row, "buffer-attached", "end") && row.outcome === "success"));
+  if (!member || !edgeOf(member, "buffer-attached", "end") || retentionEdge(member) || !precedents.has(member) ||
+      !currentOwner(release, member) || !logicalBuffer(member, dispatch) ||
+      !same(member, dispatch, ["item", "stream"]) || dispatch.trackType !== "audio") return null;
+
+  const parsed = precedents.get(queue);
+  if (!parses.includes(parsed) || !currentOwner(queue, parsed) || parsed.row !== "B8.a" ||
+      !same(parsed, queue, ["player", "selection", "item", "chunk", "stream", "sn", "cc"]) ||
+      !compatible(parsed, queue, ["track", "level", "cc", "part"]) || !matchesAttempt(queue)) return null;
+  const parsing = parseDispatch(parsed, current, precedents);
+  const body = precedents.get(parsing);
+  if (!body || body.row !== "B7.a" || !edgeOf(body, "body-validated", "end") || !acceptedMarker(body) ||
+      !currentOwner(parsing, body) || !same(body, parsing, ["player", "selection", "item", "stream", "sn", "cc"]) ||
+      !compatible(body, parsing, ["request", "wire", "track", "level", "cc", "part"]) || !matchesAttempt(body)) return null;
+  return [body, parsing, parsed, queue, member];
+}
+
 function projectBuffers(rows, ranges, history, required, proof, note) {
   const { precedents, parses, matchesAttempt, current: currentEdges, transfer, positionFor, selectedItem } = proof;
   const operations = group(rows.filter(physicalAppend), row => tuple(...bufferKeyFields.map(key => row[key])));
@@ -714,12 +774,14 @@ function projectBuffers(rows, ranges, history, required, proof, note) {
         changes.length && !completeRange ? "missing-bound" : "missing-row-evidence" :
       anchor.reason ?? "buffer-pending";
     if (ack && state === "unknown") note(reason, ack, [...edges, ...changes, ...(selected ?? [])]);
-    const evidence = refs([...edges, ...[queue, nativeBuffer, retired, derived].filter(Boolean), ...changes, ...(selected ?? [])]);
+    const pending = !selectedItem && required && state === "active" && runningSeparateAudio(anchor, history, proof, retired);
+    const evidence = refs([...edges, ...[queue, nativeBuffer, retired, derived].filter(Boolean), ...changes, ...(selected ?? []),
+      ...(pending || [])]);
     const value = { ...choose(first, bufferKeyFields), required: historical ? false : required, state, reason,
       snapshot: state === "completed" || historical ? init ? selected[0].snapshot : snapshot : null,
       ranges: state === "completed" || historical ? init ? [] : surviving : null, evidence };
     if (!muxedAppend(first)) {
-      result.push({ value, ready: state === "completed" && Boolean(parsed), anchor });
+      result.push({ value, ready: state === "completed" && Boolean(parsed), pending: Boolean(pending), anchor });
       continue;
     }
     // One physical append/range witnesses the actual logical members, without
@@ -842,9 +904,9 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
   const own = edges.filter(row => row.producer === "browser");
   const scoped = own.filter(row => sameDeliveryScope(row.scope, cut.scope));
   const current = scoped.filter(row => compatible(row, cut, ["player"]));
-  const applied = (stream, player) => current.findLast(row => row.player === player && row.outcome === "success" && row.phase === "end" &&
-    row.selection !== undefined && (stream === "alt-audio" ? row.row === "AudioChange" ||
-      edgeOf(row, "inventory", "end") && row.row === "AudioList" && row.audioState === "separate" : row.row === "Quality"));
+  const applied = (stream, player) => current.findLast(row => row.player === player &&
+    (stream === "alt-audio" ? observedSoundSelection(row) : row.row === "Quality" &&
+      row.outcome === "success" && row.phase === "end" && row.selection !== undefined));
   const itemStarts = group(current.filter(row => row.item !== undefined && row.player !== undefined && row.selection !== undefined &&
     (loader(row) && ["begin", "dispatch"].includes(row.phase) || edgeOf(row, "request-dispatch", "dispatch"))),
   row => tuple(row.player, row.item));
@@ -981,7 +1043,7 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
       ...coordinates, demand, transfer, page, buffers: currentBuffers, evidence: refs([...rows, ...remote]) };
     if (cut.kind === "buffer-observed" && selectedItem && entry.required && coordinates.sn !== "init" &&
         ["main", "muxed"].includes(coordinates.stream ?? cut.stream)) pictures.push(entry);
-    details.set(entry, { first, rows, remote, missingOutput });
+    details.set(entry, { first, rows, remote, missingOutput, membership });
     result.push(entry);
   }
   for (const picture of pictures) {
@@ -1000,8 +1062,21 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
         buffer.required && buffer.trackType === "audio" && buffer.state === "completed" &&
         (target !== undefined ? coversPosition(buffer.ranges, target) :
           pictureRanges.some(([start, end]) => buffer.ranges?.some(([a, b]) => start < b && a < end)))));
-      if (edgeOf(inventory, "inventory", "end") && inventory.outcome === "success" && inventory.selection !== undefined &&
-          matching.some(item => !details.get(item).missingOutput)) continue;
+      if (edgeOf(inventory, "inventory", "end") && inventory.outcome === "success" && inventory.selection !== undefined) {
+        if (matching.some(item => !details.get(item).missingOutput)) continue;
+        // This is a picture cut, not a future audio ACK. A buffer whose exact
+        // selected append is still executing is observed, but not completed.
+        const inFlight = candidates.filter(item => {
+          const { missingOutput, membership } = details.get(item);
+          const pending = membership.filter(buffer => buffer.pending);
+          return pending.length === 1 && !missingOutput && item.page.state === "active" &&
+            ["active", "completed"].includes(item.demand.state) &&
+            details.get(picture).membership.some(buffer => buffer.ready && buffer.value.trackType === "video" &&
+              edgeOf(buffer.anchor, "append-media", "ack") && currentOwner(cut, pending[0].anchor) &&
+              ordinal(buffer.anchor.cc) && buffer.anchor.cc === pending[0].anchor.cc);
+        });
+        if (picture.page.state === "completed" && pictureRanges.length && inFlight.length === 1) continue;
+      }
       for (const item of candidates) {
         const detail = details.get(item);
         if (item.demand.state === "active" || item.demand.state === "completed" || detail.missingOutput) {
@@ -1312,9 +1387,11 @@ export function reconstructDeliveryCut(records, selector) {
   const possiblePredecessors = new Map(admitted.map(row => [tuple(row.incarnation, row.sequence), row]));
   const precedents = new Map();
   const bufferHistory = group(edges.filter(row => row.producer === "browser" && row.row === "B9"), physicalBufferKey);
+  const picture = cut.kind === "buffer-observed" && bound && edgeOf(bound, "append-media", "ack") &&
+    bound.trackType === "video" ? bound : null;
   for (const row of edges) {
     const current = sameDeliveryScope(row.scope, cut.scope);
-    const predecessor = preceding(row, possiblePredecessors, precedents, bufferHistory, current ? note : () => {});
+    const predecessor = preceding(row, possiblePredecessors, precedents, bufferHistory, current ? note : () => {}, picture);
     if (predecessor) precedents.set(row, predecessor);
     if (current && ["unsupported", "native-internals", "missing-bound", "missing-identity"].includes(row.reason)) {
       note(row.reason, row, [row], "unavailable");

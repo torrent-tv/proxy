@@ -1,21 +1,117 @@
 /**
  * @file The boundary for private WebTorrent 2.8.5 state and wire queues.
  * Keep library-private assumptions here and check them when the pinned
- * WebTorrent, torrent-piece, bittorrent-protocol or ut_metadata (4.0.3) version
- * changes.
+ * WebTorrent, torrent-piece, bittorrent-protocol (4.1.21) or ut_metadata (4.0.3)
+ * version changes.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import path from "node:path";
 import parseTorrent from "parse-torrent";
 
 import { readStated } from "../../../utils/bencoded-values.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
+import { packageFolder } from "../../../utils/package-folder.js";
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
 
 // torrent-piece 3.0.2, index.js: BLOCK_LENGTH.
 export const BLOCK_BYTES = 1 << 14;
+
+/** The longest message libtorrent takes: OpenSpec change `stated-messages`, design.md, "The longest message". */
+const LONGEST_MESSAGE_BYTES = 1 << 20;
+/** The extensions WebTorrent gives a connection, by the names a peer numbers them with. */
+const EXTENSIONS = ["ut_metadata", "ut_pex", "lt_donthave"];
+
+/** @returns {Function} The class `Wire` WebTorrent makes its connections of. */
+export function wireClass() {
+  const folder = packageFolder(["webtorrent", "bittorrent-protocol"], import.meta.url);
+  return createRequire(import.meta.url)(path.join(folder, "index.js")).default;
+}
+
+/**
+ * Keep of a peer's extended handshake what is read after it was handled. An incoming connection can read it before it
+ * is given its extensions, so their numbers are kept by name too.
+ *
+ * @param {object} wire
+ */
+function keepWhatIsRead(wire) {
+  const reqq = wire.peerExtendedHandshake?.reqq;
+  wire.peerExtendedHandshake = typeof reqq === "number" ? { reqq } : {};
+  const numbers = wire.peerExtendedMapping;
+  const names = [...Object.keys(wire._ext), ...EXTENSIONS].filter((name) => Object.hasOwn(numbers, name));
+  wire.peerExtendedMapping = Object.fromEntries(names.map((name) => [name, numbers[name]]));
+}
+
+/**
+ * Check the length a peer states for a message before its bytes are kept, keep the bytes of a message that is on its
+ * way in one piece of memory, and keep of an extended handshake only what is read later. For every connection made of
+ * the class, so to be called before the client is made: an incoming connection reads messages before WebTorrent has
+ * found its torrent.
+ *
+ * @param {Function} Wire - The class of `bittorrent-protocol`.
+ * @param {(stated: { wire: object, length: number, longest: number }) => void} onRefused - Once for a connection that
+ *   is closed for the length of a message.
+ * @throws {Error} When the class has not the functions this replaces.
+ */
+export function boundMessages(Wire, onRefused) {
+  for (const name of ["_write", "_onMessageLength", "_onExtended"]) {
+    if (typeof Wire.prototype[name] !== "function") throw new Error(`bittorrent-protocol: no function Wire.${name}`);
+  }
+  const { _write: write, _onMessageLength: readLength, _onExtended: readExtended } = Wire.prototype;
+  const refused = new WeakSet();
+  /** @type {WeakMap<object, { bytes: Uint8Array, used: number }>} What has come of the awaited message, as it came. */
+  const waiting = new WeakMap();
+
+  Wire.prototype._onMessageLength = function (buffer) {
+    const length = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).readUInt32BE(0);
+    // A web seed is a wire of this process, which makes its messages of the bytes it fetched.
+    if (length <= LONGEST_MESSAGE_BYTES || this.type === "webSeed") return readLength.call(this, buffer);
+    refused.add(this);
+    // The loop of `_write` ends here: more is awaited than can come.
+    this._parse(Number.POSITIVE_INFINITY, this._onMessageLength);
+    this._buffer = [];
+    this._bufferSize = 0;
+    onRefused({ wire: this, length, longest: LONGEST_MESSAGE_BYTES });
+    this.destroy();
+  };
+
+  // A part that does not complete the awaited message is held as it came: the library decrypts it with the rest, and
+  // it would join every part to all before it.
+  Wire.prototype._write = function (data, cb) {
+    // The callback is called: without it the stream never finishes.
+    if (refused.has(this)) return cb(null);
+    if (this._parser !== this._onMessage) return write.call(this, data, cb);
+    const awaited = this._parserSize - this._bufferSize;
+    const held = waiting.get(this) ?? { bytes: new Uint8Array(0), used: 0 };
+    const used = held.used + data.length;
+    const complete = used >= awaited;
+    if (complete && held.used === 0) return write.call(this, data, cb);
+    if (used > held.bytes.length) {
+      const bytes = new Uint8Array(Math.max(used, Math.min(2 * held.bytes.length, awaited)));
+      bytes.set(held.bytes.subarray(0, held.used));
+      held.bytes = bytes;
+    }
+    held.bytes.set(data, held.used);
+    held.used = used;
+    if (complete) {
+      waiting.delete(this);
+      return write.call(this, held.bytes.subarray(0, used), cb);
+    }
+    waiting.set(this, held);
+    cb(null);
+  };
+
+  Wire.prototype._onExtended = function (number, bytes) {
+    try {
+      return readExtended.call(this, number, bytes);
+    } finally {
+      if (number === 0) keepWhatIsRead(this);
+    }
+  };
+}
 
 function pieceBuffer(piece) {
   const buffer = piece?._buffer;

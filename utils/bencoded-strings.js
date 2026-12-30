@@ -5,12 +5,11 @@
  * because `overrides` of `package.json` do not apply where the proxy is a dependency.
  */
 
-import { realpathSync } from "node:fs";
-import { findPackageJSON, createRequire } from "node:module";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { holdNumberKeys } from "./bencoded-number-keys.js";
+import { packageFolder } from "./package-folder.js";
 
 /** The packages that read with `bencode`, each as the chain of packages that leads to it. */
 const CHAINS = [
@@ -57,17 +56,7 @@ function replaceIn(folder) {
  */
 export function refuseNegativeStrings(from = import.meta.url) {
   const folders = new Set();
-  for (const chain of CHAINS) {
-    let base = from;
-    let manifest;
-    for (const name of [...chain, "bencode"]) {
-      // `require.resolve` cannot follow a package that exports an ES module only.
-      // The libraries resolve from their real folder, not from a link to it.
-      manifest = realpathSync(findPackageJSON(name, base));
-      base = pathToFileURL(manifest).href;
-    }
-    folders.add(path.dirname(manifest));
-  }
+  for (const chain of CHAINS) folders.add(packageFolder([...chain, "bencode"], from));
   folders.forEach(replaceIn);
   return [...folders];
 }

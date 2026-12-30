@@ -325,6 +325,9 @@ below).
   (or `not asked again on this connection`, also when the peer has withdrawn `ut_metadata`), a warning: a peer sent a torrent description whose
   SHA-1 is not the magnet link's infohash. The torrent goes on waiting for a description, and the
   peer's connection stays. At most two lines for a connection.
+- `torrent-pool: closed the connection to peer <address>: it states a message of <length> bytes, the longest read is <longest>`
+  (or `peer of unknown address`, for an incoming connection whose torrent is not found yet), a warning. One line
+  for a connection.
 - `torrent-pool: [<infohash8>] dropped a metadata message from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`,
   a warning: the message changes nothing and the peer's connection stays. One line for a connection.
 - `torrent-pool: [<infohash8>] peer <address> repeated its extended handshake while its description is asked for: the <N> piece(s) are not asked for again; more repeats on this connection are not logged`,

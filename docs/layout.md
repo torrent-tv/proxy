@@ -133,7 +133,9 @@ The request and response fields the page relies on:
   infohash, so what is taken is what was compared. A wire is asked again once;
   after the last refusal it takes and asks for nothing. A repeated extended
   handshake does not restart a description that is being asked for. It drops a metadata
-  message that `ut_metadata` cannot process, so that the wire reads on. It also points every
+  message that `ut_metadata` cannot process, so that the wire reads on. It closes a connection that
+  states a message longer than any it can be sent, before its bytes are kept, holds the bytes of a
+  message on its way in one piece of memory, and keeps of a peer's extended handshake only what is read later. It also points every
   wire whose complete description equals the torrent's at the torrent's own
   bytes; a wire whose bytes differ keeps its own.
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played
@@ -327,6 +329,8 @@ with another version of them.
   torrent libraries read with; imported by `utils/torrent-source-key.js` and the torrent thread.
   `utils/bencoded-number-keys.js` — a dictionary with number keys takes memory in proportion to its text in the same
   copies (`utils/bencoded-strings.js`).
+  `utils/package-folder.js` — the folder of a package as the libraries find it (`utils/bencoded-strings.js`,
+  `WebTorrentTailRepeatAdapter`).
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
   `utils/read-whole.js` — a file read whole with one request for its length (`storage/segment-store/SegmentStore.js`).

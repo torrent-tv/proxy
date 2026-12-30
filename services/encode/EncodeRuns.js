@@ -23,7 +23,8 @@ import { buildOriginalCommand } from "./source-command.js";
 import { writeAdmittedInput } from "./AdmittedInput.js";
 import { shareAdmittedInput } from "./shared-admitted-input.js";
 import { nextPacketInputs } from "./next-packet-input.js";
-import { expectedCopyBoundary, proveCopyBoundary } from "./copy-boundary-proof.js";
+import { proveCopyBoundary } from "./copy-boundary-proof.js";
+import { copiedPictureEvidence } from "./copied-picture-evidence.js";
 import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksOnlyItsLeadingPictures } from "./piece-completeness.js";
 import { leadingPictures, presentationSegment } from "./segment-formats/presentation-segment.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
@@ -1468,6 +1469,7 @@ export class EncodeRuns {
             durationMs: publishEndedAt - publishStartedAt, outcome: publishOutcome });
         }
         if (!published) throw new Error(`Closed piece #${index} could not be stored.`);
+        run.copyBoundaries?.get(index)?.discard();
         run.copyBoundaries?.delete(index);
         if (index === safeIndex) this.#host.observeWait?.(session.file.sourceKey, "first-piece-published", {
           output: address, segment: index, startedAt: observedStart, endedAt: performance.now(),
@@ -1525,6 +1527,7 @@ export class EncodeRuns {
         }
         run.releasePlace?.();
         this.#runsByInputToken.delete(inputToken);
+        for (const evidence of run.copyBoundaries?.values() ?? []) evidence?.discard();
         run.copyBoundaries?.clear();
         if (admittedInput.original) {
           const reads = admittedInput.reads?.();
@@ -1621,7 +1624,8 @@ export class EncodeRuns {
       const grid = session.timeline.published ?? session.timeline.boundaries;
       const noteCopyBoundary = (input, index) => {
         if (!run.copyBoundaries) return;
-        run.copyBoundaries.set(index, expectedCopyBoundary(input, { from: grid[index], to: grid[index + 1],
+        run.copyBoundaries.get(index)?.discard();
+        run.copyBoundaries.set(index, copiedPictureEvidence(input, { from: grid[index], to: grid[index + 1],
           origin: admittedInput.originSeconds, index, address: session.outputKey, run: admittedInput.runTag,
           hasNextCut: index < session.timeline.segmentCount - 1 }));
       };

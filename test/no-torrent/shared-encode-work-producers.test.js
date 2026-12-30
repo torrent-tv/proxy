@@ -3,6 +3,7 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { reconstructActualTrace, validateActualTrace } from "../../contract/envelope.js";
+import { copiedPictureEvidence } from "../../services/encode/copied-picture-evidence.js";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
 import { EncodeOrchestrator } from "../../services/encode/EncodeOrchestrator.js";
 import { EncodeRuns } from "../../services/encode/EncodeRuns.js";
@@ -11,6 +12,7 @@ import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { MachineBudget } from "../../services/storage/MachineBudget.js";
 import { SourceWaitTrace } from "../../utils/wait-trace.js";
 import { fakeProcess, silentLogger } from "./helpers/encode-run.js";
+import { asView } from "./helpers/packet-views.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
 
 const FILE = { sourceKey: "film", fileIndex: 0 };
@@ -408,4 +410,42 @@ for (const copyAt of [4000, 9000]) {
       assert.equal(stretches.some(row => row.provenance === "measured" && row.activeMs === copyAt - 1000 && row.blockedMs === 0), false,
         "time spent awaiting the deferred read is not measured active service and cannot price the overlap");
     });
+}
+
+for (const proved of [true, false]) {
+  const after = proved ? "what is kept of it for the proof of a copied picture, then none" : "none";
+  test(`the memory claims of a packet input follow what is held: the whole of it, then ${after}`, { timeout: 5000 }, async () => {
+    const { rows, observeWait } = traceFor();
+    // Two bytes of pictures, and 17 bytes of evidence for each.
+    const source = { ...FILE, input: { ranges: [[0, 1]], tracks: [{
+      track: { type: "video", codecId: "vp8", width: 64, height: 64 }, mode: "copy",
+      packets: asView([{ pts: 0.96, duration: 0.04, keyframe: true, ranges: [[0, 0]] },
+        { pts: 1, duration: 0.04, keyframe: false, ranges: [[1, 1]] }]) }] } };
+    const ready = Promise.withResolvers();
+    const inputs = new EncodeInputs({
+      matroskaIdOf, resolve: async () => ({ kind: "result", sources: [source] }),
+      readRanges: async () => [INPUT.subarray(0, 2)], reviseBudget: async () => inputs.allow(36),
+      changed: () => ready.resolve(), failed: (_output, error) => ready.reject(error), observeWait
+    });
+    const output = { id: "picture", outputKey: "picture", file: FILE };
+    assert.equal(inputs.take(output, 0, 0), null);
+    await ready.promise;
+    const admitted = inputs.take(output, 0, 0);
+    const evidence = proved ? copiedPictureEvidence(admitted, { from: 1, to: 2, origin: 0.95, index: 1, address: "picture",
+      run: "run", hasNextCut: true }) : null;
+    const edges = () => {
+      const claims = rows.filter(row => row.event === "work-claim" && row.resource === "input-memory");
+      const order = [...new Set(claims.map(row => row.claim))];
+      return claims.map(row => [order.indexOf(row.claim), row.phase, row.amount]);
+    };
+    const whole = [[0, "requested", 36], [0, "granted", 36]];
+    assert.deepEqual(edges(), whole);
+    admitted.release();
+    const released = [...whole, [0, "released", 36], ...(proved ? [[1, "held", 34]] : [])];
+    assert.deepEqual(edges(), released);
+    admitted.release();
+    evidence?.discard();
+    evidence?.discard();
+    assert.deepEqual(edges(), [...released, ...(proved ? [[1, "released", 34]] : [])]);
+  });
 }

@@ -28,7 +28,8 @@ the index memory has admitted.
 ### Requirement: The reservation covers the bytes given to the encoder
 
 The admission SHALL reserve, before a byte is read, the bytes of the input's ranges, or the bytes of its packets together where
-those are more, and nothing else. `claimOf` of a packets input SHALL state the bytes of its ranges, for converted PCM too.
+those are more, and 17 bytes for each picture of a copied track, and nothing else. What is reserved for the pictures SHALL stay
+reserved after the input is released, until their piece is published or its run has ended, where the piece needs a proof. `claimOf` of a packets input SHALL state the bytes of its ranges, for converted PCM too.
 
 #### Scenario: Packets that share bytes
 - **WHEN** 1000 pictures of 1 000 000 bytes each name one place of the file
@@ -46,6 +47,14 @@ those are more, and nothing else. `claimOf` of a packets input SHALL state the b
 #### Scenario: A sample cut in two
 - **WHEN** a packet of converted PCM ends inside a sample
 - **THEN** the admission is refused before the encoder is started, and the reservation is given back
+
+#### Scenario: A copied picture
+- **WHEN** an input of 96 copied pictures that share no bytes is admitted
+- **THEN** its bytes and 1632 more are reserved
+
+#### Scenario: The evidence of a piece that is not published yet
+- **WHEN** the input of a copied piece that needs a proof is released
+- **THEN** 17 bytes for each of its pictures stay reserved, and none once the piece is published or refused or the run has ended
 
 ### Requirement: PCM is converted in parts
 

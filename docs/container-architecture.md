@@ -310,7 +310,8 @@ packets than bytes reads the same bytes again and is refused as
 4. `EncodeInputs` resolves the same indexed ranges used by download demand.
    `AdmittedInput` reserves their bytes, or the bytes of the packets together
    where those are more because packets share bytes (each is given to the encoder
-   in full), and reads them before ffmpeg starts. It goes through the packets once, giving
+   in full), and 17 bytes for each picture of a copied track, for the records its
+   piece may be proved by (`docs/encode-architecture.md`), and reads them before ffmpeg starts. It goes through the packets once, giving
    the thread back between parts: each packet's address is checked, and packet
    hashes, track declarations and exact timing participate in input identity.
 5. `MatroskaInput` writes the admitted packets with their declarations and

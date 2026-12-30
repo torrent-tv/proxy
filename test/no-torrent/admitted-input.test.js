@@ -13,6 +13,7 @@ import { numbersFrom, upTo } from "./helpers/mp4-samples.js";
 import { assertProportional } from "./helpers/packet-growth.js";
 import { countedPackets, indexOf, RATE, SOUND_TABLES, SOUND_TRACK } from "./helpers/packet-tables.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { uncountedReserve } from "./helpers/admitted-input.js";
 
 const packet = { pts: 2, dts: 1.9, duration: 0.1, keyframe: true, ranges: [[4, 5]] };
 const source = { sourceKey: "source", fileIndex: 0, timeShiftSeconds: 1,
@@ -756,6 +757,34 @@ for (const [codecId, bitDepth, form] of [["pcm_f32be", 32, { swap: true }], ["pc
   });
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Copied pictures: the records of their evidence
+// ---------------------------------------------------------------------------------------------------------------
+
+/** What is asked of memory for one input of `packets` of one track, planned in `mode`. */
+async function reservedFor(track, mode, packets) {
+  let asked = null;
+  const result = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 2]], tracks: [
+    { track, mode, packets: asView(packets) }] } }], reserve: bytes => { asked = bytes; return () => {}; },
+  readRanges: async () => [Buffer.from("abc")] });
+  result.release?.();
+  return asked;
+}
+
+test("an input of copied pictures asks for 17 bytes a picture beside its own", async () => {
+  const packets = upTo(3).map(at => ({ pts: at * 0.04, duration: 0.04, keyframe: true, ranges: [[at, at]] }));
+  assert.deepEqual([await reservedFor(PICTURE_TRACK, "copy", packets), await reservedFor(PICTURE_TRACK, "transcode", packets),
+    await reservedFor(OPUS_TRACK, "copy", packets)], [3 + 51, 3, 3]);
+});
+
+/** The options of a piece between 1 s and 2 s whose run begins at 0.95 s. */
+const PIECE = { from: 1, to: 2, origin: 0.95, index: 1, address: "output", run: "run", hasNextCut: true };
+
+/** An admitted copied picture track of `packets`, whose first picture is shown before the cut, over `bytes`. */
+const admittedCopy = (bytes, ranges, packets) => admitInput({ matroskaIdOf, sources: [{ sourceKey: "source", fileIndex: 0, input: {
+  ranges, tracks: [{ track: PICTURE_TRACK, mode: "copy", packets: asView(packets) }] } }], reserve: uncountedReserve,
+readRanges: async (_source, wanted) => wanted.map(([start, end]) => bytes.subarray(start, end + 1)) });
+
 /**
  * A clock that moves by one at each reading, in place of `performance.now`: the turns of `utils/take-turns.js` then find the
  * work as long as the others' turn at every step, so none is skipped, whatever the machine does.
@@ -764,6 +793,85 @@ function countedClock(t) {
   let at = 0;
   t.mock.method(performance, "now", () => ++at);
 }
+
+test("copied pictures are hashed as they are written: none is made ahead, and other work runs between two writes",
+  { timeout: 60_000 }, async t => {
+    const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+    const count = 2000, length = 65_536;
+    const { view, asked } = countedPackets(upTo(count).map(at => ({ pts: 0.96 + at * 0.04, duration: 0.04, keyframe: at === 0,
+      ranges: [[0, length - 1]] })));
+    const admitted = await admittedCopy(Buffer.alloc(length, 5), [[0, length - 1]], view);
+    const admittedMade = asked.made;
+    const evidence = copiedPictureEvidence(admitted, PIECE);
+    assert.equal(asked.made, admittedMade, "attaching the evidence made a packet");
+    countedClock(t);
+    let turns = 0, running = true;
+    const tick = () => { turns++; if (running) setImmediate(tick); };
+    const writes = [];
+    setImmediate(tick);
+    try {
+      await writeAdmittedInput(admitted, new Writable({ write(_chunk, _encoding, done) {
+        writes.push({ made: asked.made - admittedMade, turns });
+        done();
+      } }));
+    } finally { running = false; }
+    assert.ok(writes[0].made <= 2, `${writes[0].made} pictures taken before the first write`);
+    assert.ok(writes[1].turns > writes[0].turns, "no other work ran between two writes");
+    assert.equal(evidence.whole, true);
+  });
+
+test("a copied picture of 1 MiB is hashed and written in parts of at most 64 KiB, with the bytes of one without evidence",
+  async () => {
+    const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+    const bytes = Buffer.alloc(2 ** 20);
+    for (let at = 0; at < bytes.length; at++) bytes[at] = (at * 13 + (at >> 7)) & 255;
+    const packets = [{ pts: 0.96, duration: 0.04, keyframe: true, ranges: [[0, bytes.length - 1]] }];
+    const written = async attach => {
+      const admitted = await admittedCopy(bytes, [[0, bytes.length - 1]], packets);
+      const evidence = attach ? copiedPictureEvidence(admitted, PIECE) : null;
+      const parts = await Array.fromAsync(streamOf(admitted));
+      admitted.release();
+      return { parts, evidence };
+    };
+    const plain = await written(false), proved = await written(true);
+    assert.ok(proved.parts.every(part => part.length <= 65536), "a part longer than 64 KiB");
+    assert.deepEqual(Buffer.concat(proved.parts), Buffer.concat(plain.parts));
+    assert.equal(proved.evidence.holds([{ bytes }]), true);
+  });
+
+test("an input of two copied pictures asks for the records of both", async () => {
+  const packets = upTo(3).map(at => ({ pts: at * 0.04, duration: 0.04, keyframe: true, ranges: [[at, at]] }));
+  const copied = sourceKey => ({ sourceKey, fileIndex: 0, input: { ranges: [[0, 2]],
+    tracks: [{ track: PICTURE_TRACK, mode: "copy", packets: asView(packets) }] } });
+  let asked = null;
+  await admitInput({ matroskaIdOf, sources: [copied("first"), copied("second")],
+    reserve: bytes => { asked = bytes; return null; }, readRanges: async () => [] });
+  assert.equal(asked, 2 * (3 + 3 * 17));
+});
+
+test("a proof is taken where an earlier picture, not the last one, is shown past the next cut", async () => {
+  const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+  // The first is shown until 2.1 s and the last until 1.34 s; both begin before the cut at 2 s.
+  const admitted = await admittedCopy(Buffer.from("abc"), [[0, 2]], [{ pts: 1.2, duration: 0.9, keyframe: true, ranges: [[0, 0]] },
+    { pts: 1.3, duration: 0.04, keyframe: false, ranges: [[1, 1]] }]);
+  assert.notEqual(copiedPictureEvidence(admitted, PIECE), null);
+});
+
+test("the records of an input with sound are of its pictures, on the clock the input is written on", async () => {
+  const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+  const admitted = await admitInput({ matroskaIdOf, sources: [{ sourceKey: "source", fileIndex: 0, input: { ranges: [[0, 3]], tracks: [
+    { track: PICTURE_TRACK, mode: "copy", packets: asView([{ pts: 0.96, duration: 0.04, keyframe: true, ranges: [[0, 0]] },
+      { pts: 1.04, duration: 0.04, keyframe: false, ranges: [[1, 1]] }]) },
+    { track: OPUS_TRACK, mode: "copy", packets: asView([{ pts: 0.98, duration: 0.02, keyframe: true, ranges: [[2, 2]] },
+      { pts: 1, duration: 0.02, keyframe: true, ranges: [[3, 3]] }]) }] } }], reserve: uncountedReserve,
+  readRanges: async () => [Buffer.from("abcd")] });
+  const evidence = copiedPictureEvidence(admitted, PIECE);
+  // No options: the input's own origin, 0.96 s, is the zero of its clock.
+  await Array.fromAsync(admitted.stream());
+  assert.equal(evidence.whole, true);
+  assert.deepEqual([evidence.at(0).stamp, evidence.at(1).stamp], [0, 80_000]);
+  assert.equal(evidence.holds([{ bytes: Buffer.from("a") }, { bytes: Buffer.from("b") }]), true);
+});
 
 /** `count` pictures of 128 bytes each, admitted. */
 function manySmallPackets() {
@@ -775,7 +883,15 @@ function manySmallPackets() {
 
 for (const [what, admit] of [
   ["many small packets", manySmallPackets],
-  ["one PCM packet converted in many parts", () => admittedOver(Buffer.alloc(2 ** 20, 3), pcmSource("pcm_f32be", 32, [[0, 2 ** 20 - 1]]))]
+  ["one PCM packet converted in many parts", () => admittedOver(Buffer.alloc(2 ** 20, 3), pcmSource("pcm_f32be", 32, [[0, 2 ** 20 - 1]]))],
+  ["copied pictures with their evidence", async () => {
+    const { copiedPictureEvidence } = await import("../../services/encode/copied-picture-evidence.js");
+    const length = 65_536;
+    const admitted = await admittedCopy(Buffer.alloc(length, 5), [[0, length - 1]], upTo(32).map(at => ({ pts: 0.96 + at * 0.04,
+      duration: 0.04, keyframe: at === 0, ranges: [[0, length - 1]] })));
+    copiedPictureEvidence(admitted, PIECE);
+    return admitted;
+  }]
 ]) for (const [answer, answered] of [["a synchronous callback", done => done()], ["process.nextTick", done => process.nextTick(done)]]) {
   test(`other work runs between any two writes to a stdin that answers by ${answer}: ${what}`,
     { timeout: 60_000 }, async t => {

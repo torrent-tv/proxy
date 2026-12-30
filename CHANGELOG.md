@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.15
+
+### Patch Changes
+
+- The proxy no longer stops responding while it prepares a film whose picture is copied as it is, when many pictures have to be checked.
+
 ## 2.117.14
 
 ### Patch Changes

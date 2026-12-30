@@ -17,10 +17,10 @@ export class SegmentInputs {
     const packets = [];
     for (const track of tracks) {
       if (!["audio", "video"].includes(track.type)) continue;
-      const input = this.#index.inputFor({ trackId: track.trackNumber, from, to,
-        mode: typeof mode === "function" ? mode(track) : mode, endsWithSource });
+      const trackMode = typeof mode === "function" ? mode(track) : mode;
+      const input = this.#index.inputFor({ trackId: track.trackNumber, from, to, mode: trackMode, endsWithSource });
       if (input.kind !== "result") return { ...input, trackId: track.trackNumber };
-      packets.push({ ...input, track });
+      packets.push({ ...input, track, mode: trackMode });
     }
     if (packets.length === 0) return { kind: "terminal", reason: "source-has-no-media-tracks" };
     return { kind: "result", from, to, tracks: packets,

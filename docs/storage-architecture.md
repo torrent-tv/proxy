@@ -68,6 +68,17 @@ possible. Transfer and peak-size forecasts count only original bytes of
 available media. No source payload or per-sample digest list is retained
 with a stored piece.
 
+## What is checked when a torrent is added
+
+The proxy reads and hashes only the pieces its piece store holds: in memory,
+being written, on disk or in files held whole. Each is trusted only after its
+hash agreed. Every other piece stays unverified and is downloaded when wanted.
+A piece of a whole file is looked for in the files it spans only, found by
+halving the file list, and no buffer is taken unless all of them are held.
+
+The exception is a source whose every file is held whole: it is added with
+`skipVerify` and is not checked.
+
 ## Evidence and limits
 
 On 2026-10-18, field verification on Home Assistant saved a 737 MiB LostFilm episode as a completed source file in 18.9 seconds. After removing only its generated HLS output, playback regenerated the output from that completed file: the source was complete, there were zero planned or unknown pieces, the measured download rate was zero, and the piece store reported zero spilled bytes. The tab ran for 86 seconds without a playback error. This confirms reuse of the saved file without another torrent download and confirms that the completed file and its duplicate spilled pieces were not retained together.

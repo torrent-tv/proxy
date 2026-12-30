@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SharedPieceStore } from "../../services/storage/piece-store/shared-piece-store.js";
+import { until } from "./helpers/wait.js";
 
 const CHUNK = 64 * 1024;
 
@@ -370,3 +371,71 @@ for (const [name, length] of [
     assert.equal((await storeOf(t, CHUNK, length)).wantedBytes, 2 * CHUNK);
   });
 }
+
+/** A disk that holds what the test says it does, and finishes a write only when the test lets it. */
+function heldWritesDisk(stored) {
+  const waiting = [];
+  return {
+    waiting,
+    size: 0,
+    bytes: 0,
+    path: ".",
+    allowanceBytes: null,
+    reviseAllowance: () => null,
+    stats: () => ({ pieces: stored.size, bytes: 0, allowanceBytes: null, evictions: 0 }),
+    has: (index) => stored.has(index),
+    forget: (index) => stored.delete(index),
+    write: (index) => new Promise((resolve) => { waiting.push(() => { stored.add(index); resolve(); }); }),
+    read: async (index, target) => target.length,
+    close: async () => undefined,
+    destroy: async () => undefined
+  };
+}
+
+test("the held pieces are those in memory, being written, on disk and in whole files, in order",
+  async () => {
+    const disk = heldWritesDisk(new Set([9]));
+    const store = new SharedPieceStore(CHUNK, {
+      length: CHUNK * 16,
+      memoryBytes: CHUNK * 4,
+      name: "held",
+      disk,
+      isPieceElsewhere: ({ index }) => index === 6
+    });
+    let arrival = null;
+    try {
+      for (const index of [0, 1, 2, 3]) await put(store, index, piece(index));
+      // The fifth piece evicts the oldest, whose write does not finish.
+      arrival = put(store, 4, piece(4)).catch(() => undefined);
+      await until(() => disk.waiting.length > 0, "a write of an evicted piece");
+      assert.equal(store.locationOf(0), "writing");
+      assert.equal(store.locationOf(3), "memory");
+      assert.equal(store.locationOf(9), "disk");
+      assert.equal(store.locationOf(6), "whole-file");
+      assert.equal(store.locationOf(4), "missing");
+      assert.deepEqual(store.heldPieces(), [0, 1, 2, 3, 6, 9]);
+    } finally {
+      for (const finish of disk.waiting.splice(0)) finish();
+      await arrival;
+      await new Promise((resolve) => store.destroy(resolve));
+    }
+  });
+
+test("a store that holds nothing, and a closed store, list no piece", async () => {
+  const { store, directory } = await makeStore();
+  try {
+    assert.deepEqual(store.heldPieces(), []);
+    await put(store, 0, piece(0));
+    assert.deepEqual(store.heldPieces(), [0]);
+    await new Promise((resolve) => store.destroy(resolve));
+    assert.deepEqual(store.heldPieces(), []);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("the last piece of a torrent is listed when it is held", async (t) => {
+  const store = await storeOf(t, CHUNK, CHUNK * 4);
+  await put(store, 3, piece(3));
+  assert.deepEqual(store.heldPieces(), [3]);
+});

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.9
+
+### Patch Changes
+
+- Opening a torrent with a very large number of pieces or files no longer freezes the proxy for up to a minute or more while nothing of it is yet downloaded.
+
 ## 2.117.8
 
 ### Patch Changes

@@ -161,3 +161,120 @@ test("a piece the span function does not place in the torrent is not read and no
     await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });
+
+/**
+ * A torrent of files of the lengths given, each holding bytes of its own, all on disk; `missing` are the indexes this
+ * proxy does not hold whole. A file of zero length is never held.
+ */
+async function manyFiles(lengths, missing = []) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "piece-of-many-"));
+  const parts = lengths.map((length, index) => Buffer.alloc(length, index + 1));
+  let offset = 0;
+  const files = lengths.map((length) => {
+    const file = { offset, length };
+    offset += length;
+    return file;
+  });
+  await Promise.all(parts.map((part, index) => fs.writeFile(path.join(root, String(index)), part)));
+  const held = lengths.map((length, index) => (length > 0 && !missing.includes(index) ? index : -1));
+  return { root, files, length: offset, bytes: Buffer.concat(parts), wholeFileAt: holds(root, held) };
+}
+
+/** Three, zero, 30, zero, zero, 5, 60, zero, 2 and 11 bytes: a piece lies in one file, over two and over many. */
+const UNEVEN = [3, 0, 30, 0, 0, 5, 60, 0, 2, 11, 0];
+
+test("every piece of files of uneven and zero length comes back byte for byte", async () => {
+  const { root, files, length, bytes, wholeFileAt } = await manyFiles(UNEVEN);
+  try {
+    for (let index = 0; index < Math.ceil(length / PIECE); index += 1) {
+      const args = { index, pieceLength: PIECE, length, files, wholeFileAt, pieceSpan };
+      assert.equal(pieceIsInWholeFiles(args), true, `piece ${index}`);
+      assert.deepEqual(await pieceFromWholeFiles(args), bytes.subarray(index * PIECE, (index + 1) * PIECE), `piece ${index}`);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("a piece over many files with one in the middle not held is refused, and its neighbours are not", async () => {
+  // Bytes 0..2 are file 0, 3..32 file 2, 33..37 file 5: piece 2 (32..47) lies over files 2, 5 and 6.
+  const { root, files, length, wholeFileAt } = await manyFiles(UNEVEN, [5]);
+  try {
+    const answers = [];
+    for (let index = 0; index < 4; index += 1) {
+      const args = { index, pieceLength: PIECE, length, files, wholeFileAt, pieceSpan };
+      const piece = await pieceFromWholeFiles(args);
+      assert.equal(pieceIsInWholeFiles(args), piece !== null);
+      answers.push(piece !== null);
+    }
+    assert.deepEqual(answers, [true, true, false, true]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("a piece the files do not reach to the end of is not held", async () => {
+  const { root, files, length, wholeFileAt } = await manyFiles([10, 10]);
+  try {
+    const args = { index: 1, pieceLength: PIECE, length: length + PIECE, files, wholeFileAt, pieceSpan };
+    assert.equal(pieceIsInWholeFiles(args), false);
+    assert.equal(await pieceFromWholeFiles(args), null);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test("no buffer is taken for a piece of a file that is not held", async () => {
+  const bytes = Number.MAX_SAFE_INTEGER;
+  const args = { index: 0, pieceLength: bytes, length: bytes, files: [{ offset: 0, length: bytes }],
+    wholeFileAt: () => null, pieceSpan };
+  assert.equal(await pieceFromWholeFiles(args), null);
+});
+
+/** The entries of the file list read while every piece of `count` files of one piece each is looked for. */
+async function entriesRead(count, look, wholeFileAt = () => null) {
+  let reads = 0;
+  const files = new Proxy(Array.from({ length: count }, (_, index) => ({ offset: index * PIECE, length: PIECE })), {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+      return Reflect.get(target, key, receiver);
+    }
+  });
+  for (let index = 0; index < count; index += 1) {
+    await look({ index, pieceLength: PIECE, length: count * PIECE, files, wholeFileAt, pieceSpan });
+  }
+  return reads;
+}
+
+for (const [name, look] of Object.entries({ pieceIsInWholeFiles, pieceFromWholeFiles })) {
+  test(`${name}: 16 times the pieces and files read less than 64 times the entries of the file list`, async () => {
+      const few = await entriesRead(64, look);
+      const many = await entriesRead(1024, look);
+      assert.ok(few > 0);
+      assert.ok(many < 64 * few, `${few} entries read for 64 pieces and files, ${many} for 1024`);
+    });
+}
+
+for (const [name, look] of Object.entries({ pieceIsInWholeFiles, pieceFromWholeFiles })) {
+  test(`${name}: no file after those of the piece is read from the list`, async () => {
+    const few = await entriesRead(64, look, () => ({ path: os.devNull }));
+    const many = await entriesRead(1024, look, () => ({ path: os.devNull }));
+    assert.ok(many < 64 * few, `${few} entries read for 64 held pieces and files, ${many} for 1024`);
+  });
+}
+
+for (const [name, break_] of Object.entries({
+  "is shorter on disk than the torrent says": (root) => fs.truncate(path.join(root, "1"), 5),
+  "cannot be opened": (root) => fs.rm(path.join(root, "1"))
+})) {
+  test(`a piece of a held file that ${name} is refused`, async () => {
+    const { root, files, length } = await twoFiles();
+    try {
+      await break_(root);
+      const args = { index: 1, pieceLength: PIECE, length, files, wholeFileAt: holds(root, [0, 1]), pieceSpan };
+      assert.equal(await pieceFromWholeFiles(args), null);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+    }
+  });
+}

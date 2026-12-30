@@ -330,12 +330,20 @@ function witnessedBufferLifetime(row, target, history, precedents) {
       target?.producer !== "browser" || target.row !== "B9" ||
       !(bufferCreated(target) || edgeOf(target, "buffer-attached", "end") && target.outcome === "success" && precedents.has(target)) ||
       row.producer !== "browser" || !actualBuffer(row, target) || target.sequence >= row.sequence ||
-      !["player", "selection", "buffer"].every(field => row[field] !== undefined && row[field] === target[field]) ||
+      !["player", "buffer"].every(field => row[field] !== undefined && row[field] === target[field]) ||
+      row.selection === undefined || target.selection === undefined ||
       !sameBufferOwner(row, target)) return false;
   const retained = row.reason === "retained-page";
   const sameType = row.trackType !== undefined && row.trackType === target.trackType;
+  const sameScope = sameDeliveryScope(row.scope, target.scope);
+  // Changing the selected ordinary track need not create a physical buffer.
+  // Only the current scope may establish that new logical selection, and the
+  // lifetime witness cannot transfer any of the preceding selection's work.
+  const ordinaryRebind = !retained && sameScope && sameType &&
+    ["audio", "video"].includes(row.trackType) && row.stream !== "muxed" && target.stream !== "muxed";
+  if (row.selection !== target.selection && !ordinaryRebind) return false;
   // A muxed logical child names its same-scope physical A/V membership.
-  const muxedChild = !retained && sameDeliveryScope(row.scope, target.scope) &&
+  const muxedChild = !retained && sameScope &&
     row.stream === "muxed" && row.track && ["audio", "video"].includes(row.trackType) && target.trackType === "audiovideo" &&
     compatible(row, target, ["item"]);
   if (!sameType && !muxedChild ||

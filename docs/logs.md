@@ -1311,3 +1311,10 @@ init size and unfinished parse work stay unknown. Same-clock wall envelopes,
 queue spans, execution observations and contention have separate sum and union
 figures; those figures are not processor time. Exit 1 is incomplete coverage;
 exit 2 is an invalid input/selector.
+
+The same ordinary live physical audio or video buffer can also be attached
+to a different logical selection in the exact current action scope, as
+when the viewer changes soundtrack groups. That attachment proves the
+physical lifetime alone; its new logical selection requires its own exact
+transfer, parse, append and range witnesses. Across scopes, for retained
+pages, or for muxed logical membership, the selection remains strict.

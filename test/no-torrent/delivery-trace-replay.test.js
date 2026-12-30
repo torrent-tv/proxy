@@ -2683,3 +2683,96 @@ test("a parser-produced init ACK on a prefilled native buffer never claims exist
   assertTape(incomplete);
   assert.equal(replay(incomplete, t.cut.cut).coverage, false, "prefill cannot substitute for the init item's own accepted map");
 });
+
+function nativeSoundtrackRebindTape({ viaAttachment = false, crossRevision = false, retired = false } = {}) {
+  const t = tape();
+  const a = { ...currentMedia, selection: "soundtrack-group-a", track: "physical-audio-slot-zero", sn: 0 };
+  const b = { ...a, selection: "soundtrack-group-b" };
+  t.be(2, "AudioChange", "select-first-group", "soundtrack", "end", {
+    player: a.player, selection: a.selection, track: a.track, stream: "alt-audio", change: "apply-first-group", outcome: "success"
+  });
+  const oldBody = envelope(t, 3, 5, "old-slot-zero-body", "old-group-item", {
+    media: a, request: "old-group-r", wire: "old-group-w", size: 17
+  });
+  const older = declaredAppend(t, oldBody, { at: 6, physicalType: "audio", logicalTracks: [["audio", a.track]],
+    physicalBuffer: "actually-live-audio-buffer", suffix: "-group-a", chunkToken: "group-a-chunk", observedRanges: [[0, 2]] });
+  const oldCut = t.locate(11, "earlier-group-a-cut", "buffer-observed", older.ack,
+    { item: older.visual.item, player: a.player, selection: a.selection });
+  if (retired) t.be(11.5, "B9", "discarded-old-native-buffer", "buffer-retired", "discard",
+    { player: a.player, selection: a.selection, buffer: older.visual.buffer,
+      trackType: "audio", outcome: "superseded", reason: "replaced" });
+  let current = t;
+  if (crossRevision) {
+    const scope = { ...t.scope, revision: 2, generation: 1, seekId: "new-revision-seek" };
+    t.b(12, "action", { page: scope.page, action: scope.action, revision: scope.revision,
+      originAt: t.input.originAt, kind: "retry", phase: "revise" });
+    current = underScope(t, scope, t.input.originAt);
+  }
+  current.be(12, "AudioChange", "select-second-group", "soundtrack", "end", {
+    player: b.player, selection: b.selection, track: b.track, stream: "alt-audio", change: "apply-second-group", outcome: "success"
+  });
+  current.be(12, "AudioList", "current-group-b-inventory", "inventory", "end", {
+    player: b.player, selection: b.selection, audioState: "separate", trackCount: 1, outcome: "success"
+  });
+  const newBody = envelope(current, 13, 15, "new-slot-zero-body", "new-group-item", {
+    media: b, request: "new-group-r", wire: "new-group-w", size: 31, remoteAt: 90010
+  });
+  const predecessor = viaAttachment ? older.memberships[0] : older.created;
+  const append = declaredAppend(current, newBody, { at: 16, physicalType: "audio", logicalTracks: [["audio", b.track]],
+    physicalBuffer: older.visual.buffer, observedCreation: predecessor, suffix: "-group-b",
+    chunkToken: "group-b-chunk", observedRanges: [[2, 4]] });
+  const cut = current.locate(22, "actual-current-group-b-cut", "buffer-observed", append.ack,
+    { item: append.visual.item, player: b.player, selection: b.selection });
+  t.close();
+  return { ...t, older, oldBody, oldCut, newBody, append, predecessor, cut, scope: current.scope };
+}
+
+for (const viaAttachment of [false, true]) {
+  test(`an actual same-scope soundtrack rebind through a native ${viaAttachment ? "attachment" : "creation"} proves only the new selection's own work`, () => {
+      const t = nativeSoundtrackRebindTape({ viaAttachment });
+      const attachment = t.append.memberships[0];
+      const otherScope = nativeSoundtrackRebindTape({ viaAttachment, crossRevision: true });
+      const retired = nativeSoundtrackRebindTape({ viaAttachment, retired: true });
+      for (const [name, tape, records] of [
+        ["foreign owner", t, replace(t, attachment, { predecessor: { ...point(t.predecessor), owner: "foreign-page" } })],
+        ["wrong native buffer", t, replace(t, t.older.created, { buffer: "other-physical-buffer" })],
+        ["wrong native type", t, replace(t, t.older.created, { trackType: "video" })],
+        ["foreign consumer", t, replace(t, t.older.created, { scope: { ...t.older.created.scope, consumer: "other-consumer" } })],
+        ["unobserved native root", t, withoutObservation(t, t.older.created)],
+        ["cross-revision different selection", otherScope, otherScope.records],
+        ["actual physical retirement", retired, retired.records]
+      ]) {
+        assertTape(records);
+        const result = replay(records, tape.cut.cut, tape.scope);
+        assertGap(result, "missing-predecessor", { op: tape.append.memberships[0].op });
+        assert.equal(result.rows.B9.operations.find(value => value.op === tape.append.memberships[0].op)?.predecessors.length, 0, name);
+      }
+      for (const [name, records] of [
+        ["B admission missing", withoutObservation(t, t.newBody.admission)],
+        ["B parser dispatch missing", withoutObservation(t, t.append.parse)]
+      ]) {
+        assertTape(records);
+        const result = replay(records, t.cut.cut, t.scope);
+        assert.equal(result.coverage, false, name);
+        const selected = item(result, t.append.visual.item);
+        assert.notEqual(selected.page.state, "completed", name);
+        assert.notEqual(selected.transfer.acceptedBytes, 17, "old A/0 accepted bytes never become current B/0 credit");
+      }
+      assertTape(t.records);
+      const old = item(replay(t.records, t.oldCut.cut), t.older.visual.item);
+      assert.equal(old.transfer.acceptedBytes, 17);
+      assert.ok(old.buffers.some(buffer => buffer.state === "completed" && buffer.selection === t.older.visual.selection));
+      const result = replay(t.records, t.cut.cut, t.scope);
+      assert.equal(result.coverage, true, "a witnessed same-scope group B attachment is a new logical selection on the same live native buffer");
+      assert.deepEqual(result.rows.B9.operations.find(value => value.op === attachment.op)?.predecessors, [ref(t.predecessor)]);
+      assert.ok(!result.items.some(value => value.item === t.older.visual.item), "A/0 stays historical");
+      const selected = item(result, t.append.visual.item);
+      assert.equal(selected.transfer.acceptedBytes, 31);
+      assert.equal(selected.page.state, "completed");
+      const buffer = selected.buffers.find(value => value.state === "completed" && value.required);
+      assert.equal(buffer?.selection, t.append.visual.selection);
+      assert.equal(buffer?.buffer, t.older.visual.buffer);
+      assert.deepEqual(buffer?.ranges, [[2, 4]]);
+      assert.ok(buffer.evidence.some(value => value.sequence === t.append.range.sequence), "only B's actual range proves B");
+    });
+}

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.14.3
+
+### Patch Changes
+
+- Witness an ordinary same-scope native buffer selection rebind without granting earlier selection media credit.
+
 ## 0.14.2
 
 ### Patch Changes

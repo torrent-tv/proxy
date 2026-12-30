@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.4
+
+### Patch Changes
+
+- Preserve exact diagnostics when an existing ordinary native buffer changes soundtrack selection.
+
 ## 2.120.3
 
 ### Patch Changes

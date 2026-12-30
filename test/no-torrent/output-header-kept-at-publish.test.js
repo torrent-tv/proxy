@@ -188,36 +188,54 @@ async function leaveProvenPieces(manager, key, dirPath, count, tracksOfPiece) {
 }
 
 /**
- * Counts every `readFile` of a file in `dirPath` while the check runs: which
- * piece, and how many were being read at the same moment.
+ * Counts every read of a file in `dirPath` while the check runs, by `readFile`
+ * or through a handle opened for it: which piece, and how many were being read
+ * at the same moment.
  *
  * @param {string} dirPath
  * @returns {{ names: string[], mostAtOnce: () => number, stop: () => void }}
  */
 function countReadsIn(dirPath) {
-  const original = fsp.readFile;
+  const { readFile, open } = fsp;
   const names = [];
   let reading = 0;
   let most = 0;
+  const begin = (file) => {
+    names.push(path.basename(String(file)));
+    reading += 1;
+    most = Math.max(most, reading);
+  };
+  const end = () => { reading -= 1; };
   fsp.readFile = async (file, ...rest) => {
-    const ours = String(file).startsWith(dirPath);
-    if (ours) {
-      names.push(path.basename(String(file)));
-      reading += 1;
-      most = Math.max(most, reading);
-    }
+    if (!String(file).startsWith(dirPath)) return readFile(file, ...rest);
+    begin(file);
     try {
-      return await original(file, ...rest);
+      return await readFile(file, ...rest);
     } finally {
-      if (ours) reading -= 1;
+      end();
     }
+  };
+  fsp.open = async (file, ...rest) => {
+    if (!String(file).startsWith(dirPath)) return open(file, ...rest);
+    begin(file);
+    let handle;
+    try {
+      handle = await open(file, ...rest);
+    } catch (error) {
+      end();
+      throw error;
+    }
+    const close = handle.close.bind(handle);
+    handle.close = () => close().finally(end);
+    return handle;
   };
   syncBuiltinESMExports();
   return {
     names,
     mostAtOnce: () => most,
     stop() {
-      fsp.readFile = original;
+      fsp.readFile = readFile;
+      fsp.open = open;
       syncBuiltinESMExports();
     }
   };

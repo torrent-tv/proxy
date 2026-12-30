@@ -2135,13 +2135,27 @@ test("a whole read spanning a same-path ordinary replacement never returns stale
   const held = new Promise(resolve => { release = resolve; });
   const began = Promise.withResolvers();
   const actualRead = fs.promises.readFile;
-  const mocked = t.mock.method(fs.promises, "readFile", async (file, ...options) => {
-    const raw = await actualRead(file, ...options);
-    if (file !== served) return raw;
+  const actualOpen = fs.promises.open;
+  const holdWith = async raw => {
     snapshot = raw;
     began.resolve();
     await held;
+  };
+  // The read is held once its bytes are taken, whether it is `readFile` or a handle opened for the file.
+  const mocked = t.mock.method(fs.promises, "readFile", async (file, ...options) => {
+    const raw = await actualRead(file, ...options);
+    if (file === served) await holdWith(raw);
     return raw;
+  });
+  const opened = t.mock.method(fs.promises, "open", async (file, ...options) => {
+    const handle = await actualOpen(file, ...options);
+    if (file !== served) return handle;
+    const close = handle.close.bind(handle);
+    handle.close = async () => {
+      await holdWith(await actualRead(file));
+      return close();
+    };
+    return handle;
   });
   syncBuiltinESMExports();
   try {
@@ -2155,6 +2169,7 @@ test("a whole read spanning a same-path ordinary replacement never returns stale
   } finally {
     release();
     mocked.mock.restore();
+    opened.mock.restore();
     syncBuiltinESMExports();
   }
   assert.deepEqual(await store.readSegmentBytes(KEY, 1, served), replacement);

@@ -39,9 +39,8 @@ only when given.
 
 ### Requirement: A message is checked before anything uses it
 
-`read(text, { source, types, legacy })` SHALL never throw. It SHALL return `{ event }` for a valid
-event; `{ legacy }`, the parsed message, for an object without `specversion` whose `type` is in
-`legacy`; and otherwise `{ reason, type, path }`, with the first reason that applies, in this order:
+`read(text, { source, types, framed })` SHALL never throw. It SHALL return `{ event }` for a valid
+event and otherwise `{ reason, type, path }`, with the first reason that applies, in this order:
 
 | `reason` | When | `path` |
 |---|---|---|
@@ -78,8 +77,8 @@ that `read` returned, so nothing of a message with a longer id is kept, answered
 - **THEN** any well-formed sender of that kind is accepted and one of another kind is refused
 
 #### Scenario: A kind in its old form
-- **WHEN** `{ "type": "signal" }` arrives and `legacy` holds `signal`
-- **THEN** `read` returns it as `legacy`; without `signal` in `legacy` the reason is `type`
+- **WHEN** `{ "type": "signal" }` arrives, also when a caller passes `legacy: ["signal"]`
+- **THEN** the reason is `type`
 
 ### Requirement: A dropped message is logged, and a flood of them is bounded
 

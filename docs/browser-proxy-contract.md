@@ -225,18 +225,21 @@ load has no figure; `figures.videoClass` and `figures.audioClass` are
 `"unknown"` for that part, and `figures.soundtracks` is the number of
 soundtracks the viewer can choose from.
 
-## Separate WebRTC control connection
+## Offers and answers
 
-The media SDP answer advertises `separateControl: 2`. A page that sees this
-creates a second `RTCPeerConnection` to the same proxy, carrying only the reliable,
-ordered `proxy-control` data channel. Its offers, answers and ICE candidates carry
-an opaque `connectionId`, unique for each control connection attempt. Signals
-without that field retain their existing media meaning. Control uses its own
-browser signalling socket through the existing route and proxy tunnel, so its
-next connection can be established even after the media signalling socket has
-closed during a server release. Established data channels survive signalling
-loss. Version `true` was the earlier capability restricted to the media socket;
-pages requiring independent signalling treat that value as legacy.
+A page reaches a proxy by two `RTCPeerConnection`s: one for the media channels and one that carries only the
+reliable, ordered `proxy-control` data channel. Each has an offer of its own, with an id of its own and the role
+`media` or `control`, that the page writes into its store. The server writes the offers its pages have open into the
+store `server.sync` of the proxy each names, and the proxy writes the answer and the candidates known so far into
+`answers` of its store `proxy.sync` (`services/transport/ServerStores.js`, `webrtc-manager.js`). The forms are in
+`contract/asyncapi.json`, the bounds in `contract/bounds.js`.
+
+A proxy makes one peer connection for an offer's id. The same offer again, from the same server process or another,
+gets the same answer, and only its new candidates are added. An offer that no server lists any more closes nothing:
+the page takes its offer back as soon as it is connected. At most 32 peer connections for each server process wait
+for a connection; before one more is made, the oldest whose offer no server lists is closed. An answer has at most
+4 000 bytes of JSON text: above it candidates are left out, first the predicted ports, then those of the type `host`,
+then others, the newest first in each. Established data channels do not depend on the server.
 
 A connection has one open data channel of each name the page uses: `proxy` and
 `proxy-fast` on the media connection, `proxy-control` on the control connection.
@@ -244,10 +247,8 @@ The proxy closes every other channel at once and makes no store connection, send
 queue or probe for it; the connection and the channels it has stay. A name is
 free again when its channel has closed.
 
-The proxy addresses transport counters by the media signalling session id or, for
-control, `<sessionId>/<connectionId>`. Only one control generation per signalling
-session is retained. A replacement closes its predecessor; late candidates and
-close events from that predecessor cannot affect the replacement or media peer.
+The proxy names a connection by its offer's id, for its transport counters and for its log lines, whose tag is the
+first 8 characters of the id.
 
 Media paths (`/transcode/`, `/stream`, `/media`), speed samples (`/api/link-probe`,
 `/api/delivery-sink`), complete subtitle files (`GET /api/subtitles`), embedded
@@ -273,8 +274,6 @@ different viewing created by a reconnect under the same viewer identifier.
 Initial connection preparation waits for both required channels. Established
 control loss rejects only requests sent on that channel and starts independent
 control connection preparation. Sent actions are never replayed automatically.
-Old proxies that omit the capability keep control on the media peer; old pages
-continue to work without sending `connectionId`.
 
 ## Frames
 
@@ -640,13 +639,10 @@ allow a remote opening scope. Accepting a request and preparing a response are
 separate observations; neither makes a plan or progress browser-visible until
 the browser accepts that exact return.
 
-An offer may opt into the separate signal witness. The relay supplies the
-opaque `openingTraceId` on the existing forwarded offer; the proxy echoes it
-only on the uniquely attributable native answer. An invalid or ambiguous
-identifier removes diagnostic attribution, not the signaling message. The
-nonce carries no browser request scope or timing and does not mean either
-browser channel is open. No new request or message is added.
-If the established tunnel is retired before a native answer arrives, the
-ordinary answer still follows its existing route, but cannot carry the
-retired diagnostic association. A fresh serial offer and answer on the
-surviving peer can earn a new association after the old callback drains.
+An offer may opt into the separate signal witness with `openingTrace: true`. The
+proxy then writes that it accepted the offer when it makes the peer and that it
+answered it with the first answer, and the offer's id is the `link` that joins
+these rows to the page's. An offer without it, or one whose peer was made before
+one with it arrived, has no witness, and the signaling is the same. The id
+carries no browser request scope or timing and does not mean either browser
+channel is open. No new request or message is added.

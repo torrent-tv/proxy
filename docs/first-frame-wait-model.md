@@ -144,14 +144,14 @@ measurement gap instead of being presented as an atomic duration.
 | A1 | Store the already parsed source details (`openParsedTorrentDetails`, synchronous), and dispatch `FILE_CHOSEN` when the file is already determined | A0.2 | source details stored | blocking |
 | A2 | Connect (`#acquireTransport` → `ProxySelector.chooseBestProxy`), made of A2.1–A2.3. Joins the connect `#connectEarly` started at page load; a finished connection costs no wait. Limits: 12 s public-only, 5 s on the same network, 30 s overall | A1 | A2.3 ends | blocking |
 | A2.1 | Ask the server which proxy (`POST /api/proxy-clients/choose`) | A2 | answer | blocking |
-| A2.2 | Signalling envelope: WebSocket `/ws/browser-signal`, session, SDP offer, answer relayed by the server, answer and buffered candidates applied | A2.1 | answer applied | blocking; contains A2.2.1–A2.2.4 |
-| A2.2.1 | WebSocket upgrade and proxy-session assignment | A2.1 | `session` message received | blocking |
-| A2.2.2 | Create SDP offer, set local description and send offer | A2.2.1 | offer sent to proxy | overlaps ICE gathering |
+| A2.2 | Signalling envelope: WebSocket `/ws/browser-signal`, the offer and its candidates in the page's store, carried by the server into the proxy's store; the answer and its candidates back the same way, and applied | A2.1 | answer applied | blocking; contains A2.2.1–A2.2.4 |
+| A2.2.1 | WebSocket upgrade | A2.1 | the socket's `open` event | overlaps A2.2.2; the offer leaves the page once the socket is open |
+| A2.2.2 | Create SDP offer, set local description and write the offer into the page's store | A2.1 | offer written | overlaps A2.2.1 and ICE gathering |
 | A2.2.3 | Apply remote SDP answer (`setRemoteDescription`) | answer received | answer applied | blocking before candidate drain |
 | A2.2.4 | Apply each remote ICE candidate, buffered or trickled | A2.2.3 or candidate message | `addIceCandidate` settles | concurrent candidate arrivals; per-candidate spans |
 | A2.2.5 | Gather and send local ICE candidates | peer connection created | ICE gathering complete | overlaps A2.2.2, A2.2.3 and transport setup |
 | A2.2m | Media connection transport: ICE, DTLS, SCTP, media data channel open | A2.2 | media channel open | parallel with A2.2c |
-| A2.2c | Control connection. With `separateControl: 2` in the answer (proxy `webrtc-manager.js`) it is started while the answer is processed (`#openSeparateControl`) and has its own WebSocket signalling, offer/answer, ICE, DTLS and SCTP (`ControlConnection`). Without it, a control channel is opened on the media connection (`#openLegacyControl`) | A2.2 | control channel open | parallel with A2.2m |
+| A2.2c | Control connection: a second `RTCPeerConnection` (`ControlConnection`) with its own WebSocket signalling and an offer of its own, of the role `control`, its own ICE, DTLS and SCTP. Started when the media answer has been applied | A2.2 | control channel open | parallel with A2.2m |
 | A2.J | Both ready: `#settleConnected` requires the answer applied, the media channel open and, with a separate control connection, its channel open | A2.2m, A2.2c | `connect()` resolves | blocking |
 | A2.3 | Liveness ping (`proxy.ping()`): waits for the control link, then sends on the control channel (`#controlChannelFor`) | A2.J | `link.echo` | blocking |
 | A2.4 | Branch: the public-only attempt fails in A2.2m, A2.2c, A2.J or A2.3 → query permission → show explainer and wait for viewer, request permission, or wait for check-again → repeat permission check → A2.1–A2.3 with private candidates | the failure | second connection ready or terminal error | blocking; individual waits and actions are A2.4.1–A2.4.5 |
@@ -310,7 +310,7 @@ orchestration. The torrent runs in one worker thread
 | R3 | Processor cores | F2 of every run, X1, R2, the worker | Measured per-piece speeds include the sharing at the time they were taken | the split between runs at a future moment |
 | R4 | Encoder slots and the memory budget (`MachineBudget`, `EncodeInputs`) | P6 admission, P8 admission, P2/P5 index memory (`needs-memory`) | A wait for memory delays the read or the run | — |
 | R5.m | Media connection (one `RTCPeerConnection`) | segments, init, playlists, `/stream`, `/media`, link probe, subtitles, covers (`isBulkPath`) | The proxy forwards each request on its own (`forwardRequest` per `requestId`) and sends chunks with backpressure; responses can be in flight together | that transfers are serial; the forecast's single link queue (`transferFinish` in `predictPlaybackReadiness`) is an assumption of the calculation |
-| R5.c | Control connection (a second `RTCPeerConnection` when `separateControl: 2`) | plan, sources, progress, the viewer's store, link samples, client logs | It does not carry segments | its effect on R5.m's rate; whether the two directions limit each other |
+| R5.c | Control connection (the second `RTCPeerConnection`) | plan, sources, progress, the viewer's store, link samples, client logs | It does not carry segments | its effect on R5.m's rate; whether the two directions limit each other |
 | R5.n | The network path between viewer and proxy | R5.m and R5.c | — | its capacity; the link probe measures only R5.m |
 | R6 | Browser main thread | hls.js remux and append, page code, frame callbacks | browser `PerformanceObserver` long-task entry | point event with task start and duration; shorter work is not measured |
 | R7 | Proxy disk | piece spill, segment files, original-input copies | — | not measured as a service |
@@ -322,9 +322,7 @@ orchestration. The torrent runs in one worker thread
 2. Whole files on disk: W5 does no work; W8 is not needed for their bytes.
 3. Connection already made by `#connectEarly`: A2 costs nothing.
 4. Public-only attempt fails: A2.4, waiting for the viewer.
-5. `separateControl: 2`: A2.2c is a separate connection (R5.c) built in
-   parallel with A2.2m; otherwise the control channel is on the media
-   connection.
+5. A2.2c is a separate connection (R5.c) built in parallel with A2.2m.
 6. A better proxy holds the film (A3r) or the pool is restricted by the
    filename (A9r).
 7. Several videos: a new `t0` at the choice (A7).
@@ -517,7 +515,7 @@ logged at the process boundary; "derived" is computed from other values;
 |---|---|---|---|---|---|---|---|
 | A0.0–A0.2 | B | wait sequence and attempt | `A0.0` address decode; `A0.1` file read; `A0.2` bencode parse and info-hash derivation | each operation has its own `end` event | — | bytes | direct spans; parse and hash remain one operation |
 | A2.2 | B | connection trace context and signalling session id | connection start | answer and buffered candidate application complete | WebSocket signalling | — | standalone trace context preserves spans when early connection finishes before file selection |
-| A2.2.1 | B | connection trace context, proxy id, session id | WebSocket creation | server `session` message | signalling server | — | direct span; logged before a playback wait exists |
+| A2.2.1 | B | connection trace context | WebSocket creation | the socket's `open` event | signalling server | — | row A2.2.1 of the opening action trace; the wait trace has no span of its own for it |
 | A2.2.2 | B | connection trace context, session id | `createOffer` | local description set and offer sent | ICE gathering begins during this span | SDP | direct span |
 | A2.2.3 | B | connection trace context, session id | answer message | `setRemoteDescription` completes | buffered candidates follow as separate spans | SDP | direct span |
 | A2.2.4 | B | connection trace context, session id, candidate disposition | each candidate application begins | `addIceCandidate` resolves or rejects | candidate arrival | one candidate | direct per-candidate span; candidates may be buffered or trickled |
@@ -641,7 +639,7 @@ did not occur in those captured attempts; it never means zero duration.
 | Browser: connection | A2 | Acquire transport, including any unfinished early connection | Field 05, attempt 0: 0.3 ms; early connection was already ready |
 | Browser: connection | A2.1 | Ask server to choose a proxy | Conan, waitTrace capture: 42.8 ms |
 | Browser: connection | A2.2 | Signal media connection and apply answer | Conan: 99.8 ms; overlaps ICE gathering and media setup |
-| Browser: connection | A2.2.1 | Open signalling WebSocket and receive assigned session | Conan: 140.4 ms |
+| Browser: connection | A2.2.1 | Open signalling WebSocket | Conan: 140.4 ms, measured to the server's `session` message, which is no longer sent |
 | Browser: connection | A2.2.2 | Create and send local SDP offer | Conan: 6.0 ms |
 | Browser: connection | A2.2.3 | Apply remote SDP answer | Conan: 1.2 ms |
 | Browser parallel connection lane | A2.2.4 | Apply remote ICE candidates, one span per candidate | Conan: buffered candidate 1.2 ms; trickled candidate 0.7 ms |
@@ -1064,7 +1062,7 @@ permission prompt is never inferred from elapsed whole-wait time.
 | A2 | Envelope | Browser | Joins early connection and current selection; never charged beside its child spans. |
 | A2.1 | Work | Browser/server | Choose-proxy request and response. |
 | A2.2 | Envelope | Browser/server | Signalling parent of A2.2.1–A2.2.5; not extra work. |
-| A2.2.1 | Work | Browser/server | WebSocket assignment, after A2.1. |
+| A2.2.1 | Work | Browser/server | WebSocket upgrade, after A2.1. |
 | A2.2.2 | Work | Browser | Offer creation and send; overlaps ICE gathering. |
 | A2.2.3 | Work | Browser | Apply remote description, after the answer arrives. |
 | A2.2.4 | Work | Browser | Apply each arrived remote ICE candidate; per-candidate work. |
@@ -1360,7 +1358,7 @@ flowchart TB
   A21 -.- S1
   A22 -.- S2
   A22 --> A22m --> A2J
-  A22 -- separateControl 2 --> A22c --> A2J
+  A22 --> A22c --> A2J
   A22c -.- S2
   A2J --> A23 --> QA2
   QA2 -- yes --> A24 --> A3
@@ -1524,11 +1522,12 @@ flowchart LR
   subgraph BROWSER1["Browser: input, connection and source setup"]
     A0(["A0 viewer action, t0"]) --> A00["A0.0 address decode"] --> A01["A0.1 file read"] --> A02["A0.2 parse and hash"] --> A1["A1 store source"]
     A0 --> A01
-    A1 --> A2["A2 acquire transport"] --> A21["A2.1 choose proxy"] --> A221["A2.2.1 WebSocket and session"]
-    A221 --> A222["A2.2.2 create and send offer"] --> A223["A2.2.3 apply answer"] --> A22["A2.2 signalling complete"]
+    A1 --> A2["A2 acquire transport"] --> A21["A2.1 choose proxy"] --> A221["A2.2.1 WebSocket upgrade"]
+    A21 --> A222["A2.2.2 create and write offer"] --> A223["A2.2.3 apply answer"] --> A22["A2.2 signalling complete"]
+    A221 --> A223
     A221 -. candidate messages .-> A224["A2.2.4 apply remote candidates"]
     A223 -. buffered candidates .-> A224
-    A221 -. parallel .-> A225["A2.2.5 gather local candidates"]
+    A222 -. parallel .-> A225["A2.2.5 gather local candidates"]
     A225 -. can overlap .-> A223
     A22 --> A22m["A2.2m media channel"] --> A2J["A2.J connection join"]
     A22 --> A22c["A2.2c control channel"] --> A2J

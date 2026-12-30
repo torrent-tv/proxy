@@ -37,6 +37,7 @@ const BAD_MESSAGES = [
   ["a sender of another kind", JSON.stringify(eventOf("link.probe", `/viewers/${randomUUID()}`, { sentAt: 1 })), "link.probe", "source", "/source"],
   ["the old form of rtt-probe", JSON.stringify({ type: "rtt-probe", sentAt: 1 }), "rtt-probe", "type", "/type"],
   ["the old message server-moving", JSON.stringify({ type: "server-moving" }), "server-moving", "type", "/type"],
+  ["the old message signal", JSON.stringify({ type: "signal", sessionId: "s", signal: { type: "offer", sdp: "o" } }), "signal", "type", "/type"],
   ["the old form of identity-challenge", JSON.stringify({ type: "identity-challenge", nonce: "n" }), "identity-challenge", "type", "/type"],
   ...["link.probe", "identity.challenge"].flatMap((type) => wrongFields(type).map(({ what, path, event }) =>
     [`${type}, ${what}`, JSON.stringify({ ...event, source: `/servers/${randomUUID()}` }), type, "schema", path]))

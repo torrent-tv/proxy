@@ -140,8 +140,8 @@ quantity or active service from a measured zero.
 
 #### Scenario: A signal answer cannot be attributed
 
-- **WHEN** the relay nonce is missing, malformed, retired or ambiguous at the native offer boundary
-- **THEN** the native answer does not certify that nonce
+- **WHEN** an offer has no `openingTrace`, or its peer had been made before one with it arrived
+- **THEN** the native answer writes no witness for the offer's id
 - **AND** the ordinary signaling and outcome are unchanged.
 
 ### Requirement: Opening cuts replay causal evidence only

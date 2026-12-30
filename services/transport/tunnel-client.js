@@ -1,23 +1,20 @@
 /**
  * @file Outbound WebSocket tunnel from the proxy to the registry server.
  *
- * The proxy opens one persistent connection on startup.  Through it the
- * server can:
- *   - forward WebRTC signalling messages (offers, ICE candidates) between
- *     the browser and the proxy's WebRTC manager.
+ * The proxy opens one persistent connection on startup.
  *
  * The tunnel reconnects automatically with a fixed back-off after any
  * unexpected close.
  *
  * Each connection carries the events of the two stores a server process and the
- * proxy keep (`ServerStores.js`), which are handed on as they come.
+ * proxy keep (`ServerStores.js`), which are handed on as they come: the offers of
+ * pages and the answers to them are facts of those stores.
  *
  * A server being replaced by a release says in its store that it is leaving. The
  * proxy then opens a second connection, which reaches the new server, and keeps
  * the old one until the old server closes it. While both are open each reply goes
- * over the connection its request arrived on: a browser that signalled through
- * the old server is answered there, because the new one does not know that
- * browser.
+ * over the connection its request arrived on, and each store's events over the
+ * connections of its server process.
  *
  * A connection that stops answering is replaced. The server answers each
  * keepalive `link.ping` with a `link.probe` at once, and `ws` detects no dead peer of
@@ -40,7 +37,7 @@
  */
 
 import { WebSocket } from "ws";
-import { createDropLog, isOpeningId, logText, read, sourceOf, write } from "../../contract/envelope.js";
+import { createDropLog, logText, read, sourceOf, write } from "../../contract/envelope.js";
 import { proofText } from "../identity/proxy-key.js";
 import { createReplyWatch } from "./tunnel-liveness.js";
 
@@ -57,9 +54,6 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  *   Auth token sent as the `x-proxy-id` / `x-proxy-token` headers during the WS handshake.
  * @property {string}  [baseUrl]
  *   Advertised direct URL, sent with every connection for the same reason.
- * @property {(sessionId: string, signal: WebRtcSignal, openingRoute?: () => boolean) => void} [onSignal]
- *   Called when the server forwards a WebRTC signal (SDP offer or ICE candidate)
- *   from a browser to this proxy. The optional openingRoute only verifies an observation still owns its tunnel.
  * @property {(connection: StoreConnection, event: object) => void} [onStoreEvent]
  *   Called for each event of a store (`server.sync`, `proxy.sync`), with the one
  *   object that stands for the WebSocket it arrived on.
@@ -85,16 +79,6 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  */
 
 /**
- * A single WebRTC signal message forwarded through the tunnel.
- *
- * @typedef {Object} WebRtcSignal
- * @property {string}  type       - Signal kind: "offer" | "answer" | "candidate".
- * @property {string}  [sdp]      - SDP string (for "offer" and "answer").
- * @property {string}  [candidate] - ICE candidate string (for "candidate").
- * @property {string}  [mid]      - SDP media ID associated with the candidate.
- */
-
-/**
  * One WebSocket as the stores see it: what they send goes out on it, and what
  * they refuse ends it.
  *
@@ -109,8 +93,6 @@ import { createReplyWatch } from "./tunnel-liveness.js";
  * @typedef {Object} TunnelClient
  * @property {() => void}   connect      - Open the tunnel; reconnects on drop.
  * @property {(code?: number, reason?: string) => Promise<void>} disconnect
- * @property {(sessionId: string, signal: WebRtcSignal) => void} sendSignal
- *   Send a WebRTC signal (answer / candidate) back to the browser.
  * @property {(connections: StoreConnection[]) => void} moveFrom
  *   The server process behind these connections is leaving: when the live one is
  *   among them, the next connection is opened.
@@ -121,7 +103,7 @@ import { createReplyWatch } from "./tunnel-liveness.js";
 
 /** The types a server may send, and the kinds it still sends in their own form. */
 const INBOUND_TYPES = ["link.probe", "identity.challenge", "server.sync", "proxy.sync"];
-const INBOUND_LEGACY = ["signal", "can-serve-request"];
+const INBOUND_LEGACY = ["can-serve-request"];
 
 const RECONNECT_DELAY_MS = 5_000;
 /** Send a keepalive ping every 30 s to prevent Cloudflare's idle WebSocket timeout (~100 s). */
@@ -180,7 +162,6 @@ export function createTunnelClient({
   proxyId,
   token,
   baseUrl = "",
-  onSignal,
   onStoreEvent,
   onStoreClosed,
   onCanServeRequest,
@@ -218,16 +199,6 @@ export function createTunnelClient({
   /** What the stores send on, by connection; made with the connection. @type {Map<WebSocket, StoreConnection>} */
   const storeConnections = new Map();
   const cancelledHandshakes = new WeakSet();
-  /**
-   * The connection each browser session signalled through. The proxy's answer
-   * and its ICE candidates go back the same way, because only the server
-   * instance that holds that browser's signalling socket can deliver them.
-   *
-   * @type {Map<string, WebSocket>}
-   */
-  const signalRoutes = new Map();
-  // Only a valid observed offer needs an identity for this route lifetime.
-  let openingRoutes;
   /**
    * What each open connection's liveness is: its reply watch, whether it is
    * established (open and, for a proxy with a key, its proof sent: the server
@@ -391,36 +362,6 @@ export function createTunnelClient({
         return;
       }
 
-      // WebRTC signalling: server forwards a signal from a browser session.
-      if (message.type === "signal") {
-        if (typeof message.sessionId === "string" && message.signal && typeof onSignal === "function") {
-          const { sessionId } = message;
-          signalRoutes.set(sessionId, connection);
-          let owner = openingRoutes?.size ? openingRoutes.get(sessionId) : null;
-          if (owner && owner.connection !== connection) {
-            openingRoutes.delete(sessionId);
-            owner = null;
-          }
-          const { signal } = message;
-          if (!Object.hasOwn(signal, "openingTraceId")) {
-            onSignal(sessionId, signal);
-          } else {
-            const { openingTraceId, ...ordinary } = signal;
-            if (ordinary.type !== "offer" || typeof ordinary.sdp !== "string" || !isOpeningId(openingTraceId)) {
-              onSignal(sessionId, ordinary);
-            } else {
-              if (!owner) (openingRoutes ??= new Map()).set(sessionId, owner = { connection });
-              onSignal(sessionId, signal, () => {
-                const status = liveness.get(connection);
-                return !stopped && openingRoutes.get(sessionId) === owner && connection.readyState === WebSocket.OPEN &&
-                  status?.established === true && !status.dead;
-              });
-            }
-          }
-        }
-        return;
-      }
-
       // The server's answer to this proxy's keepalive, echoed at once on the
       // same connection: the server measures the tunnel round trip from it on
       // its own clock, and chooses proxies partly by that.
@@ -473,12 +414,6 @@ export function createTunnelClient({
       if (hasStore) onStoreClosed?.(store);
       // A server that is full says why with 1013.
       const closed = event.code === 1013 ? `code=1013 reason=${logText(event.reason)}` : `code=${event.code}`;
-      for (const [sessionId, route] of signalRoutes) {
-        if (route === connection) {
-          signalRoutes.delete(sessionId);
-          if (openingRoutes?.size) openingRoutes.delete(sessionId);
-        }
-      }
       // Closed because this proxy is stopping (`disconnect`), which clears the
       // connection before its close arrives. Read as a handover, a stopping
       // proxy said a replacement carried its tunnel while viewers found no
@@ -753,21 +688,6 @@ export function createTunnelClient({
         });
       })).then(() => undefined);
       return disconnection;
-    },
-
-    /**
-     * Forward a WebRTC signal (SDP answer or ICE candidate) from this proxy
-     * to the browser via the server tunnel.
-     *
-     * @param {string} sessionId   - Scopes the signal to a single P2P session.
-     * @param {WebRtcSignal} signal
-     * @returns {void}
-     */
-    sendSignal(sessionId, signal) {
-      // Back over the connection this session signalled through, while it is
-      // open; the server instance at the other end holds that browser.
-      const route = signalRoutes.get(sessionId);
-      send({ type: "signal", sessionId, signal }, route?.readyState === WebSocket.OPEN ? route : null);
     },
 
     /**

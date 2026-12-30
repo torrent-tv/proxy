@@ -61,6 +61,8 @@ export const EVENTS = {
 export const SYNC_TYPES = ["viewer.sync", "viewing.sync", "material.sync"];
 /** The stores of the tunnel: what the server writes and what the proxy writes. */
 export const SERVER_SYNC_TYPES = ["server.sync", "proxy.sync"];
+/** The stores of the page's socket: what the page writes and what the server writes to it. */
+export const PAGE_SYNC_TYPES = ["connecting.sync", "signalling.sync"];
 
 /** An event as an object; `over` replaces attributes, and one that is `undefined` is left out. */
 export function eventOf(type, source, data = {}, over = {}) {

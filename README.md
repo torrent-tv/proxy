@@ -21,7 +21,7 @@ graph TB
   subgraph Server["Registry Server"]
     API[REST API]
     TS[ProxyTunnelServer]
-    SH[SignalHub /ws/browser-signal]
+    SH[Page stores /ws/browser-signal]
   end
 
   subgraph Proxy["@torrent-tv/proxy (Fastify)"]
@@ -38,7 +38,7 @@ graph TB
   TC -->|"persistent WebSocket /ws/proxy-tunnel"| TS
   HC -->|metrics: cpu, mem, load| TC
 
-  TS <-->|signal forward| SH
+  TS <-->|offers and answers in stores| SH
   SH <-->|WebSocket| WP
 
   WP <-->|"P2P data channel (STUN)"| WM
@@ -63,31 +63,26 @@ Handles these inbound messages from the server; any other is dropped with one `[
 |---|---|
 | `identity.challenge` | Answers with an `identity.proof` signed with its key |
 | `link.probe` | Counts it as the reply to its keepalive `link.ping` and answers with a `link.echo` |
-| `signal` | Forwards an SDP offer or ICE candidate to `WebRtcManager` |
 | `can-serve-request` | Answers from its startup benchmarks whether it could serve a described file |
-| `server.sync` | Reads the server's store: when it says the server is leaving, opens a second connection, which reaches the server's successor |
+| `server.sync` | Reads the server's store: the offers of pages go to `WebRtcManager`, and when it says the server is leaving, a second connection is opened, which reaches the server's successor |
 | `proxy.sync` | Answers the server's questions about the proxy's own store |
 
 ### WebRtcManager
 
-Manages RTCPeerConnection sessions keyed by `sessionId`. On receiving an SDP offer from the server it creates a peer connection using [`node-datachannel`](https://github.com/murat-dogan/node-datachannel), generates an answer, and exchanges ICE candidates through the tunnel. When the data channel opens it hands it off to `DataChannelHandler`.
+Manages one RTCPeerConnection for each offer of a page, keyed by the offer's id. For an offer in a server's store it creates a peer connection using [`node-datachannel`](https://github.com/murat-dogan/node-datachannel); the answer and its candidates go into the proxy's store for that server. When a data channel opens it hands it off to `DataChannelHandler`.
 
 ```mermaid
 sequenceDiagram
-  participant S as Server (via TunnelClient)
+  participant S as ServerStores
   participant WM as WebRtcManager
   participant DC as DataChannelHandler
 
-  S->>WM: { type:"offer", sessionId, sdp }
-  WM->>WM: createPeerConnection(sessionId)
-  WM->>WM: setRemoteDescription(offer)
-  WM->>WM: createAnswer()
-  WM->>S: { type:"answer", sdp }
-
-  loop ICE candidates
-    WM->>S: { type:"candidate", candidate, mid }
-    S->>WM: { type:"candidate", … }
-  end
+  S->>WM: takeOffer(offer), when a server's store lists it
+  WM->>WM: createPeerConnection(offer id)
+  WM->>WM: setRemoteDescription(offer), add its candidates
+  WM->>S: onAnswer(offer id, answer), again as candidates are gathered
+  S->>WM: takeOffer(offer), with the page's new candidates
+  S->>WM: offerGone(offer id), when no server lists it
 
   Note over WM: data channel opens
   WM->>DC: handleChannel(dataChannel)
@@ -369,12 +364,11 @@ sequenceDiagram
   Note over B,P: WebRTC setup
   B->>S: WebSocket /ws/browser-signal
   B->>B: RTCPeerConnection + DataChannel + createOffer
-  B->>S: { type:"offer", proxyId, sdp }
-  S->>P: forward via tunnel
+  B->>S: connecting.sync (the page's store: its offer and candidates)
+  S->>P: server.sync (offers)
   P->>P: createAnswer
-  P->>S: { type:"answer", sdp }
-  S->>B: forward
-  Note over B,P: ICE candidates exchanged same way
+  P->>S: proxy.sync (answers, again as candidates are gathered)
+  S->>B: signalling.sync (answer)
   Note over B,P: Data channel opens (P2P, STUN-assisted)
 
   Note over B,P: Streaming

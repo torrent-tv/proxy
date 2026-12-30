@@ -1,121 +1,79 @@
+/**
+ * @file The witnesses of the opening trace at the peer of an offer: the offer's
+ * id is the link, and `openingTrace` in the offer says that the page observes
+ * (torrent-tv/meta#597; torrent-tv/meta#574, AC 5.4, OpenSpec change
+ * `offers-in-stores`).
+ *
+ * The real WebRTC manager with peers that exist only in memory. No native peer,
+ * no network, no torrent.
+ */
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
+
 import { createActualTrace, validateActualTrace } from "../../contract/envelope.js";
 import { createWebRtcManager } from "../../services/transport/webrtc-manager.js";
-import { startBench } from "./helpers/tunnel-bench.js";
+import { fakeRtc } from "./helpers/fake-rtc.js";
+import { offerOf } from "./helpers/offers.js";
 
-function setup(t, options = {}) {
-  const peers = [];
-  const signals = [];
-  class Peer {
-    constructor() { peers.push(this); this.offers = []; }
-    onLocalDescription(callback) { this.answer = description => callback(description, "answer"); }
-    onLocalCandidate() {}
-    onGatheringStateChange() {}
-    onIceStateChange() {}
-    onStateChange() {}
-    onDataChannel() {}
-    setRemoteDescription(sdp, type) { this.offers.push({ sdp, type }); }
-    close() { this.closed = true; }
-  }
-  const manager = createWebRtcManager({ rtc: { PeerConnection: Peer },
-    sendSignal: (sessionId, message) => signals.push({ sessionId, ...message }),
-    onDataChannel() {}, ...options });
+function setup(t) {
+  const { rtc, peers } = fakeRtc();
+  /** @type {object[]} */
+  const records = [];
+  const now = () => 100;
+  const manager = createWebRtcManager({
+    rtc,
+    onAnswer: () => {},
+    onDataChannel: () => {},
+    openingTrace: { stream: createActualTrace({ producer: "proxy", incarnation: "signal-offer-owner", now, emit: (row) => records.push(row) }), now }
+  });
   t.after(() => manager.dispose());
-  return { peers, signals, manager };
+  assert.equal(typeof manager.takeOffer, "function", "the manager takes no offer");
+  const witnesses = (phase) => records.filter((row) => row.event === "opening-witness" && row.row === "Signal" && (!phase || row.phase === phase));
+  return { manager, peers, witnesses };
 }
 
-test("reverse native callbacks retain each exact offer nonce and never cross media and control", t => {
-  const { peers, signals, manager } = setup(t);
-  manager.handleSignal("session-local", { type: "offer", sdp: "media-offer", openingTraceId: "media-nonce" });
-  manager.handleSignal("session-local", { type: "offer", sdp: "control-offer", connectionId: "control-1", openingTraceId: "control-nonce" });
-  assert.deepEqual(peers.flatMap(peer => peer.offers), [{ sdp: "media-offer", type: "offer" }, { sdp: "control-offer", type: "offer" }]);
+const observed = (role) => offerOf(role, { openingTrace: true });
+
+test("each observed offer's id links its accepted offer and its one answer, in whatever order the answers come", (t) => {
+  const { manager, peers, witnesses } = setup(t);
+  const [media, control] = [observed("media"), observed("control")];
+  manager.takeOffer(media);
+  manager.takeOffer(control);
+  assert.deepEqual(witnesses("signal-accept").map((row) => row.link), [media.id, control.id]);
   peers[1].answer("control-answer");
   peers[0].answer("media-answer");
-  assert.deepEqual(signals.map(({ sdp, connectionId }) => [sdp, connectionId]), [["control-answer", "control-1"], ["media-answer", undefined]]);
-  assert.deepEqual(signals.map(signal => signal.openingTraceId), ["control-nonce", "media-nonce"]);
+  peers[0].answer("media-answer-again");
+  peers[0].candidate("candidate:1 1 UDP 1 192.168.1.2 5000 typ host", "0");
+  manager.takeOffer(media);
+  assert.deepEqual(witnesses("signal-answer").map((row) => row.link), [control.id, media.id]);
+  assert.equal(witnesses("signal-accept").length, 2);
+  for (const row of witnesses()) assert.equal(validateActualTrace(row), null);
 });
 
-test("ambiguous offers, retired peers and malformed optional nonces never certify a native answer", t => {
-  const { peers, signals, manager } = setup(t);
-  manager.handleSignal("session-one", { type: "offer", sdp: "ambiguous-first", openingTraceId: "first-nonce" });
-  manager.handleSignal("session-one", { type: "offer", sdp: "ambiguous-second", openingTraceId: "second-nonce" });
-  peers[0].answer("ambiguous-answer");
-  manager.handleSignal("session-one", { type: "offer", sdp: "old-control", connectionId: "old", openingTraceId: "old-nonce" });
-  manager.handleSignal("session-one", { type: "offer", sdp: "current-control", connectionId: "current", openingTraceId: "current-nonce" });
-  peers[1].answer("old-answer");
-  peers[2].answer("current-answer");
-  manager.handleSignal("session-two", { type: "offer", sdp: "ordinary", openingTraceId: "https://private.invalid/nonce" });
-  peers[3].answer("ordinary-answer");
-
-  assert.deepEqual(peers.map(peer => peer.offers.length), [2, 1, 1, 1], "the diagnostic never changes accepted native offers");
-  assert.ok(signals.some(signal => signal.sdp === "ordinary-answer"), "malformed diagnostics cannot block routing");
-  assert.deepEqual(signals.filter(signal => Object.hasOwn(signal, "openingTraceId")).map(signal => [signal.sdp, signal.openingTraceId]),
-    [["current-answer", "current-nonce"]]);
+test("an offer without openingTrace, and one whose peer was made before one with it arrived, have no witness", (t) => {
+  const { manager, peers, witnesses } = setup(t);
+  const plain = offerOf();
+  const late = offerOf();
+  manager.takeOffer(plain);
+  manager.takeOffer(late);
+  manager.takeOffer({ ...late, openingTrace: true });
+  peers[0].answer("plain-answer");
+  peers[1].answer("late-answer");
+  // The check can fail: an observed offer beside them has its witnesses.
+  const seen = observed("media");
+  manager.takeOffer(seen);
+  peers[2].answer("seen-answer");
+  assert.deepEqual(witnesses().filter((row) => row.phase !== "reject").map((row) => [row.phase, row.link]),
+    [["signal-accept", seen.id], ["signal-answer", seen.id]]);
 });
 
-test("a closed peer cannot bind its late answer to a fresh peer with the same ordinary session", t => {
-  const { peers, signals, manager } = setup(t);
-  manager.handleSignal("same-session", { type: "offer", sdp: "old", openingTraceId: "old-nonce" });
-  manager.closeSession("same-session");
-  manager.handleSignal("same-session", { type: "offer", sdp: "fresh", openingTraceId: "fresh-nonce" });
-  peers[0].answer("late-old");
-  peers[1].answer("fresh-answer");
-  assert.deepEqual(signals.filter(signal => Object.hasOwn(signal, "openingTraceId")).map(signal => [signal.sdp, signal.openingTraceId]),
-    [["fresh-answer", "fresh-nonce"]]);
-});
-
-test("an invalidated tunnel cannot certify its old native answer on the surviving peer", { timeout: 5000 }, async t => {
-  const records = [];
-  let tick = 100;
-  const now = () => tick;
-  const openingTrace = { stream: createActualTrace({ producer: "proxy", incarnation: "signal-tunnel-owner",
-    now, emit: row => records.push(row) }), now };
-  const oldOffer = Promise.withResolvers();
-  const newOffer = Promise.withResolvers();
-  let client;
-  const { manager, peers } = setup(t, { openingTrace, sendSignal: (...args) => client.sendSignal(...args) });
-  const bench = await startBench(t, { stores: true, client: { openingTrace, onCanServeRequest: () => ({ copy: [], transcode: [] }),
-    onSignal(...args) {
-      manager.handleSignal(...args);
-      if (args[1].sdp === "old-offer") oldOffer.resolve();
-      if (args[1].sdp === "fresh-offer") newOffer.resolve();
-    } } });
-  client = bench.client;
-  client.connect();
-  await bench.connected(1);
-  const [old] = bench.accepted;
-  const sessionId = "same-live-native";
-  const offer = (tunnel, sdp, openingTraceId) => tunnel.socket.send(JSON.stringify({ type: "signal", sessionId,
-    signal: { type: "offer", sdp, openingTraceId } }));
-  offer(old, "old-offer", "old-tunnel-nonce");
-  await oldOffer.promise;
-  bench.moving(old);
-  await bench.connected(2);
-  const current = bench.accepted[1];
-  old.socket.close(1000, "moved");
-  await bench.waitFor(() => bench.lines.some(line => line.includes("Tunnel handed over")), "the old tunnel to be invalidated");
-  assert.equal(peers.length, 1);
-  assert.equal(peers[0].closed, undefined, "tunnel handover does not close the native peer");
-  tick = 120;
-  peers[0].answer("late-old-answer");
-  await bench.barrier(current);
-  const historical = records.slice();
-  tick = 125;
-  offer(current, "fresh-offer", "fresh-tunnel-nonce");
-  await newOffer.promise;
-  assert.equal(peers.length, 1, "the fresh negotiation uses the exact same live native peer");
-  tick = 140;
-  peers[0].answer("fresh-answer");
-  await bench.barrier(current);
-
-  const answers = current.received.filter(message => message.type === "signal").map(message => message.signal);
-  assert.deepEqual(answers.map(answer => answer.sdp), ["late-old-answer", "fresh-answer"], "ordinary native routing is unchanged");
-  assert.deepEqual(answers.map(answer => answer.openingTraceId), [undefined, "fresh-tunnel-nonce"],
-    "an old native answer cannot carry the invalidated nonce, but a fresh answer can");
-  const witnesses = rows => rows.filter(row => row.event === "opening-witness" && row.row === "Signal" && row.phase === "signal-answer");
-  assert.ok(!witnesses(historical).some(row => row.link === "old-tunnel-nonce"));
-  const freshWitnesses = witnesses(records);
-  assert.deepEqual(freshWitnesses.map(row => row.link), ["fresh-tunnel-nonce"], "only the live exact answer owns a Signal witness");
-  for (const row of freshWitnesses) assert.equal(validateActualTrace(row), null);
+test("the late answer of a closed peer writes no witness of an answer", (t) => {
+  const { manager, peers, witnesses } = setup(t);
+  const offer = observed("media");
+  manager.takeOffer(offer);
+  manager.closeSession(offer.id);
+  peers[0].answer("late");
+  assert.deepEqual(witnesses("signal-accept").map((row) => row.link), [offer.id]);
+  assert.deepEqual(witnesses("signal-answer"), []);
 });

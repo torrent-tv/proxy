@@ -160,7 +160,7 @@ SSH to HA requires `MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh
   - `server.log` — the server's own lines;
   - `client.log` — browser lines the server received, prefixed
     `[client <tag> <id> sig=<webrtcSessionId>]`
-    (`server/routes/api/client-logs/post.js`);
+    (`server/routes/api/client-logs/post.js`), where `sig` is the id of the page's offer;
   - `nginx.log`, `doco-cd.log`.
 - Frontend logs reach the droplet only in the phases the proxy cannot be reached
   in — see "Browser logs are in TWO places" below.
@@ -267,6 +267,29 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
   answered when its turn came; the queue goes on. With `reason=bound` the question was dropped as it came: two questions
   of that store already waited on the channel, which is more than a page that keeps to the library has open.
 
+## Offers of pages and their connections
+
+In the lines `[webrtc] Session <id8>` and `[dc] Session <id8>` the tag is the first 8 characters of the id of the
+page's offer: the media connection and the control connection of a page each have their own, and the page's lines
+about a connection carry the same one.
+
+- `[webrtc] Session <id8>: candidates left out predicted=<n> host=<n> other=<n>`: the answer was above its 4 000
+  bytes (`MAX_SIGNAL_BYTES`, `contract/bounds.js`), so these candidates are not in it: predicted ports of a symmetric
+  NAT, host addresses, others. Written once for a connection, when all candidates are gathered, and only when some
+  were left out.
+- `[webrtc] Session <id8>: answer left out reason=size|schema bytes=<n>`: the answer to this offer, of `n` bytes of
+  JSON text, is not in `answers`, so its page gets none; the answers to the other offers are written. `schema`: the
+  contract refuses a value of it, `size`: the contract says that a value is too long, or the answer is above 4 000
+  bytes with every candidate left out that could be. An answer written before is removed from `answers`. Written
+  once for an offer while a server lists it.
+- `[webrtc] Session <id8>: failed to add candidate: <message>`: the library refused a candidate of the page's offer.
+  Written for the first refused candidate of a connection.
+- `[webrtc] Session <id8>: candidates refused more=<n>`: at the end of a connection that had refused more than one
+  candidate, how many got no line.
+- `[webrtc] Session <id8>: closed without a connection, its offer is gone (open=<n>)`: `n` connections were waiting
+  for a connection, the most one server process's pages may have (`MAX_OPEN`), and this one, the oldest whose offer
+  no server lists any more, was closed to make room for a new offer.
+
 ## Refused data channels
 
 - `[webrtc] Session <id8>: channel refused name=<name> reason=name|open`: a page opened a channel that its connection
@@ -285,8 +308,8 @@ page's text are written as escapes. The line has no request id, so the same
 refusal repeated is counted (see "Repeated lines and their counts").
 
 ```
-[dc] Session <session>: <method> <path> → 400: Invalid request path.
-[dc] Session <session>: <method> <path> → 400: Request body size mismatch. (<received>B of <stated>B)
+[dc] Session <id8>: <method> <path> → 400: Invalid request path.
+[dc] Session <id8>: <method> <path> → 400: Request body size mismatch. (<received>B of <stated>B)
 ```
 
 A body not received in time writes `dropped stale partial request <id>`, and a

@@ -18,6 +18,7 @@ import { PROBE_INTERVAL_MS } from "../../services/transport/delivery-probe.js";
 import { createWebRtcManager } from "../../services/transport/webrtc-manager.js";
 import { eventOf, inLine } from "./helpers/contract-events.js";
 import { FakeChannel, fakeRtc } from "./helpers/fake-rtc.js";
+import { offerOf } from "./helpers/offers.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 import { settle } from "./helpers/wait.js";
 
@@ -35,7 +36,7 @@ function setup(t, { onDataChannel } = {}) {
   const given = [];
   const manager = createWebRtcManager({
     rtc,
-    sendSignal: () => {},
+    onAnswer: () => {},
     onDataChannel: (peerId, channel, onEnded) => {
       given.push({ peerId, channel, onEnded });
       onDataChannel?.(peerId, channel, onEnded);
@@ -45,7 +46,8 @@ function setup(t, { onDataChannel } = {}) {
   t.after(() => manager.dispose());
   /** The media connection of a page, or its control connection. */
   const connect = (session = SESSION, control = null) => {
-    manager.handleSignal(session, { type: "offer", sdp: "o", ...(control ? { connectionId: control } : {}) });
+    // The offer's id is what names the connection: in its lines, and for whoever closes it.
+    manager.takeOffer(offerOf(control ? "control" : "media", { id: control ? `${control}-of-${session}` : session }));
     return peers.at(-1);
   };
   const refusedLines = () => log.map(({ line }) => line).filter((line) => /channels? refused/.test(line));

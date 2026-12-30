@@ -50,3 +50,16 @@ line of `AudioReadings` SHALL reach the log escaped.
 - **WHEN** the encode run completes and the audio calibration of an output of that file succeeds
 - **THEN** each of the two lines appears once, the name's ESC is written `\x1B`, its line feed starts a line with
   the marker, exactly one physical line of each begins with `[proxy-client] [`, and no ESC of the name is in the output (the colour codes of the console aside)
+
+### Requirement: A line about a viewer's connection holds a bounded id
+
+The lines `[dc] Session <tag>: viewer <id> is on this connection`, `... stays — still on <tags> (<why>)` and `... left — <why>` SHALL hold at most the first 64 characters of the id,
+the length at which `message-contract` cuts the text of a sender, cut first and then escaped so that the line stays one line. Whoever is told that the viewer is there or gone SHALL be given the whole id.
+
+#### Scenario: The longest id (found by #574)
+- **WHEN** a page's id is as long as a message allows
+- **THEN** each of the three lines holds its first 64 characters
+
+#### Scenario: An id with a line break (found by #574)
+- **WHEN** a page's id is `a`, a line feed and 64 letters
+- **THEN** each line holds `a\u000a` and 62 of the letters, and is one line

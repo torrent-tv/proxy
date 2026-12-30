@@ -20,9 +20,9 @@ const ordinal = value => Number.isSafeInteger(value) && value >= 0;
 const number = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const seekName = value => value === null || opaque(value);
 const epoch = value => opaque(value) || typeof value === "string" && /^\d{1,16}\.\d{1,6}$/.test(value);
-const REASONS = new Set(["overflow","pre-sink-overflow","evicted","expired","restart","worker-restart","invalid-context","invalid-request","missing-identity","unavailable","not-measured","not-observed","stale","stale-revision","reordered","clock-discontinuity","clock-epoch","missing-bracket","worker-bracket-unavailable","request-mismatch","revision-mismatch","invalid-interval","truncated","closed","capacity","late-attach"]);
+const REASONS = new Set(["capture-gap","slot-unavailable","device-unavailable","starved","paused","stopped","overflow","pre-sink-overflow","evicted","expired","restart","worker-restart","invalid-context","invalid-request","missing-identity","unavailable","not-measured","not-observed","stale","stale-revision","reordered","clock-discontinuity","clock-epoch","missing-bracket","worker-bracket-unavailable","request-mismatch","revision-mismatch","invalid-interval","truncated","closed","capacity","late-attach"]);
 const boundedReason = value => REASONS.has(value);
-const processCode = value => typeof value === "string" && /^(?:request|(?:A(?:[0-9]|1[0-6])|B(?:[1-9]|1[0-2])|C[1-7]|F[12]|P(?:[1-9]|1[0-4])|R[1-6]|S[0-2]|W[1-9])(?:\.(?:[0-9]+[acmv]?|a|v|connect|register|plan|fingerprint|codecs|files|capacity|metadata|gate|observation|prebuffer|play|presentation|seek-debounce|seek-command|seek-readiness-gate))?)$/.test(value);
+const processCode = value => typeof value === "string" && /^(?:W10|Memory|Header|Stretch|Open|Stopped|PacketWalk|request|(?:A(?:[0-9]|1[0-6])|B(?:[1-9]|1[0-2])|C[1-7]|F[12]|P(?:[1-9]|1[0-4])|R[1-6]|S[0-2]|W[1-9])(?:\.(?:[0-9]+[acmv]?|a|v|connect|register|plan|fingerprint|codecs|files|capacity|metadata|gate|observation|prebuffer|play|presentation|seek-debounce|seek-command|seek-readiness-gate))?)$/.test(value);
 const unit = value => ["bytes","pieces","segments","frames","items","requests","seconds","ms","packets","operations","count","samples","files"].includes(value);
 const reference = value => opaque(value) || ordinal(value);
 const identity = value => value !== undefined && reference(value);
@@ -268,10 +268,129 @@ function validClock(record) {
   return minimum >= 0 && maximum >= minimum && ageMinMs === minimum && ageMaxMs === maximum;
 }
 
+const workId = value => opaque(value) && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value);
+const workEvents = new Set(["work-link", "work-range", "work-claim", "work-member", "work-service"]);
+const workKinds = ["download", "storage-write", "header-copy", "stretch-copy", "packet-lock", "packet-walk",
+  "packet-read", "open", "processing", "publication", "availability", "reconcile"];
+const selections = ["selected", "deselected"];
+const physical = ["requested", "arrived", "failed", "cancelled"];
+const verified = [...physical, "verified"];
+const written = ["written", "write-failed"];
+const residency = ["readable", "withdrawn", "retained"];
+const progress = ["total", "done", "remaining", "activeMs", "blockedMs"];
+const outputFields = ["output", "path", "codec", "configuration"];
+const workBase = [...BASE, "jobOwner", "job"];
+const MAX_COPY_SAMPLE_PARTICIPANTS = 128;
+const isCopyBusyPeriod = r => r.producer === "proxy" && r.job === undefined && r.kind === "stretch-copy" &&
+  r.provenance === "measured" && r.calibration === "copy-busy-period";
+
+function validServiceProgress(r) {
+  const { total, done, remaining, activeMs, blockedMs, sampleStart, sampleEnd } = r;
+  if (!progress.every(field => r[field] === undefined || number(r[field]))) return false;
+  if (total !== undefined) {
+    if (done > total || remaining > total) return false;
+    if (done !== undefined && remaining !== undefined &&
+        Math.abs(total - (done + remaining)) > Number.EPSILON * total) return false;
+  }
+  return (activeMs ?? 0) + (blockedMs ?? 0) <= sampleEnd - sampleStart;
+}
+
+function validWorkService(r) {
+  const { kind, provenance, unit: units, total, done, remaining } = r;
+  if (!workId(r.sample) || !workId(r.resource) || !workKinds.includes(kind) || !PROJECTION.has(provenance) ||
+      !number(r.sampleStart) || !number(r.sampleEnd) || r.sampleStart > r.sampleEnd || r.sampleEnd > r.at) return false;
+  const fields = [...workBase, "sample", "resource", "kind", "provenance", "sampleStart", "sampleEnd"];
+  if (provenance === "unavailable") return only(r, [...fields, "reason"]) && boundedReason(r.reason);
+  if (provenance === "inapplicable") return only(r, fields);
+  if (kind === "availability" && provenance === "projected") return r.producer === "worker" && r.job !== undefined &&
+    only(r, [...fields, "ageMs"]) && (r.ageMs === undefined || number(r.ageMs));
+  const { periodMs, participantCount } = r;
+  return only(r, [...fields, "unit", ...progress, "scope", "model", "calibration", "capacity", "capacityUnit",
+    "periodMs", "participantCount", ...outputFields]) &&
+    (isCopyBusyPeriod(r) ? units === "bytes" && number(total) && total > 0 && done === total && remaining === 0 &&
+      number(periodMs) && periodMs > 0 &&
+      ordinal(participantCount) && participantCount > 0 && participantCount <= MAX_COPY_SAMPLE_PARTICIPANTS :
+      periodMs === undefined && participantCount === undefined) &&
+    validServiceProgress(r) && (units === undefined ? [total, done, remaining].every(value => value === undefined) : unit(units)) &&
+    workId(r.scope) && oneOf(r.model, ["effective", "intrinsic"]) && workId(r.calibration) &&
+    (r.capacity === undefined ? r.capacityUnit === undefined : number(r.capacity) && unit(r.capacityUnit)) &&
+    (r.output === undefined ? outputFields.every(field => r[field] === undefined) :
+      workId(r.output) && (r.path === undefined || oneOf(r.path, ["copy", "encode"])) &&
+      (r.codec === undefined || workId(r.codec)) && (r.configuration === undefined || workId(r.configuration)));
+}
+
+function validWork(r) {
+  if (!oneOf(r.producer, ["proxy", "worker"]) ||
+      (r.job === undefined ? r.event !== "work-service" || r.jobOwner !== undefined :
+        !workId(r.job) || r.jobOwner !== undefined && r.jobOwner !== r.incarnation)) return false;
+  const { phase, relation, value, kind } = r;
+  switch (r.event) {
+    case "work-link":
+      if (oneOf(relation, ["predecessor", "envelope"])) return only(r, [...workBase, "relation", "relatedJobOwner", "relatedJob"]) &&
+        workId(r.relatedJob) && workId(r.relatedJobOwner);
+      if (relation === "sample") return only(r, [...workBase, "relation", "value", "sampleOwner"]) &&
+        workId(value) && (r.sampleOwner === undefined || workId(r.sampleOwner));
+      return only(r, [...workBase, "relation", "value"]) &&
+        (relation === "label" ? processCode(value) : oneOf(relation, ["file", "track", "segment"]) ? ordinal(value) :
+          oneOf(relation, ["source", "output", "run", "claim", "resource"]) && workId(value));
+    case "work-range":
+      return oneOf(r.coordinate, ["file", "piece"]) && ordinal(r[r.coordinate]) &&
+        only(r, [...workBase, "source", "coordinate", r.coordinate, "from", "to", "phase", "attempt", "demand", "availableAt"]) &&
+        (phase === "arrival-projected" ? r.producer === "worker" && r.coordinate === "file" && number(r.availableAt) : r.availableAt === undefined) &&
+        (!(verified.includes(phase) || written.includes(phase)) || r.producer === "worker" && r.coordinate === "piece") &&
+        (!selections.includes(phase) || r.producer === "worker" && r.coordinate === "file") &&
+        (!residency.includes(phase) || r.producer === "worker" || r.coordinate === "file") &&
+        workId(r.source) && ordinal(r.from) && ordinal(r.to) && r.from < r.to &&
+        (physical.includes(phase) ? workId(r.attempt) : r.attempt === undefined &&
+          oneOf(phase, ["demand-add", "demand-remove", "selected", "deselected", "verified", "written", "write-failed", "readable", "withdrawn", "retained", "arrival-projected"])) &&
+        (r.demand === undefined ? !["demand-add", "demand-remove"].includes(phase) : workId(r.demand));
+    case "work-claim":
+      return only(r, [...workBase, "claim", "resource", "kind", "phase", "amount", "unit", "reason"]) &&
+        workId(r.claim) && workId(r.resource) && oneOf(kind, ["memory", "storage", "slot"]) &&
+        oneOf(phase, ["requested", "granted", "held", "refused", "unknown", "reused", "withdrawn", "released"]) &&
+        (r.amount === undefined ? r.unit === undefined : ordinal(r.amount) && oneOf(r.unit, ["bytes", "count"])) &&
+        (oneOf(phase, ["refused", "unknown", "withdrawn"]) ? boundedReason(r.reason) : r.reason === undefined);
+    case "work-member":
+      return only(r, [...workBase, "resource", "scope", "kind", "phase"]) && workId(r.resource) && workId(r.scope) &&
+        oneOf(kind, ["active", "competing"]) && oneOf(phase, ["join", "leave"]);
+    case "work-service":
+      return validWorkService(r);
+    default:
+      return false;
+  }
+}
+
+function ownsWorkRange(row, process) {
+  const { phase, producer, coordinate } = row;
+  if (selections.includes(phase)) return process === "W7";
+  if (verified.includes(phase)) return process === "W8";
+  if (written.includes(phase)) return process === "W9";
+  if (residency.includes(phase)) return producer === "worker"
+    ? process === "W9" || process === "W10" && coordinate === "file"
+    : oneOf(process, ["Memory", "Header", "Stretch"]);
+  return phase !== "arrival-projected" || process === "W10";
+}
+
+function acceptWorkAttempt(attempts, row) {
+  const prior = attempts.get(row.attempt);
+  if (row.phase === "requested") {
+    if (prior) return false;
+    attempts.set(row.attempt, { request: row });
+    return true;
+  }
+  if (!prior || prior.ended) return false;
+  const { request } = prior;
+  if (request.job !== row.job || request.source !== row.source || request.coordinate !== row.coordinate ||
+      request[row.coordinate] !== row[row.coordinate] || row.from < request.from || row.to > request.to) return false;
+  prior.ended = true;
+  return true;
+}
+
 function validateVariant(record) {
   if (OPENING_EVENTS.has(record.event)) return validateOpening(record);
   if (record.producer === "relay" && !oneOf(record.event, ["stream", "loss", "discontinuity"])) return false;
   const { event, phase, outcome } = record;
+  if (workEvents.has(event)) return validWork(record);
   switch (event) {
     case "stream":
       return only(record, [...BASE, "phase", "highWater"]) && oneOf(phase, ["begin", "end"]) &&
@@ -296,7 +415,8 @@ function validateVariant(record) {
         RELATIONS.every(key => record[key] === undefined || identity(record[key])) &&
         (record.relation !== undefined || RELATIONS.some(key => record[key] !== undefined));
     case "job":
-      return only(record, [...BASE, "job", "process", "resource", "phase", "outcome", "blocker", "predecessor", "jobOwner", "cache", "competing"]) &&
+      return only(record, [...BASE, "job", "process", "resource", "phase", "outcome", "blocker", "predecessor", "jobOwner", "cache", "competing", "reason"]) &&
+        (record.reason === undefined || boundedReason(record.reason)) &&
         opaque(record.job) && processCode(record.process) && opaque(record.resource) &&
         oneOf(phase, ["demand", "queue", "eligible", "start", "begin", "suspend", "resume", "end", "cache"]) &&
         (phase === "end" ? OUTCOMES.has(outcome) : outcome === undefined) &&
@@ -319,7 +439,7 @@ function validateVariant(record) {
         (record.provenance === "unavailable" ? boundedReason(record.reason) && fields.every(key => record[key] === undefined) :
           record.provenance === "inapplicable" ? fields.every(key => record[key] === undefined) && record.reason === undefined :
             unit(record.unit) && fields.every(key => number(record[key])) && record.sampleStart <= record.sampleEnd &&
-            record.reason === undefined);
+            record.sampleEnd <= record.at && validServiceProgress(record) && record.reason === undefined);
     }
     case "clock":
       return only(record, [...BASE, "page", "action", "request", "revision", "seekId", "epoch", "owner", "receivedAt", "captureStart", "captureEnd", "preparedAt",
@@ -406,29 +526,124 @@ export function actualTraceRecordKey(record) {
     : value);
 }
 
+const key = (owner, id) => JSON.stringify([owner, id]);
+
+function indexRecord(index, id, row) {
+  if (!index.has(id)) index.set(id, []);
+  index.get(id).push(row);
+}
+
+function unavailableService(row, reason) {
+  const { version, producer, incarnation, sequence, at, event, job, jobOwner, sample, resource, kind, sampleStart, sampleEnd } = row;
+  return { version, producer, incarnation, sequence, at, event, sample, resource, kind, sampleStart, sampleEnd,
+    ...(job === undefined ? {} : { job, ...(jobOwner === undefined ? {} : { jobOwner }) }), provenance: "unavailable", reason };
+}
+
+function earlierReading(row, prior) {
+  return !prior || row.sequence < prior.sequence || row.sequence === prior.sequence && row.at < prior.at;
+}
+
+function sampleReadings(records, producer, contested, jobs, disputedSlots, reasons) {
+  const samples = new Map();
+  for (const row of records) {
+    if (row.producer !== producer) continue;
+    if (row.job !== undefined) {
+      const id = key(row.incarnation, row.job);
+      if (contested.has(id)) continue;
+      const job = jobs.get(id);
+      if (job?.events[0].producer !== producer) {
+        reasons.add("missing-identity");
+        continue;
+      }
+      if (row.kind === "availability" && row.provenance === "projected" && job.process !== "W10") {
+        reasons.add("invalid-fields");
+        continue;
+      }
+    }
+    const { at, sequence, ...reading } = row;
+    const signature = actualTraceRecordKey(reading);
+    const bracket = JSON.stringify([row.resource, row.kind, row.job, row.sampleStart, row.sampleEnd]);
+    let sample = samples.get(row.sample);
+    if (!sample) {
+      sample = { signature, bracket, first: row };
+      samples.set(row.sample, sample);
+    }
+    if (signature !== sample.signature) sample.conflict = true;
+    if (bracket !== sample.bracket) sample.disputedBracket = true;
+    if (earlierReading(row, sample.first)) sample.first = row;
+    if (!disputedSlots.has(key(row.incarnation, sequence)) && earlierReading(row, sample.confirmed)) sample.confirmed = row;
+  }
+  return samples;
+}
+
+function copySampleScope(row, links, copyJobs, disputedSlots) {
+  const participants = new Set();
+  for (const link of links) {
+    const job = copyJobs.get(key(link.incarnation, link.job));
+    // The link can arrive late. Compare the physical lifecycle to the sample
+    // bracket, not the link time or when the lifecycle was reported.
+    if (link.producer !== row.producer || !job || job.resource !== row.resource || job.start.sequence >= link.sequence ||
+        job.start.at > row.sampleEnd || job.end && job.end.at < row.sampleStart ||
+        disputedSlots.has(key(link.incarnation, link.sequence))) return "invalid-copy-scope";
+    participants.add(link.job);
+  }
+  if (participants.size > row.participantCount) return "invalid-copy-scope";
+  if (participants.size < row.participantCount) return "missing-copy-scope";
+  return null;
+}
+
 export function reconstructActualTrace(records) {
   const reasons = new Set();
   const streams = new Map();
   const jobs = new Map();
+  const authority = new Map();
+  const contested = new Set();
+  const disputedSlots = new Set();
+  const disputedJobs = new Set();
+  const sampleEvidence = new Map();
+  const copyLinks = new Map();
   const edges = [];
   const actions = new Map();
   const identities = [];
   const clocks = [];
   const references = [];
-  const key = (owner, job) => JSON.stringify([owner, job]);
   for (const record of records) {
     const invalid = validateActualTrace(record);
     if (invalid) {
       reasons.add(invalid.reason);
       continue;
     }
+    if (record.event === "job") {
+      // Inspect every authority assertion, even on a conflicting delivery of
+      // the same owner sequence. No first-delivered identity can win.
+      const id = key(record.incarnation, record.job);
+      const identity = JSON.stringify([record.producer, record.process, record.resource]);
+      if (!authority.has(id)) authority.set(id, identity);
+      else if (authority.get(id) !== identity) {
+        contested.add(id);
+        reasons.add("conflicting-job");
+      }
+    }
+    // These assertions must see both sides of a conflicting owner slot.
+    if (record.event === "work-service") indexRecord(sampleEvidence, record.incarnation, record);
+    if (record.event === "work-link" && record.relation === "sample" &&
+        (record.sampleOwner ?? record.incarnation) === record.incarnation) {
+      indexRecord(copyLinks, key(record.incarnation, record.value), record);
+    }
     let stream = streams.get(record.incarnation);
     if (!stream) {
       stream = new Map();
       streams.set(record.incarnation, stream);
     }
-    if (stream.has(record.sequence)) {
-      if (actualTraceRecordKey(stream.get(record.sequence)) !== actualTraceRecordKey(record)) reasons.add("conflicting-duplicate");
+    const previous = stream.get(record.sequence);
+    if (previous) {
+      if (actualTraceRecordKey(previous) !== actualTraceRecordKey(record)) {
+        reasons.add("conflicting-duplicate");
+        disputedSlots.add(key(record.incarnation, record.sequence));
+        for (const row of [previous, record]) {
+          if (row.event === "job") disputedJobs.add(key(row.incarnation, row.job));
+        }
+      }
       continue;
     }
     stream.set(record.sequence, record);
@@ -439,13 +654,13 @@ export function reconstructActualTrace(records) {
       if (!job) {
         job = { owner: record.incarnation, job: record.job, process: record.process, resource: record.resource, dependants: [], events: [] };
         jobs.set(id, job);
-      } else if (job.process !== record.process || job.resource !== record.resource) reasons.add("conflicting-job");
+      }
       job.events.push(record);
     }
     if (record.event === "dependency") edges.push(record);
     if (record.event === "identity") identities.push(record);
     if (record.event === "clock") clocks.push(record);
-    if (["cache","quantity","job","dependency"].includes(record.event)) references.push(record);
+    if (["cache","job","dependency"].includes(record.event)) references.push(record);
     if (record.event === "action" || record.event === "input") {
       const id = key(record.page, record.action ?? record.input);
       const action = actions.get(id) ?? { page: record.page, action: record.action ?? record.input, events: [] };
@@ -453,8 +668,46 @@ export function reconstructActualTrace(records) {
       actions.set(id, action);
     }
   }
-  for (const stream of streams.values()) {
+  const workByOwner = new Map();
+  const quantities = [];
+  for (const [owner, stream] of streams) {
     const ordered = [...stream.values()].sort((a, b) => a.sequence - b.sequence);
+    const work = [];
+    workByOwner.set(owner, { work, producer: ordered[0].producer });
+    const attempts = new Map();
+    const terminals = new Set();
+    for (const row of ordered) {
+      if (row.producer !== ordered[0].producer) continue;
+      if (row.event === "job" && row.phase === "end") terminals.add(row.job);
+      if ((!workEvents.has(row.event) && row.event !== "quantity") || row.event === "work-service") continue;
+      const id = row.job && key(row.incarnation, row.job);
+      if (contested.has(id)) continue;
+      const job = jobs.get(id);
+      if (row.job && (!job || job.events[0].producer !== row.producer)) {
+        reasons.add("missing-identity");
+        continue;
+      }
+      if (row.event === "quantity") {
+        quantities.push(row);
+        continue;
+      }
+      if (row.event === "work-range" && !ownsWorkRange(row, job?.process)) {
+        reasons.add("invalid-fields");
+        continue;
+      }
+      if (row.event === "work-range" && physical.includes(row.phase) &&
+          (terminals.has(row.job) || !acceptWorkAttempt(attempts, row))) {
+        reasons.add("invalid-work-attempt");
+        continue;
+      }
+      if (row.relatedJob && !jobs.has(key(row.relatedJobOwner, row.relatedJob))) reasons.add("missing-identity");
+      work.push(row);
+    }
+    // An outstanding block is a real observation in a live prefix. An
+    // owner's terminal edge, however, must not precede the block's outcome.
+    for (const { request, ended } of attempts.values()) {
+      if (!ended && terminals.has(request.job)) reasons.add("invalid-work-attempt");
+    }
     const first = ordered[0];
     const last = ordered.at(-1);
     if (first.event !== "stream" || first.phase !== "begin") reasons.add("missing-begin");
@@ -466,29 +719,64 @@ export function reconstructActualTrace(records) {
   }
   // Only a job's owner can order its lifecycle and demand transitions.
   // An observation from another incarnation cannot supply that ordering.
-  for (const job of jobs.values()) {
+  const copyJobs = new Map();
+  for (const [id, job] of jobs) {
     job.events.sort((a, b) => a.sequence - b.sequence);
-    let started = false;
+    let start = null;
+    let end = null;
+    let invalid = false;
     let suspended = false;
-    let ended = false;
     for (const event of job.events) {
-      if (ended) reasons.add("conflicting-terminal");
-      if (event.phase === "start" || event.phase === "begin") {
-        if (started) reasons.add("invalid-job-lifecycle");
-        started = true;
-      } else if (event.phase === "suspend") {
-        if (!started || suspended) reasons.add("invalid-job-lifecycle");
-        suspended = true;
-      } else if (event.phase === "resume") {
-        if (!suspended) reasons.add("invalid-job-lifecycle");
-        suspended = false;
-      } else if (event.phase === "end") {
-        if (!started) reasons.add("invalid-job-lifecycle");
-        ended = true;
+      if (end) {
+        reasons.add("conflicting-terminal");
+        invalid = true;
+      }
+      const phase = event.phase;
+      if ((phase === "start" || phase === "begin") && start || phase === "suspend" && (!start || suspended) ||
+          phase === "resume" && !suspended || phase === "end" && !start) {
+        reasons.add("invalid-job-lifecycle");
+        invalid = true;
+      }
+      if (phase === "start" || phase === "begin") start = event;
+      else if (phase === "suspend") suspended = true;
+      else if (phase === "resume") suspended = false;
+      else if (phase === "end") {
+        end = event;
         job.outcome = event.outcome;
       }
     }
-    if (!ended || !started) reasons.add("incomplete-job");
+    if (!end || !start) reasons.add("incomplete-job");
+    // A known start proves the contender existed even if it failed or has
+    // not ended. An ambiguous slot or contradictory lifecycle cannot do so.
+    if (start && !invalid && !contested.has(id) && !disputedJobs.has(id) &&
+        job.events[0].producer === "proxy" && oneOf(job.process, ["Header", "Stretch"]) &&
+        job.events.every(event => (event.jobOwner ?? event.incarnation) === event.incarnation)) {
+      copyJobs.set(id, { start, end, resource: job.resource });
+    }
+  }
+  const work = [];
+  const samples = new Set();
+  for (const [owner, stream] of workByOwner) {
+    const readings = sampleReadings(sampleEvidence.get(owner) ?? [], stream.producer, contested, jobs, disputedSlots, reasons);
+    for (const sample of readings.values()) {
+      const row = sample.confirmed ?? sample.first;
+      const id = key(owner, row.sample);
+      if (sample.conflict) reasons.add("conflicting-sample");
+      if (sample.disputedBracket) continue;
+      samples.add(id);
+      if (sample.conflict || !sample.confirmed) {
+        stream.work.push(unavailableService(row, "unavailable"));
+      } else {
+        const scope = isCopyBusyPeriod(row) ? copySampleScope(row, copyLinks.get(id) ?? [], copyJobs, disputedSlots) : null;
+        if (scope) reasons.add(scope);
+        stream.work.push(scope ? unavailableService(row, scope === "missing-copy-scope" ? "not-observed" : "unavailable") : row);
+      }
+    }
+    if (readings.size) stream.work.sort((a, b) => a.sequence - b.sequence);
+    for (const row of stream.work) work.push(row);
+  }
+  for (const row of work) {
+    if (row.relation === "sample" && !samples.has(key(row.sampleOwner ?? row.incarnation, row.value))) reasons.add("missing-identity");
   }
   for (const action of actions.values()) {
     action.events.sort((a, b) => a.sequence - b.sequence);
@@ -574,7 +862,6 @@ export function reconstructActualTrace(records) {
   if ([...linked.values()].some(Boolean)) reasons.add("unresolved-dependency");
   for (const record of references) {
     if (record.event === "cache" && !actions.has(key(record.page, record.action))) reasons.add("missing-identity");
-    if (record.event === "quantity" && !jobs.has(key(record.incarnation, record.job))) reasons.add("missing-identity");
     for (const field of ["predecessor","child","blocker","competing"]) {
       if (record[field] !== undefined && !jobs.has(key(record.jobOwner ?? record.incarnation, record[field]))) reasons.add("missing-identity");
     }
@@ -593,6 +880,6 @@ export function reconstructActualTrace(records) {
     latestClock.set(owner, record);
   }
   if (!streams.size) reasons.add("missing-stream");
-  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities };
+  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities, work, quantities };
 
 }

@@ -19,7 +19,7 @@ import { WEBTORRENT_DEFAULT_MAX_CONNS, connectionLimitOf, countDialsInProgress }
 import { limitReAddRounds, measureDialQueue, noteVerifiedForDialQueue } from "./dial-queue.js";
 import { escapeLogLine, logger } from "../../utils/logger.js";
 import { pieceStoreOf } from "./piece-store-of.js";
-import { piecesOf, piecesOfHalfOpen, pieceSpanInFile } from "./demand/pieces.js";
+import { bytesOfPiece, piecesOf, piecesOfHalfOpen, pieceSpanInFile, pieceStart, pieceEnd } from "./demand/pieces.js";
 import { demandProgress } from "./demand-progress.js";
 import { Urgency, urgencyName } from "./demand/index.js";
 import { demandFor, firstClassStatement, forgetTorrent, holdSpeculative, reconcileAll, hasUnmetDemand, anyUnmetDemand, selectionLimitOf } from "./download/registry.js";
@@ -33,13 +33,16 @@ import { PieceTimings, describePieceTiming } from "./piece-timing.js";
 import { TailRepeat } from "./download/TailRepeat.js";
 import {
   WebTorrentTailRepeatAdapter, connectedPeerCount, criticalPieceCount, dialQueue, hasPeer,
-  askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentPeers, wireRequestCount,
+  askForDescriptionOnce, dropMalformedMetadata, installWireRequestTiming, observeDownloadVerification, observeStartupVerification, readPeerCounts, refuseWrongDescriptions, removeQueuedPeer, selectionItems, shareDescription, torrentOfFile, torrentPeers, wireRequestCount,
   wrapDrain, verifyHeldPieces, wrapOnMetadata, wrapOnStore, wrapStartDiscovery, wrapVerifyPieces,
 } from "./worker/WebTorrentTailRepeatAdapter.js";
-import { tracePieceStorePut } from "./worker/trace-piece-store-put.js";
+import { pendingPieceWrites, tracePieceStorePut } from "./worker/trace-piece-store-put.js";
+import { isReadableLocation, linkDownloadDemands } from "./worker/download-work.js";
 import { beginSwarmLifecycleTrace, noteSwarmDiscovery, noteSwarmMetadata, noteSwarmPeer, openingSwarm } from "./worker/trace-swarm-lifecycle.js";
 
 const openingSwarms = new WeakMap();
+const sourceWorkByTorrent = new WeakMap();
+const downloadVerification = new WeakMap();
 
 /**
  * What the check of the held pieces found when a torrent was added. Absent when
@@ -66,6 +69,7 @@ function dropTailRepeat(torrent) {
 
 /** How a window stated from the priority map names itself. */
 const MAP_CLAIMANT = "priority-map";
+export const isMergedMapDemand = window => window.claimant.startsWith(`${MAP_CLAIMANT}:`) && typeof window.requestId === "string" && window.requestId.endsWith(":map");
 
 /** Files of a selected torrent requested for background completion. */
 
@@ -1010,7 +1014,7 @@ export function fileDownloadedBytes(torrent, file) {
  * @param {{ offset: number, length?: number }} file
  * @returns {Array<{ start: number, end: number, location: string }>}
  */
-export function residenceOf(torrent, file) {
+export function residenceOf(torrent, file, pending) {
   const residence = [];
   const fileLength = typeof file.length === "number" ? file.length : 0;
   const pieceLength = torrent.pieceLength;
@@ -1024,7 +1028,7 @@ export function residenceOf(torrent, file) {
     if (!span) {
       continue;
     }
-    const location = store?.locationOf?.(index) ?? "missing";
+    const location = pending?.(index) ? "writing" : (store?.locationOf?.(index) ?? "missing");
     const previous = residence.at(-1);
     if (previous?.location === location && previous.end === span.start) previous.end = span.end;
     else residence.push({ start: span.start, end: span.end, location });
@@ -1417,6 +1421,8 @@ export class TorrentPool {
    * @returns {void}
    */
   withdrawPieceClaim({ index, files }) {
+    const torrent = torrentOfFile(files?.[0]);
+    if (torrent && !torrent.destroyed) this.observeResidency?.(torrent, index, "withdrawn");
     const outcome = withdrawClaim({
       index,
       files,
@@ -1844,6 +1850,31 @@ export class TorrentPool {
    * @param {import("webtorrent").Torrent} torrent
    * @returns {void}
    */
+  observeWork(torrent, context) {
+    sourceWorkByTorrent.set(torrent, context);
+    this.#attachSwarmDiagnostics(torrent);
+  }
+
+  observeResidency(torrent, piece, phase) {
+    const context = sourceWorkByTorrent.get(torrent);
+    if (!context?.active() || torrent.destroyed) return;
+    const store = pieceStoreOf(torrent);
+    if (phase === "readable" && (!isReadableLocation(store?.locationOf?.(piece)) || pendingPieceWrites(store)?.(piece))) return;
+    const length = Math.min(torrent.length, pieceEnd(piece, torrent.pieceLength)) - pieceStart(piece, torrent.pieceLength);
+    if (!(length > 0)) return;
+    const work = context.work("W9", "piece-residence");
+    if (!work) return;
+    linkDownloadDemands(torrent, work, piece, 0, length);
+    work.range(phase, "piece", piece, 0, length);
+    for (const { fileIndex, start, end } of bytesOfPiece(torrent, piece)) work.range(phase, "file", fileIndex, start, end + 1);
+    work.end();
+  }
+
+  observedResidence(torrent, file, stats) {
+    const pending = pendingPieceWrites(pieceStoreOf(torrent));
+    return pending ? residenceOf(torrent, file, pending) : stats?.residence;
+  }
+
   #attachSwarmDiagnostics(torrent, waitTrace = null, skipVerify = false) {
     if (waitTrace?.openingTrace && !openingSwarms.has(torrent)) {
       const opening = openingSwarm(torrent, waitTrace);
@@ -1857,6 +1888,7 @@ export class TorrentPool {
     if (waitTrace?.trace === true && typeof waitTrace.sourceKey === "string") {
       this.#waitTraceByTorrent.set(torrent, waitTrace);
     }
+    if (waitTrace?.active?.()) sourceWorkByTorrent.set(torrent, waitTrace);
     const alreadyTracked = this.#swarmTimingByTorrent.has(torrent);
     if (!alreadyTracked) {
       this.#swarmTimingByTorrent.set(torrent, { addedAt: Date.now(), addedAtMonotonic: performance.now(),
@@ -1864,12 +1896,38 @@ export class TorrentPool {
     }
     const trace = (process, phase, fields = {}) => {
       const context = this.#waitTraceByTorrent.get(torrent);
-      if (context?.trace === true) context.emitWaitTrace?.(context.sourceKey, process, phase, fields);
+      if (context?.trace === true) return context.emitWaitTrace?.(context.sourceKey, process, phase, fields);
     };
-    if (waitTrace?.trace === true) {
-      // WebTorrent assigns the store while opening the store, after client.add first
-      // returns. Revisit this hook when its ready callback calls us.
-      tracePieceStorePut(pieceStoreOf(torrent), trace);
+    if (sourceWorkByTorrent.has(torrent)) {
+      let verification = downloadVerification.get(torrent);
+      if (!verification) {
+        verification = observeDownloadVerification(torrent, (piece, length, attempt) => {
+          const work = sourceWorkByTorrent.get(torrent)?.work("W8", "piece-verification");
+          if (!work) return;
+          if (work.source !== attempt.source) {
+            work.gap?.();
+            work.end("failed", "missing-identity");
+            return;
+          }
+          linkDownloadDemands(torrent, work, piece, 0, length);
+          work.relate("predecessor", attempt);
+          work.range("verified", "piece", piece, 0, length);
+          work.end();
+        });
+        downloadVerification.set(torrent, verification);
+      }
+      // WebTorrent installs its outer store while handling metadata. Revisit
+      // the seam once ready (and on a typed subscription to a ready torrent).
+      verification.attach(torrent.store);
+    }
+    if (this.#waitTraceByTorrent.has(torrent) || sourceWorkByTorrent.has(torrent)) {
+      tracePieceStorePut(pieceStoreOf(torrent), (process, phase, fields) => {
+        trace(process, phase, fields);
+        if (phase !== "begin") return;
+        const work = sourceWorkByTorrent.get(torrent)?.work("W9", "piece-store");
+        if (work) linkDownloadDemands(torrent, work, fields.piece, 0, fields.bytes);
+        return work;
+      });
     }
     const pool = this;
     const traceCall = process => (original, discoveryOf) => function (...args) {
@@ -2010,11 +2068,30 @@ export class TorrentPool {
       // not counted.
       const peer = String(wire?.remoteAddress ?? "?");
       const installed = installWireRequestTiming(wire, (index, offset, length, askedAt) => {
+        const work = sourceWorkByTorrent.get(torrent)?.work("W8", "swarm");
         if (timings.asked(index, offset, peer, askedAt)) {
           const startedAt = performance.now();
           waitTracePieceStarts.set(index, startedAt);
           trace("W8", "begin", { piece: index, startedAt, firstOffset: offset, blockLength: length });
         }
+        if (!work) return;
+        const attempt = work.job;
+        linkDownloadDemands(torrent, work, index, offset, offset + length);
+        work.range("requested", "piece", index, offset, offset + length, { attempt });
+        work.member("join", "competing");
+        const finish = (phase, bytes) => {
+          if (phase === "arrived" && (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > length)) phase = "failed";
+          const arrived = phase === "arrived";
+          work.range(phase, "piece", index, offset, offset + (arrived ? bytes : length), { attempt });
+          // Dispatch-to-delivery bounds the wait, not active link service.
+          work.service("download", { reason: "not-measured" });
+          work.member("leave", "competing");
+          work.end(arrived ? "success" : phase);
+          return arrived;
+        };
+        const verification = downloadVerification.get(torrent);
+        if (verification) finish.deliver = (callback, owner, args) => verification.deliver(index, work, callback, owner, args);
+        return finish;
       });
       if (!installed) return;
       wire.on("piece", (index, offset) => {

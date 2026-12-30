@@ -227,8 +227,10 @@ export async function startProxyServer({
   const torrentPool = new WorkerTorrentPool({
     createWorker,
     onEnded: code => { waitTrace.workerEnded(); onWorkerEnded?.(code); },
-    isWaitTraced: sourceKey => waitTrace.has(sourceKey),
+    isWaitTraced: sourceKey => waitTrace.hasLegacy(sourceKey),
     actualContexts: sourceKey => waitTrace.contexts(sourceKey),
+    traceSource: sourceKey => waitTrace.current(sourceKey)?.resource,
+    observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     onActualCache: (sourceKey, contexts) => waitTrace.cache(sourceKey, contexts),
     onWaitTrace: event => event.record ? waitTrace.worker(event.record) : waitTrace.process(event.sourceKey, event.process, event.phase, event),
     onObserved: fields => {
@@ -487,23 +489,24 @@ export async function startProxyServer({
     // thread, so the map crosses the worker channel; what it does with it —
     // seconds into bytes, what to ask the swarm for, what to keep in memory —
     // is its own business.
-    setPriorityMap: async ({ sourceKey, fileIndex, durationSeconds, zones, openingDemands }) => {
+    setPriorityMap: async ({ sourceKey, fileIndex, durationSeconds, zones, openingDemands, priorityWork, mapPurposes, observeOnly }) => {
       const record = sourceRegistry.get(sourceKey);
       if (!record) {
         return;
       }
       try {
+        if (observeOnly) return downloadMaps.observePurposes({ sourceKey, fileIndex, mapPurposes, priorityWork });
         if (zones.length === 0) {
           mediaReads.retain(sourceKey, fileIndex, params => params.requestId?.startsWith("prepare:"));
           if (!viewers.forSource(sourceKey).length) probeReads.forget(sourceKey, fileIndex);
-          const forgotten = downloadMaps.forget(sourceKey, fileIndex, { keepPreparation: true });
+          const forgotten = downloadMaps.forget(sourceKey, fileIndex, { keepPreparation: true, priorityWork, mapPurposes });
           resolution.clear(sourceKey, fileIndex);
           await forgotten;
           void sourcePreparation.refresh();
           return;
         }
         await publishPlaybackBeforePreparationRefresh(
-          () => downloadMaps.playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands }),
+          () => downloadMaps.playback({ sourceKey, fileIndex, durationSeconds, zones, openingDemands, priorityWork, mapPurposes }),
           () => { void sourcePreparation.refresh(); }
         );
         mediaReads.retain(sourceKey, fileIndex, params => !params.requestId?.startsWith("download:") ||
@@ -582,7 +585,8 @@ export async function startProxyServer({
     logger,
     observeWait: (sourceKey, event, fields) => waitTrace.source(sourceKey, event, fields),
     fileWanted: isFileWanted,
-    resolvePlayback: map => resolution.resolve(map)
+    resolvePlayback: map => resolution.resolve(map),
+    resolveDemands: (...args) => resolution.demandsOf(...args)
   });
   // Where the processor goes, and at a cold start what the main thread does
   // with it, when the operator asks (torrent-tv/meta#177).

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.9.2
+
+### Patch Changes
+
+- Playback diagnostics can now identify shared work and report gaps when a download, copy or encoding measurement is missing.
+
 ## 0.9.1
 
 ### Patch Changes

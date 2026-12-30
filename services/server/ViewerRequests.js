@@ -648,105 +648,116 @@ export class ViewerRequests {
    * @returns {Promise<import("../encode/output/EncodedOutput.js").EncodedOutput>}
    */
   async createOrGetSession({ consumerId = "", ...request }) {
-    request.signal?.throwIfAborted();
-    let known = consumerId ? this.#host.viewers.get(consumerId) : null;
-    const requireSeek = () => {
-      if (consumerId && !(known && seekIdIn(known, request))) throw obsoleteStart();
-    };
-    requireSeek();
-    const requireViewing = () => {
-      request.signal?.throwIfAborted();
-      if (known && this.#host.viewers.get(consumerId) !== known) {
-        throw new DOMException("The viewer left while the output was opening.", "AbortError");
-      }
-    };
-    // The output is judged by what this viewer's link last measured. One that a picture opens on its own behalf is for
-    // no viewer here, and says whose link it is judged by.
-    const viewerLinkMbps = (known ? known.linkReading()?.linkMbps : request.viewerLinkMbps) ?? null;
-    const startPositionSeconds = consumerId ? known.positionSeconds() ?? 0 : request.startPositionSeconds ?? 0;
-    // Whether they were already on the output this request lands on, read at
-    // the moment they are put on it.
-    let alreadyOn = false;
-    let admitted = false;
-    // The id this start has put among those their page addresses.
-    let claimedId = null;
-    // THE PLACE ON THIS MACHINE, AND THE VIEWER IN IT, in one synchronous call
-    // the opening makes the moment it has the output (roadmap item 97, step 14).
-    // Asked and placed together, so the next viewer to open anything is asked
-    // with this one counted: two openings cannot both be told there is room
-    // for one. On the output now for the second reason it always was: an output
-    // nobody is on has every encoder on it stopped.
-    const claim = consumerId
-      ? (candidate) => {
-          requireViewing();
-          requireSeek();
-          alreadyOn = this.#host.viewers.forOutput(candidate).has(consumerId);
-          const answer = alreadyOn
-            ? { admitted: true, reason: "already watching it", speedX: null }
-            : this.#host.admitsWatching(candidate);
-          if (answer.admitted) {
-            admitted = true;
-            known = this.#host.viewers.of(candidate, consumerId);
-            // Before the start is answered, so the page has the id when the answer comes.
-            this.#host.viewers.addresses(candidate, consumerId);
-            claimedId = candidate.id;
-            if (!alreadyOn) this.#sayPlaced(known, candidate);
-          }
-          return answer;
-        }
-      : null;
+    const opening = !request.audioOnly && this.#host.observeWait?.(request.sourceKey, "work", {
+      boundary: "P6.v", resource: "picture-output", fileIndex: request.fileIndex, consumerId });
+    const work = opening?.job ? opening : null;
     try {
-      const { output, existed, audio, verdict } = await this.#host.opening.open({
-        ...request,
-        startPositionSeconds,
-        viewerLinkMbps,
-        claim
-      });
-      requireViewing();
-      if (consumerId) {
-        const joined = existed && !alreadyOn;
-        // What THIS viewer wants of the sound, which an output they are joining
-        // knows nothing about: they may have chosen another language, and their
-        // browser may need a track re-encoded that the first viewer's could
-        // decode as it stands.
-        const viewer = this.#host.viewers.of(output, consumerId);
-        // Another start of theirs that claimed this output may have ended without an answer since this one claimed it.
-        this.#host.viewers.addresses(output, consumerId, true);
-        this.#host.chooseAudioTrack(output, consumerId, audio);
-        if (admitted) {
-          this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
+      request.signal?.throwIfAborted();
+      let known = consumerId ? this.#host.viewers.get(consumerId) : null;
+      const requireSeek = () => {
+        if (consumerId && !(known && seekIdIn(known, request))) throw obsoleteStart();
+      };
+      requireSeek();
+      const requireViewing = () => {
+        request.signal?.throwIfAborted();
+        if (known && this.#host.viewers.get(consumerId) !== known) {
+          throw new DOMException("The viewer left while the output was opening.", "AbortError");
         }
-        // The picture as their page sees it bounds the height made for them (roadmap
-        // item 98). A size their page has stated in its store is the newer one.
-        if (!viewer.visiblePicture) viewer.noteVisiblePicture(request.visiblePicture);
-        // On what their output was judged. Recorded where the output is opened
-        // for them; a step opened on their behalf is recorded by `Renditions`.
-        this.#host.noteServingVerdict(consumerId, verdict ? { ...verdict, outputKey: output.outputKey } : null);
-        // Reuse said nothing at all once, so an output serving two viewers looked
-        // exactly like one serving a single viewer — and the whole question its
-        // key exists to answer is which of the two happened.
-        if (joined) {
-          logger.info(
-            `transcode ${output.id} joined by ${consumerId} ` +
-            `(${this.#host.viewers.forOutput(output).size} viewer(s)) key=${output.outputKey}`
-          );
+      };
+      // The output is judged by what this viewer's link last measured. One that a picture opens on its own behalf is for
+      // no viewer here, and says whose link it is judged by.
+      const viewerLinkMbps = (known ? known.linkReading()?.linkMbps : request.viewerLinkMbps) ?? null;
+      const startPositionSeconds = consumerId ? known.positionSeconds() ?? 0 : request.startPositionSeconds ?? 0;
+      // Whether they were already on the output this request lands on, read at
+      // the moment they are put on it.
+      let alreadyOn = false;
+      let admitted = false;
+      // The id this start has put among those their page addresses.
+      let claimedId = null;
+      // THE PLACE ON THIS MACHINE, AND THE VIEWER IN IT, in one synchronous call
+      // the opening makes the moment it has the output (roadmap item 97, step 14).
+      // Asked and placed together, so the next viewer to open anything is asked
+      // with this one counted: two openings cannot both be told there is room
+      // for one. On the output now for the second reason it always was: an output
+      // nobody is on has every encoder on it stopped.
+      const claim = consumerId
+        ? (candidate) => {
+            requireViewing();
+            requireSeek();
+            alreadyOn = this.#host.viewers.forOutput(candidate).has(consumerId);
+            const answer = alreadyOn
+              ? { admitted: true, reason: "already watching it", speedX: null }
+              : this.#host.admitsWatching(candidate);
+            if (answer.admitted) {
+              admitted = true;
+              known = this.#host.viewers.of(candidate, consumerId);
+              // Before the start is answered, so the page has the id when the answer comes.
+              this.#host.viewers.addresses(candidate, consumerId);
+              claimedId = candidate.id;
+              if (!alreadyOn) this.#sayPlaced(known, candidate);
+            }
+            return answer;
+          }
+        : null;
+      try {
+        const { output, existed, audio, verdict } = await this.#host.opening.open({
+          ...request,
+          startPositionSeconds,
+          viewerLinkMbps,
+          claim
+        });
+        work?.bindOutput(output.id);
+        work?.write("job", { process: "P6.v", resource: "picture-output", phase: "cache", cache: existed ? "hit" : "miss" });
+        requireViewing();
+        if (consumerId) {
+          const joined = existed && !alreadyOn;
+          // What THIS viewer wants of the sound, which an output they are joining
+          // knows nothing about: they may have chosen another language, and their
+          // browser may need a track re-encoded that the first viewer's could
+          // decode as it stands.
+          const viewer = this.#host.viewers.of(output, consumerId);
+          // Another start of theirs that claimed this output may have ended without an answer since this one claimed it.
+          this.#host.viewers.addresses(output, consumerId, true);
+          this.#host.chooseAudioTrack(output, consumerId, audio);
+          if (admitted) {
+            this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
+          }
+          // The picture as their page sees it bounds the height made for them (roadmap
+          // item 98). A size their page has stated in its store is the newer one.
+          if (!viewer.visiblePicture) viewer.noteVisiblePicture(request.visiblePicture);
+          // On what their output was judged. Recorded where the output is opened
+          // for them; a step opened on their behalf is recorded by `Renditions`.
+          this.#host.noteServingVerdict(consumerId, verdict ? { ...verdict, outputKey: output.outputKey } : null);
+          // Reuse said nothing at all once, so an output serving two viewers looked
+          // exactly like one serving a single viewer — and the whole question its
+          // key exists to answer is which of the two happened.
+          if (joined) {
+            logger.info(
+              `transcode ${output.id} joined by ${consumerId} ` +
+              `(${this.#host.viewers.forOutput(output).size} viewer(s)) key=${output.outputKey}`
+            );
+          }
         }
+        this.#host.outputs.touch(output);
+        if (!existed) {
+          // Where the first encoder goes is the plan's, from where the viewers stand.
+          this.#host.planEncodersSoon();
+        }
+        // Return the allocated session before a keyframe-based output writes its
+        // first playlist. The browser can then poll this session's live playback
+        // forecast while the source, proxy and client-link work is still underway;
+        // otherwise this request hides all revised estimates until the first
+        // segment is already ready. The playlist route and the viewer's existing
+        // wait loop handle output that is still being prepared, and the progress
+        // route reports a terminal encoder failure.
+        work?.end();
+        return output;
+      } catch (error) {
+        if (claimedId !== null) this.#host.viewers.startUnanswered(claimedId, consumerId);
+        throw error;
       }
-      this.#host.outputs.touch(output);
-      if (!existed) {
-        // Where the first encoder goes is the plan's, from where the viewers stand.
-        this.#host.planEncodersSoon();
-      }
-      // Return the allocated session before a keyframe-based output writes its
-      // first playlist. The browser can then poll this session's live playback
-      // forecast while the source, proxy and client-link work is still underway;
-      // otherwise this request hides all revised estimates until the first
-      // segment is already ready. The playlist route and the viewer's existing
-      // wait loop handle output that is still being prepared, and the progress
-      // route reports a terminal encoder failure.
-      return output;
     } catch (error) {
-      if (claimedId !== null) this.#host.viewers.startUnanswered(claimedId, consumerId);
+      work?.end(error?.code === REQUEST_OBSOLETE ? "superseded" : error?.name === "AbortError" ? "cancelled" : "failed");
       throw error;
     }
   }
@@ -1760,6 +1771,17 @@ export class ViewerRequests {
         browserEvidenceChanged || measurement.requestDemandKey !== requestDemandKey ||
         measurement.openingWorkKey !== openingWorkKey ||
         measurement.forecastDensityKey !== densityKey) {
+      const pricing = forecast.holdingRun ?? forecast.holdingTail;
+      if (pricing?.processorModel || forecast.reason === "encoder-run-stopped") {
+        const stopped = forecast.reason === "encoder-run-stopped";
+        const work = this.#host.observeWait?.(session.file.sourceKey, "work", { boundary: stopped ? "Stopped" : "P14",
+          resource: "processor", fileIndex: session.file.fileIndex, outputId: session.id, consumerId });
+        if (work?.job) {
+          if (["effective", "intrinsic", "both"].includes(pricing?.processorModel)) work.link("resource", pricing.processorModel);
+          if (stopped) work.service("processing", { reason: "stopped" });
+          work.end(stopped ? "cancelled" : "success", stopped ? "stopped" : undefined);
+        }
+      }
       measurement.forecastReason = forecast.reason;
       measurement.forecastInputKey = forecastInputKey;
       measurement.forecastDensityKey = densityKey;

@@ -28,6 +28,7 @@ import { cutOf, cutShiftOf, judgeNeighbors, judgePiece, leadingSecondsOf, lacksO
 import { leadingPictures, presentationSegment } from "./segment-formats/presentation-segment.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
 import { readProcessCpuSeconds } from "./host-load.js";
+import { EncoderWorkScope, observeRun, selectedEncoding } from "./run-work.js";
 
 
 /**
@@ -176,6 +177,52 @@ export class EncodeRuns {
    * @type {Map<number, import("./EncodeRun.js").EncodeRun>}
    */
   #runsByInputToken = new Map();
+  #stoppedWork = new WeakMap();
+
+  #slotDenials = new Map();
+
+  /** The planner can refuse a place before the run builder is called. */
+  observeSlot(address, from, { gate = false } = {}) {
+    if (gate) {
+      const previous = this.#slotDenials.get(address);
+      if (previous?.from === from) return;
+      previous?.close();
+      this.#slotDenials.delete(address);
+      if (from === null) return;
+    }
+    const session = this.#sessionAt(address);
+    if (!session) return;
+    const work = this.#host.observeWait?.(session.file.sourceKey, "work", { boundary: "Memory", resource: "run-place",
+      outputId: session.id, fileIndex: session.file.fileIndex, segment: from });
+    if (!work?.job) return;
+    const edge = (phase, reason) => work.write("work-claim", { claim: work.job, kind: "slot", resource: "run-place",
+      phase, unit: "count", amount: 1, ...(reason ? { reason } : {}) });
+    edge("requested");
+    if (gate) {
+      edge("refused", "capacity");
+      work.suspend("capacity");
+      this.#slotDenials.set(address, { from, close() {
+        work.observation("availability", { reason: "capacity" });
+        work.end("failed", "capacity");
+      } });
+      return;
+    }
+    return run => {
+      if (!run) {
+        // The place was considered, but the builder did not make a run.
+        // Preparation can be pending even with processor capacity available.
+        work.end("cancelled", "not-observed");
+        return;
+      }
+      work.relate("envelope", run.work);
+      edge("granted");
+      run.releasePlace = () => {
+        run.releasePlace = null;
+        edge("released");
+        work.end();
+      };
+    };
+  }
   /**
    * Each live run's ffmpeg CPU seconds against the film it had made, as of its
    * last progress report: what one second of film costs this machine in
@@ -207,6 +254,7 @@ export class EncodeRuns {
   #leadingByOutput = new Map();
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
+  #encoderScope = new EncoderWorkScope();
 
   /**
    * Whether a re-decision of what encoders should exist is already queued for
@@ -308,15 +356,15 @@ export class EncodeRuns {
     if (!run || run.firstWaitTraceInputAt !== undefined) return;
     const endedAt = performance.now();
     run.firstWaitTraceInputAt = endedAt;
-    const { sourceKey, process, outputId, output } = run.waitTraceInput ?? {};
+    const { sourceKey, process, outputId, output, viewerFileIndex } = run.waitTraceInput ?? {};
     const startedAt = run.waitTraceInput?.startedAt;
-    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, outputId, output, fileIndex, bytes, outcome: "success",
+    this.#host.observeWait?.(sourceKey, "process", { process, phase: "end", runToken, outputId, output, fileIndex, viewerFileIndex, bytes, outcome: "success",
       startedAt, endedAt, durationMs: Number.isFinite(startedAt) ? endedAt - startedAt : null });
     const f2Process = process === "F1.a" ? "F2.a" : "F2.v";
     run.waitTraceInput.f2Process = f2Process;
     run.waitTraceInput.f2StartedAt = endedAt;
     this.#host.observeWait?.(sourceKey, "process", { process: f2Process, phase: "begin", runToken, outputId, output,
-      fileIndex, bytes, startedAt: endedAt });
+      fileIndex, viewerFileIndex, bytes, startedAt: endedAt });
   }
 
   originalInputOf(runToken) {
@@ -706,7 +754,30 @@ export class EncodeRuns {
       this.#host.observeWait?.(sourceKey, "process", { process, phase: "begin", at: planStartedAt,
         output: address, sessions: sessions.length });
     }
-    this.#host.encodeOrchestrator.reconcile();
+    let pass;
+    for (const sessions of byOutput.values()) {
+      const output = sessions[0];
+      const boundary = output.spec?.carries === "audio-only" ? "P7.a" : "P7.v";
+      const work = this.#host.observeWait?.(output.file?.sourceKey, "work", { boundary, resource: "proxy-thread",
+        outputId: output.id, fileIndex: output.file?.fileIndex, shared: pass });
+      if (work?.job) {
+        pass = work;
+        pass.link("label", boundary);
+      }
+    }
+    let reconciled = false;
+    const reconcileStarted = pass?.now();
+    try {
+      this.#host.encodeOrchestrator.reconcile();
+      reconciled = true;
+    } finally {
+      if (pass) {
+        const sampleEnd = pass.now();
+        pass.observation("reconcile", { sampleStart: reconcileStarted, sampleEnd,
+          ...(reconciled ? { unit: "operations", done: 1, activeMs: sampleEnd - reconcileStarted } : { reason: "unavailable" }) });
+      }
+      pass?.end(reconciled ? "success" : "failed");
+    }
     const planEndedAt = performance.now();
     for (const [address, sessions] of byOutput) {
       const sourceKey = sessions[0]?.file?.sourceKey;
@@ -1253,10 +1324,19 @@ export class EncodeRuns {
     // Told when this run closes its first piece; see the next stretch below.
     let atFirstPiece = null;
     const observedStart = performance.now();
+    const publishedAt = index => session.timeline.publishedStartOf(index);
+    const stretchSeconds = admittedInput.original ? publishedAt(runEnd + 1) - startSeconds : null;
     // The encoders running as this run's clock starts, itself included: whoever
     // asked for it adopts it before it can say a word (`EncodeOrchestrator`
     // pushes the run it is handed in the same turn).
     const runningAtStart = this.#host.runningOutputs?.() ?? null;
+    const startWork = (boundary, resource, segment = safeIndex) => {
+      const work = this.#host.observeWait?.(session.file.sourceKey, "work", { boundary, resource, segment,
+        outputId: session.id, fileIndex: session.file.fileIndex, track: session.spec.audio?.trackIndex });
+      if (!work?.job) return;
+      work.link("run", `run-${inputToken}`);
+      return work;
+    };
     const run = new EncodeRun({
       address: session.outputKey ?? session.id,
       encoder: this.#host.videoEncoder,
@@ -1323,13 +1403,6 @@ export class EncodeRuns {
         // It belongs to no requested output segment and must not condemn the
         // complete input or overwrite a neighboring run's segment.
         if (Number.isInteger(index) && (index < safeIndex || index > run.to)) return null;
-        if (index === safeIndex && run.waitTraceInput?.f2StartedAt && !run.waitTraceInput.f2EndedAt) {
-          const endedAt = performance.now();
-          run.waitTraceInput.f2EndedAt = endedAt;
-          this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
-            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
-            endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
-        }
         let bytes = null;
         const address = session.outputKey ?? "";
         // Read before anything rewrites it: when the encoder finished it.
@@ -1364,17 +1437,32 @@ export class EncodeRuns {
         if (mediaRanges === false && tentative) return null;
         if (mediaRanges === false) throw Object.assign(new Error(`Closed piece #${index} has incomplete media.`),
           { code: "ERR_INCOMPLETE_MEDIA" });
+        if (index === safeIndex) run.work?.opening();
+        if (run.work?.job && stretchSeconds > 0 && Number.isInteger(index)) {
+          run.work.progress(stretchSeconds, publishedAt(index + 1) - startSeconds);
+        }
+        if (index === safeIndex && run.waitTraceInput?.f2StartedAt !== undefined && run.waitTraceInput.f2EndedAt === undefined) {
+          const endedAt = performance.now();
+          run.waitTraceInput.f2EndedAt = endedAt;
+          this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
+            phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: index, startedAt: run.waitTraceInput.f2StartedAt,
+            endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: "piece-closed" });
+        }
         const publishStartedAt = performance.now();
         const publishProcess = session.spec?.carries === "audio-only" ? "P11.a" : "P11.v";
         this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "begin",
           output: address, segment: index, at: publishStartedAt });
         let published;
+        const publication = startWork(publishProcess, "segment-store", index);
+        publication?.relate("envelope", run.work);
         let publishOutcome = "error";
         try {
           published = this.#host.segmentFiles.publish(address, name, session.segmentFormat, { mediaRanges, bytes });
           publishOutcome = published ? "published" : "not-published";
         } finally {
           const publishEndedAt = performance.now();
+          publication?.observation("publication", published ? { unit: "segments", total: 1, done: 1, remaining: 0 } : { reason: "unavailable" });
+          publication?.end(published ? "success" : "failed");
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: publishProcess, phase: "end",
             output: address, segment: index, at: publishEndedAt, startedAt: publishStartedAt, endedAt: publishEndedAt,
             durationMs: publishEndedAt - publishStartedAt, outcome: publishOutcome });
@@ -1414,6 +1502,7 @@ export class EncodeRuns {
         this.#speedReadings.note(session, { ...reading, scopeOutputs });
         this.#host.noteRunSpeedMeasured?.(session, run);
       },
+      onWorkReading: (reading, start, end) => run.work?.reading(reading, start, end),
       // A first piece that gives no reading still closes the interval the next
       // reading is measured from, so the set running then is marked here.
       onFirstPieceClosed: () => { run.scopeAtLastReading = this.#host.runningOutputs?.() ?? null; },
@@ -1427,13 +1516,14 @@ export class EncodeRuns {
             phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
             startedAt: run.waitTraceInput.startedAt, endedAt, outcome: ended.ending ?? "ended" });
         }
-        if (run.waitTraceInput?.f2StartedAt && !run.waitTraceInput.f2EndedAt) {
+        if (run.waitTraceInput?.f2StartedAt !== undefined && run.waitTraceInput.f2EndedAt === undefined) {
           const endedAt = performance.now();
           run.waitTraceInput.f2EndedAt = endedAt;
           this.#host.observeWait?.(session.file.sourceKey, "process", { process: run.waitTraceInput.f2Process,
             phase: "end", runToken: inputToken, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex, segment: safeIndex, startedAt: run.waitTraceInput.f2StartedAt,
             endedAt, durationMs: endedAt - run.waitTraceInput.f2StartedAt, outcome: ended.ending ?? "ended" });
         }
+        run.releasePlace?.();
         this.#runsByInputToken.delete(inputToken);
         run.copyBoundaries?.clear();
         if (admittedInput.original) {
@@ -1451,20 +1541,46 @@ export class EncodeRuns {
               `shared ${admittedInput.sharedBytes ?? 0}, disk ${admittedInput.diskBytes ?? 0} bytes`);
           });
         }
+        if (run.work) {
+          const stopped = ended.ending === ENCODE_EXIT.STOPPED || ended.ending === ENCODE_EXIT.INPUT_LOST;
+          if (ended.ending === ENCODE_EXIT.INPUT_LOST && run.work.job) {
+            this.#stoppedWork.set(session, { from: run.from, job: run.work.job, owner: run.work.owner });
+          }
+          run.work.finish(stopped ? "cancelled" : ended.normal ? "success" : "failed",
+            ended.ending === ENCODE_EXIT.INPUT_LOST ? "starved" : stopped ? "stopped" : undefined);
+        }
         this.#sayRunCpu(session, run);
         this.noteRunEnded(session, run, ended);
         this.#host.encodersChanged?.();
       }
     });
+    const work = startWork("Open", "encoder");
+    const stopped = this.#stoppedWork.get(session);
+    if (stopped?.from === run.from) this.#stoppedWork.delete(session);
+    if (work) {
+      if (stopped?.from === run.from) work.relate("predecessor", stopped);
+      work.relate("envelope", admittedInput?.inputWork);
+      work.write("work-claim", { kind: "slot", claim: work.job, resource: "encoder", phase: "unknown", reason: "slot-unavailable" });
+    }
+    if (this.#host.observeWait) {
+      const encoding = work && selectedEncoding(session, args, admittedInput, this.#host);
+      run.observeWork(observeRun(work, run.address, encoding, this.#encoderScope, this.#host.runningOutputs, () => {
+        run.releasePlace?.();
+        if (work) this.#stoppedWork.set(session, { from: run.from, job: work.job, owner: work.owner });
+      }), runningAtStart ? [...runningAtStart, run.address] : null);
+    }
     run.scopeAtLastReading = runningAtStart ? [...runningAtStart, run.address] : null;
     const f1Process = session.spec.carries === "audio-only" ? "F1.a" : "F1.v";
     const f1StartedAt = performance.now();
-    run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey };
+    run.waitTraceInput = { sourceKey: session.file.sourceKey, process: f1Process, startedAt: f1StartedAt, outputId: session.id,
+      output: session.outputKey, viewerFileIndex: session.file.fileIndex };
     this.#host.observeWait?.(session.file.sourceKey, "process", { process: f1Process,
       phase: "begin", runToken: inputToken, startedAt: f1StartedAt, outputId: session.id, output: session.outputKey, fileIndex: session.file.fileIndex,
       from: run.from, to: run.to });
     if (admittedInput.original) {
       run.originalInput = admittedInput;
+      if (work) admittedInput.observeHttpWaits?.(source =>
+        run.work.originalInputWait(source.sourceKey === session.file.sourceKey ? source.fileIndex : undefined));
       // Its stretch is all it can make: the plan counts it reaching nothing
       // past `to` (torrent-tv/meta#117).
       run.fixedEnd = true;
@@ -1627,6 +1743,7 @@ export class EncodeRuns {
       return;
     }
     const { openSeconds, waitedMs } = open;
+    run.work?.derivedOpen(openSeconds, chosen.source);
     this.#host.encodeOrchestrator.noteOpen?.(session.outputKey ?? "", openSeconds);
     this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: opened in ` +
       `${openSeconds.toFixed(2)}s (first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film at ${speed.toFixed(2)}x, ` +

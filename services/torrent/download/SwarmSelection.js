@@ -364,28 +364,30 @@ export class SwarmSelection {
     return items.some((item) => item?.from === from && item?.to === to);
   }
 
-  /**
-   * @param {{ from: number, to: number, priority: number }} range
-   * @returns {void}
-   */
-  #select({ from, to, priority }) {
+  #select(range) {
+    this.#changeSelection(range, "select", "selected");
+  }
+
+  #deselect(range) {
+    this.#changeSelection(range, "deselect", "deselected");
+  }
+
+  #changeSelection({ from, to, priority }, method, phase) {
+    if (typeof this.#torrent[method] !== "function") return;
+    let finish;
+    try { finish = this.observeSelectionChange?.(from, to, phase); }
+    catch { /* Observation cannot refuse an instruction to the swarm. */ }
+    let applied = false;
     try {
-      this.#torrent.select?.(from, to, priority);
+      if (method === "select") this.#torrent.select(from, to, priority);
+      else this.#torrent.deselect(from, to);
+      applied = true;
     } catch {
       // silent-ok: never fail a read because the download set refused.
     }
-  }
-
-  /**
-   * @param {{ from: number, to: number }} range
-   * @returns {void}
-   */
-  #deselect({ from, to }) {
     try {
-      this.#torrent.deselect?.(from, to);
-    } catch {
-      // silent-ok.
-    }
+      finish?.(applied);
+    } catch { /* Observation cannot fail a read. */ }
   }
 
   /**

@@ -1059,10 +1059,26 @@ export class MatroskaContainer extends Container {
     let finished;
     const walk = previous.then(() => new Promise(resolve => { finished = resolve; }));
     this.#packetWalks.set(id, walk);
+    const work = account?.begin?.();
+    work?.link("track", id);
     const waitedFrom = Date.now();
     await previous;
+    const locked = work?.now();
+    if (work) {
+      work.observation("packet-lock", { sampleEnd: locked, activeMs: 0, blockedMs: locked - work.started,
+        calibration: "track-lock" });
+      work.member("join", "competing");
+    }
+    let packets;
     const read = account ? async (start, end) => {
-      const bytes = await reader(start, end);
+      const sampleStart = work?.now();
+      let bytes;
+      try {
+        bytes = await reader(start, end);
+      } finally {
+        if (bytes) work?.observation("packet-read", { sampleStart, unit: "bytes", done: bytes.length });
+        work?.observation("packet-read", { sampleStart, reason: "not-observed" });
+      }
       account.reads += 1;
       account.bytes += bytes.length;
       return bytes;
@@ -1150,8 +1166,17 @@ export class MatroskaContainer extends Container {
         });
         if (reaching >= 0) parts.length = reaching + 1;
       }
-      return { records: viewOf(parts), startAt: first.startAt, reachesEnd: parts.at(-1).reachedEnd === true };
+      const records = viewOf(parts);
+      packets = records.length;
+      return { records, startAt: first.startAt, reachesEnd: parts.at(-1).reachedEnd === true };
     } finally {
+      // This count includes already retained packet records. It cannot
+      // measure newly walked packets or the active work between file reads.
+      if (packets !== undefined) work?.observation("packet-walk", { sampleStart: locked, unit: "packets",
+        total: packets, calibration: "packet-table-coverage" });
+      work?.observation("packet-walk", { sampleStart: locked, reason: "not-observed" });
+      work?.member("leave", "competing");
+      work?.end(packets === undefined ? "failed" : "success");
       if (begun && lastLineAt !== null && !this.#clusterStarts.get(start)) {
         readings.splice(readings.indexOf(begun), 1);
         begun.packets?.get(id)?.dispose();

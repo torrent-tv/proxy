@@ -34,7 +34,13 @@ export async function handleEncodeInputGet(req, reply, { inputOf, refused = () =
   // container (torrent-tv/meta#165).
   // A read inside the stretch of film waits for its copy, which goes on while
   // FFmpeg opens (`OriginalInput.js`); the answer is then whole, as any other.
-  const held = await input.read(fileIndex, range.start, range.end, true);
+  const held = await input.read(fileIndex, range.start, range.end, true, closed => {
+    // Only the diagnostic wait ends on close. The shared copy still serves
+    // the other readers and retains the same storage and response behavior.
+    if (reply.raw?.destroyed || req.raw?.aborted) { closed(); return; }
+    reply.raw?.once?.("close", closed);
+    return () => reply.raw?.removeListener?.("close", closed);
+  });
   if (!held && input.copyFailed?.()) {
     // The copy of the stretch failed: a piece left the store between the
     // check that it was there and the copy. The run ends on this refusal, and

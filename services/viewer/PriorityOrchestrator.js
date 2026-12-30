@@ -21,7 +21,7 @@
  * append, and an empty picture for six minutes (field 2026-09-05).
  */
 
-import { emptyMap, mapForViewer, mergeMaps, runsOf, pauseCoefficient } from "./PriorityMap.js";
+import { emptyMap, mapForViewer, mergeMaps, runsOf, pauseCoefficient, PriorityMap } from "./PriorityMap.js";
 
 /**
  * What a map built from these viewers depends on, as values to compare: the
@@ -117,6 +117,7 @@ function countOf(session, viewer, now) {
 export class PriorityOrchestrator {
   /** Where the map goes once it is built. @type {(published: object) => void} */
   #publish;
+  #observeWait;
 
   /**
    * The last map published per film and file, so an unchanged one is not
@@ -190,10 +191,11 @@ export class PriorityOrchestrator {
    *   this layer does not know; absent, every registered viewer counts, and then
    *   the per-output map says the same as the per-file one.
    */
-  constructor({ publish, viewers, allowanceFor, watchedBy, urgentReadyFor, openingFor = () => null, openingObservationFor = () => null }) {
+  constructor({ publish, observeWait, viewers, allowanceFor, watchedBy, urgentReadyFor, openingFor = () => null, openingObservationFor = () => null }) {
     if (typeof viewers?.forOutput !== "function") {
       throw new TypeError("PriorityOrchestrator needs the viewer registry");
     }
+    this.#observeWait = observeWait;
     this.#publish = typeof publish === "function" ? publish : () => {};
     this.#viewers = viewers;
     this.#allowanceFor = typeof allowanceFor === "function" ? allowanceFor : () => 0;
@@ -269,6 +271,7 @@ export class PriorityOrchestrator {
     const built = this.#builtFrom.get(key);
     const kept = this.#maps.get(key);
     if (kept && built?.demand === demand && sameValues(built.inputs, inputs)) {
+      this.#observePurposes(key, sourceKey, fileIndex, viewers, kept);
       return kept;
     }
     this.#builtFrom.set(key, { inputs, demand });
@@ -285,10 +288,51 @@ export class PriorityOrchestrator {
       // have all gone can still be spoken for: what is published then is the
       // same statement with nothing in it, and it has to name the file it is
       // about.
-      this.#last.set(key, { shape, sourceKey, fileIndex, durationSeconds });
-      this.#publish({ sourceKey, fileIndex, durationSeconds, zones, ...(openingDemands.length ? { openingDemands } : {}) });
-    }
+      const last = { shape, sourceKey, fileIndex, durationSeconds };
+      this.#last.set(key, last);
+      const purposes = this.#purposes(sourceKey, fileIndex, viewers, map);
+      last.purposeShape = this.#purposeShape(purposes);
+      last.priorityWork = this.#publishMap({ sourceKey, fileIndex, durationSeconds, zones,
+        ...(openingDemands.length ? { openingDemands } : {}),
+        ...(purposes === undefined ? {} : { mapPurposes: purposes }) }, viewers);
+    } else this.#observePurposes(key, sourceKey, fileIndex, viewers, map);
     return map;
+  }
+
+  /** Keep the individual maps already constructed before the merge. They are
+   * diagnostic purposes only; neither the file's nor the output's map changes. */
+  #purposes(sourceKey, fileIndex, viewers, map) {
+    if (!this.#observeWait?.(sourceKey, "map-purpose-active")) return undefined;
+    const purposes = [];
+    for (const [index, viewer] of (viewers ?? []).entries()) {
+      if (viewer.watched === false) continue;
+      if (purposes.length >= 64) {
+        this.#observeWait(sourceKey, "map-purpose-gap", { reason: "capacity" });
+        break;
+      }
+      const demand = map.viewers[index];
+      if (!demand || !viewer.outputKey || !viewer.outputId || !viewer.id) return undefined;
+      const purpose = this.#observeWait(sourceKey, "map-purpose", { fileIndex, outputId: viewer.outputId,
+        viewerFileIndex: viewer.viewerFileIndex, consumerId: viewer.id, seekId: viewer.seekId });
+      if (!purpose) return undefined;
+      purposes.push({ ...purpose, outputKey: viewer.outputKey, map: new PriorityMap([demand]) });
+    }
+    return purposes;
+  }
+
+  #purposeShape(purposes) {
+    return purposes === undefined ? undefined : JSON.stringify(purposes.map(({ job, owner, map }) =>
+      [job, owner, runsOf(map)]));
+  }
+
+  #observePurposes(key, sourceKey, fileIndex, viewers, map) {
+    const last = this.#last.get(key);
+    if (!last) return;
+    const mapPurposes = this.#purposes(sourceKey, fileIndex, viewers, map);
+    const shape = this.#purposeShape(mapPurposes);
+    if (last.purposeShape === shape) return;
+    last.purposeShape = shape;
+    this.#publish({ sourceKey, fileIndex, observeOnly: true, mapPurposes, priorityWork: last.priorityWork });
   }
 
   /**
@@ -304,7 +348,29 @@ export class PriorityOrchestrator {
    * @returns {void}
    */
   #publishNothingFor({ sourceKey, fileIndex, durationSeconds }) {
-    this.#publish({ sourceKey, fileIndex, durationSeconds, zones: [] });
+    const mapPurposes = this.#observeWait?.(sourceKey, "map-purpose-active") ? [] : undefined;
+    this.#publishMap({ sourceKey, fileIndex, durationSeconds, zones: [],
+      ...(mapPurposes === undefined ? {} : { mapPurposes }) });
+  }
+
+  #publishMap(map, viewers = []) {
+    let shared;
+    if (this.#observeWait) for (const viewer of viewers.length ? viewers : [null]) {
+      if (viewer?.watched === false) continue;
+      const work = this.#observeWait(map.sourceKey, "work", { boundary: "W7", resource: "priority-map",
+        fileIndex: map.fileIndex, viewerFileIndex: viewer?.viewerFileIndex, consumerId: viewer?.id, outputId: viewer?.outputId,
+        seekId: viewer?.seekId, shared });
+      if (work?.job) shared = work;
+    }
+    try {
+      if (shared) map.priorityWork = { job: shared.job, owner: shared.owner };
+      this.#publish(map);
+      shared?.end();
+      return map.priorityWork;
+    } catch (error) {
+      shared?.end("failed");
+      throw error;
+    }
   }
 
   /**
@@ -388,8 +454,8 @@ export class PriorityOrchestrator {
             viewer.audio?.transcode, viewer.activeVariantId, viewer.warmingVariantId,
             viewer.warmingAudioId, watched];
           const stated = {
-            id: viewer.id,
-            atSeconds: count.seconds,
+            outputId: session.id, outputKey: session.outputKey, viewerFileIndex: fileIndex, id: viewer.id,
+            watched, seekId: viewer.seek?.id ?? null, atSeconds: count.seconds,
             pauseSeconds: viewer.pausedAt == null ? 0 : Math.max(0, (now - viewer.pausedAt) / 1000),
             // Counted from a segment that is not made, what they need first is not ready.
             urgentReady: viewer.pausedAt != null && !count.waitedFor && this.#urgentReadyFor(session, viewer, allowanceSeconds, now),

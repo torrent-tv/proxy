@@ -26,6 +26,7 @@ import "./install-webrtc-shim.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
+import { applyObservedMap, linkFileDemands, observeDownloadWork, observeMapProjection, observeStats, pauseDownloadWork } from "./download-work.js";
 import { heldFileBytes } from "./held-file-bytes.js";
 import { pieceSpanInFile, pieceStart, pieceEnd, bytesOfPiece } from "../demand/pieces.js";
 import { createSendStream, createSourceAddJobs } from "./channel.js";
@@ -78,7 +79,7 @@ forwardLogsTo((level, message) => {
 // would drag in WebTorrent — and with it the real `webrtc-polyfill` — before
 // the hook above had a chance to register. Verified the hard way: with a static
 // import the process still aborted, and the stack named the genuine polyfill.
-const { TorrentPool, connectionsDialledForDestroyedPeer, resolveDhtBootstrap } = await import("../torrent-pool.js");
+const { TorrentPool, connectionsDialledForDestroyedPeer, isMergedMapDemand, resolveDhtBootstrap } = await import("../torrent-pool.js");
 const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveBytes, memoryClaim, pieceBufferCollection, reviseSpillBudgets, reviseStoreBudgets } =
   await import("../../storage/piece-store/shared-piece-store.js");
 
@@ -118,7 +119,9 @@ const sourceAddJobs = createSourceAddJobs({
   usable: isUsableTorrentHandle,
   emit: record => parentPort.postMessage({ type: Event.WAIT_TRACE, record }),
   acquire: (sourceKey, params, opening) => pool.getTorrent(params.sourceType, params.source, {
-    sourceKey, trace: params.trace === true || waitTraceSources.has(sourceKey), emitWaitTrace, ...opening
+    sourceKey, trace: params.trace === true || waitTraceSources.has(sourceKey), emitWaitTrace, ...opening,
+    active: () => Boolean(sourceAddJobs.observedSource(sourceKey)),
+    work: (process, resource) => sourceAddJobs.work(sourceKey, process, resource)
   })
 });
 
@@ -347,7 +350,7 @@ async function runCommand(command, params, id, opening) {
       if (params.trace === true) waitTraceSources.add(params.sourceKey);
       const retained = wholeSources.describe(params.sourceKey);
       if (retained) {
-        sourceAddJobs.cache(params.sourceKey, params.actualContexts);
+        sourceAddJobs.cache(params.sourceKey, params.actualContexts, params.traceSource);
         sourceAddJobs.held(retained, opening, "whole-source");
         announceWholeFiles(params.sourceKey, retained);
         return retained;
@@ -394,6 +397,7 @@ async function runCommand(command, params, id, opening) {
       }
       resolvedTorrents.set(params.sourceKey, torrent);
       ensureArrivalsWired(params.sourceKey, torrent);
+      observeSourceWork(torrent, params.sourceKey);
       announceWholeFiles(params.sourceKey, { infoHash: torrent.infoHash,
         files: (torrent.files ?? []).map((file, index) => ({ index, name: file.name, length: file.length })) });
       return {
@@ -417,7 +421,10 @@ async function runCommand(command, params, id, opening) {
     }
 
     case Command.TRACE_DEMAND: {
-      sourceAddJobs.observeDemand(params.sourceKey, params.opening, params.detach, params.contexts ?? []);
+      sourceAddJobs.observeDemand(params.sourceKey, params.opening, params.detach, params.contexts ?? [], params.traceSource);
+      const torrent = resolvedTorrents.get(params.sourceKey);
+      if (torrent && !params.detach) observeSourceWork(torrent, params.sourceKey);
+      if (torrent && params.detach && !sourceAddJobs.observedSource(params.sourceKey)) pauseDownloadWork(torrent);
       return true;
     }
 
@@ -499,6 +506,8 @@ async function runCommand(command, params, id, opening) {
       const statsStartedAt = performance.now();
       const sourceCaptureStartedAt = statsStartedAt;
       const sourceRevision = ++sourceSnapshotRevision;
+      const statsWork = sourceAddJobs.work(params.sourceKey, "W10", "file-stats");
+      const forecastRequested = params.forecast === true;
       emitWaitTrace(params.sourceKey, "W10", "begin", { startedAt: statsStartedAt,
         fileIndex: params.fileIndex, forecast: params.forecast === true });
       const finishStatsTrace = (outcome, fields = {}) => {
@@ -510,6 +519,7 @@ async function runCommand(command, params, id, opening) {
         const torrent = await knownTorrent(params.sourceKey);
         if (!torrent) {
           const whole = wholeSources.fileOf(params.sourceKey, params.fileIndex);
+          observeStats(statsWork, sourceRevision, params.fileIndex, whole ? { whole: whole.length } : null, null, null, { forecastRequested });
           finishStatsTrace(whole ? "whole-file" : "pending");
           return {
             ...(whole ? wholeFileStats(whole.length) : { pending: true }),
@@ -528,7 +538,8 @@ async function runCommand(command, params, id, opening) {
         // interval invented from one point is exactly what this work removes.
         const file = Array.isArray(torrent?.files) ? torrent.files[params.fileIndex] : null;
         const forecastAt = performance.now();
-        const forecast = file && params.forecast === true ? downloadForecastOf(torrent) : null;
+        const forecastClock = file && forecastRequested ? Date.now() : undefined;
+        const forecast = forecastClock === undefined ? null : downloadForecastOf(torrent, { now: forecastClock });
         const forecastCompletedAt = performance.now();
         const forecastMs = params.forecast === true ? forecastCompletedAt - forecastAt : 0;
         const stats = pool.getFileStats(torrent, params.fileIndex);
@@ -537,6 +548,28 @@ async function runCommand(command, params, id, opening) {
           const start = pieceStart(piece, torrent.pieceLength);
           const end = Math.min(torrent.length, pieceEnd(piece, torrent.pieceLength));
           if (end > start) ranges.push({ start, end, availableAt });
+        }
+        const supply = supplyFiguresFor(torrent?.infoHash, file?.name, params.segmentSeconds ?? 4);
+        if (statsWork) {
+          // The plan's measuredAt and this capture use the worker wall
+          // clock. Its elapsed capture bracket is on the monotonic clock.
+          linkFileDemands(torrent, statsWork, file);
+          const forecastAgeMs = forecast && Number.isFinite(forecast.measuredAt) && forecastClock >= forecast.measuredAt
+            ? forecastClock - forecast.measuredAt : undefined;
+          function* arrivalRanges() {
+            if (!file) return;
+            for (const { start, end, availableAt } of ranges) {
+              // The lookup returns its exact wall time for a held piece, and
+              // null for an unknown date. Keep later dates, including fractions.
+              if (!(availableAt > forecastClock)) continue;
+              const from = Math.max(0, start - file.offset);
+              const to = Math.min(file.length, end - file.offset);
+              if (to > from) yield { from, to, availableAt };
+            }
+          }
+          observeStats(statsWork, sourceRevision, params.fileIndex, stats, forecast, supply,
+            { forecastRequested, forecastStart: forecastAt, forecastEnd: forecastCompletedAt, forecastAgeMs,
+              forecastRanges: arrivalRanges(), residence: file ? pool.observedResidence(torrent, file, stats) : undefined });
         }
         finishStatsTrace("ok", { forecast: params.forecast === true });
         return {
@@ -555,12 +588,13 @@ async function runCommand(command, params, id, opening) {
               unknownReason: forecast ? null : "source-arrival-forecast-unavailable"
             }
           } } : {}),
-          supply: supplyFiguresFor(torrent?.infoHash, file?.name, params.segmentSeconds ?? 4),
+          supply,
           // How long this answer waited for the arrival forecast, which the
           // caller says beside its own time (ViewerRequests, torrent-tv/meta#178).
           forecastMs
         };
       } catch (error) {
+        observeStats(statsWork, sourceRevision, params.fileIndex, null, null, null, { forecastRequested });
         finishStatsTrace("error", { error: String(error?.message ?? error) });
         throw error;
       }
@@ -568,11 +602,27 @@ async function runCommand(command, params, id, opening) {
 
     case Command.PRIORITY_MAP: {
       const startedAt = performance.now();
+      const mapWork = sourceAddJobs.work(params.sourceKey, "W7", "priority-map");
+      mapWork?.link("file", params.fileIndex);
+      if (params.mapWork) mapWork?.write("work-link", { relation: "envelope",
+        relatedJob: params.mapWork.relatedJob, relatedJobOwner: params.mapWork.relatedJobOwner });
+      const projection = { fileIndex: params.fileIndex, purposes: params.mapDemands };
+      if (params.observeOnly === true) {
+        // This publication changes attribution but cannot change a single
+        // download instruction or trigger an existing demand side effect.
+        const torrent = resolvedTorrents.get(params.sourceKey);
+        if (mapWork && isUsableTorrentHandle(torrent)) {
+          observeMapProjection(torrent, mapWork, projection);
+          mapWork.end();
+        } else mapWork?.end("failed", "not-observed");
+        return true;
+      }
       emitWaitTrace(params.sourceKey, "W7", "begin", { startedAt, fileIndex: params.fileIndex });
       let traceFinished = false;
       const finishPriorityTrace = (outcome, fields = {}) => {
         if (traceFinished) return;
         traceFinished = true;
+        mapWork?.end(outcome === "applied" ? "success" : "failed");
         const endedAt = performance.now();
         emitWaitTrace(params.sourceKey, "W7", "end", { startedAt, endedAt,
           durationMs: endedAt - startedAt, outcome, fileIndex: params.fileIndex, ...fields });
@@ -595,7 +645,9 @@ async function runCommand(command, params, id, opening) {
         // zone becomes a window of the register and the swarm is told again
         // (torrent-tv/meta#166).
         ensureArrivalsWired(params.sourceKey, torrent);
-        pool.applyPriorityMap(torrent, params.fileIndex, zones, params.durationSeconds);
+        applyObservedMap(demandFor(torrent).register, mapWork,
+          () => pool.applyPriorityMap(torrent, params.fileIndex, zones, params.durationSeconds), projection);
+        mapWork?.link("resource", `revision-${demandFor(torrent).register.revision}`);
         torrent.emit("priority-map-changed", params.fileIndex);
         finishPriorityTrace("applied");
       } catch (error) {
@@ -1040,6 +1092,16 @@ function announceArrivals(sourceKey, torrent, reason = "verified", piece = null)
  */
 const arrivalsWired = new WeakSet();
 
+/** Attach to a ready handle as well as a newly acquired one. */
+function observeSourceWork(torrent, sourceKey) {
+  // The trace may have joined while the original, untraced add was pending.
+  const traceSource = sourceAddJobs.observedSource(sourceKey);
+  if (!traceSource) return;
+  const work = (process, resource) => sourceAddJobs.work(sourceKey, process, resource);
+  pool.observeWork(torrent, { active: () => Boolean(sourceAddJobs.observedSource(sourceKey)), work });
+  observeDownloadWork(torrent, demandFor(torrent), work, traceSource, isMergedMapDemand);
+}
+
 /**
  * A piece becoming readable is the actual event a cue can be pulled from —
  * "downloaded", not "about to be encoded or copied": what a viewer reaches is
@@ -1058,12 +1120,16 @@ function ensureArrivalsWired(sourceKey, torrent) {
   }
   arrivalsWired.add(torrent);
   holdingsChanged();
-  torrent.on("verified", (piece) => announceArrivals(sourceKey, torrent, "verified", piece));
+  torrent.on("verified", piece => {
+    pool.observeResidency(torrent, piece, "readable");
+    announceArrivals(sourceKey, torrent, "verified", piece);
+  });
   torrent.on("piece-withdrawn", () => announceArrivals(sourceKey, torrent, "withdrawn"));
   torrent.once("close", () => {
     if (resolvedTorrents.get(sourceKey) !== torrent) return;
     resolvedTorrents.delete(sourceKey);
     sourceAddJobs.forget(sourceKey);
+    waitTraceSources.delete(sourceKey);
     if (wholeSources.isWhole(sourceKey)) {
       const retained = wholeSources.describe(sourceKey);
       announceWholeFiles(sourceKey, retained);

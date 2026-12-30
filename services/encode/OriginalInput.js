@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
  * (torrent-tv/meta#178). `whole` settles when everything is copied — true — or
  * when the copy failed or the input was released first — false.
  */
-export async function admitOriginalInput({ sources, reserve, readRanges, now = Date.now, storage = null, files = new Map() }) {
+export async function admitOriginalInput({ sources, reserve, readRanges, work, observeCopy, now = Date.now, storage = null, files = new Map() }) {
   const bytes = originalInputBytes(sources);
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new TypeError("Original input requires complete finite byte ranges.");
   const releaseBudget = storage ? storage.release : await reserve(bytes);
@@ -32,25 +32,48 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
   // Per source, the range copied after the answer: its position in the
   // source's ranges, and the copy's promise once it has begun.
   const later = [];
-  const read = async (source, ranges) => {
+  let released = false;
+  const residentCopies = work && !storage ? new Set() : null;
+  const withdrawCopies = () => {
+    if (!residentCopies) return;
+    for (const copy of residentCopies) copy.residence("withdrawn");
+    residentCopies.clear();
+  };
+  const retainCopy = copy => {
+    if (!copy) return;
+    copy.residence("readable");
+    residentCopies.add(copy);
+  };
+  const read = async (source, ranges, deferred = false, noteCopy) => {
     if (files.has(source.fileIndex)) return ranges.map(() => true);
-    if (storage) return await storage.copy(source, ranges) ? ranges.map(() => true) : null;
+    if (storage) return await storage.copy(source, ranges, deferred) ? ranges.map(() => true) : null;
+    const copyWork = work?.copy(source, ranges, deferred);
     const startedAt = now();
-    const buffers = await readRanges(source, ranges, bytes);
-    copyMs += Math.max(0, now() - startedAt);
-    if (buffers === null) return null;
-    if (!Array.isArray(buffers) || buffers.length !== ranges.length || buffers.some((buffer, index) =>
-      !Buffer.isBuffer(buffer) || buffer.length !== ranges[index][1] - ranges[index][0] + 1)) {
-      throw new Error("Original input reader returned incomplete ranges.");
+    const finishRead = observeCopy?.(copyWork?.work);
+    let complete = false;
+    try {
+      const buffers = await readRanges(source, ranges, bytes);
+      copyMs += Math.max(0, now() - startedAt);
+      if (buffers === null) return null;
+      if (!Array.isArray(buffers) || buffers.length !== ranges.length || buffers.some((buffer, index) =>
+        !Buffer.isBuffer(buffer) || buffer.length !== ranges[index][1] - ranges[index][0] + 1)) {
+        throw new Error("Original input reader returned incomplete ranges.");
+      }
+      complete = true;
+      if (copyWork) noteCopy(copyWork);
+      return buffers;
+    } finally {
+      copyWork?.finish(complete);
+      finishRead?.();
     }
-    return buffers;
   };
   try {
     for (const source of sources) {
       const { ranges } = source.input;
       const deferred = !files.has(source.fileIndex) && ranges.length > 1 ? largestRangeOf(ranges) : -1;
       const first = ranges.filter((_, index) => index !== deferred);
-      const buffers = await read(source, first);
+      let copy;
+      const buffers = await read(source, first, false, observed => { copy = observed; });
       if (buffers === null) return { kind: "needs-bytes", sourceKey: source.sourceKey, fileIndex: source.fileIndex, ranges };
       // THE INPUT IS NAMED BY WHAT IT IS, NOT BY ITS BYTES. Every source is a
       // torrent whose pieces are verified before they are stored, and a read
@@ -61,12 +84,13 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
       hash.update(JSON.stringify([source.sourceKey, source.fileIndex, ranges, source.input.selections]));
       const entry = { source, buffers: ranges.map((_, index) => index === deferred ? null : buffers[index - (deferred >= 0 && index > deferred ? 1 : 0)]) };
       held.set(source.fileIndex, entry);
+      retainCopy(copy);
       if (deferred >= 0) later.push({ entry, position: deferred });
     }
-    let released = false;
     let runReleased = false, owners = 1, finishClose;
     const closed = new Promise(resolve => { finishClose = resolve; });
     let failed = false;
+    let observeHttpWait;
     retained = true;
     // ONE READ FOR THE STRETCH. Copied a torrent piece per read (2.97.12), a
     // stretch took 33.1 s for 83.9 MB on the field's AVI against 126.5 MB in
@@ -75,12 +99,15 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
     // piece. A release therefore discards the stretch when its read returns.
     const copyLater = job => {
       deferredStartedAt ??= now();
-      return read(job.entry.source, [job.entry.source.input.ranges[job.position]]).then(buffers => {
+      let copy;
+      return read(job.entry.source, [job.entry.source.input.ranges[job.position]], true, observed => { copy = observed; }).then(buffers => {
+        job.settled = true;
         if (buffers === null) { failed = true; return false; }
         if (released) return false;
         job.entry.buffers[job.position] = buffers[0];
+        retainCopy(copy);
         return true;
-      }, () => { failed = true; return false; });
+      }, () => { job.settled = true; failed = true; return false; });
     };
     // The stretches, one source after another: they share one reader, and the
     // first source's stretch is the one FFmpeg reaches first.
@@ -98,12 +125,6 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
     })();
     // A read of a stretch waits for its copy, which begins at once for the
     // stretch asked for even when another is still being copied before it.
-    const copied = (entry, position) => {
-      const job = later.find(candidate => candidate.entry === entry && candidate.position === position);
-      if (!job) return Promise.resolve(entry.buffers[position] !== null);
-      job.copy = job.copy ?? copyLater(job);
-      return job.copy;
-    };
     // What FFmpeg asked of this input, for the run's own account of where its
     // time went: field 2026-10-08, a run took 6-9 s for a piece FFmpeg makes in
     // 1.6 s from a file, and nothing said whether it was waiting on its input.
@@ -146,6 +167,7 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
       if (owners || released) return;
       released = true;
       held.clear();
+      withdrawCopies();
       releaseBudget();
       void Promise.all([whole, ...[...files.values()].map(file => file.release())]).then(finishClose);
     };
@@ -180,12 +202,14 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
         const range = entry.source.input.ranges.find(([first, last]) => first <= start && last >= start);
         return range ? Math.min(range[1] + 1, storage?.endOf(entry.source, start) ?? range[1] + 1) : null;
       },
+      observeHttpWaits(begin) { observeHttpWait = begin; },
       /**
        * The answer to a read from `start`, or null when it lies outside what
        * the run holds. Inside a stretch still being copied the answer is a
-       * promise of the same, settled once the stretch is copied.
+       * promise of the same, settled once the stretch is copied. The HTTP
+       * caller's optional `watchClose` only bounds the diagnostic read wait.
        */
-      read(fileIndex, start, end, partial = false) {
+      read(fileIndex, start, end, partial = false, watchClose) {
         if (released) return null;
         const entry = held.get(fileIndex);
         if (!entry) return null;
@@ -198,8 +222,19 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
         if (entry.buffers[position] !== null) return answer(entry, position, start, stop, partial);
         const wait = { from: Date.now(), to: null };
         waits.push(wait);
-        return copied(entry, position).then(ok => {
+        const job = later.find(candidate => candidate.entry === entry && candidate.position === position);
+        // This read awaits the whole deferred lease, even when the slice
+        // asked for is already resident in the shared store.
+        const finishWait = watchClose && observeHttpWait && job && !job.settled
+          ? observeHttpWait(entry.source) : undefined;
+        const unwatch = finishWait && watchClose(() => finishWait("cancelled", "closed"));
+        const copy = job ? (job.copy ??= copyLater(job)) : Promise.resolve(false);
+        return copy.then(ok => {
           wait.to = Date.now();
+          unwatch?.();
+          if (released) finishWait?.("cancelled", "stopped");
+          else if (!ok) finishWait?.("failed", "unavailable");
+          else finishWait?.("success");
           return ok && !released ? answer(entry, position, start, stop, partial) : null;
         });
       },
@@ -230,7 +265,10 @@ export async function admitOriginalInput({ sources, reserve, readRanges, now = D
       }
     };
   } finally {
-    if (!retained) releaseBudget();
+    if (!retained) {
+      withdrawCopies();
+      releaseBudget();
+    }
   }
 }
 

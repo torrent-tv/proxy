@@ -70,6 +70,15 @@ export class EncodeInputResolution {
       if (signal) params.signal = signal;
       if (timing) {
         params.walkAccount = timing.walk ??= { lockMs: 0, reads: 0, bytes: 0 };
+        if (timing.work) {
+          const totals = timing.walk;
+          params.walkAccount = {
+            begin: () => timing.work.child("PacketWalk", "container", fileIndex),
+            get reads() { return totals.reads; }, set reads(value) { totals.reads = value; },
+            get bytes() { return totals.bytes; }, set bytes(value) { totals.bytes = value; },
+            get lockMs() { return totals.lockMs; }, set lockMs(value) { totals.lockMs = value; }
+          };
+        }
         params.onTimed = (statement, waitedMs, readMs) => {
           timing.reads += 1;
           timing.queuedMs += waitedMs;

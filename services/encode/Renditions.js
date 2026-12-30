@@ -2341,7 +2341,11 @@ export class Renditions {
    */
   async #resolveAudioRenditionSession(base, trackIndex, consumerId = "", browserPlays = null) {
     const transcodeAudio = this.#audioModeFor(base, consumerId, trackIndex, browserPlays);
+    const observed = this.#host.observeWait?.(base.file.sourceKey, "work", { boundary: "P6.a",
+      resource: "audio-output", outputId: base.id, fileIndex: base.file.fileIndex, track: trackIndex, consumerId });
+    const work = observed?.job ? observed : null;
     if (transcodeAudio === null) {
+      work?.end("failed", "unavailable");
       return null;
     }
     // Found by what it IS: a soundtrack of this file, this track, produced this
@@ -2353,7 +2357,11 @@ export class Renditions {
         this.#flatAudioTrackOf(other) === trackIndex &&
         other.spec.transcodesAudio === transcodeAudio
     );
+    work?.link("resource", transcodeAudio ? "audio-encode" : "audio-copy");
+    work?.write("job", { process: "P6.a", resource: "audio-output", phase: "cache", cache: already ? "hit" : "miss" });
     if (already) {
+      work?.bindOutput(already.id);
+      work?.end();
       this.#host.outputs.touch(already);
       return already;
     }
@@ -2421,9 +2429,11 @@ export class Renditions {
             }
           : null
       });
+      work?.bindOutput(rendition?.id);
       waitOutcome = rendition ? "opened" : "unavailable";
       return rendition ?? null;
     } finally {
+      work?.end(waitOutcome === "opened" ? "success" : "failed");
       const waitEndedAt = performance.now();
       this.#host.observeWait?.(base.file.sourceKey, "process", { ...waitFields, phase: "end",
         at: waitEndedAt, startedAt: waitStartedAt, endedAt: waitEndedAt,

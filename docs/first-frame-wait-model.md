@@ -1561,7 +1561,7 @@ flowchart LR
     P2 -.-> X1["X1 ffprobe when needed"]
     P2 -.-> P4["P4 range map pass"]
     P2 -.-> P5["P5 keyframe index"]
-    P4 --> W7["W7 priority selection"]
+    P4 --> W7
     P5 --> P6v["P6.v picture output"]
     A6 -.-> P1
     A12 -.-> P1
@@ -1588,12 +1588,15 @@ flowchart LR
     W1 --> W5
     W5 --> W6["W6 store ready"] --> P1
     W3 --> W8["W8 piece download"]
-    W7 --> W8 --> W9["W9 piece stored and readable"]
-    W10["W10 statistics and arrival forecast"]
-    W9 -. new bytes .-> P2
-    W9 -. new bytes .-> P4
-    W9 -. new bytes .-> P8v
-    W9 -. new bytes .-> P8a
+    W7["W7 effective priority selection"] --> W8 --> Verified["Observed hash verification"] --> W9["W9 piece-write callback"]
+    Collection["Native offset advance or removal"] --> W7
+    W9 -. Separately observed .-> Readable["Store reports readable bytes"]
+    W10["W10 file statistics, projected dates or unavailable"]
+    Readable -. resident bytes .-> W10
+    Readable -. new bytes .-> P2
+    Readable -. new bytes .-> P4
+    Readable -. new bytes .-> P8v
+    Readable -. new bytes .-> P8a
     W10 -.-> P14
   end
 

@@ -360,12 +360,12 @@ export class TorrentWorkerClient {
    * @param {{ sourceKey: string, sourceType: "magnet" | "torrent", source: string }} params
    * @returns {Promise<{ infoHash: string, name: string, files: { index: number, name: string, path: string, length: number }[] }>}
    */
-  async addSource({ sourceKey, sourceType, source, trace = false, actualContexts, opening }) {
-    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts }, opening);
+  async addSource({ sourceKey, sourceType, source, trace = false, actualContexts, traceSource, opening }) {
+    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts, traceSource }, opening);
   }
 
-  traceDemand(sourceKey, contexts, detach = false, opening) {
-    return this.#caller.call(Command.TRACE_DEMAND, { sourceKey, contexts, detach, ...(opening ? { opening } : {}) });
+  traceDemand(sourceKey, contexts, detach = false, opening, traceSource) {
+    return this.#caller.call(Command.TRACE_DEMAND, { sourceKey, contexts, detach, traceSource, ...(opening ? { opening } : {}) });
   }
 
   /**
@@ -540,13 +540,16 @@ export class TorrentWorkerClient {
     return this.#caller.call(Command.SPECULATIVE_HOLD, { held: held === true, because });
   }
 
-  async setPriorityMap({ sourceKey, fileIndex, zones, durationSeconds, postedAt }) {
+  async setPriorityMap({ sourceKey, fileIndex, zones, durationSeconds, postedAt, mapWork, mapDemands, observeOnly }) {
     return this.#caller.call(Command.PRIORITY_MAP, {
       sourceKey,
       fileIndex,
       zones,
       durationSeconds,
-      postedAt
+      postedAt,
+      mapWork,
+      ...(mapDemands === undefined ? {} : { mapDemands }),
+      ...(observeOnly ? { observeOnly: true } : {})
     });
   }
 
@@ -700,8 +703,8 @@ export class TorrentWorkerClient {
    * @param {{ sourceKey: string, sourceType: "magnet" | "torrent", source: string }} params
    * @returns {Promise<{ infoHash: string, name: string, pieceLength: number, sourceKey: string, files: object[] }>}
    */
-  async getTorrent({ sourceKey, sourceType, source, trace = false, actualContexts, opening }) {
-    const info = await this.addSource({ sourceKey, sourceType, source, trace, actualContexts, opening });
+  async getTorrent({ sourceKey, sourceType, source, trace = false, actualContexts, traceSource, opening }) {
+    const info = await this.addSource({ sourceKey, sourceType, source, trace, actualContexts, traceSource, opening });
     const client = this;
     return {
       infoHash: info.infoHash,

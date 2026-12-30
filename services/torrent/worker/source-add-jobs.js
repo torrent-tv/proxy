@@ -1,3 +1,4 @@
+import { startWork } from "../../../utils/work-trace.js";
 import { createActualTrace, isOpeningId, OPENING_MAX_OPERATIONS, readActualContext, readOpeningContext } from "../../../contract/envelope.js";
 import { openingScope, openingScopeKey } from "../../../utils/wait-trace.js";
 import { addOrJoin } from "./handle-state.js";
@@ -105,13 +106,28 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
     witness.fields = fields;
     trace.write("opening-witness", { ...fields, ...openingScope(witness.context), link: witness.link, phase: "ipc-accept" });
   }
-  function resourceOf(sourceKey) {
+  const subscriptions = new Map();
+
+  function subscribe(sourceKey, contexts, alias) {
+    if (!contexts.length || !resourceOf(sourceKey, alias)) return;
+    const held = subscriptions.get(sourceKey) ?? { actions: new Set() };
+    // W1 retains its acquisition identity. A later trace observes the
+    // resident handle under the new proxy source identity.
+    if (alias) held.source = alias;
+    subscriptions.set(sourceKey, held);
+    for (const { page, action } of contexts) {
+      const key = JSON.stringify([page, action]);
+      if (held.actions.size >= MAX_DEMANDS && !held.actions.has(key)) trace.write("loss", { reason: "capacity" });
+      else held.actions.add(key);
+    }
+  }
+  function resourceOf(sourceKey, alias) {
     if (!resources.has(sourceKey)) {
       if (resources.size >= MAX_RESOURCES) {
         trace.write("loss", { reason: "capacity" });
         return null;
       }
-      resources.set(sourceKey, crypto.randomUUID());
+      resources.set(sourceKey, alias ?? crypto.randomUUID());
     }
     return resources.get(sourceKey);
   }
@@ -160,10 +176,13 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
     }
   }
 
-  function observeLegacyDemand(sourceKey, supplied, detach) {
+  function observeLegacyDemand(sourceKey, supplied, detach, alias) {
     const context = readActualContext(supplied) ?? readOpeningContext(supplied);
+    if (!context) return;
+    if (detach) subscriptions.get(sourceKey)?.actions.delete(JSON.stringify([context.page, context.action]));
+    else subscribe(sourceKey, [context], alias);
     const job = jobs.get(sourceKey);
-    if (!context || !job) return;
+    if (!job) return;
     if (detach) {
       const key = JSON.stringify([context.page, context.action]);
       const existing = job.demands.get(key);
@@ -183,9 +202,23 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
     attach(job, context);
   }
 
+  function observedSource(sourceKey) {
+    const held = subscriptions.get(sourceKey);
+    if (held?.actions.size) return held.source ?? resources.get(sourceKey);
+  }
+
   return {
+    observedSource,
+    work(sourceKey, process, resource) {
+      const source = observedSource(sourceKey);
+      if (!source) return;
+      const work = startWork(trace, now, source, process, resource);
+      work.gap = (reason = "capture-gap") => trace.write("loss", { reason, owner: source });
+      return work;
+    },
     add(sourceKey, supplied, params, witness) {
       const contexts = (Array.isArray(supplied) ? supplied.slice(0, MAX_DEMANDS) : [supplied]).map(value => readActualContext(value) ?? readOpeningContext(value)).filter(Boolean);
+      subscribe(sourceKey, contexts, params?.traceSource);
       let job = jobs.get(sourceKey);
       let promise = pending.get(sourceKey);
       const alreadyPending = Boolean(promise && job);
@@ -204,7 +237,7 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
       // observed as the one of the pending acquisition.
       if (promise) addOrJoin(pending, source, acquiring(job?.acquisition));
       if (!promise) {
-        job = { job: crypto.randomUUID(), resource: contexts.length ? resourceOf(sourceKey) : null, demands: new Map(), started: false, startedAt: now() };
+        job = { job: crypto.randomUUID(), resource: contexts.length ? resourceOf(sourceKey, params?.traceSource) : null, demands: new Map(), started: false, startedAt: now() };
         jobs.set(sourceKey, job);
         const opening = openingContext ? newOpening(job, sourceKey, witness?.link) : null;
         if (opening) {
@@ -222,7 +255,7 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
         promise.then(value => retire(sourceKey, job, "success", value), () => {
           retire(sourceKey, job, "failed");
           // The failed promise has already left `pending` (`addOrJoin`).
-          if (!pending.has(sourceKey)) resources.delete(sourceKey);
+          if (!pending.has(sourceKey)) { resources.delete(sourceKey); subscriptions.delete(sourceKey); }
         });
       } else if (openingContext && job?.opening) {
         const { fields } = job.opening;
@@ -251,10 +284,11 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
       }
       return promise;
     },
-    cache(sourceKey, supplied) {
+    cache(sourceKey, supplied, alias) {
       const contexts = (Array.isArray(supplied) ? supplied.slice(0, MAX_DEMANDS) : [supplied]).map(value => readActualContext(value) ?? readOpeningContext(value)).filter(Boolean);
       if (!contexts.length) return;
-      const resource = resourceOf(sourceKey);
+      subscribe(sourceKey, contexts, alias);
+      const resource = resources.get(sourceKey);
       if (resource) for (const { page, action } of contexts) trace.write("cache", { page, action, resource, cache: "hit" });
     },
     held(result, witness, kind) {
@@ -274,7 +308,7 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
       issuedWitnesses.add(witness);
       return witness;
     },
-    observeDemand(sourceKey, supplied, detach, legacy = []) {
+    observeDemand(sourceKey, supplied, detach, legacy = [], alias) {
       const context = readOpeningContext(supplied?.context);
       const opening = jobs.get(sourceKey)?.opening;
       if (context && isOpeningId(supplied.link)) {
@@ -284,7 +318,7 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
         }
         if (detach) revokeReplies(sourceKey, context, supplied.link);
       }
-      for (const value of legacy) observeLegacyDemand(sourceKey, value, detach);
+      for (const value of legacy) observeLegacyDemand(sourceKey, value, detach, alias);
     },
     attach(sourceKey, supplied) {
       const context = readOpeningContext(supplied);
@@ -305,12 +339,14 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
       if (job) retire(sourceKey, job, "cancelled");
       pending.delete(sourceKey);
       resources.delete(sourceKey);
+      subscriptions.delete(sourceKey);
     },
     close() {
       if ([...jobs.values()].some(job => job.started)) trace.write("loss", { reason: "worker-restart" });
       for (const [sourceKey, job] of jobs) retire(sourceKey, job, "cancelled");
       resources.clear();
       replyLeases.clear();
+      subscriptions.clear();
       trace.close();
     }
   };

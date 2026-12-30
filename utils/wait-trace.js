@@ -2,6 +2,8 @@
 import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readOpeningContext, readOpeningGeneration, validateActualTrace } from "../contract/envelope.js";
 import { PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
 
+import { startWork } from "./work-trace.js";
+
 const MAX_SOURCES = 64;
 const MAX_DEMANDS = 64;
 const MAX_JOBS = 128;
@@ -230,11 +232,15 @@ export class SourceWaitTrace {
   }
 
   process(sourceKey, process, phase, fields = {}) {
-    this.source(sourceKey, "process", { ...fields, process, phase });
+    return this.source(sourceKey, "process", { ...fields, process, phase });
   }
 
   has(sourceKey) {
     return Boolean(this.current(sourceKey)?.demands.size);
+  }
+
+  hasLegacy(sourceKey) {
+    return [...(this.current(sourceKey)?.demands.values() ?? [])].some(context => context.legacyOnly ?? !context.actual);
   }
 
   hasOpening(sourceKey) {
@@ -386,14 +392,116 @@ export class SourceWaitTrace {
     entry.demands.set(key, saved);
   }
 
+  #output(entry, id) {
+    if (!entry.outputResources.has(id)) {
+      if (entry.outputResources.size >= MAX_JOBS) {
+        this.actual.write("loss", { reason: "capacity" });
+        return;
+      }
+      entry.outputResources.set(id, crypto.randomUUID());
+    }
+    return entry.outputResources.get(id);
+  }
+
+  /** A consumer/output purpose is not an extra priority-map application. Its
+   * opaque identity stays the same while the exact browser action stands. */
+  #mapPurpose(entry, fields) {
+    const { fileIndex, viewerFileIndex = fileIndex, outputId, consumerId, seekId } = fields;
+    const matching = [...entry.demands.values()].filter(context => context.actual?.consumer === consumerId &&
+      (seekId === undefined || context.actual.seekId === seekId) &&
+      this.#matchesJob({ outputId, fileIndex: viewerFileIndex }, context));
+    const actions = new Map(matching.map(context => [this.#actionKey(context), context.actual]));
+    const key = JSON.stringify([fileIndex, outputId, consumerId, seekId,
+      [...actions.values()].map(({ page, action, revision }) => JSON.stringify([page, action, revision])).sort()]);
+    entry.mapPurposes ??= new Map();
+    if (entry.mapPurposes.has(key)) return entry.mapPurposes.get(key);
+    if (entry.mapPurposes.size >= MAX_JOBS) {
+      this.actual.write("loss", { reason: "capacity" });
+      entry.mapPurposes.delete(entry.mapPurposes.keys().next().value);
+    }
+    const work = startWork(this.actual, this.now, entry.resource, "W7", "priority-map-purpose");
+    const output = this.#output(entry, outputId);
+    if (output) work.link("output", output);
+    work.link("file", fileIndex);
+    for (const context of actions.values()) work.attach(context);
+    work.end();
+    const purpose = { job: work.job, owner: work.owner };
+    entry.mapPurposes.set(key, purpose);
+    return purpose;
+  }
+
+  #work(entry, fields) {
+    const { process = fields.boundary, resource, fileIndex, outputId, consumerId, shared } = fields;
+    if (![...entry.demands.values()].some(context => context.actual)) return;
+    const follow = outputId && !consumerId && !shared && !["P7.v", "P7.a", "W7"].includes(process);
+    if (follow && entry.jobs.size >= MAX_JOBS) {
+      this.actual.write("loss", { reason: "capacity" });
+      return;
+    }
+    const work = shared ?? startWork(this.actual, this.now, entry.resource, process, resource);
+    if (shared) work.link("source", entry.resource);
+    work.bindOutput = id => {
+      if (!id) return;
+      const alias = this.#output(entry, id);
+      if (alias) {
+        work.output = alias;
+        work.link("output", alias);
+      }
+    };
+    work.bindOutput(outputId);
+    if (Number.isSafeInteger(fileIndex)) work.link("file", fileIndex);
+    if (Number.isSafeInteger(fields.segment)) work.link("segment", fields.segment);
+    if (Number.isSafeInteger(fields.track)) work.link("track", fields.track);
+    if (follow && work.output) {
+      const job = { outputId, fileIndex: fields.viewerFileIndex ?? fileIndex,
+        record: { job: work.job, resource: work.output }, attached: new Map() };
+      entry.jobs.set(work.job, job);
+      work.onEnd = outcome => {
+        entry.jobs.delete(work.job);
+        for (const context of job.attached.values()) this.#edge(job, context, outcome === "success" ? "satisfy" : "detach");
+      };
+      for (const context of entry.demands.values()) this.#edge(job, context, "attach");
+      return work;
+    }
+    for (const context of entry.demands.values()) {
+      if (!context.actual || context.scope?.fileIndex !== (fields.viewerFileIndex ?? fileIndex)) continue;
+      if (consumerId ? context.actual.consumer === consumerId &&
+          (process !== "W7" || (!outputId || this.#matchesJob({ outputId, fileIndex: fields.viewerFileIndex ?? fileIndex }, context)) &&
+            (fields.seekId === undefined || fields.seekId === context.actual.seekId))
+        : outputId && this.#matchesJob({ outputId, fileIndex }, context)) {
+        work.attach(context.actual);
+      }
+    }
+    return work;
+  }
+
   source(sourceKey, event, fields = {}) {
+    if (event === "allowance") {
+      for (const key of this.sources.keys()) {
+        if (this.contexts(key).length) return startWork(this.actual, this.now, null, "Memory", fields.resource);
+      }
+      return;
+    }
     const entry = this.current(sourceKey);
     if (!entry) return;
+    if (event === "work") return this.#work(entry, fields);
+    if (event === "map-purpose-active") return [...entry.demands.values()].some(context => context.actual) ? entry.resource : undefined;
+    if (event === "map-purpose-gap") {
+      this.actual.write("loss", { reason: fields.reason, owner: entry.resource });
+      return;
+    }
+    if (event === "map-purpose") {
+      if ([...entry.demands.values()].some(context => context.actual)) return this.#mapPurpose(entry, fields);
+      return undefined;
+    }
     // Keep the earlier wait stream action-scoped; the new links below
     // individual lookups carry the full, independent request identities.
     const actions = new Map([...entry.demands.values()].map(context => [this.#actionKey(context), context]));
     for (const context of actions.values()) {
       this.write({ ...context, operation: null }, event, { sourceKey, ...fields });
+    }
+    if (event === "process" && fields.clock !== "torrent-worker" && fields.process === "W9" && fields.phase === "begin") {
+      return this.#work(entry, { process: "W9", resource: "piece-store" });
     }
     // A run token belongs to the encode owner. Observe it, never allocate a run
     // in response to another viewer or to a repeated observation.
@@ -413,24 +521,27 @@ export class SourceWaitTrace {
         this.actual.write("loss", { reason: "missing-identity" });
         return;
       }
-      if (!entry.outputResources.has(outputId)) {
-        if (entry.outputResources.size >= MAX_JOBS) {
-          this.actual.write("loss", { reason: "capacity" });
-          return;
-        }
-        entry.outputResources.set(outputId, crypto.randomUUID());
-      }
+      const resource = this.#output(entry, outputId);
+      if (!resource) return;
       job = {
-        record: { job: crypto.randomUUID(), process: fields.process, resource: entry.outputResources.get(outputId) },
-        outputId, fileIndex, attached: new Map()
+        record: { job: crypto.randomUUID(), process: fields.process, resource },
+        outputId, fileIndex: fields.viewerFileIndex ?? fileIndex, attached: new Map()
       };
       entry.jobs.set(id, job);
       this.actual.write("job", { ...job.record, phase: "start" });
+      for (const [relation, value] of [["file", fileIndex], ["source", entry.resource], ["output", job.record.resource],
+        ["run", `run-${fields.runToken}`]]) this.actual.write("work-link", { job: job.record.job, relation, value });
       for (const context of entry.demands.values()) this.#edge(job, context, "attach");
     } else if (fields.phase === "end" && job) {
       const outcome = ["success", "ready", "piece-closed"].includes(fields.outcome) ? "success" :
         ["stopped", "gone", "cancelled", "ignored"].includes(fields.outcome) ? "cancelled" :
           fields.outcome === "timeout" ? "timeout" : "failed";
+      if (Number.isSafeInteger(fields.segment)) this.actual.write("work-link", { job: job.record.job, relation: "segment", value: fields.segment });
+      if (Number.isSafeInteger(fields.bytes)) {
+        const at = this.now();
+        this.actual.write("quantity", { job: job.record.job, unit: "bytes", total: fields.bytes, done: fields.bytes,
+          remaining: 0, provenance: "measured", activeMs: 0, sampleStart: at, sampleEnd: at });
+      }
       this.finishJob(job, outcome);
       entry.jobs.delete(id);
       if (entry.finishedJobs.size >= MAX_JOBS) {
@@ -458,7 +569,7 @@ export class SourceWaitTrace {
       const actual = parsed ? Object.freeze(parsed) : null;
       if (supplied !== undefined && !actual) this.actual.write("loss", { reason: "invalid-context" });
       const transport = req.headers["x-ttv-forwarded-request-id"];
-      const context = { wait, attempt, operation, startedAt: this.now(), actual,
+      const context = { wait, attempt, operation, startedAt: this.now(), actual, legacyOnly: supplied === undefined,
         transport: typeof transport === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(transport) ? transport : undefined };
       if (actual && req.headers[OPENING_GENERATION_HEADER] !== undefined && singleHeader(req, ACTUAL_TRACE_HEADER) !== null) {
         const generation = readOpeningGeneration(singleHeader(req, OPENING_GENERATION_HEADER));
@@ -468,7 +579,7 @@ export class SourceWaitTrace {
       if (context.openingGeneration !== undefined && req.method === "POST" && req.url.split("?")[0] === "/api/sources") {
         registrations.set(req, { stream: this.actual, op: crypto.randomUUID(), resource: crypto.randomUUID(), started: false });
       }
-      const endpointProcess = processForRequest(req.url);
+      const endpointProcess = processForRequest(req.url, req.method);
       const process = endpointProcess ?? (typeof statedProcess === "string" &&
         /^[A-Z][0-9]+(?:\.(?:[0-9]+[a-z]?|[va]))?$/.test(statedProcess) ? statedProcess : null);
       this.write(context, "http-start", { process, phase: "begin", method: req.method,
@@ -579,9 +690,9 @@ function openingRequestRow(method, url) {
   return method === "GET" && /^\/api\/sources\/[^/]+\/(?:files|stats)$/.test(path) ? "P1" : null;
 }
 
-function processForRequest(path) {
+function processForRequest(path, method) {
   if (/^\/api\/transcode-sessions\/[^/?]+\/progress(?:\?|$)/.test(path)) return "P14";
-  if (path.startsWith("/api/transcode-sessions")) return "P6.v";
+  if (method === "POST" && /^\/api\/transcode-sessions(?:\?|$)/.test(path)) return "P6.v";
   if (path.startsWith("/api/playback-plan")) return "P3";
   // Each line, its break kept, is searched once from its first `/transcode/`; one expression over the whole address
   // starts again at every `/transcode/`.

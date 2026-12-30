@@ -29,7 +29,9 @@ the body, went:
 - `drainTurns`: the turns of the event loop while waiting for the channel's
   queue.
 - `connBytes`: the bytes the local connection had carried before this answer, 0
-  for a new one, `n/a` when the HTTP client did not state it.
+  for a new one, `n/a` when the HTTP client did not state it or the answer
+  crossed no connection (a `GET` under `/transcode/`, answered in process; its
+  `readMs` is near 0).
 
 A `[fragment-file]` line is written for each media fragment that is read whole
 before it is answered: the output, the file, `bytes` of the answer, and `lookMs`

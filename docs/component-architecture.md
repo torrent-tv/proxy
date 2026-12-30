@@ -33,7 +33,8 @@ Details per component:
    subscriptions; a subscriber is anything callable. It knows nothing about
    viewers and passes the label the far end presented through without reading it.
 2. Server answers questions. The data-channel handler forwards a parsed request
-   to the local HTTP server, so HTTP and the data channel meet at one point.
+   to the local HTTP server (over loopback, or, for a `GET` under `/transcode/`,
+   by the server's in-process call), so HTTP and the data channel meet at one point.
    Components answer with operations (plain values in, plain values out); only
    the server turns a request into an operation call and back. A component that
    learns about HTTP status codes is the defect this boundary exists to prevent.

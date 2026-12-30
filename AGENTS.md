@@ -7,7 +7,8 @@ what each file states about itself, and serves the chosen file to the browser:
 the bytes as they are, or HLS made by ffmpeg when the browser cannot play a
 track. It keeps a WebSocket tunnel to the server for signalling and its state;
 browser requests arrive over a WebRTC data channel and are forwarded to the
-proxy's own Fastify routes over loopback. It is published to npm and installed
+proxy's own Fastify routes over loopback, except a `GET` under `/transcode/`,
+which the web server answers in process. It is published to npm and installed
 by `torrent-tv/ha-addon`.
 
 ## Deployment-agnostic

@@ -2,8 +2,8 @@
  * @file WebRTC data channel request handler (proxy side).
  *
  * When a browser opens a data channel to this proxy, this handler wires up
- * message handlers that carry HTTP over it: each request triggers a local
- * `fetch` to the Fastify server, and the response is streamed back.
+ * message handlers that carry HTTP over it: each request triggers a call of the
+ * Fastify server (`loopback-forward.js`), and the response is streamed back.
  *
  * ## Wire protocol
  *
@@ -74,12 +74,22 @@ import { forwardToLoopback, isValidRequestPath } from "./loopback-forward.js";
 const NO_MEMORY = { outcome: "no-capacity", reason: "memory", figures: null };
 
 /**
+ * The most body bytes of one message: a read of the local connection gives at
+ * most this (libuv's stream read), so the messages the page gets keep their
+ * size whichever way the answer came (65 382 bytes, measured 2026-09-12).
+ */
+const LONGEST_BODY_MESSAGE_BYTES = 64 * 1024;
+
+/**
  * Configuration for the data channel handler.
  *
  * @typedef {Object} DataChannelHandlerOptions
  * @property {number} proxyPort
- *   Local port the proxy's Fastify HTTP server is listening on.
- *   Incoming requests are forwarded to `http://127.0.0.1:{proxyPort}`.
+ *   Local port the proxy's Fastify HTTP server is listening on. Incoming
+ *   requests are forwarded to `http://127.0.0.1:{proxyPort}`, except those
+ *   `callInProcess` answers.
+ * @property {((options: object) => Promise<any>) | null} [callInProcess]
+ *   The web server's in-process call, which answers a `GET` under `/transcode/`.
  * @property {string} proxyId
  *   This proxy's id, the sender of every event it writes.
  * @property {Pick<import("./body-room.js").BodyRoom, "expect">} bodyRoom
@@ -657,9 +667,10 @@ export function encodeFrame(idBytes, bytes, done, isEvent = false) {
 
 /**
  * Reshapes a body into messages of `sizeBytes` each, handing every finished one
- * to `sendOne`. A size of zero passes each body read through untouched, which
- * is what the field does today — 10 657 210 bytes over 163 messages, so 65 382
- * each, measured 2026-09-12.
+ * to `sendOne`. A size of zero passes each piece it is given through untouched;
+ * the caller gives it at most {@link LONGEST_BODY_MESSAGE_BYTES} at a time, and
+ * the field's reads of a connection came as 10 657 210 bytes over 163 messages,
+ * so 65 382 each, measured 2026-09-12.
  *
  * Only the SIZE changes: the same bytes reach the far end in the same order,
  * over the same channel. That is what makes a comparison between two sizes a
@@ -754,9 +765,14 @@ export function createDataChannelHandler({
   onLinkSample = () => {},
   // End a whole peer connection: a store on it was refused.
   closeConnection = () => {},
-  // The size of one data-channel message carrying body bytes. Zero keeps
-  // whatever the body read hands over, which in the field is 65 382 bytes —
-  // 10 657 210 over 163 chunks, measured 2026-09-12. It is settable because
+  // The web server's in-process call, which answers a `GET` under `/transcode/`
+  // without a connection (`loopback-forward.js`). Without it every request
+  // uses one.
+  callInProcess = null,
+  // The size of one data-channel message carrying body bytes. Zero keeps the
+  // parts the send loop hands over, at most 64 KiB; the field's reads of a
+  // connection came as 65 382 bytes — 10 657 210 over 163 chunks, measured
+  // 2026-09-12. It is settable because
   // that day's wedge arrived in the MIDDLE of one message (63 % of a segment
   // on the wire, then nothing), and whether the fault depends on the size is
   // the one branch no capture has been able to close.
@@ -1355,7 +1371,7 @@ export function createDataChannelHandler({
   }
 
   /**
-   * Fetch a resource from the local proxy HTTP server and stream the response
+   * Get a resource from the local proxy HTTP server and stream the response
    * back to the browser over the data channel.
    *
    * `forwardToLoopback` refuses paths outside the browser routes, and rewrites
@@ -1409,7 +1425,7 @@ export function createDataChannelHandler({
     logger?.info(`[dc] ${logRequest}${bodyInfo}`);
 
     let response;
-    // [net-debug] TEMPORARY: time spent in the local fetch (waiting for the
+    // [net-debug] TEMPORARY: time spent in the call of the web server (waiting for the
     // route to return a response — e.g. a request held until its HLS segment is
     // published) vs. the body transfer over the data channel.
     const fetchStartedAt = Date.now();
@@ -1431,7 +1447,8 @@ export function createDataChannelHandler({
         headers: forwardedHeaders,
         body,
         signal,
-        onConnection: (bytesBefore) => { connBytes = bytesBefore; }
+        onConnection: (bytesBefore) => { connBytes = bytesBefore; },
+        callInProcess
       });
     } catch (fetchError) {
       reportFailure(fetchError);
@@ -1467,7 +1484,7 @@ export function createDataChannelHandler({
       reader = response.body.getReader();
       // [net-debug] TEMPORARY: measure transfer size/time and channel buffering.
       // fetchMs = time waiting for the route (incl. ffmpeg segment finalization).
-      // ttfbMs  = time from body-read start to the first chunk with data (loopback).
+      // ttfbMs  = time from body-read start to the first chunk with data.
       // sendMs  = total body read+send duration over the data channel.
       const fetchMs = Date.now() - fetchStartedAt;
       const sendStartedAt = Date.now();
@@ -1516,25 +1533,28 @@ export function createDataChannelHandler({
         }
         if (firstByteMs < 0) firstByteMs = Date.now() - sendStartedAt;
         totalBytes += value.length;
-        try {
-          const b = typeof channel.bufferedAmount === "function" ? channel.bufferedAmount() : 0;
-          if (b > maxBuffered) maxBuffered = b;
-        } catch { /* ignore */ }
-        const sendStepAt = performance.now();
-        chunks += body.push(value);
-        sendMs2 += performance.now() - sendStepAt;
-        // Backpressure: do not keep queuing chunks once the channel's outgoing
-        // buffer is large — wait for it to drain. Prevents the SCTP send buffer
-        // from ballooning, which stalls throughput.
-        const drainStepAt = performance.now();
-        const turnsBeforeDrain = threadTime.turns();
-        await waitForBufferDrain(channel, signal);
-        drainTurns += threadTime.turns() - turnsBeforeDrain;
-        drainMs += performance.now() - drainStepAt;
+        for (let at = 0; at < value.length; at += LONGEST_BODY_MESSAGE_BYTES) {
+          if (signal.aborted) return;
+          try {
+            const b = typeof channel.bufferedAmount === "function" ? channel.bufferedAmount() : 0;
+            if (b > maxBuffered) maxBuffered = b;
+          } catch { /* ignore */ }
+          const sendStepAt = performance.now();
+          chunks += body.push(value.subarray(at, at + LONGEST_BODY_MESSAGE_BYTES));
+          sendMs2 += performance.now() - sendStepAt;
+          // Backpressure: do not keep queuing chunks once the channel's outgoing
+          // buffer is large — wait for it to drain. Prevents the SCTP send buffer
+          // from ballooning, which stalls throughput.
+          const drainStepAt = performance.now();
+          const turnsBeforeDrain = threadTime.turns();
+          await waitForBufferDrain(channel, signal);
+          drainTurns += threadTime.turns() - turnsBeforeDrain;
+          drainMs += performance.now() - drainStepAt;
+        }
       }
     } catch (error) {
       reportFailure(error);
-      // A failed send leaves the loopback body unread. Release the producer
+      // A failed send leaves the body unread. Release the producer
       // even when failure happened before acquiring the reader.
       if (!signal.aborted) {
         const body = reader ?? response.body;

@@ -133,7 +133,7 @@ fact that fails SHALL not be written; the call returns `false` and one line
 ### Requirement: A bad fact ends the replica
 
 On a bad fact the reader SHALL drop its replica, write one
-`[sync] refused type= source= fact= reason=foreign|schema|deleted|size|library` line, call `onRefused`
+`[sync] refused type= source= fact= reason=foreign|schema|deleted|size|library` line (`source`: "A line about a store holds a bounded source"), call `onRefused`
 once, and call `close()` on every open connection of that writer. For `material.sync` it SHALL drop only
 that replica, close no connection and not ask for that store again.
 
@@ -255,7 +255,7 @@ the names of all facts that changed; a record is named `<table>/<key>`.
 ### Requirement: A new store replaces the old one
 
 A message with an unknown `subject` on the newest open connection of a writer SHALL replace the replica and
-write `[sync] replaced type= source=`. On an older connection it SHALL wait until the newer ones have closed. A replaced
+write `[sync] replaced type= source=` (`source` bounded as below). On an older connection it SHALL wait until the newer ones have closed. A replaced
 store SHALL be released, and `onReplaced` SHALL get the new `subject`. The end of a replica's first synchronization SHALL write
 `[sync] first store= type= ms= messages= bytes= rows=`.
 
@@ -270,6 +270,18 @@ store SHALL be released, and `onReplaced` SHALL get the new `subject`. The end o
 #### Scenario: Nothing is kept (AC 2.3)
 - **WHEN** `subject` changes 10 000 times and the garbage collector runs
 - **THEN** a `FinalizationRegistry` reports every replaced store
+
+### Requirement: A line about a store holds a bounded source
+
+The lines `[sync] refused` and `[sync] replaced` SHALL hold at most 209 characters of `source`, escaped as `logText` escapes a text, so that it is one word. 209 is `/proxies/` and a proxy id of 200 characters, the length that `log-lines` gives an id.
+
+#### Scenario: A long source (AC 5.1)
+- **WHEN** a page's `source` has 250 000 characters and its store is replaced or refused
+- **THEN** the line holds its first 209 characters, with a space or a line break escaped
+
+#### Scenario: The longest proxy source (AC 5.1)
+- **WHEN** the `source` is `/proxies/` and 200 characters
+- **THEN** the line holds it whole
 
 ### Requirement: One file imports TinyBase
 

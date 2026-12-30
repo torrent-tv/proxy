@@ -45,10 +45,11 @@ export function bytesOf(text) {
  * The other side's text as a log line may hold it: one word, bounded, `-` for none.
  *
  * @param {string} text
+ * @param {number} [most] - The characters of `text` that the line holds at most.
  * @returns {string}
  */
-export function logText(text) {
-  return text.slice(0, MAX_LOGGED_CHARACTERS)
+export function logText(text, most = MAX_LOGGED_CHARACTERS) {
+  return text.slice(0, most)
     .replace(/[^!-~]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`) || "-";
 }
 

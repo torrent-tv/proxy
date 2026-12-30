@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.114.3
+
+### Patch Changes
+
+- A request that the computer serving the film turns down is now written in its log with the reason.
+
 ## 2.114.2
 
 ### Patch Changes

@@ -1160,6 +1160,20 @@ export function createDataChannelHandler({
     peer.endings.add(endRequests);
 
     /**
+     * Answer a request 400 and name it in the log. The line has no request id, so
+     * the logger counts the same refusal repeated.
+     *
+     * @param {DataChannelRequest} request
+     * @param {string} detail
+     * @param {string} [note] - Follows the reason in the line only.
+     */
+    const refuseRequest = ({ requestId, method, path, query }, detail, note = "") => {
+      logger?.warn(`[dc] Session ${escapeLogLine(tag)}: ${escapeLogLine(method)} ` +
+        `${escapeLogLine(query ? `${path}?${query}` : path)} → 400: ${detail}${note}`);
+      sendProblem(channel, requestId, 400, detail);
+    };
+
+    /**
      * Run a request whose body, if it has one, is here.
      *
      * @param {DataChannelRequest} request
@@ -1187,7 +1201,7 @@ export function createDataChannelHandler({
         return;
       }
       if (!isValidRequestPath(path)) {
-        sendProblem(channel, requestId, 400, "Invalid request path.");
+        refuseRequest(request, "Invalid request path.");
         return;
       }
       if (bodyBytes === 0) {
@@ -1238,7 +1252,7 @@ export function createDataChannelHandler({
       if (entry.receivedBytes > bodyBytes || (isLast && entry.receivedBytes < bodyBytes)) {
         dropPartial(requestId);
         openRequests.delete(requestId);
-        sendProblem(channel, requestId, 400, "Request body size mismatch.");
+        refuseRequest(entry.request, "Request body size mismatch.", ` (${entry.receivedBytes}B of ${bodyBytes}B)`);
         return;
       }
       if (isLast) {
